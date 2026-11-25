@@ -10,6 +10,7 @@ import pytest
 from coord_kit import app_runtime
 
 from steuermaschine.engine import Refuse
+from steuermaschine.github.models import Run, RunJobs, RunList
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import alarm, ci_ops, ci_read, plugin_gallery, ship, ship_driver, why_subject
@@ -57,6 +58,81 @@ def test_a_run_a_version_a_branch_and_nothing_named(tmp_path, reads):
     assert why(tmp_path, "0.9.54").stdout.startswith("v0.9.54 is not in flight; the release in flight is v0.9.55:")
     assert why(tmp_path, "fix/topic").stdout.startswith("PR 9 ") and reads[-1][:6] == ["pr", "list", "-R", "o/r", "--head", "fix/topic"]
     assert why(tmp_path).stdout == "QUEUE\n  queue: empty\nRELEASE\n  release 0.9.55: tag\n"
+
+
+@pytest.fixture
+def reviewed_release(tmp_path, monkeypatch):
+    from steuermaschine_heinzel import state
+    from steuermaschine_heinzel.native.release_lib import exact_queue
+
+    # The runner's actual files, with its root confined to this fixture.
+    root = tmp_path / "release-state"
+    holds = root / "release-holds"
+    holds.mkdir(parents=True)
+    monkeypatch.setattr(state, "root", lambda: root)
+    token = "d" * 32
+    hold = holds / token
+    hold.write_text("0.9.55")
+    receipt = root / "release.json"
+    receipt.write_text(json.dumps({"version": "0.9.55", "merge_route": exact_queue.MODE, "freeze_token": token}))
+    release = why_subject.release_read
+    monkeypatch.setattr(release, "release_status", lambda line=False: ReleaseStatus(
+        active=True, ci_chain=["hosted Release: queued"], lines=["no release in flight", "hosted Release: queued"]))
+    monkeypatch.setattr(why_subject, "stage_table", lambda _version: [])
+
+    head = "a" * 40
+    pr_row = {"number": 962, "state": "OPEN", "headRefOid": head, "isCrossRepository": False,
+              "baseRefName": "main", "title": "chore(release): v0.9.55"}
+    run = Run(id="100001", status="completed", conclusion="failure", branch="release/v0.9.55",
+              event="pull_request", workflow="CI", head=head)
+    older_head = run.model_copy(update={"id": "100002", "head": "b" * 40, "created": "later"})
+    hub = SimpleNamespace(gh=SimpleNamespace(try_json=lambda argv: ([pr_row], "")),
+                          runs=lambda **kwargs: RunList(runs=[older_head, run]),
+                          jobs=lambda _id: RunJobs(run=run.id, failed=["candidate test"]))
+    monkeypatch.setattr(release, "github", lambda: hub)
+    return receipt, hold, hub
+
+
+def test_why_version_reports_reviewed_queue_hold_and_exact_failed_ci(tmp_path, reviewed_release):
+    receipt, hold, _ = reviewed_release
+    saved = receipt.read_bytes(), hold.read_bytes()
+    result = why(tmp_path, "v0.9.55")
+    assert result.exit_code == 0
+    out = result.stdout
+    assert "v0.9.55: local reviewed release queue" in out
+    assert "release-owned hold: present" in out and "PR #962 open" in out
+    assert "candidate CI run 100001 attempt 1: failure" in out and "candidate test" in out
+    assert "sm release candidate 100001" in out and "hosted Release: queued" in out
+    assert "100002" not in out and "no release in flight" not in out
+    assert (receipt.read_bytes(), hold.read_bytes()) == saved
+
+
+def test_why_version_preserves_missing_inconsistent_and_nonmatching_release_state(tmp_path, reviewed_release):
+    receipt, hold, _ = reviewed_release
+    assert "local reviewed release queue" not in why(tmp_path, "0.9.56").stdout
+    hold.write_text("0.9.56")
+    assert "not a regular file owned by this version" in why(tmp_path, "0.9.55").stdout
+    receipt.unlink()
+    out = why(tmp_path, "0.9.55").stdout
+    assert "release receipt is missing while a snapshot hold is active" in out and "no release in flight" not in out
+    assert hold.read_text() == "0.9.56"
+
+
+def test_why_version_reports_reviewed_resume_command_on_first_attempt_green(tmp_path, reviewed_release):
+    _, _, hub = reviewed_release
+    runs = hub.runs().runs
+    runs[1].conclusion = "success"
+    hub.runs = lambda **kwargs: RunList(runs=runs)
+    assert "NEXT     sm release resume 0.9.55 --snapshot-acceptance --reviewed-queue" in why(tmp_path, "0.9.55").stdout
+
+
+def test_why_version_refuses_to_report_ci_for_a_moved_reviewed_head(tmp_path, reviewed_release, monkeypatch):
+    from steuermaschine_heinzel.native.release_lib import exact_queue
+
+    candidate = exact_queue.Candidate("0.9.55", "d" * 32, 962, "b" * 40, "c" * 40, "e" * 40, 100002)
+    monkeypatch.setattr(exact_queue, "read_candidate", lambda _version, _token: candidate)
+    out = why(tmp_path, "0.9.55").stdout
+    assert "current PR or head differs from the recorded exact candidate" in out and "candidate CI run" not in out
 
 
 def test_nothing_named_keeps_what_could_be_read(tmp_path, reads, monkeypatch):

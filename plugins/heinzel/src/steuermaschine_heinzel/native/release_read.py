@@ -13,6 +13,7 @@ import io
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import typer
 from pydantic import Field
@@ -28,6 +29,9 @@ from .. import state as statedir  # the plugin's state paths
 from .release_lib import ios
 from .release_lib.binding import assets_cache, captured, conf, core_repo, moved, release_dir, required_core_checkout, train_state_dir
 from .release_lib.names import translate, translated
+
+if TYPE_CHECKING:
+    from .release_lib.exact_queue import Candidate
 
 FIRST_ATTEMPT_RULE = ("first-attempt rule: only attempt 1 of the full candidate run counts; a rerun never makes a candidate green "
                       "(a green attempt 2 is evidence for one owner waiver of a KNOWN job, nothing else)")
@@ -124,6 +128,100 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
                          acceptance_attempt=summary["acc_attempt"], checks=CheckCounts(**summary["checks"]) if summary["checks"] else None,
                          frozen=bool(summary["frozen"]), blockers=translated(summary["blockers"]), next=text, ci_chain=chain,
                          lines=lines if line else [*lines, *chain])
+
+
+def reviewed_resume_status(version: str, status: ReleaseStatus) -> ReleaseStatus | None:
+    """Read the local reviewed route even when no separate train receipt exists."""
+    from .release_lib import exact_queue, runner
+
+    try:
+        data = runner.state()
+    except runner.Stop as error:
+        return status.model_copy(update={"lines": [f"local release state unknown: {error}", *status.ci_chain, *filter(None, [status.ios])]})
+    if data.get("version") != version or data.get("merge_route") != exact_queue.MODE or data.get("finished"):
+        return None
+
+    local = ReleaseStatus(active=True, version=version, ci_chain=status.ci_chain, ios=status.ios)
+    local.lines = [f"v{version}: local reviewed release queue (sm release resume)"]
+    resume = f"sm release resume {version} --snapshot-acceptance --reviewed-queue"
+    try:
+        events = runner.hold_events(data)
+        if data.get("drop") is not None or data.get("drop_attempt") is not None:
+            raise runner.Stop("release drop is recorded; reconcile the drop before resuming")
+        if events and events[-1]["action"] in ("pause", "pause-request"):
+            local.lines.append(f"release hold: {events[-1]['action']}")
+            local.next = resume
+        else:
+            token = data.get("freeze_token")
+            candidate = exact_queue.read_candidate(version, token) if isinstance(token, str) else None
+            local.frozen = runner.owned_hold_exists(version) if token is not None else False
+            local.lines.append(f"release-owned hold: {'present' if local.frozen else 'absent'}")
+            if not local.frozen:
+                local.next = "inspect the release receipt and hold before resuming"
+            _reviewed_pr_status(version, local, candidate, resume)
+    except (runner.Stop, exact_queue.ExactReleaseError) as error:
+        local.blockers.append(str(error))
+        local.next = "inspect the local release state before resuming"
+    local.lines.extend([*(f"BLOCKED  {reason}" for reason in local.blockers), f"NEXT     {local.next}", *local.ci_chain, *filter(None, [local.ios])])
+    return local
+
+
+def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate | None, resume: str) -> None:
+    """Read the current release PR and CI, never substituting a run from an older head."""
+    from .release_lib import exact_queue, runner
+
+    hub = github()
+    branch = f"release/v{version}"
+    rows, problem = hub.gh.try_json(["pr", "list", "-R", core_repo(), "--head", branch, "--state", "all",
+                                     "--json", "number,state,headRefOid,baseRefName,title,isCrossRepository", "-L", "20"])
+    if problem or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise runner.Stop(f"cannot read the release PR{': ' + problem if problem else ''}")
+    matches = [row for row in rows if row.get("isCrossRepository") is False
+               and row.get("baseRefName") == "main" and row.get("title") == f"chore(release): v{version}"]
+    opened = [row for row in matches if row.get("state") == "OPEN"]
+    current = opened or [row for row in matches if row.get("state") == "MERGED"]
+    if len(current) > 1:
+        raise runner.Stop("more than one release PR matches")
+    if not current:
+        if candidate:
+            raise runner.Stop("the recorded exact candidate has no matching open or merged PR")
+        local.next = local.next or f'{resume} --intro "what changed for users"'
+        return
+    pr = current[0]
+    number, head = pr.get("number"), pr.get("headRefOid")
+    if type(number) is not int or number <= 0 or not isinstance(head, str) or not exact_queue.SHA.fullmatch(head):
+        raise runner.Stop("cannot read the release PR number or exact head")
+    if candidate and (candidate.pr, candidate.head) != (number, head):
+        raise runner.Stop("the current PR or head differs from the recorded exact candidate")
+    local.pull_request = number
+    local.lines.append(f"PR #{number} {pr['state'].lower()} at {head[:9]}")
+    if pr["state"] == "MERGED":
+        if not candidate:
+            raise runner.Stop("the merged release PR has no exact candidate receipt")
+        local.next = resume
+        return
+
+    listed = hub.runs(commit=head, branch=branch, limit=30) if not candidate else None
+    if listed and is_unknown(listed.state):
+        raise runner.Stop(f"candidate CI {listed.state}")
+    runs = listed.runs if listed else [hub.run(str(candidate.run))]
+    run = next((run for run in sorted(runs, key=lambda row: row.created, reverse=True)
+                if run.head == head and run.branch == branch and run.event == "pull_request" and run.workflow == "CI"), None)
+    if not run:
+        local.lines.append("candidate CI: no matching run verified")
+        local.next = local.next or f"sm why {number} to inspect candidate CI"
+        return
+    local.candidate_ci = run.conclusion or run.status
+    local.lines.append(f"candidate CI run {run.id} attempt {run.attempt}: {local.candidate_ci}")
+    if run.status == "completed" and (run.conclusion != "success" or run.attempt != 1):
+        jobs = hub.jobs(run.id)
+        if jobs.failed or jobs.cancelled:
+            local.lines.append("candidate jobs failed or cancelled: " + ", ".join([*jobs.failed, *jobs.cancelled]))
+        local.next = f"sm release candidate {run.id} to diagnose the exact run"
+    elif run.status == "completed":
+        local.next = local.next or resume
+    else:
+        local.next = local.next or f"sm why {run.id} to check candidate CI"
 
 
 # ----------------------------------------------------------------------------- release candidate
