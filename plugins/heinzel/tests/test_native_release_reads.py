@@ -126,32 +126,54 @@ def test_status_keeps_failed_train_evidence_when_local_receipt_disagrees(rt, gh,
     assert any("candidate CI failed:" in blocker and "Coverage" in blocker for blocker in status.blockers)
     assert any(warning in blocker for blocker in status.blockers)
     text = invoke(rt, ["release", "status"]).stdout
-    assert "RELEASE v0.9.36  PR #705" in text and "candidate CI failed:" in text and warning in text
+    assert "RELEASE v0.9.36 PR #705" in text and "candidate CI failed:" in text and warning in text
     line = invoke(rt, ["release", "status", "--line"]).stdout
-    assert len(line.splitlines()) == 1 and "v0.9.36 PR #705" in line and "CI failure" in line and warning in line
-    assert "resume 0.9.35" not in text + line and gh.writes() == []
+    assert len(line.splitlines()) == 1 and "v0.9.36 PR #705" in line and "candidate CI: failure" in line and warning in line
+    assert status.next.startswith("inspect") and status.next in text and status.next in line
+    assert "resume 0.9.35" not in text + line and "merges when checks are green" not in text + line and gh.writes() == []
 
 
-def test_status_adds_the_matching_reviewed_pin_to_the_active_train(rt, gh, monkeypatch):
-    in_flight(rt, gh)
+@pytest.mark.parametrize(("pr", "train_ci", "exact_ci"), [
+    (705, "failure", "in_progress"),
+    (705, "success", "failure"),
+    (706, "success", "failure"),
+])
+def test_status_reconciles_reviewed_pin_and_train(rt, gh, monkeypatch, pr, train_ci, exact_ci):
+    in_flight(rt, gh, ci=train_ci)
     monkeypatch.setattr(area.statedir, "root", lambda: rt.home)
     token, head = "d" * 32, "a" * 40
     (rt.home / "release-holds").mkdir()
     (rt.home / "release-holds" / token).write_text("0.9.36")
     (rt.home / "release.json").write_text(json.dumps({
         "version": "0.9.36", "merge_route": "reviewed-release-queue", "freeze_token": token,
-        "release_pr_opened": {"pr": 705, "head": head, "at": "2026-11-12T01:00:00Z"},
+        "release_pr_opened": {"pr": pr, "head": head, "at": "2026-11-12T01:00:00Z"},
     }))
-    gh.on("headRefOid", [{"number": 705, "headRefOid": head, "state": "OPEN", "baseRefName": "main",
+    gh.on("headRefOid", [{"number": pr, "headRefOid": head, "state": "OPEN", "baseRefName": "main",
                           "title": "chore(release): v0.9.36", "isCrossRepository": False}])
-    gh.on("actions/runs?", {"workflow_runs": [run_row(run_id=903, status="in_progress", conclusion="")
+    gh.on("actions/runs?", {"workflow_runs": [run_row(run_id=903, status="completed" if exact_ci == "failure" else exact_ci,
+                                                      conclusion="failure" if exact_ci == "failure" else "")
                                                | {"head_branch": "release/v0.9.36"}]})
 
     out, status = doc(rt, area.ReleaseStatus, "release", "status")
-    assert out.exit_code == 0 and status.pull_request == 705 and status.candidate_ci == "failure"
-    assert f"PR #705 open at {head}" in status.lines
-    assert "candidate CI run 903 attempt 1: in_progress" in status.lines
-    assert "candidate CI failed:" in status.blockers[0] and gh.writes() == []
+    assert out.exit_code == 0 and status.pull_request == 705
+    text = invoke(rt, ["release", "status"]).stdout
+    line = invoke(rt, ["release", "status", "--line"]).stdout
+    assert len(line.splitlines()) == 1 and status.next in text and status.next in line and gh.writes() == []
+    assert "merges when checks are green" not in text + line
+    if pr != 705:
+        assert status.candidate_ci == "unknown" and status.next.startswith("inspect")
+        assert any("PR #706 conflicts with active train PR #705" in blocker for blocker in status.blockers)
+        assert "candidate CI run 903" not in text + line
+    else:
+        exact_run = f"candidate CI run 903 attempt 1: {exact_ci}"
+        assert status.candidate_ci == exact_ci and exact_run in status.lines
+        assert exact_run in text and exact_run in line and f"PR #705 open at {head}" in status.lines
+        if train_ci == "failure":
+            assert status.next.startswith("sm why 903")
+            assert any("train reported: candidate CI failed:" in blocker for blocker in status.blockers)
+        else:
+            assert status.next.startswith("sm release candidate 903")
+            assert any("run 903 did not pass" in blocker for blocker in status.blockers)
 
 
 def test_status_after_the_tag_shows_the_tail_stages_not_pr_none(rt, gh, monkeypatch):
