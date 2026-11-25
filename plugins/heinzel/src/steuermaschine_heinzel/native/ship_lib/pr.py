@@ -36,7 +36,10 @@ from pathlib import Path
 
 from steuermaschine.engine import Refuse
 
+from ... import dropped_release
+from ... import state as statedir
 from .. import pr_owned
+from ..queue_lib import hzlib
 from . import deps, push_gate, repos
 from .deps import Done
 
@@ -102,6 +105,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             origin = slug(need(git("remote", "get-url", "origin"), "the worktree has no remote origin", 2))
             if origin != repo.lower():
                 raise Stop(2, f"the worktree's origin is not {repo}, the repository the PR would be opened on; nothing was pushed (setting repo, or the right worktree)")
+            if repo.lower() == hzlib.CORE.lower() and (retired := dropped_release.dropped_heads(statedir.root()).get(head)):
+                raise Stop(1, retired.reason())
             if repos.queued(repo):
                 try:
                     repos.pr_key(repo, 1)  # refuse before publishing if the ship step cannot name this repository

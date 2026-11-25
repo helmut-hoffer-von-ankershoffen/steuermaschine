@@ -19,6 +19,7 @@ from steuermaschine.github.client import Gh
 from steuermaschine.github.forge import GitHub
 from steuermaschine.hashing import canonical_sha256
 
+from ... import dropped_release
 from .. import updater_hold
 from ..queue_lib import core_facts, hzlib
 from . import legacy
@@ -301,8 +302,12 @@ def probe_pipelines(w: World) -> list[Any]:
     out = []
     days = float((getattr(w, "settings", None) or {}).get("go_history_days") or HISTORY_DAYS)
     now = w.now() if hasattr(w, "now") else None
+    root = getattr(w, "state_dir", None)
+    retired = dropped_release.dropped_heads(root) if root is not None else {}
     for state in w.runs:
         if not isinstance(state, dict) or state.get("status") in OPEN or from_deleted_admission(state) or (now is not None and is_history(state, now, days)):
+            continue
+        if state.get("pipeline") == "head.admit" and state.get("key") in retired:
             continue
         row = {k: state.get(k) for k in ("pipeline", "key", "label", "arg", "status", "phase", "next", "waiting_on", "trap", "running", "pid", "review", "fingerprint")}
         row["external_done"] = any(v.get("status") == "done" and k in ("apply", "pr", "queue", "admit apply", "resume") for k, v in (state.get("steps") or {}).items())

@@ -27,6 +27,9 @@ from typing import Any
 
 from steuermaschine.engine import Refuse
 
+from ... import dropped_release
+from ... import state as statedir
+from ..queue_lib import hzlib
 from . import repos
 
 TITLE_MAX = 72
@@ -116,6 +119,10 @@ def prepare(commands: Any, worktree: str, given: dict[str, str], *, known: dict[
         if not plan.repo:
             problems.append(f"the origin of this worktree ({url.rsplit('/', 1)[-1].removesuffix('.git')}) is none of the repositories sm ships "
                             f"({', '.join(sorted({*repos.shippable(), *([configured] if configured else [])}))}); run it in a worktree of one of them")
+    if plan.repo.lower() == hzlib.CORE.lower() and (retired := dropped_release.dropped_heads(statedir.root())):
+        rc, head = git(commands, worktree, "rev-parse", "HEAD")
+        if rc == 0 and head in retired:
+            raise Refuse(retired[head].reason(), "sm queue list")
     rc, branch = git(commands, worktree, "rev-parse", "--abbrev-ref", "HEAD")
     plan.branch = branch if rc == 0 else ""
     if rc == 0 and branch in NOT_WORK:
