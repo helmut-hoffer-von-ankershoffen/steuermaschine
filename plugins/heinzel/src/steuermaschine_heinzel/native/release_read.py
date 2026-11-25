@@ -111,15 +111,14 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
     chain = chain_status(github().gh)
     ios_dir = statedir.dashboard_dir(conf())
     tests = "; ".join(filter(None, [ios.summary(ios.latest_receipt(ios_dir)), ios.superseded_line(ios_dir)]))
-    fallback = ReleaseStatus(active=False, ci_chain=chain, ios=tests)
-    if reviewed := reviewed_resume_status(None, fallback):
-        if line:
-            details = [text for text in reviewed.lines if text not in chain and text != tests]
-            reviewed.lines = ["; ".join(details)]
-        return reviewed
-
     running = any(" in_progress" in text or " queued" in text or " waiting" in text for text in chain[:1])
     if not summary.get("active"):
+        fallback = ReleaseStatus(active=running, ci_chain=chain, ios=tests)
+        if reviewed := reviewed_resume_status(None, fallback):
+            if line:
+                details = [text for text in reviewed.lines if text not in chain and text != tests]
+                reviewed.lines = ["; ".join(details)]
+            return reviewed
         if line:
             return ReleaseStatus(active=running, ci_chain=chain, ios=tests, lines=chain[:1] if running else [])
         return ReleaseStatus(active=running, ci_chain=chain, ios=tests, lines=[status.render(summary), *chain, *filter(None, [tests])])
@@ -131,26 +130,41 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
                  f"#{summary['acc_attempt']}, freeze {'on' if summary['frozen'] else 'off'}; {text}"]
     else:
         lines = [*translated(status.render(summary).splitlines()), *filter(None, [tests])]
-    return ReleaseStatus(active=True, ios=tests, version=str(summary["version"]), pull_request=summary["pr"], phase=str(summary["phase"] or ""),
-                         age_minutes=summary["age_min"], candidate_ci=str(summary["ci"] or ""), acceptance=str(summary["acc"] or ""),
-                         acceptance_attempt=summary["acc_attempt"], checks=CheckCounts(**summary["checks"]) if summary["checks"] else None,
-                         frozen=bool(summary["frozen"]), blockers=translated(summary["blockers"]), next=text, ci_chain=chain,
-                         lines=lines if line else [*lines, *chain])
+    train_status = ReleaseStatus(active=True, ios=tests, version=str(summary["version"]), pull_request=summary["pr"], phase=str(summary["phase"] or ""),
+                                 age_minutes=summary["age_min"], candidate_ci=str(summary["ci"] or ""), acceptance=str(summary["acc"] or ""),
+                                 acceptance_attempt=summary["acc_attempt"], checks=CheckCounts(**summary["checks"]) if summary["checks"] else None,
+                                 frozen=bool(summary["frozen"]), blockers=translated(summary["blockers"]), next=text, ci_chain=chain,
+                                 lines=lines if line else [*lines, *chain])
+    return reviewed_resume_status(None, train_status, line=line) or train_status
 
 
-def reviewed_resume_status(version: str | None, status: ReleaseStatus) -> ReleaseStatus | None:
-    """Read the local reviewed route even when no separate train receipt exists."""
+def _with_reviewed_evidence(status: ReleaseStatus, line: bool, details: list[str], blockers: list[str]) -> ReleaseStatus:
+    extra = [*details, *(f"BLOCKED  {reason}" for reason in blockers)]
+    lines = ["; ".join([*status.lines, *extra])] if line else [*status.lines, *extra]
+    return status.model_copy(update={"lines": lines, "blockers": [*status.blockers, *blockers]})
+
+
+def reviewed_resume_status(version: str | None, status: ReleaseStatus, *, line: bool = False) -> ReleaseStatus | None:
+    """Read the local reviewed route and preserve a known active train."""
     from .release_lib import exact_queue, runner
 
     try:
         data = runner.state()
     except runner.Stop as error:
-        return status.model_copy(update={"lines": [f"local release state unknown: {error}", *status.ci_chain, *filter(None, [status.ios])]})
+        warning = f"local release state unknown: {error}"
+        if status.version:
+            return _with_reviewed_evidence(status, line, [], [warning])
+        return status.model_copy(update={"lines": [warning, *status.ci_chain, *filter(None, [status.ios])]})
     active_version = data.get("version")
     if data.get("merge_route") != exact_queue.MODE or data.get("finished") or (version is not None and active_version != version):
         return None
     if not isinstance(active_version, str) or not VERSION.fullmatch(active_version):
+        if status.version:
+            return _with_reviewed_evidence(status, line, [], ["local reviewed release state has no valid version"])
         return status.model_copy(update={"lines": ["local reviewed release state has no valid version", *status.ci_chain]})
+    if status.version and status.version != active_version:
+        warning = f"local reviewed release v{active_version} conflicts with active train v{status.version}"
+        return _with_reviewed_evidence(status, line, [], [warning])
     version = active_version
 
     local = ReleaseStatus(active=True, version=version, phase=REVIEWED_PHASE, ci_chain=status.ci_chain, ios=status.ios)
@@ -178,6 +192,11 @@ def reviewed_resume_status(version: str | None, status: ReleaseStatus) -> Releas
     except (runner.Stop, exact_queue.ExactReleaseError) as error:
         local.blockers.append(str(error))
         local.next = "inspect the local release state before resuming"
+    if status.version:
+        if local.pull_request is not None and status.pull_request is not None and local.pull_request != status.pull_request:
+            warning = f"local reviewed PR #{local.pull_request} conflicts with active train PR #{status.pull_request}"
+            return _with_reviewed_evidence(status, line, [], [warning])
+        return _with_reviewed_evidence(status, line, local.lines, local.blockers)
     local.lines.extend([*(f"BLOCKED  {reason}" for reason in local.blockers), f"NEXT     {local.next}", *local.ci_chain, *filter(None, [local.ios])])
     return local
 
