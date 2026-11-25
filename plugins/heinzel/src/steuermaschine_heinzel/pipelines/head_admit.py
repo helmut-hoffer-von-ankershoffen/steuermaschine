@@ -23,6 +23,7 @@ from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subje
 from steuermaschine.github import Gh
 from steuermaschine.native import unit
 
+from .. import dropped_release
 from .. import state as statedir
 from ..native import protected
 from .common import need, ok, run
@@ -49,6 +50,8 @@ def anchor() -> None:
 
 def identify(providers: Any, settings: dict[str, Any], worktree: str) -> Subject:
     subject = identify_head(providers, settings, worktree)
+    if retired := dropped_release.dropped_heads(statedir.root()).get(subject.key):
+        raise Refuse(retired.reason(), "sm queue list")
     subject.fingerprint = {"head": subject.key}
     return subject
 
