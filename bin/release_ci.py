@@ -36,11 +36,13 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import hashlib
 import json
 import math
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -55,6 +57,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import promote_verdict as pv
+from follower_install import environment_digest
 
 CONTEXT = "Gate review"
 BOT = "github-actions[bot]"
@@ -65,6 +68,7 @@ RELEASE_TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9
 RELEASE_COMMIT = re.compile(r"[0-9a-f]{40}")
 ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*")
 ASSET_DIGEST = re.compile(r"[0-9a-f]{64}")
+CANARY_VERIFIER = Path(__file__).resolve().with_name("follower_install.py").read_bytes()
 REPO = os.environ.get("SM_RELEASE_REPO", "helmut-hoffer-von-ankershoffen/steuermaschine")
 LOOPS = re.compile(r"steuermaschine-stable|\.local/bin/sm<|/sm</string>")
 Run = Callable[..., str]
@@ -336,10 +340,12 @@ def loops(home: Path) -> list[str]:
 
 SWITCH = r"""
 set -u
+export PYTHONDONTWRITEBYTECODE=1
 . "$LIB"
 mark_switch_pending || echo "follow: (the switch-pending file could not be written)" >&2
 trap clear_switch_pending EXIT
 wait_idle 1800 15 >/dev/null || { echo "follow: an admission or release step still runs after 30 min" >&2; exit 75; }
+"$VERIFIER_PYTHON" -I "$STABLE/bin/verify_canary.py" "$REL" "$SEAL" || { echo "follow: canary environment changed before the switch" >&2; exit 1; }
 live=""; [ -x "$STABLE/current/venv/bin/steuermaschine" ] && live="$(cd "$STABLE/current" && pwd -P)"
 migrate_state_to "$REL/venv/bin/steuermaschine" "$REL/user-config.toml" "${live:+$live/venv/bin/steuermaschine}" "${live:+$live/user-config.toml}" >&2 || exit 1
 install_launcher "$STABLE" || exit 1
@@ -368,7 +374,7 @@ def live_release(stable: Path) -> dict[str, str]:
 def smoke(rel: Path, run: Run = sh) -> None:
     """The installed pair answers from its own directory, with the heinzel plugin loaded under the migrated config."""
     exe = str(rel / "venv" / "bin" / "steuermaschine")
-    env = {**os.environ, "STEUERMASCHINE_USER_CONFIG": str(rel / "user-config.toml")}
+    env = {**os.environ, "STEUERMASCHINE_USER_CONFIG": str(rel / "user-config.toml"), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("STEUERMASCHINE_PINNED", None)
     with tempfile.TemporaryDirectory() as empty:
         for args, want in ((["--help"], "Commands, in the order of a working day"), (["self", "config"], "plugin: heinzel (loaded)"),
@@ -377,7 +383,7 @@ def smoke(rel: Path, run: Run = sh) -> None:
             if done.returncode != 0 or want not in done.stdout + done.stderr:
                 raise Refused(f"smoke: sm {' '.join(args)} exited {done.returncode} without {want!r}: {(done.stdout + done.stderr).strip()[-200:]}")
     code = f"import sys, steuermaschine, steuermaschine_heinzel; sys.exit(any(not m.__file__.startswith({str(rel) + '/'!r}) for m in (steuermaschine, steuermaschine_heinzel)))"
-    if subprocess.run([str(rel / "venv" / "bin" / "python"), "-c", code], check=False, timeout=120).returncode:
+    if subprocess.run([str(rel / "venv" / "bin" / "python"), "-B", "-c", code], check=False, timeout=120).returncode:
         raise Refused(f"smoke: the release in {rel} imports code from outside its own directory")
 
 
@@ -462,9 +468,77 @@ def verify_installed_release(rel: Path, expected: dict[str, Any], run: Run) -> N
         raise Refused(f"{rel.name}: installed release is incomplete or unreadable") from exc
 
 
+def install_seal(rel: Path, expected: dict[str, Any]) -> str:
+    try:
+        seal = rel / "install.json"
+        if not stat.S_ISREG(seal.lstat().st_mode):
+            raise ValueError
+        data = json.loads(seal.read_text(encoding="utf-8"))
+        digest = environment_digest(rel)
+        if data != {"release": expected, "environment": digest}:
+            raise ValueError
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise Refused(f"{rel.name}: installed environment differs from its verified installation seal") from exc
+    return digest
+
+
+def preserve_install(stable: Path, rel: Path) -> None:
+    if any((stable / name).resolve() == rel for name in ("current", "previous", "canary")):
+        raise Refused(f"{rel.name}: cannot rebuild an install referenced by a release pointer")
+    saved = Path(tempfile.mkdtemp(dir=rel.parent, prefix=f".preserved-{rel.name}-"))
+    rel.rename(saved / rel.name)  # this saved environment is never run from its new location
+
+
+def write_release_record(path: Path, data: dict[str, Any]) -> None:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}-", delete=False) as stream:
+        stream.write(json.dumps(data) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    try:
+        os.replace(stream.name, path)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
+
+
+def prepare_install(stable: Path, rel: Path, expected: dict[str, Any], run: Run) -> str | None:
+    """Reuse sealed installs or claim a fresh final path before running any installation steps."""
+    manifest, attempt = rel / "release.json", rel / "install-in-progress.json"
+    if rel.exists():
+        if manifest.exists() or manifest.is_symlink():
+            verify_installed_release(rel, expected, run)
+            seal = rel / "install.json"
+            if seal.exists() or seal.is_symlink():
+                return install_seal(rel, expected)
+        else:
+            try:
+                if not stat.S_ISREG(attempt.lstat().st_mode) or json.loads(attempt.read_text(encoding="utf-8")) != expected:
+                    raise ValueError
+            except (OSError, ValueError) as exc:
+                raise Refused(f"{rel.name}: incomplete directory has no matching follower installation record") from exc
+        preserve_install(stable, rel)
+    rel.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=rel.parent, prefix=".stage-install-") as tmp:
+        stage = Path(tmp) / rel.name
+        stage.mkdir()
+        write_release_record(stage / attempt.name, expected)
+        stage.rename(rel)  # the environment is built at its final path, so its launcher stays valid
+    return None
+
+
 def follow(stable: Path, clone: Path, home: Path, run: Run = sh, api_get: Callable[[str], object] | None = None,
            pypi: Callable[[str, str], list[dict[str, str]] | None] = pypi_files,
            fetch: Callable[[str, Path], None] | None = None, now: float | None = None) -> str:
+    stable.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(stable / "follower.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Wait("a follower pass is already running") from exc
+        return follow_once(stable, clone, home, run, api_get, pypi, fetch, now)
+
+
+def follow_once(stable: Path, clone: Path, home: Path, run: Run, api_get: Callable[[str], object] | None,
+                pypi: Callable[[str, str], list[dict[str, str]] | None], fetch: Callable[[str, Path], None] | None, now: float | None) -> str:
     """Install the Latest release (marked Latest only after its clean-container acceptance) as a user installs it: the
     PyPI wheels of steuermaschine and steuermaschine-heinzel at that version, each equal by sha256 to the GitHub
     release's asset, into STABLE/releases/vX beside the live one; smoke; make it the canary for one tick (canary_tick swaps
@@ -488,9 +562,10 @@ def follow(stable: Path, clone: Path, home: Path, run: Run = sh, api_get: Callab
     require_forward(stable, clone, live, tag, commit)
     meta, wheels = release_evidence(tag, commit, clone, get, run, pypi)
     rel = release_path(stable, tag)
-    if not rel.exists():
+    seal = prepare_install(stable, rel, meta, run)
+    if seal is None:
         run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)  # install helpers from the verified release
-        (rel / "wheels").mkdir(parents=True)
+        (rel / "wheels").mkdir()
         for w in wheels:
             target = rel / "wheels" / w["filename"]
             (fetch or download)(w["url"], target)
@@ -505,9 +580,12 @@ def follow(stable: Path, clone: Path, home: Path, run: Run = sh, api_get: Callab
         run(str(rel / "venv" / "bin" / "python"), str(clone / "bin" / "migrate_config.py"), str(source),
             str(home / ".config" / "steuermaschine" / "migrate-values.toml"), str(rel / "user-config.toml"))
         smoke(rel, run)
-        (rel / "release.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+        seal = environment_digest(rel)
+        write_release_record(rel / "install.json", {"release": meta, "environment": seal})
+        write_release_record(rel / "release.json", meta)
+        (rel / "install-in-progress.json").unlink()
     verify_installed_release(rel, meta, run)
-    start_canary(stable, rel, tag, meta, at)
+    start_canary(stable, rel, tag, meta, seal, at)
     return (f"{tag} ({commit[:12]}) is the canary: the follower's probe and {stable / 'bin' / 'sm-canary'} use it for one tick "
             f"({CANARY_SECONDS}s); builders stay on {live['name'] or 'the live release'}")
 
@@ -594,6 +672,8 @@ expected="$root/releases/@CANARY_TAG@"
 rel="$(cd "$root/canary" 2>/dev/null && pwd -P)" || rel=""
 [ "$rel" = "$expected" ] && [ ! -L "$rel/venv" ] && [ ! -L "$rel/venv/bin" ] &&
     [ -x "$rel/venv/bin/steuermaschine" ] && [ ! -L "$rel/venv/bin/steuermaschine" ] || exec "$root/bin/sm" "$@"
+@VERIFIER_PYTHON@ -I "$root/bin/verify_canary.py" "$rel" "@CANARY_SEAL@" || exec "$root/bin/sm" "$@"
+export PYTHONDONTWRITEBYTECODE=1
 export STEUERMASCHINE_PINNED="$rel"
 if [ -f "$rel/user-config.toml" ]; then export STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml"; fi
 export STEUERMASCHINE_RELEASE="$root/current"
@@ -601,22 +681,21 @@ exec "$rel/venv/bin/steuermaschine" "$@"
 """
 
 
-def start_canary(stable: Path, rel: Path, tag: str, release: dict[str, Any], at: float) -> None:
+def start_canary(stable: Path, rel: Path, tag: str, release: dict[str, Any], seal: str, at: float) -> None:
     """STABLE/canary -> releases/vX and STABLE/bin/sm-canary, the coordinator's way to it. `current` and `bin/sm` (every
     builder's launcher) are untouched: the new release's launcher is installed only by the swap."""
     if not RELEASE_TAG.fullmatch(tag) or rel.name != tag:
         raise Refused("canary requires an exact release directory and tag")
     (stable / "bin").mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=stable / "bin", prefix=".verify-canary-", delete=False) as verifier:
+        verifier.write(CANARY_VERIFIER)
+    os.replace(verifier.name, stable / "bin" / "verify_canary.py")
     tmp = stable / "bin" / f".sm-canary.{os.getpid()}"
-    tmp.write_text(CANARY_LAUNCHER.replace("@CANARY_TAG@", tag), encoding="utf-8")
+    launcher = CANARY_LAUNCHER.replace("@CANARY_TAG@", tag).replace("@CANARY_SEAL@", seal).replace("@VERIFIER_PYTHON@", shlex.quote(sys.executable))
+    tmp.write_text(launcher, encoding="utf-8")
     tmp.chmod(0o755)
     os.replace(tmp, stable / "bin" / "sm-canary")
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=stable, prefix=".canary-state-", delete=False) as stream:
-        stream.write(json.dumps({"tag": tag, "release": release, "since": int(at), "at": now_stamp(at)}) + "\n")
-    try:
-        os.replace(stream.name, stable / "canary.json")
-    finally:
-        Path(stream.name).unlink(missing_ok=True)
+    write_release_record(stable / "canary.json", {"tag": tag, "release": release, "environment": seal, "since": int(at), "at": now_stamp(at)})
     point(stable, "canary", f"releases/{rel.name}")
 
 
@@ -674,12 +753,14 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
     commit = follower_commit(tag, clone, run)
     expected, _ = release_evidence(tag, commit, clone, get, run, pypi)
     verify_installed_release(rel, expected, run)
-    if "release" not in meta:
+    if "release" not in meta or "environment" not in meta:
         point(stable, "canary", None)
         (stable / "canary.json").unlink()
         return f"{tag}: canary has no pinned release evidence; its tick will restart"
     if meta["release"] != expected:
         raise Refused(f"{tag}: canary release evidence changed since staging")
+    if install_seal(rel, expected) != meta["environment"]:
+        raise Refused(f"{tag}: canary installed environment changed since staging")
     live = live_release(stable)
     if live["name"] == tag and (stable / "current").resolve() == rel:
         point(stable, "canary", None)
@@ -703,7 +784,8 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
     if held := core_window(home, at):
         return f"{tag} passed its canary tick; the swap waits: {held}"
     run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)
-    done = subprocess.run(["bash", "-c", SWITCH], check=False, env=lib_env(clone, stable, home, REL=str(rel), ID=rel.name))
+    done = subprocess.run(["bash", "-c", SWITCH], check=False,
+                          env=lib_env(clone, stable, home, REL=str(rel), ID=rel.name, VERIFIER_PYTHON=sys.executable, SEAL=meta["environment"]))
     if done.returncode == 75:
         raise Wait(f"{tag}: a write step still runs; the next run swaps")
     if done.returncode != 0:

@@ -265,6 +265,9 @@ def fake_run(calls, smoke=FAKE_SM):
             return ""
         if cmd[:3] == ("uv", "pip", "install"):
             calls.append(cmd)
+            site = Path(cmd[cmd.index("--python") + 1]).parent.parent / "lib" / "site-packages" / "steuermaschine"
+            site.mkdir(parents=True)
+            (site / "__init__.py").write_text("# installed package fixture\n")
             return ""
         if cmd[0].endswith("/venv/bin/python"):
             calls.append(cmd)
@@ -600,7 +603,8 @@ def test_a_verified_existing_install_can_be_reused_without_fetching_or_installin
     assert os.readlink(stable / "canary") == "releases/v0.0.3"
 
 
-@pytest.mark.parametrize("field", ["version", "commit", "pr", "reviewer", "wheels", "retained-wheel", "missing-manifest"])
+@pytest.mark.parametrize("field", ["version", "commit", "pr", "reviewer", "wheels", "retained-wheel", "missing-manifest",
+                                   "installed-module", "installed-launcher"])
 def test_a_corrupt_existing_install_is_never_reused(follower, monkeypatch, field):
     stable, clone, home, _ = follower
     get = to_canary(follower, [])
@@ -611,15 +615,64 @@ def test_a_corrupt_existing_install_is_never_reused(follower, monkeypatch, field
         (rel / "wheels" / wheel_name("steuermaschine")).write_bytes(b"replaced wheel")
     elif field == "missing-manifest":
         manifest.unlink()
+    elif field == "installed-module":
+        (rel / "venv" / "lib" / "site-packages" / "steuermaschine" / "__init__.py").write_text("# replacement\n")
+    elif field == "installed-launcher":
+        (rel / "venv" / "bin" / "steuermaschine").write_text("#!/bin/sh\nexit 0\n")
     else:
         meta = json.loads(manifest.read_text())
         meta[field] = "mismatch"
         manifest.write_text(json.dumps(meta))
     monkeypatch.setattr(rc, "smoke", lambda *_: pytest.fail("ran unverified install"))
     calls: list = []
-    with pytest.raises(rc.Refused, match=r"manifest|retained wheel|incomplete"):
+    with pytest.raises(rc.Refused, match=r"manifest|retained wheel|incomplete|installation seal"):
         rc.follow(stable, clone, home, fake_run(calls), get, fake_pypi(), now=T0 + 1)
     assert not (stable / "canary").is_symlink() and not calls and rel.is_dir()
+
+
+@pytest.mark.parametrize("stage", ["download", "venv"])
+def test_a_follower_owned_partial_install_can_retry_in_the_final_path(follower, stage):
+    stable, clone, home, commit = follower
+    get = fake_api(commit, repo=clone, releases=release_assets())
+    calls: list = []
+    run = fake_run(calls)
+    fetch = fetcher()
+
+    def interrupted_fetch(url, path):
+        fetch(url, path)
+        if stage == "download":
+            raise rc.Refused("interrupted download")
+
+    def interrupted_run(*cmd, **kwargs):
+        result = run(*cmd, **kwargs)
+        if stage == "venv" and cmd[:2] == ("uv", "venv"):
+            raise rc.Refused("interrupted venv creation")
+        return result
+
+    with pytest.raises(rc.Refused, match="interrupted"):
+        rc.follow(stable, clone, home, interrupted_run, get, fake_pypi(), interrupted_fetch, now=T0)
+    rel = stable / "releases" / "v0.0.3"
+    assert (rel / "install-in-progress.json").is_file() and not (rel / "release.json").exists()
+    assert not (stable / "canary").is_symlink()
+    assert "is the canary" in rc.follow(stable, clone, home, run, get, fake_pypi(), fetch, now=T0 + 1)
+    assert (rel / "install.json").is_file() and not (rel / "install-in-progress.json").exists()
+    [preserved] = list(rel.parent.glob(".preserved-v0.0.3-*/v0.0.3"))
+    assert (preserved / "install-in-progress.json").is_file()
+    assert all(str(rel / "venv") in cmd for cmd in calls if cmd[:2] == ("uv", "venv"))
+
+
+def test_legacy_cached_install_is_preserved_and_rebuilt_without_executing_it(follower):
+    stable, clone, home, _ = follower
+    get = to_canary(follower, [])
+    (stable / "canary").unlink()
+    old = stable / "releases" / "v0.0.3"
+    (old / "install.json").unlink()
+    original = old / "venv" / "bin" / "steuermaschine"
+    original.write_text("#!/bin/sh\nexit 99\n")
+    assert "is the canary" in rc.follow(stable, clone, home, fake_run([]), get, fake_pypi(), fetcher(), now=T0 + 1)
+    [preserved] = list(old.parent.glob(".preserved-v0.0.3-*/v0.0.3"))
+    assert (preserved / "venv" / "bin" / "steuermaschine").read_text().endswith("exit 99\n")
+    assert (old / "venv" / "bin" / "steuermaschine").read_text() == FAKE_SM
 
 
 @pytest.mark.parametrize("case", ["sibling", "directory-symlink", "manifest-symlink", "tag-moved", "asset-changed", "stored-tag",
@@ -702,14 +755,47 @@ def test_an_exit_70_of_the_canary_rejects_it_and_builders_never_leave_the_live_r
     assert rc.main.__module__ and not [c for c in calls if c[0] == "launchctl"]
 
 
-def test_a_red_probe_of_the_canary_rejects_it(follower):
+def test_a_replaced_canary_launcher_is_refused_before_its_probe(follower, monkeypatch):
     stable, clone, home, _cand = follower
     calls: list = []
     api_get = to_canary(follower, calls)
     bad = stable / "releases" / "v0.0.3" / "venv" / "bin" / "steuermaschine"
     bad.write_text(FAKE_SM.replace("plugin: heinzel (loaded)", "plugin: None"))
-    with pytest.raises(rc.Alarm, match="REJECTED by its canary tick: smoke: sm self config"):
+    monkeypatch.setattr(rc, "smoke", lambda *_: pytest.fail("executed replaced launcher"))
+    with pytest.raises(rc.Refused, match="installation seal"):
         rc.follow(stable, clone, home, fake_run(calls), api_get, fake_pypi(), fetcher(), now=T0 + 300)
+    assert not [cmd for cmd in calls if cmd[:3] == ("gh", "release", "edit")]
+
+
+def test_a_red_probe_of_an_intact_canary_rejects_it(follower, monkeypatch):
+    stable, clone, home, _ = follower
+    calls: list = []
+    get = to_canary(follower, calls)
+
+    def red_probe(*_):
+        raise rc.Refused("smoke: sm self config failed")
+
+    monkeypatch.setattr(rc, "smoke", red_probe)
+    with pytest.raises(rc.Alarm, match="REJECTED by its canary tick"):
+        rc.follow(stable, clone, home, fake_run(calls), get, fake_pypi(), now=T0 + 300)
+    assert not (stable / "canary").is_symlink()
+    assert any(cmd[:3] == ("gh", "release", "edit") for cmd in calls)
+
+
+def test_the_switch_rechecks_installed_bytes_after_waiting_for_idle(follower):
+    stable, clone, home, _ = follower
+    library = clone / "bin" / "promote_lib.sh"
+    with library.open("a") as stream:
+        stream.write('wait_idle() { printf replacement >> "$REL/venv/bin/steuermaschine"; }\n')
+    git(clone, "commit", "-q", "-am", "chore: switch wait fixture")
+    git(clone, "tag", "-f", "v0.0.3")
+    get = fake_api(git(clone, "rev-parse", "HEAD"), repo=clone, releases=release_assets())
+    run = fake_run([])
+    assert "is the canary" in rc.follow(stable, clone, home, run, get, fake_pypi(), fetcher(), now=T0)
+    current = os.readlink(stable / "current")
+    with pytest.raises(rc.Refused, match=r"swap to v0\.0\.3 failed"):
+        rc.follow(stable, clone, home, run, get, fake_pypi(), now=T0 + 300)
+    assert os.readlink(stable / "current") == current
 
 
 def test_no_swap_between_a_core_cut_and_its_live_ok(follower, monkeypatch):
