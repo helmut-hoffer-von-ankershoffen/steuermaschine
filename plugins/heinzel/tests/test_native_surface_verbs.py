@@ -135,6 +135,21 @@ def test_why_version_refuses_to_report_ci_for_a_moved_reviewed_head(tmp_path, re
     assert "current PR or head differs from the recorded exact candidate" in out and "candidate CI run" not in out
 
 
+def test_why_version_uses_opened_pr_pin_and_accepts_the_ci_run_name(tmp_path, reviewed_release):
+    receipt, _, hub = reviewed_release
+    data = json.loads(receipt.read_text())
+    run = hub.runs().runs[1]
+    run.workflow = f"CI {'c' * 40}"
+    data["release_pr_opened"] = {"pr": 962, "head": run.head, "at": "2026-11-25T14:00:00Z"}
+    receipt.write_text(json.dumps(data))
+    assert "candidate CI run 100001 attempt 1: failure" in why(tmp_path, "0.9.55").stdout
+
+    data["release_pr_opened"]["pr"] = 964
+    receipt.write_text(json.dumps(data))
+    out = why(tmp_path, "0.9.55").stdout
+    assert "differs from the recorded release PR pin" in out and "candidate CI run" not in out
+
+
 def test_nothing_named_keeps_what_could_be_read(tmp_path, reads, monkeypatch):
     monkeypatch.setattr(why_subject.queue, "queue_why", lambda: (_ for _ in ()).throw(Refuse("no queue state")))
     out = why(tmp_path).stdout

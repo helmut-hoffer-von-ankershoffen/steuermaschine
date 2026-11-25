@@ -148,6 +148,8 @@ def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A 
         found = VERSION.fullmatch(str(subject))
         version = found.group(1) if found else str(subject)
         status = release_read.release_status(line=False)
+        if status.version == version and status.phase == release_read.REVIEWED_PHASE:
+            return WhyRelease(version=version, status=status)
         if not status.version and (reviewed := release_read.reviewed_resume_status(version, status)):
             return WhyRelease(version=version, status=reviewed)
         return WhyRelease(version=version, status=status, stages=stage_table(version))

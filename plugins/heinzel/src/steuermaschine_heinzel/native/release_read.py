@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 FIRST_ATTEMPT_RULE = ("first-attempt rule: only attempt 1 of the full candidate run counts; a rerun never makes a candidate green "
                       "(a green attempt 2 is evidence for one owner waiver of a KNOWN job, nothing else)")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+REVIEWED_PHASE = "reviewed queue"
 
 
 def github() -> GitHub:
@@ -108,9 +109,16 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
     from .release_ci import chain_status
 
     chain = chain_status(github().gh)
-    running = any(" in_progress" in text or " queued" in text or " waiting" in text for text in chain[:1])
     ios_dir = statedir.dashboard_dir(conf())
     tests = "; ".join(filter(None, [ios.summary(ios.latest_receipt(ios_dir)), ios.superseded_line(ios_dir)]))
+    fallback = ReleaseStatus(active=False, ci_chain=chain, ios=tests)
+    if reviewed := reviewed_resume_status(None, fallback):
+        if line:
+            details = [text for text in reviewed.lines if text not in chain and text != tests]
+            reviewed.lines = ["; ".join(details)]
+        return reviewed
+
+    running = any(" in_progress" in text or " queued" in text or " waiting" in text for text in chain[:1])
     if not summary.get("active"):
         if line:
             return ReleaseStatus(active=running, ci_chain=chain, ios=tests, lines=chain[:1] if running else [])
@@ -130,7 +138,7 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
                          lines=lines if line else [*lines, *chain])
 
 
-def reviewed_resume_status(version: str, status: ReleaseStatus) -> ReleaseStatus | None:
+def reviewed_resume_status(version: str | None, status: ReleaseStatus) -> ReleaseStatus | None:
     """Read the local reviewed route even when no separate train receipt exists."""
     from .release_lib import exact_queue, runner
 
@@ -138,10 +146,14 @@ def reviewed_resume_status(version: str, status: ReleaseStatus) -> ReleaseStatus
         data = runner.state()
     except runner.Stop as error:
         return status.model_copy(update={"lines": [f"local release state unknown: {error}", *status.ci_chain, *filter(None, [status.ios])]})
-    if data.get("version") != version or data.get("merge_route") != exact_queue.MODE or data.get("finished"):
+    active_version = data.get("version")
+    if data.get("merge_route") != exact_queue.MODE or data.get("finished") or (version is not None and active_version != version):
         return None
+    if not isinstance(active_version, str) or not VERSION.fullmatch(active_version):
+        return status.model_copy(update={"lines": ["local reviewed release state has no valid version", *status.ci_chain]})
+    version = active_version
 
-    local = ReleaseStatus(active=True, version=version, ci_chain=status.ci_chain, ios=status.ios)
+    local = ReleaseStatus(active=True, version=version, phase=REVIEWED_PHASE, ci_chain=status.ci_chain, ios=status.ios)
     local.lines = [f"v{version}: local reviewed release queue (sm release resume)"]
     resume = f"sm release resume {version} --snapshot-acceptance --reviewed-queue"
     try:
@@ -154,11 +166,15 @@ def reviewed_resume_status(version: str, status: ReleaseStatus) -> ReleaseStatus
         else:
             token = data.get("freeze_token")
             candidate = exact_queue.read_candidate(version, token) if isinstance(token, str) else None
+            opened = runner.recorded_release_pr(data)
+            pin = (opened, data["release_pr_opened"]["head"]) if opened is not None else None
+            if candidate and pin and pin != (candidate.pr, candidate.head):
+                raise runner.Stop("the recorded release PR pin and exact candidate disagree")
             local.frozen = runner.owned_hold_exists(version) if token is not None else False
             local.lines.append(f"release-owned hold: {'present' if local.frozen else 'absent'}")
             if not local.frozen:
                 local.next = "inspect the release receipt and hold before resuming"
-            _reviewed_pr_status(version, local, candidate, resume)
+            _reviewed_pr_status(version, local, candidate, pin, resume)
     except (runner.Stop, exact_queue.ExactReleaseError) as error:
         local.blockers.append(str(error))
         local.next = "inspect the local release state before resuming"
@@ -166,7 +182,8 @@ def reviewed_resume_status(version: str, status: ReleaseStatus) -> ReleaseStatus
     return local
 
 
-def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate | None, resume: str) -> None:
+def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate | None,
+                        pin: tuple[int, str] | None, resume: str) -> None:
     """Read the current release PR and CI, never substituting a run from an older head."""
     from .release_lib import exact_queue, runner
 
@@ -185,6 +202,8 @@ def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate
     if not current:
         if candidate:
             raise runner.Stop("the recorded exact candidate has no matching open or merged PR")
+        if pin:
+            raise runner.Stop("the recorded release PR pin has no matching open or merged PR")
         local.next = local.next or f'{resume} --intro "what changed for users"'
         return
     pr = current[0]
@@ -193,8 +212,10 @@ def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate
         raise runner.Stop("cannot read the release PR number or exact head")
     if candidate and (candidate.pr, candidate.head) != (number, head):
         raise runner.Stop("the current PR or head differs from the recorded exact candidate")
+    if pin and pin != (number, head):
+        raise runner.Stop("the current PR or head differs from the recorded release PR pin")
     local.pull_request = number
-    local.lines.append(f"PR #{number} {pr['state'].lower()} at {head[:9]}")
+    local.lines.append(f"PR #{number} {pr['state'].lower()} at {head}")
     if pr["state"] == "MERGED":
         if not candidate:
             raise runner.Stop("the merged release PR has no exact candidate receipt")
@@ -205,8 +226,10 @@ def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate
     if listed and is_unknown(listed.state):
         raise runner.Stop(f"candidate CI {listed.state}")
     runs = listed.runs if listed else [hub.run(str(candidate.run))]
+    # REST may give the CI run's dynamic name, which includes the tested merge SHA.
     run = next((run for run in sorted(runs, key=lambda row: row.created, reverse=True)
-                if run.head == head and run.branch == branch and run.event == "pull_request" and run.workflow == "CI"), None)
+                if run.head == head and run.branch == branch and run.event == "pull_request"
+                and re.fullmatch(r"CI(?: [a-f0-9]{40})?", run.workflow)), None)
     if not run:
         local.lines.append("candidate CI: no matching run verified")
         local.next = local.next or f"sm why {number} to inspect candidate CI"
