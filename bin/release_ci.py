@@ -38,8 +38,10 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,6 +61,10 @@ BOT = "github-actions[bot]"
 WORKFLOW_REVIEWER = "gate-review-workflow"
 GATE_WORKFLOW = ".github/workflows/gate-review.yml"
 DESCRIPTION = re.compile(r"APPROVE reviewer=(\S.*)")
+RELEASE_TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+RELEASE_COMMIT = re.compile(r"[0-9a-f]{40}")
+ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*")
+ASSET_DIGEST = re.compile(r"[0-9a-f]{64}")
 REPO = os.environ.get("SM_RELEASE_REPO", "helmut-hoffer-von-ankershoffen/steuermaschine")
 LOOPS = re.compile(r"steuermaschine-stable|\.local/bin/sm<|/sm</string>")
 Run = Callable[..., str]
@@ -268,13 +274,19 @@ def asset_digests(tag: str, get: Callable[[str], object], run: Run = sh) -> dict
     assets = found.get("assets", []) if isinstance(found, dict) else []
     out: dict[str, str] = {}
     for a in assets:
+        name = a.get("name") if isinstance(a, dict) else None
+        if not isinstance(name, str) or not ASSET_NAME.fullmatch(name) or name in out:
+            raise Refused(f"{tag} has invalid or duplicate asset names")
         digest = str(a.get("digest") or "")
         if digest.startswith("sha256:"):
-            out[str(a["name"])] = digest.split(":", 1)[1]
+            value = digest.removeprefix("sha256:")
+            if not ASSET_DIGEST.fullmatch(value):
+                raise Refused(f"{tag} has an invalid sha256 for {name}")
+            out[name] = value
         else:
             with tempfile.TemporaryDirectory() as tmp:
-                run("gh", "release", "download", tag, "--repo", REPO, "--dir", tmp, "--pattern", str(a["name"]))
-                out[str(a["name"])] = sha256(Path(tmp) / str(a["name"]))
+                run("gh", "release", "download", tag, "--repo", REPO, "--dir", tmp, "--pattern", name)
+                out[name] = sha256(Path(tmp) / name)
     return out
 
 
@@ -295,6 +307,9 @@ def matching_wheels(version: str, get: Callable[[str], object], run: Run = sh,
         wheel = [f for f in files if f["kind"] == "bdist_wheel"]
         if len(wheel) != 1:
             raise Refused(f"{name} {version} has {len(wheel)} wheels on PyPI, not one")
+        prefix = f"{name.replace('-', '_')}-{version}-"
+        if not wheel[0]["filename"].startswith(prefix) or not wheel[0]["filename"].endswith(".whl"):
+            raise Refused(f"{name} {version} has a wheel with an unexpected name")
         wheels.append(wheel[0])
     return wheels
 
@@ -372,6 +387,81 @@ def download(url: str, path: Path) -> None:
     urllib.request.urlretrieve(url, path)
 
 
+def latest_tag(get: Callable[[str], object]) -> str:
+    latest = get(f"repos/{REPO}/releases/latest")
+    tag = latest.get("tag_name") if isinstance(latest, dict) else None
+    if not isinstance(tag, str) or not RELEASE_TAG.fullmatch(tag):
+        raise Refused("Latest does not name an exact vX.Y.Z release")
+    return tag
+
+
+def release_path(stable: Path, tag: str) -> Path:
+    """A wheel release is a real directory immediately below this install's releases directory."""
+    rel = stable.resolve() / "releases" / tag
+    if rel.parent.is_symlink() or rel.is_symlink() or (rel.exists() and not rel.is_dir()):
+        raise Refused(f"{tag}: the release path is not a directory of this install")
+    return rel
+
+
+def follower_commit(tag: str, clone: Path, run: Run) -> str:
+    if not clone.exists():
+        run("gh", "repo", "clone", REPO, str(clone))
+    ref = f"refs/tags/{tag}"
+    run("git", "fetch", "--quiet", f"https://github.com/{REPO}.git", f"+{ref}:{ref}", cwd=clone)
+    commit = run("git", "rev-parse", f"refs/tags/{tag}^{{commit}}", cwd=clone).strip()
+    if not RELEASE_COMMIT.fullmatch(commit):
+        raise Refused(f"{tag}: the tag does not resolve to a full commit")
+    return commit
+
+
+def release_evidence(tag: str, commit: str, clone: Path, get: Callable[[str], object], run: Run,
+                     pypi: Callable[[str, str], list[dict[str, str]] | None]) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    number, _, reviewer = verify(clone, commit, get, run)
+    version = tag.removeprefix("v")
+    wheels = matching_wheels(version, get, run, pypi)
+    return ({"tag": tag, "version": version, "commit": commit, "pr": number, "reviewer": reviewer,
+             "wheels": {w["filename"]: w["sha256"] for w in wheels}}, wheels)
+
+
+def require_forward(stable: Path, clone: Path, live: dict[str, str], tag: str, commit: str) -> None:
+    if live["kind"] == "wheel" and version_key(tag) <= version_key(live["version"]):
+        raise Refused(f"{tag} is not newer than the live v{live['version']}: not going back")
+    if live["kind"] == "commit":
+        try:
+            base = pv.promoted_base(stable, clone)
+        except pv.Refused as exc:
+            raise Refused(str(exc)) from None
+        if subprocess.run(["git", "-C", str(clone), "merge-base", "--is-ancestor", base, commit], check=False).returncode != 0:
+            raise Refused(f"{tag} ({commit[:12]}) does not descend from the live {base[:12]}: not going back or sideways")
+
+
+def verify_installed_release(rel: Path, expected: dict[str, Any], run: Run) -> None:
+    """Require the persisted identity, retained wheel bytes and local execution paths before reusing an install."""
+    try:
+        manifest = rel / "release.json"
+        if not stat.S_ISREG(manifest.lstat().st_mode) or json.loads(manifest.read_text(encoding="utf-8")) != expected:
+            raise Refused(f"{rel.name}: installed release manifest differs from verified release evidence")
+        for directory in (rel / "wheels", rel / "venv", rel / "venv" / "bin"):
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                raise Refused(f"{rel.name}: {directory.name} is not a local release directory")
+        for name, digest in expected["wheels"].items():
+            wheel = rel / "wheels" / name
+            if not stat.S_ISREG(wheel.lstat().st_mode) or sha256(wheel) != digest:
+                raise Refused(f"{rel.name}: retained wheel {name} differs from the accepted asset")
+        launcher = rel / "venv" / "bin" / "steuermaschine"
+        if not stat.S_ISREG(launcher.lstat().st_mode) or not os.access(launcher, os.X_OK):
+            raise Refused(f"{rel.name}: installed launcher is not a local executable")
+        interpreter = (launcher.parent / "python").resolve(strict=True)
+        if not interpreter.is_relative_to(launcher.parent):
+            managed = Path(run("uv", "python", "dir").strip())
+            if not managed.is_absolute() or not interpreter.is_relative_to(managed.resolve(strict=True)):
+                raise Refused(f"{rel.name}: interpreter is outside the release and managed Python directory")
+        if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+            raise Refused(f"{rel.name}: the release interpreter is not executable")
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{rel.name}: installed release is incomplete or unreadable") from exc
+
+
 def follow(stable: Path, clone: Path, home: Path, run: Run = sh, api_get: Callable[[str], object] | None = None,
            pypi: Callable[[str, str], list[dict[str, str]] | None] = pypi_files,
            fetch: Callable[[str, Path], None] | None = None, now: float | None = None) -> str:
@@ -383,39 +473,23 @@ def follow(stable: Path, clone: Path, home: Path, run: Run = sh, api_get: Callab
     get = api_get or (lambda p: api(p, run))
     at = time.time() if now is None else now
     if (stable / "canary").is_symlink():
-        return canary_tick(stable, clone, home, run, at, get)
+        return canary_tick(stable, clone, home, run, at, get, pypi)
+    if (stable / "canary").exists():
+        raise Refused("canary is not a release symlink")
     if watched := watch_swap(stable, clone, home, run, at):
         return watched
-    latest = get(f"repos/{REPO}/releases/latest")
-    tag = str(latest["tag_name"])  # type: ignore[index,call-overload]
-    version = tag.removeprefix("v")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise Refused(f"the latest release {tag} is not vX.Y.Z")
+    tag = latest_tag(get)
     live = live_release(stable)
     if live["name"] == tag:
         return f"{tag} is live"
     if (stable / "rejected" / tag).is_file():
         return f"{tag} was rejected here ({(stable / 'rejected' / tag).read_text(encoding='utf-8').strip()}); waiting for a newer release"
-    if not clone.exists():
-        run("gh", "repo", "clone", REPO, str(clone))
-    run("git", "fetch", "--quiet", "--tags", "--force", "origin", cwd=clone)
-    commit = run("git", "rev-parse", f"{tag}^{{commit}}", cwd=clone).strip()
-    if live["kind"] == "wheel" and version_key(version) <= version_key(live["version"]):
-        raise Refused(f"{tag} is not newer than the live v{live['version']}: not going back")
-    if live["kind"] == "commit":
-        try:
-            base = pv.promoted_base(stable, clone)
-        except pv.Refused as exc:
-            raise Refused(str(exc)) from None
-        if subprocess.run(["git", "-C", str(clone), "merge-base", "--is-ancestor", base, commit], check=False).returncode != 0:
-            raise Refused(f"{tag} ({commit[:12]}) does not descend from the live {base[:12]}: not going back or sideways")
-    number, _, reviewer = verify(clone, commit, get, run)  # the Gate review of the merge this release was cut from
-    wheels = matching_wheels(version, get, run, pypi)
-    run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)  # the follower's own code and helpers: the release's
-    rel = stable / "releases" / tag
-    if not (rel / "release.json").is_file():
-        if rel.exists():
-            run("rm", "-rf", str(rel))
+    commit = follower_commit(tag, clone, run)
+    require_forward(stable, clone, live, tag, commit)
+    meta, wheels = release_evidence(tag, commit, clone, get, run, pypi)
+    rel = release_path(stable, tag)
+    if not rel.exists():
+        run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)  # install helpers from the verified release
         (rel / "wheels").mkdir(parents=True)
         for w in wheels:
             target = rel / "wheels" / w["filename"]
@@ -431,10 +505,9 @@ def follow(stable: Path, clone: Path, home: Path, run: Run = sh, api_get: Callab
         run(str(rel / "venv" / "bin" / "python"), str(clone / "bin" / "migrate_config.py"), str(source),
             str(home / ".config" / "steuermaschine" / "migrate-values.toml"), str(rel / "user-config.toml"))
         smoke(rel, run)
-        meta = {"tag": tag, "version": version, "commit": commit, "pr": number, "reviewer": reviewer,
-                "wheels": {w["filename"]: w["sha256"] for w in wheels}}
         (rel / "release.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
-    start_canary(stable, clone, home, rel, tag, at)
+    verify_installed_release(rel, meta, run)
+    start_canary(stable, rel, tag, meta, at)
     return (f"{tag} ({commit[:12]}) is the canary: the follower's probe and {stable / 'bin' / 'sm-canary'} use it for one tick "
             f"({CANARY_SECONDS}s); builders stay on {live['name'] or 'the live release'}")
 
@@ -517,10 +590,10 @@ CANARY_LAUNCHER = r"""#!/bin/sh
 # none. Builders run `bin/sm`, which never reads `canary`: they stay on `current` until the swap. An sm this one starts
 # stays on the canary through STEUERMASCHINE_PINNED (bin/sm honours a pin to a release of this install).
 root="$(cd "$(dirname "$0")/.." && pwd -P)" || exit 70
-releases="$(cd "$root/releases" 2>/dev/null && pwd -P)"
+expected="$root/releases/@CANARY_TAG@"
 rel="$(cd "$root/canary" 2>/dev/null && pwd -P)" || rel=""
-case "$rel" in "$releases"/*/*|"") rel="" ;; "$releases"/*) [ -x "$rel/venv/bin/steuermaschine" ] || rel="" ;; *) rel="" ;; esac
-[ -n "$rel" ] && [ -n "$releases" ] || exec "$root/bin/sm" "$@"
+[ "$rel" = "$expected" ] && [ ! -L "$rel/venv" ] && [ ! -L "$rel/venv/bin" ] &&
+    [ -x "$rel/venv/bin/steuermaschine" ] && [ ! -L "$rel/venv/bin/steuermaschine" ] || exec "$root/bin/sm" "$@"
 export STEUERMASCHINE_PINNED="$rel"
 if [ -f "$rel/user-config.toml" ]; then export STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml"; fi
 export STEUERMASCHINE_RELEASE="$root/current"
@@ -528,15 +601,22 @@ exec "$rel/venv/bin/steuermaschine" "$@"
 """
 
 
-def start_canary(stable: Path, clone: Path, home: Path, rel: Path, tag: str, at: float) -> None:
+def start_canary(stable: Path, rel: Path, tag: str, release: dict[str, Any], at: float) -> None:
     """STABLE/canary -> releases/vX and STABLE/bin/sm-canary, the coordinator's way to it. `current` and `bin/sm` (every
     builder's launcher) are untouched: the new release's launcher is installed only by the swap."""
+    if not RELEASE_TAG.fullmatch(tag) or rel.name != tag:
+        raise Refused("canary requires an exact release directory and tag")
     (stable / "bin").mkdir(parents=True, exist_ok=True)
     tmp = stable / "bin" / f".sm-canary.{os.getpid()}"
-    tmp.write_text(CANARY_LAUNCHER, encoding="utf-8")
+    tmp.write_text(CANARY_LAUNCHER.replace("@CANARY_TAG@", tag), encoding="utf-8")
     tmp.chmod(0o755)
     os.replace(tmp, stable / "bin" / "sm-canary")
-    (stable / "canary.json").write_text(json.dumps({"tag": tag, "since": int(at), "at": now_stamp(at)}) + "\n", encoding="utf-8")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=stable, prefix=".canary-state-", delete=False) as stream:
+        stream.write(json.dumps({"tag": tag, "release": release, "since": int(at), "at": now_stamp(at)}) + "\n")
+    try:
+        os.replace(stream.name, stable / "canary.json")
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
     point(stable, "canary", f"releases/{rel.name}")
 
 
@@ -559,13 +639,20 @@ def restart_loops(home: Path, run: Run) -> int:
     return len(labels)
 
 
-def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get: Callable[[str], object] | None = None) -> str:
+def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get: Callable[[str], object] | None = None,
+                pypi: Callable[[str, str], list[dict[str, str]] | None] = pypi_files) -> str:
     """The canary's verdict after its tick: drop it when it is no longer Latest or was rejected, reject it, keep it, hold
     the swap, or swap `current` to it for all. Latest is read again on every tick: a swap never promotes a demoted release."""
     get = get or (lambda p: api(p, run))
     try:
-        meta = json.loads((stable / "canary.json").read_text(encoding="utf-8"))
-        tag, since = str(meta["tag"]), float(meta["since"])
+        record = stable / "canary.json"
+        if not stat.S_ISREG(record.lstat().st_mode):
+            raise ValueError
+        meta = json.loads(record.read_text(encoding="utf-8"))
+        tag, since = meta["tag"], meta["since"]
+        if (not isinstance(tag, str) or not RELEASE_TAG.fullmatch(tag) or type(since) not in (int, float)
+                or not 0 <= since <= at or not math.isfinite(since)):
+            raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         point(stable, "canary", None)
         raise Refused("the canary has no readable canary.json: it is dropped; the next run installs Latest again") from None
@@ -574,14 +661,31 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
         (stable / "canary.json").unlink(missing_ok=True)
         return f"{tag} was rejected here: its canary is dropped, no swap"
     try:
-        latest = str(get(f"repos/{REPO}/releases/latest")["tag_name"])  # type: ignore[index,call-overload]
+        latest = latest_tag(get)
     except (Refused, KeyError, TypeError, ValueError, OSError) as exc:
         return f"{tag}: Latest cannot be read ({exc}); the swap waits"  # fails closed: no swap on a guess
     if latest != tag:
         point(stable, "canary", None)
         (stable / "canary.json").unlink(missing_ok=True)
         return f"{tag} is no longer Latest ({latest}): its canary is dropped, no swap"
-    rel = (stable / "canary").resolve()
+    rel = release_path(stable, tag)
+    if os.readlink(stable / "canary") != f"releases/{tag}" or not rel.is_dir():
+        raise Refused(f"{tag}: canary does not point to its canonical release directory")
+    commit = follower_commit(tag, clone, run)
+    expected, _ = release_evidence(tag, commit, clone, get, run, pypi)
+    verify_installed_release(rel, expected, run)
+    if "release" not in meta:
+        point(stable, "canary", None)
+        (stable / "canary.json").unlink()
+        return f"{tag}: canary has no pinned release evidence; its tick will restart"
+    if meta["release"] != expected:
+        raise Refused(f"{tag}: canary release evidence changed since staging")
+    live = live_release(stable)
+    if live["name"] == tag and (stable / "current").resolve() == rel:
+        point(stable, "canary", None)
+        (stable / "canary.json").unlink(missing_ok=True)
+        return f"{tag} is live"
+    require_forward(stable, clone, live, tag, commit)
     errors = tool_errors(stable, rel.name, since)
     reason = f"{len(errors)} exit 70 of the canary" if errors else ""
     if not reason:
@@ -598,6 +702,7 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
         return f"{tag} is the canary for {int(CANARY_SECONDS - (at - since))}s more; no exit 70 so far"
     if held := core_window(home, at):
         return f"{tag} passed its canary tick; the swap waits: {held}"
+    run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)
     done = subprocess.run(["bash", "-c", SWITCH], check=False, env=lib_env(clone, stable, home, REL=str(rel), ID=rel.name))
     if done.returncode == 75:
         raise Wait(f"{tag}: a write step still runs; the next run swaps")

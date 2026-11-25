@@ -75,7 +75,7 @@ def with_canary_launcher(root: Path) -> Path:
     assert spec and spec.loader
     rc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rc)
-    (root / "bin" / "sm-canary").write_text(rc.CANARY_LAUNCHER)
+    (root / "bin" / "sm-canary").write_text(rc.CANARY_LAUNCHER.replace("@CANARY_TAG@", "b"))
     (root / "bin" / "sm-canary").chmod(0o755)
     return root
 
@@ -87,6 +87,10 @@ def test_bin_sm_never_runs_the_canary_and_only_sm_canary_does(tmp_path):
     assert run_env(root).stdout.split()[0] == "a" and run_env(root, STEUERMASCHINE_CANARY="1").stdout.split()[0] == "a"  # builders
     name, pinned = run_env(root, "sm-canary").stdout.split()
     assert name == "b" and pinned == str((root / "releases" / "b").resolve())  # what it starts stays on b through the pin
+    (root / "canary").unlink()
+    release(root, "c")
+    (root / "canary").symlink_to("releases/c")
+    assert run_env(root, "sm-canary").stdout.split()[0] == "a"
     (root / "canary").unlink()
     (root / "canary").symlink_to(release(tmp_path / "elsewhere", "evil"))
     assert run_env(root, "sm-canary").stdout.split()[0] == "a"  # a canary outside this install is ignored
