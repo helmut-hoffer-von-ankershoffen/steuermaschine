@@ -173,3 +173,8 @@ def test_gather_keeps_the_recorded_row_of_an_expired_run(tmp_path):
     by_name = {r.name: r for r in rows}
     assert by_name["PyPI"].start == "2026-11-22T04:15:00Z" and by_name["candidate CI"].end.endswith("03:30:00Z")
     assert st.read_record(tmp_path, "0.9.54")["live_at"] == "2026-11-22T04:50:00Z"
+
+
+def test_read_only_gather_does_not_create_stage_record(tmp_path):
+    st.gather(FakeWorld(tmp_path, {}), "0.9.54", {}, persist=False)
+    assert not st.record_path(tmp_path, "0.9.54").exists()
