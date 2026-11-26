@@ -94,6 +94,39 @@ def test_deferred_whole_vitest_is_bound_to_check_receipt(core, rt, tmp_path):  #
     assert receipt["head"] == HEAD and receipt["base"] == MAIN and receipt["requires_full_pr"] is True
 
 
+@pytest.mark.parametrize("automatic, deferred", [("web/src/a.ts\nweb/src/b.ts", True), ("web/src/a.ts", False)])
+def test_exact_vitest_runs_only_named_files_and_records_full_pr_when_it_omits_tests(core, rt, tmp_path, automatic, deferred):  # noqa: F811
+    wanted = "web/src/a.test.ts"
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"vitest": [wanted]}))
+    command = "web exec vitest run ./src/a.test.ts"
+    hook = {**WEB, "web": [*WEB["web"][:-1], f"web-tests={command}"]}
+    machine = checkout(core, hook).on("git diff --name-only", automatic)
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--vitest-exact"]))
+    assert found.ready and found.receipt
+    (probe, _, _), = machine.ran("core_scoped_checks")
+    assert json.loads(probe[-1])["vitest"] == [wanted]
+    assert machine.ran(command) and machine.ran("biome ci") and machine.ran("tsc --noEmit")
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    assert receipt["head"] == HEAD and receipt["base"] == MAIN and receipt["requires_full_pr"] is deferred
+    assert found.ci_must_run == receipt["ci_must_run"] == (["the whole Vitest suite"] if deferred else [])
+
+
+@pytest.mark.parametrize("selection", [None, {}, {"vitest": []}, {"vitest": ["web/src/a b.test.ts"]}])
+def test_exact_vitest_refuses_missing_empty_or_invalid_selection(core, rt, tmp_path, selection):  # noqa: F811
+    machine = checkout(core)
+    runtime = rt(machine)
+    args = ["check", str(core), "--vitest-exact"]
+    if selection is not None:
+        sel = tmp_path / "sel.json"
+        sel.write_text(json.dumps(selection))
+        args.extend(["--sel", str(sel)])
+    result = invoke(runtime, args)
+    assert result.exit_code == 2, result
+    assert not machine.ran("core_scoped_checks") and not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
 def test_a_document_change_runs_the_docs_style_test_the_selector_names_and_the_hooks_document_steps(core, rt):  # noqa: F811
     machine = checkout(core, DOCS).on("git diff --name-only", "docs/adr/0001-x.md")
     found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))

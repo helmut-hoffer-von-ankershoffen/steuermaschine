@@ -169,6 +169,15 @@ def test_named_vitest_files_are_refused_if_the_hook_drops_the_arguments(tmp_path
     assert not p.web_deferred
 
 
+@pytest.mark.parametrize("arguments,note", [("./src/a.test.ts ./src/extra.test.ts", ""), ("", "invalid test path")])
+def test_exact_vitest_refuses_a_hook_that_widens_or_rejects_the_selection(tmp_path, monkeypatch, arguments, note):
+    c, _ = context(tmp_path, {}, ["web/src/a.ts"])
+    monkeypatch.setattr(cheap, "hook_facts", lambda *_: ({"web": [f"web-tests=web exec vitest run {arguments}"], "note": note}, ""))
+    p = cheap.plan(c, {"vitest": ["web/src/a.test.ts", "web/src/b.test.ts"]}, [], web_tests=["web/src/a.test.ts"], vitest_exact=True)
+    assert p.hook == (note or "the hook did not select a Vitest step for the named files")
+    assert not p.web_deferred
+
+
 def test_named_vitest_files_cannot_hide_a_dropped_selector_file(tmp_path, monkeypatch):
     c, _ = context(tmp_path, {}, ["web/src/a.ts"])
     monkeypatch.setattr(cheap, "hook_facts", lambda *_: (

@@ -152,7 +152,7 @@ def hook_facts(c: head.Ctx, changed: list[str], vitest: list[str] | None) -> tup
     return found, ""
 
 
-def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list[str] | None = None) -> Plan:
+def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list[str] | None = None, vitest_exact: bool = False) -> Plan:
     """Bind the selector's answer and the hook's answer for the head's changed paths."""
     changed = c.changed()
     full = bool(selection.get("full")) or selection.get("pytest") == ["ALL"]
@@ -164,7 +164,9 @@ def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list
     vitest = selection.get("vitest") or []
     whole_web = vitest == ["ALL"]
     picked = None if whole_web else list(vitest)
-    if web_tests:
+    if vitest_exact:
+        picked = web_tests
+    elif web_tests:
         picked = list(dict.fromkeys([*(picked or []), *web_tests]))
     facts, p.hook = hook_facts(c, changed, picked)
     p.web, p.docs = steps_of(facts.get("web") or []), steps_of(facts.get("docs") or [])
@@ -172,11 +174,13 @@ def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list
     p.web_files, p.docs_files, p.note = list(facts.get("web_files") or []), list(facts.get("doc_files") or []), str(facts.get("note") or "")
     if web_tests and not p.hook:
         expected = {f"./{file.removeprefix('web/')}" for file in picked or []}
-        if p.note or not any(name == "web-tests" and expected.issubset(argv) for name, argv in p.web):
+        targets = [{arg for arg in argv if arg.startswith("./")} for name, argv in p.web if name == "web-tests"]
+        matched = targets == [expected] if vitest_exact else any(expected <= step_targets for step_targets in targets)
+        if p.note or not matched:
             p.hook = p.note or "the hook did not select a Vitest step for the named files"
         else:
             p.named_web_tests = web_tests
-            p.web_deferred = whole_web
+            p.web_deferred = whole_web or (vitest_exact and not set(vitest).issubset(web_tests))
     return p
 
 
@@ -185,7 +189,7 @@ def narrow(c: Ctx, p: Plan) -> None:
     tests of the change; when it says ALL too, the whole unit suite runs; when it fails, the run fails."""
     mappable = [f for f in p.changed if not f.startswith(head.WEB_INPUTS)]
     if not mappable:
-        p.pytest, p.narrowed = [], "the selector selects the full set; only web inputs changed, so the web check runs every Vitest file and no unit test"
+        p.pytest, p.narrowed = [], "the selector selects the full set; only web inputs changed, so no Python unit tests are selected"
         return
     if not (c.wt / head.RELATED_SCRIPT).is_file():
         p.narrowed = f"the selector selects the full set and Core has no {head.RELATED_SCRIPT} to narrow it: the whole unit suite runs"
