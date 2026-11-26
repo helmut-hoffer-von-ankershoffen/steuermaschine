@@ -296,11 +296,29 @@ def test_a_selection_over_40_test_files_runs_the_owning_tests_and_defers_the_res
     assert verdicts.deferred_note(stored) == "1 of 41 test files ran locally; 40 deferred to PR CI (required check)"
 
 
+@pytest.mark.parametrize("count", [1, 41])
+def test_changed_test_fallback_runs_only_conventional_unit_files(core, rt, count):
+    units = ["tests/unit/nested/changed_test.py", "tests/unit/test_other.py"]
+    outside = ["tests/e2e/x_test.py", "tests/integration/test_x.py", "tests/unit/helpers.py", "tests/unit/conftest.py"]
+    machine = many_tests(core, count)
+    for path in [*units, *outside, *(f"tests/unit/t{n}_test.py" for n in range(1, count))]:
+        target = core / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("")
+    changed = ["src/heinzel/x.py", *units, *outside]
+    machine.on("git diff --name-only", "\n".join(changed))
+    found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
+    assert found.ready
+    runs = [argv for argv, _, _ in machine.ran("pytest")]
+    assert all(any(path in argv for argv in runs) for path in ["tests/unit/x_test.py", *units])
+    assert not any(path in argv for argv in runs for path in outside)
+
+
 def test_a_selection_over_40_test_files_that_no_test_owns_is_exit_75_and_writes_no_receipt(core, rt):  # noqa: F811
     for n in range(41):
         (core / "tests/unit" / f"t{n}_test.py").parent.mkdir(parents=True, exist_ok=True)
         (core / "tests/unit" / f"t{n}_test.py").write_text("")
-    machine = many_tests(core, 41, owned=False)
+    machine = many_tests(core, 41, owned=False).on("git diff --name-only", "src/heinzel/x.py\ntests/unit/t1_test.py")
     runtime = rt(machine)
     done = invoke(runtime, ["--format", "json", "check", str(core)])
     assert done.exit_code == 75 and "no test owns a changed module" in done.stdout + done.stderr, done

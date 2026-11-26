@@ -256,11 +256,18 @@ def production(c: Ctx) -> list[str]:
     return [f for f in c.changed("src", filter_="d") if f.endswith(".py")]
 
 
+def changed_unit_tests(c: Ctx) -> list[str]:
+    """Changed pytest modules eligible for implicit local execution."""
+    return [
+        path for path in c.plan.changed if path.startswith("tests/unit/")
+        and (Path(path).match("test_*.py") or Path(path).match("*_test.py"))
+    ]
+
+
 def selected_tests(c: Ctx) -> list[str]:
     """The selector's tests plus the caller's, without the ones a hook step already runs by name."""
     named = {word for _, argv in [*c.plan.web, *c.plan.docs] for word in argv} | {word for argv in c.plan.guards for word in argv}
-    changed_tests = [path for path in c.plan.changed if path.startswith("tests/") and path.endswith(".py")]
-    return [t for t in dict.fromkeys([*(c.plan.pytest or []), *c.plan.extra, *changed_tests]) if t not in named and (c.wt / t).exists()]
+    return [t for t in dict.fromkeys([*(c.plan.pytest or []), *c.plan.extra, *changed_unit_tests(c)]) if t not in named and (c.wt / t).exists()]
 
 
 # ---- steps ---------------------------------------------------------------------------------------------------------
@@ -403,10 +410,11 @@ def step_tests(c: Ctx) -> Step:
             c.ci.append(f"{len(files)} selected test files")
             s.warn(f"no receipt: {c.unrun}")
         else:
-            files_run = [file for file in files if file in owned or file in c.plan.extra]
+            retained = owned.union(c.plan.extra, changed_unit_tests(c))
+            files_run = [file for file in files if file in retained]
             rest = [f for f in files if f not in files_run]
             c.ci.append(f"{len(rest)} of {len(files)} selected test files")
-            s.warn(f"{why}: {len(files_run)} owning or explicitly named tests run here, {len(rest)} are left to PR CI")
+            s.warn(f"{why}: {len(files_run)} owning, changed or explicitly named tests run here, {len(rest)} are left to PR CI")
     explicit = set(c.plan.extra)
     remaining = []
     for file in files_run:
