@@ -251,9 +251,8 @@ def _imports_exact_package(text: str, dotted: str) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import) and any(alias.name == dotted for alias in node.names):
             return True
-        if isinstance(node, ast.ImportFrom):
-            if node.module == dotted or (node.module == parent and any(alias.name == leaf for alias in node.names)):
-                return True
+        if isinstance(node, ast.ImportFrom) and (node.module == dotted or (node.module == parent and any(alias.name == leaf for alias in node.names))):
+            return True
     return False
 
 

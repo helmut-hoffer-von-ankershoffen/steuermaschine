@@ -358,7 +358,7 @@ def test_a_selection_over_40_test_files_runs_the_owning_tests_and_defers_the_res
 
 
 @pytest.mark.parametrize("count", [1, 41])
-def test_changed_test_fallback_runs_only_conventional_unit_files(core, rt, count):
+def test_changed_test_fallback_runs_only_conventional_unit_files(core, rt, count):  # noqa: F811
     units = ["tests/unit/nested/changed_test.py", "tests/unit/test_other.py"]
     outside = ["tests/e2e/x_test.py", "tests/integration/test_x.py", "tests/unit/helpers.py", "tests/unit/conftest.py"]
     machine = many_tests(core, count)
@@ -398,7 +398,7 @@ def test_a_test_that_imports_the_changed_module_owns_it(core, rt):  # noqa: F811
     assert any("tests/unit/t7_test.py" in call[0] for call in machine.ran("pytest"))
 
 
-def test_package_initializer_ownership_is_exact_and_keeps_explicit_and_changed_tests(core):
+def test_package_initializer_ownership_is_exact_and_keeps_explicit_and_changed_tests(core):  # noqa: F811
     from steuermaschine_heinzel.native.check_lib import cheap
 
     paths = [
@@ -432,7 +432,7 @@ def test_package_initializer_ownership_is_exact_and_keeps_explicit_and_changed_t
     assert cheap.selected_tests(ctx) == [*paths[:3], paths[4], paths[3]]
 
 
-def test_a_package_initializer_without_an_exact_local_owner_still_fails_closed(core, rt):
+def test_a_package_initializer_without_an_exact_local_owner_still_fails_closed(core, rt):  # noqa: F811
     for n in range(41):
         test = core / "tests/unit" / f"t{n}_test.py"
         test.parent.mkdir(parents=True, exist_ok=True)
