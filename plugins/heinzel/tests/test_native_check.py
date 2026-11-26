@@ -803,3 +803,71 @@ def test_concurrent_checks_keep_pytest_cleanup_private(tmp_path, monkeypatch):
     assert roots[0] != roots[1]
     assert all(root.parent == tmp_path and not root.exists() for root in roots)
     assert sentinel.exists()
+
+
+def pytest_report(worktree, cases):
+    def write(argv):
+        assert "junit_family=xunit1" in argv
+        report = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--junitxml=")))
+        assert not report.exists() and not report.is_relative_to(worktree)
+        if cases is not None:
+            report.write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>", encoding="utf-8")
+        return "pytest exited successfully"
+
+    return write
+
+
+@pytest.mark.parametrize(("changes", "wanted", "deferred"), [
+    ("src/heinzel/x.py", "tests/unit/x_test.py", False),
+    ("src/heinzel/x.py", "tests/unit/prose_rules_test.py", True),
+    ("pyproject.toml", "tests/unit/x_test.py", True),
+    ("tests/unit/x_test.py", "tests/unit/prose_rules_test.py", True),
+])
+def test_exact_pytest_limits_selection_and_preserves_guards(core, rt, tmp_path, changes, wanted, deferred):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": [wanted]}))
+    machine = checkout(core, DOCS).on("git diff --name-only", changes).on(
+        "junit_family=xunit1", pytest_report(core, f'<testcase file="{wanted}"/>'),
+    )
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact"]))
+    assert found.ready and found.receipt
+    (command, _, _), = machine.ran("junit_family=xunit1")
+    assert command[command.index("--") + 1:] == [wanted]
+    assert machine.ran("tests/integration/guides_test.py") and machine.ran("tests/unit/documentation_test.py")
+    assert step(found, "standards").status == "PASS"
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    assert receipt["requires_full_pr"] is deferred
+    assert ("automatic Python test selection" in receipt["ci_must_run"]) is deferred
+
+
+@pytest.mark.parametrize("cases", [
+    None, "",
+    '<testcase file="tests/unit/x_test.py"><skipped/></testcase>',
+    '<testcase file="tests/unit/x_test.py"><failure/></testcase>',
+    '<testcase file="tests/unit/x_test.py"/><testcase file="tests/unit/prose_rules_test.py"/>',
+])
+def test_exact_pytest_rejects_incomplete_or_unsuccessful_evidence(core, rt, tmp_path, cases):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": ["tests/unit/x_test.py"]}))
+    machine = checkout(core).on("junit_family=xunit1", pytest_report(core, cases))
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact"]))
+    assert not found.ready and not found.receipt
+    assert any("invalid exact pytest evidence" in failure.message for failure in found.failures)
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
+@pytest.mark.parametrize(("paths", "exit_code"), [
+    ([], 2), (["tests/unit/x_test.py::test_x"], 2), (["tests/unit"], 1),
+    (["tests/unit/../unit/x_test.py"], 1), (["tests/unit/missing_test.py"], 1),
+    (["/tests/unit/x_test.py"], 1), (["--help"], 1),
+])
+def test_exact_pytest_rejects_invalid_paths_without_running_the_selection(core, rt, tmp_path, paths, exit_code):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": paths}))
+    machine = checkout(core)
+    runtime = rt(machine)
+    assert invoke(runtime, ["check", str(core), "--sel", str(sel), "--pytest-exact"]).exit_code == exit_code
+    assert not machine.ran("junit_family=xunit1")
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)

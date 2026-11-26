@@ -180,8 +180,8 @@ def plugins_check(rt: Any, wt: Path) -> HeadCheck:
     "selection to the existing rules. It cannot be combined with --allow-full.\n"
     "E2E lanes never run here. --sel FILE adds Python and Vitest files. When Core selects all of Vitest, "
     "named Vitest files run locally and hosted CI must run the complete suite.\n"
-    "Use --vitest-exact to run only the named Vitest files locally. If this omits automatically "
-    "selected files, a full hosted PR run is required before merge.\n"
+    "Use --vitest-exact or --pytest-exact to run only the named files in that local test selection. "
+    "The hook and standards checks still run. Omitted automatic selections require a full hosted PR run before merge.\n"
     "The receipt is bound to the commit and names the base it was measured from: any new commit needs a new run, and\n"
     "an approval needs the receipt's base to be the base the reviewed packet builds the head on. A run with --skip or\n"
     "with another --base than the setting preflight_base, a red run and a dirty tree write none.\n"
@@ -193,6 +193,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
           base: str | None = typer.Option(None, "--base", metavar="REV", help="The ref the head branched from (default: the setting preflight_base)."),
           sel: Path | None = typer.Option(None, "--sel", metavar="FILE", help='Named local tests: JSON {"python": [files], "vitest": [files]}.'),
           vitest_exact: bool = typer.Option(False, "--vitest-exact", help="Run only the Vitest files in --sel locally. Omitted tests require full hosted PR CI."),
+          pytest_exact: bool = typer.Option(False, "--pytest-exact", help="Run only the Python files in --sel for the selected-test step. Omitted tests require full hosted PR CI."),
           skip: list[str] | None = typer.Option(None, "--skip", metavar="NAME", help="Leave one check out (repeatable); named in the verdict, and no receipt is written."),
           extended: bool = typer.Option(False, "--extended", help="Give the focused checks up to 600 seconds in total, with their usual command limits."),
           allow_full: bool = typer.Option(False, "--allow-full", help="Let the run lock run the whole unit suite when nothing narrows the change (the coordinator's call; logged)."),
@@ -202,6 +203,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     providers: Any = rt.providers
     if extended and (allow_full or full):
         raise Refuse("--extended applies to focused checks; use it separately from --allow-full or --full", usage, code=USAGE)
+    if pytest_exact and (allow_full or full):
+        raise Refuse("--pytest-exact cannot be combined with --allow-full or --full", usage, code=USAGE)
     wt = _preflight.core_worktree(worktree or Path.cwd(), usage)
     skipped = list(skip or [])
     registry = cheap.checks()
@@ -213,12 +216,16 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             raise Refuse("--extended applies to Core checks", usage, code=USAGE)
         if vitest_exact:
             raise Refuse("--vitest-exact applies to Core checks", usage, code=USAGE)
+        if pytest_exact:
+            raise Refuse("--pytest-exact applies to Core checks", usage, code=USAGE)
         return plugins_check(rt, target)
     default = str(_preflight.setting(rt, "preflight_base"))
     ref = base or default
     extra, web_tests = extra_tests(sel)
     if vitest_exact and not web_tests:
         raise Refuse("--vitest-exact requires --sel with a nonempty vitest list", usage, code=USAGE)
+    if pytest_exact and not extra:
+        raise Refuse("--pytest-exact requires --sel with a nonempty python list", usage, code=USAGE)
     c = bound(rt, wt, ref, allow_full, full or allow_full)
     clock = providers.clock
     with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
@@ -232,7 +239,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                 selection = affected.selection(select.Repo(wt), c.changed())
             except select.RepoError as why:
                 raise Refuse(f"the selector of {wt} cannot be read: {why}", f"sm head select --repo {wt} --base {ref}", code=USAGE) from None
-            c.plan = cheap.plan(c, selection, extra, web_tests=web_tests, vitest_exact=vitest_exact)
+            c.plan = cheap.plan(c, selection, extra, web_tests=web_tests, vitest_exact=vitest_exact, pytest_exact=pytest_exact)
             with isolated_gate(c.gate) as c.gate:
                 steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
         else:  # no slot, or a loaded machine: nothing ran, so nothing is READY: exit 75, the same command again later
@@ -241,6 +248,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         retry = join(["sm", "check", str(wt), "--extended", *(["--base", base] if base else []),
                       *(["--sel", str(sel.expanduser().resolve())] if sel else []),
                       *(["--vitest-exact"] if vitest_exact else []),
+                      *(["--pytest-exact"] if pytest_exact else []),
                       *(arg for name in skipped for arg in ("--skip", name))])
         recovery = (
             "Retry on a quieter machine; the extended budget is already in use."
@@ -270,7 +278,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     else:
         state = verdicts.record_check(providers.store, c.sha, {"worktree": str(wt), "branch": c.branch, "base": c.base_sha, "at": providers.clock.now(), "command": report.command,
                                                                "deferred": bool(c.ci), "ci_must_run": list(c.ci),
-                                                               "requires_full_pr": c.plan.web_deferred, **tests_counts(steps),
+                                                               "requires_full_pr": c.plan.web_deferred or c.plan.python_deferred, **tests_counts(steps),
                                                                "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
         report.receipt_note = (f"{verdicts.CHECKS} {c.sha} ({'written' if state == 'written' else 'this commit already had one'}), measured from {c.base_sha[:12]}: "

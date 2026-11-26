@@ -38,6 +38,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from steuermaschine.preflight import FAIL, SKIP, Preflight, Step
 
@@ -100,6 +101,8 @@ class Plan:
     named_web_tests: list[str] = field(default_factory=list)
     vitest_exact: bool = False
     web_deferred: bool = False
+    pytest_exact: bool = False
+    python_deferred: bool = False
     lanes: list[str] = field(default_factory=list)  # the e2e lanes the selector names: never run here
 
 
@@ -153,7 +156,8 @@ def hook_facts(c: head.Ctx, changed: list[str], vitest: list[str] | None) -> tup
     return found, ""
 
 
-def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list[str] | None = None, vitest_exact: bool = False) -> Plan:
+def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list[str] | None = None, vitest_exact: bool = False,
+         pytest_exact: bool = False) -> Plan:
     """Bind the selector's answer and the hook's answer for the head's changed paths."""
     changed = c.changed()
     full = bool(selection.get("full")) or selection.get("pytest") == ["ALL"]
@@ -183,6 +187,7 @@ def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list
             p.named_web_tests = web_tests
             p.vitest_exact = vitest_exact
             p.web_deferred = whole_web or (vitest_exact and not set(vitest).issubset(web_tests))
+    p.pytest_exact = pytest_exact
     return p
 
 
@@ -406,6 +411,48 @@ def hook_step(name: str, files: str, fix: str) -> Any:
     return step
 
 
+def verify_exact_pytest(report: Path, expected: list[str]) -> None:
+    """Require a successful executed case in each requested file and no cases elsewhere."""
+    root = ElementTree.parse(report).getroot()
+    if root.tag != "testsuites":
+        raise ValueError("the pytest JUnit report has an unexpected root")
+    cases = root.findall("./testsuite/testcase")
+    actual, passed = set(), set()
+    for case in cases:
+        actual.add(case.get("file"))
+        if case.find("failure") is not None or case.find("error") is not None:
+            raise ValueError("a reported pytest case failed")
+        if case.find("skipped") is None:
+            passed.add(case.get("file"))
+    if actual != set(expected) or actual != passed:
+        raise ValueError("the pytest report must contain passing cases for exactly the requested files")
+
+
+def exact_pytest(c: Ctx, s: Step) -> Step:
+    files = c.plan.extra
+    automatic = set(c.plan.pytest or []) | set(changed_unit_tests(c))
+    c.plan.python_deferred = c.plan.full or c.plan.pytest is None or not automatic.issubset(files)
+    if c.plan.python_deferred:
+        c.ci.append("automatic Python test selection")
+        s.warn("the complete automatic Python test selection requires full hosted PR CI")
+    with tempfile.TemporaryDirectory(prefix="sm-pytest-") as directory:
+        report = Path(directory) / "results.xml"
+        argv = ["uv", "run", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider",
+                "-o", "junit_family=xunit1", f"--junitxml={report}", "--", *files]
+        run_steps(c, s, [("exact pytest", argv)], "fix the failing tests before taking a check receipt")
+        if s.status != FAIL:
+            try:
+                verify_exact_pytest(report, files)
+            except (OSError, ValueError, ElementTree.ParseError) as error:
+                s.fail(f"invalid exact pytest evidence: {error}", "run the named files and confirm that every file has a passing test")
+    if c.plan.lanes:
+        s.warn(f"e2e lanes the selector names are not run here: {', '.join(c.plan.lanes)}")
+    s.data.update(tests=files, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=False)
+    if s.status != FAIL:
+        s.detail = f"{len(c.plan.guards)} early guard command(s), {len(files)} exact Python test file(s)"
+    return s
+
+
 def step_tests(c: Ctx) -> Step:
     s = Step("tests")
     missing = [
@@ -413,6 +460,8 @@ def step_tests(c: Ctx) -> Step:
         if Path(name).is_absolute() or name.startswith("-")
         or re.fullmatch(r"(?:test_.+|.+_test)\.py", Path(name).name) is None
         or not (c.wt / name).is_file() or not (c.wt / name).resolve().is_relative_to(c.wt.resolve())
+        or (c.plan.pytest_exact and (c.wt / name).resolve() != c.wt.resolve() / name)
+        or (c.plan.pytest_exact and Path(name).as_posix() != name)
     ]
     if missing:
         return s.fail(f"named Python test files are missing or outside the worktree: {', '.join(missing)}",
@@ -421,6 +470,8 @@ def step_tests(c: Ctx) -> Step:
         run_steps(c, s, [("the hook's early guard", argv)], "fix the code, never the test: the push hook runs these guards before anything else")
     if c.plan.error:
         s.fail(c.plan.error, "run it by hand in the worktree and fix the cause; the tests of a change are never guessed")
+    if c.plan.pytest_exact:
+        return exact_pytest(c, s)
     whole = c.plan.pytest is None
     files = selected_tests(c)
     if not files and (src := production(c)):  # no coverage is measured here, but a src/ change with no test still never passes
