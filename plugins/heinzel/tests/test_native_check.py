@@ -319,6 +319,52 @@ def test_a_test_that_imports_the_changed_module_owns_it(core, rt):  # noqa: F811
     assert any("tests/unit/t7_test.py" in call[0] for call in machine.ran("pytest"))
 
 
+def test_package_initializer_ownership_is_exact_and_keeps_explicit_and_changed_tests(core):
+    from steuermaschine_heinzel.native.check_lib import cheap
+
+    paths = [
+        "tests/unit/descendant_test.py",
+        "tests/unit/prefix_package_test.py",
+        "tests/unit/exact_test.py",
+        "tests/unit/changed_test.py",
+        "tests/unit/explicit_test.py",
+    ]
+    texts = {
+        paths[0]: "from heinzel.package.child import Value\n",
+        paths[1]: "from heinzel.package_tools import Value\n",
+        paths[2]: "from heinzel.package import Value\n",
+        paths[3]: "VALUE = 1\n",
+        paths[4]: "VALUE = 2\n",
+    }
+    for path, text in texts.items():
+        target = core / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    source = "src/heinzel/package/__init__.py"
+    changed = [source, paths[3]]
+    ctx = cheap.Ctx(wt=core)
+    ctx.changed = lambda *prefixes, filter_="": [path for path in changed if not prefixes or any(path.startswith(prefix) for prefix in prefixes)]
+    ctx.plan.changed = changed
+    ctx.plan.pytest = paths[:3]
+    ctx.plan.extra = [paths[4]]
+
+    assert cheap.owning_tests(ctx, paths[:3]) == [paths[2]]
+    assert cheap.selected_tests(ctx) == [*paths[:3], paths[4], paths[3]]
+
+
+def test_a_package_initializer_without_an_exact_local_owner_still_fails_closed(core, rt):
+    for n in range(41):
+        test = core / "tests/unit" / f"t{n}_test.py"
+        test.parent.mkdir(parents=True, exist_ok=True)
+        test.write_text("from heinzel.package.child import Value\n")
+    machine = many_tests(core, 41, owned=False).on("git diff --name-only", "src/heinzel/package/__init__.py")
+    runtime = rt(machine)
+    done = invoke(runtime, ["--format", "json", "check", str(core)])
+    assert done.exit_code == 75 and "no test owns a changed module" in done.stdout + done.stderr
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+
+
 def test_40_test_files_still_run_here(core, rt):  # noqa: F811
     for n in range(40):
         (core / "tests/unit" / f"t{n}_test.py").parent.mkdir(parents=True, exist_ok=True)

@@ -28,6 +28,7 @@ step either runs or fails.
 """
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import re
@@ -206,23 +207,48 @@ def module_names(path: str) -> tuple[str, str]:
     return (parts[-1] if parts else "", ".".join(parts))
 
 
+def _named_owner(stem: str, name: str, package_init: bool) -> bool:
+    if not name:
+        return False
+    exact = stem in (f"test_{name}", f"{name}_test")
+    return exact if package_init else name in set(re.split(r"[_.]", stem)) or exact
+
+
 def owning_tests(c: Ctx, files: list[str]) -> list[str]:
     """The selected tests that directly own a changed source module: the test file is named for the module
     (`test_x.py`, `x_test.py`, `test_x_*.py`) or imports it by its dotted name. Empty when no test owns a change."""
-    owners = [module_names(f) for f in production(c)]
+    owners = [(module_names(path), Path(path).name == "__init__.py") for path in production(c)]
     found = []
     for test in files:
         stem = Path(test).stem
-        words = set(re.split(r"[_.]", stem))
         try:
             text = (c.wt / test).read_text(encoding="utf-8", errors="replace")
         except OSError:
             text = ""
-        named = any(name and (name in words or stem in (f"test_{name}", f"{name}_test")) for name, _ in owners)
-        imports = any(dotted and re.search(rf"(?<![\w.]){re.escape(dotted)}\b", text) for _, dotted in owners)
+        named = any(_named_owner(stem, name, package_init) for (name, _), package_init in owners)
+        imports = any(
+            dotted and (_imports_exact_package(text, dotted) if package_init else re.search(rf"(?<![\w.]){re.escape(dotted)}\b", text))
+            for (_, dotted), package_init in owners
+        )
         if named or imports:
             found.append(test)
     return found
+
+
+def _imports_exact_package(text: str, dotted: str) -> bool:
+    """A changed package initializer is owned by tests importing that package itself, not any descendant."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    parent, _, leaf = dotted.rpartition(".")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(alias.name == dotted for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            if node.module == dotted or (node.module == parent and any(alias.name == leaf for alias in node.names)):
+                return True
+    return False
 
 
 def production(c: Ctx) -> list[str]:
@@ -233,7 +259,8 @@ def production(c: Ctx) -> list[str]:
 def selected_tests(c: Ctx) -> list[str]:
     """The selector's tests plus the caller's, without the ones a hook step already runs by name."""
     named = {word for _, argv in [*c.plan.web, *c.plan.docs] for word in argv} | {word for argv in c.plan.guards for word in argv}
-    return [t for t in dict.fromkeys([*(c.plan.pytest or []), *c.plan.extra]) if t not in named and (c.wt / t).exists()]
+    changed_tests = [path for path in c.plan.changed if path.startswith("tests/") and path.endswith(".py")]
+    return [t for t in dict.fromkeys([*(c.plan.pytest or []), *c.plan.extra, *changed_tests]) if t not in named and (c.wt / t).exists()]
 
 
 # ---- steps ---------------------------------------------------------------------------------------------------------
