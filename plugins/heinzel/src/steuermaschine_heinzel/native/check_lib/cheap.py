@@ -98,6 +98,7 @@ class Plan:
     note: str = ""
     extra: list[str] = field(default_factory=list)  # tests the caller added (--sel)
     named_web_tests: list[str] = field(default_factory=list)
+    vitest_exact: bool = False
     web_deferred: bool = False
     lanes: list[str] = field(default_factory=list)  # the e2e lanes the selector names: never run here
 
@@ -180,6 +181,7 @@ def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list
             p.hook = p.note or "the hook did not select a Vitest step for the named files"
         else:
             p.named_web_tests = web_tests
+            p.vitest_exact = vitest_exact
             p.web_deferred = whole_web or (vitest_exact and not set(vitest).issubset(web_tests))
     return p
 
@@ -304,9 +306,42 @@ def step_ruff(c: Ctx) -> Step:
     return s
 
 
+def verify_exact_vitest(report: Path, expected: list[str], root: Path) -> None:
+    """Require the runner's actual file inventory and passing test bodies for every named file."""
+    data = json.loads(report.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("success") is not True or not isinstance(results := data.get("testResults"), list):
+        raise ValueError("the Vitest JSON report is invalid or unsuccessful")
+    actual = []
+    for result in results:
+        if not isinstance(result, dict) or not isinstance(name := result.get("name"), str):
+            raise ValueError("the Vitest JSON report contains an invalid file entry")
+        assertions = result.get("assertionResults")
+        if result.get("status") != "passed" or not isinstance(assertions, list):
+            raise ValueError("a reported Vitest file did not pass")
+        statuses = [assertion.get("status") if isinstance(assertion, dict) else None for assertion in assertions]
+        if "passed" not in statuses or any(status not in ("passed", "pending", "todo", "skipped") for status in statuses):
+            raise ValueError("a reported Vitest file has no passing test or contains a failed test")
+        actual.append(Path(name))
+    if len(actual) != len(expected) or set(actual) != {root / name for name in expected}:
+        raise ValueError("the reported Vitest file inventory differs from the exact selection")
+
+
+def run_exact_vitest(c: Ctx, argv: list[str]) -> tuple[int, str]:
+    with tempfile.TemporaryDirectory(prefix="sm-vitest-") as directory:
+        report = Path(directory) / "results.json"
+        command = [*argv, "--reporter=default", "--reporter=json", f"--outputFile.json={report}"]
+        rc, out = c.gate(command, cwd=c.wt)
+        if rc == 0:
+            try:
+                verify_exact_vitest(report, c.plan.named_web_tests, c.wt)
+            except (OSError, ValueError) as error:
+                return 1, f"{out}\nexact Vitest evidence: {error}"
+        return rc, out
+
+
 def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str) -> None:
     for name, argv in steps:
-        rc, out = c.gate(argv, cwd=c.wt)
+        rc, out = run_exact_vitest(c, argv) if name == "web-tests" and c.plan.vitest_exact else c.gate(argv, cwd=c.wt)
         if rc == 75:
             s.fail(f"the run lock gave no slot for {name} (exit 75 = WAIT)", NO_SLOT)
             return

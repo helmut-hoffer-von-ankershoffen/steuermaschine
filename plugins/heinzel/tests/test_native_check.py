@@ -3,6 +3,7 @@ comes from (the checkout's selector and hook, never a list in sm), and the recei
 No network, no real git, uv or node; the lock files live under tmp_path."""
 
 import json
+from pathlib import Path
 from shlex import split
 
 import pytest
@@ -94,6 +95,18 @@ def test_deferred_whole_vitest_is_bound_to_check_receipt(core, rt, tmp_path):  #
     assert receipt["head"] == HEAD and receipt["base"] == MAIN and receipt["requires_full_pr"] is True
 
 
+def vitest_report(worktree, names):
+    def write(argv):
+        assert "--reporter=default" in argv and "--reporter=json" in argv
+        report = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--outputFile.json=")))
+        assert not report.exists() and not report.is_relative_to(worktree)
+        results = [{"name": str(worktree / name), "status": "passed", "assertionResults": [{"status": "passed"}]} for name in names]
+        report.write_text(json.dumps({"success": True, "testResults": results}), encoding="utf-8")
+        return "Vitest passed"
+
+    return write
+
+
 @pytest.mark.parametrize("automatic, deferred", [("web/src/a.ts\nweb/src/b.ts", True), ("web/src/a.ts", False)])
 def test_exact_vitest_runs_only_named_files_and_records_full_pr_when_it_omits_tests(core, rt, tmp_path, automatic, deferred):  # noqa: F811
     wanted = "web/src/a.test.ts"
@@ -101,7 +114,7 @@ def test_exact_vitest_runs_only_named_files_and_records_full_pr_when_it_omits_te
     sel.write_text(json.dumps({"vitest": [wanted]}))
     command = "web exec vitest run ./src/a.test.ts"
     hook = {**WEB, "web": [*WEB["web"][:-1], f"web-tests={command}"]}
-    machine = checkout(core, hook).on("git diff --name-only", automatic)
+    machine = checkout(core, hook).on("git diff --name-only", automatic).on(command, vitest_report(core, [wanted]))
     runtime = rt(machine)
     found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--vitest-exact"]))
     assert found.ready and found.receipt
@@ -111,6 +124,21 @@ def test_exact_vitest_runs_only_named_files_and_records_full_pr_when_it_omits_te
     receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
     assert receipt["head"] == HEAD and receipt["base"] == MAIN and receipt["requires_full_pr"] is deferred
     assert found.ci_must_run == receipt["ci_must_run"] == (["the whole Vitest suite"] if deferred else [])
+
+
+@pytest.mark.parametrize("reported", [["web/src/a.test.ts", "web/src/nested/src/a.test.ts"], ["web/src/nested/src/a.test.ts"], []])
+def test_exact_vitest_green_exit_cannot_hide_extra_or_missing_results(core, rt, tmp_path, reported):  # noqa: F811
+    wanted = "web/src/a.test.ts"
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"vitest": [wanted]}))
+    command = "web exec vitest run ./src/a.test.ts"
+    machine = checkout(core, {**WEB, "web": [f"web-tests={command}"]}).on(command, vitest_report(core, reported))
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--vitest-exact"]))
+    assert not found.ready and not found.receipt
+    assert [failure.step for failure in found.failures] == ["web"]
+    assert "reported Vitest file inventory differs from the exact selection" in found.failures[0].message
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
 
 
 @pytest.mark.parametrize("selection", [None, {}, {"vitest": []}, {"vitest": ["web/src/a b.test.ts"]}])
