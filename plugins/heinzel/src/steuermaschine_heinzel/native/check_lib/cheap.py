@@ -48,6 +48,7 @@ from .budget import MAX_TEST_FILES, OverBudget, too_many
 STEPS = ("tree", "ruff", "types", "hook", "parity", "web", "docs", "standards", "tests", "bound")
 TIMED_OUT = 124  # the exit code of a command the run lock stopped at its time limit
 FAST_SECONDS = 150  # every command of a fast check is stopped after this long: about two minutes, and a little margin
+EXACT_PYTEST_BATCH_FILES = 6  # keep focused commands small enough for their individual time cap
 NO_SLOT = "a fast slot is free in a moment (`sm gate status` shows who holds them); run sm check again; do not bypass the run lock"
 # Runs in the worktree's own interpreter: Core's hook answers for the changed paths; this code only asks.
 PROBE = """
@@ -455,19 +456,35 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
     if c.plan.python_deferred:
         c.ci.append("automatic Python test selection")
         s.warn("the complete automatic Python test selection requires full hosted PR CI")
+    verified: list[str] = []
     with tempfile.TemporaryDirectory(prefix="sm-pytest-") as directory:
-        report = Path(directory) / "results.xml"
-        argv = ["uv", "run", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider",
-                "-o", "junit_family=xunit1", f"--junitxml={report}", "--", *files]
-        run_steps(c, s, [("exact pytest", argv)], "fix the failing tests before taking a check receipt")
-        if s.status != FAIL:
+        batches = (len(files) + EXACT_PYTEST_BATCH_FILES - 1) // EXACT_PYTEST_BATCH_FILES
+        for index in range(batches):
+            batch = files[index * len(files) // batches:(index + 1) * len(files) // batches]
+            report = Path(directory) / f"results-{index + 1}.xml"
+            argv = ["uv", "run", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider",
+                    "-o", "junit_family=xunit1", f"--junitxml={report}", "--", *batch]
+            label = f"exact pytest {index + 1} of {batches}"
             try:
-                verify_exact_pytest(report, files)
+                run_steps(c, s, [(label, argv)], "fix the failing tests before taking a check receipt")
+            except OverBudget:
+                if s.status == FAIL:
+                    break
+                raise
+            if s.status == FAIL:
+                break
+            try:
+                verify_exact_pytest(report, batch)
             except (OSError, ValueError, ElementTree.ParseError) as error:
-                s.fail(f"invalid exact pytest evidence: {error}", "run the named files and confirm that every file has a passing test")
+                s.fail(f"invalid exact pytest evidence ({label}, {', '.join(batch)}): {error}",
+                       "run the named files and confirm that every file has a passing test")
+                break
+            verified.extend(batch)
+            if c.budget:
+                c.budget.ensure()
     if c.plan.lanes:
         s.warn(f"e2e lanes the selector names are not run here: {', '.join(c.plan.lanes)}")
-    s.data.update(tests=files, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=False)
+    s.data.update(tests=files, verified_files=verified, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=False)
     if s.status != FAIL:
         s.detail = f"{len(c.plan.guards)} early guard command(s), {len(files)} exact Python test file(s)"
     return s

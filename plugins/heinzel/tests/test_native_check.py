@@ -935,3 +935,61 @@ def test_budget_ending_before_shared_docs_guard_names_the_unrun_command_and_with
     assert f"docs/tooling-x_test ({command})" in result.stderr
     assert not machine.ran(command)
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+
+
+@pytest.mark.parametrize(("problem", "expected_batches"), [
+    ("none", 3), ("first", 1), ("last", 3), ("missing", 2), ("wrong_batch", 2),
+])
+def test_exact_pytest_batches_require_every_selected_file(core, rt, tmp_path, problem, expected_batches):  # noqa: F811
+    files = [f"tests/unit/part_{n}_test.py" for n in range(13)]
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": files}))
+    machine = checkout(core, **dict.fromkeys(files, ""))
+    runtime = rt(machine)
+    batches = []
+
+    def run_batch(argv):
+        batch = argv[argv.index("--") + 1:]
+        batches.append(batch)
+        number = len(batches)
+        if (problem, number) in {("first", 1), ("last", 3)}:
+            return Result(1, "", "assertion failed")
+        actual = batch
+        if number == 2 and problem == "missing":
+            actual = batch[:-1]
+        if number == 2 and problem == "wrong_batch":
+            actual = batches[0]
+        return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in actual))(argv)
+
+    machine.on("junit_family=xunit1", run_batch)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--extended", "--pytest-exact", "--sel", str(sel)]))
+    assert len(batches) == expected_batches
+    assert found.ready == found.receipt == (problem == "none")
+    assert bool(runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)) == found.ready
+    verified_batches = batches if found.ready else batches[:-1]
+    assert step(found, "tests").data["verified_files"] == [path for batch in verified_batches for path in batch]
+    if found.ready:
+        assert [path for batch in batches for path in batch] == files
+        assert max(map(len, batches)) - min(map(len, batches)) <= 1
+        assert step(found, "tests").data["tests"] == files
+
+
+def test_exact_pytest_batches_share_the_extended_wall_budget(core, rt, tmp_path):  # noqa: F811
+    files = [f"tests/unit/part_{n}_test.py" for n in range(36)]
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": files}))
+    machine = checkout(core, **dict.fromkeys(files, ""))
+    runtime = rt(machine)
+    batches = []
+
+    def run_batch(argv):
+        batch = argv[argv.index("--") + 1:]
+        batches.append(batch)
+        runtime.providers.clock.t += 120
+        return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in batch))(argv)
+
+    machine.on("junit_family=xunit1", run_batch)
+    done = invoke(runtime, ["check", str(core), "--extended", "--pytest-exact", "--sel", str(sel)])
+    assert done.exit_code == 75 and "local budget of 600 s is spent" in done.stderr
+    assert len(batches) == 5
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
