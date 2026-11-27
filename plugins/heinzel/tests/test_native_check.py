@@ -871,3 +871,49 @@ def test_exact_pytest_rejects_invalid_paths_without_running_the_selection(core, 
     assert invoke(runtime, ["check", str(core), "--sel", str(sel), "--pytest-exact"]).exit_code == exit_code
     assert not machine.ran("junit_family=xunit1")
     assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
+@pytest.mark.parametrize(("guard_suffix", "skipped", "guard_failure", "executions"), [
+    ([], [], False, 1),
+    ([], ["--skip", "tests"], False, 1),
+    (["-k", "one"], [], False, 2),
+    ([], [], True, 1),
+])
+def test_docs_tooling_and_guards_share_only_an_identical_scheduled_pytest(
+    core, rt, tmp_path, guard_suffix, skipped, guard_failure, executions,  # noqa: F811
+):
+    test_file = "tests/unit/x_test.py"
+    cmd = ["uv", "run", "pytest", test_file, "-n", "2", "-x", "-q", "--session-timeout=120"]
+    hook = {**DOCS, "docs": [f"tooling-x_test={' '.join(cmd)}"], "guards": [cmd + guard_suffix]}
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": [test_file]}))
+    machine = checkout(core, hook).on("junit_family=xunit1", pytest_report(core, f'<testcase file="{test_file}"/>'))
+    if guard_failure:
+        machine.on(" ".join(cmd), Result(1, "", "guard failed"))
+    runtime = rt(machine)
+    result = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact", *skipped]))
+    assert len(machine.ran(" ".join(cmd))) == executions
+    assert ("scheduled in tests" in step(result, "docs").detail) == (not skipped and not guard_suffix)
+    assert bool(machine.ran("junit_family=xunit1")) == (not skipped)
+    assert bool(result.receipt) == (not skipped and not guard_failure)
+    if guard_failure:
+        assert step(result, "tests").status == "FAIL"
+
+
+def test_shared_docs_guard_reads_current_workspace_and_env_wrappers_stay_separate(core, rt):  # noqa: F811
+    file = "tests/unit/x_test.py"
+    command = ["uv", "run", "pytest", file, "-n", "2", "-x", "-q", "--session-timeout=120"]
+    hook = {**DOCS, "docs": [f"tooling-x_test={' '.join(command)}"], "guards": [command, ["env", "MODE=extra", *command]]}
+    machine = checkout(core, hook)
+
+    def change_file(argv):
+        (core / file).write_text("changed after docs")
+        return ""
+
+    def verify(argv):
+        return Result(1, "", "changed after docs") if (core / file).read_text() else ""
+
+    machine.on("tests/unit/standards_test.py", change_file).on(" ".join(command), verify)
+    result = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
+    assert [call[0] for call in machine.ran(" ".join(command))] == hook["guards"]
+    assert step(result, "tests").status == "FAIL" and not result.receipt

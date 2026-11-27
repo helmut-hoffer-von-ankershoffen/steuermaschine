@@ -93,6 +93,7 @@ class Plan:
     web: list[tuple[str, list[str]]] = field(default_factory=list)  # (step name, argv) of the hook's web steps
     docs: list[tuple[str, list[str]]] = field(default_factory=list)
     guards: list[list[str]] = field(default_factory=list)
+    docs_in_guards: list[str] = field(default_factory=list)  # documentation obligations scheduled in the tests step
     web_files: list[str] = field(default_factory=list)
     docs_files: list[str] = field(default_factory=list)
     hook: str = ""  # why the hook's steps could not be read; "": they were
@@ -189,6 +190,20 @@ def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list
             p.web_deferred = whole_web or (vitest_exact and not set(vitest).issubset(web_tests))
     p.pytest_exact = pytest_exact
     return p
+
+
+def share_docs_guards(p: Plan) -> None:
+    """Schedule an identical full-file docs tooling test once, at the guard. Both run in the same check environment."""
+    docs = []
+    for name, argv in p.docs:
+        if (len(argv) == 9 and argv[:3] == ["uv", "run", "pytest"]
+                and re.fullmatch(r"tests/unit/[\w/]+_test\.py", argv[3])
+                and name == f"tooling-{Path(argv[3]).stem}"
+                and argv[4:] == ["-n", "2", "-x", "-q", "--session-timeout=120"] and argv in p.guards):
+            p.docs_in_guards.append(name)
+        else:
+            docs.append((name, argv))
+    p.docs = docs
 
 
 def narrow(c: Ctx, p: Plan) -> None:
@@ -394,7 +409,8 @@ def hook_step(name: str, files: str, fix: str) -> Any:
         steps, touched = getattr(c.plan, name), getattr(c.plan, f"{name}_files")
         if c.plan.hook:
             return Step(name, SKIP, "not run: the hook did not answer (see the hook check)")
-        if not steps:
+        shared = c.plan.docs_in_guards if name == "docs" else []
+        if not steps and not shared:
             s.detail = f"no {files} changed"
             return s
         run_steps(c, s, steps, fix)
@@ -403,7 +419,11 @@ def hook_step(name: str, files: str, fix: str) -> Any:
         if name == "web" and c.plan.web_deferred:
             c.ci.append("the whole Vitest suite")
             s.warn("PR CI must run the whole Vitest suite.")
-        s.detail = f"{len(touched)} changed {files}: {', '.join(n for n, _ in steps)} green" if s.status != FAIL else ""
+        if s.status != FAIL:
+            details = [f"{', '.join(n for n, _ in steps)} green"] if steps else []
+            if shared:
+                details.append(f"{', '.join(shared)} scheduled in tests")
+            s.detail = f"{len(touched)} changed {files}: {', '.join(details)}"
         if s.detail and name == "web" and c.plan.named_web_tests:
             s.detail += " (named Vitest files: " + ", ".join(c.plan.named_web_tests) + ")"
         return s

@@ -240,6 +240,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             except select.RepoError as why:
                 raise Refuse(f"the selector of {wt} cannot be read: {why}", f"sm head select --repo {wt} --base {ref}", code=USAGE) from None
             c.plan = cheap.plan(c, selection, extra, web_tests=web_tests, vitest_exact=vitest_exact, pytest_exact=pytest_exact)
+            if "tests" not in skipped and "docs" not in skipped:
+                cheap.share_docs_guards(c.plan)
             with isolated_gate(c.gate) as c.gate:
                 steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
         else:  # no slot, or a loaded machine: nothing ran, so nothing is READY: exit 75, the same command again later
