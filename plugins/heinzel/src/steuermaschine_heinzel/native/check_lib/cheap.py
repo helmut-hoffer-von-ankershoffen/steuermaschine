@@ -93,7 +93,7 @@ class Plan:
     web: list[tuple[str, list[str]]] = field(default_factory=list)  # (step name, argv) of the hook's web steps
     docs: list[tuple[str, list[str]]] = field(default_factory=list)
     guards: list[list[str]] = field(default_factory=list)
-    docs_in_guards: list[str] = field(default_factory=list)  # documentation obligations scheduled in the tests step
+    docs_in_guards: list[tuple[str, list[str]]] = field(default_factory=list)  # pending until the matching early guard passes
     web_files: list[str] = field(default_factory=list)
     docs_files: list[str] = field(default_factory=list)
     hook: str = ""  # why the hook's steps could not be read; "": they were
@@ -200,7 +200,7 @@ def share_docs_guards(p: Plan) -> None:
                 and re.fullmatch(r"tests/unit/[\w/]+_test\.py", argv[3])
                 and name == f"tooling-{Path(argv[3]).stem}"
                 and argv[4:] == ["-n", "2", "-x", "-q", "--session-timeout=120"] and argv in p.guards):
-            p.docs_in_guards.append(name)
+            p.docs_in_guards.append((name, argv))
         else:
             docs.append((name, argv))
     p.docs = docs
@@ -409,7 +409,7 @@ def hook_step(name: str, files: str, fix: str) -> Any:
         steps, touched = getattr(c.plan, name), getattr(c.plan, f"{name}_files")
         if c.plan.hook:
             return Step(name, SKIP, "not run: the hook did not answer (see the hook check)")
-        shared = c.plan.docs_in_guards if name == "docs" else []
+        shared = [label for label, _ in c.plan.docs_in_guards] if name == "docs" else []
         if not steps and not shared:
             s.detail = f"no {files} changed"
             return s
@@ -487,7 +487,10 @@ def step_tests(c: Ctx) -> Step:
         return s.fail(f"named Python test files are missing or outside the worktree: {', '.join(missing)}",
                       "correct the Python test paths in the --sel file")
     for argv in c.plan.guards:
+        failures = len(s.failures)
         run_steps(c, s, [("the hook's early guard", argv)], "fix the code, never the test: the push hook runs these guards before anything else")
+        if len(s.failures) == failures:
+            c.plan.docs_in_guards = [entry for entry in c.plan.docs_in_guards if entry[1] != argv]
     if c.plan.error:
         s.fail(c.plan.error, "run it by hand in the worktree and fix the cause; the tests of a change are never guessed")
     if c.plan.pytest_exact:
@@ -638,6 +641,8 @@ def guarded(name: str, run: Any) -> Any:
         except OverBudget as stop:
             c.deferred = stop.reason
         c.ci.append(f"{name}")
+        if name == "tests":
+            c.ci.extend(f"docs/{label} ({shlex.join(argv)})" for label, argv in c.plan.docs_in_guards)
         return Step(name, SKIP, f"deferred to CI: {c.deferred}")
 
     return step

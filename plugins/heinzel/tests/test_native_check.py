@@ -917,3 +917,21 @@ def test_shared_docs_guard_reads_current_workspace_and_env_wrappers_stay_separat
     result = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
     assert [call[0] for call in machine.ran(" ".join(command))] == hook["guards"]
     assert step(result, "tests").status == "FAIL" and not result.receipt
+
+
+def test_budget_ending_before_shared_docs_guard_names_the_unrun_command_and_withholds_receipt(core, rt):  # noqa: F811
+    command = "uv run pytest tests/unit/x_test.py -n 2 -x -q --session-timeout=120"
+    hook = {**DOCS, "docs": [f"tooling-x_test={command}"], "guards": [split(command)]}
+    machine = checkout(core, hook)
+    runtime = rt(machine)
+
+    def spend_budget(argv):
+        runtime.providers.clock.t += 91
+        return Result(0, "", "")
+
+    machine.on("tests/unit/standards_test.py", spend_budget)
+    result = invoke(runtime, ["check", str(core)])
+    assert result.exit_code == 75
+    assert f"docs/tooling-x_test ({command})" in result.stderr
+    assert not machine.ran(command)
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
