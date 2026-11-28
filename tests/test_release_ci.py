@@ -889,8 +889,8 @@ def test_the_stall_rule_counts_two_tool_errors_within_ten_minutes():
 @pytest.mark.parametrize("enabled,mode", [("false", "paused"), ("true", "review"), ("", "refuse"), ("off", "refuse")])
 def test_the_gate_review_scope_skips_cleanly_only_on_an_explicit_false(tmp_path, enabled, mode):
     """`sm review paid off` sets CLAUDE_REVIEW=false: the scope says paused and the Gate review job is skipped (never red, no
-    verdict); unset or a typo stays a refusal."""
-    import yaml
+    verdict); unset or a typo stays a refusal. PyYAML is a commitizen dependency the hosted test matrix leaves out."""
+    yaml = pytest.importorskip("yaml")
 
     flow = yaml.safe_load((BIN.parent / ".github/workflows/gate-review.yml").read_text())
     script = flow["jobs"]["scope"]["steps"][0]["run"]

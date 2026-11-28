@@ -165,17 +165,17 @@ def _pytest_runs(words, depth=0):
 
 
 def _desktop_test_in(path):
-    """The name of a desktop test the path selects (the file itself, or one anywhere below a folder), else None."""
+    """The names of the desktop tests the path selects (the file itself, or every one below a folder, sorted: the
+    order of a directory listing differs between file systems), else None."""
     if path.name in DESKTOP_TESTS:
         return path.name
     if not path.is_dir():
         return None
+    found: set[str] = set()
     for _root, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        for name in DESKTOP_TESTS:
-            if name in files:
-                return name
-    return None
+        found.update(name for name in DESKTOP_TESTS if name in files)
+    return ", ".join(sorted(found)) or None
 
 
 def desktop_refusal(argv, cwd):
