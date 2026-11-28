@@ -4,7 +4,9 @@ same install. Runs the launcher text of bin/promote_lib.sh against a stub layout
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -75,7 +77,10 @@ def with_canary_launcher(root: Path) -> Path:
     assert spec and spec.loader
     rc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rc)
-    (root / "bin" / "sm-canary").write_text(rc.CANARY_LAUNCHER)
+    (root / "bin" / "verify_canary.py").write_bytes(rc.CANARY_VERIFIER)
+    seal = rc.environment_digest(root / "releases" / "b")
+    launcher = rc.CANARY_LAUNCHER.replace("@CANARY_TAG@", "b").replace("@CANARY_SEAL@", seal).replace("@VERIFIER_PYTHON@", shlex.quote(sys.executable))
+    (root / "bin" / "sm-canary").write_text(launcher)
     (root / "bin" / "sm-canary").chmod(0o755)
     return root
 
@@ -88,6 +93,10 @@ def test_bin_sm_never_runs_the_canary_and_only_sm_canary_does(tmp_path):
     name, pinned = run_env(root, "sm-canary").stdout.split()
     assert name == "b" and pinned == str((root / "releases" / "b").resolve())  # what it starts stays on b through the pin
     (root / "canary").unlink()
+    release(root, "c")
+    (root / "canary").symlink_to("releases/c")
+    assert run_env(root, "sm-canary").stdout.split()[0] == "a"
+    (root / "canary").unlink()
     (root / "canary").symlink_to(release(tmp_path / "elsewhere", "evil"))
     assert run_env(root, "sm-canary").stdout.split()[0] == "a"  # a canary outside this install is ignored
 
@@ -97,11 +106,12 @@ def test_a_timeout_kills_the_real_sm_not_only_a_wrapper(tmp_path):
     import signal
     import time
 
-    root = with_canary_launcher(layout(tmp_path))
+    root = layout(tmp_path)
     (root / "canary").symlink_to("releases/b")
     for name in ("a", "b"):
         entry = root / "releases" / name / "venv" / "bin" / "steuermaschine"
         entry.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/pid-{name}\nexec sleep 30\n")
+    with_canary_launcher(root)
     for script, name in (("sm", "a"), ("sm-canary", "b")):
         env = {k: v for k, v in os.environ.items() if not k.startswith("STEUERMASCHINE_")}
         proc = subprocess.Popen([str(root / "bin" / script)], stdout=subprocess.PIPE, env=env)
@@ -114,6 +124,14 @@ def test_a_timeout_kills_the_real_sm_not_only_a_wrapper(tmp_path):
         proc.send_signal(signal.SIGTERM)
         assert proc.communicate(timeout=10)[0] == b""  # the pipe closes: nothing else holds it
         assert proc.returncode == -signal.SIGTERM
+
+
+def test_manual_canary_falls_back_before_running_a_replaced_launcher(tmp_path):
+    root = with_canary_launcher(layout(tmp_path))
+    (root / "canary").symlink_to("releases/b")
+    entry = root / "releases" / "b" / "venv" / "bin" / "steuermaschine"
+    entry.write_text("#!/bin/sh\necho unverified\n")
+    assert run_env(root, "sm-canary").stdout.split()[0] == "a"
 
 
 def test_a_stable_release_logs_its_own_exit_70(tmp_path):
