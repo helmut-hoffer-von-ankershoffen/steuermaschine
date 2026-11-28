@@ -139,3 +139,39 @@ def test_another_release_tag_run_that_did_more_than_nothing_refuses(evidence, fa
         evidence["jobs_by_run"][79] = [{"name": "Tag the release", "conclusion": "success"}, {"name": "publish / Build", "conclusion": "success"}]
     with pytest.raises(Refuse):
         audit.verify(VERSION, OBJ, COMMIT, RUN)
+
+
+def test_an_unreadable_or_incomplete_inventory_refuses(evidence, monkeypatch):
+    monkeypatch.setattr(audit.hzlib, "gh", lambda *args: (1, ""))
+    with pytest.raises(Refuse, match="inventory unavailable"):
+        audit.verify(VERSION, OBJ, COMMIT, RUN)
+    monkeypatch.setattr(audit.hzlib, "gh", lambda *args: (0, json.dumps({"data": {}, "errors": [{"message": "x"}]})))
+    with pytest.raises(Refuse, match="incomplete release evidence"):
+        audit.verify(VERSION, OBJ, COMMIT, RUN)
+
+
+@pytest.mark.parametrize(("answer", "why"), [
+    ({"name": "main", "protected": False, "commit": {"sha": COMMIT}}, "cannot verify protected Core main"),
+    ("diverged", "outside protected main"),
+])
+def test_an_unprotected_main_or_a_commit_outside_it_refuses(evidence, monkeypatch, answer, why):
+    def api(path):
+        if path.endswith("/branches/main"):
+            return answer if isinstance(answer, dict) else {"name": "main", "protected": True, "commit": {"sha": COMMIT}}
+        return {"status": answer, "merge_base_commit": {"sha": COMMIT}}
+
+    monkeypatch.setattr(audit.rejection, "api", api)
+    with pytest.raises(Refuse, match=why):
+        audit.verify(VERSION, OBJ, COMMIT, RUN)
+
+
+def test_active_runs_of_other_versions_do_not_block_and_an_acceptance_of_this_one_does(evidence):
+    other = {"id": 1, "status": "in_progress", "head_branch": "main"}
+    evidence["active"] = [{**other, "path": ".github/workflows/acceptance.yml", "display_title": "Acceptance 0.9.57"},
+                          {**other, "path": ".github/workflows/release-tail.yml", "display_title": "Release tail v0.9.57"},
+                          {**other, "path": ".github/workflows/pypi.yml", "head_branch": "v0.9.57", "display_title": "PyPI"}]
+    audit.verify(VERSION, OBJ, COMMIT, RUN)
+    evidence["active"] = []
+    evidence["acceptance"] = [{"head_branch": "main", "display_title": f"Acceptance {VERSION}"}]
+    with pytest.raises(Refuse, match="acceptance run already exists"):
+        audit.verify(VERSION, OBJ, COMMIT, RUN)

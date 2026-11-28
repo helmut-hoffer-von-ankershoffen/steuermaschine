@@ -176,3 +176,41 @@ def test_the_slot_io_collects_nothing_while_state_is_unmigrated_or_unreadable(tm
     with pytest.raises(fc.CollectError, match="is not at its new path"):
         referenced()
     monkeypatch.setattr(statedir, "path", real)
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    (lambda v: v | {fc.LEGACY: "{not json"}, "undecodable"),
+    (lambda v: v | {fc.LEGACY: "[]"}, "is not an object"),
+    (lambda v: v | {fc.SLOTS[0]: json.dumps({"codec": "zip"})}, "invalid focused slot envelope"),
+    (lambda v: v | {fc.SLOTS[0]: "{bad"}, "undecodable focused slot"),
+    (lambda v: v | {fc.SLOTS[0]: json.dumps({**json.loads(v[fc.SLOTS[0]]), "sha256": "0" * 64})}, "length or digest mismatch"),
+])
+def test_a_corrupt_registry_refuses_before_anything_is_planned(change, why):
+    with pytest.raises(fc.CollectError, match=why):
+        fc.plan(change(values()), {OPEN}, set())
+
+
+def test_a_slot_that_is_not_an_object_refuses():
+    raw = json.dumps([1]).encode()
+    import base64
+    import gzip
+    import hashlib
+
+    envelope = {"schema": 1, "codec": "gzip+base64", "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                "data": base64.b64encode(gzip.compress(raw, mtime=0)).decode()}
+    with pytest.raises(fc.CollectError, match="not an object"):
+        fc.decode_slot(json.dumps(envelope))
+    assert fc.encode_slot({}) == ""
+
+
+def test_unreadable_open_prs_keep_everything_and_refuse_the_apply():
+    result, writes = fc.plan(values(), None, set())
+    assert writes == {} and result.render() == [result.note] and "every entry is kept" in result.note
+    with pytest.raises(fc.CollectError, match="every entry is kept"):
+        fc.apply(lambda: values(), lambda *a: pytest.fail("nothing is written"), lambda: None, lambda: set(), "0" * 64)
+
+
+def test_a_plan_that_would_overfill_a_variable_refuses(monkeypatch):
+    monkeypatch.setattr(fc, "MAX_VAR", 10)
+    with pytest.raises(fc.CollectError, match="would exceed 10 bytes"):
+        fc.plan(values(), {OPEN}, set())

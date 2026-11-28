@@ -109,3 +109,30 @@ def test_pypi_plugins_refuse_the_tag_options_and_tag_plugins_refuse_redispatch()
     w = World()
     assert invoke(runtime(w.c), ["release", "plugin", "audio", "--live"]).exit_code == 2
     assert invoke(runtime(w.c), ["release", "plugin", "acme", "--redispatch"]).exit_code == 2
+
+
+def test_each_failed_step_of_the_release_refuses_with_its_reason():
+    cases = [
+        (["gh", "pr", "list"], Result(1, "", "down"), "cannot list the release PRs"),
+        (["gh", "pr", "list"], ok([]), "0 release PRs of"),
+        (["gh", "workflow", "run"], Result(1, "", "forbidden"), "dispatching release.yml failed: forbidden"),
+        (["gh", "run", "view"], ok({"status": "completed", "conclusion": "failure", "headSha": SHA}), "ended failure: no release PR"),
+    ]
+    for prefix, answer, why in cases:
+        w = World()
+        w.c.on(prefix, answer)
+        out = invoke(runtime(w.c), ["release", "plugin", "acme", "--live"])
+        assert out.exit_code == 1 and why in out.stderr, (prefix, out.stderr)
+    w = World(files=())
+    out = invoke(runtime(w.c), ["release", "plugin", "acme", "--live"])
+    assert out.exit_code == 1 and "lists no changed files" in out.stderr
+
+
+def test_a_release_pr_that_moved_after_its_check_is_refused():
+    w = World()
+    rt = runtime(w.c)
+    assert invoke(rt, ["release", "plugin", "acme", "--live"]).exit_code == 0
+    w.c.on(["gh", "pr", "list"], ok([{"number": 41, "title": "chore(release): v0.4.0", "headRefName": "release/v0.4.0", "headRefOid": "e" * 40,
+                                      "state": "OPEN", "createdAt": stamp(START + 30), "mergeCommit": None, "files": [{"path": "uv.lock"}]}]))
+    out = invoke(rt, ["release", "plugin", "acme", "--live"])
+    assert out.exit_code == 1 and "moved from the checked head" in out.stderr

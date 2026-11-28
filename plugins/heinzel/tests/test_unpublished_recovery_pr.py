@@ -134,3 +134,40 @@ def test_stock_recovery_publisher_uses_create_only_push_and_preserves_original_r
     github_pr["autoMergeRequest"] = {"enabled": True}
     with pytest.raises(runner.Stop, match="not the checked one"):
         runner.verify_opened_release_pr(f"v{V}", HEAD, 1000, expected_base=BASE)
+
+
+def test_local_refuses_an_unreadable_checkout_a_foreign_remote_and_another_version(tmp_path, monkeypatch):
+    def fake(answers):
+        def run(argv, **kwargs):
+            key = argv[3]
+            out = answers.get(key, answers.get(" ".join(argv[3:5]), ""))
+            return SimpleNamespace(returncode=1 if out is None else 0, stdout=out or "")
+        return run
+
+    monkeypatch.setattr(recovery.runner, "_verify_checked_release_head", lambda *args: None)
+    monkeypatch.setattr(recovery.edge, "run", fake({"remote": None}))
+    with pytest.raises(Refuse, match="cannot verify prepared release checkout"):
+        recovery.local(str(tmp_path), V, OLD, BASE, HEAD)
+    monkeypatch.setattr(recovery.edge, "run", fake({"remote": "https://example.invalid/other"}))
+    with pytest.raises(Refuse, match="only to official Core"):
+        recovery.local(str(tmp_path), V, OLD, BASE, HEAD)
+    official = f"https://github.com/{recovery.hzlib.CORE}"
+    monkeypatch.setattr(recovery.edge, "run", fake({"remote": official, "rev-list": f"{HEAD} {BASE}", "merge-base": "",
+                                                     "diff": f":100644 100644 {'5' * 40} {'6' * 40} M\tCHANGELOG.md",
+                                                     "show": '[project]\nversion = "0.9.57"\n'}))
+    with pytest.raises(Refuse, match="prepared project version differs"):
+        recovery.local(str(tmp_path), V, OLD, BASE, HEAD)
+
+
+def test_remote_refuses_when_github_cannot_be_read(monkeypatch):
+    monkeypatch.setattr(recovery.hzlib, "gh", lambda *args: (1, ""))
+    with pytest.raises(Refuse, match="cannot verify original release PR"):
+        recovery.remote(V, OLD, 998, BASE, HEAD, False)
+
+
+def test_unreadable_evidence_is_a_refusal_not_a_tool_error(monkeypatch):
+    monkeypatch.setattr(recovery, "local", lambda *args: (_ for _ in ()).throw(KeyError("tag")))
+    with pytest.raises(Refuse, match="recovery PR evidence unavailable"):
+        recovery.open_candidate("/w", V, OBJ, OLD, 7, 998, BASE, HEAD, False)
+    with pytest.raises(Refuse, match="expected original PR"):
+        recovery.open_candidate("/w", V, OBJ, OLD, 7, 0, BASE, HEAD, False)

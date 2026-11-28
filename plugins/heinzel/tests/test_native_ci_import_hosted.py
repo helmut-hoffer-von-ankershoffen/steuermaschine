@@ -161,3 +161,43 @@ def test_the_command_refuses_an_unreadable_api_and_an_undownloadable_artifact(tm
     fake.blobs.pop(2)
     out = invoke(rt, ["ci", "import-hosted", RUN, "--head", HEAD, "--worktree", str(tmp_path)])
     assert out.exit_code == 1 and "cannot download artifact 2" in out.stderr
+
+
+def test_every_unreadable_run_shape_refuses_with_its_reason():
+    cases = [
+        (lambda f: setattr(f, "run", None), "cannot be read"),
+        (lambda f: f.run.update(repository={"full_name": "other/repo"}), "is not a run of"),
+        (lambda f: f.run.update(status="in_progress"), "has not completed"),
+        (lambda f: f.artifacts.pop(0), "has no artifact focused-manifest"),
+        (lambda f: f.blobs.update({1: b"not a zip"}) or f.artifacts[0].update(digest="sha256:" + hashlib.sha256(b"not a zip").hexdigest()),
+         "is not a readable zip"),
+    ]
+    for change, why in cases:
+        fake = Fake()
+        change(fake)
+        with pytest.raises(hosted.ImportError_, match=why):
+            run(fake)
+
+
+def test_a_manifest_without_lanes_or_readable_json_refuses():
+    for manifest, why in ((b"{bad", "no readable manifest.json"), (json.dumps({"tree": TREE, "lanes": []}).encode(), "names no lane")):
+        fake = Fake()
+        fake.blobs[1] = zipped({"manifest.json": manifest.decode()})
+        fake.artifacts[0]["digest"] = "sha256:" + hashlib.sha256(fake.blobs[1]).hexdigest()
+        with pytest.raises(hosted.ImportError_, match=why):
+            run(fake)
+
+
+def test_an_oversized_artifact_and_a_junit_without_xml_refuse(monkeypatch):
+    monkeypatch.setattr(hosted, "MAX_ZIP", 10)
+    with pytest.raises(hosted.ImportError_, match="larger than 10 bytes"):
+        hosted.unzip(b"x" * 11, "junit-web-1")
+    with pytest.raises(hosted.ImportError_, match="holds no JUnit XML file"):
+        hosted.count_cases({"readme.txt": b"x"}, "junit-web-1")
+
+
+def test_the_import_renders_one_line_per_lane_and_a_summary():
+    result = run(Fake())
+    result.recorded = True
+    lines = result.render()
+    assert lines[0].startswith("PASSED  web-1: 2 passed") and lines[-1].endswith("2 passed, 0 waived; receipt recorded")

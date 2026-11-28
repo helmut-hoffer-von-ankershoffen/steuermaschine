@@ -527,3 +527,22 @@ def test_reviewed_status_with_an_invalid_or_unreadable_receipt_says_so(rt, gh, m
     monkeypatch.setattr(runner, "state", unreadable)
     _, status = doc(rt, area.ReleaseStatus, "release", "status")
     assert "local release state unknown: release receipt is unreadable" in status.lines
+
+
+def test_reviewed_status_alone_reports_a_drop_a_pause_and_a_missing_hold(rt, gh, monkeypatch):
+    _, dropped = reviewed_only(rt, gh, monkeypatch, [], drop={"version": "0.9.37"})
+    assert any("release drop is recorded" in blocker for blocker in dropped.blockers)
+    pause = [{"action": "pause", "version": "0.9.37", "token": TOKEN, "at": "2026-11-12T01:00:00Z"}]
+    _, paused = reviewed_only(rt, gh, monkeypatch, [], hold_events=pause)
+    assert "release hold: pause" in paused.lines and paused.next == "sm release resume 0.9.37 --snapshot-acceptance --reviewed-queue"
+    (rt.home / "release-holds" / TOKEN).unlink()
+    gh.on("run list", [])
+    (rt.home / "release.json").write_text(json.dumps({"version": "0.9.37", "merge_route": "reviewed-release-queue", "freeze_token": "e" * 32}))
+    _, unheld = doc(rt, area.ReleaseStatus, "release", "status")
+    assert "release-owned hold: absent" in unheld.lines
+
+
+def test_reviewed_status_one_line_joins_the_details(rt, gh, monkeypatch):
+    reviewed_only(rt, gh, monkeypatch, [pr_row()])
+    line = invoke(rt, ["release", "status", "--line"]).stdout
+    assert len(line.splitlines()) == 1 and "PR #707 open at" in line
