@@ -37,7 +37,9 @@ def test_suppressed_independent_review_still_surfaces_a_diff_guard_finding(monke
     monkeypatch.setattr(area, "world", lambda: object())
     monkeypatch.setattr(area, "ci_reasons", lambda *args, **kwargs: ())
     findings = [("ci.yml", 4, "coe", "continue-on-error: true")]
-    assert area.needs_review(OWNER + "/steuermaschine", 9, BASE, HEAD, [], guard=lambda *args: findings, errors_only=True)
+    assert area.needs_review(OWNER + "/steuermaschine", 9, BASE, HEAD, [], guard=lambda *args: findings, errors_only=True) == [
+        "diff guard: ci.yml:4 (coe)",
+    ]
 
 
 def test_the_author_family_comes_from_the_trailers_and_the_reviewer_differs():
