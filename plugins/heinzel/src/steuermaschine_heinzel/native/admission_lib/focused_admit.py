@@ -52,7 +52,10 @@ from typing import Any
 from steuermaschine.config import child_environment
 from ... import state as statedir  # the plugin's state paths
 
-MAX_REGISTRY_BYTES = 48 * 1024  # scripts/focused_plan.py MAX_PLAN
+MAX_REGISTRY_BYTES = 48 * 1024  # scripts/focused_plan.py MAX_PLAN: what a read accepts (the current value parses)
+# What a write may produce (uz3c): GitHub refused a 49051-byte FOCUSED_CI_PLANS value with 422 "Value too large" on
+# 2026-11-10, below the 48 KiB read limit; the V2 slots already write at most 40000 bytes. Fail closed below the observed refusal.
+MAX_REGISTRY_WRITE_BYTES = 40000
 MAX_PACKET_BYTES = 64 * 1024
 MAX_REVIEW_BYTES = 2 * 1024 * 1024
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -466,8 +469,9 @@ def merge_registry(raw: str | bytes, plan: dict[str, Any]) -> tuple[str, bool]:
     merged = dict(registry)
     merged[key] = plan
     encoded = canonical(merged).decode()
-    if len(encoded.encode()) > MAX_REGISTRY_BYTES:
-        raise AdmissionError("merged focused plan registry exceeds the canonical 48 KiB limit")
+    if len(encoded.encode()) > MAX_REGISTRY_WRITE_BYTES:
+        raise AdmissionError(f"merged focused plan registry exceeds the {MAX_REGISTRY_WRITE_BYTES}-byte write limit "
+                             "(GitHub refused 49051 bytes); nothing was written")
     return encoded, True
 
 
@@ -812,8 +816,8 @@ def main(argv: list[str] | None = None) -> int:
                       "current_compact_utf8_bytes": len(current_compact),
                       "prospective_value_utf8_bytes": prospective_value_bytes,
                       "prospective_compact_utf8_bytes": len(prospective_compact),
-                      "local_limit_utf8_bytes": MAX_REGISTRY_BYTES,
-                      "local_remaining_utf8_bytes": MAX_REGISTRY_BYTES - prospective_value_bytes,
+                      "local_limit_utf8_bytes": MAX_REGISTRY_WRITE_BYTES,
+                      "local_remaining_utf8_bytes": MAX_REGISTRY_WRITE_BYTES - prospective_value_bytes,
                       "remote_acceptance": "unverified"}
             if args.reviewed_source_pair:
                 output.update(main_registry_key=receipt["main_registry_key"],
