@@ -193,6 +193,8 @@ def test_a_state_the_former_governor_wrote_is_read(cmd, tmp_path, monkeypatch):
     ("/bin/sh /Users/<user>/Code/heinzel-management/tools/hz-popup-guard", ""),  # the coordinator's checkout, by args
     ("git -C /Users/<user>/Code/heinzel-management status", "/Users/<user>/Code/heinzel-management"),
     ("/usr/bin/python -m pytest tools/tests/test_x.py", "/Users/<user>/Code/heinzel-management"),  # a test, but the coordinator's
+    ("/usr/bin/python -m pytest tests/test_x.py", "/Users/<user>/Code/heinzel-plugins"),  # bead izku: the shared base checkout
+    ("/Users/<user>/Code/heinzel-plugins/.venv/bin/python -m pytest tests", ""),
     ("uv run --frozen ruff check src", "/Users/<user>/Code/hz-w"),  # a builder's, but no test runner
     ("git push origin HEAD", "/Users/<user>/Code/heinzel-w"),
     ("make check-fast", "/Users/<user>/Code/heinzel-w"),
@@ -208,6 +210,7 @@ def test_the_coordinator_and_non_test_processes_are_never_eligible(args, cwd):
     ("node /Users/<user>/Code/heinzel-w/node_modules/vitest/vitest.mjs run src/a.test.ts", ""),
     ("node /x/node_modules/.bin/playwright test", "/Users/<user>/Code/heinzel-management/.worktrees/b-1"),
     ("python -m coverage run -m pytest t.py", "/Users/<user>/Code/hz-w"),
+    ("/usr/bin/python -m pytest tests/test_x.py", "/Users/<user>/Code/heinzel-plugins-124-weather"),  # a plugins worktree stays eligible
 ])
 def test_test_runners_of_builder_worktrees_are_eligible(args, cwd):
     assert gv.eligible(row(500, 99, args), me=0, cwd=lambda p: cwd)

@@ -13,7 +13,8 @@ root), whatever it runs. `pick` with `shapes=None` (the shapes could not be esta
 Allowlist (review of daemon-governor.md, finding 1): only TEST processes agents started are eligible: a test runner
 (`TEST`: pytest, vitest, playwright, jest, coverage run) whose args or cwd sit under a builder worktree (`BUILDER`),
 and the descendants of such a runner (xdist workers, vitest forks). The coordinator's checkout
-(~/Code/heinzel-management outside its `.worktrees/`) is never a builder worktree, and a build tool that is not a
+(~/Code/heinzel-management outside its `.worktrees/`) and the shared ~/Code/heinzel-plugins base checkout are never a builder
+worktree, and a build tool that is not a
 test runner (git, uv, make, node, python) is never stopped by itself: the governor once matched the coordinator's
 own commands by their cwd.
 
@@ -51,7 +52,7 @@ def bind(high: float, low: float) -> None:
     HIGH, LOW = high, low
 
 
-BUILDER = re.compile(r"(/Code/hz-[^\s/]*|/Code/heinzel-(?!management(?:[\s/]|$))[^\s/]*|pytest-of-[^/\s]+|/Code/heinzel-management/\.worktrees/)")
+BUILDER = re.compile(r"(/Code/hz-[^\s/]*|/Code/heinzel-(?!(?:management|plugins)(?:[\s/]|$))[^\s/]*|pytest-of-[^/\s]+|/Code/heinzel-management/\.worktrees/)")
 TEST = re.compile(r"(^|[\s/])(pytest|py\.test|vitest|playwright|jest)([\s./-]|$)|(^|\s)-m\s+pytest(\s|$)|(^|[\s/])coverage\s+run(\s|$)")
 NEVER = re.compile(
     # old name kept: processes of the retired tools can still run on a machine; they keep their protection
