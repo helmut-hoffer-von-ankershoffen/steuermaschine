@@ -10,15 +10,16 @@ that finish at once either stalled for hours or, run without a lock, pushed the 
 A run that gets no slot, or meets the load bar, never times out and is never READY: `pool` yields a `Grant` whose
 `deferred` holds the reason, and `sm check` ends with exit 75 (the same command again later). Only a selection of more than
 40 test files is left to CI, and that receipt says so. There is no simulator slot: sm check starts none.
-A granted run lowers its own priority to background (`taskpolicy -b` on macOS, `nice` elsewhere): the checks of builders
-never starve the live services of the machine, and every child process inherits it.
+A granted run lowers its own priority with `nice` (10): the checks of builders never starve the live services of the machine,
+and every child process inherits it. macOS `taskpolicy -b` is not used: it confines a run to the efficiency cores, so
+Core's timed guards (120 s sessions, 5 s tests) then fail on time with nothing broken.
 """
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
-import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -52,13 +53,8 @@ def lower_priority(commands: Any) -> None:
     """Background priority for this process and, by inheritance, everything it starts. Best effort: a failure changes nothing."""
     if environment().pytest_current_test:  # a test never demotes the pytest process itself (as the process runner refuses a push under pytest)
         return
-    try:
-        if sys.platform == "darwin":
-            commands.run(["taskpolicy", "-b", "-p", str(os.getpid())], timeout=10)  # the one process runner; a failure changes nothing
-        else:
-            os.nice(10)
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        os.nice(10)
 
 
 def bar(kind: str) -> float:

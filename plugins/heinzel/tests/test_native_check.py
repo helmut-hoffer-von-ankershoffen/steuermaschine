@@ -307,15 +307,17 @@ def test_the_priority_is_lowered_to_background_on_a_grant_only(tmp_path, monkeyp
             return Result(0, "", "")
 
     commands = Commands()
+    niced: list = []
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(slots.sys, "platform", "darwin")
+    monkeypatch.setattr(slots.os, "nice", lambda n: niced.append(n) or n)
     with slots.pool(tmp_path, demote=lambda: slots.lower_priority(commands)):
         pass
-    assert commands.calls and commands.calls[0][:3] == ["taskpolicy", "-b", "-p"]
-    commands.calls.clear()
+    # macOS too: nice, never taskpolicy -b (it confines a run to the efficiency cores and timed guards fail on time)
+    assert niced == [10] and not commands.calls
+    niced.clear()
     with slots.pool(tmp_path, load=lambda: 99.0, demote=lambda: slots.lower_priority(commands)):
         pass
-    assert not commands.calls  # a deferred run is never demoted: it runs nothing
+    assert not niced  # a deferred run is never demoted: it runs nothing
 
 
 def test_a_check_with_all_four_slots_held_exits_75_runs_nothing_and_is_never_ready(core, rt, tmp_path):  # noqa: F811
