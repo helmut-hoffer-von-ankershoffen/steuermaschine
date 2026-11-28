@@ -110,3 +110,63 @@ def test_two_candidate_runs_refuse_instead_of_guessing():
 
 def test_a_bad_version_is_a_usage_error():
     assert invoke(runtime(world()), ["release", "tools", "v1"]).exit_code == 2
+
+
+def _live(c, *more):
+    return invoke(runtime(c), ["release", "tools", "0.4.2", "--live", *more])
+
+
+def test_each_unreadable_or_failed_github_answer_refuses_and_names_it():
+    import pytest
+
+    cases = [
+        (["gh", "api", f"repos/{REPO}/commits/main"], Result(1, "", "boom"), "cannot read the exact head"),
+        (["gh", "workflow", "run"], Result(1, "", "forbidden"), "dispatching tools-release.yml failed: forbidden"),
+        (["gh", "run", "list"], Result(1, "", "down"), "cannot list the runs"),
+        (["gh", "run", "view"], Result(1, "", "gone"), "cannot read run 77"),
+        (["gh", "api", f"repos/{REPO}/git/ref/tags/tools-v0.4.2"], Result(1, "", "404"), "the tag tools-v0.4.2 does not exist"),
+        (["gh", "release", "download"], Result(1, "", "no space"), "cannot download the assets of tools-v0.4.2: no space"),
+    ]
+    for prefix, answer, why in cases:
+        c = world()
+        c.on(prefix, answer)
+        out = _live(c)
+        assert out.exit_code == 1 and why in out.stderr, (prefix, out.stderr)
+    with pytest.raises(AssertionError):  # the table is not vacuous: a green world releases
+        assert _live(world()).exit_code == 1
+
+
+def test_an_annotated_tag_that_cannot_be_peeled_refuses():
+    c = world(annotated=True)
+    c.on(["gh", "api", f"repos/{REPO}/git/tags/{'t' * 40}"], Result(1, "", "404"))
+    out = _live(c)
+    assert out.exit_code == 1 and "cannot peel the annotated tag tools-v0.4.2" in out.stderr
+
+
+def test_a_run_that_is_not_a_dispatch_on_main_refuses():
+    c = world()
+    c.on(["gh", "run", "view"], ok({"status": "completed", "conclusion": "success", "headSha": SHA, "event": "push", "headBranch": "main"}))
+    out = _live(c)
+    assert out.exit_code == 1 and "is not a dispatch on main (push on main)" in out.stderr
+
+
+def test_no_run_within_the_window_and_a_run_that_never_completes_refuse():
+    c = world(runs=[])
+    out = _live(c)
+    assert out.exit_code == 1 and "appeared within" in out.stderr
+    c = world()
+    c.on(["gh", "run", "view"], ok({"status": "in_progress", "conclusion": "", "headSha": SHA, "event": "workflow_dispatch", "headBranch": "main"}))
+    out = _live(c, "--timeout", "1")
+    assert out.exit_code == 1 and "has not completed after 1 min" in out.stderr
+
+
+def test_a_given_run_is_verified_without_a_dispatch_and_a_bad_run_id_is_a_usage_error():
+    c = world()
+    out = _live(c, "--run", "77")
+    assert out.exit_code == 0, out.stderr
+    assert gh_calls(c, "gh", "workflow", "run") == []
+    assert invoke(runtime(world()), ["release", "tools", "0.4.2", "--run", "x"]).exit_code == 2
+
+
+def test_an_unparsable_creation_time_is_never_ours():
+    assert tools._epoch("not a time") == 0.0
