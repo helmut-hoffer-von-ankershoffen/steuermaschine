@@ -123,6 +123,25 @@ def ci_reasons(w: probes.World, repo: str, base: str, head: str, files: list[dic
     return core_policy.ci_changes(w.core, base, head)
 
 
+def _same_repo(a: str, b: str) -> bool:
+    # gh accepts an optional host prefix and GitHub repository names are case-insensitive.
+    return "/".join(a.lower().rsplit("/", 2)[-2:]).removesuffix(".git") == "/".join(b.lower().rsplit("/", 2)[-2:]).removesuffix(".git")
+
+
+def review_files(research: Path, pr: int, repo: str, short: dict[str, str]) -> list[str]:
+    """The review files of exactly this pull request: Core's `review-N.md` / `review-N-*.md`, another repository's
+    `review-PREFIX-N.md` / `review-PREFIX-N-*.md` by its action-table prefix. A repository without a prefix has none:
+    a file of Core's PR with the same number never counts for it."""
+    if _same_repo(repo, short.get("", "")):
+        stem = f"review-{pr}"
+    else:
+        prefixes = sorted(p for p, full in short.items() if p and p != "core" and _same_repo(full, repo))
+        if not prefixes:
+            return []
+        stem = f"review-{prefixes[0]}-{pr}"
+    return sorted({*glob.glob(glob.escape(str(research / stem)) + ".md"), *glob.glob(glob.escape(str(research / stem)) + "-*.md")})
+
+
 def check(d: dict[str, Any], pr: int, repo: str, research: Path | None, actions_file: Path | None, short: dict[str, str],
           required: frozenset[str] | None = None, ci: tuple[str, ...] = (), why: str = "") -> tuple[list[str], str]:
     """Return refusal reasons and the head observed with the checks."""
@@ -144,7 +163,7 @@ def check(d: dict[str, Any], pr: int, repo: str, research: Path | None, actions_
             bad.append("required check not green: " + req)
     if ci:
         bad.append("touches CI: " + "; ".join(ci[:5]) + (f"; and {len(ci) - 5} more" if len(ci) > 5 else ""))
-    has_file = glob.glob(str(research / f"review-{pr}-*.md")) if research else []
+    has_file = review_files(research, pr, repo, short) if research else []
     has_comment = any(any(w in (c.get("body") or "").lower() for w in ("verdict", "ship"))
                       for c in d.get("comments") or [])
     if not (has_file or has_comment):
