@@ -33,7 +33,7 @@ from steuermaschine.protocols import Busy
 
 from . import mini, release_ios, release_stages
 from .go import world
-from .queue_lib import hzlib
+from .queue_lib import edge, hzlib
 from .release_lib.binding import moved
 from .release_lib.names import translate
 
@@ -248,6 +248,8 @@ def release_resume(
     if live and (action != "resume" or not EXACT.fullmatch(version)):
         raise Refuse("--live goes with resuming an exact X.Y.Z only", "sm release resume 0.9.53 --live", code=2)
     module = runner()
+    if action == "resume":  # its candidate gate reads the known failures and beads of the records checkout
+        edge.require_records()
     exact = action == "resume" and bool(EXACT.fullmatch(version))
     opened = False
 

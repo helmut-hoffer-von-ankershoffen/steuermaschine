@@ -82,3 +82,8 @@ def test_tools_gaps_lists_what_is_not_ported_with_its_owner_and_where_says_not_p
         tool = line.split()[1].rstrip(":")
         where = invoke(r, ["tools", "where", tool])
         assert where.exit_code == 1 and "not ported yet" in where.stdout and "owner: heinzel-native-" in where.stdout
+
+
+def test_tools_where_copy_names_the_check_that_runs_the_copy_standards():  # 9fn6
+    where = invoke(rt(), ["tools", "where", "copy"])
+    assert where.exit_code == 0 and where.stdout.startswith("copy -> sm check ") and "copy-standards" in where.stdout, where

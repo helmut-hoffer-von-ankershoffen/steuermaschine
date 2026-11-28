@@ -81,7 +81,9 @@ def count_cases(path: Path) -> int:
     "Runs WORKTREE/web/node_modules/.bin/vitest with --maxWorkers=2 under the run lock (exit 75 when the lock gave up)."))
 def head_junit(worktree: Path = typer.Argument(..., metavar="WORKTREE", help="The Core worktree at the head (web/node_modules installed)."),
                sel: Path = typer.Option(..., "--sel", metavar="SEL.json", help="The head's selection from `sm head select`; its web lane must be web/ALL."),
-               output: Path = typer.Option(..., "--output", "-o", metavar="FILE", help="The JUnit file to write.")) -> JunitRun:
+               output: Path = typer.Option(..., "--output", "-o", metavar="FILE", help="The JUnit file to write."),
+               force_rerun: str = typer.Option("", "--force-rerun", metavar="REASON", help=lock.FORCE_RERUN_HELP)) -> JunitRun:
+    reason = lock.force_reason(force_rerun, "sm head junit --help")
     rt = runtime()
     wt = worktree.expanduser().resolve()
     if not whole_suite(sel.expanduser()):
@@ -97,7 +99,7 @@ def head_junit(worktree: Path = typer.Argument(..., metavar="WORKTREE", help="Th
     configured = lock.setting(rt.settings, "lock_allow_full_log")
     log = Path(os.path.expanduser(str(configured))) if configured is not None else statedir.path(lock.DEFAULT_FILES["lock_allow_full_log"])
     lock.log_allow_full(log, [*argv, f"# {waived}"], rt.providers.clock, str(wt))
-    done = gated(Request(argv=argv, environ=child_environment(), cwd=str(wt / "web"), full=True))
+    done = gated(Request(argv=argv, environ=child_environment(), cwd=str(wt / "web"), full=True, force_rerun=reason))
     if done.status == "gave_up":
         raise Wait(f"the run lock did not admit the full Vitest run: {done.reason}", "the run lock (sm gate status)")
     if done.status == "refused":

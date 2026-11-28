@@ -90,12 +90,15 @@ def differs(raw: str | None, value: object, read: Any) -> bool:
         return True
 
 
-def train(warn: bool = False) -> Any:
+def train(warn: bool = False, records: bool = False) -> Any:
     """A fresh copy of the moved train, bound to the settings: state directory, checkout, cadence. A setting from a
     file wins over its old variable; `warn`: say on stderr when such a variable is set and differs, and when
-    HZ_RELEASE_DIR differs from the train's checkout (a release of the train is never prepared there)."""
+    HZ_RELEASE_DIR differs from the train's checkout (a release of the train is never prepared there). `records`: the
+    caller drives releases, so an unset records checkout refuses now, not in the middle of a release."""
     values = conf()
     base.configure(values.get("queue_records_dir"))
+    if records:
+        base.require_records()
     module = base.fresh(f"{base.PACKAGE}.train_lib.train")
     old = environment.state_overrides()
     for key, (variable, name, read) in BOUND.items():
@@ -186,7 +189,7 @@ def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what
     if run_version is not None:
         if not VERSION.fullmatch(run_version) or dry_run or now:
             raise Refuse("--run takes one exact version X.Y.Z and no other option", "sm daemon train --help", code=2)
-        code, lines = run(train(warn=True), ["run", run_version], live=True)
+        code, lines = run(train(warn=True, records=True), ["run", run_version], live=True)
         return TrainTick(action="run", version=run_version, exit=code, lines=lines)
     if not local:
         if now:
@@ -195,7 +198,7 @@ def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what
 
         done = follow(dry_run)
         return TrainTick(action="follow", version=done.version, exit=done.exit, lines=done.lines)
-    code, lines = run(train(warn=True), ["tick", *(["--dry-run"] if dry_run else []), *(["--now"] if now else [])])
+    code, lines = run(train(warn=True, records=True), ["tick", *(["--dry-run"] if dry_run else []), *(["--now"] if now else [])])
     return TrainTick(action="tick", exit=code, lines=lines)
 
 

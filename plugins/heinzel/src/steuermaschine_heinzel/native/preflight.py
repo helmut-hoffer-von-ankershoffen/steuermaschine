@@ -30,7 +30,7 @@ from steuermaschine.preflight import PreflightReport
 from steuermaschine.protocols import Result
 from steuermaschine.runlock import Request
 
-from .lock import lock_of
+from .lock import FORCE_RERUN_HELP, force_reason, lock_of
 from .preflight_lib import ci_meta, head, scoped_cov, texts
 
 TARGETS = ("check", "check-fast")
@@ -168,7 +168,7 @@ class Captured:
         return int(done.rc)
 
 
-def gated(allow_full: bool = False, full: bool = True, timeout: int | None = None) -> Shell:
+def gated(allow_full: bool = False, full: bool = True, timeout: int | None = None, force_rerun: str = "") -> Shell:
     """One heavy command through the run lock, as (exit code, output). 75: no slot; 2: the lock refuses the command.
     `full` False: a fast check (the fast lane: any load, never exclusive), stopped after `timeout` seconds (exit 124)."""
 
@@ -176,7 +176,8 @@ def gated(allow_full: bool = False, full: bool = True, timeout: int | None = Non
         gate_lock = lock_of(allow_full)
         runner = Captured(gate_lock.commands, str(cwd) if cwd else None)
         gate_lock.commands = runner
-        outcome = gate_lock.run(Request(argv=[str(word) for word in cmd], environ=child_environment() | (env or {}), cwd=str(cwd or ""), full=full, timeout_seconds=timeout))
+        outcome = gate_lock.run(Request(argv=[str(word) for word in cmd], environ=child_environment() | (env or {}), cwd=str(cwd or ""), full=full, timeout_seconds=timeout,
+                                           force_rerun=force_rerun))
         if outcome.status != "ran":
             return outcome.exit_code, f"sm gate: {'refusing: ' if outcome.status == 'refused' else ''}{outcome.reason}"
         return outcome.exit_code, runner.output
@@ -222,12 +223,13 @@ def texts_check(rt: NativeRuntime, worktree: Path, *, title: str, body: str = ""
         raise Refuse(f"title and body were not checked, nothing may be published: {why}", "sm self config") from None
 
 
-def bound(rt: NativeRuntime, worktree: Path, allow_full: bool = False, full: bool = True, timeout: int | None = None) -> head.Ctx:
+def bound(rt: NativeRuntime, worktree: Path, allow_full: bool = False, full: bool = True, timeout: int | None = None,
+          force_rerun: str = "") -> head.Ctx:
     """The context of one preflight: the moved checks, bound to this call's providers and settings."""
     providers: Any = rt.providers
     repo, base = str(rt.settings.get("repo") or ""), str(setting(rt, "preflight_base"))
     head.bind(base)
-    sh, gate, gh = shell(providers.commands), gated(allow_full, full, timeout), Gh(providers.commands, repo=repo, clock=providers.clock)
+    sh, gate, gh = shell(providers.commands), gated(allow_full, full, timeout, force_rerun), Gh(providers.commands, repo=repo, clock=providers.clock)
 
     def read(args: list[str]) -> tuple[int, str]:
         done = gh.run(args)
@@ -298,8 +300,10 @@ def head_preflight(worktree: Path = typer.Argument(..., metavar="WORKTREE", help
                    plugins_repo: Path | None = typer.Option(None, "--plugins-repo", metavar="DIR", help="Local plugins repository (default: the setting preflight_plugins_repo)."),
                    skip: list[str] | None = typer.Option(None, "--skip", metavar="NAME", help="Leave one check out (repeatable); named in the verdict and the summary."),
                    out: Path | None = typer.Option(None, "--out", metavar="DIR", help="Directory for the summary JSON and the logs (default: next to SEL)."),
-                   allow_full: bool = typer.Option(False, "--allow-full", help="Let the consumer check run the full `make check` (the coordinator's call; logged).")) -> HeadPreflight:
+                   allow_full: bool = typer.Option(False, "--allow-full", help="Let the consumer check run the full `make check` (the coordinator's call; logged)."),
+                   force_rerun: str = typer.Option("", "--force-rerun", metavar="REASON", help=FORCE_RERUN_HELP)) -> HeadPreflight:
     rt, usage = runtime(), "sm head preflight --help"
+    reason = force_reason(force_rerun, usage)
     providers: Any = rt.providers
     wt = core_worktree(worktree, usage)
     skipped = list(skip or [])
@@ -307,7 +311,7 @@ def head_preflight(worktree: Path = typer.Argument(..., metavar="WORKTREE", help
         raise Refuse(f"--skip takes one of {', '.join(head.STEPS)}; unknown: {', '.join(unknown)}", usage, code=USAGE)
     if consumers_target not in TARGETS:
         raise Refuse(f"--consumers-target is one of {', '.join(TARGETS)}", usage, code=USAGE)
-    c = bound(rt, wt, allow_full)
+    c = bound(rt, wt, allow_full, force_rerun=reason)
     try:
         head.select(c, str(sel) if sel else None, str(local_only) if local_only else None)
     except (OSError, ValueError, AttributeError) as e:

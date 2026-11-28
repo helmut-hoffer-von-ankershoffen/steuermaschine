@@ -173,7 +173,17 @@ def register(rt: Runtime, app: typer.Typer) -> None:
 
         if not (run.isascii() and run.isdigit()):  # a run id is ASCII digits only: anything else would be spliced into the API path
             fail(f"'{run}' is not a run id (digits only)", USAGE, f"find it with: {PROG} ci active")
-        show(ci_runs(rt).cancel_run(run, live=live))
+        if not live:
+            show(ci_runs(rt).cancel_run(run, live=False))
+            return
+        from .. import WAITING
+        from .. import native as native_mod
+
+        with native_mod.writing(rt, native_mod.unit("ci cancel", unit_anchor)) as pending:  # the writers' lock and a promote switch, as every write
+            if pending is not None:
+                fail(f"a promote (pid {pending}) is switching the live sm: `{PROG} ci cancel` writes and waits until it is done", WAITING,
+                     hint="nothing was cancelled; run the same command again in a minute")
+            show(ci_runs(rt).cancel_run(run, live=True))
 
     # ------------------------------------------------------------------ pr
     pr = group(app, "pr", "pr: one pull request; where it stands, its checks, why it does not merge, its code quality.",

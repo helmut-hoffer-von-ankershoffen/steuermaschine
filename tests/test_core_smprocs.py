@@ -25,3 +25,11 @@ def test_install_root_and_establish(tmp_path):
         smprocs.establish([], "/usr/bin/python3")
     with pytest.raises(smprocs.Unestablished, match="not found"):
         smprocs.establish([tmp_path / "missing"], "/usr/bin/python3")
+
+
+def test_a_macos_framework_python_runs_sm_too():  # ygtp: the framework interpreter is named `Python`
+    shapes = smprocs.Shapes()
+    framework = "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python"
+    assert shapes.verbs(f"{framework} /w/.venv/bin/steuermaschine gate run -- pytest x") == ["gate", "run"]
+    assert shapes.verbs("Python3.12 -m steuermaschine daemon tick") == ["daemon", "tick"]
+    assert not shapes.is_sm(f"{framework} -c 'import sm'") and not shapes.is_sm("Bash /w/sm")

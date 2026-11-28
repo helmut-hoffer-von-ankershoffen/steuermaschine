@@ -17,6 +17,7 @@ ROWS = [
     ToolMapRow(tool="hz-status", path="status", owner="heinzel-native-status", note="hourly view: merge gate, focused slots, PR table; the PR table alone: `sm go --view prs`", also=["go"]),
     ToolMapRow(tool="hz-wait", path="go", owner="heinzel-native-readonly", note="`sm go --view wait`: the biggest wait and what unblocks it; hosted, stages and the velocity log are not ported"),
     ToolMapRow(tool="hz-card", kind="retired", note="replaced by bare `sm` (phase, next command, trap); the file moved to " + RETIRED_TO),
+    ToolMapRow(tool="copy", path="check", owner="heinzel-native-ops", note="the copy and wording checks of UI strings: the standards step of sm check runs Core's web/src/test/copy-standards.test.ts; focused: sm gate run -- pnpm --dir web exec vitest run src/test/copy-standards.test.ts"),
     ToolMapRow(tool="hz-preflight-head", path="head preflight", owner="heinzel-native-ops", note="step 1 of sm head admit; --hosted passes through"),
     ToolMapRow(tool="hz-admit-wave", kind="retired", note="deleted with the head admission: Core's CI runs the full matrix on every PR"),
     ToolMapRow(tool="hz-focused-admit", path="head admit", owner="heinzel-native-admission", note="now: local check, push, PR, queue; a blocking review only for protected paths; `release admit` keeps the release path", also=["head hash"]),

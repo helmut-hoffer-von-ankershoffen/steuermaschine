@@ -576,9 +576,11 @@ def closures_of(edge: sonar_close.Edge, live: bool) -> tuple[list[Closure], list
     return rows, calls
 
 
-def rejudge_after(rt: NativeRuntime, pr: int) -> tuple[list[str], bool]:
+def rejudge_after(rt: NativeRuntime, pr: int, project: str) -> tuple[list[str], bool]:
     """`ci merge-gate rejudge PR` after a closure: (its lines or why it did not run, whether it failed). A refusal or a
     wait never fails the closure; any other error is reported after the closures and fails the command."""
+    if not project or project != rt.settings.get("sonar_project"):
+        return ["re-judge: not run: the closure belongs to a different or unconfigured Sonar project"], False
     if not setting(rt, "ci_ops_rejudge_after_close"):
         return [f"re-judge: off (setting ci_ops_rejudge_after_close); run sm ci merge-gate rejudge {pr}"], False
     try:
@@ -602,7 +604,7 @@ def rejudge_after(rt: NativeRuntime, pr: int) -> tuple[list[str], bool]:
     "the full rule (python:S5332) and transition (falsepositive or accept). The whole plan is checked before the first write:\n"
     "every requested key must be open, in that PR, in that project, file and rule. Any mismatch refuses (exit 1) with no write.\n"
     "The `sonar` CLI must be signed in; no token passes through this command. After a live closure on a PR it runs\n"
-    "`sm ci merge-gate rejudge PR` (setting ci_ops_rejudge_after_close): the gate checks are judged again only then."))
+    "`sm ci merge-gate rejudge PR` for the configured Sonar project only (setting ci_ops_rejudge_after_close)."))
 def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar="FILE", help="Another reviewed manifest (default: setting ci_ops_sonar_closures_file)."),
                    apply: bool = typer.Option(False, "--apply", help="Change Sonar. Without it the command only shows what it would close."),
                    pull_request: int | None = typer.Option(None, "--pull-request", metavar="NUMBER", help="Close exact reviewed issues of this pull request."),
@@ -622,7 +624,7 @@ def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar=
         raise Refuse(f"{exc}{done}", "sm ci sonar-close --help") from None
     rows, calls = closures_of(edge, apply)
     closed = any(row.state == "closed" for row in rows)
-    judged, failed = rejudge_after(rt, pull_request) if apply and closed and pull_request else ([], False)
+    judged, failed = rejudge_after(rt, pull_request, edge.project) if apply and closed and pull_request else ([], False)
     return SonarClose(live=apply, project=edge.project, pull_request=pull_request, open_before=edge.open_before or 0, open_after=edge.open_after,
                       closures=rows, calls=calls, lines=lines, rejudge=judged, rejudge_failed=failed)
 
@@ -638,7 +640,7 @@ def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar=
     "the full rule (python:S5332) and transition (falsepositive or accept). The whole plan is checked before the first write:\n"
     "every requested key must be open, in that PR, in that project, file and rule. Any mismatch refuses (exit 1) with no write.\n"
     "Without PR: main's file/rule rows of the manifest. The `sonar` CLI must be signed in; no token passes through this command.\n"
-    "After a live closure on a PR it runs the merge gate's re-judge (setting ci_ops_rejudge_after_close)."))
+    "After a live PR closure it re-judges the merge gate for the configured Sonar project only (setting ci_ops_rejudge_after_close)."))
 def review_sonar(pr: int | None = typer.Argument(None, metavar="[PR]", help="The pull request whose reviewed issues are closed; none: main's rows."),
                  pull_request: int | None = typer.Option(None, "--pull-request", metavar="NUMBER", help="The same as PR."),
                  issue: list[str] | None = typer.Option(None, "--issue", metavar="KEY[,KEY...]", help="An exact issue key; needs a PR."),

@@ -538,3 +538,27 @@ def test_unblock_refuses_a_not_accepted_train_and_bad_arguments(rt, gh, monkeypa
     assert invoke(rt, ["release", "train", "unblock", "next", "--reason", "x"]).exit_code == 2
     assert invoke(rt, ["release", "train", "unblock", "0.9.36", "--reason", " "]).exit_code == 2
     assert invoke(rt, ["release", "train", "unblock", "0.9.36"]).exit_code == 2
+
+
+# ----------------------------------------------------------------------------- no records checkout: refuse before the first step
+@pytest.mark.parametrize("argv", [["daemon", "train", "--local", "--dry-run"], ["daemon", "train", "--run", "0.9.41"]])
+def test_the_local_train_refuses_an_unset_records_checkout_before_its_first_step(tmp_path, monkeypatch, gh, argv):
+    import subprocess
+
+    from steuermaschine_heinzel.native.queue_lib import edge
+
+    make(tmp_path, monkeypatch, gh)
+    monkeypatch.delenv("SM_HEINZEL__QUEUE_RECORDS_DIR", raising=False)
+    conf = {"release_train_state_dir": str(tmp_path / "train"), "release_train_checkout": str(tmp_path / "checkout")}
+    stack = stack_of(plugin)
+    settings, _ = stack.validate({"heinzel": conf}, Path("."))
+    rt = Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings, _providers=fake_providers(commands=gh))
+    monkeypatch.setattr(area, "run", lambda *a, **k: pytest.fail("the train ran a step without a records checkout"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("the train started a process"))
+    saved = list(edge._records)
+    try:
+        out = invoke(rt, argv)
+    finally:
+        edge._records[:] = saved
+    assert out.exit_code != 0 and "queue_records_dir" in out.stderr, out
+    assert gh.writes() == []
