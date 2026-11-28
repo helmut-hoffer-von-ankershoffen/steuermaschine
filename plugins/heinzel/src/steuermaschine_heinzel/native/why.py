@@ -32,6 +32,19 @@ class CheckState(Model):
     name: str
     latest: str  # SUCCESS, FAILURE, MISSING ...
     older_not_green: list[str] = []
+    url: str = ""  # the latest check run's details_url (its run or job page)
+    provider: str = ""  # a provider class, only from affirmative evidence in the check's summary; "" otherwise
+
+
+# Affirmative evidence of a provider-side stop in a red check's summary; no match means no class (never a guess).
+PROVIDER = (("billing or spending limit", re.compile(r"spending limit|billing|credit balance is too low|usage limit reached", re.I)),)
+
+
+def provider_class(run: dict[str, Any]) -> str:
+    if run.get("conclusion") == "success":
+        return ""
+    text = str(run.get("summary") or "")
+    return next((name for name, pattern in PROVIDER if pattern.search(text)), "")
 
 
 class MainRun(Model):
@@ -67,6 +80,7 @@ class PullRequestWhy(Model):
     threads: list[review_threads.Thread] = []  # unresolved review threads (read only when BLOCKED with every check green)
     threads_unread: str = ""  # why they could not be read
     why: str = ""
+    blockers: list[str] = Field([], description="Every independent reason it does not merge, in verdict order; `why` is the first.")
     more: list[str] = Field([], description="`sm why PR` with a red check: the CI cause and, for a red merge gate, Sonar's verdict.")
 
     def render(self) -> list[str]:
@@ -82,6 +96,8 @@ class PullRequestWhy(Model):
         out.append("  role: " + (", ".join(self.roles) or ("standalone" if self.roles_known else "unknown (no combine member lists configured)")))
         if self.ios:
             out.append(f"  {self.ios}")
+        if len(self.blockers) > 1:
+            out += [f"  blocker: {line}" for line in self.blockers]
         out.append(f"  WHY: {self.why}")
         return out + self.more
 
@@ -96,8 +112,29 @@ def per_name(runs: list[dict[str, Any]], names: Any) -> list[CheckState]:
             continue
         last = mine[-1]
         out.append(CheckState(name=name, latest=(last.get("conclusion") or last.get("status") or "?").upper(),
-                              older_not_green=[(r.get("conclusion") or r.get("status") or "?").upper() for r in mine[:-1] if r.get("conclusion") != "success"]))
+                              older_not_green=[(r.get("conclusion") or r.get("status") or "?").upper() for r in mine[:-1] if r.get("conclusion") != "success"],
+                              url=str(last.get("url") or ""), provider=provider_class(last)))
     return out
+
+
+def blockers(state: str, merge_state: str, checks: list[CheckState], item: dict[str, Any] | None, frozen: bool, holds: list[Any],
+             main_ok: bool, threads: list[review_threads.Thread] | None = None) -> list[str]:
+    """Every independent blocker in the verdict's order (read-only); `verdict` stays the single first reason."""
+    if state != "OPEN":
+        return []
+    found = [" ".join(filter(None, [f"required check {c.name}: {c.latest}", c.url, f"(provider: {c.provider})" if c.provider else ""]))
+             for c in checks if c.latest != "SUCCESS"]
+    if merge_state == "BLOCKED" and threads:
+        found.append(review_threads.reason(threads))
+    if merge_state not in ("CLEAN", "HAS_HOOKS", "UNSTABLE", "BLOCKED"):
+        found.append(f"GitHub mergeStateStatus {merge_state}")
+    if item is not None and item.get("status") == "needs work":
+        found.append(f"queue says needs work ({item.get('detail', '')[:60]})")
+    if frozen or holds:
+        found.append(f"merge hold: {'freeze file' if frozen else ''} {' '.join(holds)}".strip())
+    if not main_ok:
+        found.append("main's latest run is not green for the queue")
+    return found
 
 
 def verdict(number: int | str, state: str, merge_state: str, checks: list[CheckState], item: dict[str, Any] | None, frozen: bool, holds: list[Any], main_ok: bool,
@@ -142,7 +179,7 @@ def roles(pattern: str | None, number: int) -> tuple[list[str], bool]:
 
 
 def check_runs(w: probes.World, sha: str) -> list[dict[str, Any]]:
-    res = w.gh.run(["api", f"repos/{w.repo}/commits/{sha}/check-runs", "--paginate", "-q", ".check_runs[]|{name,status,conclusion,completed_at,summary:.output.summary}"], timeout=60)
+    res = w.gh.run(["api", f"repos/{w.repo}/commits/{sha}/check-runs", "--paginate", "-q", ".check_runs[]|{name,status,conclusion,completed_at,summary:.output.summary,url:.details_url}"], timeout=60)
     out = []
     for line in (res.out.splitlines() if res.rc == 0 else []):
         try:
@@ -194,6 +231,7 @@ def explain(w: probes.World, number: int, key: str | None = None) -> PullRequest
                           main_run=main, queue_waits_on=blocked, roles=found, roles_known=known, gate_notes=notes.info,
                           advisory_failing=notes.advisory_failing, ios="; ".join(filter(None, [ios.summary(ios.latest_receipt(w.state_dir)), ios.superseded_line(w.state_dir)])),
                           threads=found_threads, threads_unread=unread,
+                          blockers=blockers(state, merge_state, checks, item, frozen, holds, main_ok, found_threads),
                           why=verdict(key.replace(" #", " "), pr.get("state", "?"), pr.get("mergeStateStatus", "?"), checks, item, frozen, holds, main_ok,
                                       found_threads))
 

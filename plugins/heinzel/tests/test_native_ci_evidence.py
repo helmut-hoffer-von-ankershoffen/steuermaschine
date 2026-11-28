@@ -134,3 +134,12 @@ def test_explain_sees_malformed_and_unproven_rows():
                                            "run 2: malformed row (sha/status/conclusion)",
                                            "run 1: cancelled with no newer green or pending run -> UNKNOWN"]
     assert explain([run_row(2, RED, status="queued")], queue_daemon) == ["no completed run yet (only pending runs)"]
+
+
+def test_a_cancelled_run_under_a_newer_red_run_is_not_unknown():
+    """oi8fe: main is already red, so the older cancelled run does not add '-> UNKNOWN'."""
+    from steuermaschine_heinzel.native.ci_evidence_lib.main_evidence import explain
+    from steuermaschine_heinzel.native.queue_lib import queue_daemon
+
+    rows = [run_row(2, RED, conclusion="failure"), run_row(1, GREEN, conclusion="cancelled")]
+    assert explain(rows, queue_daemon) == ["run 1: cancelled, ignored (main is already red at run 2)"]
