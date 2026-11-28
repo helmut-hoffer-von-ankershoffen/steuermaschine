@@ -175,8 +175,32 @@ def test_the_engine_reaches_the_check_receipt_without_the_verdicts_module():
     from steuermaschine import verdicts
 
     tree = ast.parse(inspect.getsource(engine_module))
-    imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names}
-    assert "verdicts" not in imported and verdicts.missing_check is engine_module.missing_check and verdicts.KIND == engine_module.DIGEST_KIND
+    assert "verdicts" not in imported_names(tree)
+    assert verdicts.missing_check is engine_module.missing_check and verdicts.KIND == engine_module.DIGEST_KIND
+
+
+def imported_names(tree):
+    """Every module or name an import statement brings in, by its last dotted part: `from x import verdicts`,
+    `from .verdicts import y`, `import steuermaschine.verdicts` and `import verdicts as v` all give `verdicts`."""
+    import ast
+
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names |= {alias.name for alias in node.names} | ({node.module.rsplit(".", 1)[-1]} if node.module else set())
+        elif isinstance(node, ast.Import):
+            names |= {alias.name.rsplit(".", 1)[-1] for alias in node.names}
+    return names
+
+
+def test_the_locality_check_sees_every_form_of_import():
+    """Bead b5wq: the check above also counts plain `import` statements, not only `from ... import`."""
+    import ast
+
+    for source in ("import steuermaschine.verdicts", "import verdicts as v", "from steuermaschine import verdicts",
+                   "from .verdicts import KIND", "def f():\n    import steuermaschine.verdicts\n"):
+        assert "verdicts" in imported_names(ast.parse(source)), source
+    assert "verdicts" not in imported_names(ast.parse("import json\nfrom . import engine"))
 
 
 def test_after_approval_a_dry_run_stops_before_the_first_external_step():
