@@ -20,9 +20,11 @@ from steuermaschine.protocols import Result
 from steuermaschine.testing import fake_providers, invoke
 from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native import preflight as preflight_area
+from steuermaschine_heinzel.native import pr_owned
 from steuermaschine_heinzel.native import queue as queue_area
 from steuermaschine_heinzel.native import ship as area
 from steuermaschine_heinzel.native.ship_lib import deps, push_gate
+from steuermaschine_heinzel.pipelines import head_admit
 from steuermaschine_heinzel.plugin import plugin
 
 REAL = Path(__file__).parent / "fixtures" / "queue" / "state-2026-11-12.json"
@@ -378,6 +380,7 @@ def test_pr_of_a_focus_head_goes_ahead_as_a_fast_check_and_a_release_branch_is_a
     out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
     push = [" ".join(c) for c in gh.calls if "git push" in " ".join(c)]
     assert out.exit_code == 0 and "--exclusive" not in push[0] and "--priority" not in push[0]  # an ordinary head queues as usual
+    pr_owned.save_pending(rt.providers.store, CORE, "fix/x", HEAD)  # reset the fixture for a separate first publication
     rt.providers.store.save("focus", "list", {str(Path(".").resolve()): {"for": "0.9.41"}})
     gh.calls.clear()
     live_pr(gh)
@@ -438,6 +441,162 @@ def test_pr_ships_only_the_pr_of_this_repository_at_the_pushed_sha(rt, gh, workt
     out = invoke(rt, ["head", "pr", "abc", "fix: x", "--body-file", str(worktree), "--live"])
     assert out.exit_code == 1 and why in out.stderr and "it is not shipped" in out.stderr, out
     assert keys(rt) == [] and not any("pr diff 801" in line for line in gh.lines())
+
+
+PR_HEAD_ARGS = ["head", "pr", "abc", "fix(web): keep the draft", "--live"]
+OLD_HEAD = "b" * 40
+BRANCH_REF = "refs/heads/fix/x"
+
+
+def stale_pr_after_push(gh):
+    older = {**OPENED, "headRefOid": OLD_HEAD}
+    live_pr(gh, adopted=older)
+    gh.on("fetch --quiet origin fix/x", "").on(f"merge-base --is-ancestor {OLD_HEAD} {HEAD}", "")
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{OLD_HEAD}\t{BRANCH_REF}\n", f"{HEAD}\t{BRANCH_REF}\n")
+    return older
+
+
+def test_pr_rechecks_one_stale_read_and_ships_only_the_pushed_head(rt, gh, worktree):
+    older = stale_pr_after_push(gh)
+    gh.on("pr view 801 -R " + CORE + " --json number", older, OPENED)
+    out = invoke(rt, PR_HEAD_ARGS)
+    assert out.exit_code == 0 and keys(rt) == ["801"], out
+    assert sum("git push" in line for line in gh.lines()) == 1
+    assert sum("--json number,state,title,body" in line for line in gh.lines()) == 2
+    assert not any("pr create" in line for line in gh.lines())
+
+
+def test_pr_waits_on_an_old_view_then_resumes_by_number_without_a_duplicate_or_push(rt, gh, worktree):
+    older = stale_pr_after_push(gh)
+    gh.on("pr view 801 -R " + CORE + " --json number", older)
+    out = invoke(rt, PR_HEAD_ARGS)
+    assert out.exit_code == 75 and "Waiting for GitHub to show" in out.stderr and "new branch" not in out.stderr, out
+    assert keys(rt) == [] and not any("pr diff 801" in line for line in gh.lines())
+    gh.calls.clear()
+    gh.on("pr list -R " + CORE + " --head fix/x", [])  # listing can independently lag the direct PR read
+    gh.on("pr view 801 -R " + CORE + " --json number", OPENED)
+    resumed = invoke(rt, PR_HEAD_ARGS)
+    assert resumed.exit_code == 0 and keys(rt) == ["801"], resumed
+    assert "no push needed" in resumed.stdout and not any("git push" in line or "pr create" in line for line in gh.lines())
+
+
+def test_pr_refuses_when_git_has_a_different_tip_after_push(rt, gh, worktree):
+    older = stale_pr_after_push(gh)
+    gh.on("pr view 801 -R " + CORE + " --json number", older)
+    moved = "c" * 40
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{OLD_HEAD}\t{BRANCH_REF}\n", f"{moved}\t{BRANCH_REF}\n")
+    out = invoke(rt, PR_HEAD_ARGS)
+    assert out.exit_code == 1 and f"now points at {moved[:8]}" in out.stderr, out
+    assert keys(rt) == [] and not any("pr create" in line for line in gh.lines())
+
+
+def test_pr_waits_if_the_second_read_is_unavailable(rt, gh, worktree):
+    older = stale_pr_after_push(gh)
+    gh.on("pr view 801 -R " + CORE + " --json number", older, Result(1, "", "read unavailable"))
+    out = invoke(rt, PR_HEAD_ARGS)
+    assert out.exit_code == 75 and "head cannot be confirmed" in out.stderr, out
+    assert keys(rt) == [] and not any("pr create" in line for line in gh.lines())
+
+
+def test_pr_refuses_different_repository_on_the_second_read(rt, gh, worktree):
+    older = stale_pr_after_push(gh)
+    gh.on("pr view 801 -R " + CORE + " --json number", older, {**OPENED, "isCrossRepository": True})
+    out = invoke(rt, PR_HEAD_ARGS)
+    assert out.exit_code == 1 and "from another repository" in out.stderr, out
+    assert keys(rt) == [] and not any("pr create" in line for line in gh.lines())
+
+
+def admit_args(rt, worktree, monkeypatch):
+    rt.providers.vcs.h, rt.providers.vcs.b = HEAD, "fix/x"
+    monkeypatch.setattr(head_admit, "check_probe", lambda ctx: "check ready")
+    monkeypatch.setattr(head_admit, "protected_changes", lambda ctx: [])
+    return ["head", "admit", str(worktree.parent), "--set", "bead=abc", "--set", "title=fix(web): keep the draft", "--live"]
+
+
+@pytest.mark.parametrize(("changes", "error"), [({}, ""), ({"baseRefName": "release"}, "not into main"), ({"state": "CLOSED"}, "not open")])
+def test_admit_reconciles_an_interrupted_successful_push_without_replacing_the_pr(rt, gh, worktree, monkeypatch, changes, error):
+    args = admit_args(rt, worktree, monkeypatch)
+    stale_pr_after_push(gh)
+
+    def publish(_argv):
+        intent = pr_owned.pending_pr(rt.providers.store, CORE, "fix/x", HEAD)
+        assert intent["number"] == 801 and intent["before"] == OLD_HEAD and "guard" not in intent
+        gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{HEAD}\t{BRANCH_REF}\n")
+        raise KeyboardInterrupt  # origin accepted the push, but the client did not get its reply
+
+    gh.on("gate run --max-wait", publish)
+    stopped = invoke(rt, args)
+    assert stopped.exit_code == 130, stopped
+    assert keys(rt) == []
+    gh.on("pr list -R " + CORE + " --head fix/x", [{**OPENED, "number": 802}])
+    gh.on("pr view 801 -R " + CORE + " --json number,state,title,body", {**OPENED, **changes})
+    gh.on("pr view 801 -R " + CORE + " --json number,state,headRefName", {**OPENED, **changes})
+    result = invoke(rt, args)
+    assert sum("git push" in line for line in gh.lines()) == 1 and not any("pr create" in line for line in gh.lines())
+    if error:
+        assert result.exit_code == 1 and error in result.stdout, result
+        assert keys(rt) == [] and not any("pr diff 801" in line for line in gh.lines())
+    else:
+        assert result.exit_code == 0 and keys(rt) == ["801"], result
+        assert any("pr diff 801" in line for line in gh.lines())
+        assert pr_owned.pending_pr(rt.providers.store, CORE, "fix/x", HEAD)["guard"] == "done"
+
+
+def test_admit_runs_the_guard_on_a_preexisting_exact_pr_without_pushing(rt, gh, worktree, monkeypatch):
+    args = admit_args(rt, worktree, monkeypatch)
+    live_pr(gh, adopted=OPENED)
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{HEAD}\t{BRANCH_REF}\n")
+    result = invoke(rt, args)
+    assert result.exit_code == 0 and keys(rt) == ["801"], result
+    assert any("pr diff 801" in line for line in gh.lines())
+    assert not any("git push" in line or "pr create" in line for line in gh.lines())
+
+
+def test_admit_retries_unpublished_intent_only_at_the_original_ref_and_pr(rt, gh, worktree, monkeypatch):
+    args = admit_args(rt, worktree, monkeypatch)
+    older = stale_pr_after_push(gh)
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{OLD_HEAD}\t{BRANCH_REF}\n")
+    gh.on("gate run --max-wait", Result(75, "", "lock unavailable"), "pushed")
+    first = invoke(rt, args)
+    assert first.exit_code == 75 and not keys(rt), first
+    assert not pr_owned.pending_pr(rt.providers.store, CORE, "fix/x", HEAD).get("pushed")
+    gh.on("pr view 801 -R " + CORE + " --json number,state,title,body", older, OPENED)
+    gh.on("pr view 801 -R " + CORE + " --json number,state,headRefName", OPENED)
+    result = invoke(rt, args)
+    assert result.exit_code == 0 and keys(rt) == ["801"], result
+    assert sum("git push" in line for line in gh.lines()) == 2 and not any("pr create" in line for line in gh.lines())
+
+
+def test_admit_guard_cannot_queue_a_replacement_head(rt, gh, worktree, monkeypatch):
+    args = admit_args(rt, worktree, monkeypatch)
+    live_pr(gh, adopted=OPENED)
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{HEAD}\t{BRANCH_REF}\n")
+    gh.on("--json headRefOid", {"headRefOid": HEAD}, {"headRefOid": OLD_HEAD})
+    result = invoke(rt, args)
+    # jbjby on integrate: the series' --guard-head is integrate's --expected-head, whose refusal names the moved head
+    assert result.exit_code == 1 and "the PR head is unreadable or moved while the diff guard read it" in result.stdout, result
+    assert keys(rt) == [] and "guard" not in pr_owned.pending_pr(rt.providers.store, CORE, "fix/x", HEAD)
+
+
+@pytest.mark.parametrize("row", [
+    {"repo": CORE + "-plugins", "status": "queued", "guarded_head": HEAD, "reviewed_head": HEAD},
+    {"repo": CORE, "status": "queued", "guarded_head": OLD_HEAD, "reviewed_head": OLD_HEAD},
+    {"repo": CORE, "status": "needs work", "guarded_head": HEAD, "reviewed_head": HEAD},
+])
+def test_admit_does_not_skip_independent_review_with_unrelated_queue_history(rt, gh, worktree, monkeypatch, row):
+    args = admit_args(rt, worktree, monkeypatch)
+    live_pr(gh, adopted=OPENED)
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{HEAD}\t{BRANCH_REF}\n")
+    gh.on("pr diff 801", WEAKER)
+    item = {"key": "plugins 801" if row["repo"] != CORE else "801", "pr": "801", "after": [], **row}
+    state = json.loads(rt.state_file.read_text()) | {"items": [item]}
+    rt.state_file.write_text(json.dumps(state))
+    result = invoke(rt, args)
+    # on integrate a flagged head of a repository without required independent review stops at the guard (it needs
+    # --expected-head with --authorize-guard); either way the old queue rows never stand in for the review
+    assert result.exit_code == 1 and ("an independent review first" in result.stdout or "sm head pr refused: FLAG 801" in result.stdout), result
+    assert json.loads(rt.state_file.read_text())["items"] == [item]
+    assert not any("git push" in line or "pr create" in line for line in gh.lines())
 
 
 def test_pr_refuses_a_worktree_whose_origin_is_another_repository(rt, gh, worktree):

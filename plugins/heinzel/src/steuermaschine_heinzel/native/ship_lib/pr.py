@@ -19,6 +19,9 @@ machine any more; its steps are done here, in its order, through the core's runn
   6  the PR: created through the GitHub client from a private copy of the checked body, or the open PR of the branch
      adopted; either is read back and shipped only when it is this repository's (no fork), on the branch, at the
      pushed SHA, into main; an adopted PR's title and body are checked as in step 2 and never printed
+     An existing PR's number and the remote tip are recorded before pushing. If Git confirms the pushed tip while
+     GitHub still reports an older head, one recheck can finish the readback. Otherwise exit 75 lets the same command
+     resume by PR number. It does not push again after Git confirms the expected tip.
   6b the ownership record of the PR (`native/pr_owned.py`): focused admission of a later head for this PR accepts it
   7  the title read back (at most 72 characters)
   8  the ship step: guard, then queue (NEEDS_REVIEW is exit 2); with a reason, pinned to the pushed SHA
@@ -32,9 +35,13 @@ from __future__ import annotations
 
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from steuermaschine.engine import Refuse
+from steuermaschine.github.models import PullRequest, PullRequestDraft
+from steuermaschine.protocols import Store
 
 from ... import dropped_release
 from ... import state as statedir
@@ -45,7 +52,8 @@ from .deps import Done
 
 TITLE_MAX = 72
 NOT_A_WORK_BRANCH = ("main", "master", "HEAD", "")
-VIEW = "number,state,title,body,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,headRepositoryOwner,autoMergeRequest"
+VIEW = "number,state,title,body," + pr_owned.IDENTITY_FIELDS.removeprefix("number,state,") + ",autoMergeRequest"
+SHA = re.compile(r"[0-9a-f]{40}")
 TIMED_OUT, GAVE_UP = 124, 75  # the run lock: stopped by its timeout; gave up waiting, nothing ran
 
 
@@ -61,8 +69,75 @@ def slug(url: str) -> str:
     return "/".join(parts[-2:]).lower() if len(parts) >= 2 else ""
 
 
-def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reason: str | None, *, commands, forge, live: bool, max_wait: int = 1800,
-            critical: bool = False) -> Done:
+def confirmed_pr(forge: Any, git: Callable[..., Any], repo: str, number: int, branch: str, head: str, *, adopted: bool) -> dict[str, Any]:
+    """Confirm the pinned PR with at most one extra read when the Git and GitHub views disagree."""
+    pending = (f"PR #{number} is still reporting an older head or its head cannot be confirmed. Waiting for GitHub to show "
+               f"the pushed {head[:8]}; it is not shipped. Run the same command again for this branch")
+
+    def read() -> dict[str, Any]:
+        view, why = forge.gh.try_json(["pr", "view", str(number), "-R", repo, "--json", VIEW], timeout=15, retry=False)
+        if why or not isinstance(view, dict):
+            if adopted:
+                raise Stop(GAVE_UP, pending)
+            raise Stop(1, f"the branch is pushed, but PR #{number} cannot be read back ({why or 'no answer'}); it is not shipped")
+        wrong = pr_owned.identity_problems(view, repo, number, branch)
+        if wrong:
+            mismatch(", ".join(wrong))
+        return view
+
+    def mismatch(reason: str) -> None:
+        if adopted:
+            raise Stop(1, f"the original PR #{number} is {reason}; it is not shipped. Inspect that PR before publishing anything else")
+        raise Stop(1, f"PR #{number} of the branch is {reason}; it is not shipped. The pushed head is {head[:8]}; "
+                      f"publish it under a new branch name (git switch -c {branch}-2, then this command again)")
+
+    def stale(view: dict[str, Any]) -> bool:
+        actual = view.get("headRefOid")
+        if actual == head:
+            return False
+        if adopted and (not isinstance(actual, str) or not SHA.fullmatch(actual)):
+            raise Stop(GAVE_UP, pending)
+        if not adopted or git("merge-base", "--is-ancestor", actual, head, timeout=5).rc:
+            mismatch(f"not at the pushed head {head[:8]}")
+        return True
+
+    view = read()
+    if not stale(view):
+        return view
+    ref = f"refs/heads/{branch}"
+    remote = git("ls-remote", "--heads", "origin", ref, timeout=15)
+    tip = remote.out.split()
+    if remote.rc or len(tip) != 2 or tip[1] != ref or not SHA.fullmatch(tip[0]):
+        raise Stop(GAVE_UP, pending)
+    if tip[0] != head:
+        raise Stop(1, f"origin/{branch} now points at {tip[0][:8]}, not the pushed {head[:8]}; PR #{number} is not shipped")
+    view = read()
+    if stale(view):
+        raise Stop(GAVE_UP, pending)
+    return view
+
+
+def resume_existing_pr(forge: Any, repo: str, branch: str, pending: dict[str, Any], remote_sha: str, head: str) -> PullRequestDraft:
+    number = pending.get("number")
+    if type(number) is not int or number <= 0:
+        raise Stop(1, "the recorded PR identity is invalid; nothing was pushed or shipped")
+    if remote_sha != head:
+        if not remote_sha:
+            raise Stop(GAVE_UP, "cannot confirm the pushed branch during pending PR readback; run the same command again")
+        if pending.get("pushed") or pending.get("before") != remote_sha:
+            raise Stop(1, "the remote branch moved away from the recorded pre-push or pushed head; the PR is not shipped")
+        view, why = forge.gh.try_json(["pr", "view", str(number), "-R", repo, "--json", VIEW], timeout=15, retry=False)
+        if why or not isinstance(view, dict):
+            raise Stop(GAVE_UP, f"cannot confirm the original PR #{number} before retrying the push")
+        if wrong := pr_owned.identity_problems(view, repo, number, branch):
+            raise Stop(1, f"the original PR #{number} is {', '.join(wrong)}; nothing was pushed or shipped")
+        if view.get("headRefOid") != remote_sha:
+            raise Stop(GAVE_UP, f"Git and GitHub disagree about the original PR #{number}; nothing was pushed")
+    return PullRequestDraft(state="exists", pr=PullRequest(state="open", number=number, url=str(pending.get("url") or "")))
+
+
+def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reason: str | None, *, commands, forge, live: bool, store: Store,
+            max_wait: int = 1800, critical: bool = False) -> Done:
     """Run the route. `commands` is the core's process runner, `forge` the GitHub provider (`create_pr`, `.gh`).
 
     No text the user gave (title, body, branch name, commit subjects) and no text of an adopted PR is printed before
@@ -77,13 +152,13 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
     def say(text: str) -> None:
         lines.append(f"head pr: {text}")
 
-    def git(*args: str, timeout: float = 120):
+    def git(*args: str, timeout: float = 120) -> Any:
         return commands.run(["git", "-C", str(worktree), *args], timeout=timeout)
 
-    def need(done, what: str, code: int = 1) -> str:
+    def need(done: Any, what: str, code: int = 1) -> str:
         if done.rc:
             raise Stop(code, f"{what}: {(done.err or done.out).strip()[:400]}")
-        return done.out.strip()
+        return str(done.out.strip())
 
     def where() -> tuple[str, str]:
         return (need(git("rev-parse", "--abbrev-ref", "HEAD"), f"{worktree} is not a git worktree", 2),
@@ -141,9 +216,17 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             ahead = need(git("rev-list", "--count", f"origin/main..{head}"), "cannot count the commits of the head", 2)
             if not ahead.isdigit() or not 0 < int(ahead) <= checked:
                 raise Stop(1, f"the head has {ahead} commits on origin/main, the CI meta preflight checked {checked}: not every commit was checked; nothing was pushed")
-            remote = need(git("ls-remote", "--heads", "origin", f"refs/heads/{branch}"), "cannot read the remote branch", 2)
-            if remote:
-                remote_sha = remote.split()[0]
+            pending = pr_owned.pending_pr(store, repo, branch, head)
+            remote_result = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+            if pending and remote_result.rc:
+                raise Stop(GAVE_UP, "cannot confirm the pushed branch during pending PR readback; run the same command again")
+            remote = need(remote_result, "cannot read the remote branch", 2)
+            verified_remote = remote.split() == [head, f"refs/heads/{branch}"]
+            ref = remote.split()
+            if ref and (len(ref) != 2 or ref[1] != f"refs/heads/{branch}" or not SHA.fullmatch(ref[0])):
+                raise Stop(GAVE_UP if pending else 2, "cannot confirm the exact remote branch; nothing was pushed")
+            remote_sha = ref[0] if ref else ""
+            if remote_sha:
                 if remote_sha != head:
                     need(git("fetch", "--quiet", "origin", branch), "cannot fetch the remote branch", 2)
                     if git("merge-base", "--is-ancestor", remote_sha, head).rc:
@@ -152,48 +235,53 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                                       f"(git merge origin/{branch}, then this command again), or publish this head under a new name, which opens a "
                                       f"new PR (git switch -c {branch}-2, then this command again; close the old PR)")
             say(f"head {head[:8]} contains origin/main" + (" and the remote branch" if remote else "; the branch is new on the remote"))
-            code, gate = push_gate.check(branch)
-            lines.extend(gate)
-            if code:
-                raise Stop(code, f"DO NOT PUSH now. Commit locally, batch commits into ONE push, retry: sm head pr {bead} \"{title}\"")
+            if not (pending and verified_remote):
+                code, gate = push_gate.check(branch)
+                lines.extend(gate)
+                if code:
+                    raise Stop(code, f"DO NOT PUSH now. Commit locally, batch commits into ONE push, retry: sm head pr {bead} \"{title}\"")
             release = branch.startswith("release/")  # a release push keeps the machine to itself: a full, exclusive run
             push = [*deps.gate(max_wait, exclusive=release, priority=2 if critical else 0), "git", "push", "origin", f"{head}:refs/heads/{branch}"]
-            planned = forge.create_pr(branch, title, str(body_copy), live=False)
+            if pending:
+                planned = resume_existing_pr(forge, repo, branch, pending, remote_sha, head)
+            else:
+                planned = forge.create_pr(branch, title, str(body_copy), live=False)
             if str(planned.state).startswith("unknown"):
                 raise Stop(1, f"cannot tell whether {branch} has a pull request: {planned.state}; nothing was pushed")
             if not live:
                 say("dry run; with --live it would run, in this order:")
                 say("  " + " ".join(["sm", *push[3:]]) + f"   (in {worktree})")
-                say("  " + (planned.would_run if planned.state == "dry_run" else f"adopt the open PR #{planned.pr.number} of the branch, if it is this repository's at {head[:8]}"))
+                say("  " + (planned.would_run if planned.state == "dry_run" else f"adopt the open PR #{planned.pr.number if planned.pr else '?'} of the branch, if it is this repository's at {head[:8]}"))
                 say("  the ship step: guard, then queue" + (f" as reviewed, pinned to {head[:8]}" if reason else ""))
                 return Done(0, "".join(f"{line}\n" for line in lines))
             how = "; release: a full run, exclusive, on an idle machine" if release else "; critical path: ahead of the other pushes" if critical else ""
-            say(f"one push of {head[:8]} under the run lock (waits at most {max_wait}s{how})")
-            pushed = commands.run(push, cwd=str(worktree), timeout=max_wait + 3600)
-            lines.extend((pushed.out + pushed.err).strip().splitlines())
-            if pushed.rc == GAVE_UP:
-                raise Stop(GAVE_UP, f"the run lock was not free within {max_wait}s (setting head_pr_lock_max_wait_seconds); nothing was pushed. Run this command again later")
-            if pushed.rc:
-                raise Stop(pushed.rc, f"the push exited {pushed.rc}; no PR was opened")
+            if planned.pr is not None and not pending:
+                pending = {"number": planned.pr.number, "url": planned.pr.url, "before": remote_sha}
+                pr_owned.save_pending(store, repo, branch, head, pending)
+            if verified_remote and planned.pr is not None:
+                say(f"origin/{branch} already has {head[:8]}; no push needed")
+            else:
+                say(f"one push of {head[:8]} under the run lock (waits at most {max_wait}s{how})")
+                pushed = commands.run(push, cwd=str(worktree), timeout=max_wait + 3600)
+                lines.extend((pushed.out + pushed.err).strip().splitlines())
+                if pushed.rc == GAVE_UP:
+                    raise Stop(GAVE_UP, f"the run lock was not free within {max_wait}s (setting head_pr_lock_max_wait_seconds); nothing was pushed. Run this command again later")
+                if pushed.rc:
+                    raise Stop(pushed.rc, f"the push exited {pushed.rc}; no PR was opened")
+                if pending:
+                    pending = {**pending, "pushed": True}
+                    pr_owned.save_pending(store, repo, branch, head, pending)
             if where() != (branch, head):
                 raise Stop(1, f"HEAD moved while this command waited for the run lock; the checked head {head[:8]} was pushed, nothing else. No PR was opened: "
                               "run this command again for the new head")
-            made = forge.create_pr(branch, title, str(body_copy), live=True)
-            if made.pr is None:
+            made = planned if planned.pr is not None else forge.create_pr(branch, title, str(body_copy), live=True)
+            if made.pr is None or made.pr.number <= 0:
                 raise Stop(1, f"the branch is pushed but the PR was not opened: {made.state}")
             number = made.pr.number
-            view, why = forge.gh.try_json(["pr", "view", str(number), "-R", repo, "--json", VIEW])
-            if why or not isinstance(view, dict):
-                raise Stop(1, f"the branch is pushed, but PR #{number} cannot be read back ({why or 'no answer'}); it is not shipped")
-            owner = f"{(view.get('headRepositoryOwner') or {}).get('login', '')}/{(view.get('headRepository') or {}).get('name', '')}"
-            wrong = [what for what, bad in (("not open", str(view.get("state", "")).upper() != "OPEN"),
-                                            ("from another repository (a fork)", bool(view.get("isCrossRepository")) or owner.lower() != repo.lower()),
-                                            (f"not on the branch {branch}", view.get("headRefName") != branch),
-                                            (f"not at the pushed head {head[:8]}", view.get("headRefOid") != head),
-                                            ("not into main", view.get("baseRefName") != "main")) if bad]
-            if wrong:
-                raise Stop(1, f"PR #{number} of the branch is " + ", ".join(wrong) + "; it is not shipped. The pushed head is "
-                              f"{head[:8]}; publish it under a new branch name (git switch -c {branch}-2, then this command again)")
+            if not pending:
+                pending = {"number": number, "url": made.pr.url, "before": remote_sha, "pushed": True}
+                pr_owned.save_pending(store, repo, branch, head, pending)
+            view = confirmed_pr(forge, git, repo, number, branch, head, adopted=made.state != "created")
             pr_owned.record(repo, number, branch, head, "created" if made.state == "created" else "adopted")  # m598: a later head may update it
             got = str(view.get("title") or "")
             if made.state == "created":
@@ -218,11 +306,15 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             if not repos.queued(repo):  # no merge queue here: the PR merges when CI and the Gate review are green
                 say(f"{repo} has no merge queue: PR #{number} merges when its required checks are green (sm queue auto --live squashes it)")
                 lines.append(str(number))
+                pr_owned.save_pending(store, repo, branch, head, pending)
                 return Done(0, "".join(f"{line}\n" for line in lines))
             say(f"ship {number}")
             shipped = deps.ship(repos.pr_key(repo, number), reason or "", head)
             lines.extend(shipped.stdout.splitlines())
             lines.append(str(number))
+            if shipped.returncode == 0 or "NEEDS_REVIEW" in shipped.stdout:
+                guard = "done" if shipped.returncode == 0 else "needs_review"
+                pr_owned.save_pending(store, repo, branch, head, {**pending, "guard": guard})
             return Done(shipped.returncode, "".join(f"{line}\n" for line in lines), shipped.stderr)
         except Stop as stop:
             return Done(stop.code, "".join(f"{line}\n" for line in lines), f"head pr: {stop.text}\n")

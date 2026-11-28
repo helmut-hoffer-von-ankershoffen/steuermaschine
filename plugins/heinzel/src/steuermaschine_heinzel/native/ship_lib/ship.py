@@ -53,6 +53,11 @@ def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *
         repo, number, _ = hzlib.split_key(pr)
     except ValueError:
         repo, number = "", ""
+    def moved() -> bool:
+        return expected_head is not None and (not repo or module.pr_head(repo, number) != expected_head)
+
+    if moved():
+        return _done(1, err=f"REFUSED {pr}: PR head differs from the checked push\n")
     queued_before = repo and any(str(i.get("pr")) == number and i.get("repo") == repo for i in items)
     current = module.pr_head(repo, number) if queued_before else ""
     if queued_before and (not expected_head or current == expected_head) and known_failures.guard_cleared(number, items, repo, current):
@@ -76,6 +81,8 @@ def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *
     if verdict.startswith("PASS"):  # the queue guards again and binds that verdict to the head it read
         added = _add(["--expected-head", expected_head, pr] if expected_head else [pr])
         return _done(added.returncode, out + added.stdout, added.stderr)
+    if moved():
+        return _done(1, err=f"REFUSED {pr}: PR head moved while the diff guard read it\n")
     return _done(2, out + f"NEEDS_REVIEW {pr}\n" + "".join(f"{line}\n" for line in verdict.splitlines()[:6]))
 
 
