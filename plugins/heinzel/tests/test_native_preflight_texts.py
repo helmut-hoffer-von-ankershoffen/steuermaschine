@@ -105,3 +105,89 @@ def test_without_a_configured_file_the_checker_runs_with_its_own_sources(tree):
     checker = Checker()
     assert texts.check(checker, tree, "fix(web): short", f"about {TERM}") == ["PR body: contains a confidential term (line 1) -> reword that line"]
     assert all(env is None and "--require" not in argv for argv, _, env in checker.calls)
+
+
+# ----------------------------------------------------------------------------- cqzla: a trusted checker for a private repo
+def _git(*args, cwd):
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
+        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+SCRIPT = "# the reviewed checker\nprint('ok')\n"
+
+
+@pytest.fixture
+def management(tmp_path):
+    """A Core repository (its checker and lock on main), a clone of it with origin/main, and a management worktree
+    without a checker whose origin names the private repository."""
+    upstream = tmp_path / "core-upstream"
+    (upstream / "scripts").mkdir(parents=True)
+    (upstream / "scripts" / "check_confidentiality.py").write_text(SCRIPT)
+    (upstream / "scripts" / "check_confidentiality.py.lock").write_text("lock\n")
+    _git("init", "-q", "-b", "main", cwd=upstream)
+    _git("add", "-A", cwd=upstream)
+    _git("commit", "-qm", "core", cwd=upstream)
+    clone = tmp_path / "core"
+    _git("clone", "-q", str(upstream), str(clone), cwd=tmp_path)
+    (clone / "scripts" / "check_confidentiality.py").write_text("# tampered working tree\n")  # only origin/main counts
+    wt = tmp_path / "mgmt"
+    wt.mkdir()
+    _git("init", "-q", cwd=wt)
+    _git("remote", "add", "origin", "git@github.com:someone/heinzel-management.git", cwd=wt)
+    (tmp_path / "terms").write_text(f"{TERM}\n")
+    return wt, clone
+
+
+def trusted_runtime(commands, tmp_path, clone, terms="terms", repos=("heinzel-management",)):
+    settings = {"preflight_terms_file": str(tmp_path / terms), "preflight_trusted_checker_repos": list(repos), "core_repo_dir": str(clone)}
+    return NativeRuntime(fake_providers(commands=commands), settings, None)
+
+
+class Seen(Checker):
+    """Also keeps the bytes of the script the checker would run, read at the time of the call."""
+
+    def run(self, argv, cwd=None, timeout=None, env=None):
+        script = Path(argv[4])
+        self.script = (script.read_text(), (script.parent / (script.name + ".lock")).read_text())
+        return super().run(argv, cwd=cwd, timeout=timeout, env=env)
+
+
+def test_a_registered_private_repo_uses_cores_checker_from_origin_main(management, tmp_path):
+    wt, clone = management
+    checker = Seen()
+    assert texts_check(trusted_runtime(checker, tmp_path, clone), wt, title="docs: short", body="clean") == []
+    assert checker.script == (SCRIPT, "lock\n") and all("--require" in argv for argv, _, _ in checker.calls)
+    problems = texts_check(trusted_runtime(Seen(), tmp_path, clone), wt, title="docs: short", body=f"about {TERM}")
+    assert problems == ["PR body: contains a confidential term (line 1) -> reword that line"]
+
+
+def test_the_trusted_checker_refuses_without_a_core_clone_or_terms_and_an_unknown_repo_still_refuses(management, tmp_path):
+    wt, clone = management
+    for rt, said in ((trusted_runtime(Seen(), tmp_path, tmp_path / "nothing"), "Core clone"),
+                     (trusted_runtime(Seen(), tmp_path, clone, terms="gone"), "cannot be read"),
+                     (trusted_runtime(Seen(), tmp_path, clone, repos=("other",)), "has no scripts/check_confidentiality.py")):
+        with pytest.raises(Refuse) as no:
+            texts_check(rt, wt, title="docs: short", body="x")
+        assert said in no.value.message and "nothing may be published" in no.value.message
+    no_terms = NativeRuntime(fake_providers(commands=Seen()), {"preflight_trusted_checker_repos": ["heinzel-management"], "core_repo_dir": str(clone)}, None)
+    with pytest.raises(Refuse) as missing:
+        texts_check(no_terms, wt, title="docs: short", body="x")
+    assert "preflight_terms_file" in missing.value.message
+
+
+def test_a_core_blob_that_does_not_match_its_id_refuses(management, tmp_path, monkeypatch):
+    wt, clone = management
+    real = texts._git_bytes
+
+    def corrupted(repo, *args):
+        out = real(repo, *args)
+        return out + b"#" if args[0] == "cat-file" else out
+
+    monkeypatch.setattr(texts, "_git_bytes", corrupted)
+    with pytest.raises(Refuse) as no:
+        texts_check(trusted_runtime(Seen(), tmp_path, clone), wt, title="docs: short", body="x")
+    assert "does not match its blob id" in no.value.message

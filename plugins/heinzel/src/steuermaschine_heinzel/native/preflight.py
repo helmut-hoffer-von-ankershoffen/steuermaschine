@@ -49,6 +49,10 @@ class PreflightSettings(BaseModel):
                                                                                       "the Core file scripts/preflight_standards.txt, when it exists, takes their place.")
     preflight_terms_file: Path | None = Field(None, description="The confidential terms, one per line, in a file outside every repository. The commit-meta check hands this path to "
                                                                  "the core's own checker; none: that checker runs with what its environment supplies.")
+    preflight_trusted_checker_repos: list[str] = Field([], description="Names of private repositories without a confidentiality checker of their own "
+                                                                       "(`heinzel-management`): their PR texts are checked by Core's checker from origin/main of "
+                                                                       "core_repo_dir (blob-verified), with preflight_terms_file required. Any other repository without "
+                                                                       "a checker refuses.")
 
 
 # ----------------------------------------------------------------------------- result models
@@ -185,6 +189,13 @@ def gated(allow_full: bool = False, full: bool = True, timeout: int | None = Non
     return gate
 
 
+def trusted_of(rt: NativeRuntime) -> texts.Trusted:
+    """The repositories checked by Core's checker, and the Core clone it is read from (cqzla)."""
+    repos = rt.settings.get("preflight_trusted_checker_repos") or []
+    core = rt.settings.get("core_repo_dir")
+    return texts.Trusted(tuple(str(r) for r in repos), Path(str(core)).expanduser() if core else None)
+
+
 def meta_of(rt: NativeRuntime, worktree: Path, ref: str = "", pr: int | None = None, *, quote: bool = True) -> CommitMeta:
     """`quote=False`: a problem line names where a text is (commit 2 subject, branch name), never the text, and a
     check that could not be made raises `Refuse` (what a command that publishes needs)."""
@@ -197,7 +208,7 @@ def meta_of(rt: NativeRuntime, worktree: Path, ref: str = "", pr: int | None = N
             found = ci_meta.check(worktree, providers.commands, gh, repo, ref, number, base, terms)
         else:
             subjects, title, branch = ci_meta.gather(worktree, providers.commands, gh, repo, ref, number, base)
-            found = {"problems": texts.meta_check(providers.commands, Path(worktree), subjects, title, branch, number, repo, terms),
+            found = {"problems": texts.meta_check(providers.commands, Path(worktree), subjects, title, branch, number, repo, terms, trusted_of(rt)),
                      "commits": len(subjects), "title": title, "branch": branch}
     except (GhError, KeyError, TypeError) as err:
         raise Refuse(f"could not read pull request {pr}: {err}", "sm head meta WORKTREE") from None
@@ -218,7 +229,7 @@ def texts_check(rt: NativeRuntime, worktree: Path, *, title: str, body: str = ""
     an unchecked text is not a clean one."""
     providers: Any = rt.providers
     try:
-        return texts.check(providers.commands, Path(worktree).expanduser(), title, body, path_setting(rt, "preflight_terms_file"))
+        return texts.check(providers.commands, Path(worktree).expanduser(), title, body, path_setting(rt, "preflight_terms_file"), trusted_of(rt))
     except texts.Unchecked as why:
         raise Refuse(f"title and body were not checked, nothing may be published: {why}", "sm self config") from None
 

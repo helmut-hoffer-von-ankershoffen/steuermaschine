@@ -225,9 +225,10 @@ def test_text_for_standard_input_reaches_the_command(core, rt):
 
 def test_the_settings_of_the_area_are_typed_described_and_free_of_home_paths():
     fields = preflight.PreflightSettings.model_fields
-    assert set(fields) == {"preflight_base", "preflight_plugins_repo", "preflight_output_dir", "preflight_terms_file", "preflight_standards"}
+    assert set(fields) == {"preflight_base", "preflight_plugins_repo", "preflight_output_dir", "preflight_terms_file", "preflight_standards",
+                           "preflight_trusted_checker_repos"}
     assert all(field.description for field in fields.values())
-    paths = [name for name in fields if name not in {"preflight_base", "preflight_standards"}]  # the rest default to none: no default names a path of a machine
+    paths = [name for name in fields if name not in {"preflight_base", "preflight_standards", "preflight_trusted_checker_repos"}]  # the rest default to none: no default names a path of a machine
     assert all(fields[name].default is None and fields[name].annotation == Path | None for name in paths)
 
 
