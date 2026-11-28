@@ -506,7 +506,7 @@ def report_blockers(rt, claimed):
 def stuck_queued_receipts(rt, claimed):
     """Snapshot active unclaimed runs that are harmless zombies now into receipts for review.
 
-    Read-only: the cancel probe (a POST) is left to prepare/apply. Runs that fail any
+    Read-only: the cancel probe (a POST) is left to apply; prepare sends none either. Runs that fail any
     read check are listed under `excluded` and stay blockers.
     """
     registries = (registry_text(rt.registry()),)
