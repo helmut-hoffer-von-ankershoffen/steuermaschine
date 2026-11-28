@@ -26,6 +26,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
 from .. import state as statedir  # the plugin's state paths
+from .queue_lib import hzlib
 from .release_lib import ios
 from .release_lib.binding import assets_cache, captured, conf, core_repo, moved, release_dir, required_core_checkout, train_state_dir
 from .release_lib.names import translate, translated
@@ -64,7 +65,8 @@ class ReleaseStatus(Model):
     acceptance: str = ""
     acceptance_attempt: int | None = None
     checks: CheckCounts | None = None
-    frozen: bool = Field(False, description="The hold of the run lock is set: heavy local commands of builders wait.")
+    frozen: bool = Field(False, description="Merges or heavy local commands wait: the queue's merge freeze (as `sm why` reads it) or the run lock's gate hold.")
+    freeze_scope: str = Field(default="open", description="The queue's merge freeze, from the same source as `sm why`: open, release, incident or uncertain.")
     blockers: list[str] = []
     next: str = ""
     ios: str = Field("", description="The newest release's TestFlight step: build and group, or NOT-CLEAN with its reason (sm release ios).")
@@ -73,6 +75,15 @@ class ReleaseStatus(Model):
 
     def render(self) -> list[str]:
         return self.lines
+
+
+FREEZE_REASONS = {"release": "release hold: merges wait", "incident": "incident freeze: merges wait", "uncertain": "freeze state unreadable: merges wait"}
+
+
+def freeze_reason(scope: str, gate_hold: bool) -> str:
+    """Why merges or heavy local commands wait now, or an empty string: the queue's freeze first, then the run lock's gate hold."""
+    reasons = [FREEZE_REASONS[scope]] if scope in FREEZE_REASONS else []
+    return "; ".join([*reasons, *(["gate hold"] if gate_hold else [])])
 
 
 @native("release status", replaces=("hz-release-status",), help=H(
@@ -85,6 +96,7 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
     status = moved("release_read_lib.status")
     train = status.active_train(str(train_state_dir()))
     now = rt.providers.clock.now()
+    scope = hzlib.freeze_scope(statedir.root())  # the source `sm why` and the queue read (bead 6s9)
     if not train or train.get("phase") in (None, "idle"):
         summary = status.summarize(train, None, [], [], False, now)
     else:
@@ -101,7 +113,7 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
             done = gh.run(["run", "view", str(ci["databaseId"]), "-R", repo, "--json", "jobs", "--jq", '.jobs[]|select(.conclusion=="failure")|.name'])
             jobs = done.out.splitlines() if not done.rc else []
         lock_dir, prefix = conf().get("lock_directory") or statedir.root(), conf().get("lock_prefix") or "gate"
-        summary = status.summarize(train, pr, runs, jobs, (Path(str(lock_dir)).expanduser() / f"{prefix}.hold").exists(), now)
+        summary = status.summarize(train, pr, runs, jobs, freeze_reason(scope, (Path(str(lock_dir)).expanduser() / f"{prefix}.hold").exists()), now)
     if summary.get("active") and not summary.get("pr"):  # past the tag the PR is merged and gone: show the tail stages
         tail = status.read_tail(summary["version"], str(statedir.path("release")))
         if tail is not None:
@@ -133,7 +145,7 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
     train_status = ReleaseStatus(active=True, ios=tests, version=str(summary["version"]), pull_request=summary["pr"], phase=str(summary["phase"] or ""),
                                  age_minutes=summary["age_min"], candidate_ci=str(summary["ci"] or ""), acceptance=str(summary["acc"] or ""),
                                  acceptance_attempt=summary["acc_attempt"], checks=CheckCounts(**summary["checks"]) if summary["checks"] else None,
-                                 frozen=bool(summary["frozen"]), blockers=translated(summary["blockers"]), next=text, ci_chain=chain,
+                                 frozen=bool(summary["frozen"]), freeze_scope=scope, blockers=translated(summary["blockers"]), next=text, ci_chain=chain,
                                  lines=lines if line else [*lines, *chain])
     return reviewed_resume_status(None, train_status, line=line) or train_status
 

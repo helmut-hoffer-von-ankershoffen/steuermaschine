@@ -18,6 +18,7 @@ from steuermaschine.plugins import stack_of
 from steuermaschine.protocols import Result
 from steuermaschine.testing import fake_providers, invoke
 from steuermaschine_heinzel.native import release_read as area
+from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.plugin import plugin
 
 REAL = Path(__file__).parent / "fixtures" / "release"
@@ -413,3 +414,19 @@ def test_without_the_core_checkout_setting_assets_refuses_and_names_the_key(tmp_
     out = invoke(runtime, argv)
     assert out.exit_code == 2 and "release_core_checkout" in out.stderr and out.stdout == "", out
     assert gh.calls == [] and not (tmp_path / "assets.json").exists()
+
+
+def test_status_reads_the_freeze_from_the_queue_source_not_only_the_gate_hold(rt, gh, monkeypatch):
+    """Bead 6s9: a release hold freezes merges (sm why says freeze ON); release status must not print 'freeze: off'."""
+    in_flight(rt, gh, ci="success")
+    monkeypatch.setattr(area.statedir, "root", lambda: rt.home)
+    token = "e" * 32
+    (rt.home / "release-holds").mkdir()
+    (rt.home / "release-holds" / token).write_text("0.9.36")
+    (rt.home / "release.json").write_text(json.dumps({"version": "0.9.36", "freeze_token": token}))
+    assert hzlib.freeze_scope(rt.home) == "release"
+    _, status = doc(rt, area.ReleaseStatus, "release", "status")
+    assert status.frozen and status.freeze_scope == "release"
+    text = invoke(rt, ["release", "status"]).stdout
+    assert "freeze: ON (release hold: merges wait)" in text and "freeze: off" not in text
+    assert "freeze on" in invoke(rt, ["release", "status", "--line"]).stdout
