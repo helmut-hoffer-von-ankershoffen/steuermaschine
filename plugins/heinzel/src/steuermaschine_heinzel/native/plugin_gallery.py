@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 from pydantic import BaseModel, Field
@@ -33,7 +33,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.runlock import Request
 
-from .lock import lock_of
+from .lock import FORCE_RERUN_HELP, force_reason, lock_of
 
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 TOOLING = Path("src/heinzel_plugin_tools")
@@ -257,13 +257,13 @@ class Logged:
         return int(self.inner.passthrough(["sh", "-c", 'exec "$@" >"$0" 2>&1', str(self.log), *argv], cwd=cwd, env=env, timeout=timeout))
 
 
-def run_capture(repo: Path, plugin: str, log: Path) -> tuple[int, str]:
+def run_capture(repo: Path, plugin: str, log: Path, force_rerun: str = "") -> tuple[int, str]:
     """The frozen capture under the run lock, allowlisted environment. -> (exit code, why the lock did not run it, or "")."""
     rt = runtime()
     gate = lock_of()
     gate.commands = Logged(rt.providers.commands, log)
     outcome = gate.run(Request(argv=capture_argv(plugin), environ=capture_environment(child_environment(), plugin),
-                               cwd=str(repo), timeout_seconds=TIMEOUT_SECONDS, full=True))
+                               cwd=str(repo), timeout_seconds=TIMEOUT_SECONDS, full=True, force_rerun=force_rerun))
     return outcome.exit_code, "" if outcome.status == "ran" else outcome.reason or outcome.status
 
 
@@ -314,7 +314,9 @@ def plugin_gallery_check(name: str = NAME_ARG, repo: Path | None = REPO_OPT) -> 
     "commit the listed images on your branch (sm ship takes a gallery sm check regenerated into the head commit)",
     CONDITIONS + "\nThe capture runs under the run lock; its output goes to .preview/sm-plugin-gallery.log.\n"
     "The last lines list every image added, changed or removed; the PR diff shows them for the normal review."))
-def plugin_gallery(name: str = NAME_ARG, repo: Path | None = REPO_OPT) -> Gallery:
+def plugin_gallery(name: str = NAME_ARG, repo: Path | None = REPO_OPT,
+                   force_rerun: Annotated[str, typer.Option("--force-rerun", metavar="REASON", help=FORCE_RERUN_HELP)] = "") -> Gallery:
+    reason = force_reason(force_rerun, "sm plugin gallery --help")
     out = checked(name, repo, live=True)
     if out.problems:
         return out
@@ -333,7 +335,7 @@ def plugin_gallery(name: str = NAME_ARG, repo: Path | None = REPO_OPT) -> Galler
     before = {k: v for folder in folders for k, v in images(folder).items()}
     log = plugin_dir / LOG
     log.parent.mkdir(parents=True, exist_ok=True)
-    code, why = run_capture(root, name, log)
+    code, why = run_capture(root, name, log, reason)
     if why:
         if code == WAITING:
             raise Wait(f"the run lock did not admit the capture: {why}")

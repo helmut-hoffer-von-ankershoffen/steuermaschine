@@ -213,7 +213,7 @@ def test_check_is_read_only_and_names_the_next_command(tmp_path):
 def fake_capture(code=0, why="", error=""):
     calls = []
 
-    def run(repo, plugin, log):
+    def run(repo, plugin, log, force_rerun=""):
         calls.append((repo, plugin))
         shots = repo / "plugins" / f"heinzel-{plugin}" / "docs/assets/screenshots"
         (shots / "old.png").write_bytes(b"new")
@@ -262,13 +262,13 @@ def test_gallery_failure_and_lock(tmp_path, monkeypatch):
     out = pg.plugin_gallery("clock", root)
     assert out.exit_code == 1 and out.error == "Scene today failed"
     assert "ERROR  Scene today failed" in out.render()
-    monkeypatch.setattr(pg, "run_capture", lambda repo, plugin, log: (75, "load too high"))
+    monkeypatch.setattr(pg, "run_capture", lambda repo, plugin, log, force_rerun="": (75, "load too high"))
     with pytest.raises(Wait):
         pg.plugin_gallery("clock", root)
-    monkeypatch.setattr(pg, "run_capture", lambda repo, plugin, log: (2, "refused"))
+    monkeypatch.setattr(pg, "run_capture", lambda repo, plugin, log, force_rerun="": (2, "refused"))
     with pytest.raises(Refuse):
         pg.plugin_gallery("clock", root)
-    monkeypatch.setattr(pg, "run_capture", lambda repo, plugin, log: (0, ""))
+    monkeypatch.setattr(pg, "run_capture", lambda repo, plugin, log, force_rerun="": (0, ""))
     out = pg.plugin_gallery("clock", root)
     assert out.changed == [] and "IMAGE  none changed" in out.render() and out.next.startswith("nothing to review")
 
@@ -326,3 +326,25 @@ def test_logged_sends_output_to_the_log(tmp_path):
     logged = pg.Logged(inner, tmp_path / "log")
     assert logged.run(["x"]) == "ran" and logged.passthrough(["make"]) == 3
     assert inner.argv[:4] == ["sh", "-c", 'exec "$@" >"$0" 2>&1', str(tmp_path / "log")]
+
+
+def test_a_force_rerun_reason_reaches_the_lock_and_a_bad_one_runs_nothing(tmp_path, monkeypatch):  # X1
+    root = tree(tmp_path)
+    with_runtime(monkeypatch)
+    seen = []
+    monkeypatch.setattr(pg, "run_capture", lambda repo, plugin, log, force_rerun="": seen.append(force_rerun) or (0, ""))
+    pg.plugin_gallery("clock", root, force_rerun="fixture data changed outside the tree")
+    assert seen == ["fixture data changed outside the tree"]
+    with pytest.raises(Refuse, match="--force-rerun needs a reason"):
+        pg.plugin_gallery("clock", root, force_rerun="-x")
+    assert len(seen) == 1
+
+    class Gate:
+        commands = None
+
+        def run(self, request):
+            seen.append(request.force_rerun)
+            return type("O", (), {"status": "ran", "exit_code": 0, "reason": ""})()
+    monkeypatch.setattr(pg, "lock_of", lambda: Gate())
+    assert pg.run_capture(tmp_path, "clock", tmp_path / "log", "fixture data changed outside the tree") == (0, "")
+    assert seen[-1] == "fixture data changed outside the tree"

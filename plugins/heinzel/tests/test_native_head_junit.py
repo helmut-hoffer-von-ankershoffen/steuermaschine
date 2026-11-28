@@ -111,3 +111,13 @@ def test_the_run_goes_through_the_run_lock_with_the_full_suite_waived(monkeypatc
     monkeypatch.setattr(junit.lock, "lock_of", lambda allow_full=False: seen.update(allow_full=allow_full) or Lock())
     request = junit.Request(argv=["vitest", "run"])
     assert junit.gated(request).exit_code == 0 and seen == {"allow_full": True, "request": request}
+
+
+def test_a_force_rerun_reason_reaches_the_run_lock_and_a_bad_one_runs_nothing(rt, head, tmp_path, ran):  # X1
+    seen, _ = ran
+    args = ["head", "junit", str(head), "--sel", str(selection(tmp_path, ["web/ALL"])), "--output", str(tmp_path / "w.xml")]
+    assert invoke(rt, args).exit_code == 0 and seen[-1].force_rerun == ""
+    assert invoke(rt, [*args, "--force-rerun", "the runner image changed under node_modules"]).exit_code == 0
+    assert seen[-1].force_rerun == "the runner image changed under node_modules"
+    bad = invoke(rt, [*args, "--force-rerun", "-x"])
+    assert bad.exit_code == 2 and "--force-rerun needs a reason" in bad.stderr and len(seen) == 2
