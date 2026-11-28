@@ -65,7 +65,8 @@ def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_f
     calls = bd(c)
     today = time.strftime("%Y%m%d", time.localtime(NOW))
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} root cause found"] in calls
-    assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} PR #796 merged"] in calls and calls[2][-1] == f"{stamp} PR #797 open"
+    assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} PR #796 merged"] in calls
+    assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} PR #797 open"] in calls
     assert ["bd", "update", "heinzel-management-abc", "--status", "in_progress", "--assignee", "builder-1"] in calls
     assert ["bd", "label", "remove", "heinzel-management-abc", "due-20261112-0900"] in calls and ["bd", "label", "add", "heinzel-management-abc", "due-20261113-0900"] in calls
     assert ["bd", "label", "add", "heinzel-management-abc", f"due-{today}-1145"] in calls
@@ -87,6 +88,17 @@ def test_done_refuses_a_partial_id_that_the_tracker_resolves_to_another_bead_and
     c.on(["bd", "show"], ok({"id": "heinzel-management-abc"}))  # one object instead of a list: the same bead
     assert invoke(app_runtime(tmp_path, c), ["work", "done", "heinzel-management-abc", "verified live"]).exit_code == 0
     assert bd(c)[-1][:3] == ["bd", "close", "heinzel-management-abc"]
+
+
+def test_note_pr_claim_and_due_set_refuse_a_partial_id_and_change_nothing(tmp_path):
+    """729d: like done, every writer checks the exact id before bd changes a bead."""
+    for argv in (["work", "note", "abc", "x"], ["beads", "tasks", "pr", "abc", "797"],
+                 ["beads", "tasks", "claim", "abc", "builder-1", "--due", "11:45"], ["beads", "tasks", "due-set", "abc", "11:45"]):
+        c = world([{"id": "heinzel-management-abcd", "labels": ["due-20261112-0900"]}])
+        c.on(["bd", "show"], ok([{"id": "heinzel-management-abcd"}]))
+        done = invoke(app_runtime(tmp_path, c), argv)
+        assert done.exit_code == 2 and "is not the exact id of one bead" in done.stderr, argv
+        assert not [call for call in bd(c) if call[1] in ("update", "label")], argv
 
 
 FAIL = Result(1, "", 'Error: no issue found matching "nope"\n')

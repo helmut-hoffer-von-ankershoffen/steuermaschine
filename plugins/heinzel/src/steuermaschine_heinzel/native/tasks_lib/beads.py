@@ -158,20 +158,21 @@ class Tracker:
         return TaskDone(action="add", bead=new.replace(self.prefix, ""), output=new, ask_row=row)
 
     def note(self, bead: str, text: str) -> TaskDone:
-        return TaskDone(action="note", bead=bead, output=self.last("bd", "update", self.bid(bead), "--append-notes", f"{self.stamp()} {text}"))
+        return TaskDone(action="note", bead=bead, output=self.last("bd", "update", self.exact(bead), "--append-notes", f"{self.stamp()} {text}"))
 
     def claim(self, bead: str, agent: str, due: str | None = None) -> TaskDone:
-        out = self.last("bd", "update", self.bid(bead), "--status", "in_progress", "--assignee", agent)
+        full = self.exact(bead)
+        out = self.last("bd", "update", full, "--status", "in_progress", "--assignee", agent)
         if due:
-            self.setdue(self.bid(bead), due)
+            self.setdue(full, due)
         return TaskDone(action="claim", bead=bead, output=out)
 
     def due_set(self, bead: str, when: str) -> TaskDone:
-        self.setdue(self.bid(bead), when)
+        self.setdue(self.exact(bead), when)
         return TaskDone(action="due-set", bead=bead, output="ok")
 
     def pr(self, bead: str, number: str, state: str = "open") -> TaskDone:
-        return TaskDone(action="pr", bead=bead, output=self.last("bd", "update", self.bid(bead), "--append-notes", f"{self.stamp()} PR #{number} {state}"))
+        return TaskDone(action="pr", bead=bead, output=self.last("bd", "update", self.exact(bead), "--append-notes", f"{self.stamp()} PR #{number} {state}"))
 
     def exact(self, bead: str) -> str:
         """The full id of `bead` only when the tracker knows exactly that bead: bd matches a partial id (`abc` finds
