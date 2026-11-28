@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -75,7 +77,8 @@ def verdict(rt: Runtime, digest: str) -> None:
     need = (rt.providers.store.load(verdicts.KIND, digest) or {}).get("check")
     if need:  # a packet digest binds its head: `sm check` was green on it, measured from the main the packet is built on
         verdicts.record_check(rt.providers.store, need["head"], {"base": need["base"]})
-    done = invoke(rt, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-fable", "--notes", "recomputed"])
+    with mock.patch.dict(os.environ, {"STEUERMASCHINE_AGENT": "reviewer-fable"}):  # the reviewer's own session
+        done = invoke(rt, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-fable", "--notes", "recomputed"])
     assert done.exit_code == 0, done
 
 

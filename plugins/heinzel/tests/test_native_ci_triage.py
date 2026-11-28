@@ -336,6 +336,22 @@ def test_a_review_file_counts_as_the_verdict_and_json_carries_the_checked_head(t
     assert [argv[1] for argv in fake.calls] == ["pr", "api"] and not fake.writes()  # it never merges
 
 
+def test_a_review_file_counts_only_for_the_repository_it_names(tmp_path):
+    plugins = "helmut-hoffer-von-ankershoffen/heinzel-plugins"
+    (tmp_path / "research").mkdir()
+    (tmp_path / "research" / "review-1-independent.md").write_text("ok")  # Core's PR 1
+    out = ready(tmp_path, view(comments=[]), "1", "--repo", plugins)
+    assert out.exit_code == 1 and "no review verdict on file" in out.stdout
+    (tmp_path / "research" / "review-plugins-1.md").write_text("ok")
+    assert ready(tmp_path, view(comments=[]), "1", "--repo", plugins).exit_code == 0
+    (tmp_path / "research" / "review-1-independent.md").unlink()  # a plugins file never counts for Core's PR 1
+    out = ready(tmp_path, view(comments=[]), "1")
+    assert out.exit_code == 1 and "no review verdict on file" in out.stdout
+    short = {"": REPO, "core": REPO, "plugins": plugins}
+    assert merge_ready.review_files(tmp_path / "research", 1, "o/elsewhere", short) == []
+    assert merge_ready.review_files(tmp_path / "research", 1, f"github.com/{plugins.upper()}", short)
+
+
 @pytest.mark.parametrize(("key", "repo"), [("669", REPO), ("plugins #669", "helmut-hoffer-von-ankershoffen/heinzel-plugins")])
 def test_hold_refuses_green_pr(tmp_path, key, repo):
     actions = f'"{key}" = {{ hold = true }}\n'

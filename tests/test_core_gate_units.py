@@ -155,6 +155,19 @@ def test_the_cores_own_writers_run_without_a_review_file_and_are_write_units():
         assert ("steuermaschine/engine.py" if found.path != "ci cancel" else "steuermaschine/github/cli.py") in found.files, found.path
 
 
+def test_the_run_lock_policy_a_plugin_hands_in_is_part_of_gate_run():
+    from steuermaschine.commands import gate
+    from steuermaschine.reviewgraph import reach, reached_by
+    from steuermaschine_heinzel.native import lock
+
+    rt = Runtime(Project(name="p", plugin="none", root=Path(".")), None, {}, {}, fake_providers(extra={gate.POLICY: lock.policy}))
+    refuse = "steuermaschine_heinzel/native/lock_lib/refuse.py"
+    hits = reached_by(reach(write_units(rt)), [f"plugins/heinzel/src/{refuse}", "src/steuermaschine/commands/gate.py"])
+    assert hits["gate run"] == ["plugins/heinzel/src/" + refuse, "src/steuermaschine/commands/gate.py"]
+    alone = Runtime(Project(name="p", plugin="none", root=Path(".")), None, {}, {}, fake_providers())
+    assert "gate run" not in reached_by(reach(write_units(alone)), [f"plugins/heinzel/src/{refuse}"])
+
+
 def test_the_lint_finds_a_declared_flag_that_disagrees_with_the_changes_line():
     row = {"declared": True, "group": False, "read_only": True, "help": H("x", "Use when testing.", "writes the packet file.", "sm x", "sm go")}
     assert "register it with writes=True" in disagrees(row)

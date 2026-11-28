@@ -123,3 +123,71 @@ def refusal(argv, environ):
     (kept for the callers; no variable allows `make pr` any more)."""
     env, words = _unwrap(argv)
     return _check(words, env, environ)
+
+
+# --- the desktop tests: never on this machine ------------------------------------------------------------------------
+
+DESKTOP_TESTS = ("desktop_installation_test.py", "desktop_framework_wrap_test.py")
+DESKTOP_BLOCKED = ("the selection contains a desktop test ({name}); it provokes the macOS 'damaged' dialog on the owner's "
+                   "screen and runs only in hosted CI (--allow-full never admits it)")
+SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".tox", ".mypy_cache", ".ruff_cache"}
+
+
+def _pytest_runs(words, depth=0):
+    """Every pytest argument list in the command, through the wrappers `_check` unwraps."""
+    if not words or depth > 8:
+        return
+    words = list(words)
+    if words[:1] == ["env"] or ("=" in words[0] and words[0].split("=", 1)[0].isidentifier()):
+        yield from _pytest_runs(_unwrap(words)[1], depth + 1)
+        return
+    head = os.path.basename(words[0])
+    if head in ("bash", "sh", "zsh"):
+        flags = [i for i, w in enumerate(words) if w.startswith("-") and not w.startswith("--") and w.endswith("c")]
+        if flags and flags[-1] + 1 < len(words):
+            import re
+            for part in re.split(r"&&|\|\||;|\||\n", words[flags[-1] + 1]):
+                try:
+                    yield from _pytest_runs(shlex.split(part), depth + 1)
+                except ValueError:
+                    continue
+        return
+    if head == "uv" and words[1:2] == ["run"]:
+        yield from _pytest_runs(_strip_uv(words) or [], depth + 1)
+        return
+    if head in ("nice", "time", "caffeinate", "timeout", "exec") and len(words) > 1:
+        yield from _pytest_runs([w for w in words[1:] if not w.startswith("-")][int(head == "timeout"):], depth + 1)
+        return
+    if head in ("pytest", "py.test"):
+        yield words[1:]
+    elif head.startswith("python") and words[1:3] == ["-m", "pytest"]:
+        yield words[3:]
+
+
+def _desktop_test_in(path):
+    """The name of a desktop test the path selects (the file itself, or one anywhere below a folder), else None."""
+    if path.name in DESKTOP_TESTS:
+        return path.name
+    if not path.is_dir():
+        return None
+    for _root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for name in DESKTOP_TESTS:
+            if name in files:
+                return name
+    return None
+
+
+def desktop_refusal(argv, cwd):
+    """The reason text when a pytest run in the command selects a desktop test: a named file, a folder (expanded)
+    that holds one, or no path at all (the whole suite below `cwd`). Else None."""
+    from pathlib import Path
+
+    base = Path(cwd or ".")
+    for args in _pytest_runs(_unwrap(argv)[1]):
+        paths = [p.split("::", 1)[0] for p in _positionals(args)] or ["."]
+        for p in paths:
+            found = _desktop_test_in(base / p)
+            if found:
+                return DESKTOP_BLOCKED.format(name=found)
+    return None

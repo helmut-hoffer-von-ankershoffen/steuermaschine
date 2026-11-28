@@ -96,6 +96,10 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
             return None
         return Refusal(USAGE, f"{why}. {refuse.ROUTE}") if why else None
 
+    def desktop_tests(argv: Sequence[str], environ: Mapping[str, str]) -> Refusal | None:
+        why = refuse.desktop_refusal(list(argv), cwd or os.getcwd())  # never admitted, not even with --allow-full
+        return Refusal(USAGE, f"{why}.") if why else None
+
     return Policy(directory=expand("lock_directory"), prefix=str(setting(settings, "lock_prefix")), label="sm gate",
                   max_load=min(MAX_LOAD, float(setting(settings, "lock_max_load"))), heavy_slots=max(1, min(HEAVY_SLOTS, int(setting(settings, "lock_heavy_slots")))),
                   heavy_slot_limit=HEAVY_SLOTS, extra_slot_load=float(setting(settings, "lock_extra_slot_load")),
@@ -103,7 +107,7 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
                   start_load=min(MAX_LOAD, max(0.0, float(setting(settings, "lock_start_load")))), reserved_slots=max(0, int(setting(settings, "lock_reserved_slots"))),
                   fast_slots=max(0, min(HEAVY_SLOTS, int(setting(settings, "lock_fast_slots")))),
                   exclusive_commands=PUSH_COMMANDS if setting(settings, "lock_push_lane") else (),
-                  held_env="HZ_GATE_HELD", history=expand("lock_history"), refusals=(full_suite,),
+                  held_env="HZ_GATE_HELD", history=expand("lock_history"), refusals=(desktop_tests, full_suite),
                   is_light=lambda argv: docs_only_push(commands, argv), tree_state=git_tree_state(commands))
 
 

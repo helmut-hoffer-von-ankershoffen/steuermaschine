@@ -112,8 +112,8 @@ def reached_by(reaches: Iterable[Reach], changed: Iterable[str]) -> dict[str, li
     out: dict[str, list[str]] = {}
     for unit in reaches:
         hit = sorted({c for c in names for f in unit.files if c == f or c.endswith("/" + f)})
-        if hit:
-            out[unit.path] = hit
+        if hit:  # a path with more than one unit (a core command and the policy a plugin hands it) collects them all
+            out[unit.path] = sorted({*out.get(unit.path, []), *hit})
     return out
 
 
