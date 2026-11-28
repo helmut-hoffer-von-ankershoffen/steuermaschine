@@ -380,6 +380,12 @@ def test_the_contract_is_judged_only_from_a_readable_toolkit_after_adr_0003(core
     assert m.outside_contract(["pydantic>=2,<3", "not a requirement ((("], {"pydantic": 2, "rich": 15}) == ["rich is no base requirement (the contract provides rich 15)"]
 
 
+def test_every_boundary_of_a_range_is_probed():  # heinzel-management-zgp0 (1)
+    assert m.outside_contract(["rich>=15,!=16.0,<16.5"], {"rich": 15}) == ["rich!=16.0,<16.5,>=15 admits versions outside rich 15"]
+    assert m.outside_contract(["rich>14.9999,<16"], {"rich": 15}) == ["rich<16,>14.9999 admits versions outside rich 15"]
+    assert m.outside_contract(["rich>=15.1,<16", "pydantic==2.*"], {"rich": 15, "pydantic": 2}) == []
+
+
 def test_consumer_check_uses_the_pinned_ref_and_a_wheel_of_the_head(core, capsys):
     def build(cmd):
         (core / "dist").mkdir(exist_ok=True)

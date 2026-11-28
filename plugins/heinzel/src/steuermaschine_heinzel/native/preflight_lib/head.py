@@ -313,7 +313,7 @@ def outside_contract(requirements: list[str], libraries: dict[str, int]) -> list
     """Why Core's base requirements leave one API's majors: a library missing, or a specifier that admits another major."""
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.utils import canonicalize_name
-    from packaging.version import Version
+    from packaging.version import InvalidVersion, Version
 
     found: dict[str, Requirement] = {}
     for line in requirements:
@@ -328,7 +328,14 @@ def outside_contract(requirements: list[str], libraries: dict[str, int]) -> list
         if named is None:
             problems.append(f"{library} is no base requirement (the contract provides {library} {major})")
             continue
-        others = [Version(v) for v in (f"{major + 1}.0", f"{major + 1}.99", f"{major + 50}.0", f"{max(major - 1, 0)}.999", "0.0.1") if Version(v).major != major]
+        probes = {f"{major + 1}.0", f"{major + 1}.99", f"{major + 50}.0", f"{max(major - 1, 0)}.999", "0.0.1"}
+        for clause in named.specifier:  # every boundary of the range and the versions just past it (!=16.0,<16.5 admits 16.1)
+            try:
+                edge = Version(clause.version.removesuffix(".*"))
+            except InvalidVersion:
+                continue
+            probes |= {str(edge), f"{edge.major}.{edge.minor}.{edge.micro + 1}", f"{edge.major}.{edge.minor + 1}", f"{edge.major + 1}.0"}
+        others = [Version(v) for v in sorted(probes) if Version(v).major != major]
         inside = [Version(f"{major}.{minor}") for minor in range(100)]
         if any(named.specifier.contains(v, prereleases=True) for v in others) or not any(named.specifier.contains(v) for v in inside):
             problems.append(f"{named} admits versions outside {library} {major}")
