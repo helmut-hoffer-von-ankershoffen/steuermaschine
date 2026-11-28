@@ -277,6 +277,17 @@ def test_rejudge_done_without_any_gate_check_is_not_success(tmp_path):
     assert out.stdout.splitlines()[-1] == "NEXT     sm ci why 803"
 
 
+def test_rejudge_done_with_only_one_of_the_two_gate_checks_is_not_success(tmp_path):
+    """bmni: merge-gate green and coverage-floor absent after the re-run is no pass."""
+    one = {"check_runs": [{"name": "merge-gate", "status": "completed", "conclusion": "success", "details_url": GATE_URL}]}
+    gh = github(gate_answers=[gate_run(), gate_run("completed", "success", 2)], check_answers=[checks(), one])
+    out = invoke(runtime_for(tmp_path, gh), ["ci", "merge-gate", "rejudge", "803"])
+    assert out.exit_code == 1, out
+    assert "VERDICT  merge-gate: completed success" in out.stdout
+    assert "VERDICT  missing: no coverage-floor check found on head 2c6e817a" in out.stdout
+    assert out.stdout.splitlines()[-1] == "NEXT     sm ci why 803"
+
+
 def test_rejudge_refuses_a_details_url_run_of_another_head(tmp_path):
     gh = github(gate_answers=[gate_run() | {"head_sha": "f" * 40}])
     out = invoke(runtime_for(tmp_path, gh), ["ci", "merge-gate", "rejudge", "803"])
