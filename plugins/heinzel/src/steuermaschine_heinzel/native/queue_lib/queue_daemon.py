@@ -1440,6 +1440,47 @@ def repin_after_update(item: dict, pinned: str) -> str:
     return current
 
 
+def repin_base_merges(item: dict, pinned: str) -> str:
+    """The pin, carried to a new head that only merged the base branch into it (a repository's update-prs workflow, or a
+    hand-made "merge main"). The pin moves only when every commit after the pinned head is a two-parent merge whose other
+    parent is on main, the files the PR changes are byte-identical between the pinned and the new head, and the diff
+    guard, run again on the new head, reads it (PASS, or for a reviewed PR the reviewed findings of an unchanged PR-side
+    diff). Anything else keeps the pin, and the train refuses the moved head as before. An operator guard authorization
+    is bound to its head and never moves."""
+    repo, number = item["repo"], item["pr"]
+    if item.get("guard_authorization") or item.get("expected_head"):
+        return pinned
+    current = pr_head(repo, number)
+    if not current or current == pinned:
+        return pinned
+    after = hzlib.ghj("api", f"repos/{repo}/compare/{pinned}...{current}", default={}) or {}
+    commits = after.get("commits") if isinstance(after, dict) else None
+    if not isinstance(commits, list) or after.get("status") != "ahead" or not commits or len(commits) != after.get("total_commits"):
+        return pinned  # the new head does not descend from the pin, or the list is truncated
+    for commit in commits:
+        parents = [p.get("sha", "") for p in commit.get("parents", [])] if isinstance(commit, dict) else []
+        if len(parents) != 2:
+            return pinned  # a commit of its own after the pin: a new diff to read
+        onto_main = hzlib.ghj("api", f"repos/{repo}/compare/{parents[1]}...main", default={}) or {}
+        if not isinstance(onto_main, dict) or onto_main.get("status") not in ("ahead", "identical"):
+            return pinned  # the merged parent is not on main
+    own = hzlib.ghj("api", f"repos/{repo}/compare/main...{pinned}", default={}) or {}
+    own_files = {f.get("filename") for f in own.get("files", []) if isinstance(f, dict)} if isinstance(own, dict) else set()
+    moved_files = {f.get("filename") for f in after.get("files", []) if isinstance(f, dict)}
+    if not own_files or len(own.get("files", [])) >= 300 or len(after.get("files", [])) >= 300 or own_files & moved_files:
+        return pinned  # the PR's own files changed with the merge (or the lists cannot be complete): read it again by hand
+    found, _shown = guard_findings(repo, number)
+    if found is None or (found and not item.get("reviewed_head")) or pr_head(repo, number) != current:
+        return pinned
+    fields = {"guarded_head": current, **({"reviewed_head": current} if item.get("reviewed_head") else {})}
+    update(item["key"], **fields)
+    item.update(fields)
+    text = f"{item['key']}: pin {pinned[:8]} -> {current[:8]}: only main merged in, the PR's files unchanged, diff guard read again"
+    log(text)
+    hzlib.note(f"sm queue: {text}")
+    return current
+
+
 def plan_guard(item: dict, earlier, refusal: list[str]):
     """The last check before a core merge: an earlier guard, then the main plan check of exactly this head on current
     the merge rule (main_plan.gap). A refusal leaves its reason in `refusal`; train sees only False."""
@@ -1632,6 +1673,9 @@ def train_tick(now: float | None = None) -> None:
                     shas.append(commit or str(detail)[:8])
                     if commit and item.get("fixes_main"):
                         fix_shas.append(commit)
+        elif (str(detail).startswith(("reviewed head changed", "head moved after the diff guard"))
+              and (moved := repin_base_merges(item, pinned)) != pinned):  # update-prs.yml merged main in, and that is all
+            update(item["key"], detail=f"pin moved to {moved[:8]}: only main merged in; the train merges it on a later tick")
         else:
             stuck_or_merged(item, "needs work", detail)
     if went:  # keep every member for attribution; intermediate admissions never claim full CI

@@ -202,6 +202,21 @@ def test_reviewed_normal_admission_keeps_the_pin_through_the_queue(queue, lib, m
         assert item["status"] == "merged"
 
 
+def test_a_reviewed_pin_moved_only_by_a_base_merge_stays_queued(queue, lib, monkeypatch):
+    """update-prs.yml merged main into the branch: the train's refusal of the moved head re-pins instead of stalling."""
+    reviewed = {**view(), "headRefOid": REVIEWED_HEAD}
+    setup(monkeypatch, lib, queue, [reviewed, reviewed, reviewed, reviewed])
+    assert queue.main(REVIEWED_ADD) == 0
+    monkeypatch.setattr(lib.load("hz-merge-train"), "train", lambda repo, number, **kw: (False, "reviewed head changed; independent review and requeue required"))
+    monkeypatch.setattr(queue, "repin_base_merges", lambda item, pinned: "2" * 40)
+    queue.train_tick(now=10_000)
+    item = queue.load()["items"][0]
+    assert item["status"] == "queued" and item["detail"].startswith("pin moved to 22222222: only main merged in")
+    monkeypatch.setattr(queue, "repin_base_merges", lambda item, pinned: pinned)
+    queue.train_tick(now=20_000)
+    assert queue.load()["items"][0]["status"] == "needs work"
+
+
 def test_reviewed_normal_pin_does_not_open_a_red_main_exception(queue, lib, monkeypatch):
     setup(monkeypatch, lib, queue, [{**view(), "headRefOid": REVIEWED_HEAD}], main_green=False)
     assert queue.main(REVIEWED_ADD) == 0
