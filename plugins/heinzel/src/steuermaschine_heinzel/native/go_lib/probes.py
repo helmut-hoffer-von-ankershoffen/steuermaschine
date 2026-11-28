@@ -216,13 +216,15 @@ def probe_train(w: World) -> dict[str, Any]:
     running = {m[1] for _, _, cmd in _processes_or_none(w) if (m := re.search(r"-train run (\d+\.\d+\.\d+)", cmd))}
     trains = [f"train v{t['version']}: {t.get('phase')} ({'running' if t.get('version') in running else 'idle'}, attempts {t.get('attempts', 0)})"
               + (f": {t['reason']}" if t.get("reason") else "") for t in _source(w).active_trains()]
-    tails = []
+    tails, active_tail = [], None
     for version, data in _source(w).release_tails():
+        if data.get("version") == version and not data.get("finished"):
+            active_tail = version
         absorbed = f" (absorbed by {data['absorbed_by']})" if data.get("absorbed_by") else ""
         verdict = ("ACCEPTED" if data.get("accepted") else f"NOT ACCEPTED{absorbed}") if data.get("finished") else (
             "acceptance dispatched" if data.get("acceptance_requested") else "tail running")
         tails.append(f"{version} tail: {verdict}, acceptance run {data.get('acceptance_run_id') or data.get('acceptance_run') or '-'}")
-    return {"trains": trains, "tails": tails[-2:]}
+    return {"trains": trains, "tails": tails[-2:], "active_tail": active_tail}
 
 
 def _processes_or_none(w: World) -> list[Any]:
