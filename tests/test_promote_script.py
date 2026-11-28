@@ -172,3 +172,74 @@ def test_promote_and_rollback_migrate_the_state_before_they_switch():
     promote, rollback = PROMOTE.read_text(), PROMOTE.with_name("rollback").read_text()
     assert promote.index("migrate_state_to") < promote.index('say "5/5 switch"') and promote.index("wait_idle $((wait_min") < promote.index("migrate_state_to")
     assert rollback.index("wait_idle") < rollback.index("migrate_state_to") < rollback.index("python3 -")
+
+
+# ngjd: the switch holds the writers' lock exclusively, so no write command (they hold it shared) runs under it
+HOLD_SHARED = ("import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_SH); "
+               "open(sys.argv[1] + '.held', 'w').close(); time.sleep(float(sys.argv[2]))")
+TRY_SHARED = "import fcntl, sys; f = open(sys.argv[1], 'a')\ntry:\n    fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB); print('free')\nexcept BlockingIOError:\n    print('held')"
+
+
+def test_promote_holds_the_writers_lock_until_it_releases_it(tmp_path):
+    import sys
+
+    lock = tmp_path / "state" / "writers.lock"
+    probe = tmp_path / "probe.py"
+    probe.write_text(TRY_SHARED)
+    done = bash(f'hold_writers "{sys.executable}" "{lock}" 5; echo rc=$?; "{sys.executable}" "{probe}" "{lock}"; '
+                f'release_writers; "{sys.executable}" "{probe}" "{lock}"', tmp_path)
+    assert done.stdout.split() == ["rc=0", "held", "free"], done.stderr
+
+
+def test_promote_waits_while_a_writer_holds_the_lock_shared_and_times_out_cleanly(tmp_path):
+    import sys
+    import time
+
+    lock = tmp_path / "writers.lock"
+    holder = subprocess.Popen([sys.executable, "-c", HOLD_SHARED, str(lock), "2"])
+    try:
+        for _ in range(100):
+            if Path(str(lock) + ".held").exists():
+                break
+            time.sleep(0.05)
+        timed_out = bash(f'hold_writers "{sys.executable}" "{lock}" 0; echo rc=$?', tmp_path)
+        assert timed_out.stdout.strip() == "rc=1" and "a write command still holds" in timed_out.stderr
+        started = time.monotonic()
+        waited = bash(f'hold_writers "{sys.executable}" "{lock}" 30; echo rc=$?', tmp_path)
+        assert waited.stdout.strip() == "rc=0" and time.monotonic() - started > 0.5, waited.stderr
+    finally:
+        holder.wait(timeout=30)
+
+
+def test_promote_takes_the_writers_lock_before_it_switches():
+    text = PROMOTE.read_text()
+    assert text.index("hold_writers ") < text.index('say "5/5 switch"') < text.index("release_writers")
+
+
+def test_a_new_write_command_holds_the_switch_back_with_no_list_edit(tmp_path):
+    """ngjd: the writers' lock covers every `writes=True` command by its declaration, not by a name in busy_steps."""
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    from steuermaschine import native
+
+    rt = SimpleNamespace(project=SimpleNamespace(home=tmp_path / "state"))
+    brand_new = SimpleNamespace(path="brand new-writer", writes=True)
+    inside, leave = threading.Event(), threading.Event()
+
+    def run() -> None:
+        with native.writers_lock(rt, brand_new):
+            inside.set()
+            leave.wait(30)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert inside.wait(10)
+        done = bash(f'hold_writers "{sys.executable}" "{tmp_path / "state" / native.WRITERS_LOCK}" 0; echo rc=$?', tmp_path)
+        assert done.stdout.strip() == "rc=1"
+    finally:
+        leave.set()
+        worker.join(30)
+    assert bash(f'hold_writers "{sys.executable}" "{tmp_path / "state" / native.WRITERS_LOCK}" 0; echo rc=$?', tmp_path).stdout.strip() == "rc=0"

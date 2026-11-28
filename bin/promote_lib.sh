@@ -20,6 +20,31 @@ wait_idle() {
   return 0
 }
 
+# hold_writers PYTHON LOCKFILE MAX_SECONDS: 0 once this shell holds the writers' lock (native.WRITERS_LOCK) exclusively
+# on fd 9; 1 when a write command still holds it after MAX_SECONDS. Every write command holds it shared for its whole
+# run, so no writer runs under the switch, whatever its name (ngjd). The lock belongs to the open file of fd 9: it is
+# held until release_writers or the end of the promote, and the kernel frees it if the promote dies.
+hold_writers() {
+  local py="$1" lock="$2" max="$3"
+  mkdir -p "$(dirname "$lock")" && exec 9>>"$lock" || { echo "promote: cannot open the writers' lock $lock" >&2; return 1; }
+  "$py" -c '
+import fcntl, sys, time
+deadline = time.monotonic() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.25)
+' "$max" && return 0
+  exec 9>&-
+  echo "promote: a write command still holds the writers' lock $lock after ${max}s" >&2
+  return 1
+}
+release_writers() { exec 9>&-; }
+
 # The switch-pending file: while it names a live promote, the Bash hook (guard_floor.switch_refusal) refuses new
 # admission and release steps, so the running ones can end and none starts under the switch.
 pending_file() { echo "${HOME}/.cache/sm-promote-switch-pending"; }

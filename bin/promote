@@ -162,6 +162,17 @@ live_rel=""; [ -x "$stable/current/venv/bin/steuermaschine" ] && live_rel="$(cd 
 migrate_state_to "$cand" "$rel/user-config.toml" "${live_rel:+$live_rel/venv/bin/steuermaschine}" "${live_rel:+$live_rel/user-config.toml}" 2>&1 | sed 's/^/    /' >&2
 [ "${PIPESTATUS[0]}" = 0 ] || die "the state could not be migrated; nothing switched (the lines above name the path; run bin/promote again once it is fixed)"
 
+# ngjd: hold the writers' lock exclusively through the switch. Every write command holds it shared, so this waits for
+# all of them, whatever their names (busy_steps above stays until the lock is proven on the Mini).
+writers="$(STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml" "$cand" --format json self config 2>/dev/null | "$rel/venv/bin/python" -c 'import json, sys; print(json.load(sys.stdin).get("home") or "")' 2>/dev/null)"
+if [ "$force" = 1 ]; then
+  say "   writers' lock: not taken (--force-during-run)"
+elif [ -n "$writers" ]; then
+  hold_writers "$rel/venv/bin/python" "$writers/writers.lock" $((wait_min * 60)) || die "a write command still runs after ${wait_min} min; nothing switched. Run bin/promote again, or: bin/promote --force-during-run"
+else
+  say "   writers' lock: no project state directory (nothing to hold)"
+fi
+
 # Another promote or a rollback may have moved the live release while this one waited: the verdict names its base.
 verdict_holds "$rel/venv/bin/python" "$stable" "$here" "$full" "$rel/src/bin/promote_verdict.py" >/dev/null 2>&1 || die "the verdict on $id no longer holds (the live release moved while this promote waited, or the verdict changed); nothing switched"
 say "5/5 switch"
@@ -169,6 +180,7 @@ install_launcher "$stable" || die "the launcher could not be written"
 point_current "$stable" "$id" || die "switch failed"
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$stable/bin/sm" "$HOME/.local/bin/sm"
+release_writers   # the new release is live: waiting write commands go on
 loops="$(grep -lE "steuermaschine-stable|\.local/bin/sm<|/sm</string>" "$HOME"/Library/LaunchAgents/*.plist 2>/dev/null)"
 if [ -n "$loops" ]; then
   say "loops that run sm: restarting them on the new release"
