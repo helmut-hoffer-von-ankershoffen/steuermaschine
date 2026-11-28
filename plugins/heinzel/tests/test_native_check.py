@@ -1059,3 +1059,12 @@ def test_exact_pytest_batches_share_the_extended_wall_budget(core, rt, tmp_path)
     assert done.exit_code == 75 and "local budget of 600 s is spent" in done.stderr
     assert len(batches) == 5
     assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
+def test_a_kept_receipt_names_its_own_base_not_this_runs(core, rt):  # noqa: F811
+    runtime = rt(checkout(core, WEB))
+    runtime.providers.store.put_receipt(verdicts.CHECKS, HEAD, {"green": True, "head": HEAD, "base": "d" * 40})
+    done = invoke(runtime, ["check", str(core)])
+    assert done.exit_code == 0, done
+    note = done.stdout.splitlines()[-1]
+    assert note.startswith(f"receipt: checks {HEAD} (this commit already had one), measured from dddddddddddd, not from this run's {MAIN[:12]}"), note

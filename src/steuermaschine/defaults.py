@@ -7,6 +7,7 @@ import json
 import locale
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -98,8 +99,16 @@ class FileStore:
     def put_receipt(self, kind: str, key: str, data: dict[str, Any]) -> None:
         path = self._path("receipts", kind, key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        draft = path.with_name(f".{path.name}.{os.getpid()}.draft")  # whole or not at all: a reader never sees half a receipt
-        draft.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        # whole or not at all: a reader never sees half a receipt. The draft is this writer's own (pid alone is shared by
+        # the threads of a process and by a reused pid): exclusive create, a random part, never another writer's file.
+        while True:
+            draft = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.draft")
+            try:
+                with draft.open("x") as handle:
+                    handle.write(json.dumps(data, indent=1, sort_keys=True) + "\n")
+                break
+            except FileExistsError:
+                continue
         try:
             os.link(draft, path)  # a receipt is written once: FileExistsError when it is there
         finally:
