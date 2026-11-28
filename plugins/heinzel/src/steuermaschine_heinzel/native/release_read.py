@@ -498,3 +498,30 @@ def release_assets(stable: int = typer.Option(0, "--stable", metavar="N", min=0,
     lines = [f"{'ok ' if ok else 'BAD'} {status!s:<8} {name:<32} {url[:70]}" for name, url, ok, status in found] + [text]
     return ReleaseAssets(results=[AssetProbe(name=name, url=url, ok=bool(ok), status=str(status)) for name, url, ok, status in found],
                          stable=reached, digest=text, lines=lines)
+
+
+class UnpublishedRecoveryProof(Model):
+    version: str
+    tag_object: str
+    commit: str
+    failed_run: int
+    attempt: int = 1
+
+    def render(self) -> list[str]:
+        return [f"Observed unpublished v{self.version}, tag object {self.tag_object}, commit {self.commit}",
+                f"Original release-tag run {self.failed_run} attempt {self.attempt} failed; refresh evidence before recovery."]
+
+
+@native("release recovery-preflight", writes=False, help=H(
+    "Verify the existing annotated tag and failed producer of an unpublished release.",
+    "Use while preparing a same-version recovery.", "nothing; this observation grants no write authority.",
+    "sm release recovery-preflight VERSION --tag-object SHA --commit SHA --failed-run ID",
+    "Recheck on the protected recovery path before changing release state."))
+def release_recovery_preflight(
+    version: str = typer.Argument(...), tag_object: str = typer.Option(..., "--tag-object"),
+    commit: str = typer.Option(..., "--commit"), failed_run: int = typer.Option(..., "--failed-run"),
+) -> UnpublishedRecoveryProof:
+    from .release_lib import recovery_preflight
+
+    recovery_preflight.verify(version, tag_object, commit, failed_run)
+    return UnpublishedRecoveryProof(version=version, tag_object=tag_object, commit=commit, failed_run=failed_run)
