@@ -378,7 +378,6 @@ Everything Heinzelmännchen-specific. The core has no word of it (`tests/test_co
 | Native commands: `head`, `ci`, `queue`, `release`, `daemon`, `mini`, `beads`, `doc`, `gate`, `guard`, `timing`, `lim`, `note`, `status`, `tick`, `why` | `native/<area>.py`, logic in `native/<area>_lib/`; registry `native/__init__.py` | built, live; every command `@native` with a result model |
 | Pipelines `head admit` and `release cut` | `pipelines/head_admit.py`, `pipelines/release_cut.py`, `pipelines/common.py` | built and reviewed; each step calls a native command through `native.call`, so that command's own writers' lock holds |
 | Tool map | `toolmap.py`, registered through `Plugin.tool_map()` | built |
-| Traps | `traps.py`, keyed per step | built |
 
 ### The two pipelines
 

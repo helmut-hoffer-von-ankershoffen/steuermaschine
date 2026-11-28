@@ -22,7 +22,8 @@ echo "{name} $*" >> "$HOME/calls.log"
 case "$*" in
   "self migrate-state --help") exit 0 ;;
   "--format json self migrate-state --list") echo '{{"moves": []}}' ;;
-  "self config"|"--format json self config") echo "user file $STEUERMASCHINE_USER_CONFIG pinned $STEUERMASCHINE_PINNED" ;;
+  "self config") echo "user file $STEUERMASCHINE_USER_CONFIG pinned $STEUERMASCHINE_PINNED" ;;
+  "--format json self config") [ -f "$STEUERMASCHINE_PINNED/broken" ] && exit 70; echo '{{"plugin_loaded": true}}' ;;
 esac
 """
 
@@ -132,3 +133,53 @@ def test_rollback_without_a_previous_release_refuses_and_switches_nothing(tmp_pa
     assert promote(env, "r1").returncode == 0
     done = subprocess.run(["bash", str(ROLLBACK)], capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 1 and "no previous release" in done.stderr and pointers(stable) == ("releases/r1", None)
+
+
+def three_releases(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    env = env_for(tmp_path)
+    stable = Path(env["SM_STABLE"])
+    for name in ("r1", "r2", "r3"):
+        release(stable, name)
+        assert promote(env, name).returncode == 0
+    calls(env)
+    return env, stable
+
+
+def rollback(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(ROLLBACK), *args], capture_output=True, text=True, env=env, timeout=120)
+
+
+def test_rollback_to_a_named_release_switches_there_and_keeps_the_live_one_as_previous(tmp_path):
+    """mbxo: --to RELEASE_ID picks any installed release, not only the previous one."""
+    env, stable = three_releases(tmp_path)
+    assert pointers(stable) == ("releases/r3", "releases/r2")
+    done = rollback(env, "--to", "r1")
+    assert done.returncode == 0, done.stderr
+    assert "rollback: live is now releases/r1 (was releases/r3)" in done.stderr
+    assert pointers(stable) == ("releases/r1", "releases/r3") and live(env) == "r1"
+    for bad, code, text in ((["--to", "r9"], 1, "no release r9"), (["--to", "../r1"], 2, "not a release id"), (["--to"], 2, "takes a release id"),
+                            (["--to", "r1"], 1, "already live"), (["--bogus"], 2, "unknown argument")):
+        refused = rollback(env, *bad)
+        assert refused.returncode == code and text in refused.stderr, (bad, refused.stderr)
+    assert pointers(stable) == ("releases/r1", "releases/r3")
+
+
+def test_rollback_refuses_a_target_release_that_does_not_start_and_moves_nothing(tmp_path):
+    """mbxo: the start check of the target release runs before any state move or switch."""
+    env, stable = three_releases(tmp_path)
+    (stable / "releases" / "r2" / "broken").write_text("")
+    done = rollback(env)
+    assert done.returncode == 1 and "does not start" in done.stderr
+    assert pointers(stable) == ("releases/r3", "releases/r2") and not [c for c in calls(env) if "migrate-state" in c]
+
+
+def test_rollback_force_during_run_does_not_wait_for_a_running_step(tmp_path):
+    """mbxo: --force-during-run switches although an admission or release step runs; without it the wait refuses."""
+    env, stable = three_releases(tmp_path)
+    fake = tmp_path / "fakebin" / "ps"
+    fake.write_text("#!/bin/sh\necho '4242 /usr/local/bin/sm head admit /tmp/x'\n")
+    busy = subprocess.run(["bash", "-c", f'. "{REPO / "bin" / "promote_lib.sh"}"; busy_steps'], capture_output=True, text=True, env=env, timeout=30)
+    assert "4242" in busy.stdout  # the fake running step is one the wait would wait for
+    done = rollback(env, "--force-during-run")
+    assert done.returncode == 0, done.stderr
+    assert pointers(stable) == ("releases/r2", "releases/r3")

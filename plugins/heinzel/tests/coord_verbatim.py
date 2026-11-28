@@ -24,7 +24,8 @@ MEANT: dict[tuple[str, str], str] = {
     ("hz-asks-ingest", "title"): "keyword maxsplit: the positional form is deprecated in Python 3.13",
     ("hz_bead_sweep.py", "days_since"): "datetime.UTC is the same object as timezone.utc",
     ("hz_bead_sweep.py", "build"): "release_of is a parameter (git runs through the one process runner)",
-    ("hz_bead_sweep.py", "propose_close"): "the close reason names the sm command, not the old tool",
+    ("hz_bead_sweep.py", "propose_close"): "the close reason names the sm command, not the old tool; 7jw7: evidence is a --prs selected PR",
+    ("hz_bead_sweep.py", "match_prs"): "7jw7: an id only elsewhere in the body is a history mention, not a direct link",
     ("hz-affected", "Repo"): "an unusable checkout raises RepoError instead of exiting; related_tests is loaded from the checkout's file "
                                "and its graph is read through graph_files (the core renamed Graph.trees to Graph.known)",
     ("hz-agent", "add"): "the table file is a required keyword (no default path in code); review B4: lock from read to write, atomic replace, "

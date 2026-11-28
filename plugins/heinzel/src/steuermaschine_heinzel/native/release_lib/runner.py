@@ -79,6 +79,7 @@ from ... import state as statedir  # the plugin's state paths
 from ..queue_lib import (
     core_facts,
     hzlib,  # noqa: E402
+    main_lanes,
     release_flow,
 )
 from . import acceptance_capacity as release_acceptance_capacity
@@ -1262,9 +1263,14 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
 
 def main_tip_green() -> bool:
     tip = hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
-    latest = (hzlib.resolve_main_runs(runs(CORE, core_facts.ci_file(), branch="main")) or [])[:3]
+    # The dispatched macOS lane (main_lanes) is no proof for main's push run: judge the push runs, refuse a red lane at the tip.
+    push, lanes = main_lanes.split_runs(hzlib.resolve_main_runs(runs(CORE, core_facts.ci_file(), branch="main")) or [])
+    latest = push[:3]
     if any(r["status"] != "completed" for r in latest):
         return False
+    red_lane = next((r for r in lanes if r["headSha"] == tip and r["status"] == "completed" and r["conclusion"] != "success"), None)
+    if red_lane and not (red_lane["conclusion"] == "failure" and hzlib.only_never_started_macos_jobs_failed(CORE, red_lane["databaseId"])):
+        raise Stop(f"main tip {tip[:8]} macOS lane is {red_lane['conclusion']} (run {red_lane['databaseId']}); fix main first")
     if latest and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "failure":
         if hzlib.only_never_started_macos_jobs_failed(CORE, latest[0]["databaseId"]):
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden

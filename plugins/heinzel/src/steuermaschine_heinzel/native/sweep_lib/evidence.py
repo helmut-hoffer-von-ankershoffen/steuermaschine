@@ -36,18 +36,27 @@ def noted_prs(bead: Any) -> Any:
     return {int(n) for n in re.findall(r"(?:#|PR |pull/)(\d{1,5})\b", text)}
 
 
+LINK_LINE = re.compile(r"^\s*(?:beads?|closes|fixes|resolves)\b\s*:?", re.I | re.M)  # a body line that names the PR's own bead
+
+
 def match_prs(bead: Any, prs: Any) -> Any:
-    """PRs (list of gh dicts) relating to the bead: id mention, noted number, keyword overlap. Returns {number: reason}."""
+    """PRs (list of gh dicts) relating to the bead: noted number, direct id link (title, branch or a `Bead:` line), id
+    mention elsewhere in the body (history only), keyword overlap. Returns {number: reason}."""
     suffix = bead["id"].split("-")[-1]
     noted = noted_prs(bead)
     kw = words(bead.get("title", ""))
     found = {}
+    pattern = re.compile(r"(?<![a-z0-9])" + re.escape(suffix.lower()) + r"(?![a-z0-9])")
     for p in prs:
-        hay = f'{p.get("title","")} {p.get("headRefName","")} {p.get("body") or ""}'.lower()
+        body = (p.get("body") or "").lower()
+        linked = f'{p.get("title","")} {p.get("headRefName","")}'.lower() + " " + " ".join(
+            line for line in body.splitlines() if LINK_LINE.match(line))
         if p["number"] in noted:
             found[p["number"]] = "noted"
-        elif re.search(r"(?<![a-z0-9])" + re.escape(suffix) + r"(?![a-z0-9])", hay) and len(suffix) >= 3:
+        elif len(suffix) >= 3 and pattern.search(linked):
             found[p["number"]] = "id"
+        elif len(suffix) >= 3 and pattern.search(body):
+            found[p["number"]] = "mention"
         elif len(kw & words(p.get("title", ""))) >= 3:
             found[p["number"]] = "kw"
     return found
@@ -103,13 +112,15 @@ def table(rows: Any) -> Any:
     return "\n".join(out)
 
 
-def propose_close(rows: Any, verified_version: Any = None) -> Any:
+def propose_close(rows: Any, verified_version: Any = None, only_prs: Any = None) -> Any:
+    """With `only_prs` (the --prs selection) the evidence is a selected PR, never another linked one."""
     if not isinstance(verified_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", verified_version):
         return []
     cmds = []
     for r in rows:
         if r["hint"] == "A?":
             ev = next((p for p in r["prs"] if p["state"] == "MERGED" and p["why"] in ("noted", "id")
+                       and (not only_prs or p["pr"] in only_prs)
                        and re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", p["release"] or "")
                        and vkey(p["release"]) <= vkey(verified_version)), None)
             if ev is not None:
@@ -129,7 +140,7 @@ def summary(rows: Any, mini: Any) -> Any:
 class Evidence(Model):
     pull_request: int
     state: str  # OPEN | MERGED | CLOSED
-    why: str  # noted | id | kw
+    why: str  # noted | id (direct link) | mention (body history only) | kw
     title: str = ""
     release: str | None = None
 
@@ -160,6 +171,7 @@ class Sweep(Model):
     summary: str = ""
     proposals: list[str] = []  # commands a person or agent may run after verifying each bead's behaviour; never run here
     refused: str = ""
+    warnings: list[str] = []  # e.g. the inventory version's tag missing locally: release columns may be stale
 
     @property
     def exit_code(self) -> int:
@@ -169,8 +181,8 @@ class Sweep(Model):
         if self.mode == "summary":
             return [self.summary]
         if self.mode == "proposals":
-            return [self.refused] if self.refused else (self.proposals or ["no class A candidates"])
-        return [f"CLI inventory {self.inventory_version} (not live verification); {len(self.rows)} beads", "", *table([r.plain() for r in self.rows]).splitlines()]
+            return ([self.refused] if self.refused else (self.proposals or ["no class A candidates"])) + self.warnings
+        return [f"CLI inventory {self.inventory_version} (not live verification); {len(self.rows)} beads", "", *table([r.plain() for r in self.rows]).splitlines(), *self.warnings]
 
 
 def to_rows(rows: list[dict[str, Any]]) -> list[SweepRow]:
@@ -194,6 +206,15 @@ class World:
             out = self.commands.run(["git", "-C", self.core_dir, "tag", "--contains", sha, "--sort=creatordate", "-l", "v*"], env=self.env, timeout=90).out.split()
             tags_cache[sha] = next((t for t in out if vkey(t)), None)
         return tags_cache[sha]
+
+    def missing_tag(self, version: str | None) -> str:
+        """A warning when the inventory version's tag is not in the local Core clone: `release_of` cannot see that release."""
+        if not version:
+            return ""
+        tag = f"v{version}"
+        if tag in self.commands.run(["git", "-C", self.core_dir, "tag", "-l", tag], env=self.env, timeout=30).out.split():
+            return ""
+        return f"local tag {tag} missing in {self.core_dir}: releases up to it may show as unreleased; run git -C {self.core_dir} fetch --tags"
 
     def fetch_beads(self, prio: int | None) -> list[dict[str, Any]]:
         cmd = ["bd", "list", "--status", "open,in_progress,blocked", "--json", "--limit", "0"]
@@ -246,7 +267,8 @@ def sweep(priority: int | None, everything: bool, stale_hours: int | None = None
     mini = w.inventory_version()
     now = datetime.fromtimestamp(w.clock.now(), UTC)
     rows = build(w.fetch_beads(priority), w.fetch_prs(), mini, only_prs, stale_hours, now=now, release_of=w.release_of)
-    base = Sweep(mode="table", inventory_version=mini, rows=to_rows(rows), summary=summary(rows, mini)[0])
+    warning = w.missing_tag(mini)
+    base = Sweep(mode="table", inventory_version=mini, rows=to_rows(rows), summary=summary(rows, mini)[0], warnings=[warning] if warning else [])
     if summary_only:
         return base.model_copy(update={"mode": "summary"})
     if propose:
@@ -254,5 +276,5 @@ def sweep(priority: int | None, everything: bool, stale_hours: int | None = None
         if verified is None:
             return base.model_copy(update={"mode": "proposals", "refused": "no closure proposals: a fresh exact LIVE-OK matching the CLI inventory is unavailable; "
                                                                            "per-bead behaviour remains unverified"})
-        return base.model_copy(update={"mode": "proposals", "verified_version": verified, "proposals": propose_close(rows, verified)})
+        return base.model_copy(update={"mode": "proposals", "verified_version": verified, "proposals": propose_close(rows, verified, only_prs)})
     return base

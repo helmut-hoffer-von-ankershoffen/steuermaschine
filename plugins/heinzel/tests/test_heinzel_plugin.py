@@ -36,6 +36,13 @@ def test_nothing_in_the_plugin_starts_an_old_script():
         assert "tools_dir" not in text and "heinzel-management/tools" not in text, path
 
 
+def test_the_plugin_ships_no_unwired_trap_table():
+    """lrch: sm_traps gives no traps, so a step-keyed table beside it is dead code naming steps that no longer exist."""
+    package = Path(steuermaschine_heinzel.__file__).parent
+    assert plugin.sm_traps({}) == {}
+    assert not (package / "traps.py").exists()
+
+
 def test_every_old_tool_has_exactly_one_row_and_a_missing_one_names_its_owner():
     tools = [r.tool for r in ROWS]
     assert len(tools) == len(set(tools)) and len(tools) >= 84
