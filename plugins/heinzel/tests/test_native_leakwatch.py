@@ -171,3 +171,38 @@ def test_the_web_probe_and_the_version_on_disk(tmp_path):
     assert watch.hz_version(f"{tmp_path}/tool/bin/python -m heinzel serve") == "0.9.39"
     assert watch.hz_version("/usr/bin/true") is None and watch.hz_version(f"{tmp_path}/other/bin/python x") is None
     assert watch.parse_cpu("  7 0:01.50\nbad line here\n") == {7: 1.5} and watch.parse_ps("x\n") == {}
+
+
+def test_a_restart_in_place_is_judged_by_the_ready_instance_not_the_pid(tmp_path, monkeypatch):
+    """Bead kf5j: the web restarts with os.execve on the same PID; a changed ready instance id is the restart."""
+    c = cfg_of_moved()
+    two = moved.series_samples(watch, [100, 100])
+    two[1]["version"] = "0.9.40"
+    two[0]["instance"], two[1]["instance"] = "c0b6", "fed4"
+    assert watch.findings(two, c, two[-1]["ts"]) == ["hz restarted in place: ready instance c0b6->fed4 (pid 100 kept)"]
+    two[1]["instance"] = "c0b6"
+    assert watch.findings(two, c, two[-1]["ts"]) == ["hz package on disk changed: 0.9.8->0.9.40; server restart not observed (ready instance c0b6 unchanged)"]
+
+
+def test_the_sample_reads_the_ready_instance_from_the_runtime_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(watch, "probe_web", lambda port: 0.21)
+    runtime_file = tmp_path / "ui" / "runtime.json"
+    runtime_file.parent.mkdir()
+    runtime_file.write_text(json.dumps({"socket": "ctl-1.sock", "pid": 100, "instance": "fed4"}))
+    c = FakeCommands()
+    c.on(["lsof", "-nP", "-iTCP:8737"], Result(0, "100\n", ""))
+    c.on(["lsof", "-nP", "-p"], Result(0, moved.LSOF, ""))
+    c.on(["launchctl", "list"], Result(0, '{\n\t"PID" = 101;\n};\n', ""))
+    c.on(["ps", "-axo"], Result(0, moved.PS, ""))
+    c.on(["ps", "-o"], Result(0, "  100   0:40.74\n  101   0:00.10\n", ""))
+    c.on(["ps", "-M"], Result(0, moved.THREADS, ""))
+    c.on(["netstat"], Result(0, moved.NETSTAT, ""))
+    assert invoke(runtime_for(tmp_path, c, leakwatch_runtime_file=str(runtime_file)), ["mini", "leakwatch", "sample"]).exit_code == 0
+    assert json.loads((tmp_path / "leak" / "samples.jsonl").read_text())["instance"] == "fed4"
+    assert watch.ready_instance(None) is None and watch.ready_instance(tmp_path / "missing.json") is None
+    runtime_file.write_text("[]")
+    assert watch.ready_instance(runtime_file) is None
+
+
+def cfg_of_moved() -> dict:
+    return moved.cfg(lambda _name: watch)
