@@ -419,6 +419,34 @@ def test_classify_attempt(monkeypatch):
     assert hzlib.classify_attempt(4, 1)[1].endswith("a, b")
 
 
+def test_classify_attempt_attributes_tests_to_each_of_several_jobs(monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import known_failures as kf
+    monkeypatch.setattr(hzlib, "_known_registry", lambda: [])
+    monkeypatch.setattr(kf, "known_bead", lambda names, known: "")
+    monkeypatch.setattr(hzlib, "flaky_node_ids", lambda: {"t_a.py::a": "omr0c", "t_b.py::b": "omr0c"})
+    attempt_jobs(monkeypatch, {(7, 1): [job("a", "failure"), job("b", "failure")]})
+    per_job = {"a": ["t_a.py::a"], "b": ["t_b.py::b"]}
+    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt_by_job=lambda *a: per_job))
+    kind, why = hzlib.classify_attempt(7, 1)
+    assert kind == "known" and "a=KNOWN(omr0c)" in why and "b=KNOWN(omr0c)" in why
+    per_job["b"] = ["t_b.py::b", "t_new.py::x"]
+    assert hzlib.classify_attempt(7, 1)[0] == "unknown"  # one unknown test in one job keeps the refusal
+    per_job["b"] = []
+    assert hzlib.classify_attempt(7, 1)[0] == "unknown"  # a job with no failing test of its own is never KNOWN
+
+    def boom(*a):
+        raise RuntimeError("x")
+    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt_by_job=boom))
+    assert hzlib.classify_attempt(7, 1)[0] == "unknown"
+
+
+def test_tests_by_job_groups_failed_tests_by_the_job_prefix():
+    from steuermaschine_heinzel.native.queue_lib import flakes_read
+    log = ("Job A\tstep\t2026-11-28T10:22:31.35Z FAILED tests/x_test.py::test_a - AssertionError\n"
+           "Job B\tstep\t2026-11-28T10:34:00.38Z FAILED tests/e2e/docs_test.py::test_readme - Failed\nno tab line\n")
+    assert flakes_read.tests_by_job(log) == {"Job A": ["tests/x_test.py::test_a"], "Job B": ["tests/e2e/docs_test.py::test_readme"]}
+
+
 def test_known_registry_reads_env(monkeypatch, tmp_path):
     from steuermaschine_heinzel.native.queue_lib import known_failures as kf
     seen = []

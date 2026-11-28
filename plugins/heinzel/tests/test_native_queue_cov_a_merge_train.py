@@ -236,3 +236,12 @@ def test_main(monkeypatch):
     monkeypatch.setattr(mt.sys, "argv", ["x"])
     with pytest.raises(SystemExit):
         mt.main()
+
+
+def test_immutable_recovery_keeps_behind_head_and_skips_waiver(monkeypatch):
+    script = Script(monkeypatch, [open_pr(mergeStateStatus="BEHIND")])
+    monkeypatch.setattr(mt, "release_acceptance_waiver", lambda *a: pytest.fail("waiver requested"))
+    merged, detail = mt.train(mt.CORE, "1", queue_core=True, expected_head=HEAD, pre_merge_guard=lambda: True,
+                              immediate_merge=True, immutable_recovery=True)
+    assert not merged and "behind protected main" in detail
+    assert all(call[:2] == ("pr", "view") for call in script.calls)

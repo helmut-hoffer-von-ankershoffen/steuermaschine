@@ -134,13 +134,14 @@ def test_waiver_shows_attempt_one_with_only_the_waived_jobs_passing():
     ("unknown flake", {}, WAIVER, lambda r, a: ("unknown", "UNKNOWN"), "KNOWN failure"),
     ("other bead", {}, WAIVER | {"bead": "9kk"}, KNOWN, "KNOWN failure"),
     ("another job failed too", {"one": [_job("Build", 1, "failure"), _job(JOB, 1, "failure"), _job("CI OK", 1, "failure")]},
-     WAIVER, KNOWN, "not exactly the waived job"),
+     WAIVER, KNOWN, "not exactly the waived jobs"),
     ("rerun still red", {"current": "failure"}, WAIVER, KNOWN, "attempt 2 is not green"),
     ("third attempt", {"attempt": 3}, WAIVER, KNOWN, "exactly attempt 2"),
     ("first attempt", {"attempt": 1}, WAIVER, KNOWN, "exactly attempt 2"),
     ("rerun never ran", {"two": [_job("Build", 2, "success"), _job(JOB, 2, "success", 0), _job("CI OK", 2, "success")]},
      WAIVER, KNOWN, "never ran on a runner"),
-    ("aggregate only", {}, WAIVER | {"job": "CI OK"}, KNOWN, "single named job"),
+    ("aggregate only", {}, WAIVER | {"job": "CI OK"}, KNOWN, "named waived jobs"),
+    ("duplicate jobs", {}, WAIVER | {"job": [JOB, JOB]}, KNOWN, "named waived jobs"),
     ("no owner words", {}, WAIVER | {"owner_quote": ""}, KNOWN, "owner's own words"),
 ])
 def test_waiver_refuses_everything_else(why, kwargs, waiver, classify, match):
@@ -171,6 +172,30 @@ def test_record_waiver_takes_a_four_character_bead(tmp_path, monkeypatch):
     assert runner.pending_waiver("0.9.59") == {"job": JOB, "bead": "4yen", "owner_quote": "waive this one job once"}
     with pytest.raises(runner.Stop, match="JOB NAME=bead"):
         runner.record_waiver("0.9.59", f"{JOB}=abcdefg", "waive this one job once")
+
+
+E2E = "End-to-end cli (macos-latest)"
+TWO = {"one": [_job("Build", 1, "success"), _job(JOB, 1, "failure"), _job(E2E, 1, "failure"), _job("CI OK", 1, "failure")],
+       "two": [_job("Build", 2, "success", 0), _job(JOB, 2, "success"), _job(E2E, 2, "success"), _job("CI OK", 2, "success")]}
+BOTH = lambda run, attempt: ("known", f"{JOB}=KNOWN(omr0c), {E2E}=KNOWN(omr0c) via per-job failing tests")  # noqa: E731
+
+
+def test_waiver_covers_several_named_jobs_each_known_to_the_bead():
+    waiver = WAIVER | {"job": [JOB, E2E], "bead": "omr0c"}
+    reader, record = policy.waived_view(_world(**TWO), HEAD, waiver, BOTH, aggregate="CI OK", runs=RUNS)
+    jobs = reader("actions/runs/99/attempts/1/jobs?per_page=100&page=1")["jobs"]
+    assert all(j["conclusion"] == "success" for j in jobs)
+    assert record["attempt1_failed"] == ["CI OK", E2E, JOB] and len(record["rerun_job_ids"]) == 2
+
+
+@pytest.mark.parametrize("waiver, classify, match", [
+    (WAIVER | {"job": [JOB], "bead": "omr0c"}, BOTH, "not exactly the waived jobs"),
+    (WAIVER | {"job": [JOB, E2E], "bead": "omr0c"},
+     lambda r, a: ("known", f"{JOB}=KNOWN(omr0c), {E2E}=KNOWN(9kk)"), "every waived job"),
+])
+def test_several_job_waiver_refuses_a_partial_match(waiver, classify, match):
+    with pytest.raises(release_candidate.CandidateError, match=match):
+        policy.waived_view(_world(**TWO), HEAD, waiver, classify, aggregate="CI OK", runs=RUNS)
 
 
 def test_without_a_waiver_a_rerun_candidate_is_still_refused():

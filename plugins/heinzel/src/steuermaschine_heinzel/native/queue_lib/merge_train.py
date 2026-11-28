@@ -177,7 +177,7 @@ def update(repo: str, pr: str) -> None:
 
 
 def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = False, expected_head: str = "", pre_merge_guard: Callable[[], bool] | None = None,
-          immediate_merge: bool = False) -> tuple[bool, str]:
+          immediate_merge: bool = False, immutable_recovery: bool = False) -> tuple[bool, str]:
     """Returns (merged, detail): what happened, in the words printed."""
     info = view(repo, pr, "state,isDraft,headRefOid,headRefName")
     branch = info.get("headRefName", "")
@@ -188,6 +188,8 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
         print(f"#{pr} skip: {state}", flush=True)
         return False, f"skip: {state}"
     queue_core = queue_core and repo == CORE
+    if immutable_recovery and not (queue_core and expected_head and pre_merge_guard and immediate_merge):
+        return False, "immutable recovery requires a guarded, immediate, head-pinned Core merge"
     if not queue_core:
         update(repo, pr)
     merged, head, status, merge_failure = False, "", "", ""
@@ -209,8 +211,10 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
         if queue_core and not settled([c for c in info.get("statusCheckRollup", []) if c.get("name") not in advisory - {"review"}]):
             continue  # the head or its checks changed after the preceding poll
         # the advisory Claude review failing to run is not a verdict
-        waived = release_acceptance_waiver(repo, pr, branch, head, info.get("statusCheckRollup", []))
+        waived = set() if immutable_recovery else release_acceptance_waiver(repo, pr, branch, head, info.get("statusCheckRollup", []))
         bad = [c for c in hzlib.latest_checks(info.get("statusCheckRollup", [])) if not hzlib.non_blocking(c.get("name"), advisory | waived) and c.get("conclusion") in FAILED]
+        if immutable_recovery and status == "BEHIND":
+            return False, "recovery head is behind protected main; preserve original evidence"
         if status == "BEHIND" and not queue_core:
             update(repo, pr)
             continue
