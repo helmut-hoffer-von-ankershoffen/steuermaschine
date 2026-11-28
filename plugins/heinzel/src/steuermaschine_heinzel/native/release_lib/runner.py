@@ -1036,7 +1036,7 @@ def _verify_checked_release_head(work: str, branch: str, checked_head: str) -> N
             raise Stop("checked release head/branch changed or checkout is dirty; preserving branch without PR creation")
 
 
-def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
+def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard: Callable[[bool], None] | None = None, recovery_base: str = "") -> int:
     """Push through the ordinary hook with the reviewed release-only selectors, then open its PR."""
     branch = f"release/{tag}"
     gate = edge.gate()  # moved: the run lock is `sm gate run --`, no script is started
@@ -1066,7 +1066,12 @@ def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
                                   capture_output=True, text=True, check=False)
         if existing.returncode != 0 or existing.stdout.strip():
             raise Stop("remote release branch exists or cannot be checked; preserving it without push")
-        pushed = edge.run([*gate, "git", "push", "--quiet", "origin", f"{checked_head}:{destination}"],
+        lease = []
+        if recovery_guard:
+            recovery_guard(False)
+            # Empty expected object: create only. A concurrent creator retains its branch.
+            lease = [f"--force-with-lease={destination}:"]
+        pushed = edge.run([*gate, "git", "push", "--quiet", *lease, "origin", f"{checked_head}:{destination}"],
                                 cwd=work, env=env, capture_output=True, text=True, check=False)
         if pushed.returncode != 0:
             raise Stop(f"release branch push failed; preserving branch without deletion: {(pushed.stderr or '').strip()[-300:]}")
@@ -1075,8 +1080,10 @@ def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
                                 capture_output=True, text=True, check=False)
         if remote.returncode != 0 or remote.stdout.splitlines() != [f"{checked_head}\t{destination}"]:
             raise Stop("remote release branch does not match the checked release head; preserving branch without PR creation")
+        if recovery_guard:
+            recovery_guard(True)
         try:
-            created = edge.run(["gh", "pr", "create", "--base", "main", "--head", branch,
+            created = edge.run(["gh", "pr", "create", *(["-R", CORE] if recovery_guard else []), "--base", "main", "--head", branch,
                                 "--title", f"chore(release): {tag}", "--body-file", str(body)],
                                cwd=work, env=env, capture_output=True, text=True, check=False, timeout=hzlib.GH_WRITE_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -1087,25 +1094,35 @@ def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
     url = re.fullmatch(rf"https://github\.com/{re.escape(CORE)}/pull/([1-9][0-9]*)", created.stdout.strip(), re.IGNORECASE)
     if url is None:
         raise Stop("cannot prove the created release PR number; the branch and any PR are preserved")
+    if recovery_guard:
+        return verify_opened_release_pr(tag, checked_head, int(url[1]), expected_base=recovery_base)
     return record_opened_release_pr(tag, checked_head, int(url[1]))
 
 
 RELEASE_PR_TITLE = "chore(release): {tag}"
 
 
-def record_opened_release_pr(tag: str, head: str, number: int) -> int:
-    """Pin the PR just created, without waiting for candidate CI."""
+def verify_opened_release_pr(tag: str, head: str, number: int, *, expected_base: str = "") -> int:
+    """Verify the new PR and its disabled auto-merge before any receipt is written."""
+    fields = "number,state,title,baseRefName,headRefName,headRefOid,isCrossRepository,autoMergeRequest,body"
     opened = hzlib.ghj("pr", "view", str(number), "-R", CORE,
-                       "--json", "number,state,title,baseRefName,headRefName,headRefOid,isCrossRepository,autoMergeRequest,body",
+                       "--json", fields + (",baseRefOid,isDraft" if expected_base else ""),
                        default=None)
     title = RELEASE_PR_TITLE.format(tag=tag)
     if (not isinstance(opened, dict) or opened.get("state") != "OPEN" or opened.get("title") != title
+            or (expected_base and (opened.get("baseRefOid") != expected_base or opened.get("isDraft") is not False))
             or opened.get("baseRefName") != "main" or opened.get("headRefName") != f"release/{tag}"
             or opened.get("isCrossRepository") is not False or opened.get("headRefOid") != head
             or "autoMergeRequest" not in opened or opened["autoMergeRequest"] is not None
             or not str(opened.get("body") or "").strip()
             or type(opened.get("number")) is not int or opened["number"] != number):
         raise Stop(f"the opened release PR for {tag} is not the checked one; it is preserved for inspection")
+    return number
+
+
+def record_opened_release_pr(tag: str, head: str, number: int) -> int:
+    """Pin the PR just created, without waiting for candidate CI."""
+    verify_opened_release_pr(tag, head, number)
     version = tag.removeprefix("v")
     pending = state()
     if not pending or pending.get("version") == version:

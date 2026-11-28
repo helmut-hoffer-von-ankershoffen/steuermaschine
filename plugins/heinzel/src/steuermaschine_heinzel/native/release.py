@@ -588,3 +588,35 @@ def _drop(version: str, reason: str, close_pr: bool, adopt_pr: int | None = None
                        closed_pull_requests=list(evidence.get("closed_by_drop") or []), branch_deleted=bool(evidence.get("branch_deleted_by_drop")),
                        cut_state_archived=archived_cut, other_holds_remain=any(line.startswith("note: other merge holds remain") for line in lines),
                        lines=lines + [e for e in errors if not e.startswith("STOPPED: ")])
+
+
+class RecoveryPullRequest(Model):
+    version: str
+    head: str
+    base: str
+    original_pr: int
+    opened_pr: int | None
+
+    def render(self) -> list[str]:
+        action = f"Opened #{self.opened_pr}" if self.opened_pr else "Dry run passed"
+        return [f"{action} for v{self.version}: {self.head} on {self.base}; original PR #{self.original_pr}"]
+
+
+@native("release recovery-pr", writes=True, help=H(
+    "Check and open the notes-only candidate for an unpublished same-version recovery.",
+    "Use after the protected signing fix and while the merge queue is held.",
+    "Dry run by default; --apply pushes through ordinary release hooks and opens one PR with auto-merge off.",
+    "sm release recovery-pr VERSION --worktree PATH --tag-object SHA --commit SHA --failed-run ID --original-pr N --base SHA --head SHA",
+    "Verify the first original candidate run before any release or tag action."))
+def recovery_pull_request(
+    version: str = typer.Argument(...), worktree: Path = typer.Option(..., "--worktree"),
+    tag_object: str = typer.Option(..., "--tag-object"), commit: str = typer.Option(..., "--commit"),
+    failed_run: int = typer.Option(..., "--failed-run"), original_pr: int = typer.Option(..., "--original-pr"),
+    base: str = typer.Option(..., "--base"), head: str = typer.Option(..., "--head"),
+    apply: bool = typer.Option(False, "--apply/--dry-run"),
+) -> RecoveryPullRequest:
+    from .release_lib import recovery_pr
+
+    runner()  # configure the ordinary release publisher's run-lock and paths
+    number = recovery_pr.open_candidate(str(worktree.resolve()), version, tag_object, commit, failed_run, original_pr, base, head, apply)
+    return RecoveryPullRequest(version=version, base=base, head=head, original_pr=original_pr, opened_pr=number)
