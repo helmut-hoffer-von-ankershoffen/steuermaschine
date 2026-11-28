@@ -39,6 +39,25 @@ def test_names(log: str) -> list[str]:
     return names
 
 
+def tests_by_job(log: str) -> dict:
+    """Failing test names of a `--log-failed` text grouped by the job name GitHub prefixes to every line."""
+    grouped: dict = {}
+    for raw in log.splitlines():
+        job, sep, _rest = raw.partition("\t")
+        if sep:
+            grouped.setdefault(job, []).extend(test_names(raw))
+    return grouped
+
+
+def read_attempt_by_job(repo: str, run_id: int, attempt: int) -> dict:
+    """Failing tests of one attempt per failed job, from the same cached log; an unread log raises (fail closed)."""
+    data = read_attempt(repo, run_id, attempt)
+    log = CACHE / f"{repo.replace('/', '_')}-{run_id}-{attempt}.log"
+    if not data.get("jobs") or not log.exists():
+        raise RuntimeError(f"run {run_id} attempt {attempt}: failed-job log unavailable")
+    return tests_by_job(log.read_text())
+
+
 def read_attempt(repo: str, run_id: int, attempt: int) -> dict:
     """Failing jobs and tests of one attempt; the raw log and the result are cached, since finished logs don't change."""
     CACHE.mkdir(parents=True, exist_ok=True)

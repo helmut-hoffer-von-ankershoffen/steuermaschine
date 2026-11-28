@@ -31,7 +31,8 @@ def facts(monkeypatch):
     monkeypatch.setattr(recovery.queue_hold, "current", lambda: hold)
     monkeypatch.setattr(recovery.rejection, "api", reads.__getitem__)
     monkeypatch.setattr(recovery.hzlib, "ghj", lambda *args, **kwargs: rows)
-    monkeypatch.setattr(recovery.candidate_policy, "verify_pr", lambda pr: proof)
+    calls = []
+    monkeypatch.setattr(recovery.candidate_policy, "verify_pr", lambda pr, waiver=None: calls.append(waiver) or proof)
 
     return SimpleNamespace(**locals())
 
@@ -45,7 +46,7 @@ def test_preview(facts):
     ("pr", "draft", True), ("pr", "auto_merge", {}), ("pr", "state", "closed"),
     ("pr", "title", "other"), ("source", "parents", []), ("proof", "run_attempt", 2),
     ("proof", "run_id", 12), ("proof", "tree", HEAD), ("proof", "event", "workflow_dispatch"),
-    ("proof", "owner_waiver", {}), ("main", "protected", False), ("main", "commit", {"sha": HEAD}),
+    ("proof", "owner_waiver", {"job": ["x"], "bead": "omr0c", "run_id": 13}), ("main", "protected", False), ("main", "commit", {"sha": HEAD}),
     ("variable", "value", "12"),
 ])
 def test_refuses_changed_identity(facts, field, key, value):
@@ -89,3 +90,28 @@ def test_apply_rechecks_before_protected_write(facts, monkeypatch, changed):
     else:
         assert recovery.recovery_merge(*ARGS, apply=True).merged
     assert facts.old == [ARGS[:4], ARGS[:4]]
+
+
+JOBS = ["Test (macos-latest, Python 3.15, integration)", "End-to-end cli (macos-latest)"]
+WAIVER = {"waive_job": JOBS, "waiver_bead": "omr0c", "owner_quote": "Waive and rerun (Recommended)"}
+
+
+def test_explicit_owner_waiver_is_checked_against_the_recorded_proof(facts):
+    facts.proof["owner_waiver"] = {"job": JOBS, "bead": "omr0c", "run_id": 13, "owner_quote": WAIVER["owner_quote"]}
+    result = recovery.recovery_merge(*ARGS, apply=False, **WAIVER)
+    assert facts.calls == [{"job": JOBS, "bead": "omr0c", "owner_quote": WAIVER["owner_quote"]}]
+    assert result.waiver["bead"] == "omr0c" and "owner waiver" in result.render()[1]
+
+
+@pytest.mark.parametrize(("key", "value"), [("job", JOBS[:1]), ("bead", "other"), ("run_id", 12)])
+def test_owner_waiver_must_match_the_recorded_waiver(facts, key, value):
+    facts.proof["owner_waiver"] = {"job": JOBS, "bead": "omr0c", "run_id": 13} | {key: value}
+    with pytest.raises(Refuse):
+        recovery.recovery_merge(*ARGS, apply=False, **WAIVER)
+
+
+def test_owner_waiver_needs_a_recorded_waiver_and_every_option(facts):
+    with pytest.raises(Refuse):
+        recovery.recovery_merge(*ARGS, apply=False, **WAIVER)
+    with pytest.raises(Refuse):
+        recovery.recovery_merge(*ARGS, apply=False, waive_job=JOBS, waiver_bead="omr0c", owner_quote=" ")
