@@ -709,12 +709,14 @@ class UnpublishedRecoveryProof(Model):
 
 @native("release recovery-preflight", writes=False, help=H(
     "Verify the existing annotated tag and failed producer of an unpublished release.",
-    "Use while preparing a same-version recovery.", "nothing; this observation grants no write authority.",
+    "Use when preparing a same-version recovery.", "nothing; this observation grants no write authority.",
     "sm release recovery-preflight VERSION --tag-object SHA --commit SHA --failed-run ID",
     "Recheck on the protected recovery path before changing release state."))
 def release_recovery_preflight(
-    version: str = typer.Argument(...), tag_object: str = typer.Option(..., "--tag-object"),
-    commit: str = typer.Option(..., "--commit"), failed_run: int = typer.Option(..., "--failed-run"),
+    version: str = typer.Argument(..., metavar="VERSION", help="The unpublished release version, for example 0.9.59."),
+    tag_object: str = typer.Option(..., "--tag-object", metavar="SHA", help="The full SHA of the existing annotated tag object."),
+    commit: str = typer.Option(..., "--commit", metavar="SHA", help="The full SHA of the tagged release commit."),
+    failed_run: int = typer.Option(..., "--failed-run", metavar="ID", help="The release-tag run that failed to publish the tag."),
 ) -> UnpublishedRecoveryProof:
     from .release_lib import recovery_preflight
 

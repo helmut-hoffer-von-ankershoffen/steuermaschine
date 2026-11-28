@@ -628,11 +628,15 @@ class RecoveryPullRequest(Model):
     "sm release recovery-pr VERSION --worktree PATH --tag-object SHA --commit SHA --failed-run ID --original-pr N --base SHA --head SHA",
     "Verify the first original candidate run before any release or tag action."))
 def recovery_pull_request(
-    version: str = typer.Argument(...), worktree: Path = typer.Option(..., "--worktree"),
-    tag_object: str = typer.Option(..., "--tag-object"), commit: str = typer.Option(..., "--commit"),
-    failed_run: int = typer.Option(..., "--failed-run"), original_pr: int = typer.Option(..., "--original-pr"),
-    base: str = typer.Option(..., "--base"), head: str = typer.Option(..., "--head"),
-    apply: bool = typer.Option(False, "--apply/--dry-run"),
+    version: str = typer.Argument(..., metavar="VERSION", help="The unpublished release version, for example 0.9.59."),
+    worktree: Path = typer.Option(..., "--worktree", metavar="PATH", help="The prepared release checkout on release/vVERSION."),
+    tag_object: str = typer.Option(..., "--tag-object", metavar="SHA", help="The full SHA of the existing annotated tag object."),
+    commit: str = typer.Option(..., "--commit", metavar="SHA", help="The full SHA of the tagged release commit."),
+    failed_run: int = typer.Option(..., "--failed-run", metavar="ID", help="The release-tag run that failed to publish the tag."),
+    original_pr: int = typer.Option(..., "--original-pr", metavar="N", help="The merged original release PR of this version."),
+    base: str = typer.Option(..., "--base", metavar="SHA", help="The full SHA of the corrected protected main."),
+    head: str = typer.Option(..., "--head", metavar="SHA", help="The full SHA of the prepared notes-only release head."),
+    apply: bool = typer.Option(False, "--apply/--dry-run", help="Push the head and open the PR (default: check only)."),
 ) -> RecoveryPullRequest:
     from .release_lib import recovery_pr
 
