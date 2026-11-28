@@ -19,7 +19,6 @@ One check per queue tick (`auto_arm.tick`):
 
 from __future__ import annotations
 
-import os
 import re
 import tempfile
 import time
@@ -192,7 +191,7 @@ def watch_red_builders(q: Any) -> None:
 def red_builder_io() -> dict[str, Any]:
     """The seams of the red-main builder in the queue tick: the plugin's store and settings, the process runner, a
     detached start and the standard tier's argv. A test replaces this function."""
-    from steuermaschine import background
+    from steuermaschine import background, config
     from steuermaschine.native import runtime
 
     from ..agent_tiers import AgentTier, AgentTiersSettings, agent_argv
@@ -203,7 +202,7 @@ def red_builder_io() -> dict[str, Any]:
              for k, v in (settings.get("agent_tiers") or AgentTiersSettings.model_fields["agent_tiers"].default).items()}
     return {"store": rt.providers.store, "settings": settings, "run": rt.providers.commands.run, "now": rt.providers.clock.now(),
             "core": str(Path(str(settings.get("core_repo_dir") or "")).expanduser()) if settings.get("core_repo_dir") else "",
-            "spawn": lambda argv, cwd, log: background.spawn_detached(argv, dict(os.environ), cwd, log),
+            "spawn": lambda argv, cwd, log: background.spawn_detached(argv, config.child_environment(), cwd, log),
             "argv_of": lambda brief: agent_argv(tiers, "standard", brief, paid_allowed=bool(settings.get("agent_paid_allowed")))}
 
 

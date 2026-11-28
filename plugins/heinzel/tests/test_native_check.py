@@ -549,9 +549,9 @@ def test_extended_budget_runs_selected_guards_without_the_whole_suite(core, rt, 
     calls = []
     original = check._preflight.gated
 
-    def observe(allow_full, full, timeout):
+    def observe(allow_full, full, timeout, force_rerun=""):
         calls.append((allow_full, full, timeout))
-        return original(allow_full, full, timeout)
+        return original(allow_full, full, timeout, force_rerun)
 
     monkeypatch.setattr(check._preflight, "gated", observe)
     machine.on("uv run typos", slow_docs)

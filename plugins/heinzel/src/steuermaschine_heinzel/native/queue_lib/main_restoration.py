@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from subprocess import SubprocessError
 from typing import Any
 
-from . import core_policy, main_capacity, main_checkpoint, main_lanes
+from . import core_policy, hzlib, main_capacity, main_checkpoint, main_lanes
 from .release_candidate import CandidateError, require, valid_sha
 
 MAX_SCHEDULE_ATTEMPTS = 4
@@ -139,5 +138,5 @@ def after_capacity_rerun(pin: dict[str, Any], schedule: dict[str, Any], observat
             main_checkpoint.actual_main_ci(api, head, push_id) == snapshot
             and api("git/ref/heads/main")["object"]["sha"] == head
         )
-    except (CandidateError, AttributeError, KeyError, OSError, SubprocessError, TypeError, ValueError):
+    except (CandidateError, AttributeError, KeyError, *hzlib.PROCESS_ERRORS, TypeError, ValueError):
         return False

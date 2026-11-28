@@ -866,6 +866,10 @@ def test_a_tool_stall_after_the_swap_rolls_back_by_symlink(follower):
     calls: list = []
     api_get = to_canary(follower, calls)
     before = os.readlink(stable / "current")
+    old_sm = stable / before / "venv" / "bin" / "steuermaschine"  # bin/rollback's start check runs the release it switches to
+    old_sm.parent.mkdir(parents=True)
+    old_sm.write_text("#!/bin/sh\n[ \"$*\" = \"--format json self config\" ] && echo '{\"plugin_loaded\": true}'\n")
+    old_sm.chmod(0o755)
     assert "is live for all" in rc.follow(stable, clone, home, fake_run(calls), api_get, fake_pypi(), fetcher(), now=T0 + 300)
     (stable / "exits.log").write_text(f"{int(T0) + 400} v0.0.3 70\n")
     assert rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 500) == "v0.0.3 is live"  # one is no stall

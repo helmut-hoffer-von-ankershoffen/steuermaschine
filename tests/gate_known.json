@@ -5,6 +5,7 @@
  },
  "path defaults": {},
  "process starts": {
+  "guard_floor.py: import subprocess": "guards; allowed on purpose: the Bash hook's floor is standard library only and loads without sm or this package (its docstring), so `ps -o etime=` for the promote switch check cannot use the runner",
   "native/admission.py: import subprocess": "admission",
   "native/admission_lib/focused_admit.py: import subprocess": "see owner per file: admission (admission_lib), readonly (go_*, legacy_state_dir, core_repo_dir), ops (lock_*)",
   "native/admission_lib/focused_resulting.py: import subprocess": "see owner per file: admission (admission_lib), readonly (go_*, legacy_state_dir, core_repo_dir), ops (lock_*)",

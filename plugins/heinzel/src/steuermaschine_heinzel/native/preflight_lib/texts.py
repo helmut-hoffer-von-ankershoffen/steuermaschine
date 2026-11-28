@@ -23,7 +23,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -32,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from steuermaschine.config import child_environment
+from steuermaschine.defaults import Subprocess
 
 from . import ci_meta
 
@@ -56,12 +56,14 @@ def _git_bytes(repo: Path, *args: str) -> bytes:
     """One read-only git command, GIT_* stripped; raises Unchecked when it fails."""
     env = {k: v for k, v in child_environment().items() if not k.startswith("GIT_")} | {"GIT_NO_REPLACE_OBJECTS": "1"}
     try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False, timeout=60, env=env)
-    except (OSError, subprocess.SubprocessError) as error:
+        code, out = Subprocess().run_bytes(["git", "-C", str(repo), *args], cwd=str(repo), timeout=60, env=env)
+    except OSError as error:
         raise Unchecked(f"git {args[0]} could not run in the Core clone {repo}: {type(error).__name__}") from None
-    if done.returncode != 0:
+    if code in (124, 127):
+        raise Unchecked(f"git {args[0]} could not run in the Core clone {repo}: " + ("timed out" if code == 124 else "no git or no such directory"))
+    if code != 0:
         raise Unchecked(f"git {args[0]} failed in the Core clone {repo} (setting core_repo_dir)")
-    return done.stdout
+    return out
 
 
 def repo_name(worktree: Path) -> str:

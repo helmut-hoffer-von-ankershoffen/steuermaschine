@@ -296,6 +296,7 @@ def _gh_process(*args: str, timeout: float | None = None) -> subprocess.Complete
 GH_READ_TIMEOUT = 120  # seconds; a stalled gh must not hold the queue or release lock while launchd sees a live process
 GH_WRITE_TIMEOUT = 300  # a merge or another write may take longer on a busy forge, never unbounded
 GH_TIMED_OUT = 124  # the exit code a timed-out gh call reports, as `timeout(1)` does
+PROCESS_ERRORS: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError)  # what a failed child process raises here
 
 
 def gh_timeout(args: tuple[str, ...]) -> int:
