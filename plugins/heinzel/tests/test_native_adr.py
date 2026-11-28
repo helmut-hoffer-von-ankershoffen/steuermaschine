@@ -1,0 +1,83 @@
+"""lb2i: `sm work adr reserve TITLE` hands out the next free Core ADR number under the store lock, once per head."""
+
+import json
+import threading
+from pathlib import Path
+
+from steuermaschine.app import Runtime
+from steuermaschine.config import Project
+from steuermaschine.plugins import stack_of
+from steuermaschine.protocols import Result
+from steuermaschine.testing import FakeCommands, fake_providers, invoke
+from steuermaschine_heinzel.native import adr
+from steuermaschine_heinzel.plugin import plugin
+
+TREE = "docs/adr/0001-first.md\ndocs/adr/0148-reminders.md\ndocs/adr/0149-merge-tier.md\ndocs/adr/README.md\n"
+
+
+def runtime(tmp_path, tree=TREE, branch="feat/x"):
+    c = FakeCommands()
+    c.on(["git", "-C", "/core", "ls-tree"], Result(0, tree))
+    c.on(["git", "rev-parse", "--abbrev-ref", "HEAD"], Result(0, branch + "\n"))
+    stack = stack_of(plugin)
+    settings, _ = stack.validate({"heinzel": {"core_repo_dir": "/core"}}, Path("."))
+    return Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings,
+                   _providers=fake_providers(commands=c))
+
+
+def doc(rt, *args):
+    out = invoke(rt, ["--format", "json", "work", "adr", *args])
+    assert out.exit_code == 0, out.stdout + out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_next_number_is_above_core_main_and_the_registry_and_a_head_gets_the_same_one_again(tmp_path):
+    rt = runtime(tmp_path)
+    first = doc(rt, "reserve", "Scheduler", "--head", "feat/a")
+    assert first["number"] == 150 and first["new"]
+    assert doc(rt, "reserve", "Scheduler", "--head", "feat/a")["number"] == 150  # idempotent per head and title
+    assert doc(rt, "reserve", "Other", "--head", "feat/b")["number"] == 151
+    assert doc(rt, "reserve", "Third")["head"] == "feat/x"  # the current branch by default
+    listed = doc(rt, "list")
+    assert [(r["number"], r["head"]) for r in listed["reservations"]] == [(150, "feat/a"), (151, "feat/b"), (152, "feat/x")]
+
+
+def test_a_number_already_on_main_is_never_issued(tmp_path):
+    rt = runtime(tmp_path)
+    doc(rt, "reserve", "A", "--head", "feat/a")
+    rt.providers.commands.on(["git", "-C", "/core", "ls-tree"], Result(0, TREE + "docs/adr/0150-a.md\ndocs/adr/0153-b.md\n"))
+    assert doc(rt, "reserve", "B", "--head", "feat/b")["number"] == 154
+
+
+def test_check_refuses_a_number_reserved_for_another_head(tmp_path):
+    rt = runtime(tmp_path)
+    doc(rt, "reserve", "A", "--head", "feat/a")
+    assert invoke(rt, ["work", "adr", "check", "150", "--head", "feat/a"]).exit_code == 0
+    other = invoke(rt, ["work", "adr", "check", "150", "--head", "feat/b"])
+    assert other.exit_code == 1 and "reserved for feat/a" in other.stdout + other.stderr
+    assert invoke(rt, ["work", "adr", "check", "160", "--head", "feat/b"]).exit_code == 0
+
+
+def test_an_unreadable_core_clone_refuses_and_reserves_nothing(tmp_path):
+    rt = runtime(tmp_path)
+    rt.providers.commands.on(["git", "-C", "/core", "ls-tree"], Result(128, "", "fatal: not a git repository"))
+    assert invoke(rt, ["work", "adr", "reserve", "A", "--head", "feat/a"]).exit_code == 1
+    assert doc(rt, "list")["reservations"] == []
+
+
+def test_concurrent_reserves_get_distinct_numbers(tmp_path):
+    from steuermaschine.defaults import FileStore
+
+    store = FileStore(tmp_path / "store")
+    got = []
+
+    def one(i):
+        got.append(adr.reserve(store, lambda: {1, 149}, f"feat/{i}", f"T{i}", 0.0).number)
+
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(got) == list(range(150, 158))
+

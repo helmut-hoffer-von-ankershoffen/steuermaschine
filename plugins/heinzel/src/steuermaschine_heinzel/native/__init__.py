@@ -9,6 +9,7 @@ from steuermaschine.native import collect
 
 from . import (
     admission,
+    adr,
     affected,
     agents,
     alarm,
@@ -73,7 +74,7 @@ from . import (
 )
 
 MODULES: list[Any] = [
-    admission, packet, release_admit, affected, auto_merge, auto_review, agents, alarm, alarm_asks, asks, branches, briefs, check, ci_classify, ci_evidence, ci_ops, ci_read, ci_triage, combine,
+    admission, adr, packet, release_admit, affected, auto_merge, auto_review, agents, alarm, alarm_asks, asks, branches, briefs, check, ci_classify, ci_evidence, ci_ops, ci_read, ci_triage, combine,
     coord, dispatch, docs, flakes, go, guards, handoff, junit, leakwatch, loadguard, loops, lock, merge_ledger, merge_ready, merges, mini,
     plugin_gallery, preflight, queue, queue_hold, queue_main, raw_transfer, refill, rejudge, release, release_ci, release_drive, release_ios, release_read, release_recovery_merge,
     ship, ship_driver, skills,
