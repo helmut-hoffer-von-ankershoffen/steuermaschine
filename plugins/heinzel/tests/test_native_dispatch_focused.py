@@ -501,8 +501,9 @@ def test_exact_repeat_shape_is_rejected_before_admission(cli, exact_dispatch, ch
 
 def test_direct_rerun_cannot_target_other_workflows(cli, monkeypatch):
     monkeypatch.setattr(cli, "run_state", lambda rid: run(rid, status="completed", workflow="other.yml"))
-    with pytest.raises(SystemExit, match="outside the CI workflow"):
-        cli.cmd_rerun(SimpleNamespace(target="123456", force=False))
+    monkeypatch.setattr(cli, "jobs_of", lambda rid: [{"id": 1, "name": "Link check", "conclusion": "failure", "labels": []}])
+    with pytest.raises(SystemExit, match="not a required check"):
+        cli.cmd_rerun(SimpleNamespace(target="123456", force=False, job=None))
 
 
 def test_selection_infers_kind_and_validates():

@@ -209,7 +209,7 @@ def test_cmd_rerun_repeat_paths(f, monkeypatch):
 @pytest.mark.parametrize("kwargs,message", [
     (dict(run=run_row(branch="other")), "does not match the PR branch"),
     (dict(run=run_row(head_sha="b" * 40)), "does not match the PR branch"),
-    (dict(run=run_row(path=".github/workflows/other.yml")), "outside the CI workflow"),
+    (dict(run=run_row(path=".github/workflows/other.yml")), "not a required check"),
     (dict(run=run_row(status="in_progress", conclusion=None)), "still in_progress"),
     (dict(jobs=[job("lint", "success")]), "no failed job to re-run"),
 ])
@@ -226,7 +226,7 @@ def test_cmd_rerun_refuses_main_unknown_job_and_unknown_pr_run(f, monkeypatch):
     rerun_world(f, monkeypatch)
     with pytest.raises(SystemExit):
         f.cmd_rerun(args(job="nonexistent job"))
-    monkeypatch.setattr(f.c, "pick_run", lambda runs, head: None)
+    monkeypatch.setattr(f.c, "pick_run", lambda runs, head, workflow: None)
     with pytest.raises(SystemExit, match="no CI run for head"):
         f.cmd_rerun(args())
 
@@ -254,3 +254,62 @@ def test_cmd_status_and_watch(f, monkeypatch):
     monkeypatch.setattr(f, "wait", lambda rid, names, as_json, label, attempt: seen.append((rid, attempt)) or 0)
     assert f.cmd_watch(SimpleNamespace(run=5, json=False)) == 0 and seen == [(5, 2)]
     assert f.cmd_watch(SimpleNamespace(run=99, json=False)) == 0 and seen[-1] == (99, 1)
+
+
+DOCS = ".github/workflows/docs.yml"
+
+
+@pytest.fixture
+def docs_required(monkeypatch):
+    """Core's policy names the Docs job "Build the site" as a required context (6wws)."""
+    import policy_kit as kit
+
+    from steuermaschine_heinzel.native.queue_lib import core_facts
+
+    contexts = frozenset({"CI OK", "coverage-floor", "merge-gate", "Build the site"})
+    monkeypatch.setattr(core_facts, "at", lambda commit: kit.policy(commit=commit, required_contexts=contexts))
+
+
+def test_cmd_rerun_allows_a_required_job_of_another_workflow(f, monkeypatch, docs_required):
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
+    assert f.cmd_rerun(args(target="987654")) == 0
+    assert started[0][0][0]["name"] == "Build the site"
+
+
+def test_cmd_rerun_by_pr_picks_the_named_workflow(f, monkeypatch, docs_required):
+    seen = []
+    rerun_world(f, monkeypatch, run=run_row(rid=7, path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
+    runs = [{"databaseId": 5, "headSha": HEAD, "workflowName": "CI", "createdAt": "2026-11-13T10:00:00Z"},
+            {"databaseId": 7, "headSha": HEAD, "workflowName": "Docs", "createdAt": "2026-11-13T09:00:00Z"}]
+    monkeypatch.setattr(f, "ghj", lambda *a, ok=False: {"headRefName": "fix/x", "headRefOid": HEAD} if a[0] == "pr" else runs)
+    monkeypatch.setattr(f, "run_state", lambda rid: seen.append(rid) or run_row(rid=rid, path=f"{DOCS}@fix/x"))
+    assert f.cmd_rerun(args(workflow="Docs")) == 0 and seen == [7]
+
+
+def test_cmd_rerun_refuses_a_job_outside_the_required_contexts(f, monkeypatch, docs_required):
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Link check")])
+    with pytest.raises(SystemExit, match="not a required check"):
+        f.cmd_rerun(args(target="987654"))
+    assert not started
+
+
+def test_cmd_rerun_refuses_the_merge_gate_and_another_head(f, monkeypatch, docs_required):
+    started = rerun_world(f, monkeypatch, run=run_row(path=".github/workflows/merge-gate.yml@fix/x"), jobs=[job("merge-gate")])
+    with pytest.raises(SystemExit, match="merge-gate"):
+        f.cmd_rerun(args(target="987654"))
+    rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x", head_sha="b" * 40), jobs=[job("Build the site")])
+    with pytest.raises(SystemExit, match="does not match the PR branch and head"):
+        f.cmd_rerun(args())
+    assert not started
+
+
+def test_rerun_receipt_names_the_workflow_and_status_accepts_it(f, monkeypatch, docs_required):
+    monkeypatch.setattr(f, "admit", lambda start, *a, **k: start(f.SCRATCH / "pending"))
+    f.SCRATCH.mkdir()
+    monkeypatch.setattr(f, "gh", lambda *a, **k: "")
+    monkeypatch.setattr(f, "run_state", lambda rid: run_row(path=f"{DOCS}@fix/x"))
+    f.start_rerun(run_row(path=f"{DOCS}@fix/x"), [job("Build the site")], False, False)
+    row = json.loads(f.STATE.read_text())
+    assert row["workflow"] == DOCS
+    monkeypatch.setattr(f, "run_state", lambda rid: run_row(path=f"{DOCS}@fix/x", attempt=2))
+    assert f.rows()[0]["result"] == "failure"

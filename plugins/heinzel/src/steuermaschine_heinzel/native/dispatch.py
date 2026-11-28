@@ -212,18 +212,20 @@ def ci_one_dispatch(branch: str = typer.Argument(..., metavar="BRANCH", help="Th
 
 
 @native("ci one rerun", writes=True, replaces=("hz-ci-one",), help=H(
-    "Re-run the failing job(s) of the newest CI run of a PR head or of a run, or only the job named.",
+    "Re-run the failing job(s) of the newest CI run (or --workflow run) of a PR head or of a run, or only the job named.",
     "Use when a job failed only on the hosted runner and you named the cause; a re-run is verification, never the fix.",
     "starts a new attempt of the failed jobs (or of one job) of that run; writes a receipt.",
     "sm ci one rerun 589 --job \"web-2 (macos-latest)\" --wait",
     "sm ci one watch RUN   (when started without --wait)",
     "--job takes the exact name or a unique part of it. --repeat N (at most 10, needs --job) re-runs that job N times one after\n"
     "another and prints the tally; for a flaky TEST prefer `sm ci one dispatch --test ... --repeat N` (one job, one setup).\n"
-    "Only runs of the CI workflow; the run must be finished. The same capacity guards as dispatch apply. With Core's merge tier at\n"
+    "Runs of the CI workflow, or of another workflow when every job re-run is a required check of Core's policy (never the\n"
+    "merge-gate); the run must be finished and the receipt names the workflow. The same capacity guards as dispatch apply. With Core's merge tier at\n"
     "main (ADR 0149) a rerun of a red PR or main run is a valid repair (a pass is filed as a flake): main needs no --force;\n"
     "release/* always does."))
 def ci_one_rerun(target: int = typer.Argument(..., metavar="PR|RUN", help="A PR number, or a run id."),
                  job: str | None = typer.Option(None, "--job", metavar="NAME", help="Only this job: its exact name or a unique part."),
+                 workflow: str = typer.Option("CI", "--workflow", metavar="NAME", help="For a PR: the workflow whose newest run is re-run (default CI)."),
                  repeat: int = typer.Option(1, "--repeat", metavar="N", help="Sequential re-runs of that one job, 1 to 10."),
                  wait: bool = typer.Option(False, "--wait", help="Wait for a slot, then for the result, and print it."),
                  force: bool = typer.Option(False, "--force", help="Allow a run on main or release/*; no guard is lifted.")) -> FocusedRun:
@@ -232,7 +234,8 @@ def ci_one_rerun(target: int = typer.Argument(..., metavar="PR|RUN", help="A PR 
     def tier() -> bool:
         return merge_tier.active_at_main(Gh(rt.providers.commands, repo=str(rt.settings.get("repo") or "")), rt.settings)
 
-    args = SimpleNamespace(target=str(target), job=job, repeat=repeat, wait=wait, json=False, force=force, merge_tier=tier)
+    args = SimpleNamespace(target=str(target), job=job, workflow=workflow, repeat=repeat, wait=wait, json=False, force=force,
+                           merge_tier=tier)
     return call("rerun", focused.cmd_rerun, args, "sm ci one status")
 
 

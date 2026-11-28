@@ -148,12 +148,14 @@ def test_the_sha_guard_refuses_an_admitted_head_even_with_force(rt, use, needle)
     assert not [call for call in gh.calls if "POST" in call]
 
 
-def test_rerun_refuses_a_run_outside_the_ci_workflow_before_any_write(rt):
+def test_rerun_refuses_a_job_outside_the_required_contexts_before_any_write(rt):
     gh = Commands()
+    gh.on("actions/runs/123456/jobs", [{"total_count": 1, "jobs": [{"id": 1, "name": "Link check", "status": "completed", "conclusion": "failure", "labels": []}]}])
     gh.on("actions/runs/123456", {"id": 123456, "status": "completed", "conclusion": "failure", "run_attempt": 1, "head_branch": "fix/x",
                                   "head_sha": TIP, "path": ".github/workflows/other.yml"})
     done = invoke(rt(commands=gh), ["ci", "one", "rerun", "123456"])
-    assert done.exit_code == 1 and "is outside the CI workflow" in done.stderr and len(gh.calls) == 1
+    assert done.exit_code == 1 and "is not a required check" in done.stderr, done
+    assert not [call for call in gh.calls if "rerun" in call or "POST" in call]
 
 
 VBRANCH = "validation/feat-x-web-1-aaaaaaaa"  # one throwaway ref per lane
