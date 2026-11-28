@@ -29,6 +29,7 @@ def facts(monkeypatch):
     monkeypatch.setattr(recovery.recovery_preflight, "verify", lambda *args: old.append(args))
     monkeypatch.setattr(recovery.runner, "pending_waiver", lambda version: None)
     monkeypatch.setattr(recovery.queue_hold, "current", lambda: hold)
+    monkeypatch.setattr(recovery.binding, "conf", lambda: {"queue_records_dir": "/records"})
     monkeypatch.setattr(recovery.rejection, "api", reads.__getitem__)
     monkeypatch.setattr(recovery.hzlib, "ghj", lambda *args, **kwargs: rows)
     calls = []
@@ -115,3 +116,11 @@ def test_owner_waiver_needs_a_recorded_waiver_and_every_option(facts):
         recovery.recovery_merge(*ARGS, apply=False, **WAIVER)
     with pytest.raises(Refuse):
         recovery.recovery_merge(*ARGS, apply=False, waive_job=JOBS, waiver_bead="omr0c", owner_quote=" ")
+
+
+def test_waiver_binds_the_records_checkout_before_its_known_check(facts):
+    from steuermaschine_heinzel.native.queue_lib import edge
+    edge.configure(None)
+    facts.proof["owner_waiver"] = {"job": JOBS, "bead": "omr0c", "run_id": 13, "owner_quote": WAIVER["owner_quote"]}
+    recovery.recovery_merge(*ARGS, apply=False, **WAIVER)
+    assert str(edge.records_dir()) == "/records"
