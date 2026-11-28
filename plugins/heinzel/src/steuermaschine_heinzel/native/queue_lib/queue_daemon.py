@@ -1021,10 +1021,20 @@ RUN_ID = re.compile(r"/actions/runs/(\d+)")
 
 
 def parse_mapping(values: list[str]) -> list[dict]:
-    """`--for "web-2=bph,web-1=k2@602"` or a bare `--for bph` (covers every failing job). Raises ValueError."""
+    """`--for "web-2=bph,web-1=k2@602"` or a bare `--for bph` (covers every failing job). Raises ValueError.
+    A job name may contain commas ("Lint, contracts and types=dbd0"): with JOB=, a comma splits only after a bead."""
     rows = []
     for value in values or []:
-        for part in (p.strip() for p in re.split(r"[,;]", value)):
+        parts = []
+        for chunk in value.split(";"):
+            if "=" not in chunk:
+                parts += chunk.split(",")
+                continue
+            entries = re.findall(r"[^=]*=[^,=]*", chunk)
+            if "".join(entries) != chunk or any(not e.strip(" ,").partition("=")[0].strip() for e in entries):
+                raise ValueError(f"bad --for entry {chunk.strip()!r}: use JOB=BEAD or JOB=BEAD@PR")
+            parts += entries
+        for part in (p.strip().strip(",").strip() for p in parts):
             if not part:
                 continue
             job, _, rest = part.partition("=") if "=" in part else ("", "", part)
