@@ -222,3 +222,19 @@ def test_main_reports_a_plugin_that_does_not_load_as_one_document_in_json(tmp_pa
         app_mod.main(["go", "--format", "json"])
     doc = Error.model_validate_json(capsys.readouterr().out)
     assert stop.value.code == INTERNAL and "NOT loaded" in doc.error and "self config" in doc.hint
+
+
+def test_the_old_gate_command_form_names_gate_run(tmp_path, monkeypatch, capsys):
+    """asn6 (sm gap 14): `sm gate pytest ...` is a usage error that names `sm gate run -- COMMAND`, text and json."""
+    (tmp_path / "steuermaschine.toml").write_text('[project]\nname = "p"\nplugin = "none"\n')
+    monkeypatch.setenv("STEUERMASCHINE_PROJECT", str(tmp_path))
+    with pytest.raises(SystemExit) as stop:
+        app_mod.main(["gate", "pytest", "tests/x.py"])
+    err = capsys.readouterr().err
+    assert stop.value.code == USAGE and "No such command 'pytest'" in err and "sm gate run -- COMMAND" in err
+    with pytest.raises(SystemExit) as stop:
+        app_mod.main(["--format", "json", "gate", "pytest", "tests/x.py"])
+    assert stop.value.code == USAGE and "sm gate run -- COMMAND" in Error.model_validate_json(capsys.readouterr().out).hint
+    with pytest.raises(SystemExit):
+        app_mod.main(["self", "nope"])
+    assert "run -- COMMAND" not in capsys.readouterr().err  # only the wrapper group gets the hint
