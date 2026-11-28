@@ -29,6 +29,7 @@ def environment_digest(release: Path) -> str:
             path = Path(root) / name
             relative = path.relative_to(env)
             mode = path.lstat().st_mode
+            value: str | list[str] | None
             if stat.S_ISLNK(mode):
                 target = path.resolve(strict=True)
                 if target.is_relative_to(env):

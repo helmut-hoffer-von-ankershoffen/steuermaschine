@@ -334,7 +334,7 @@ def matching_wheels(version: str, get: Callable[[str], object], run: Run = sh,
 
 def record(pr: int, reviewer: str, run: Run = sh) -> str:
     pull = api(f"repos/{REPO}/pulls/{pr}", run)
-    head = str(pull["head"]["sha"])  # type: ignore[index,call-overload]
+    head = str(pull["head"]["sha"])  # type: ignore[index]
     run("gh", "api", f"repos/{REPO}/statuses/{head}", "-f", "state=success", "-f", f"context={CONTEXT}",
         "-f", f"description=APPROVE reviewer={reviewer}", "-f", "target_url=https://github.com/" + REPO + f"/pull/{pr}")
     return head
