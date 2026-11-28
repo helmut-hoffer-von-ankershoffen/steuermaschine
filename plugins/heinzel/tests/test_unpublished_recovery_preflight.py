@@ -27,6 +27,9 @@ def evidence(monkeypatch):
 
     def page(path, key):
         if key == "jobs":
+            for run_id, jobs in state.get("jobs_by_run", {}).items():
+                if f"/runs/{run_id}/" in path:
+                    return jobs
             return state["jobs"]
         assert key == "workflow_runs"
         if "head_sha=" in path:
@@ -105,4 +108,34 @@ def test_a_tag_that_moves_during_probes_refuses(evidence, monkeypatch):
 
     monkeypatch.setattr(audit.runner, "verify_drop_unpublished_on_pypi", move)
     with pytest.raises(Refuse, match="annotated Core tag"):
+        audit.verify(VERSION, OBJ, COMMIT, RUN)
+
+
+NOOP = {"name": "Tag the release", "conclusion": "success"}, {"name": "publish / Build", "conclusion": "skipped"}
+
+
+def noop_run(evidence, run_id, **change):
+    row = evidence["runs"][0] | {"id": run_id, "conclusion": "success", "event": "workflow_dispatch"} | change
+    evidence["runs"].append(row)
+    evidence.setdefault("jobs_by_run", {})[run_id] = list(NOOP)
+    return row
+
+
+def test_no_op_release_tag_runs_beside_the_producer_are_allowed(evidence):
+    noop_run(evidence, 78, event="push")
+    noop_run(evidence, 79)
+    proof = release_read.release_recovery_preflight(VERSION, OBJ, COMMIT, RUN)
+    assert proof.failed_run == RUN
+
+
+@pytest.mark.parametrize("fault", ["active", "failed", "published"])
+def test_another_release_tag_run_that_did_more_than_nothing_refuses(evidence, fault):
+    row = noop_run(evidence, 79)
+    if fault == "active":
+        row["status"] = "in_progress"
+    elif fault == "failed":
+        row["conclusion"] = "failure"
+    else:
+        evidence["jobs_by_run"][79] = [{"name": "Tag the release", "conclusion": "success"}, {"name": "publish / Build", "conclusion": "success"}]
+    with pytest.raises(Refuse):
         audit.verify(VERSION, OBJ, COMMIT, RUN)
