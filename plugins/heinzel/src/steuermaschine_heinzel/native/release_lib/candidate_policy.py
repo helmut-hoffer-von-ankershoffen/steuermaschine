@@ -2,7 +2,7 @@
 
 import re
 
-from ..queue_lib import core_policy, hzlib, job_proof, release_candidate
+from ..queue_lib import core_policy, hzlib, job_proof, known_failures, release_candidate
 from . import edge  # moved: records, processes and what used to be separate scripts
 
 # Source qualification: the workflow and the job inventory are Core's reviewed release policy at the exact release head
@@ -15,7 +15,7 @@ TAG_ON_MAIN_SOURCES: dict | None = None
 # Owner waiver (owner 2026-11-07, v0.9.29): one candidate job that failed on attempt 1 by an in-date KNOWN flake and
 # passed when only the failed jobs were rerun (attempt 2). Everything else stays first-attempt evidence.
 HARD = ("failure", "timed_out", "startup_failure")
-BEAD = re.compile(r"[a-z0-9]{3}")
+BEAD = known_failures.BEAD_ID  # the same bead ids the KNOWN registry accepts, not only 3-character ones
 
 
 # Core's merge-gate workflow (workflow_run after CI) POSTs check runs on the PR head through the github-actions app: the
@@ -167,7 +167,7 @@ def waived_view(get, head: str, waiver: dict, classify, event: str | None = None
     replaced by their passing attempt-2 outcome, plus the record for the receipt. Refuses anything else."""
     job, bead, quote = (waiver.get(k) for k in ("job", "bead", "owner_quote"))
     _require(isinstance(job, str) and job and job != aggregate, "a single named job is required")
-    _require(isinstance(bead, str) and BEAD.fullmatch(bead), "bead id must be 3 lowercase characters")
+    _require(isinstance(bead, str) and BEAD.fullmatch(bead), "a bead id is required (2 to 6 lowercase letters or digits)")
     _require(isinstance(quote, str) and len(quote.strip()) >= 10, "the owner's own words are required")
     only = f"&event={event}" if event else ""
     listing = get(f"{runs}?head_sha={head}{only}&per_page=100&page=1")
