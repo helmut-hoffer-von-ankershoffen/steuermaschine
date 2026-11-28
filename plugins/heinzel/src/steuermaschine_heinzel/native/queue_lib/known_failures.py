@@ -1,4 +1,4 @@
-"""The registry of KNOWN failures: which failing job or test is known, to which bead, until when."""
+"""The registry of KNOWN failures: which failing job or test, or which infra log signature, is known, to which bead, until when."""
 
 import os
 import re
@@ -35,8 +35,11 @@ def known_entries(path, *, strict=False):
             raise ValueError("expected a list of known failures")
         out = []
         for k in rows:
-            if strict and (not isinstance(k, dict) or not isinstance(k.get("match"), str) or not k["match"].strip()):
-                raise ValueError("invalid known failure match")
+            if not isinstance(k, dict) or not any(_text(k.get(key)) for key in ("match", "signature")) or any(
+                    key in k and not _text(k[key]) for key in ("match", "signature")):
+                if strict:
+                    raise ValueError("invalid known failure match")
+                continue  # neither a job or test name nor a log signature: it matches nothing
             if not isinstance(k.get("bead"), str) or not BEAD_ID.match(k["bead"]):
                 if strict:
                     raise ValueError("invalid known failure bead")
@@ -44,12 +47,17 @@ def known_entries(path, *, strict=False):
             until = _date(k.get("until"))
             if until is None and (added := _date(k.get("added"))) is not None:
                 until = added + timedelta(days=KNOWN_DAYS)
-            out.append({"match": k["match"], "bead": k["bead"], "note": k.get("note", ""), "until": until, "class": k.get("class", "")})
+            out.append({"match": k.get("match", ""), "signature": k.get("signature", ""), "bead": k["bead"], "note": k.get("note", ""),
+                        "until": until, "class": k.get("class", "")})
         return out
     except (OSError, ValueError, KeyError, TypeError):
         if strict:
             raise
         return []
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
 
 
 def overdue(entry, today=None):
@@ -60,7 +68,20 @@ def overdue(entry, today=None):
 def load_known(path, today=None, *, strict=False):
     """research/known-failures.toml -> [(lowercase match, bead, note)] of entries within their deadline; an entry past
     `until` stops counting as KNOWN (it is FAIL again and `overdue_known_lines` names it). Missing file -> []."""
-    return [(k["match"].lower(), k["bead"], k["note"]) for k in known_entries(path, strict=strict) if not overdue(k, today)]
+    return [(k["match"].lower(), k["bead"], k["note"]) for k in known_entries(path, strict=strict) if k["match"] and not overdue(k, today)]
+
+
+def load_signatures(path, today=None, *, strict=False):
+    """The `signature` entries of the registry -> [(lowercase signature, bead, note)] within their deadline. A signature
+    is log text of an infra failure that names no failing test (a navigation stall while the server answers, a session
+    timeout); it never matches a job or test name."""
+    return [(k["signature"].lower(), k["bead"], k["note"]) for k in known_entries(path, strict=strict) if k["signature"] and not overdue(k, today)]
+
+
+def signature_bead(text, signatures):
+    """Bead of the first signature entry found in a failed log, else None."""
+    low = (text or "").lower()
+    return next((bead for sig, bead, _ in signatures or [] if sig in low), None)
 
 
 def known_bead(names, known):
