@@ -65,8 +65,38 @@ def world(prs=PRS, tags=None, version="hz 0.9.34\n", beads=None):
     c.on(["hz", "--version"], ok(version))
     c.on(["bd", "list"], ok([BEAD] if beads is None else beads))
     c.on(["gh", "pr", "list"], ok(prs))
-    c.on(["git"], lambda argv: ok((tags or {}).get(argv[5], "nightly\nv0.9.30\nv0.9.31\n")))
+    c.on(["git"], lambda argv: ok((tags or {}).get(argv[5], f"{argv[5]}\n" if argv[4] == "-l" else "nightly\nv0.9.30\nv0.9.31\n")))
     return c
+
+
+def test_a_body_mention_of_the_bead_is_history_not_a_direct_link():
+    """7jw7: the id in the title, branch or a Bead: line links the PR; elsewhere in the body it is only a mention."""
+    b = {"id": "heinzel-management-ryr5", "title": "zzz", "priority": 2, "updated_at": "2026-11-08T00:00:00Z"}
+    prs = [{"number": 694, "title": "fix(ui): older", "state": "MERGED", "headRefName": "x", "mergeCommit": {"oid": "a"}, "body": "follow-up of ryr5 and others"},
+           {"number": 700, "title": "fix(ui): newer", "state": "MERGED", "headRefName": "y", "mergeCommit": {"oid": "b"}, "body": "Summary\nBead: ryr5\n"},
+           {"number": 701, "title": "fix: ryr5 retry", "state": "OPEN", "headRefName": "z", "mergeCommit": None, "body": ""}]
+    assert hs.match_prs(b, prs) == {694: "mention", 700: "id", 701: "id"}
+    rows = hs.build([b], prs[:1], "0.9.32", release_of=old)
+    assert rows[0]["hint"] == "D?" and hs.propose_close(rows, "0.9.32") == []
+
+
+def test_a_proposal_names_the_selected_pull_request():
+    """7jw7: with --prs, the proposal's evidence is the selected PR, never another older linked one."""
+    rows = [{"hint": "A?", "id": "heinzel-management-ryr5", "prs": [
+        {"pr": 694, "state": "MERGED", "why": "noted", "release": "v0.9.30"},
+        {"pr": 700, "state": "MERGED", "why": "id", "release": "v0.9.31"}]}]
+    assert "PR #694" in hs.propose_close(rows, "0.9.32")[0]
+    assert "PR #700 in v0.9.31" in hs.propose_close(rows, "0.9.32", only_prs={700})[0]
+    assert hs.propose_close(rows, "0.9.32", only_prs={999}) == []
+
+
+def test_a_missing_local_tag_of_the_inventory_version_is_reported(tmp_path):
+    """7jw7: a release tag missing in the local Core clone hides releases; the sweep says so instead of guessing."""
+    with using(native_runtime(tmp_path, world(tags={"v0.9.34": "\n"}))):
+        got = hs.sweep(None, True)
+    assert any("v0.9.34" in line and "fetch" in line for line in got.render()), got.render()
+    with using(native_runtime(tmp_path, world())):
+        assert not any("fetch" in line for line in hs.sweep(None, True).render())
 
 
 @pytest.mark.parametrize("verdict", [None, "0.9.33", "0.9.340", "0.9.34-rc1", ""])
