@@ -101,3 +101,53 @@ def test_the_command_dry_run_reads_and_writes_nothing(tmp_path, monkeypatch):
     refused = invoke(app_runtime(tmp_path, c), ["head", "slots", "collect", "--apply", "--expected-sha256", "0" * 64])
     assert refused.exit_code != 0 and "no verdict" in refused.stderr
     assert not any(call[:3] == ["gh", "variable", "set"] for call in c.calls)
+
+
+def _io(tmp_path, monkeypatch, c):
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine.testing import fake_providers
+    from steuermaschine_heinzel.native import admission
+
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(tmp_path / "state"))
+    with using(NativeRuntime(fake_providers(commands=c), {}, None)):
+        return admission._slot_io()
+
+
+def test_the_slot_io_reads_writes_and_refuses_what_it_cannot_read(tmp_path, monkeypatch):
+    from steuermaschine.protocols import Result
+    from steuermaschine.testing import FakeCommands
+
+    c = FakeCommands()
+    c.on(["gh", "api"], Result(1, "", "HTTP 502"))
+    c.on(["gh", "variable", "set"], Result(1, "", "forbidden"))
+    c.on(["gh", "pr", "list"], Result(0, json.dumps([{"headRefOid": OPEN}] * 300), ""))
+    read, write, open_heads, referenced = _io(tmp_path, monkeypatch, c)
+    with pytest.raises(fc.CollectError, match="cannot read the variables"):
+        read()
+    with pytest.raises(fc.CollectError, match="writing X failed: forbidden"):
+        write("X", "v")
+    assert open_heads() is None  # possibly truncated: everything is kept
+    c.on(["gh", "pr", "list"], Result(0, json.dumps([{"headRefOid": OPEN}]), ""))
+    assert open_heads() == {OPEN}
+    from steuermaschine_heinzel import state as statedir
+
+    state = statedir.root()
+    (state / "train").mkdir(parents=True, exist_ok=True)
+    (state / "train" / "v1.json").write_text(json.dumps({"head": QUEUED}))
+    (state / "queue.json").write_text(json.dumps({"items": [{"head": MERGED}]}))
+    assert {QUEUED, MERGED} <= referenced()
+
+
+def test_the_command_apply_needs_the_reviewed_digest_and_an_unreadable_world_refuses(tmp_path, monkeypatch):
+    from coord_kit import app_runtime
+
+    from steuermaschine.protocols import Result
+    from steuermaschine.testing import FakeCommands, invoke
+
+    c = FakeCommands()
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(tmp_path / "state"))
+    usage = invoke(app_runtime(tmp_path, c), ["head", "slots", "collect", "--apply"])
+    assert usage.exit_code == 2 and "--apply needs --expected-sha256" in usage.stderr
+    c.on(["gh", "api"], Result(1, "", "HTTP 502"))
+    down = invoke(app_runtime(tmp_path, c), ["head", "slots", "collect"])
+    assert down.exit_code == 1 and "slots collect: cannot read the variables" in down.stderr
