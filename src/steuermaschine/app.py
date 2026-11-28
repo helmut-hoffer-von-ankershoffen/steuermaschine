@@ -811,6 +811,26 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         found = models.Tokens.count(text.splitlines())
         emit(as_json, found.model_dump(), found.render(), models.Tokens)
 
+    @self_.command("doc-lint", context_settings=CTX, short_help="Lint handover documents: size cap, unknown sm commands, skill size.", help=H(
+        "Lint handover documents: AGENTS.md over 16 KB, unknown `sm` commands in backticks, a skill over 40 hand-written lines.",
+        "Use when you change AGENTS.md, CLAUDE.md, a skill or a doc that names sm commands (a pre-commit hook and CI run it).",
+        "nothing (read-only; it reads the files).", f"{PROG} self doc-lint AGENTS.md CLAUDE.md skills/*/SKILL.md", "fix the first line it prints, then run it again",
+        "A skill's command list goes between the generated markers (paste `sm self doc` there); it does not count."))
+    def doc_lint(files: list[Path] = typer.Argument(..., metavar="PATH...", help="The documents to check."),
+                 hidden: bool = typer.Option(False, "--hidden", help="Hidden commands (old names, plumbing) count as known: for runbooks, not for start documents."),
+                 as_json: bool = JSON) -> None:
+        from . import doclint
+
+        paths = {tuple(r["path"].split()[1:]) for r in helpdoc.tree(command_tree(rt), PROG, writes_of(rt)) if hidden or not r["hidden"]}
+        problems: list[str] = []
+        for path in files:
+            try:
+                problems += doclint.lint(path.expanduser(), paths)
+            except OSError as exc:
+                fail(f"cannot read {path}: {exc.strerror}", USAGE)
+        emit(as_json, problems, problems or [f"doc lint: {len(files)} file(s) pass"], models.LintFindings)
+        raise typer.Exit(1 if problems else 0)
+
     @self_.command("lint", context_settings=CTX, short_help="Check every command's help against the help contract.", help=H(
         "Check every command's help against the help contract (purpose, Use when, Changes:, Example:, Next:).",
         "Use when you add or change a command, in core or in a plugin.", "nothing (read-only; it runs no command).",
