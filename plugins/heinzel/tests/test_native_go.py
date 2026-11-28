@@ -416,7 +416,7 @@ def test_an_alert_acknowledged_with_sm_alarm_ack_no_longer_leads_go():
 def test_go_items_for_the_core_frame_carry_phase_next_and_the_rest(tmp_path):
     rt = runtime_for(tmp_path, scripted(tmp_path))
     items = go_mod.go_items(rt.providers, rt.settings)
-    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release cut 0.9.40"
+    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release 0.9.40"  # the visible verb, as sm go prints it
 
 
 # ------------------------------------------------------------------ the rehearsal verdict: the store document first, the old file only without one
@@ -503,3 +503,25 @@ def test_the_core_frame_collects_the_plugins_items_through_the_hook(tmp_path):
     shown = [(report["phase"], report["next"]), *((i["phase"], i["next"]) for i in report["also"])]
     assert (items[0].phase, items[0].next) in shown  # the alarm leads the frame for now: ALERT moves into go_report in step two
     assert core_go.compute(rt.project, rt.providers.store, None, rt.providers, rt.settings)["phase"].startswith("idle")
+
+
+def test_step_two_the_core_frame_prints_the_plugins_alert_aside_and_state(tmp_path):
+    """cxjm step two: the plugin's ALERT, ASIDE, STATE and UNKNOWN lines reach the core frame through `sm_go_report`;
+    without the plugin the frame prints its own counts as before."""
+    from steuermaschine import go as core_go
+
+    rt = runtime_for(tmp_path, scripted(tmp_path))
+    report = core_go.compute(rt.project, rt.providers.store, rt.plugin, rt.providers, rt.settings)
+    lines = core_go.render(report)
+    golden = (Path(__file__).parent / "fixtures" / "go" / "bare-sm.txt").read_text().splitlines()
+    assert lines[0] == golden[0]  # the ALERT line, word for word
+    assert lines[:-1] == golden[:-1] and lines[-1] == "         (read-only)"  # the whole frame equals the golden but for the timing
+    assert [ln for ln in lines if ln.startswith("STATE")] == [golden[4]]
+    state = golden[4:-1]
+    assert lines[-1 - len(state):-1] == state  # every STATE line of the plugin, in order, before "(read-only)"
+    assert sum(1 for ln in lines if "STALL #801" in ln) == 1  # the alarm is printed once, as ALERT, not again as PHASE
+    from steuermaschine.models import GoReport
+
+    assert [ln[9:] for ln in state] == GoReport.model_validate(report).facts  # the frame's --format json stays typed
+    bare = core_go.render(core_go.compute(rt.project, rt.providers.store, None, rt.providers, rt.settings))
+    assert not any(ln.startswith("ALERT") for ln in bare) and bare[-2].startswith("STATE    project")

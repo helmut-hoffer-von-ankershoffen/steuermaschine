@@ -60,6 +60,10 @@ class GoReport(Model):
     also: list[GoItem] = []
     alarms: list[Alarm] = []
     state: GoState = GoState()
+    alerts: list[str] = []  # a layer's ALERT lines (sm_go_report), printed first
+    aside: list[str] = []  # a layer's ASIDE lines: not on the ship path
+    facts: list[str] = []  # a layer's STATE lines, printed instead of the run counts
+    unknown: list[str] = []  # a layer's probes that failed, with the reason
     read_only: bool = True
 
 

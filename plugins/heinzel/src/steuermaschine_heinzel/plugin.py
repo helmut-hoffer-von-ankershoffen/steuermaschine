@@ -104,6 +104,14 @@ class Heinzel:
         return go.go_items(providers, settings)
 
     @hookimpl
+    def sm_go_report(self, report: Any, providers: Any, settings: Any) -> None:
+        """cxjm step two: the plugin's ALERT, ASIDE, STATE and UNKNOWN lines in the core frame. Bare `sm` stays the
+        plugin's own `go` until the frame's output equals its golden."""
+        from .native import go
+
+        go.go_report(report, providers, settings)
+
+    @hookimpl
     def sm_tool_map(self) -> Any:
         from .toolmap import ROWS
 

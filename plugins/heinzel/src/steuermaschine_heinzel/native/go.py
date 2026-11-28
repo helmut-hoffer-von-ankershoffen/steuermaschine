@@ -105,19 +105,41 @@ def world_of(providers: Any, settings: Any) -> probes.World:
                         core=str(Path(str(s["core_repo_dir"])).expanduser()) if s.get("core_repo_dir") else "", repo=str(s.get("repo") or ""), settings=dict(s))
 
 
+_LAST: list[tuple[Any, probes.World, dict[str, Any]]] = []  # one probe pass per frame: go_items and go_report share it
+
+
+def _probed(providers: Any, settings: Any) -> tuple[probes.World, dict[str, Any]]:
+    """The probes of this frame; held with the providers object itself, so another runtime never sees them."""
+    if not _LAST or _LAST[0][0] is not providers:
+        w = world_of(providers, settings)
+        _LAST[:] = [(providers, w, probes.collect(w))]
+    return _LAST[0][1], _LAST[0][2]
+
+
 def go_items(providers: Any, settings: Any) -> list[Any]:
     """For the hook `sm_go_items`, should the core `go` stay the frame: the same decision as ranked items.
     The phase comes first; every other thing in flight keeps its own next command."""
     from steuermaschine.plugins import GoItem
 
-    w = world_of(providers, settings)
-    d = rules.decide(probes.collect(w), w.now(), SmWords(), int(w.settings.get("go_stall_minutes") or 15))
+    w, state = _probed(providers, settings)
+    d = rules.decide(state, w.now(), SmWords(), int(w.settings.get("go_stall_minutes") or 15))
+    v = functools.partial(translate, renames=RENAMES)  # the frame names the visible verbs, as `sm go` does
     own_next = d["next"] if not d["next_for"] else ""
-    out = [GoItem(10, d["phase"], own_next or "", d["waiting"] or "", d["trap"] or "")]
+    out = [GoItem(10, d["phase"], v(own_next or ""), v(d["waiting"] or ""), v(d["trap"] or ""))]
     if d["next_for"]:
-        out.append(GoItem(11, d["next_for"], d["next"] or "", "", d["trap"] or ""))
-    out += [GoItem(50 + n, i["phase"], i["next"], i["waiting_on"]) for n, i in enumerate(d["also_items"]) if i["phase"] != d["next_for"]]
+        out.append(GoItem(11, d["next_for"], v(d["next"] or ""), "", v(d["trap"] or "")))
+    out += [GoItem(50 + n, v(i["phase"]), v(i["next"]), v(i["waiting_on"])) for n, i in enumerate(d["also_items"]) if i["phase"] != d["next_for"]]
     return out
+
+
+def go_report(frame: dict[str, Any], providers: Any, settings: Any) -> None:
+    """For the hook `sm_go_report` (cxjm step two): the plugin's ALERT, ASIDE, STATE and UNKNOWN lines in the core frame,
+    worded as `sm go` words them. The probe pass of go_items is reused, then dropped."""
+    w, state = _probed(providers, settings)
+    _LAST.clear()
+    result = report(state, w.now(), 0.0, 8, int(w.settings.get("go_stall_minutes") or 15), w.acks)
+    frame["alerts"] = [f"{a.text}  (silence: sm alarm ack {a.key})" for a in result.alarms]
+    frame["aside"], frame["facts"], frame["unknown"] = result.aside, result.facts, result.unknown
 
 
 def tool_rows() -> list[Any]:
