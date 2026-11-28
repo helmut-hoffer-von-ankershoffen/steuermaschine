@@ -148,6 +148,31 @@ def test_waiver_refuses_everything_else(why, kwargs, waiver, classify, match):
         policy.waived_view(_world(**kwargs), HEAD, waiver, classify, aggregate="CI OK", runs=RUNS)
 
 
+@pytest.mark.parametrize("bead", ["4yen", "0kzf3", "heinzel-management-8ku3"])
+def test_waiver_takes_a_bd_id_longer_than_three_characters(bead):
+    """Bead 8ku3: bd ids have 2 to 6 characters (the KNOWN registry's rule); a 4- or 5-character id is waivable."""
+    known = lambda run, attempt: ("known", f"{JOB}=KNOWN({bead}) via 1 failing test(s)")  # noqa: E731
+    _, record = policy.waived_view(_world(), HEAD, WAIVER | {"bead": bead}, known, aggregate="CI OK", runs=RUNS)
+    assert record["bead"] == bead
+
+
+@pytest.mark.parametrize("bead", ["", "a", "abcdefg", "ABC", "ab c", "0bb; rm"])
+def test_waiver_refuses_what_is_no_bd_id(bead):
+    with pytest.raises(release_candidate.CandidateError, match="bead id"):
+        policy.waived_view(_world(), HEAD, WAIVER | {"bead": bead}, KNOWN, aggregate="CI OK", runs=RUNS)
+
+
+def test_record_waiver_takes_a_four_character_bead(tmp_path, monkeypatch):
+    from steuermaschine_heinzel.native.release_lib import runner
+
+    monkeypatch.setattr(runner, "waiver_path", lambda: tmp_path / "release-waiver.json")
+    monkeypatch.setattr(runner.hzlib, "say", lambda *_a, **_k: None)
+    runner.record_waiver("0.9.59", f"{JOB}=4yen", "waive this one job once")
+    assert runner.pending_waiver("0.9.59") == {"job": JOB, "bead": "4yen", "owner_quote": "waive this one job once"}
+    with pytest.raises(runner.Stop, match="JOB NAME=bead"):
+        runner.record_waiver("0.9.59", f"{JOB}=abcdefg", "waive this one job once")
+
+
 def test_without_a_waiver_a_rerun_candidate_is_still_refused():
     with pytest.raises(release_candidate.CandidateError, match="rerun candidate"):
         release_candidate.discover(_world(), HEAD, kit.policy())

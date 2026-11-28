@@ -1168,7 +1168,7 @@ def waiver_path() -> Path:
 def record_waiver(version: str, spec: str, quote: str) -> None:
     """Owner waiver request for one KNOWN-flake candidate job; release_candidate_policy decides against live evidence."""
     job, sep, bead = spec.rpartition("=")
-    if not sep or not job.strip() or not re.fullmatch(r"[a-z0-9]{3}", bead.strip()) or len(quote.strip()) < 10:
+    if not sep or not job.strip() or not release_candidate_policy.BEAD.fullmatch(bead.strip()) or len(quote.strip()) < 10:
         raise Stop('--waive-job needs "JOB NAME=bead" and --owner-quote with the owner\'s own words')
     data = {"version": version, "job": job.strip(), "bead": bead.strip(), "owner_quote": quote.strip(), "at": now_iso()}
     waiver_path().write_text(json.dumps(data))
