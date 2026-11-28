@@ -60,6 +60,24 @@ def test_a_run_a_version_a_branch_and_nothing_named(tmp_path, reads):
     assert why(tmp_path).stdout == "QUEUE\n  queue: empty\nRELEASE\n  release 0.9.55: tag\n"
 
 
+def test_a_full_pr_url_reads_the_repository_it_names(tmp_path, reads, monkeypatch):
+    from steuermaschine_heinzel.native.admission_lib.identity import CORE, PLUGINS
+    from steuermaschine_heinzel.native.go_lib import probes
+
+    seen = []
+    monkeypatch.setattr(why_subject, "world", lambda: probes.World(commands=None, clock=None, state_dir=tmp_path, core="", repo=CORE))
+    monkeypatch.setattr(why_subject, "explain", lambda w, n, key=None: seen.append(("explain", w.repo, n, key)) or pr(n, red=("CI OK", "merge-gate")))
+    monkeypatch.setattr(ci_read, "explain_ci", lambda w, n: seen.append(("ci", w.repo, n)) or CiWhy(target=n, kind="pr", cause=f"cause {n}", next=f"sm ci faillog {n}"))
+    url = f"https://github.com/{PLUGINS}/pull/38"
+    out = why(tmp_path, url).stdout
+    assert seen == [("explain", PLUGINS, 38, "plugins #38"), ("ci", PLUGINS, 38)]
+    assert f"NEXT     sm ci watch {url}" in out and "sm ci faillog 38" not in out and "SONAR" not in out  # the merge gate is Core's
+    seen.clear()
+    core = why(tmp_path, f"https://github.com/{CORE}/pull/7/checks").stdout  # the core repository's URL: as the bare number
+    assert seen == [("explain", CORE, 7, None), ("ci", CORE, 7)] and "SONAR    unknown" in core and "sm ci faillog 7" in core
+    assert why_subject.kind("https://github.com/o/r/pull/x") == "branch" and why_subject.kind(url) == "url"
+
+
 @pytest.fixture
 def reviewed_release(tmp_path, monkeypatch):
     from steuermaschine_heinzel import state

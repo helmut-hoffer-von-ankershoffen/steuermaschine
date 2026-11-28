@@ -100,7 +100,7 @@ def per_name(runs: list[dict[str, Any]], names: Any) -> list[CheckState]:
     return out
 
 
-def verdict(number: int, state: str, merge_state: str, checks: list[CheckState], item: dict[str, Any] | None, frozen: bool, holds: list[Any], main_ok: bool,
+def verdict(number: int | str, state: str, merge_state: str, checks: list[CheckState], item: dict[str, Any] | None, frozen: bool, holds: list[Any], main_ok: bool,
             threads: list[review_threads.Thread] | None = None) -> str:
     """The single most likely reason, in the order a person would test it."""
     if state != "OPEN":
@@ -166,14 +166,16 @@ def required_names(w: probes.World, runs: list[dict[str, Any]]) -> list[str]:
     return ruleset.required_in_order(rules) or list(dict.fromkeys(str(r.get("name")) for r in runs if r.get("name")))
 
 
-def explain(w: probes.World, number: int) -> PullRequestWhy:
+def explain(w: probes.World, number: int, key: str | None = None) -> PullRequestWhy:
+    """`key`: the queue key of a PR of another repository (`plugins #38`); default the bare number (a Core PR)."""
+    key = key or str(number)
     pr, _ = w.gh.try_json(["pr", "view", str(number), "-R", w.repo, "--json", "state,mergeStateStatus,headRefOid,title"], timeout=30)
     pr = pr if isinstance(pr, dict) else {}
     sha = str(pr.get("headRefOid") or "")
     runs_of_head = check_runs(w, sha) if sha else []
     checks = per_name(runs_of_head, required_names(w, runs_of_head))
     data = legacy.queue_state(w.state_dir)
-    items = [i for i in data["items"] if str(i.get("key")) == str(number)]
+    items = [i for i in data["items"] if str(i.get("key")) == key]
     item = next((i for i in items if i.get("status") != "merged"), None) or (items[0] if items else None)
     holds, frozen = legacy.release_holds(w.state_dir), legacy.merge_frozen(w.state_dir)
     runs = probes.main_runs(w)
@@ -190,6 +192,8 @@ def explain(w: probes.World, number: int) -> PullRequestWhy:
     return PullRequestWhy(number=number, state=str(pr.get("state") or ""), head=sha, merge_state=str(pr.get("mergeStateStatus") or ""), title=str(pr.get("title") or ""),
                           checks=checks, queue=f"{item['status']} {str(item.get('detail', ''))[:50]}" if item else "not queued", freeze=frozen, release_holds=holds,
                           main_run=main, queue_waits_on=blocked, roles=found, roles_known=known, gate_notes=notes.info,
-                          advisory_failing=notes.advisory_failing, ios="; ".join(filter(None, [ios.summary(ios.latest_receipt(w.state_dir)), ios.superseded_line(w.state_dir)])), threads=found_threads, threads_unread=unread,
-                          why=verdict(number, pr.get("state", "?"), pr.get("mergeStateStatus", "?"), checks, item, frozen, holds, main_ok, found_threads))
+                          advisory_failing=notes.advisory_failing, ios="; ".join(filter(None, [ios.summary(ios.latest_receipt(w.state_dir)), ios.superseded_line(w.state_dir)])),
+                          threads=found_threads, threads_unread=unread,
+                          why=verdict(key.replace(" #", " "), pr.get("state", "?"), pr.get("mergeStateStatus", "?"), checks, item, frozen, holds, main_ok,
+                                      found_threads))
 
