@@ -16,9 +16,9 @@ def git(repo: Path, who: tuple[str, str], *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, env=env).stdout.strip()
 
 
-def run(repo: Path, who: tuple[str, str], *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+def run(repo: Path, who: tuple[str, str], *args: str, stdin: str = "", home: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = {"GIT_AUTHOR_NAME": who[0], "GIT_AUTHOR_EMAIL": who[1], "GIT_COMMITTER_NAME": who[0], "GIT_COMMITTER_EMAIL": who[1],
-           "PATH": "/usr/bin:/bin", "HOME": str(repo)}
+           "PATH": "/usr/bin:/bin", "HOME": str(home or repo)}
     return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=repo, capture_output=True, text=True, timeout=30, env=env, input=stdin)
 
 
@@ -89,3 +89,38 @@ def test_ranges_are_read(tmp_path):
 def test_usage_and_unreadable_git_fail_closed(tmp_path):
     assert run(tmp_path, (NAME, EMAIL), "--bogus").returncode == 2
     assert run(tmp_path, (NAME, EMAIL), "--pre-push").returncode == 1
+
+
+OTHER = ("Owner Private", "owner@example.invalid")
+
+
+def private_home(tmp_path: Path, *lines: str) -> Path:
+    home = tmp_path / "home"
+    (home / ".config" / "heinzel-dev").mkdir(parents=True)
+    (home / ".config" / "heinzel-dev" / "commit-identities").write_text("\n".join(lines) + "\n")
+    return home
+
+
+def test_only_the_noreply_identity_is_accepted_in_a_public_repo_whatever_the_private_file_says(tmp_path):
+    """Owner decision af52: a public repository accepts only the noreply identity; the private file cannot widen it."""
+    repo = repo_with(tmp_path)
+    home = private_home(tmp_path, f"o/private {OTHER[0]} <{OTHER[1]}>", f"helmut-hoffer-von-ankershoffen/steuermaschine {OTHER[0]} <{OTHER[1]}>")
+    assert run(repo, OTHER, home=home).returncode == 1  # no origin: fail closed
+    git(repo, OTHER, "remote", "add", "origin", "https://github.com/o/public.git")
+    assert run(repo, OTHER, home=home).returncode == 1  # not listed: public
+    git(repo, OTHER, "remote", "set-url", "origin", "git@github.com:helmut-hoffer-von-ankershoffen/steuermaschine.git")
+    assert run(repo, OTHER, home=home).returncode == 1  # steuermaschine is always public: its line is ignored
+    assert run(repo, (NAME, EMAIL), home=home).returncode == 0
+
+
+def test_a_private_repo_also_accepts_the_identities_the_private_local_file_lists_for_it(tmp_path):
+    repo = repo_with(tmp_path)
+    git(repo, OTHER, "remote", "add", "origin", "https://github.com/O/Private.git")
+    home = private_home(tmp_path, "# OWNER/NAME  Name <email>", f"o/private {OTHER[0]} <{OTHER[1]}>", "o/private not an identity")
+    assert run(repo, OTHER, home=home).returncode == 0
+    assert run(repo, (NAME, EMAIL), home=home).returncode == 0
+    assert run(repo, BOT, home=home).returncode == 1
+    assert run(repo, OTHER).returncode == 1  # the file is read from $HOME only, never from the repository
+    git(repo, OTHER, "commit", "-q", "--allow-empty", "-m", "private")
+    assert run(repo, (NAME, EMAIL), "--range", "origin/main..HEAD", home=home).returncode == 0
+    assert run(repo, (NAME, EMAIL), "--range", "origin/main..HEAD", home=tmp_path / "empty").returncode == 1
