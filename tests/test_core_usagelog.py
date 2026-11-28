@@ -1,13 +1,15 @@
 """The invocation log and `sm self stats`: no values logged, never raises, rotates; the report from fixtures."""
 
 import json
+import signal
+import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from test_core_cli import Demo
 
-from steuermaschine import statsreport, usagelog
+from steuermaschine import app, statsreport, usagelog
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
 from steuermaschine.plugins import Settings, stack_of
@@ -187,3 +189,42 @@ def test_stats_reads_the_history_of_the_plugins_policy(tmp_path, monkeypatch):
     rt = Runtime(Project(name="proj", plugin=stack.name, root=Path("."), plugins=stack.names, allow_unreviewed=True), stack,
                  settings, _providers=stack.providers(settings, fake_providers()))
     assert json.loads(invoke(rt, ["--format", "json", "self", "stats"]).stdout)["gate"]["runs"] == 2
+
+
+def test_review_gaps_of_the_usage_log(r, tmp_path):
+    """Bead pfoj: a usage error names a reason; a '-' value after an option is no flag; a word with a digit is dropped
+    whole while a real one-letter word stays; SIGTERM still writes the line."""
+    invoke(r, ["self", "stats", "--no-such-option"])
+    (usage,) = lines(tmp_path)
+    assert usage["exit"] == 2 and usage["reason"] == "usage"
+    usagelog.reason("--since is 1d, 7d or 30d, not '-x'")
+    assert usagelog.NOTE["reason"] == "since-is-or-not"
+    usagelog.reason("a run waits for 3 slots")
+    assert usagelog.NOTE["reason"] == "a-run-waits-for-slots"
+    usagelog.NOTE.clear()
+    root = types.SimpleNamespace(params=[], commands={"self": types.SimpleNamespace(params=[], commands={"stats": types.SimpleNamespace(params=[
+        option("--since"), option("--calls", is_flag=True)])})})
+    args = ["self", "stats", "--since", "-x", "--calls"]
+    assert usagelog.flag_names(args, usagelog.valued_options(root, args)) == ["--since", "--calls"]
+
+
+def option(name, is_flag=False):
+    """What `valued_options` reads of a parser option (click.Option's attributes)."""
+    return types.SimpleNamespace(param_type_name="option", opts=[name], is_flag=is_flag, count=False)
+
+
+def test_sigterm_during_a_command_still_logs_its_line(r, tmp_path, monkeypatch):
+    seen = {}
+
+    def run(root, args, prog, json_mode):
+        seen["handler"] = signal.getsignal(signal.SIGTERM)
+        seen["handler"](signal.SIGTERM, None)  # what the kernel's SIGTERM calls
+        return 0
+
+    monkeypatch.setattr(app.dispatch, "run", run)
+    with pytest.raises(SystemExit) as stop:
+        app.run_logged(r, app.command_tree(r), ["go"])
+    assert stop.value.code == 143 and seen["handler"] is usagelog.terminated
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    (row,) = lines(tmp_path)
+    assert row["exit"] == 143 and row["reason"] == "terminated" and row["failure"] == "killed"

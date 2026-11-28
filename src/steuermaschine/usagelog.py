@@ -26,26 +26,54 @@ FLAG = re.compile(r"^--?[A-Za-z][A-Za-z0-9-]*")
 NOTE: dict[str, str] = {}  # the reason of the refusal in progress, set by `reason()`, read and cleared by `record`
 
 
+WORD = re.compile(r"[a-z]+(?:-[a-z]+)*")
+
+
 def reason(message: str) -> None:
     """Remember a reason code for the current refusal: the leading words of its message up to the first ':', only words
-    of letters (a number, a path or a name with a digit is dropped), at most six, joined with '-'."""
-    words = [w for w in re.split(r"[^A-Za-z]+", message.split(":", 1)[0].lower()) if len(w) > 1]
+    of letters (a number, a path, a quoted value or a name with a digit is dropped whole, never cut down to its letters),
+    at most six, joined with '-'. A real one-letter word stays."""
+    tokens = (t.strip(".,;()!?[]{}<>").lstrip("-") for t in message.split(":", 1)[0].lower().split() if t[:1] not in "'\"`")
+    words = [w for t in tokens if WORD.fullmatch(t) for w in t.split("-")]
     NOTE["reason"] = "-".join(words[:6])[:60]
 
 
-def flag_names(args: list[str]) -> list[str]:
-    """The distinct option names in `args`, in order: `--name=value` gives `--name`, `-n12` gives `-n`; nothing after `--`."""
+def flag_names(args: list[str], valued: frozenset[str] = frozenset()) -> list[str]:
+    """The distinct option names in `args`, in order: `--name=value` gives `--name`, `-n12` gives `-n`; nothing after `--`.
+    `valued`: the options that take a value; the word after one of them is its value, even when it starts with '-'."""
     names: list[str] = []
+    skip = False
     for arg in args:
+        if skip:
+            skip = False
+            continue
         if arg == "--":
             break
         found = FLAG.match(arg)
         if found is None:
             continue
         name = found.group(0) if arg.startswith("--") else arg[:2]
+        skip = name in valued and arg == name  # `--name value`, not `--name=value` or `-n12`
         if name not in names:
             names.append(name)
     return names
+
+
+def valued_options(root: Any, args: list[str]) -> frozenset[str]:
+    """The option names that take a value, on every command `args` walk through (the root's own options too)."""
+    names: set[str] = set()
+    node = root
+    nodes = [root]
+    for arg in args:
+        children = getattr(node, "commands", None)
+        if not arg.startswith("-") and children and arg in children:
+            node = children[arg]
+            nodes.append(node)
+    for each in nodes:
+        for param in getattr(each, "params", None) or []:
+            if getattr(param, "param_type_name", "") == "option" and not getattr(param, "is_flag", False) and not getattr(param, "count", False):
+                names.update(getattr(param, "opts", []))
+    return frozenset(names)
 
 
 def command_path(root: Any, args: list[str]) -> str:
@@ -90,6 +118,15 @@ def count_call(home: Path, path: str, code: int, now: float) -> None:
         out.write(f"{at:%Y-%m-%d}\t{path}\t{code}\t{caller()}\n")
 
 
+REASONS = {2: "usage", 143: "terminated"}  # the reason of an exit no refusal named: a usage error of the parser, a SIGTERM
+TERMINATED = 143
+
+
+def terminated(signum: int, frame: Any) -> None:
+    """SIGTERM ends the command as an exit 143 that unwinds, so its log line is still written (SIGKILL cannot be caught)."""
+    raise SystemExit(TERMINATED)
+
+
 def failure_class(code: int) -> str:
     """"" for success; refused (1, 75), timeout (124), killed (a signal: 128 and up), else failed."""
     if code == 0:
@@ -123,11 +160,11 @@ def record(home: Path | None, commands: Commands | None, root: Any, args: list[s
             return
         line = {
             "command": command_path(root, args) or "go",
-            "flags": flag_names(args),
+            "flags": flag_names(args, valued_options(root, args)),
             "started_at": datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%dT%H:%M:%S%z"),
             "duration_ms": round((time.perf_counter() - began) * 1000),
             "exit": code,
-            "reason": NOTE.get("reason", "") if code else "",
+            "reason": (NOTE.get("reason") or REASONS.get(code, "")) if code else "",
             "caller": caller(),
             "tree": tree(commands),
             "failure": failure_class(code),

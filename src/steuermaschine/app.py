@@ -10,7 +10,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import sys
+import threading
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -888,17 +890,32 @@ def execute(rt: Runtime, args: list[str]) -> int:
     return run_logged(rt, command_tree(rt), list(args) or ["go"])
 
 
+def _catch_sigterm() -> Any:
+    """Turn SIGTERM into an exit 143 that unwinds, so the invocation is still logged; only where nothing else handles it
+    (the default action, in the main thread). Returns the handler to restore, or None when nothing was changed."""
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
+        return None
+    return signal.signal(signal.SIGTERM, usagelog.terminated)
+
+
 def run_logged(rt: Runtime, root: Any, args: list[str]) -> int:
     """Run the command tree once and append the invocation to the log (usagelog.py; it never fails or blocks)."""
     started, began = time.time(), time.perf_counter()
     code = INTERNAL  # an exception that leaves `dispatch.run` is logged as a tool error and still propagates
+    previous = _catch_sigterm()
     try:
         code = dispatch.run(root, args, PROG, json_mode)
         return code
     except KeyboardInterrupt:
         code = 130
         raise
+    except SystemExit as stop:
+        if stop.code == usagelog.TERMINATED:
+            code = usagelog.TERMINATED
+        raise
     finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
         usagelog.record(rt.project.home if rt.project else None, None if config_mod.environment().pytest_current_test else Subprocess(), root, args, started, began, code)
 
 
