@@ -542,3 +542,51 @@ def test_locked(monkeypatch, capsys):
 def test_self_test_passes(capsys):
     assert train.self_test() == 0
     assert "SELF-TEST PASSED" in capsys.readouterr().out
+
+
+def test_real_drive_gives_the_runner_its_own_log(monkeypatch):
+    started = []
+    monkeypatch.setattr(train.edge, "train_run", lambda v: ["run", v])
+    monkeypatch.setattr(train.subprocess, "Popen", lambda cmd, **k: started.append(k))
+    assert train.Real().drive("0.9.9") == 0
+    out = started[0]["stdout"]
+    assert out.name == str(train.STATE_DIR / "v0.9.9.runner.log") and out.closed  # the parent's copy is closed
+    assert started[0]["stderr"] is subprocess.STDOUT
+
+
+RUNNER = """import pathlib, sys, time
+gate, done = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+deadline = time.monotonic() + 20
+while not gate.exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+for n in range(2000):
+    print("runner line", n, flush=True)
+done.write_text("ok")
+"""
+
+TICK = """import sys
+from pathlib import Path
+from steuermaschine_heinzel.native.train_lib import train
+train.STATE_DIR = Path(sys.argv[1])
+train.edge.train_run = lambda version: [sys.executable, "-c", sys.argv[2], sys.argv[3], sys.argv[4]]
+train.Real().drive("0.9.9")
+"""
+
+
+def test_a_detached_runner_outlives_a_tick_whose_stdout_pipe_is_gone(tmp_path):
+    import sys
+    import time
+
+    gate, done, state = tmp_path / "gate", tmp_path / "done", tmp_path / "state"
+    tick = subprocess.Popen([sys.executable, "-c", TICK, str(state), RUNNER, str(gate), str(done)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    assert tick.stdout is not None
+    assert b"started" in tick.stdout.readline()
+    assert tick.wait(timeout=30) == 0
+    tick.stdout.close()  # the ephemeral reader is gone, as when the launching shell exits
+    gate.write_text("go")
+    deadline = time.monotonic() + 30
+    while not done.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert done.read_text() == "ok"
+    assert "runner line 1999" in (state / "v0.9.9.runner.log").read_text()
