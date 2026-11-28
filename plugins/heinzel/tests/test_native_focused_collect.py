@@ -1,0 +1,103 @@
+"""pzos: `sm head slots collect` drops focused registry entries of heads no open PR or local state needs; dry run by
+default, apply pinned to the reviewed digest. GitHub is the fake process runner's: no variable is written."""
+
+import json
+
+import pytest
+
+from steuermaschine_heinzel.native.admission_lib import focused_collect as fc
+
+OPEN, MERGED, CLOSED, QUEUED, TREE = ("1" * 40), ("2" * 40), ("3" * 40), ("4" * 40), ("5" * 40)
+
+
+def entry(head):
+    return {"event": "pull_request", "head": head, "base": "b" * 40}
+
+
+def values():
+    return {fc.LEGACY: json.dumps({f"pull_request:{MERGED}": entry(MERGED)}),
+            fc.SLOTS[0]: fc.encode_slot({f"pull_request:{OPEN}": entry(OPEN), f"pull_request:{CLOSED}": entry(CLOSED)}),
+            fc.SLOTS[1]: fc.encode_slot({f"pull_request:{QUEUED}": entry(QUEUED), f"push-tree:{TREE}": {"event": "push", "tree": TREE}}),
+            fc.SLOTS[2]: "", fc.SLOTS[3]: ""}
+
+
+def test_merged_and_closed_heads_are_removed_open_and_referenced_kept():
+    result, writes = fc.plan(values(), {OPEN}, fc.references([json.dumps({"items": [{"pr": 9, "head": QUEUED}]})]))
+    assert sorted(r.key for r in result.removals) == [f"pull_request:{MERGED}", f"pull_request:{CLOSED}"]
+    assert result.kept == 3 and set(writes) == {fc.LEGACY, fc.SLOTS[0]}
+    assert fc.decode_slot(writes[fc.SLOTS[0]]) == {f"pull_request:{OPEN}": entry(OPEN)} and json.loads(writes[fc.LEGACY]) == {}
+    assert result.sizes_after[fc.SLOTS[0]] < result.sizes_before[fc.SLOTS[0]] and result.digest
+
+
+def test_unreadable_pr_state_keeps_every_entry():
+    result, writes = fc.plan(values(), None, set())
+    assert result.removals == [] and writes == {} and "kept" in result.note
+
+
+def test_the_slot_codec_round_trips_and_is_deterministic():
+    registry = {f"pull_request:{OPEN}": entry(OPEN)}
+    assert fc.decode_slot(fc.encode_slot(registry)) == registry and fc.encode_slot(registry) == fc.encode_slot(dict(registry))
+    with pytest.raises(fc.CollectError):
+        fc.decode_slot(json.dumps({"codec": "gzip+base64", "bytes": 3, "sha256": "0" * 64, "data": "!!"}))
+
+
+class Remote:
+    def __init__(self, vals):
+        self.vals, self.writes = dict(vals), []
+
+    def read(self):
+        return dict(self.vals)
+
+    def write(self, name, value):
+        self.writes.append(name)
+        self.vals[name] = value
+
+
+def test_apply_writes_only_with_the_reviewed_digest_and_reads_back():
+    remote = Remote(values())
+    reviewed, _ = fc.plan(remote.read(), {OPEN}, {QUEUED})
+    with pytest.raises(fc.CollectError, match="changed since the review"):
+        fc.apply(remote.read, remote.write, lambda: {OPEN}, lambda: {QUEUED}, "0" * 64)
+    assert remote.writes == []
+    done = fc.apply(remote.read, remote.write, lambda: {OPEN}, lambda: {QUEUED}, reviewed.digest)
+    assert done.applied and remote.writes == [fc.LEGACY, fc.SLOTS[0]]
+    again, writes = fc.plan(remote.read(), {OPEN}, {QUEUED})
+    assert again.removals == [] and writes == {}
+
+
+def test_a_head_that_opened_after_the_review_refuses_the_apply():
+    remote = Remote(values())
+    reviewed, _ = fc.plan(remote.read(), {OPEN}, set())
+    with pytest.raises(fc.CollectError):
+        fc.apply(remote.read, remote.write, lambda: {OPEN, CLOSED}, lambda: set(), reviewed.digest)
+    assert remote.writes == []
+
+
+def test_a_readback_mismatch_is_reported():
+    remote = Remote(values())
+    reviewed, _ = fc.plan(remote.read(), {OPEN}, set())
+
+    def lossy(name, value):
+        remote.vals[name] = value + " "
+
+    with pytest.raises(fc.CollectError, match="readback differs"):
+        fc.apply(remote.read, lossy, lambda: {OPEN}, lambda: set(), reviewed.digest)
+
+
+def test_the_command_dry_run_reads_and_writes_nothing(tmp_path, monkeypatch):
+    from coord_kit import app_runtime
+
+    from steuermaschine.protocols import Result
+    from steuermaschine.testing import FakeCommands, invoke
+
+    c = FakeCommands()
+    c.on(["gh", "api"], Result(0, json.dumps({"variables": [{"name": n, "value": v} for n, v in values().items()]}), ""))
+    c.on(["gh", "pr", "list"], Result(0, json.dumps([{"headRefOid": OPEN}, {"headRefOid": QUEUED}]), ""))
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(tmp_path / "state"))
+    out = invoke(app_runtime(tmp_path, c), ["head", "slots", "collect"])
+    assert out.exit_code == 0, out.stderr
+    assert "2 would remove, 3 kept" in out.stdout and "--apply --expected-sha256" in out.stdout
+    assert not any(call[:3] == ["gh", "variable", "set"] for call in c.calls)
+    refused = invoke(app_runtime(tmp_path, c), ["head", "slots", "collect", "--apply", "--expected-sha256", "0" * 64])
+    assert refused.exit_code != 0 and "no verdict" in refused.stderr
+    assert not any(call[:3] == ["gh", "variable", "set"] for call in c.calls)
