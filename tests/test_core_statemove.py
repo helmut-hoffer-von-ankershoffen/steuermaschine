@@ -184,6 +184,22 @@ def test_the_command_checks_lists_moves_and_moves_back(world, monkeypatch, tmp_p
     assert not (old / "q.json").is_symlink() and (old / "train").is_symlink()
 
 
+def test_keep_takes_the_listing_object_or_a_list_of_its_moves_and_refuses_anything_else(world, tmp_path):
+    """31l2: the help said a JSON list while the code read an object with `moves`; a list crashed with a trace."""
+    old, _new, moves = world
+    rt, _project = runtime(moves, tmp_path)
+    assert invoke(rt, ["self", "migrate-state"]).exit_code == 0
+    keep = tmp_path / "keep.json"
+    keep.write_text(json.dumps([{"old": str(old / "train")}]))
+    assert invoke(rt, ["self", "migrate-state", "--back", "--keep", str(keep)]).exit_code == 0
+    assert not (old / "q.json").is_symlink() and (old / "train").is_symlink()
+    for text in ("not json", json.dumps({"moves": "x"}), json.dumps(["x"])):
+        keep.write_text(text)
+        done = invoke(rt, ["self", "migrate-state", "--back", "--keep", str(keep)])
+        assert done.exit_code == 2 and "--keep" in done.stderr and "Traceback" not in done.stdout + done.stderr, done.stderr
+    assert "a JSON list of such rows" in " ".join(invoke(rt, ["self", "migrate-state", "-h"]).stdout.split())
+
+
 def test_the_command_refuses_while_a_writer_runs_and_on_a_problem(world, tmp_path):
     old, new, moves = world
     rt, project = runtime(moves, tmp_path)

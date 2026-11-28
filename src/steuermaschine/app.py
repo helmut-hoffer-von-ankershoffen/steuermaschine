@@ -502,14 +502,22 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
     def migrate_state(back: bool = typer.Option(False, "--back", help="Move every new path back to its old name (for an older release)."),
                       check: bool = typer.Option(False, "--check", help="Only say which paths still hold state at the old name; exit 3 if any."),
                       listing: bool = typer.Option(False, "--list", help="Only list every move with its state."),
-                      keep: Path | None = typer.Option(None, "--keep", metavar="FILE", help="With --back: a JSON list (from --list --format json of the target release) of moves that stay."),
+                      keep: Path | None = typer.Option(None, "--keep", metavar="FILE", help="With --back: the moves that stay: the JSON object `--list --format json` of the target release prints "
+                                                     "(its `moves`), or a JSON list of such rows."),
                       wait: int = typer.Option(600, "--wait", metavar="SECONDS", help="How long to wait for running write commands to finish before refusing."),
                       as_json: bool = JSON) -> None:
         if rt.project is None:
             fail("no project: there is no state to migrate", USAGE)
         moves = rt.plugin.state_moves(rt.settings, rt.project.home) if rt.plugin is not None else []
         if keep is not None and back:
-            kept = {row.get("old") for row in json.loads(keep.read_text()).get("moves", [])}
+            try:
+                listed = json.loads(keep.read_text())
+            except (OSError, ValueError) as exc:
+                fail(f"--keep {keep}: not a readable JSON file: {exc}", USAGE)
+            stay = listed.get("moves") if isinstance(listed, dict) else listed
+            if not isinstance(stay, list) or not all(isinstance(row, dict) for row in stay):
+                fail(f"--keep {keep}: expected the object `self migrate-state --list --format json` prints, or a list of its moves", USAGE)
+            kept = {row.get("old") for row in stay}
             moves = [m for m in moves if str(m.old) not in kept]
 
         def rows() -> list[models.StateMoveRow]:
