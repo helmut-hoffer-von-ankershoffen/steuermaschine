@@ -117,8 +117,8 @@ def read_hook(input_file: str) -> str:
 
 
 @native("guard git", writes=False, replaces=("hz-guard",), help=H(
-    "Claude Code PreToolUse hook on Bash: refuse git push or commit that skips hooks or forces.",
-    "Use for the command of the Bash PreToolUse hook; it reads the hook JSON on stdin.",
+    "The agent host's command hook on Bash: refuse git push or commit that skips hooks or forces.",
+    "Use as the command of the agent host's hook that runs before each Bash call; it reads the hook JSON on stdin.",
     "nothing (read-only).",
     "echo '{\"tool_input\": {\"command\": \"git push --no-verify\"}}' | sm guard git",
     "sm guard heavy",
@@ -138,8 +138,8 @@ def guard_git(input_file: str = typer.Option("-", "--input", metavar="FILE", hel
 
 
 @native("guard heavy", writes=False, replaces=("hz-testguard",), help=H(
-    "Claude Code PreToolUse hook on Bash: refuse bare heavy runs (pytest, vitest, tsc, mypy, playwright, make) and the banned desktop tests.",
-    "Use for the command of a Bash PreToolUse hook; it reads the hook JSON on stdin.",
+    "The agent host's command hook on Bash: refuse bare heavy runs (pytest, vitest, tsc, mypy, playwright, make) and the banned desktop tests.",
+    "Use as the command of the agent host's hook that runs before each Bash call; it reads the hook JSON on stdin.",
     "nothing (read-only).",
     "echo '{\"tool_input\": {\"command\": \"pytest tests\"}, \"cwd\": \"/tmp\"}' | sm guard heavy",
     "sm gate run -- COMMAND",
