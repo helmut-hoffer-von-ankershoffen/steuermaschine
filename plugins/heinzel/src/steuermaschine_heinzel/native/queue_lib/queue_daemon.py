@@ -1858,7 +1858,7 @@ def pr_head(repo: str, number: str) -> str:
     return head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else ""
 
 
-def expected_head_problem(args, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool) -> str:
+def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool) -> str:
     """Why `--expected-head` cannot be used here, one cause per answer ("" when it can). With --reviewed it needs
     --reviewed-head naming the same SHA: the review and the operator pin then bind one head."""
     if not re.fullmatch(r"[0-9a-f]{40}", checked_head):
@@ -1875,7 +1875,7 @@ def expected_head_problem(args, checked_head: str, reviewed: str, normal_head: s
     return ""
 
 
-def pr_state(repo: str, number: str) -> str:
+def pr_open_state(repo: str, number: str) -> str:
     """OPEN, MERGED or CLOSED, or empty when it cannot be read."""
     info = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "state", default={}) or {}
     state = info.get("state", "") if isinstance(info, dict) else ""
@@ -1945,7 +1945,7 @@ def add(args) -> int:
     refused, queued = 0, []
     for words in args.pr:
         repo, number, key = hzlib.split_key(words)
-        if (state := pr_state(repo, number)) and state != "OPEN":  # a bare number names a Core PR: an old one is never queued again
+        if (state := pr_open_state(repo, number)) and state != "OPEN":  # a bare number names a Core PR: an old one is never queued again
             others = [i["key"] for i in load()["items"] if str(i.get("pr")) == number and i.get("repo") != repo and i.get("status") != "merged"]
             print(f"refused {key}: the PR is {state.lower()}, nothing queued" + (f"; did you mean {' or '.join(others)}?" if others else ""), file=sys.stderr)
             refused += 1

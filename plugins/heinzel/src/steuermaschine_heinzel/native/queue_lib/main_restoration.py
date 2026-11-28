@@ -138,5 +138,7 @@ def after_capacity_rerun(pin: dict[str, Any], schedule: dict[str, Any], observat
             main_checkpoint.actual_main_ci(api, head, push_id) == snapshot
             and api("git/ref/heads/main")["object"]["sha"] == head
         )
-    except (CandidateError, AttributeError, KeyError, *hzlib.PROCESS_ERRORS, TypeError, ValueError):
+    except (CandidateError, AttributeError, KeyError, TypeError, ValueError):
+        return False
+    except hzlib.PROCESS_ERRORS:
         return False

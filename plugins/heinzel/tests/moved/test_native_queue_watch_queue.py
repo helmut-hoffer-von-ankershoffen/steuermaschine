@@ -181,7 +181,7 @@ def test_reviewed_normal_admission_refuses_unverified_head(queue, lib, monkeypat
 def test_reviewed_normal_admission_keeps_the_pin_through_the_queue(queue, lib, monkeypatch, move):
     reviewed = {**view(), "headRefOid": REVIEWED_HEAD}
     current = {**reviewed, "headRefOid": "2" * 40} if move else reviewed
-    setup(monkeypatch, lib, queue, [reviewed, reviewed, current])  # moved: add reads the PR twice (title and body, then the head)
+    setup(monkeypatch, lib, queue, [reviewed, reviewed, reviewed, current])  # add reads the PR's state, its head twice, then title and body
     assert queue.main(REVIEWED_ADD) == 0
     assert queue.load()["items"][0]["reviewed_head"] == REVIEWED_HEAD
     calls = []
