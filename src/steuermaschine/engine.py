@@ -425,7 +425,9 @@ class Engine:
                     for_head = step.head(ctx) if step.head else ""
                     under_review = str(rest[0]) if rest and rest[0] else ""
                     rec = steps.get(step.name, {})
-                    if rec.get("status") == "done" and (rec.get("digest") == digest or frozen):
+                    # kept although its bytes changed only when a later external step already acted on the approval
+                    used = any(done(s.name) and s.external for s in pipeline.steps[i + 1:])
+                    if rec.get("status") == "done" and (rec.get("digest") == digest or used):
                         say(f"{tag} already approved: {rec.get('digest')}")
                         continue
                     if rec.get("status") == "done":
@@ -491,7 +493,6 @@ class Engine:
                     detail = f"{detail} (adopted: already true)"
                 steps[step.name] = {"status": "done", "detail": detail, "at": stamp(self.p.clock.now()),
                                     "fingerprint": {k: subject.fingerprint.get(k) for k in step.binds}}
-                frozen = frozen or step.external
                 say(f"{tag} done: {detail}")
                 save()
             except Wait as wait:

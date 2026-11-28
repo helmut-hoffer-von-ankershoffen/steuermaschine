@@ -483,7 +483,7 @@ def publish_review(ctx: Ctx) -> tuple[str, str, str]:
     sha256 is what the reviewer approves. The plan is kept in the run's state (the file is a copy for the reviewer).
     Before a verdict, changed inputs make a new plan and a new digest. Once a plan has an approving verdict it is
     the plan: inputs that differ from it refuse, and the file is restored from it. This stop does not rely on
-    the engine: past the admission (an external step) the engine keeps a done stop even when its digest changes."""
+    the engine: once a later external step used an approval, the engine keeps that stop even when its digest changes."""
     plan = {"version": ctx.subject.facts["version"], "main_at_admission": ctx.subject.facts["main"], "intro": str(ctx.inputs.get("intro") or ""),
             "snapshot_acceptance": _yes(ctx, "snapshot", True), "candidate_gate": _yes(ctx, "candidate_gate", False),
             "admission_sha256": ctx.data.get("admission_sha256", ""), "receipt": ctx.data.get("receipt", ""),
