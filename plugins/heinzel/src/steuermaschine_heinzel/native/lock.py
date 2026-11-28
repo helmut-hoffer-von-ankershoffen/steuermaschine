@@ -25,7 +25,7 @@ from pydantic import Field
 
 from steuermaschine import USAGE
 from steuermaschine.native import runtime
-from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, RunLock, git_tree_state, with_focus
+from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, RunLock, evidence_parts, git_tree_state, with_focus
 
 from .. import state as statedir  # the plugin's state paths
 from .lock_lib import refuse
@@ -109,7 +109,21 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
                   fast_slots=max(0, min(HEAVY_SLOTS, int(setting(settings, "lock_fast_slots")))),
                   exclusive_commands=PUSH_COMMANDS if setting(settings, "lock_push_lane") else (),
                   held_env="HZ_GATE_HELD", history=expand("lock_history"), refusals=(desktop_tests, full_suite),
-                  is_light=lambda argv: docs_only_push(commands, argv), tree_state=git_tree_state(commands))
+                  is_light=lambda argv: docs_only_push(commands, argv), tree_state=git_tree_state(commands),
+                  evidence_parts=evidence_parts(commands, recipe_digest(settings)))
+
+
+def recipe_digest(settings: Mapping) -> str:
+    """bspq: the gate recipe's digest: this policy's code (lock.py, lock_lib) and every lock_* setting. A change to either
+    changes every evidence key, so no green run of the old recipe is reused."""
+    import hashlib
+    import json
+
+    here = Path(__file__).resolve()
+    files = [here, *sorted((here.parent / "lock_lib").glob("*.py"))]
+    body = {"code": [hashlib.sha256(f.read_bytes()).hexdigest() for f in files],
+            "settings": {k: str(v) for k, v in sorted(dict(settings or {}).items()) if str(k).startswith("lock_")}}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
 def lock_of(allow_full: bool = False) -> RunLock:

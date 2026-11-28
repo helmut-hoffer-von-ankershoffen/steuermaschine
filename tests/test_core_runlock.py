@@ -610,3 +610,82 @@ def test_a_normal_run_that_probed_before_an_exclusive_one_started_does_not_take_
     assert (out.status, out.exit_code) == ("gave_up", 75) and rl.commands.ran == [] and all(held)
     for handle in held:
         handle.close()
+
+
+# ---- bspq: a green run with an equal evidence key is reused, opt-in; anything missing, red or dirty is never reused
+PARTS = {"recipe": "r1", "interpreter": "py3.15", "lockfile": "L1"}
+
+
+def evidence_lock(tmp_path, tree="T", parts=None, code=0):
+    commands = Commands(code=code)
+    rl, _said = lock(tmp_path, commands=commands, tree_state=lambda cwd: tree,
+                    evidence_parts=(lambda request: dict(parts if parts is not None else PARTS)))
+    return rl, commands
+
+
+def test_an_equal_evidence_key_reuses_the_green_run_only_when_asked(tmp_path):
+    rl, commands = evidence_lock(tmp_path)
+    first = rl.run(Request(argv=["pytest", "tests/a.py"], cwd="/w", reuse_evidence=True))
+    assert first.status == "ran" and len(commands.ran) == 1 and history(tmp_path)[-1]["evidence"]
+    again = rl.run(Request(argv=["pytest", "tests/a.py"], cwd="/w", reuse_evidence=True))
+    assert (again.status, again.exit_code) == ("reused", 0) and len(commands.ran) == 1
+    assert history(tmp_path)[-1]["evidence"][:12] in again.reason
+    plain = rl.run(Request(argv=["pytest", "tests/a.py"], cwd="/w"))  # without the flag: it runs
+    assert plain.status == "ran" and len(commands.ran) == 2
+
+
+def test_each_component_change_refuses_reuse(tmp_path):
+    base = RunLock.evidence_key("T", Request(argv=["pytest", "a"], cwd="/w", environ={"PYTEST_ADDOPTS": ""}), PARTS)
+    assert base and len(base) == 64
+    changed = [RunLock.evidence_key("U", Request(argv=["pytest", "a"], cwd="/w"), PARTS),
+               RunLock.evidence_key("T", Request(argv=["pytest", "b"], cwd="/w"), PARTS),
+               RunLock.evidence_key("T", Request(argv=["pytest", "a"], cwd="/v"), PARTS),
+               RunLock.evidence_key("T", Request(argv=["pytest", "a"], cwd="/w", environ={"PYTEST_ADDOPTS": "-k x"}), PARTS),
+               *(RunLock.evidence_key("T", Request(argv=["pytest", "a"], cwd="/w"), {**PARTS, name: "other"}) for name in PARTS)]
+    assert base not in changed and len(set(changed)) == len(changed)
+    for name in PARTS:  # a missing component means no key at all
+        assert RunLock.evidence_key("T", Request(argv=["pytest", "a"], cwd="/w"), {**PARTS, name: ""}) == ""
+    assert RunLock.evidence_key("T", Request(argv=["pytest", "a"]), {"recipe": "r1"}) == ""
+
+
+def test_a_dirty_tree_is_never_reused(tmp_path):
+    rl, commands = evidence_lock(tmp_path, tree="T+abc123")
+    for _ in range(2):
+        assert rl.run(Request(argv=["pytest", "a"], cwd="/w", reuse_evidence=True)).status == "ran"
+    assert len(commands.ran) == 2 and not history(tmp_path)[-1].get("evidence")
+
+
+def test_a_red_run_is_never_reused(tmp_path):
+    rl, commands = evidence_lock(tmp_path, code=1)
+    rl.run(Request(argv=["make", "build"], cwd="/w", reuse_evidence=True))
+    out = rl.run(Request(argv=["make", "build"], cwd="/w", reuse_evidence=True, force_rerun="checking the red run again"))
+    assert out.status == "ran" and len(commands.ran) == 2
+
+
+def test_old_receipts_without_a_key_are_never_reused(tmp_path):
+    rl, commands = evidence_lock(tmp_path)
+    (tmp_path / "history.jsonl").write_text(json.dumps({"key": RunLock.history_key(["pytest", "a"], "/w"), "tree": "T", "exit": 0}) + "\n")
+    assert rl.run(Request(argv=["pytest", "a"], cwd="/w", reuse_evidence=True)).status == "ran" and len(commands.ran) == 1
+
+
+def test_evidence_parts_read_the_lockfile_of_the_checkout(tmp_path):
+    from steuermaschine.runlock import evidence_parts
+
+    class Git:
+        def run(self, argv, cwd=None, timeout=None, env=None):
+            return Result(0, f"{tmp_path}\n") if argv[:2] == ["git", "rev-parse"] else Result(1, "")
+
+    (tmp_path / "uv.lock").write_text("a")
+    one = evidence_parts(Git(), "R")(Request(argv=["x"], cwd=str(tmp_path)))
+    (tmp_path / "uv.lock").write_text("b")
+    two = evidence_parts(Git(), "R")(Request(argv=["x"], cwd=str(tmp_path)))
+    assert one["lockfile"].startswith("uv.lock:") and one["lockfile"] != two["lockfile"] and one["recipe"] == "R" and one["interpreter"]
+    (tmp_path / "uv.lock").unlink()
+    assert evidence_parts(Git(), "R")(Request(argv=["x"], cwd=str(tmp_path)))["lockfile"] == ""  # no lockfile: no key
+
+
+def test_the_heinzel_recipe_digest_follows_the_lock_settings():
+    from steuermaschine_heinzel.native import lock
+
+    assert lock.recipe_digest({"lock_start_load": 12}) != lock.recipe_digest({"lock_start_load": 30})
+    assert lock.recipe_digest({"lock_start_load": 12, "other": 1}) == lock.recipe_digest({"lock_start_load": 12, "other": 2})

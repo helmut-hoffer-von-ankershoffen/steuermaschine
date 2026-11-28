@@ -74,6 +74,7 @@ PID = re.compile(r"[0-9]{1,10}")
 PUSH_COMMANDS = (r"(env( [A-Za-z_][A-Za-z0-9_]*=[^ ]*)+ )?git push( .+)?",)
 BUSIEST = 3  # processes named when the load is what a command waits for
 LIGHT_COMMANDS = (r"(uv run )?ruff (check|format)( [^ ]+)*", r"make lint", r"git (status|diff|log|show|rev-parse|ls-files)( [^ ]+)*")
+EVIDENCE_PARTS = ("recipe", "interpreter", "lockfile")  # bspq: every one must be known, or a run has no evidence key
 SCOPE_ENV = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "TEST_FILTER")  # variables that change what a test command runs
 MIN_REASON = 8
 NO_RERUN_BLOCK = re.compile(r"^(git push|make pr|gh )")
@@ -134,6 +135,25 @@ def git_tree_state(commands: Runner) -> Callable[[str], str | None]:
         return f"{tree.out.strip()}+{hashlib.sha256(dirty.encode()).hexdigest()[:12]}"
 
     return state
+
+
+def evidence_parts(commands: Runner, recipe: str, lockfiles: Sequence[str] = ("uv.lock", "package-lock.json", "pnpm-lock.yaml")) -> Callable[[Request], dict[str, str]]:
+    """A `Policy.evidence_parts` (bspq): the gate recipe digest the project names, this interpreter, and the sha256 of the
+    first lockfile at the top of the request's Git checkout ("" when there is none: then nothing is reused)."""
+    import sys
+
+    def parts(request: Request) -> dict[str, str]:
+        top = commands.run(["git", "rev-parse", "--show-toplevel"], cwd=request.cwd or None)
+        lockfile = ""
+        if top.rc == 0 and top.out.strip():
+            for name in lockfiles:
+                path = Path(top.out.strip()) / name
+                if path.is_file():
+                    lockfile = f"{name}:{hashlib.sha256(path.read_bytes()).hexdigest()}"
+                    break
+        return {"recipe": recipe, "interpreter": f"{sys.executable} {sys.version}", "lockfile": lockfile}
+
+    return parts
 
 
 class Runner(Protocol):
@@ -216,6 +236,9 @@ class Policy:
     focus: Callable[[str], str] | None = None  # the focus head a directory belongs to, "" for none
     exclusive_commands: Sequence[str] = ()  # whole-argv patterns of commands that are exclusive by themselves (the push lane)
     fast_slots: int = 0  # fast lane: at most this many small checks at once, no load bar (the cap drops with the load); 0: no fast lane, every command is heavy
+    # bspq: the parts of the evidence key beyond tree, argv, cwd and scope (EVIDENCE_PARTS: the gate policy's recipe digest,
+    # the interpreter and the lockfile digests); none, or a part missing or empty: no key, so nothing is ever reused
+    evidence_parts: Callable[[Request], Mapping[str, str]] | None = None
 
     def slot_file(self, number: int) -> Path:
         return self.directory / (f"{self.prefix}.lock" if number == 0 else f"{self.prefix}.heavy.{number}.lock")
@@ -280,11 +303,12 @@ class Request:
     force_rerun: str = ""  # the reason to rerun a command that failed on this very tree
     exclusive: bool = False  # start only on an idle machine (no heavy slot in use) and admit no other heavy run meanwhile; implies full
     full: bool = False  # the caller asked for a full local run: the heavy lane with its load bar (and the push lane); else the fast lane when the policy has one
+    reuse_evidence: bool = False  # bspq: a green run with an equal evidence key is reused instead of run again (opt-in)
 
 
 @dataclass(frozen=True)
 class Outcome:
-    status: str  # ran | refused | gave_up
+    status: str  # ran | refused | gave_up | reused (bspq: an equal green evidence key, nothing ran)
     exit_code: int
     lane: str = ""  # heavy | fast | light | nested
     waited_seconds: float = 0.0
@@ -888,6 +912,31 @@ class RunLock:
         text = shlex.join(argv)
         return any(re.fullmatch(pattern, text) for pattern in self.p.light_commands) or self.learned_light(argv, cwd, environ)
 
+    @staticmethod
+    def evidence_key(tree: str | None, request: Request, parts: Mapping[str, str] | None) -> str:
+        """sha256 of everything a green result depends on: the clean tree, argv, cwd, the scope variables and every part of
+        EVIDENCE_PARTS. Empty (no key: never reused) for a dirty tree (`TREE+HASH`), no tree, or a missing part."""
+        if not tree or "+" in tree or parts is None or any(not parts.get(name) for name in EVIDENCE_PARTS):
+            return ""
+        scope = {name: request.environ.get(name, "") for name in SCOPE_ENV}
+        body = {"tree": tree, "argv": list(request.argv), "cwd": request.cwd, "scope": scope, **{name: parts[name] for name in EVIDENCE_PARTS}}
+        return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+    def _evidence(self, request: Request, tree: str | None) -> str:
+        if self.p.evidence_parts is None:
+            return ""
+        try:
+            parts = self.p.evidence_parts(request)
+        except Exception:  # a part that cannot be read is a missing part: no key, no reuse
+            return ""
+        return self.evidence_key(tree, request, parts)
+
+    def _reusable(self, key: str) -> dict[str, Any] | None:
+        """The last green history row with exactly this evidence key; never a red one."""
+        if not key:
+            return None
+        return next((r for r in reversed(self._rows()) if r.get("evidence") == key and r.get("exit") == 0), None)
+
     def _rerun_refusal(self, request: Request, tree: str | None) -> str:
         """Why this command must not run again on this tree; empty when it may."""
         argv = list(request.argv)
@@ -901,7 +950,7 @@ class RunLock:
                 f"({tree}); nothing changed since. Fix the cause or change the tree (a change outside Git, such as an ignored file, a sibling "
                 "checkout or a variable, does not count); to rerun anyway: --force-rerun REASON.")
 
-    def _log(self, request: Request, lane: str, waited: float, ran: float, code: int, tree: str | None) -> None:
+    def _log(self, request: Request, lane: str, waited: float, ran: float, code: int, tree: str | None, evidence: str = "") -> None:
         if self.p.history is None:
             return
         row = {"at": datetime.fromtimestamp(self.clock.now()).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z"), "cwd": request.cwd,
@@ -910,6 +959,8 @@ class RunLock:
                "lane": lane, "tree": tree or "", "caller": request.environ.get(self.p.caller_env, ""), "failure": failure_class(request.argv, code)}
         if request.force_rerun:
             row["forced"] = request.force_rerun[:200]
+        if evidence:
+            row["evidence"] = evidence
         try:
             self.p.history.parent.mkdir(parents=True, exist_ok=True)
             with self.p.history.open("a") as handle:
@@ -938,6 +989,11 @@ class RunLock:
         why = self._rerun_refusal(request, tree)
         if why:
             return Outcome("refused", USAGE, reason=why)
+        evidence = self._evidence(request, tree)
+        if request.reuse_evidence and (green := self._reusable(evidence)) is not None:
+            self.say(f"{self.p.label}: reused the green run of {green.get('at')} (evidence {evidence[:12]}); nothing ran")
+            return Outcome("reused", 0, "reused", reason=f"green evidence {evidence[:12]} of {green.get('at')} reused (same tree, command, "
+                                                         f"scope, gate recipe, interpreter and lockfile)")
         ancestor = self.holder_lane(request.environ)
         if request.exclusive and not request.full:
             request = replace(request, full=True)  # an exclusive run is a full run
@@ -961,7 +1017,7 @@ class RunLock:
                 began = self.clock.now()
                 code = self._child(request, env)
                 ran = self.clock.now() - began
-                self._log(request, "light", waited, ran, code, tree)
+                self._log(request, "light", waited, ran, code, tree, evidence)
                 return Outcome("ran", code, "light", waited, ran)
         self._exclusive_handle = None
         fast = self._is_fast(request)
@@ -987,6 +1043,6 @@ class RunLock:
             code = self._child(request, env)
             ran = self.clock.now() - began
             lane = "fast" if fast else "heavy"
-            self._log(request, lane, waited, ran, code, tree)
+            self._log(request, lane, waited, ran, code, tree, evidence)
             return Outcome("ran", code, lane, waited, ran)
 
