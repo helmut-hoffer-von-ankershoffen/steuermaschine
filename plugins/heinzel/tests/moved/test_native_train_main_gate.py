@@ -224,6 +224,24 @@ def test_default_release_path_still_requires_first_attempt_green_tip(rel, monkey
         rel.main_tip_green()
 
 
+def lane(rid, sha=TIP, conclusion="success"):
+    return run(rid, sha, conclusion=conclusion) | {"displayTitle": "CI macOS main", "event": "workflow_dispatch"}
+
+
+def test_default_release_path_judges_main_push_runs_not_the_macos_lane(rel, monkeypatch):
+    """x646y: a green macOS-lane run at the tip cannot stand for a red Linux push run there."""
+    monkeypatch.setattr(rel.hzlib, "resolve_main_runs", lambda rows: rows)
+    monkeypatch.setattr(rel.hzlib, "only_never_started_macos_jobs_failed", lambda repo, rid: False)
+    monkeypatch.setattr(rel, "runs", lambda *a, **kw: [lane(2), run(1, TIP, conclusion="failure")])
+    with pytest.raises(rel.Stop, match="red"):
+        rel.main_tip_green()
+    monkeypatch.setattr(rel, "runs", lambda *a, **kw: [lane(2), run(1, TIP, conclusion="success")])
+    assert rel.main_tip_green() is True
+    monkeypatch.setattr(rel, "runs", lambda *a, **kw: [lane(2, conclusion="failure"), run(1, TIP, conclusion="success")])
+    with pytest.raises(rel.Stop, match="macOS lane"):
+        rel.main_tip_green()
+
+
 @pytest.mark.parametrize("argv", [["patch", "--candidate-gate"], ["--plugin", "clock", "--candidate-gate"],
                                   ["0.9.29", "--pause", "--candidate-gate"]])
 def test_candidate_gate_is_refused_outside_an_exact_core_release(rel, argv):
