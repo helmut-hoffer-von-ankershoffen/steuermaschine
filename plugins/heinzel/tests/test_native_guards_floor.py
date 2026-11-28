@@ -100,6 +100,8 @@ def test_refuses_a_script_of_the_retired_tools_directory_run_by_hand(command):
     "git checkout -b hz-fix",
     "hz status",
     f"sm gate run -- pytest ~/Code/{OLD}/tests/test_loadguard.py",
+    "mkdir research/hz-arch-critique-2026-11",  # heinzel-management-rtw0: a path segment named hz-... is no tool run
+    "mkdir -p ~/Code/heinzel-management/research/hz-arch-critique",
 ])
 def test_reading_or_naming_an_old_tool_is_allowed(command):
     assert hook(command).returncode == 0
