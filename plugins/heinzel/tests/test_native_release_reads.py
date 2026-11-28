@@ -463,3 +463,67 @@ def test_reviewed_status_shows_review_pending_and_both_shas(rt, gh, monkeypatch,
     pending = [line for line in status.lines if line.startswith("review pending:")]
     assert pending == ([] if approved else [f"review pending: {exact.digest} ({exact.review_command()})"])
     assert gh.writes() == []
+
+
+TOKEN, PIN = "d" * 32, "a" * 40
+
+
+def reviewed_only(rt, gh, monkeypatch, rows, **state):
+    """No train in flight: the local reviewed release receipt alone decides what `release status` says."""
+    gh.on("run list", [])
+    monkeypatch.setattr(area.statedir, "root", lambda: rt.home)
+    (rt.home / "release-holds").mkdir(exist_ok=True)
+    (rt.home / "release-holds" / TOKEN).write_text("0.9.37")
+    (rt.home / "release.json").write_text(json.dumps({"version": "0.9.37", "merge_route": "reviewed-release-queue", "freeze_token": TOKEN, **state}))
+    gh.on("headRefOid", rows)
+    return doc(rt, area.ReleaseStatus, "release", "status")
+
+
+def pr_row(state="OPEN", number=707, head=PIN):
+    return {"number": number, "headRefOid": head, "state": state, "baseRefName": "main", "title": "chore(release): v0.9.37", "isCrossRepository": False}
+
+
+@pytest.mark.parametrize(("rows", "state", "expect"), [
+    (Result(1, "", "HTTP 502"), {}, "cannot read the release PR"),
+    ([], {"release_pr_opened": {"pr": 707, "head": PIN, "at": "2026-11-12T01:00:00Z"}}, "the recorded release PR pin has no matching open or merged PR"),
+    ([pr_row(number=0)], {}, "cannot read the release PR number or exact head"),
+    ([pr_row(state="MERGED")], {}, "the merged release PR has no exact candidate receipt"),
+    ([pr_row(), pr_row(number=708)], {}, "more than one release PR matches"),
+    ([pr_row(head="b" * 40)], {"release_pr_opened": {"pr": 707, "head": PIN, "at": "2026-11-12T01:00:00Z"}},
+     "the current PR or head differs from the recorded release PR pin"),
+])
+def test_reviewed_status_alone_names_what_it_cannot_establish(rt, gh, monkeypatch, rows, state, expect):
+    out, status = reviewed_only(rt, gh, monkeypatch, rows, **state)
+    assert out.exit_code == 0 and status.version == "0.9.37" and any(expect in blocker for blocker in status.blockers), status
+    assert status.next == "inspect the local release state before resuming" and gh.writes() == []
+
+
+def test_reviewed_status_without_a_pr_asks_for_the_intro(rt, gh, monkeypatch):
+    _, status = reviewed_only(rt, gh, monkeypatch, [])
+    assert status.next == 'sm release resume 0.9.37 --snapshot-acceptance --reviewed-queue --intro "what changed for users"' and not status.blockers
+
+
+def test_reviewed_status_follows_the_exact_run_of_the_open_pr(rt, gh, monkeypatch):
+    gh.on("actions/runs?", {"workflow_runs": []})
+    _, status = reviewed_only(rt, gh, monkeypatch, [pr_row()])
+    assert "candidate CI: no matching run verified" in status.lines and status.next == "sm why 707 to inspect candidate CI"
+    gh.on("actions/runs?", {"workflow_runs": [run_row(run_id=905, conclusion="success") | {"head_branch": "release/v0.9.37"}]})
+    _, green = reviewed_only(rt, gh, monkeypatch, [pr_row()])
+    assert green.candidate_ci == "success" and green.next == "sm release resume 0.9.37 --snapshot-acceptance --reviewed-queue"
+    assert "CI checkout (synthetic merge): not named by the run" in green.lines
+
+
+def test_reviewed_status_with_an_invalid_or_unreadable_receipt_says_so(rt, gh, monkeypatch):
+    from steuermaschine_heinzel.native.release_lib import runner
+
+    gh.on("run list", [])
+    monkeypatch.setattr(runner, "state", lambda: {"version": "x", "merge_route": "reviewed-release-queue"})
+    _, status = doc(rt, area.ReleaseStatus, "release", "status")
+    assert "local reviewed release state has no valid version" in status.lines
+
+    def unreadable():
+        raise runner.Stop("release receipt is unreadable")
+
+    monkeypatch.setattr(runner, "state", unreadable)
+    _, status = doc(rt, area.ReleaseStatus, "release", "status")
+    assert "local release state unknown: release receipt is unreadable" in status.lines
