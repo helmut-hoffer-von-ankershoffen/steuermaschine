@@ -318,7 +318,7 @@ def test_tool_map_status_comes_from_the_command_tree():
                     "old-area": "native", "old-half": "missing", "old-bare": "missing"}
     gaps = invoke(r, ["tools", "gaps"])
     assert gaps.exit_code == 1 and gaps.stdout.splitlines() == ["MISSING old-push: becomes `sm demo push`   owner: slice-x", "MISSING old-go: becomes `sm go`   owner: slice-y",
-                                                           "MISSING old-half: becomes `sm demo`   owner: slice-x", "MISSING old-bare: becomes `sm demo`   owner: slice-x",
+                                                           "MISSING old-half: becomes `sm demo` (1 of 2 commands)   owner: slice-x", "MISSING old-bare: becomes `sm demo`   owner: slice-x",
                                                            "4 missing, 3 native, 1 internal, 1 retired; 0 wrapped"]
     assert invoke(r, ["tools", "gaps", "--wrapped"]).stdout == "0\n"
     assert invoke(r, ["tools", "where", "old-list"]).stdout == "old-list -> sm demo list\n"

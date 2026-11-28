@@ -22,9 +22,21 @@ def status(row: ToolMapRow, paths: set[str]) -> str:
     return "native" if row.path in paths else "missing"
 
 
+def progress(row: ToolMapRow, paths: set[str]) -> tuple[int, int]:
+    """(ported, of): how many of the commands a row needs exist; (0, 0) for internal and retired rows."""
+    if row.kind in ("internal", "retired"):
+        return 0, 0
+    needed = row.requires or [row.path]
+    return sum(1 for r in needed if r in paths), len(needed)
+
+
 def resolve(rows: list[ToolMapRow], paths: set[str]) -> list[ToolMapRow]:
-    """Rows with their status and, for `also`, only the paths that exist."""
-    return [row.model_copy(update={"status": status(row, paths)}) for row in rows]
+    """Rows with their status and their per-command progress (`ported` of `of`)."""
+    out = []
+    for row in rows:
+        ported, of = progress(row, paths)
+        out.append(row.model_copy(update={"status": status(row, paths), "ported": ported, "of": of}))
+    return out
 
 
 def where(rows: list[ToolMapRow], name: str) -> ToolMapRow | None:
