@@ -317,3 +317,46 @@ def test_files_are_named_by_package_path_not_install_location(tmp_path):
         (tmp_path / root / "pkg" / "mod.py").write_text("")
     names = {_name(tmp_path / root / "pkg" / "mod.py", {"pkg": tmp_path / root / "pkg"}) for root in ("a-install/site-packages", "z-checkout/src")}
     assert names == {"pkg/mod.py"} and _name(tmp_path / "z-checkout/src/pkg/mod.py", {}) == "pkg/mod.py"  # outside the roots: by `__init__.py`
+
+
+def test_a_declared_injection_unit_reaches_gate_run_and_unrelated_edits_do_not():
+    """zccq: the plugin declares the anchor of what it injects (`sm_provided_units`); the digest of `gate run` then
+    covers lock.py and its lib, and a file outside them leaves it alone."""
+    from steuermaschine import native as native_mod
+    from steuermaschine.app import provided_units, undeclared_injections
+    from steuermaschine.commands import gate
+    from steuermaschine.reviewgraph import reach, reached_by
+    from steuermaschine_heinzel.native import lock
+
+    class Declares:
+        def provided_units(self, settings):
+            return [native_mod.unit("gate run", lock.policy)]
+
+    rt = Runtime(Project(name="p", plugin="none", root=Path(".")), None, {}, {}, fake_providers(extra={gate.POLICY: lock.policy}))
+    rt.plugin = Declares()
+    units = provided_units(rt)
+    assert [(u.path, u.fn) for u in units] == [("gate run", lock.policy)] and undeclared_injections(rt) == []
+    hits = reached_by(reach(units), ["plugins/heinzel/src/steuermaschine_heinzel/native/lock.py", "plugins/heinzel/src/steuermaschine_heinzel/native/go.py"])
+    assert hits == {"gate run": ["plugins/heinzel/src/steuermaschine_heinzel/native/lock.py"]}
+
+
+def test_an_injected_callable_without_a_declared_unit_is_a_lint_finding():
+    from steuermaschine.app import provided_units, undeclared_injections
+    from steuermaschine.commands import gate
+    from steuermaschine_heinzel.native import lock
+
+    rt = Runtime(Project(name="p", plugin="none", root=Path(".")), None, {}, {}, fake_providers(extra={gate.POLICY: lock.policy}))
+    assert undeclared_injections(rt) == [f"{gate.POLICY} -> gate run"]
+    assert [u.path for u in provided_units(rt)] == ["gate run"]  # still covered (inferred) until it is declared
+
+
+def test_the_heinzel_plugin_declares_every_injection():
+    from steuermaschine.app import undeclared_injections
+    from steuermaschine.plugins import stack_of
+    from steuermaschine_heinzel.plugin import plugin
+
+    stack = stack_of(plugin)
+    settings, _ = stack.validate({}, Path("."))
+    rt = Runtime(Project(name="p", plugin="heinzel", root=Path("."), plugins=["heinzel"]), stack, settings,
+                 _providers=stack.providers(settings, fake_providers()))
+    assert undeclared_injections(rt) == []

@@ -234,6 +234,9 @@ class Stack:
         return out
 
     # ------------------------------------------------------------------ go, alarms, tool map, lint
+    def provided_units(self, settings: Any) -> list[Any]:
+        return [u for part in self._collect("sm_provided_units", settings=settings) for u in part or []]
+
     def go_items(self, providers: Any, settings: Any) -> list[Any]:
         return [i for part in self._collect("sm_go_items", providers=providers, settings=settings) for i in part or []]
 

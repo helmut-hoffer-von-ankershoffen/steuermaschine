@@ -847,6 +847,8 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
             problems += [f"{row['path']}: {found}" for row in rows if (found := rule(row))]
         root = command_tree(rt)
         problems += listopts.findings(root, PROG)  # one parser for list options
+        problems += [f"provider extra {found}: injected into a core write command without a unit (declare it in sm_provided_units)"
+                     for found in (undeclared_injections(rt) if rt.project is not None else [])]
         if surface.of(natives(rt))[0] is not None:  # the `sm -h` contract of a declared surface replaces the root's five lines
             problems += surface.help_findings(root.help or "")
         emit(as_json, problems, problems or ["help contract: every command passes"], models.LintFindings)
@@ -914,13 +916,41 @@ def write_units(rt: Runtime) -> list[Any]:
     return [*core_units(), *writers, *pipelines, *provided_units(rt)]
 
 
-def provided_units(rt: Runtime) -> list[Any]:
-    """The code a plugin hands to a core write command at run time, which no import shows: the run lock's policy
-    (`gate.POLICY`, the commands `gate run` refuses) belongs to `gate run`, so a change to it reaches that path."""
+def injected_writes() -> dict[str, str]:
+    """`Providers.extra` key -> the core write command whose behaviour the injected callable decides."""
     from .commands import gate
 
-    factory = ((rt.providers.extra or {}) if rt.providers else {}).get(gate.POLICY)
-    return [native_mod.unit("gate run", factory)] if callable(factory) and getattr(factory, "__module__", None) else []
+    return {gate.POLICY: "gate run"}
+
+
+def _injected(rt: Runtime) -> list[tuple[str, str, Any]]:
+    extra = (rt.providers.extra or {}) if rt.providers else {}
+    return [(key, path, extra[key]) for key, path in injected_writes().items()
+            if callable(extra.get(key)) and getattr(extra[key], "__module__", None)]
+
+
+def _declared(rt: Runtime) -> list[Any]:
+    plugin = rt.plugin
+    return list(plugin.provided_units(rt.settings)) if plugin is not None and hasattr(plugin, "provided_units") else []
+
+
+def _covers(unit: Any, path: str, factory: Any) -> bool:
+    return bool(unit.path == path and getattr(unit.fn, "__module__", None) == getattr(factory, "__module__", ""))
+
+
+def provided_units(rt: Runtime) -> list[Any]:
+    """The code a plugin hands to a core write command at run time, which no import shows: the units it declares
+    (`sm_provided_units`, zccq), and for an injection it did not declare, the injected callable itself (so the run lock's
+    policy, `gate.POLICY`, stays part of `gate run` either way; `sm self lint` names the missing declaration)."""
+    declared = _declared(rt)
+    inferred = [native_mod.unit(path, factory) for _key, path, factory in _injected(rt) if not any(_covers(u, path, factory) for u in declared)]
+    return [*declared, *inferred]
+
+
+def undeclared_injections(rt: Runtime) -> list[str]:
+    """`KEY -> PATH` for every callable injected into a core write command without a declared unit."""
+    declared = _declared(rt)
+    return [f"{key} -> {path}" for key, path, factory in _injected(rt) if not any(_covers(u, path, factory) for u in declared)]
 
 
 GATE_CODE = ("bin/promote", "bin/rollback", "bin/check")  # the promote gate of this repository: promote, promote_lib.sh, promote_verdict.py

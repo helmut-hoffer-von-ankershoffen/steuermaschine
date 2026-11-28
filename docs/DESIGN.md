@@ -214,7 +214,7 @@ cause) for an unknown hook, a wrong signature or another `sm_api_version`.
 | Hook | Contributes |
 |---|---|
 | `sm_api_version` (required), `sm_settings` | identity; a pydantic model for the plugin's table `[<name>]` (unknown keys are an error) |
-| `sm_forge`, `sm_ci`, `sm_vcs`, ... (one per protocol of section 4), `sm_provider_extras` | providers; `base` has the core defaults |
+| `sm_forge`, `sm_ci`, `sm_vcs`, ... (one per protocol of section 4), `sm_provider_extras`, `sm_provided_units` | providers; `base` has the core defaults; the units of callables injected into core write commands (`unit("gate run", lock.policy)`: part of that path's review digest; `sm self lint` names an undeclared one) |
 | `sm_pipelines`, `sm_steps`, `sm_gates`, `sm_traps` | pipelines (`sm <subject> <verb>`), steps inserted into another plugin's pipeline, gates, trap texts |
 | `sm_step_run` (wrapper) | policy around EVERY step: a veto with a reason, an audit after it |
 | `sm_commands`, `sm_native`, `sm_native_paths` | a Typer app merged at the root (outside the `@native` contract: `sm tools gaps --wrapped` counts its commands); native commands (`@native`, read or write); paths where the engine command stays |
@@ -240,7 +240,7 @@ Only the listed plugins load; every other installed plugin is blocked. The core'
 
 | Kind | Hooks | Rule |
 |---|---|---|
-| collecting | `sm_pipelines`, `sm_gates`, `sm_traps`, `sm_steps`, `sm_commands`, `sm_native`, `sm_go_items`, `sm_go_report`, `sm_alarms`, `sm_tool_map`, `sm_help_lint_rules`, `sm_provider_extras`, settings tables | every plugin's result is used, base first; where results are keyed (pipeline id, gate name, trap key, command path, settings key, extras key) the later plugin's entry replaces the earlier one's |
+| collecting | `sm_pipelines`, `sm_gates`, `sm_traps`, `sm_steps`, `sm_commands`, `sm_native`, `sm_go_items`, `sm_go_report`, `sm_alarms`, `sm_tool_map`, `sm_help_lint_rules`, `sm_provider_extras`, `sm_provided_units`, settings tables | every plugin's result is used, base first; where results are keyed (pipeline id, gate name, trap key, command path, settings key, extras key) the later plugin's entry replaces the earlier one's |
 | provider | `sm_forge`, `sm_ci`, `sm_store`, ... (`firstresult`) | the outermost plugin that returns one provides it; inner plugins and the core default are not asked |
 | wrapper | `sm_step_run` | the outermost plugin's wrapper runs first and last, around every inner wrapper and the step |
 

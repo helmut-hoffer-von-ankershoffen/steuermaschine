@@ -154,7 +154,14 @@ class Specs:
 
     @hookspec
     def sm_provider_extras(self, settings: Any, base: Any) -> dict[str, Any]:
-        """Plugin-private objects, merged into `Providers.extra` (a later plugin's key replaces)."""
+        """Plugin-private objects, merged into `Providers.extra` (a later plugin's key replaces). A callable handed to a
+        core write command (`gate.POLICY` -> `gate run`) must also be declared in `sm_provided_units`."""
+
+    @hookspec
+    def sm_provided_units(self, settings: Any) -> list[Any]:
+        """The units of the code this plugin injects into core write commands through `sm_provider_extras`, as
+        `native.unit(PATH, ANCHOR)` (`unit("gate run", lock.policy)`): the review digest of PATH then covers ANCHOR's
+        module and its `<module>_lib`. `sm self lint` names an injected callable that has no declared unit."""
 
     # ------------------------------------------------------------------ wrapper around every step
     @hookspec(firstresult=True)

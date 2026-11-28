@@ -133,6 +133,15 @@ class Heinzel:
         return {gate.POLICY: lock.policy, doc.DOCUMENT: lambda: docs.default_document(settings), lim.DIRECTORY: settings.get("guards_lim_dir")}
 
     @hookimpl
+    def sm_provided_units(self, settings: Any) -> Any:
+        """zccq: the run lock policy handed to `gate run` is part of its review digest (lock.py and lock_lib)."""
+        from steuermaschine.native import unit
+
+        from .native import lock
+
+        return [unit("gate run", lock.policy)]
+
+    @hookimpl
     def sm_journal_migrate(self, providers: Any, settings: Any) -> Any:
         from . import state
         from .native import journal_view
