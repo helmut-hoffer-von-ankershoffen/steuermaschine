@@ -365,6 +365,24 @@ def test_pr_live_pushes_the_checked_sha_once_under_the_run_lock_opens_the_pr_and
     assert keys(rt) == ["801"]
 
 
+def test_pr_no_queue_pushes_opens_and_guards_the_pr_but_queues_nothing(rt, gh, worktree):
+    """Builders need "open the PR, do not merge" without relying on the review stop: `--no-queue` stops after the guard."""
+    live_pr(gh)
+    out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live", "--no-queue"])
+    assert out.exit_code == 0 and out.stdout.splitlines()[-3:] == ["head pr: guard 801 (--no-queue: the PR is not queued)", "PASS 801", "801"], out
+    assert keys(rt) == [] and len([c for c in gh.calls if "git push" in " ".join(c)]) == 1
+    assert not any(c[:3] == ["gh", "pr", "merge"] or "--auto" in c for c in gh.calls)
+
+
+def test_pr_no_queue_of_a_flagged_diff_is_needs_review_and_queues_nothing(rt, gh, worktree):
+    live_pr(gh)
+    gh.on("pr diff 801", WEAKER)
+    flagged = invoke(rt, ["--format", "json", "head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live", "--no-queue"])
+    result = doc(flagged)
+    assert flagged.exit_code == 2 and result.verdict == "needs_review" and "NEEDS_REVIEW 801" in result.lines and result.lines[-1] == "801"
+    assert keys(rt) == []
+
+
 def test_pr_body_changed_after_the_check_is_not_what_gh_reads(rt, gh, worktree):
     """gh used to re-read the user's file at create time; the file now changes during the push, gh gets the checked text."""
     live_pr(gh)

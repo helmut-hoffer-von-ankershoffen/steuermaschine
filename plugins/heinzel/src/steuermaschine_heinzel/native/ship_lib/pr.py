@@ -136,15 +136,29 @@ def resume_existing_pr(forge: Any, repo: str, branch: str, pending: dict[str, An
     return PullRequestDraft(state="exists", pr=PullRequest(state="open", number=number, url=str(pending.get("url") or "")))
 
 
+def guard_only(key: str, lines: list[str], say: Callable[[str], None], record: Callable[[str], None]) -> Done:
+    """The ship step without the queue (`--no-queue`): the diff guard's verdict on the open PR, recorded for a later ship."""
+    say(f"guard {key} (--no-queue: the PR is not queued)")
+    found = deps.captured(hzlib.load("diff_guard").main, key.split())
+    verdict = (found.stdout + found.stderr).rstrip("\n").splitlines()
+    passed = bool(verdict) and verdict[0].startswith("PASS")
+    lines.extend(verdict[:1] if passed else [f"NEEDS_REVIEW {key}", *verdict[:6]])
+    lines.append(key.split()[-1])
+    record("done" if passed else "needs_review")
+    return Done(0 if passed else 2, "".join(f"{line}\n" for line in lines))
+
+
 def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reason: str | None, *, commands, forge, live: bool, store: Store,
-            max_wait: int = 1800, critical: bool = False) -> Done:
+            max_wait: int = 1800, critical: bool = False, queue: bool = True) -> Done:
     """Run the route. `commands` is the core's process runner, `forge` the GitHub provider (`create_pr`, `.gh`).
 
     No text the user gave (title, body, branch name, commit subjects) and no text of an adopted PR is printed before
     the checks have passed, and a problem line names where a text is, never the text. The head is resolved once,
     before the checks; what is pushed is that commit (`SHA:refs/heads/BRANCH`), the PR body is the checked text
     (a private copy written after the check), and the PR is shipped only when it is this repository's, on that
-    branch, at that commit, into main. `critical`: the head is a declared focus head: its push goes ahead of the other fast checks. A release/* push is a full,
+    branch, at that commit, into main. `queue=False` (`--no-queue`): the diff guard runs and the PR stays out of the
+    queue (exit 0 PASS, 2 NEEDS_REVIEW); a later ship of the same head queues it.
+    `critical`: the head is a declared focus head: its push goes ahead of the other fast checks. A release/* push is a full,
     exclusive run under the load bars; every other push is a fast check (beside others, at any load)."""
     lines: list[str] = []
     worktree = Path(worktree).expanduser().resolve()
@@ -308,6 +322,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 lines.append(str(number))
                 pr_owned.save_pending(store, repo, branch, head, pending)
                 return Done(0, "".join(f"{line}\n" for line in lines))
+            if not queue:
+                return guard_only(repos.pr_key(repo, number), lines, say, lambda guard: pr_owned.save_pending(store, repo, branch, head, {**pending, "guard": guard}))
             say(f"ship {number}")
             shipped = deps.ship(repos.pr_key(repo, number), reason or "", head)
             lines.extend(shipped.stdout.splitlines())

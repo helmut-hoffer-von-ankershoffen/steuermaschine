@@ -123,6 +123,23 @@ def test_head_pr_flagged_by_the_diff_guard_is_open_but_not_queued(tmp_path):
     assert ctx.data["guard"] == "needs_review" and seen["body_file"] == body and seen["reason"] is None and seen["live"] is True
 
 
+def test_no_queue_opens_the_pr_and_stops_before_the_queue_with_exit_0(tmp_path):
+    gh = FakeGh().on("pr view 812", PR_VIEW)
+    rt = runtime(tmp_path, gh)
+    seen: dict[str, Any] = {}
+    common.OVERRIDE["head pr"] = lambda **kw: seen.update(kw) or HeadResult(action="pr", target=kw["bead"], verdict="done", lines=["PASS 812", "812"])
+    common.OVERRIDE["queue add"] = lambda **kw: pytest.fail("--no-queue must not queue")
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all", "no_queue": "yes"})
+    with native(rt):
+        assert head_admit.pr(ctx) == "PR #812 open, not queued"
+        with pytest.raises(Refuse, match="PR #812 is open and not queued") as stop:
+            head_admit.queue(ctx)
+    assert seen["no_queue"] is True and stop.value.code == 0 and stop.value.next_cmd == f"sm ship {tmp_path / 'wt'} --live"
+    common.OVERRIDE["head pr"] = lambda **kw: HeadResult(action="pr", target=kw["bead"], verdict="needs_review", lines=["NEEDS_REVIEW 812", "812"], exit=2)
+    with native(rt):
+        assert head_admit.pr(ctx) == "PR #812 open, not queued; the diff guard flagged it"
+
+
 def test_head_pr_needs_bead_and_title(tmp_path):
     rt = runtime(tmp_path)
     with native(rt), pytest.raises(Refuse, match="the input 'title' is missing"):

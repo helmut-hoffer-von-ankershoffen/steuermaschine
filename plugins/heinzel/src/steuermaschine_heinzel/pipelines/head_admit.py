@@ -36,6 +36,7 @@ INPUTS = {
     "title": "the PR title, at most 72 characters",
     "body_file": "a file with the PR body (default: `Bead BEAD.`)",
     "reviewed": "the written reason of an independent review, when the diff guard flagged the PR",
+    "no_queue": "non-empty: open the PR and stop before the queue (`sm ship --no-queue`); empty again queues it",
 }
 TRAPS = {
     "check": "Fix ALL findings in ONE commit: every correction is a new head and a new run of CI.",
@@ -172,7 +173,7 @@ def pr(ctx: Ctx) -> str:
     title = need(ctx, "title", "the PR title")
     body = ctx.inputs.get("body_file")
     done = run("head pr", bead=bead, title=title, body_file=Path(str(body)).expanduser() if body else None, reason=ctx.inputs.get("reviewed") or None,
-               worktree=Path(ctx.subject.facts["worktree"]), live=True)
+               worktree=Path(ctx.subject.facts["worktree"]), live=True, no_queue=bool(ctx.inputs.get("no_queue")))
     if done.verdict not in ("done", "needs_review"):
         if done.exit_code == 75:
             from steuermaschine.engine import Wait
@@ -186,6 +187,8 @@ def pr(ctx: Ctx) -> str:
     if not done.lines or not done.lines[-1].isdigit():
         raise Refuse("sm head pr did not report the confirmed PR number")
     ctx.data.update(guard=done.verdict, pr=int(done.lines[-1]))
+    if ctx.inputs.get("no_queue"):
+        return f"PR #{ctx.data['pr']} open, not queued" + ("" if done.verdict == "done" else "; the diff guard flagged it")
     return f"PR #{ctx.data['pr']} open" + (" and queued" if done.verdict == "done" else "; the diff guard flagged it")
 
 
@@ -206,6 +209,8 @@ def queue(ctx: Ctx) -> str:
     number = ctx.data.get("pr")
     if not number:
         raise Refuse("no PR is known for this head: the pr step did not record one", f"sm head admit {ctx.subject.facts['worktree']}")
+    if ctx.inputs.get("no_queue"):  # not a refusal of the head: the run stops here on purpose, exit 0
+        raise Refuse(f"PR #{number} is open and not queued (--no-queue)", f"sm ship {ctx.subject.facts['worktree']} --live", code=0)
     if ctx.data.get("guard") not in ("done", "needs_review") or not current_pr_matches(ctx, number):
         raise Refuse(f"PR #{number} is missing exact identity or diff guard evidence for this head", f"sm head admit {ctx.subject.facts['worktree']}")
     reviewed = ctx.inputs.get("reviewed")
