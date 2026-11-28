@@ -598,7 +598,7 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
     @self_.command("stats", context_settings=CTX, short_help="How the tool itself is used: calls, durations, refusals, gate time, top friction.", help=H(
         "How `sm` itself is used: calls, p50/p95 durations, refusals, reruns, flaky commands, gate time, top friction.",
         "Use at the start of each day to find what to improve in the tooling; a repeated refusal of one command is a signal that someone routes by hand.",
-        "nothing (read-only; it reads invocations.jsonl and gate-history.jsonl in the state directory; reports unchanged reruns and flaky candidates by tree SHA).",
+        "nothing (read-only; it reads invocations.jsonl in the state directory and the run lock's history file; reports unchanged reruns and flaky candidates by tree SHA).",
         f"{PROG} self stats --since 7d", "file a bead for each Top friction line"))
     def stats(since: str = typer.Option("1d", "--since", metavar="1d|7d|30d", help="The window to report: the last 1, 7 or 30 days."),
               calls: bool = typer.Option(False, "--calls", help="Calls per command over 30 days (or --since), every command listed; says whether the counts are trusted."),
@@ -613,7 +613,10 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
             counted = statsreport.calls(statsreport.read_calls(home / usagelog.CALLS), paths, 30 if since == "1d" else statsreport.WINDOWS[since])
             emit(as_json, counted.model_dump(), counted.render(), statsreport.CallsReport)
             return
-        report = statsreport.build(statsreport.read_lines(home / usagelog.FILE), statsreport.read_lines(home / "gate-history.jsonl"), since)
+        from .commands import gate as gate_commands  # the run lock's own history file, wherever the project's policy keeps it (bead cnk5)
+
+        history = gate_commands.history_file(rt)
+        report = statsreport.build(statsreport.read_lines(home / usagelog.FILE), statsreport.read_lines(history) if history else [], since)
         emit(as_json, report.model_dump(), report.render(), statsreport.StatsReport)
 
     @self_.command("gates", context_settings=CTX, short_help="The gates of this project and what each one means.", help=H(

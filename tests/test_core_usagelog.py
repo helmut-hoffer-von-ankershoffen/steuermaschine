@@ -152,3 +152,38 @@ def test_unchanged_reruns_and_flaky():
     assert [(f.command, f.tree, f.exits) for f in rep.flaky] == [("gate run", t1, [0, 1])]
     assert any("flaky" in f.bead for f in rep.friction)
     assert "Flaky candidates" in "\n".join(rep.render())
+
+
+def _history_row() -> str:
+    return json.dumps({"at": datetime.now(UTC).strftime(statsreport.STAMP), "waited_s": 7200, "ran_s": 3600, "exit": 1}) + "\n"
+
+
+def test_stats_reads_the_history_the_core_run_lock_writes(r, tmp_path):
+    """Bead cnk5: without a plugin policy the run lock writes <state>/gate/history.jsonl, so that is what stats reads."""
+    (tmp_path / "proj" / "gate").mkdir(parents=True)
+    (tmp_path / "proj" / "gate" / "history.jsonl").write_text(_history_row())
+    (tmp_path / "proj" / "gate-history.jsonl").write_text(_history_row() * 3)  # a file the core lock never writes
+    gate = json.loads(invoke(r, ["--format", "json", "self", "stats"]).stdout)["gate"]
+    assert gate["runs"] == 1 and gate["wait_hours"] == 2.0 and gate["failure_rate"] == 1.0
+
+
+def test_stats_reads_the_history_of_the_plugins_policy(tmp_path, monkeypatch):
+    from steuermaschine.commands import gate
+    from steuermaschine.hookspecs import hookimpl
+    from steuermaschine.runlock import Policy
+
+    history = tmp_path / "elsewhere" / "lock.jsonl"
+    history.parent.mkdir()
+    history.write_text(_history_row() * 2)
+
+    class Locks(Demo):
+        @hookimpl
+        def sm_provider_extras(self):
+            return {gate.POLICY: lambda settings, commands, clock, allow_full, cwd: Policy(directory=tmp_path, prefix="x", history=history)}
+
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(tmp_path))
+    stack = stack_of(Locks())
+    settings = Settings({"demo": {"colour": "blue"}})
+    rt = Runtime(Project(name="proj", plugin=stack.name, root=Path("."), plugins=stack.names, allow_unreviewed=True), stack,
+                 settings, _providers=stack.providers(settings, fake_providers()))
+    assert json.loads(invoke(rt, ["--format", "json", "self", "stats"]).stdout)["gate"]["runs"] == 2

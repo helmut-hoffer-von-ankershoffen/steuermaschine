@@ -66,6 +66,13 @@ def default_policy(home: Path) -> Policy:
     return Policy(directory=home / "gate", prefix="sm-gate", history=home / "gate" / "history.jsonl")
 
 
+def history_file(rt: Any) -> Path | None:
+    """Where this project's run lock writes its history (`sm self stats` reads it): the plugin's policy, else `default_policy`."""
+    factory: Callable[..., Policy] | None = (rt.providers.extra or {}).get(POLICY)
+    chosen = factory(rt.settings or {}, rt.providers.commands, rt.providers.clock, False, os.getcwd()) if factory else default_policy(Path(rt.project.home))
+    return chosen.history
+
+
 def with_tree_state(chosen: Policy, commands: Runner) -> Policy:
     """The policy with the rerun refusal on (a policy that brings its own `tree_state` keeps it)."""
     return chosen if chosen.tree_state is not None else replace(chosen, tree_state=git_tree_state(commands))
