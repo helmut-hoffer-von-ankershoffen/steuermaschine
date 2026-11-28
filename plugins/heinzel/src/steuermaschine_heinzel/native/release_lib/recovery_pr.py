@@ -14,12 +14,12 @@ QUERY = """query($owner:String!,$repo:String!,$branch:String!,$ref:String!,$pr:I
  old:pullRequest(number:$pr){number merged mergeCommit{oid} title headRefName baseRefName isCrossRepository}}}"""
 
 
-def local(work, version, old, base, head):
-    def git(*args):
+def local(work: str, version: str, old: str, base: str, head: str) -> None:
+    def git(*args: str) -> str:
         result = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
         if result.returncode:
             raise Refuse("cannot verify prepared release checkout")
-        return result.stdout.strip()
+        return str(result.stdout).strip()
 
     repo = hzlib.CORE
     origins = {f"https://github.com/{repo}", f"git@github.com:{repo}", f"ssh://git@github.com/{repo}"}
@@ -37,7 +37,7 @@ def local(work, version, old, base, head):
         raise Refuse("prepared project version differs from the recovery version")
 
 
-def remote(version, old, original_pr, base, head, pushed):
+def remote(version: str, old: str, original_pr: int, base: str, head: str, pushed: bool) -> None:
     branch = f"release/v{version}"
     owner, repo = hzlib.CORE.split("/")
     code, raw = hzlib.gh("api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"repo={repo}",
@@ -54,11 +54,12 @@ def remote(version, old, original_pr, base, head, pushed):
         raise Refuse("release PR history, open candidates, protected base or prepared branch differs from recovery")
 
 
-def open_candidate(work, version, tag_object, old, failed_run, original_pr, base, head, apply):
+def open_candidate(work: str, version: str, tag_object: str, old: str, failed_run: int, original_pr: int, base: str, head: str,
+                   apply: bool) -> int | None:
     if original_pr < 1 or any(not re.fullmatch(r"[0-9a-f]{40}", value) for value in (base, head)):
         raise Refuse("expected original PR, full corrected main and full release head")
 
-    def guard(pushed):
+    def guard(pushed: bool) -> None:
         local(work, version, old, base, head)
         recovery_preflight.verify(version, tag_object, old, failed_run)
         remote(version, old, original_pr, base, head, pushed)

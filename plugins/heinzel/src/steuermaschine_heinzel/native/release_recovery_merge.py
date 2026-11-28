@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import typer
 
@@ -23,7 +24,7 @@ class RecoveryMerge(Model):
     tree: str
     candidate_run: int
     merged: bool = False
-    waiver: dict | None = None
+    waiver: dict[str, Any] | None = None
 
     def render(self) -> list[str]:
         status = "Merged" if self.merged else "Verified for protected merge"
@@ -33,7 +34,7 @@ class RecoveryMerge(Model):
         return lines
 
 
-def verify(candidate: RecoveryMerge, tag_object: str, commit: str, failed_run: int, waiver: dict | None = None) -> bool:
+def verify(candidate: RecoveryMerge, tag_object: str, commit: str, failed_run: int, waiver: dict[str, Any] | None = None) -> bool:
     if (min(candidate.pr, candidate.candidate_run) < 1 or candidate.candidate_run == failed_run
             or any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (candidate.head, candidate.base, candidate.tree))):
         raise Refuse("expected exact recovery PR, head, base, tree and distinct positive candidate run")

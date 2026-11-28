@@ -1,5 +1,6 @@
 """Read-only observation of an unpublished tagged release. No observation authorizes a later write."""
 import re
+from typing import Any
 
 from steuermaschine.engine import Refuse
 
@@ -45,7 +46,8 @@ def failed_producer(commit: str, failed_run: int) -> None:
     # A protected-main push of the release commit always starts one release-tag run, and an operator dispatch on an
     # existing tag answers "Already tagged" without publishing. Those no-op runs are allowed beside the one producer:
     # each must be completed, never failed, and must not have run any Publish job.
-    producers, others = [], []
+    producers: list[Any] = []
+    others: list[Any] = []
     for row in rows:
         (producers if row["id"] == failed_run else others).append(row)
     if len(producers) != 1:
