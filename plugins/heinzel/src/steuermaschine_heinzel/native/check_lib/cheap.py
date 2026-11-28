@@ -28,6 +28,7 @@ step either runs or fails.
 """
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import re
@@ -38,6 +39,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from steuermaschine.preflight import FAIL, SKIP, Preflight, Step
 
@@ -47,6 +49,7 @@ from .budget import MAX_TEST_FILES, OverBudget, too_many
 STEPS = ("tree", "ruff", "types", "hook", "parity", "web", "docs", "standards", "tests", "bound")
 TIMED_OUT = 124  # the exit code of a command the run lock stopped at its time limit
 FAST_SECONDS = 150  # every command of a fast check is stopped after this long: about two minutes, and a little margin
+EXACT_PYTEST_BATCH_FILES = 6  # keep focused commands small enough for their individual time cap
 NO_SLOT = "a fast slot is free in a moment (`sm gate status` shows who holds them); run sm check again; do not bypass the run lock"
 # Runs in the worktree's own interpreter: Core's hook answers for the changed paths; this code only asks.
 PROBE = """
@@ -92,6 +95,7 @@ class Plan:
     web: list[tuple[str, list[str]]] = field(default_factory=list)  # (step name, argv) of the hook's web steps
     docs: list[tuple[str, list[str]]] = field(default_factory=list)
     guards: list[list[str]] = field(default_factory=list)
+    docs_in_guards: list[tuple[str, list[str]]] = field(default_factory=list)  # pending until the matching early guard passes
     web_files: list[str] = field(default_factory=list)
     docs_files: list[str] = field(default_factory=list)
     hook: str = ""  # why the hook's steps could not be read; "": they were
@@ -100,6 +104,8 @@ class Plan:
     named_web_tests: list[str] = field(default_factory=list)
     vitest_exact: bool = False
     web_deferred: bool = False
+    pytest_exact: bool = False
+    python_deferred: bool = False
     lanes: list[str] = field(default_factory=list)  # the e2e lanes the selector names: never run here
 
 
@@ -154,7 +160,8 @@ def hook_facts(c: head.Ctx, changed: list[str], vitest: list[str] | None) -> tup
     return found, ""
 
 
-def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list[str] | None = None, vitest_exact: bool = False) -> Plan:
+def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list[str] | None = None, vitest_exact: bool = False,
+         pytest_exact: bool = False) -> Plan:
     """Bind the selector's answer and the hook's answer for the head's changed paths."""
     changed = c.changed()
     full = bool(selection.get("full")) or selection.get("pytest") == ["ALL"]
@@ -184,7 +191,22 @@ def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list
             p.named_web_tests = list(picked or [])
             p.vitest_exact = vitest_exact
             p.web_deferred = whole_web or (vitest_exact and not set(vitest).issubset(web_tests))
+    p.pytest_exact = pytest_exact
     return p
+
+
+def share_docs_guards(p: Plan) -> None:
+    """Schedule an identical full-file docs tooling test once, at the guard. Both run in the same check environment."""
+    docs = []
+    for name, argv in p.docs:
+        if (len(argv) == 9 and argv[:3] == ["uv", "run", "pytest"]
+                and re.fullmatch(r"tests/unit/[\w/]+_test\.py", argv[3])
+                and name == f"tooling-{Path(argv[3]).stem}"
+                and argv[4:] == ["-n", "2", "-x", "-q", "--session-timeout=120"] and argv in p.guards):
+            p.docs_in_guards.append((name, argv))
+        else:
+            docs.append((name, argv))
+    p.docs = docs
 
 
 def narrow(c: Ctx, p: Plan) -> None:
@@ -214,28 +236,60 @@ def module_names(path: str) -> tuple[str, str]:
     return (parts[-1] if parts else "", ".".join(parts))
 
 
+def _named_owner(stem: str, name: str, package_init: bool) -> bool:
+    if not name:
+        return False
+    exact = stem in (f"test_{name}", f"{name}_test")
+    return exact if package_init else name in set(re.split(r"[_.]", stem)) or exact
+
+
 def owning_tests(c: Ctx, files: list[str]) -> list[str]:
     """The selected tests that directly own a changed source module: the test file is named for the module
     (`test_x.py`, `x_test.py`, `test_x_*.py`) or imports it by its dotted name. Empty when no test owns a change."""
-    owners = [module_names(f) for f in production(c)]
+    owners = [(module_names(path), Path(path).name == "__init__.py") for path in production(c)]
     found = []
     for test in files:
         stem = Path(test).stem
-        words = set(re.split(r"[_.]", stem))
         try:
             text = (c.wt / test).read_text(encoding="utf-8", errors="replace")
         except OSError:
             text = ""
-        named = any(name and (name in words or stem in (f"test_{name}", f"{name}_test")) for name, _ in owners)
-        imports = any(dotted and re.search(rf"(?<![\w.]){re.escape(dotted)}\b", text) for _, dotted in owners)
+        named = any(_named_owner(stem, name, package_init) for (name, _), package_init in owners)
+        imports = any(
+            dotted and (_imports_exact_package(text, dotted) if package_init else re.search(rf"(?<![\w.]){re.escape(dotted)}\b", text))
+            for (_, dotted), package_init in owners
+        )
         if named or imports:
             found.append(test)
     return found
 
 
+def _imports_exact_package(text: str, dotted: str) -> bool:
+    """A changed package initializer is owned by tests importing that package itself, not any descendant."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    parent, _, leaf = dotted.rpartition(".")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(alias.name == dotted for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module == dotted or (node.module == parent and any(alias.name == leaf for alias in node.names))):
+            return True
+    return False
+
+
 def production(c: Ctx) -> list[str]:
     """The Python files under src/ the head changes and keeps: what scoped coverage measures."""
     return [f for f in c.changed("src", filter_="d") if f.endswith(".py")]
+
+
+def changed_unit_tests(c: Ctx) -> list[str]:
+    """Changed pytest modules eligible for implicit local execution."""
+    return [
+        path for path in c.plan.changed if path.startswith("tests/unit/")
+        and (Path(path).match("test_*.py") or Path(path).match("*_test.py"))
+    ]
 
 
 def selected_tests(c: Ctx) -> list[str]:
@@ -244,7 +298,7 @@ def selected_tests(c: Ctx) -> list[str]:
     hook_words = {word for argv in hooks for word in argv}
     # A non-pytest command may mention a test as data. It does not own an explicitly requested pytest run.
     verified_hook_files = {file for argv in hooks for file in hook_pytest_files(c, argv)}
-    files = dict.fromkeys([*(c.plan.pytest or []), *c.plan.extra])
+    files = dict.fromkeys([*(c.plan.pytest or []), *c.plan.extra, *changed_unit_tests(c)])
     return [t for t in files if (t not in hook_words or (t in c.plan.extra and t not in verified_hook_files)) and (c.wt / t).exists()]
 
 
@@ -346,11 +400,12 @@ def run_named_pytest(c: Ctx, argv: list[str], expected: set[str]) -> tuple[int, 
         return rc, out
 
 
-def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str) -> None:
+def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str, *, own_evidence: bool = False) -> None:
+    """own_evidence: the caller collects and verifies its own pytest report, so no named-file report is added."""
     for name, argv in steps:
         if name == "web-tests" and c.plan.named_web_tests:
             rc, out = run_named_vitest(c, argv)
-        elif expected := hook_pytest_files(c, argv):
+        elif not own_evidence and (expected := hook_pytest_files(c, argv)):
             rc, out = run_named_pytest(c, argv, expected)
         else:
             rc, out = c.gate(argv, cwd=c.wt)
@@ -404,7 +459,8 @@ def hook_step(name: str, files: str, fix: str) -> Any:
         steps, touched = getattr(c.plan, name), getattr(c.plan, f"{name}_files")
         if c.plan.hook:
             return Step(name, SKIP, "not run: the hook did not answer (see the hook check)")
-        if not steps:
+        shared = [label for label, _ in c.plan.docs_in_guards] if name == "docs" else []
+        if not steps and not shared:
             s.detail = f"no {files} changed"
             return s
         run_steps(c, s, steps, fix)
@@ -413,12 +469,74 @@ def hook_step(name: str, files: str, fix: str) -> Any:
         if name == "web" and c.plan.web_deferred:
             c.ci.append("the whole Vitest suite")
             s.warn("PR CI must run the whole Vitest suite.")
-        s.detail = f"{len(touched)} changed {files}: {', '.join(n for n, _ in steps)} green" if s.status != FAIL else ""
+        if s.status != FAIL:
+            details = [f"{', '.join(n for n, _ in steps)} green"] if steps else []
+            if shared:
+                details.append(f"{', '.join(shared)} scheduled in tests")
+            s.detail = f"{len(touched)} changed {files}: {', '.join(details)}"
         if s.detail and name == "web" and c.plan.named_web_tests:
             s.detail += " (named Vitest files: " + ", ".join(c.plan.named_web_tests) + ")"
         return s
 
     return step
+
+
+def verify_exact_pytest(report: Path, expected: list[str]) -> None:
+    """Require a successful executed case in each requested file and no cases elsewhere."""
+    root = ElementTree.parse(report).getroot()
+    if root.tag != "testsuites":
+        raise ValueError("the pytest JUnit report has an unexpected root")
+    cases = root.findall("./testsuite/testcase")
+    actual, passed = set(), set()
+    for case in cases:
+        actual.add(case.get("file"))
+        if case.find("failure") is not None or case.find("error") is not None:
+            raise ValueError("a reported pytest case failed")
+        if case.find("skipped") is None:
+            passed.add(case.get("file"))
+    if actual != set(expected) or actual != passed:
+        raise ValueError("the pytest report must contain passing cases for exactly the requested files")
+
+
+def exact_pytest(c: Ctx, s: Step) -> Step:
+    files = c.plan.extra
+    automatic = set(c.plan.pytest or []) | set(changed_unit_tests(c))
+    c.plan.python_deferred = c.plan.full or c.plan.pytest is None or not automatic.issubset(files)
+    if c.plan.python_deferred:
+        c.ci.append("automatic Python test selection")
+        s.warn("the complete automatic Python test selection requires full hosted PR CI")
+    verified: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="sm-pytest-") as directory:
+        batches = (len(files) + EXACT_PYTEST_BATCH_FILES - 1) // EXACT_PYTEST_BATCH_FILES
+        for index in range(batches):
+            batch = files[index * len(files) // batches:(index + 1) * len(files) // batches]
+            report = Path(directory) / f"results-{index + 1}.xml"
+            argv = ["uv", "run", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider",
+                    "-o", "junit_family=xunit1", f"--junitxml={report}", "--", *batch]
+            label = f"exact pytest {index + 1} of {batches}"
+            try:
+                run_steps(c, s, [(label, argv)], "fix the failing tests before taking a check receipt", own_evidence=True)
+            except OverBudget:
+                if s.status == FAIL:
+                    break
+                raise
+            if s.status == FAIL:
+                break
+            try:
+                verify_exact_pytest(report, batch)
+            except (OSError, ValueError, ElementTree.ParseError) as error:
+                s.fail(f"invalid exact pytest evidence ({label}, {', '.join(batch)}): {error}",
+                       "run the named files and confirm that every file has a passing test")
+                break
+            verified.extend(batch)
+            if c.budget:
+                c.budget.ensure()
+    if c.plan.lanes:
+        s.warn(f"e2e lanes the selector names are not run here: {', '.join(c.plan.lanes)}")
+    s.data.update(tests=files, verified_files=verified, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=False)
+    if s.status != FAIL:
+        s.detail = f"{len(c.plan.guards)} early guard command(s), {len(files)} exact Python test file(s)"
+    return s
 
 
 def step_tests(c: Ctx) -> Step:
@@ -428,6 +546,8 @@ def step_tests(c: Ctx) -> Step:
         if Path(name).is_absolute() or name.startswith("-")
         or re.fullmatch(r"(?:test_.+|.+_test)\.py", Path(name).name) is None
         or not (c.wt / name).is_file() or not (c.wt / name).resolve().is_relative_to(c.wt.resolve())
+        or (c.plan.pytest_exact and (c.wt / name).resolve() != c.wt.resolve() / name)
+        or (c.plan.pytest_exact and Path(name).as_posix() != name)
     ]
     if missing:
         return s.fail(f"named Python test files are missing or outside the worktree: {', '.join(missing)}",
@@ -436,9 +556,14 @@ def step_tests(c: Ctx) -> Step:
         if tuple(argv) in c.passed_docs_guards:
             s.data.setdefault("guards_reused_from_docs", []).append(argv)
             continue
+        failures = len(s.failures)
         run_steps(c, s, [("the hook's early guard", argv)], "fix the code, never the test: the push hook runs these guards before anything else")
+        if len(s.failures) == failures:
+            c.plan.docs_in_guards = [entry for entry in c.plan.docs_in_guards if entry[1] != argv]
     if c.plan.error:
         s.fail(c.plan.error, "run it by hand in the worktree and fix the cause; the tests of a change are never guessed")
+    if c.plan.pytest_exact:
+        return exact_pytest(c, s)
     whole = c.plan.pytest is None
     files = selected_tests(c)
     if not files and (src := production(c)):  # no coverage is measured here, but a src/ change with no test still never passes
@@ -466,10 +591,11 @@ def step_tests(c: Ctx) -> Step:
             c.ci.append(f"{len(files)} selected test files")
             s.warn(f"no receipt: {c.unrun}")
         else:
-            files_run = [file for file in files if file in owned or file in c.plan.extra]
+            retained = owned.union(c.plan.extra, changed_unit_tests(c))
+            files_run = [file for file in files if file in retained]
             rest = [f for f in files if f not in files_run]
             c.ci.append(f"{len(rest)} of {len(files)} selected test files")
-            s.warn(f"{why}: {len(files_run)} owning or explicitly named tests run here, {len(rest)} are left to PR CI")
+            s.warn(f"{why}: {len(files_run)} owning, changed or explicitly named tests run here, {len(rest)} are left to PR CI")
     explicit = set(c.plan.extra)
     named = [file for file in files_run if file in explicit]
     remaining = [file for file in files_run if file not in explicit]
@@ -582,6 +708,8 @@ def guarded(name: str, run: Any) -> Any:
         except OverBudget as stop:
             c.deferred = stop.reason
         c.ci.append(f"{name}")
+        if name == "tests":
+            c.ci.extend(f"docs/{label} ({shlex.join(argv)})" for label, argv in c.plan.docs_in_guards)
         return Step(name, SKIP, f"deferred to CI: {c.deferred}")
 
     return step
