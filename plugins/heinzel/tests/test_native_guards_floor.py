@@ -189,11 +189,35 @@ def test_sm_guard_git_applies_the_same_floor(monkeypatch, tmp_path):
         assert invoke(g.runtime_of(tmp_path), ["guard", "git"]).exit_code == code, command
 
 
+STASH_REFUSED = ["git stash", "git stash push -u -m tag", "git stash pop", "git stash apply stash@{0}", "git stash save x", "git stash drop",
+                 "git -C /w stash", "cd /w && git stash -u", "env GIT_DIR=x git stash pop", "bash -c 'git stash'", "git -c a=b stash clear"]
+STASH_ALLOWED = ["git stash list", "git stash show -p stash@{0}", "git -C /w stash list", "grep 'git stash' notes.md", "echo git stash",
+                 "git status", "git log --grep stash"]
+
+
+@pytest.mark.parametrize("command", STASH_REFUSED)
+def test_refuses_git_stash_writes_and_names_the_wip_commit(command):
+    """cwjn: the stash stack is shared by every linked worktree; two builders swapped uncommitted work through it."""
+    why = guard_floor.refusal(command)
+    assert why == guard_floor.STASH_BLOCKED and "Commit the work in progress on your own branch" in why
+
+
+@pytest.mark.parametrize("command", STASH_ALLOWED)
+def test_stash_reads_and_mentions_are_allowed(command):
+    assert guard_floor.refusal(command) is None
+
+
+def test_the_hook_refuses_git_stash():
+    done = hook("git stash push -m x")
+    assert done.returncode == 2 and "Blocked: no git stash" in done.stderr
+
+
 def test_the_floor_is_standard_library_only_and_names_no_old_tool_in_its_texts():
     text = Path(guard_floor.__file__).read_text()
     imports = {line.split()[1].split(".")[0] for line in text.splitlines() if line.startswith(("import ", "from "))}
     assert imports <= {"__future__", "os", "pathlib", "re", "shlex"}, imports
-    for message in (guard_floor.GIT_BLOCKED, guard_floor.OLD_TOOL_BLOCKED, guard_floor.MAKE_PR_BLOCKED, guard_floor.DISPATCH_BLOCKED, guard_floor.SWITCH_BLOCKED):
+    for message in (guard_floor.GIT_BLOCKED, guard_floor.OLD_TOOL_BLOCKED, guard_floor.MAKE_PR_BLOCKED, guard_floor.STASH_BLOCKED,
+                    guard_floor.DISPATCH_BLOCKED, guard_floor.SWITCH_BLOCKED):
         assert "hz-" not in message
 
 
