@@ -1107,3 +1107,26 @@ def test_only_a_web_tests_step_without_test_files_is_the_whole_suite():
     assert not cheap.whole_vitest("web-tests", split("web exec vitest run src/a.test.ts"))
     assert not cheap.whole_vitest("web-tests", split("web exec vitest run ./src/b.spec.tsx"))
     assert not cheap.whole_vitest("web-lint", split("web exec biome ci ."))
+
+
+@pytest.mark.parametrize("option", ["--vitest-exact", "--pytest-exact"])
+def test_the_exact_selections_are_core_only_and_refuse_before_any_plugin_check(core, rt, option):  # noqa: F811
+    (core / ".git").touch()
+    machine = checkout(core).on("remote get-url origin", "https://github.com/example/heinzel-plugins.git")
+    done = invoke(rt(machine), ["check", str(core), option])
+    assert done.exit_code == 2 and f"{option} applies to Core checks" in done.stderr and not machine.ran("screenshots-check")
+
+
+@pytest.mark.parametrize("full_option", ["--allow-full", "--full"])
+def test_pytest_exact_is_not_a_full_run(core, rt, full_option):  # noqa: F811
+    machine = checkout(core)
+    done = invoke(rt(machine), ["check", str(core), "--pytest-exact", full_option])
+    assert done.exit_code == 2 and "--pytest-exact cannot be combined" in done.stderr and machine.calls == []
+
+
+@pytest.mark.parametrize(("selection", "why"), [({"python": "x"}, "must be lists of test paths"), ({}, "--pytest-exact requires --sel")])
+def test_pytest_exact_needs_a_python_list(core, rt, tmp_path, selection, why):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps(selection))
+    done = invoke(rt(checkout(core)), ["check", str(core), "--sel", str(sel), "--pytest-exact"])
+    assert done.exit_code == 2 and why in done.stderr
