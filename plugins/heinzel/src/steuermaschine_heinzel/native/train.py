@@ -305,6 +305,43 @@ def release_train_clear(version: str = typer.Argument(..., metavar="X.Y.Z", help
     return TrainCleared(version=version, cleared=cleared, exit=code, lines=lines)
 
 
+class TrainUnblocked(Model):
+    """A train blocked after its tag, reset to the phase it was blocked in (backup and audit note)."""
+
+    version: str = ""
+    unblocked: bool
+    exit: int
+    lines: list[str] = []
+
+    def render(self) -> list[str]:
+        return self.lines
+
+    @property
+    def exit_code(self) -> int:
+        return self.exit
+
+
+@native("release train unblock", writes=True, replaces=("hz-train",), help=H(
+    "Reset a train blocked AFTER its tag to the phase it was blocked in, attempts zero, so that the next tick resumes it.",
+    "Use when a tagged release stopped as blocked (three failed attempts past the tag) and the cause is fixed: never edit vX.Y.Z.json by hand.",
+    "copies the version's state file to vX.Y.Z.json.bak-UTC, rewrites it (phase, attempts 0, an `unblocked` audit entry) and writes a note.",
+    "sm release train unblock 0.9.33 --reason \"compose fixed by #812\"", "sm daemon train --dry-run   (what the next tick would do)",
+    "Refused (exit 1, nothing written): no blocked train of that version; its runner holds the version lock; no tag vX.Y.Z (a\n"
+    "candidate before its tag is cleared: sm release train clear); a NOT ACCEPTED verdict (final: fix forward, release the next\n"
+    "version); a block only the owner can lift (credentials, trusted publisher, permissions). Runs under the train lock."))
+def release_train_unblock(version: str = typer.Argument(..., metavar="X.Y.Z", help="The blocked train (required)."),
+                          reason: str = typer.Option(..., "--reason", metavar="TEXT", help="Why the block is resolved; goes into the audit note.")
+                          ) -> TrainUnblocked:
+    if not VERSION.fullmatch(version):
+        raise Refuse(f"{version!r} is not a version X.Y.Z", "sm release train unblock --help", code=2)
+    if not reason.strip():
+        raise Refuse("--reason must name why the block is resolved", "sm release train unblock --help", code=2)
+    module = train()
+    code, lines = capture(lambda: module.locked("unblock", set(), version, reason), module.STATE_DIR)
+    done = any(line.startswith(f"train v{version} unblocked to phase ") for line in lines)
+    return TrainUnblocked(version=version, unblocked=done, exit=code, lines=lines)
+
+
 # ----------------------------------------------------------------------------- the N+1 batch, the candidate table
 class TrainNext(Model):
     """The N+1 batch at the cut: merged since the cut, queued PRs and whether they are green on current main,
