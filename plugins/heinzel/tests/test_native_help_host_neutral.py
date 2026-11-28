@@ -15,3 +15,8 @@ def test_help_names_no_agent_host_or_model(tmp_path, path):
     out = invoke(app_runtime(tmp_path), [*path, "-h"])
     assert out.exit_code == 0, out
     assert not MODEL_OR_HOST.search(out.stdout), MODEL_OR_HOST.findall(out.stdout)
+
+
+def test_the_reworded_help_keeps_the_help_contract(tmp_path):
+    out = invoke(app_runtime(tmp_path), ["self", "lint"]).stdout
+    assert not [line for line in out.splitlines() if line.startswith(("sm guard git:", "sm guard heavy:", "sm work refill:"))], out
