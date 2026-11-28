@@ -12,7 +12,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -623,7 +623,8 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         home = rt.project.home
         if calls:
             paths = {r["path"].removeprefix(PROG).strip(): r["hidden"] for r in helpdoc.tree(command_tree(rt), PROG) if not r["group"]}
-            counted = statsreport.calls(statsreport.read_calls(home / usagelog.CALLS), paths, 30 if since == "1d" else statsreport.WINDOWS[since])
+            counted = statsreport.calls(statsreport.read_calls(home / usagelog.CALLS), paths, 30 if since == "1d" else statsreport.WINDOWS[since],
+                                        same=surface_names(rt, paths))
             emit(as_json, counted.model_dump(), counted.render(), statsreport.CallsReport)
             return
         from .commands import gate as gate_commands  # the run lock's own history file, wherever the project's policy keeps it (bead cnk5)
@@ -816,6 +817,20 @@ def promoted_commit() -> str:
     pointer = native_mod._release()
     name = Path(pointer).name if pointer else ""
     return name if len(name) >= 7 and all(c in "0123456789abcdef" for c in name) else ""
+
+
+def surface_names(rt: Runtime, paths: Iterable[str]) -> dict[str, str]:
+    """Another name -> the command it is: the target of a verb -> the verb's path, an old name -> the command its new name
+    runs (the longest leading words of the new name that are a command; fixed arguments are not part of it)."""
+    _, verbs, renames, _ = surface.of(natives(rt))
+    known = set(paths)
+    same = {v.target: v.path for v in verbs if v.target != v.path}
+    for r in renames:
+        words = r.new.split()
+        target = next((" ".join(words[:n]) for n in range(len(words), 0, -1) if " ".join(words[:n]) in known), "")
+        if target and target != r.old:
+            same[r.old] = target
+    return same
 
 
 def _declared_writes(rt: Runtime) -> dict[str, bool]:
