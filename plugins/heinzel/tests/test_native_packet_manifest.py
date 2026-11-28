@@ -207,6 +207,11 @@ def test_declared_selection_that_leaves_out_a_selected_file_is_refused(core, tmp
     assert m.selector_asks_more(asked, {"python": ["tests/unit/b_test.py"], "web": ["web/ALL"]}, policy) == [("browser", "tests/e2e/web_ui_test.py")]
     # R2 (the reviewer's probe): one node id does not stand for the whole named file
     assert ("python", "tests/unit/b_test.py") in m.selector_asks_more(asked, {"python": ["tests/unit/b_test.py::test_x"]}, policy)
+    # S19 (5x2v): the files of the cli and supervised e2e lanes are asked too, under their own lane
+    lanes = {**asked, "e2e_lanes": ["web-1", "cli", "supervised"],
+             "lane_files": {"web-1": ["tests/e2e/web_ui_test.py"], "cli": ["tests/e2e/cli_test.py"], "supervised": ["tests/e2e/sup_test.py"]}}
+    assert m.selector_asks_more(lanes, {"python": ["tests/unit/b_test.py"], "web": ["web/ALL"], "browser": ["tests/e2e/web_ui_test.py"]}, policy) == [
+        ("cli", "tests/e2e/cli_test.py"), ("supervised", "tests/e2e/sup_test.py")]
     selection.write_text(json.dumps({"python": ["tests/unit/a_test.py::test_one", "tests/unit/b_test.py"]}))
     assert generate(core, "--selection", str(selection))[0] == 1
     assert "python tests/unit/a_test.py" in capsys.readouterr().err

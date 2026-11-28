@@ -455,9 +455,8 @@ def selector_asks_more(result: dict[str, Any], selection: dict[str, list[str]], 
     rest of the tests that read the changed code."""
     asks = [(lane, t) for lane, key in (("python", "pytest"), ("web", "vitest"))
             for t in result.get(key, []) if t != "ALL" and not t.endswith("/")]  # the lanes derive_selection maps to
-    for lane in result.get("e2e_lanes", []):
-        if lane in BROWSER_LANES:
-            asks += [("browser", t) for t in result.get("lane_files", {}).get(lane, [])]
+    for lane in result.get("e2e_lanes", []):  # browser lanes map to "browser"; cli, supervised and any other lane ask under its own name
+        asks += [("browser" if lane in BROWSER_LANES else lane, t) for t in result.get("lane_files", {}).get(lane, [])]
 
     def covered(lane: str, test: str) -> bool:
         chosen = selection.get(lane, [])
