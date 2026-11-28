@@ -211,6 +211,8 @@ def test_models():
     assert r.suggest_model(b("a", "Audio popup chips")) == "Sonnet"
     assert r.suggest_model(b("a", "Onboarding design")) == "Fable"
     assert r.suggest_model(b("a", "x", ["flaky"])) == "Opus"
+    # ljnfi: the START lines name the agent tier, never a model
+    assert [r.suggest_tier(b("a", t)) for t in ("Fix docs typo", "Audio popup chips", "Update safety", "Onboarding design")] == ["small", "standard", "strong", "strong"]
 
 
 def test_slots_and_load():
@@ -247,7 +249,7 @@ def test_refill_command_counts_slots_names_dead_owners_and_start_lines(tmp_path)
     rt = app_runtime(tmp_path, c, refill_test_load=3.0)
     out = invoke(rt, ["work", "refill"]).stdout.splitlines()
     assert out[0] == "2 in progress, 10 free slots, 2 ready, load 3"
-    assert out[1].startswith("DEAD x28 idle 240 min -> resume a1a821f217b36c21e or restart: stale work") and out[2] == "START new P1 Haiku: Fix docs typo" and len(out) == 3
+    assert out[1].startswith("DEAD x28 idle 240 min -> resume a1a821f217b36c21e or restart: stale work") and out[2] == "START new P1 small: Fix docs typo" and len(out) == 3
     doc = refill.Refill.model_validate(json.loads(invoke(app_runtime(tmp_path, c, refill_test_load=30.0), ["--format", "json", "work", "refill"]).stdout))
     assert doc.free_slots == 0 and doc.start == []
     c.on(["bd", "ready"], ok("[not json"))

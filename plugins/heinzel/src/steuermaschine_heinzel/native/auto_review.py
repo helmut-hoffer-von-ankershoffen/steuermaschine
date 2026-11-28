@@ -263,7 +263,7 @@ def review_argv(settings: AutoReviewSettings, model: str, prompt: str) -> list[s
             k: AgentTier(**v).model_dump() for k, v in DEFAULT_TIERS.items()}:
         return [*settings.review_agent_command, "--model", model, "--permission-mode", PERMISSION_MODE, NO_MCP, "--tools", NO_TOOLS,
                 f"--disallowedTools={DENIED_TOOLS}", "--", prompt]
-    return agent_argv(tiers, "strong", prompt, model=model)
+    return agent_argv(tiers, "strong", prompt, model=model, paid_allowed=settings.agent_paid_allowed)
 
 
 def run_review(rt: Any, out: Dispatched, settings: AutoReviewSettings, full: str, number: int) -> Dispatched:

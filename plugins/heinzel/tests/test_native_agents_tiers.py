@@ -48,3 +48,19 @@ def test_live_review_runs_on_the_configured_strong_tier(gated, tmp_path):  # noq
     assert out.exit_code == 0, out.stdout + out.stderr
     run = next(c for c in gh.calls if c[0] == "codex")
     assert run[:4] == ["codex", "exec", "-m", "opus"] and run[-1].startswith("Independent review of PR #5")
+
+
+def test_a_paid_tier_runs_only_while_the_paid_switch_is_on():
+    tiers = {"strong": agents.AgentTier(command=["claude", "-p", "--", "{prompt}"], model="opus", paid=True)}
+    with pytest.raises(agents.TierError, match=r"paid.*agent_paid_allowed"):
+        agents.agent_argv(tiers, "strong", "x")
+    assert agents.agent_argv(tiers, "strong", "x", paid_allowed=True)[-1] == "x"
+    assert agents.AgentTiersSettings().agent_paid_allowed is False
+
+
+def test_the_review_refuses_a_paid_strong_tier_while_the_switch_is_off():
+    settings = area.AutoReviewSettings(agent_tiers={"strong": {"command": ["claude", "-p", "--", "{prompt}"], "model": "opus", "paid": True}})
+    with pytest.raises(agents.TierError):
+        area.review_argv(settings, "opus", "p")
+    on = settings.model_copy(update={"agent_paid_allowed": True})
+    assert area.review_argv(on, "opus", "p")[-1] == "p"

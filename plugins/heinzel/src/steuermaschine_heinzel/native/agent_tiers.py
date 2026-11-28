@@ -2,8 +2,8 @@
 name a tier, never a model or a vendor's flags. A template element may be `{prompt}` (exactly one element, the whole
 element: the prompt is passed as one argument and never expanded) and may contain `{model}`.
 
-Today: the headless review runs on `strong` (auto_review.review_argv). Builders and refill move to `standard` in the
-next release; `paid` is recorded but not yet enforced (the paid switch is `sm review paid`, bead 5urgh).
+The headless review runs on `strong` (auto_review.review_argv); refill's START lines name the tier a bead needs. A tier
+with `paid: true` runs only while `agent_paid_allowed` is on (off by default: paid agents stay off until switched on).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ class TierError(ValueError):
 class AgentTier(BaseModel):
     command: list[str] = Field(..., description="The argv template; exactly one element is {prompt}; {model} is replaced by the model.")
     model: str = Field("", description="The model this tier runs, put where the template says {model}.")
-    paid: bool = Field(False, description="Runs only while the paid switch is on (not enforced yet).")
+    paid: bool = Field(False, description="Runs only while agent_paid_allowed is on.")
 
     @field_validator("command")
     @classmethod
@@ -48,6 +48,7 @@ class AgentTiersSettings(BaseModel):
     agent_tiers: dict[str, AgentTier] = Field({k: AgentTier(**v) for k, v in DEFAULT_TIERS.items()},
                                               description="small | standard | strong -> {command, model, paid}: the call of an agent of that tier. "
                                                           "The review runs on strong.")
+    agent_paid_allowed: bool = Field(False, description="The paid switch: a tier with paid = true runs only while this is on; off, its call is refused.")
 
     @field_validator("agent_tiers")
     @classmethod
@@ -57,10 +58,13 @@ class AgentTiersSettings(BaseModel):
         return tiers
 
 
-def agent_argv(tiers: Mapping[str, AgentTier], tier: str, prompt: str, model: str | None = None) -> list[str]:
-    """The argv of one call of `tier` with `prompt`; `model` overrides the tier's model (the reviewer of another family)."""
+def agent_argv(tiers: Mapping[str, AgentTier], tier: str, prompt: str, model: str | None = None, paid_allowed: bool = False) -> list[str]:
+    """The argv of one call of `tier` with `prompt`; `model` overrides the tier's model (the reviewer of another family).
+    A paid tier is refused unless `paid_allowed` (the setting agent_paid_allowed)."""
     found = tiers.get(tier)
     if found is None:
         raise TierError(f"no agent tier '{tier}' is configured (setting agent_tiers: {', '.join(TIERS)})")
+    if found.paid and not paid_allowed:
+        raise TierError(f"agent tier '{tier}' is paid and the paid switch agent_paid_allowed is off; nothing was started")
     chosen = model or found.model
     return [prompt if part == PROMPT else part.replace(MODEL, chosen) for part in found.command]
