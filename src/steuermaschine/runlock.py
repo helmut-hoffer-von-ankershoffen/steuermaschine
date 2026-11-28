@@ -95,15 +95,17 @@ def bad_reason(reason: str) -> str:
 
 
 def failure_class(argv: Sequence[str], code: int) -> str:
-    """The class of a failed run, from the command and its exit code; empty for success. Exit 2 and 4 are usage errors.
+    """The class of a failed run, from the command and its exit code; empty for success. Exit 2 (not of make or pytest) and 4 are usage errors.
     One of: infra-timeout, usage, lint, type, test, other."""
     if code == 0:
         return ""
     if code in (TIMED_OUT, 137, 143, -9, -15):
         return "infra-timeout"
-    if code in (2, 4, 126, 127):  # argparse and pytest usage errors, not a command found
-        return "usage"
     text = " ".join(argv)
+    # exit 2 of make (a failed target) and of pytest (collection errors, interrupted) is a failure of the tree
+    tree_two = code == 2 and bool(re.search(r"(^|[\s/])(g?make|pytest)(\s|$)", text))
+    if code in (2, 4, 126, 127) and not tree_two:  # argparse and pytest usage errors, not a command found
+        return "usage"
     for name, pattern in (("lint", r"\b(ruff|typos|eslint|biome|lint)\b"), ("type", r"\b(mypy|pyright|tsc)\b"),
                           ("test", r"\b(pytest|vitest|playwright|jest|check)\b")):
         if re.search(pattern, text):
@@ -740,6 +742,9 @@ class RunLock:
                 for number in range(self.fast_cap()):
                     handle = _try_lock(self.p.fast_slot_file(number))
                     if handle is not None:
+                        if self.exclusive_held():  # an exclusive run started between the probe and this slot: it keeps the machine
+                            handle.close()
+                            break
                         return handle, ""
             why = self._why_fast_waits(request)
             if why != noted:
@@ -808,6 +813,9 @@ class RunLock:
                             break
                         handle = _try_lock(self.p.slot_file(number))
                         if handle is not None:
+                            if self.exclusive_held():  # an exclusive run started between the probe and this slot: it keeps the machine
+                                handle.close()
+                                break
                             return handle, ""
                 waited = self.clock.now() - start
                 why = self._why_waiting(request)

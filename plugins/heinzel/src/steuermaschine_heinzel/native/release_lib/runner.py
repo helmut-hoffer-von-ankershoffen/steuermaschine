@@ -2228,6 +2228,13 @@ def archive_dropped(version: str, stamp: str) -> Path:
         waiver = waiver_path()
         if pending_waiver(version) is not None:
             os.replace(waiver, target.with_suffix(".waiver.json"))
+        memo = receipt.with_name("release-main-gate.json")  # a recut of this version judges main again
+        try:
+            remembered = json.loads(memo.read_text())
+        except (OSError, ValueError):
+            remembered = None
+        if isinstance(remembered, dict) and remembered.get("version") == version:
+            os.replace(memo, target.with_suffix(".main-gate.json"))
         receipt.unlink()
         fsync_dir(receipt.parent)
     except OSError as exc:

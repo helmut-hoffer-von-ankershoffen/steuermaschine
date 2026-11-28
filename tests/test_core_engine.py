@@ -328,3 +328,22 @@ def test_every_report_has_the_go_fields(field):
     p = fake_providers()
     pl, _ = make(p)
     assert field in engine(p).advance(pl, "/wt", Options()).as_json()
+
+
+def test_a_stop_after_the_last_external_step_is_checked_by_its_digest_again():
+    """heinzel-management-vnwg: a done external step keeps the stops before it, not the ones after it."""
+    p = fake_providers()
+    pl, _calls = make(p)
+    second = {"digest": "e" * 64}
+    pl.steps.insert(3, ReviewStop("final", lambda ctx: (second["digest"], "Review the final bytes.")))
+    e = engine(p)
+    e.advance(pl, "/wt", Options())
+    approve(p)
+    e.advance(pl, "/wt", Options(approved=DIGEST, live=True))
+    p.store.put_receipt("verdicts", second["digest"], {"digest": second["digest"], "verdict": "approve", "reviewer": "reviewer-1", "notes": ""})
+    r = e.advance(pl, "/wt", Options(approved=second["digest"], live=True))
+    assert r.status == "waiting" and external_calls(p) == [("tag", "t")]
+    second["digest"] = "f" * 64
+    r = e.advance(pl, "/wt", Options(live=True))
+    assert r.status == "review" and r.review["sha256"] == "f" * 64
+    assert any("the verdict is void" in line for line in r.log) and not any("review: verdict is void" in line for line in r.log)

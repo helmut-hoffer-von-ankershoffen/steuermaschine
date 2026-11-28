@@ -60,7 +60,7 @@ OLD_PATH = re.compile(r"(^|/)(hz-[a-z][a-z0-9-]*|hz_[a-z0-9_]+\.py)$")
 OLD_NAME = re.compile(r"^hz-[a-z][a-z0-9-]*$")
 READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep", "rg", "wc", "diff", "cmp", "git", "ls", "file", "stat",
            "bat", "vim", "vi", "nano", "code", "open", "echo", "printf", "cd", "pushd", "readlink", "realpath", "which", "type", "find",
-           "cp", "mv", "rm", "ln", "chmod", "touch", "shasum", "sha256sum", "md5", "jq", "sort", "uniq", "tee", "test", "["}
+           "cp", "mv", "rm", "ln", "chmod", "touch", "mkdir", "rmdir", "shasum", "sha256sum", "md5", "jq", "sort", "uniq", "tee", "test", "["}
 WRAPPERS = {"env", "exec", "nohup", "time", "nice", "command", "builtin", "sudo", "xargs", "caffeinate", "timeout", "gtimeout"}
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")

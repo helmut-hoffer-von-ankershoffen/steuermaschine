@@ -237,3 +237,16 @@ def test_help_texts_name_the_candidate_gate(tmp_path):
     train = subprocess.run([sys.executable, "-c", "import sys; from steuermaschine_heinzel.native.train_lib import train; sys.exit(train.main(sys.argv[1:]))", "--help"], capture_output=True, text=True, timeout=30, env=env)
     assert train.returncode == 0 and "the CANDIDATE is the gate" in train.stdout and "never cancelled" in train.stdout
     assert '"--candidate-gate"' in (TOOLS.parent / "train_lib" / "train.py").read_text()
+
+
+def test_a_dropped_release_takes_its_main_gate_memo_along(rel, home):
+    """heinzel-management-fqjo: a recut after `sm release drop` judges main again instead of adopting the old pass."""
+    memo = statedir.root() / "release-main-gate.json"
+    memo.write_text(json.dumps({"version": "0.9.29", "kind": "known"}))
+    rel.global_receipt().write_text(json.dumps({"version": "0.9.29"}))
+    target = rel.archive_dropped("0.9.29", "20261128T000000Z")
+    assert not memo.exists() and json.loads(target.with_suffix(".main-gate.json").read_text())["version"] == "0.9.29"
+    memo.write_text(json.dumps({"version": "0.9.30", "kind": "known"}))
+    rel.global_receipt().write_text(json.dumps({"version": "0.9.29"}))
+    rel.archive_dropped("0.9.29", "20261128T000001Z")
+    assert json.loads(memo.read_text())["version"] == "0.9.30"  # another version's pass stays
