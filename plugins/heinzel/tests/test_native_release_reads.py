@@ -430,3 +430,36 @@ def test_status_reads_the_freeze_from_the_queue_source_not_only_the_gate_hold(rt
     text = invoke(rt, ["release", "status"]).stdout
     assert "freeze: ON (release hold: merges wait)" in text and "freeze: off" not in text
     assert "freeze on" in invoke(rt, ["release", "status", "--line"]).stdout
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_reviewed_status_shows_review_pending_and_both_shas(rt, gh, monkeypatch, approved):
+    """53h44: an exact candidate without an approving verdict says `review pending: DIGEST`; the synthetic checkout SHA
+    from the CI run's name and the candidate head are two labelled lines. Read-only."""
+    from dataclasses import asdict
+
+    from steuermaschine import verdicts
+    from steuermaschine_heinzel.native.release_lib import exact_queue
+
+    monkeypatch.setattr(area.statedir, "root", lambda: rt.home)
+    token, head, merge = "d" * 32, "a" * 40, "e" * 40
+    (rt.home / "release-holds").mkdir()
+    (rt.home / "release-holds" / token).write_text("0.9.36")
+    (rt.home / "release.json").write_text(json.dumps({"version": "0.9.36", "merge_route": "reviewed-release-queue", "freeze_token": token}))
+    exact = exact_queue.Candidate("0.9.36", token, 705, head, "b" * 40, "c" * 40, 903)
+    records = rt.providers.store
+    records.put_receipt(exact_queue.KIND, f"0.9.36.{token}", asdict(exact))
+    verdicts.register(records, exact.digest, exact_queue.KIND, author="builder")
+    if approved:
+        verdicts.record_head_verdict(records, exact.digest, head, {"digest": exact.digest, "reviewer": "other", "model": "m", "verdict": "approve"})
+    gh.on("headRefOid", [{"number": 705, "headRefOid": head, "state": "OPEN", "baseRefName": "main",
+                          "title": "chore(release): v0.9.36", "isCrossRepository": False}])
+    gh.on("actions/runs/903", run_row(run_id=903, status="in_progress", conclusion="") | {"head_branch": "release/v0.9.36", "name": f"CI {merge}"})
+    monkeypatch.setattr(exact_queue, "store", lambda: records)
+
+    out, status = doc(rt, area.ReleaseStatus, "release", "status")
+    assert out.exit_code == 0, out
+    assert f"candidate head: {head}" in status.lines and f"CI checkout (synthetic merge): {merge}" in status.lines
+    pending = [line for line in status.lines if line.startswith("review pending:")]
+    assert pending == ([] if approved else [f"review pending: {exact.digest} ({exact.review_command()})"])
+    assert gh.writes() == []

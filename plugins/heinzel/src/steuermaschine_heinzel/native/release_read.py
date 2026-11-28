@@ -235,6 +235,20 @@ def reviewed_resume_status(version: str | None, status: ReleaseStatus, *, line: 
     return local
 
 
+def _review_pending(candidate: Candidate) -> str:
+    """53h44: "review pending: DIGEST (command)" while the exact candidate has no independent approving verdict; "" once
+    it has one. Read-only: the same check the merge applies (`approve_required`), nothing is recorded."""
+    from steuermaschine.engine import Refuse
+
+    from .release_lib import exact_queue
+
+    try:
+        exact_queue.approve_required(candidate)
+    except (Refuse, exact_queue.ExactReleaseError):
+        return f"review pending: {candidate.digest} ({candidate.review_command()})"
+    return ""
+
+
 def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate | None,
                         pin: tuple[int, str] | None, resume: str) -> None:
     """Read the current release PR and CI, never substituting a run from an older head."""
@@ -269,6 +283,10 @@ def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate
         raise runner.Stop("the current PR or head differs from the recorded release PR pin")
     local.pull_request = number
     local.lines.append(f"PR #{number} {pr['state'].lower()} at {head}")
+    if candidate:
+        local.lines.append(f"candidate head: {head}")
+        if pending := _review_pending(candidate):
+            local.lines.append(pending)
     if pr["state"] == "MERGED":
         if not candidate:
             raise runner.Stop("the merged release PR has no exact candidate receipt")
@@ -289,6 +307,8 @@ def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate
         return
     local.candidate_ci = run.conclusion or run.status
     local.lines.append(f"candidate CI run {run.id} attempt {run.attempt}: {local.candidate_ci}")
+    merge = re.fullmatch(r"CI ([a-f0-9]{40})", run.workflow)
+    local.lines.append(f"CI checkout (synthetic merge): {merge.group(1) if merge else 'not named by the run'}")
     if run.status == "completed" and (run.conclusion != "success" or run.attempt != 1):
         jobs = hub.jobs(run.id)
         local.blockers.append(f"candidate CI run {run.id} did not pass on attempt 1")
