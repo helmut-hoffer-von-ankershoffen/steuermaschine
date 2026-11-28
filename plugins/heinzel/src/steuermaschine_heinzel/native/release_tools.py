@@ -70,22 +70,22 @@ def main_sha(gh: Gh, repo: str) -> str:
     return value
 
 
-def find_run(gh: Gh, repo: str, sha: str, since: float, clock: Any, seconds: float = FIND_SECONDS) -> str:
-    """The one dispatch run of WORKFLOW on main for `sha` created at or after `since` (epoch seconds)."""
+def find_run(gh: Gh, repo: str, sha: str, since: float, clock: Any, seconds: float = FIND_SECONDS, workflow: str = WORKFLOW) -> str:
+    """The one dispatch run of `workflow` on main for `sha` created at or after `since` (epoch seconds)."""
     waited = 0.0
     while True:
-        runs, why = gh.try_json(["run", "list", "-R", repo, "--workflow", WORKFLOW, "--branch", "main", "--event", "workflow_dispatch",
+        runs, why = gh.try_json(["run", "list", "-R", repo, "--workflow", workflow, "--branch", "main", "--event", "workflow_dispatch",
                                  "--limit", "20", "--json", "databaseId,headSha,createdAt,status,conclusion"])
         if not isinstance(runs, list):
-            raise Stop(f"cannot list the runs of {WORKFLOW}: {why}")
+            raise Stop(f"cannot list the runs of {workflow}: {why}")
         ours = [r for r in runs if r.get("headSha") == sha and _epoch(str(r.get("createdAt") or "")) >= since - 5]
         if len(ours) > 1:
-            raise Stop(f"{len(ours)} runs of {WORKFLOW} on {sha[:12]} since the dispatch: which is ours is not known; "
+            raise Stop(f"{len(ours)} runs of {workflow} on {sha[:12]} since the dispatch: which is ours is not known; "
                        f"verify one with --run ID")
         if ours:
             return str(ours[0]["databaseId"])
         if waited >= seconds:
-            raise Stop(f"no run of {WORKFLOW} on {sha[:12]} appeared within {seconds:.0f}s of the dispatch")
+            raise Stop(f"no run of {workflow} on {sha[:12]} appeared within {seconds:.0f}s of the dispatch")
         clock.sleep(POLL_SECONDS)
         waited += POLL_SECONDS
 
@@ -99,7 +99,7 @@ def _epoch(stamp: str) -> float:
         return 0.0
 
 
-def wait_run(gh: Gh, repo: str, run_id: str, clock: Any, seconds: float) -> dict[str, Any]:
+def wait_run(gh: Gh, repo: str, run_id: str, clock: Any, seconds: float, again: str = "sm release tools VERSION --run {run}") -> dict[str, Any]:
     waited = 0.0
     while True:
         run, why = gh.try_json(["run", "view", run_id, "-R", repo, "--json", "status,conclusion,headSha,workflowName,event,headBranch"])
@@ -108,7 +108,7 @@ def wait_run(gh: Gh, repo: str, run_id: str, clock: Any, seconds: float) -> dict
         if run.get("status") == "completed":
             return run
         if waited >= seconds:
-            raise Stop(f"run {run_id} has not completed after {seconds / 60:.0f} min: sm release tools VERSION --run {run_id} follows it again")
+            raise Stop(f"run {run_id} has not completed after {seconds / 60:.0f} min: {again.format(run=run_id)} follows it again")
         clock.sleep(POLL_SECONDS)
         waited += POLL_SECONDS
 

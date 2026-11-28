@@ -36,6 +36,7 @@ from .go import world
 from .queue_lib import edge, hzlib
 from .release_lib.binding import moved
 from .release_lib.names import translate
+from .release_lib.tag_plugin import TagRelease
 
 EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 STEP = re.compile(r"^ok {3}(?P<name>.+?)(?P<already> \(already\))?$")
@@ -399,7 +400,23 @@ def release_replace_compose(
 def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plugin, with or without the `heinzel-` prefix."),
                    timeout: int | None = typer.Option(None, "--timeout", metavar="MINUTES", help="Minutes to wait for PyPI (default 120)."),
                    redispatch: bool = typer.Option(False, "--redispatch", help="Dispatch the release (CI did not publish it), or again after the recorded run completed without it "
-                                                   "(or an older sm left only a dispatch time).")) -> ReleaseRun:
+                                                   "(or an older sm left only a dispatch time)."),
+                   live: bool = typer.Option(False, "--live", help="A plugin released by tag (setting release_repos): dispatch its release.yml, or follow the "
+                                             "recorded run, check its release PR and, after the merge, the tag and the GitHub release."),
+                   new: bool = typer.Option(False, "--new", help="A plugin released by tag: start the next release after the recorded one was released.")) -> ReleaseRun | TagRelease:
+    from . import release_tools
+    from .release_lib import tag_plugin
+
+    rt = runtime()
+    if (tagged := tag_plugin.entry(rt.settings, name)) is not None:
+        if redispatch:
+            raise Refuse(f"{name} is released by tag ({tagged.repo}): --redispatch is for plugins of the plugins repository", f"sm release plugin {name} --live", code=2)
+        try:
+            return tag_plugin.release(rt, name.removeprefix("heinzel-"), tagged, live is True, float(timeout or 120), new is True)
+        except release_tools.Stop as stop:
+            raise Refuse(f"{name}: {stop}", f"sm release plugin {name} --live") from None
+    if live or new:
+        raise Refuse(f"{name} is released through the plugins repository: --live and --new are for plugins released by tag", f"sm release plugin {name}", code=2)
     module = runner()
     code, lines, errors = run(module, ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else []), *(["--redispatch"] if redispatch else [])])
     return outcome(module, "plugin", "", code, lines, errors)
