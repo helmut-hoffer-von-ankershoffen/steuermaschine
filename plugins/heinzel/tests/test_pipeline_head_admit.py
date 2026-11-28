@@ -406,5 +406,5 @@ def test_a_head_of_a_dropped_release_is_never_shipped(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dropped_release, "dropped_heads", lambda _root: {HEAD: dropped_release.DroppedRelease("0.9.40", 7)})
     (tmp_path / "wt").mkdir()
-    with pytest.raises(Refuse, match="Dropped release v0.9.40"):
+    with pytest.raises(Refuse, match=r"Dropped release v0\.9\.40"):
         head_admit.identify(fake_providers(vcs=FakeVcs(head=HEAD, branch=BRANCH, base=MAIN)), {}, str(tmp_path / "wt"))
