@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from pydantic import Field
@@ -90,19 +91,25 @@ def queue_checkpoint(
     return _call("checkpoint", ["checkpoint", "--pr", str(pr), "--run", str(run), "--core-repo", str(core_repo), *(["--apply"] if apply else [])])
 
 @native("queue main-capacity", writes=True, help=H(
-    "Verify a macOS runner capacity failure and optionally dispatch the full macOS main lane.",
-    "Use for the exact original split-main pair before a replacement exists.",
-    "Without --dispatch, reads evidence only. With --dispatch, records one intent and requests lane=macos on main.",
+    "Verify a macOS runner capacity failure and optionally dispatch fresh main CI.",
+    "Use for an exact original split-main pair or a scheduled full run before a replacement exists.",
+    "Without --dispatch, reads evidence only. With --dispatch, records one intent and requests the macos or all lane on main.",
     "sm queue main-capacity --head SHA --push-run RUN --macos-run RUN --dispatch", "sm queue why",
+    "Use --scheduled-run RUN instead of the split pair to dispatch lane=all. "
     "A replay only reads back the recorded run. An ambiguous response never sends another request. Queue and release "
     "admission still use their existing rules."))
 def queue_main_capacity(
     head: str = typer.Option(..., "--head", help="Exact current main commit."),
-    push_run: int = typer.Option(..., "--push-run", min=1, help="Original Linux push run."),
-    macos_run: int = typer.Option(..., "--macos-run", min=1, help="Original coalesced macOS dispatch."),
-    dispatch: bool = typer.Option(False, "--dispatch", help="Send one official full macOS dispatch."),
+    push_run: Annotated[int | None, typer.Option("--push-run", min=1, help="Original Linux push run.")] = None,
+    macos_run: Annotated[int | None, typer.Option("--macos-run", min=1, help="Original coalesced macOS dispatch.")] = None,
+    dispatch: Annotated[bool, typer.Option("--dispatch", help="Send one official replacement dispatch.")] = False,
+    scheduled_run: Annotated[int | None, typer.Option("--scheduled-run", min=1, help="Original failed scheduled full main run.")] = None,
 ) -> QueueMain:
+    split_pair = push_run is not None and macos_run is not None
+    if (scheduled_run is None and not split_pair) or (scheduled_run is not None and (push_run is not None or macos_run is not None)):
+        raise Refuse("supply --scheduled-run or both --push-run and --macos-run", "sm queue main-capacity --help", code=2)
     rt = runtime()
+    lane = "all" if scheduled_run is not None else "macos"
 
     def authorize() -> None:
         if hzlib.merge_frozen() or queue_hold.current(rt):
@@ -112,20 +119,30 @@ def queue_main_capacity(
         return hzlib.ghj(
             "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
             f"repos/{hzlib.CORE}/actions/workflows/{workflow}/dispatches", "-f", "ref=main",
-            "-f", "inputs[lane]=macos", default=None,
+            "-f", f"inputs[lane]={lane}", default=None,
         )
 
     try:
+        args = {"api": main_checkpoint.get, "read_log": main_capacity.read_aggregate_log}
+        dispatch_args = {**args, "now": lambda: datetime.fromtimestamp(rt.providers.clock.now(), UTC),
+                         "authorize": authorize, "post": post}
+        if scheduled_run is not None:
+            original = f"scheduled main run {scheduled_run}"
+            if dispatch:
+                found = main_capacity_recovery.dispatch_scheduled(rt.providers.store, head, scheduled_run, **dispatch_args)
+            else:
+                proof = main_capacity_recovery.assess_scheduled(head, scheduled_run, **args)
+        else:
+            assert push_run is not None and macos_run is not None
+            original = f"macOS run {macos_run}"
+            if dispatch:
+                found = main_capacity_recovery.dispatch(rt.providers.store, head, push_run, macos_run, **dispatch_args)
+            else:
+                proof = main_capacity_recovery.assess(head, push_run, macos_run, **args)
         if not dispatch:
-            proof = main_capacity_recovery.assess(head, push_run, macos_run, api=main_checkpoint.get,
-                                                  read_log=main_capacity.read_aggregate_log)
-            return QueueMain(action="main-capacity", lines=[f"Capacity-only original macOS run {macos_run}."],
+            return QueueMain(action="main-capacity", lines=[f"Capacity-only original {original}."],
                              proof={"head": head, "jobs": list(proof.jobs), "inventory_sha256": proof.inventory_sha256})
-        found = main_capacity_recovery.dispatch(
-            rt.providers.store, head, push_run, macos_run, api=main_checkpoint.get,
-            read_log=main_capacity.read_aggregate_log, now=lambda: datetime.fromtimestamp(rt.providers.clock.now(), UTC),
-            authorize=authorize, post=post,
-        )
-        return QueueMain(action="main-capacity", proof=found, lines=[f"Bound full macOS replacement run {found['run']} ({found['status']}): {found['url']}"])
+        scope = "main CI" if scheduled_run is not None else "macOS"
+        return QueueMain(action="main-capacity", proof=found, lines=[f"Bound full {scope} replacement run {found['run']} ({found['status']}): {found['url']}"])
     except (ValueError, OSError, KeyError, TypeError) as error:
         raise Refuse(f"main capacity recovery refused: {error}", "sm queue why") from None
