@@ -13,6 +13,7 @@ import io
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import typer
 from pydantic import Field
@@ -29,9 +30,13 @@ from .release_lib import ios
 from .release_lib.binding import assets_cache, captured, conf, core_repo, moved, release_dir, required_core_checkout, train_state_dir
 from .release_lib.names import translate, translated
 
+if TYPE_CHECKING:
+    from .release_lib.exact_queue import Candidate
+
 FIRST_ATTEMPT_RULE = ("first-attempt rule: only attempt 1 of the full candidate run counts; a rerun never makes a candidate green "
                       "(a green attempt 2 is evidence for one owner waiver of a KNOWN job, nothing else)")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+REVIEWED_PHASE = "reviewed queue"
 
 
 def github() -> GitHub:
@@ -104,10 +109,16 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
     from .release_ci import chain_status
 
     chain = chain_status(github().gh)
-    running = any(" in_progress" in text or " queued" in text or " waiting" in text for text in chain[:1])
     ios_dir = statedir.dashboard_dir(conf())
     tests = "; ".join(filter(None, [ios.summary(ios.latest_receipt(ios_dir)), ios.superseded_line(ios_dir)]))
+    running = any(" in_progress" in text or " queued" in text or " waiting" in text for text in chain[:1])
     if not summary.get("active"):
+        fallback = ReleaseStatus(active=running, ci_chain=chain, ios=tests)
+        if reviewed := reviewed_resume_status(None, fallback):
+            if line:
+                details = [text for text in reviewed.lines if text not in chain and text != tests]
+                reviewed.lines = ["; ".join(details)]
+            return reviewed
         if line:
             return ReleaseStatus(active=running, ci_chain=chain, ios=tests, lines=chain[:1] if running else [])
         return ReleaseStatus(active=running, ci_chain=chain, ios=tests, lines=[status.render(summary), *chain, *filter(None, [tests])])
@@ -119,11 +130,163 @@ def release_status(line: bool = typer.Option(False, "--line", help="One line for
                  f"#{summary['acc_attempt']}, freeze {'on' if summary['frozen'] else 'off'}; {text}"]
     else:
         lines = [*translated(status.render(summary).splitlines()), *filter(None, [tests])]
-    return ReleaseStatus(active=True, ios=tests, version=str(summary["version"]), pull_request=summary["pr"], phase=str(summary["phase"] or ""),
-                         age_minutes=summary["age_min"], candidate_ci=str(summary["ci"] or ""), acceptance=str(summary["acc"] or ""),
-                         acceptance_attempt=summary["acc_attempt"], checks=CheckCounts(**summary["checks"]) if summary["checks"] else None,
-                         frozen=bool(summary["frozen"]), blockers=translated(summary["blockers"]), next=text, ci_chain=chain,
-                         lines=lines if line else [*lines, *chain])
+    train_status = ReleaseStatus(active=True, ios=tests, version=str(summary["version"]), pull_request=summary["pr"], phase=str(summary["phase"] or ""),
+                                 age_minutes=summary["age_min"], candidate_ci=str(summary["ci"] or ""), acceptance=str(summary["acc"] or ""),
+                                 acceptance_attempt=summary["acc_attempt"], checks=CheckCounts(**summary["checks"]) if summary["checks"] else None,
+                                 frozen=bool(summary["frozen"]), blockers=translated(summary["blockers"]), next=text, ci_chain=chain,
+                                 lines=lines if line else [*lines, *chain])
+    return reviewed_resume_status(None, train_status, line=line) or train_status
+
+
+def _reconcile_train(train: ReleaseStatus, line: bool, *, exact: ReleaseStatus | None = None,
+                     blockers: list[str]) -> ReleaseStatus:
+    inspection = "inspect and reconcile the active train and reviewed release receipt"
+    # Keep earlier failures visible without presenting the branch-wide result as exact-head CI.
+    prior_failures = [f"train reported: {reason}" for reason in train.blockers]
+    if train.checks and train.checks.fail:
+        prior_failures.append(f"train reported {train.checks.fail} failed PR checks")
+    next_step = inspection
+    candidate_ci = "failure" if train.candidate_ci == "failure" else "unknown"
+    if exact:
+        candidate_ci = exact.candidate_ci
+        if not prior_failures or not exact.next.startswith("sm release resume "):
+            next_step = exact.next
+    pr = f" PR #{train.pull_request}" if train.pull_request is not None else ""
+    evidence = [f"RELEASE v{train.version}{pr}", *(exact.lines if exact else [f"candidate CI: {candidate_ci}"]),
+                *(f"BLOCKED  {reason}" for reason in [*prior_failures, *blockers]), f"NEXT     {next_step}"]
+    return train.model_copy(update={
+        "candidate_ci": candidate_ci, "checks": exact.checks if exact else train.checks,
+        "blockers": [*prior_failures, *blockers], "next": next_step,
+        "lines": ["; ".join(evidence)] if line else [*evidence, *train.ci_chain, *filter(None, [train.ios])],
+    })
+
+
+def reviewed_resume_status(version: str | None, status: ReleaseStatus, *, line: bool = False) -> ReleaseStatus | None:
+    """Read the local reviewed route and preserve a known active train."""
+    from .release_lib import exact_queue, runner
+
+    try:
+        data = runner.state()
+    except runner.Stop as error:
+        warning = f"local release state unknown: {error}"
+        if status.version:
+            return _reconcile_train(status, line, blockers=[warning])
+        return status.model_copy(update={"lines": [warning, *status.ci_chain, *filter(None, [status.ios])]})
+    active_version = data.get("version")
+    if data.get("merge_route") != exact_queue.MODE or data.get("finished") or (version is not None and active_version != version):
+        return None
+    if not isinstance(active_version, str) or not VERSION.fullmatch(active_version):
+        if status.version:
+            return _reconcile_train(status, line, blockers=["local reviewed release state has no valid version"])
+        return status.model_copy(update={"lines": ["local reviewed release state has no valid version", *status.ci_chain]})
+    if status.version and status.version != active_version:
+        warning = f"local reviewed release v{active_version} conflicts with active train v{status.version}"
+        return _reconcile_train(status, line, blockers=[warning])
+    version = active_version
+
+    local = ReleaseStatus(active=True, version=version, phase=REVIEWED_PHASE, ci_chain=status.ci_chain, ios=status.ios)
+    local.lines = [f"v{version}: local reviewed release queue (sm release resume)"]
+    resume = f"sm release resume {version} --snapshot-acceptance --reviewed-queue"
+    pinned = False
+    try:
+        events = runner.hold_events(data)
+        if data.get("drop") is not None or data.get("drop_attempt") is not None:
+            raise runner.Stop("release drop is recorded; reconcile the drop before resuming")
+        if events and events[-1]["action"] in ("pause", "pause-request"):
+            local.lines.append(f"release hold: {events[-1]['action']}")
+            local.next = resume
+        else:
+            token = data.get("freeze_token")
+            candidate = exact_queue.read_candidate(version, token) if isinstance(token, str) else None
+            opened = runner.recorded_release_pr(data)
+            pin = (opened, data["release_pr_opened"]["head"]) if opened is not None else None
+            if candidate and pin and pin != (candidate.pr, candidate.head):
+                raise runner.Stop("the recorded release PR pin and exact candidate disagree")
+            pinned = candidate is not None or pin is not None
+            local.frozen = runner.owned_hold_exists(version) if token is not None else False
+            local.lines.append(f"release-owned hold: {'present' if local.frozen else 'absent'}")
+            if not local.frozen:
+                local.next = "inspect the release receipt and hold before resuming"
+            _reviewed_pr_status(version, local, candidate, pin, resume)
+    except (runner.Stop, exact_queue.ExactReleaseError) as error:
+        local.blockers.append(str(error))
+        local.next = "inspect the local release state before resuming"
+    if status.version:
+        if local.pull_request is not None and status.pull_request is not None and local.pull_request != status.pull_request:
+            warning = f"local reviewed PR #{local.pull_request} conflicts with active train PR #{status.pull_request}"
+            return _reconcile_train(status, line, blockers=[warning])
+        if pinned and local.frozen and local.pull_request == status.pull_request and local.candidate_ci:
+            return _reconcile_train(status, line, exact=local, blockers=local.blockers)
+        blockers = local.blockers or ["the reviewed receipt does not establish exact CI for the active train"]
+        return _reconcile_train(status, line, blockers=blockers)
+    local.lines.extend([*(f"BLOCKED  {reason}" for reason in local.blockers), f"NEXT     {local.next}", *local.ci_chain, *filter(None, [local.ios])])
+    return local
+
+
+def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate | None,
+                        pin: tuple[int, str] | None, resume: str) -> None:
+    """Read the current release PR and CI, never substituting a run from an older head."""
+    from .release_lib import exact_queue, runner
+
+    hub = github()
+    branch = f"release/v{version}"
+    rows, problem = hub.gh.try_json(["pr", "list", "-R", core_repo(), "--head", branch, "--state", "all",
+                                     "--json", "number,state,headRefOid,baseRefName,title,isCrossRepository", "-L", "20"])
+    if problem or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise runner.Stop(f"cannot read the release PR{': ' + problem if problem else ''}")
+    matches = [row for row in rows if row.get("isCrossRepository") is False
+               and row.get("baseRefName") == "main" and row.get("title") == f"chore(release): v{version}"]
+    opened = [row for row in matches if row.get("state") == "OPEN"]
+    current = opened or [row for row in matches if row.get("state") == "MERGED"]
+    if len(current) > 1:
+        raise runner.Stop("more than one release PR matches")
+    if not current:
+        if candidate:
+            raise runner.Stop("the recorded exact candidate has no matching open or merged PR")
+        if pin:
+            raise runner.Stop("the recorded release PR pin has no matching open or merged PR")
+        local.next = local.next or f'{resume} --intro "what changed for users"'
+        return
+    pr = current[0]
+    number, head = pr.get("number"), pr.get("headRefOid")
+    if type(number) is not int or number <= 0 or not isinstance(head, str) or not exact_queue.SHA.fullmatch(head):
+        raise runner.Stop("cannot read the release PR number or exact head")
+    if candidate and (candidate.pr, candidate.head) != (number, head):
+        raise runner.Stop("the current PR or head differs from the recorded exact candidate")
+    if pin and pin != (number, head):
+        raise runner.Stop("the current PR or head differs from the recorded release PR pin")
+    local.pull_request = number
+    local.lines.append(f"PR #{number} {pr['state'].lower()} at {head}")
+    if pr["state"] == "MERGED":
+        if not candidate:
+            raise runner.Stop("the merged release PR has no exact candidate receipt")
+        local.next = resume
+        return
+
+    listed = hub.runs(commit=head, branch=branch, limit=30) if not candidate else None
+    if listed and is_unknown(listed.state):
+        raise runner.Stop(f"candidate CI {listed.state}")
+    runs = listed.runs if listed else [hub.run(str(candidate.run))]
+    # REST may give the CI run's dynamic name, which includes the tested merge SHA.
+    run = next((run for run in sorted(runs, key=lambda row: row.created, reverse=True)
+                if run.head == head and run.branch == branch and run.event == "pull_request"
+                and re.fullmatch(r"CI(?: [a-f0-9]{40})?", run.workflow)), None)
+    if not run:
+        local.lines.append("candidate CI: no matching run verified")
+        local.next = local.next or f"sm why {number} to inspect candidate CI"
+        return
+    local.candidate_ci = run.conclusion or run.status
+    local.lines.append(f"candidate CI run {run.id} attempt {run.attempt}: {local.candidate_ci}")
+    if run.status == "completed" and (run.conclusion != "success" or run.attempt != 1):
+        jobs = hub.jobs(run.id)
+        local.blockers.append(f"candidate CI run {run.id} did not pass on attempt 1")
+        if jobs.failed or jobs.cancelled:
+            local.lines.append("candidate jobs failed or cancelled: " + ", ".join([*jobs.failed, *jobs.cancelled]))
+        local.next = f"sm release candidate {run.id} to diagnose the exact run"
+    elif run.status == "completed":
+        local.next = local.next or resume
+    else:
+        local.next = local.next or f"sm why {run.id} to check candidate CI"
 
 
 # ----------------------------------------------------------------------------- release candidate

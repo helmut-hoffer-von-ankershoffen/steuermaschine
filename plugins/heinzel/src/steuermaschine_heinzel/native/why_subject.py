@@ -112,7 +112,7 @@ def stage_table(version: str) -> list[release_stages.Stage]:
     from .release import receipt_of, runner
 
     try:
-        return release_stages.gather(world(), version, receipt_of(runner(), version)[1])
+        return release_stages.gather(world(), version, receipt_of(runner(), version)[1], persist=False)
     except Exception:
         return []
 
@@ -147,7 +147,12 @@ def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A 
     if what == "version":
         found = VERSION.fullmatch(str(subject))
         version = found.group(1) if found else str(subject)
-        return WhyRelease(version=version, status=release_read.release_status(line=False), stages=stage_table(version))
+        status = release_read.release_status(line=False)
+        if status.version == version and status.phase == release_read.REVIEWED_PHASE:
+            return WhyRelease(version=version, status=status)
+        if not status.version and (reviewed := release_read.reviewed_resume_status(version, status)):
+            return WhyRelease(version=version, status=reviewed)
+        return WhyRelease(version=version, status=status, stages=stage_table(version))
     if what == "main":
         return ci_evidence.ci_main()
     if what == "branch":
