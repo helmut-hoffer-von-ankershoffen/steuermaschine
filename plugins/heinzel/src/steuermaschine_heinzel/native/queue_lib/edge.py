@@ -66,13 +66,19 @@ def _resolved() -> dict[str, Any]:
 _stack: Any = None
 
 
-def records_dir() -> Path:
-    """The checkout with the queue's records: `research/` (known failures, queue order), the notes document and the
-    bead database. Data only: nothing in it is executed."""
+def require_records() -> None:
+    """Refuse now when the records checkout is not set: a command that will need it later calls this right after
+    configure(), before its first step, so it never stops halfway."""
     if not _records:
         from steuermaschine.engine import Refuse
 
         raise Refuse("the records checkout is not set: set queue_records_dir (research/, the notes document, the beads)", "sm self config")
+
+
+def records_dir() -> Path:
+    """The checkout with the queue's records: `research/` (known failures, queue order), the notes document and the
+    bead database. Data only: nothing in it is executed."""
+    require_records()
     return _records[0]
 
 
