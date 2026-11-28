@@ -42,6 +42,7 @@ FAMILIES = ("opus", "sonnet", "haiku", "fable", "gpt", "codex")
 NO_TOOLS = ""  # `--tools ""`: the reviewer gets no tool at all, so an injected diff cannot make it read local files
 DENIED_TOOLS = "Edit,Write,MultiEdit,NotebookEdit,Bash,WebFetch,WebSearch,Task"
 PERMISSION_MODE = "dontAsk"  # anything not allowed is denied; never the user's defaultMode (auto)
+NO_MCP = "--strict-mcp-config"  # without --mcp-config: no MCP server of the user, a project or a plugin, so no MCP tool
 DIFF_LIMIT = 200_000  # bytes of diff given to the reviewer; a larger one is not reviewed by an agent
 ATTEMPTS, DAYS, PASS_LOCK = "heinzel.auto-review.attempts", "heinzel.auto-review.days", "heinzel.auto-review.pass"
 AUTH_NOTE = "headless review cannot authenticate"
@@ -265,7 +266,7 @@ def run_review(rt: Any, out: Dispatched, settings: AutoReviewSettings, full: str
             if diff.rc or not diff.out.strip() or len(diff.out) > DIFF_LIMIT:
                 out.note = "the diff is unreadable or larger than the reviewer is given; review it by hand"
                 return out
-            argv = [*settings.review_agent_command, "--model", out.reviewer_model, "--permission-mode", PERMISSION_MODE, "--tools", NO_TOOLS,
+            argv = [*settings.review_agent_command, "--model", out.reviewer_model, "--permission-mode", PERMISSION_MODE, NO_MCP, "--tools", NO_TOOLS,
                     f"--disallowedTools={DENIED_TOOLS}", "--", brief(full, number, out.head, out.reasons, diff.out)]  # `--`: the prompt is a positional, never a tool name
             with tempfile.TemporaryDirectory(prefix="sm-review-") as scratch:  # the child gets CLAUDE_CODE_OAUTH_TOKEN when this process has it
                 res = commands.run(argv, cwd=scratch, timeout=float(settings.review_agent_timeout_seconds), env=child_environment())
