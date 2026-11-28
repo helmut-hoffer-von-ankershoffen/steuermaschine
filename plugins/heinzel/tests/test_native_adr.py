@@ -81,3 +81,37 @@ def test_concurrent_reserves_get_distinct_numbers(tmp_path):
         t.join()
     assert sorted(got) == list(range(150, 158))
 
+
+
+INTERIM = """# ADR number reservations
+
+| ADR | Title | Branch / head | Status |
+|---|---|---|---|
+| 0148 | Reminders | feat/reminders | open |
+| 0150 | E2E retry | fix/e2e | open |
+| 0151 | Generated files | chore/gen | reserved |
+| 0152 | next free | | |
+"""
+
+
+def test_the_interim_registry_seeds_the_store_and_numbers_on_main_are_drift(tmp_path):
+    rt = runtime(tmp_path)
+    (tmp_path / "adr-numbers.md").write_text(INTERIM)
+    dry = doc(rt, "import", str(tmp_path / "adr-numbers.md"))
+    assert [r["number"] for r in dry["imported"]] == [150, 151] and dry["drift"] == [148] and not dry["applied"]
+    assert doc(rt, "list")["reservations"] == []  # a dry run writes nothing
+    done = doc(rt, "import", str(tmp_path / "adr-numbers.md"), "--apply")
+    assert done["applied"] and [(r["number"], r["head"]) for r in doc(rt, "list")["reservations"]] == [(150, "fix/e2e"), (151, "chore/gen")]
+    again = doc(rt, "import", str(tmp_path / "adr-numbers.md"), "--apply")
+    assert again["imported"] == [] and len(doc(rt, "list")["reservations"]) == 2  # idempotent
+    assert doc(rt, "reserve", "Next", "--head", "feat/n")["number"] == 152
+
+
+def test_the_management_view_is_generated_from_the_store(tmp_path):
+    rt = runtime(tmp_path)
+    doc(rt, "reserve", "Scheduler", "--head", "feat/a")
+    out = invoke(rt, ["work", "adr", "list", "--markdown"])
+    assert out.exit_code == 0
+    lines = out.stdout.splitlines()
+    assert lines[0].startswith("# ADR number reservations") and "sm work adr list --markdown" in out.stdout
+    assert "| 0150 | Scheduler | feat/a | reserved |" in lines and lines[-1] == "| 0151 | next free | | |"
