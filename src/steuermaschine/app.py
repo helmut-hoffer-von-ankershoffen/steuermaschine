@@ -808,7 +808,16 @@ def write_units(rt: Runtime) -> list[Any]:
     its pipelines. `self reviews` names those a change reaches."""
     writers = [c for c in natives(rt) if getattr(c, "writes", False)]
     pipelines = [pl.unit for pl in (rt.pipelines() if rt.project else []) if pl.unit is not None]
-    return [*core_units(), *writers, *pipelines]
+    return [*core_units(), *writers, *pipelines, *provided_units(rt)]
+
+
+def provided_units(rt: Runtime) -> list[Any]:
+    """The code a plugin hands to a core write command at run time, which no import shows: the run lock's policy
+    (`gate.POLICY`, the commands `gate run` refuses) belongs to `gate run`, so a change to it reaches that path."""
+    from .commands import gate
+
+    factory = ((rt.providers.extra or {}) if rt.providers else {}).get(gate.POLICY)
+    return [native_mod.unit("gate run", factory)] if callable(factory) and getattr(factory, "__module__", None) else []
 
 
 GATE_CODE = ("bin/promote", "bin/rollback", "bin/check")  # the promote gate of this repository: promote, promote_lib.sh, promote_verdict.py
