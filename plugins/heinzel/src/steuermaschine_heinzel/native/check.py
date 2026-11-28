@@ -32,6 +32,7 @@ from . import preflight as _preflight
 from .affected_lib import select
 from .check_lib import budget, cheap, slots
 from .preflight_lib import head
+from .startload import start_load
 
 SUMMARY_KIND = "heinzel.check.summary"  # state store: the last report per head, green or not, keyed by the commit
 
@@ -229,7 +230,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     c = bound(rt, wt, ref, allow_full, full or allow_full)
     clock = providers.clock
     with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
-                    demote=lambda: slots.lower_priority(providers.commands)) as grant:
+                    load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands)) as grant:
         if grant.granted:
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
                 seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS

@@ -21,7 +21,7 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from steuermaschine import USAGE
 from steuermaschine.native import runtime
@@ -29,6 +29,7 @@ from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, RunLock, git_
 
 from .. import state as statedir  # the plugin's state paths
 from .lock_lib import refuse
+from .startload import LockLoadSettings, start_load
 
 WORKER_CAPS = {"VITEST_MAX_WORKERS": 8, "VITEST_MAX_THREADS": 8, "VITEST_MAX_FORKS": 8, "PYTEST_XDIST_AUTO_NUM_WORKERS": 8}
 MAX_LOAD, HEAVY_SLOTS = 40.0, 3  # settings may lower these, never raise them: above them the live service starved
@@ -36,7 +37,7 @@ DOCS_ONLY = re.compile(r"(^|/)[^/]+\.(md|txt|rst)$|^(docs|research)/")
 DEFAULT_FILES = {"lock_directory": ".", "lock_history": "gate-history.jsonl", "lock_allow_full_log": "gate-allow-full.log"}  # in the state directory
 
 
-class LockSettings(BaseModel):
+class LockSettings(LockLoadSettings):
     """Settings of the run lock, a mixin of the plugin's table."""
 
     lock_directory: Path | None = Field(None, description="Directory of the run lock's files; none: the project's state directory.")
@@ -114,7 +115,8 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
 def lock_of(allow_full: bool = False) -> RunLock:
     rt = runtime()
     table, commands, clock = rt.settings, rt.providers.commands, rt.providers.clock
-    return RunLock(with_focus(policy(table, commands, clock, allow_full, os.getcwd()), rt.providers.store), commands, clock, say=rt.say)
+    return RunLock(with_focus(policy(table, commands, clock, allow_full, os.getcwd()), rt.providers.store), commands, clock,
+                   load=lambda: start_load(table, commands), say=rt.say)
 
 
 FORCE_RERUN_HELP = "Rerun a command that already failed on this very tree (the run lock refuses it otherwise); the reason goes to the gate history."
