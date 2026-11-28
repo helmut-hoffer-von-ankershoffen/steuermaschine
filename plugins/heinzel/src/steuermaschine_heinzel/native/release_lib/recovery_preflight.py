@@ -42,9 +42,21 @@ def surfaces(tag: str, tag_object: str, commit: str) -> None:
 def failed_producer(commit: str, failed_run: int) -> None:
     path = f"repos/{hzlib.CORE}/actions/workflows/release-tag.yml/runs?head_sha={commit}"
     rows = rejection.paginated(path, "workflow_runs")
-    if len(rows) != 1:
+    # A protected-main push of the release commit always starts one release-tag run, and an operator dispatch on an
+    # existing tag answers "Already tagged" without publishing. Those no-op runs are allowed beside the one producer:
+    # each must be completed, never failed, and must not have run any Publish job.
+    producers, others = [], []
+    for row in rows:
+        (producers if row["id"] == failed_run else others).append(row)
+    if len(producers) != 1:
         raise Refuse("the tagged commit does not have a unique original release-tag run")
-    run = rows[0]
+    for row in others:
+        if row["status"] != "completed" or row["conclusion"] not in {"success", "skipped"}:
+            raise Refuse("another release-tag run of the tagged commit is active or failed")
+        other_jobs = rejection.paginated(f"repos/{hzlib.CORE}/actions/runs/{row['id']}/attempts/1/jobs", "jobs")
+        if any(job["name"].startswith("publish / ") and job["conclusion"] not in {"skipped", None} for job in other_jobs):
+            raise Refuse("another release-tag run of the tagged commit ran Publish")
+    run = producers[0]
     if (run["id"], run["run_attempt"], run["path"], run["head_branch"], run["head_sha"], run["repository"]["full_name"],
             run["head_repository"]["full_name"], run["status"], run["conclusion"]) != (
             failed_run, 1, WORKFLOW, "main", commit, hzlib.CORE, hzlib.CORE, "completed", "failure") or run["event"] not in {"push", "workflow_dispatch"}:
