@@ -215,3 +215,59 @@ def test_gate_refuses_a_rerun_of_a_failure_on_the_same_tree_until_a_reason_is_gi
     assert swallowed.exit_code == USAGE and "needs a reason" in swallowed.stderr
     lanes = invoke(rt, ["gate", "status"])
     assert "light slots in use 0/4" in lanes.stdout and "heavy slots in use" in lanes.stdout
+
+
+# ----------------------------------------------------------------------------- the writers' lock (bead m1pc)
+class Held(Model):
+    """Whether the writers' lock of the project was held while the command ran."""
+
+    held: bool
+
+    def render(self) -> list[str]:
+        return [f"held={self.held}"]
+
+
+def _writers_lock_held() -> Held:
+    import fcntl
+
+    from steuermaschine.native import WRITERS_LOCK, runtime
+
+    path = Path(runtime().project.home) / WRITERS_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # what `sm self migrate-state` takes
+        except BlockingIOError:
+            return Held(held=True)
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return Held(held=False)
+
+
+@native("probe write", writes=True, help=H("Report the writers' lock.", "Use when testing.", "writes nothing really.", "sm probe write", "sm go"))
+def probe_write() -> Held:
+    return _writers_lock_held()
+
+
+@native("probe read", writes=False, help=H("Report the writers' lock.", "Use when testing.", "nothing (read-only).", "sm probe read", "sm go"))
+def probe_read() -> Held:
+    return _writers_lock_held()
+
+
+class Probes:
+    name = "probes"
+
+    @hookimpl
+    def sm_api_version(self):
+        return API_VERSION
+
+    @hookimpl
+    def sm_native(self):
+        return [probe_write.__sm_native__, probe_read.__sm_native__]
+
+
+def test_a_native_write_command_holds_the_writers_lock_and_a_read_command_does_not():
+    rt = stacked(Probes())
+    wrote = invoke(rt, ["--format", "json", "probe", "write"])
+    read = invoke(rt, ["--format", "json", "probe", "read"])
+    assert wrote.exit_code == 0 and json.loads(wrote.stdout) == {"held": True}, wrote.stderr
+    assert read.exit_code == 0 and json.loads(read.stdout) == {"held": False}, read.stderr
