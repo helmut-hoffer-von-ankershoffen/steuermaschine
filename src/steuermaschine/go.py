@@ -60,7 +60,7 @@ def alarms(store: Any, plugin: Any, providers: Any, settings: Any, now: float, s
     for s in run_states(store):
         since = s.get("waiting_since")
         if s.get("status") == "waiting" and since and (now - since) / 60 >= stall_minutes:
-            found.append(Alarm(f"stall:{s['pipeline']}:{s['key'][:12]}", "alert",
+            found.append(Alarm(f"stall:{s.get('pipeline') or 'unknown'}:{str(s.get('key') or '')[:12]}", "alert",
                                f"{s.get('label')} has waited {(now - since) / 60:.0f} min: {s.get('waiting_on') or s.get('phase')}", s.get("next", "")))
     if plugin is not None:
         found += plugin.alarms(providers, settings)

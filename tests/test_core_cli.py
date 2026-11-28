@@ -551,3 +551,12 @@ def test_tools_gaps_wrapped_counts_the_commands_mounted_outside_the_native_contr
     assert sorted(mounted_commands(r)) == ["extra hi", "head mine", "head ship", "self config"]
     assert invoke(r, ["tools", "gaps", "--wrapped"]).stdout == "4\n"
     assert json.loads(invoke(r, ["--format", "json", "tools", "gaps"]).stdout)["wrapped"] == 4
+
+
+def test_go_and_alarms_survive_a_waiting_run_record_without_pipeline_or_key():
+    """ipee: a legacy record (no pipeline, no key) that is waiting must not crash bare sm or `sm alarm list`."""
+    r = rt(Native())
+    r.providers.store.save("runs.release.cut.replanned", "1.2.3", {"schema": 1, "status": "waiting", "waiting_since": 1, "label": "old"})
+    listed = invoke(r, ["alarm", "list"])
+    assert "stall:unknown:" in listed.stdout and "old has waited" in listed.stdout, listed
+    assert "Traceback" not in invoke(r, ["go"]).stderr
