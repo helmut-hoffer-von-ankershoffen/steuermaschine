@@ -1440,7 +1440,7 @@ def repin_after_update(item: dict, pinned: str) -> str:
     return current
 
 
-def repin_base_merges(item: dict, pinned: str) -> str:
+def repin_base_merges(item: dict[str, Any], pinned: str) -> str:
     """The pin, carried to a new head that only merged the base branch into it (a repository's update-prs workflow, or a
     hand-made "merge main"). The pin moves only when every commit after the pinned head is a two-parent merge whose other
     parent is on main, the files the PR changes are byte-identical between the pinned and the new head, and the diff
