@@ -74,7 +74,7 @@ def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *
         out += f"NOTE: PR CI runs in flight unknown ({unread}): queue is fine, but push nothing new until it can be read\n"
     elif in_flight > 5:
         out += f"NOTE: {in_flight} PR CI runs in flight > 5: queue is fine, but push nothing new until it drops\n"
-    guard = deps.captured(hzlib.load("diff_guard").main, [pr])
+    guard = deps.captured(hzlib.load("diff_guard").main, pr.split())  # `plugins 38` is two words to the guard, never one
     verdict = (guard.stdout + guard.stderr).rstrip("\n")
     if verdict.startswith("FLAG ") and not hzlib.requires_independent_review(repo):
         return _done(2, err=verdict + "\nResolve findings or use sm queue add --expected-head SHA --authorize-guard REASON.\n")

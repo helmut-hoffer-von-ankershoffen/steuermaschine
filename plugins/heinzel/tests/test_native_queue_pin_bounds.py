@@ -166,3 +166,31 @@ def test_pre_merge_authorization_requires_exact_head_base_and_findings(monkeypat
     monkeypatch.setattr(qd, "guard_base", lambda *args: next(reads))
     monkeypatch.setattr(qd, "guard_findings", lambda *args: (observed, ""))
     assert qd.authorization_current({"repo": hzlib.CORE, "pr": "7", "guard_authorization": auth}) is current
+
+
+def test_ship_hands_a_two_word_pr_key_to_the_guard_as_two_words(monkeypatch):
+    """`sm ship` of a plugins PR printed `usage: sm head guard <pr> | plugins <pr>` after NEEDS_REVIEW: the ship step passed
+    `plugins 38` to the diff guard as one word, so the guard never ran."""
+    from steuermaschine_heinzel.native.queue_lib import diff_guard
+
+    class Module:
+        StateUnreadable = RuntimeError
+
+        @staticmethod
+        def load():
+            return {"items": []}
+
+        @staticmethod
+        def pr_head(repo, number):
+            return PIN
+
+    checked = []
+    area = SimpleNamespace(_queue=lambda: Module, _run=lambda *args: pytest.fail("an unreadable diff must not enter the queue"))
+    monkeypatch.setattr(ship_mod, "_queue", lambda: (area, None))
+    monkeypatch.setattr(hzlib, "gh", lambda *args: (0, "0"))
+    monkeypatch.setattr(hzlib, "load", lambda name: diff_guard)
+    monkeypatch.setattr(diff_guard, "check", lambda repo, number: checked.append((repo, number)))  # None: unreadable
+    done = ship_mod.ship("plugins 38")
+    assert checked == [(hzlib.PLUGINS, "38")]
+    assert "usage:" not in done.stdout + done.stderr
+    assert done.returncode == 2 and "NEEDS_REVIEW plugins 38" in done.stdout and "UNREADABLE plugins #38" in done.stdout
