@@ -1986,6 +1986,23 @@ def add(args) -> int:
     return 1 if refused else 0
 
 
+def proposed_mapping() -> str:
+    """4sl: a --for line from main's failing jobs and the KNOWN registry, to check and pass by hand (never applied).
+    Any failing job the registry does not know means no proposal at all."""
+    from . import known_failures as hz_digest
+
+    red = main_red_jobs()
+    if not red:
+        return "  no proposal: no proven red main run with failed jobs"
+    known = known_registry()
+    bead_of: Any = hz_digest.known_bead  # the moved registry reader is untyped (debt)
+    beads = {job: bead_of([job], known) for job in red["jobs"]}
+    if unknown := [job for job, bead in beads.items() if not bead]:
+        return f"  no proposal: failing main job(s) of run {red['run']} not in the KNOWN registry: {', '.join(unknown)}"
+    line = ";".join(f"{job}={str(bead).removeprefix('heinzel-management-')}" for job, bead in beads.items())
+    return f"  proposed from the KNOWN registry: --for \"{line}\"  (check each bead; pass it yourself)"
+
+
 def add_fix_forward(args, reviewed: str, after: list[str]) -> int:
     """`add --fix-forward --for MAP [--reviewed R] [--dry-run] N`: check the lane's rules now, print each, queue on pass."""
     if not getattr(args, "fix_forward", False):
@@ -2001,6 +2018,7 @@ def add_fix_forward(args, reviewed: str, after: list[str]) -> int:
         return 1
     if not mapping:
         print("refused: --fix-forward needs --for \"JOB=BEAD[@PR]\" for every failing main job", file=sys.stderr)
+        print(proposed_mapping(), file=sys.stderr)
         return 1
     repo, number, key = hzlib.split_key(args.pr[0])
     found, shown = guard_findings(repo, number)

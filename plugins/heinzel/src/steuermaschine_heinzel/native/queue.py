@@ -300,7 +300,7 @@ def queue_add(
     safety_fix_main: str | None = typer.Option(None, "--safety-fix-main", metavar="REASON", help="One reviewed core safety fix, not a main CI fix; needs --reviewed and --safety-head."),
     mitigation_main: str | None = typer.Option(None, "--mitigation-main", metavar="REASON", help="One reviewed measured mitigation; needs --reviewed, --mitigation-head, --mitigation-evidence."),
     reviewed_progress_main: str | None = typer.Option(None, "--reviewed-progress-main", metavar="REASON", help="Owner-approved reviewed progress past a known main failure."),
-    fix_forward: bool = typer.Option(False, "--fix-forward", help="One fix|test|ci core PR with green PR CI may merge while main is red; needs --for."),
+    fix_forward: bool = typer.Option(False, "--fix-forward", help="One fix|test|ci core PR with green PR CI may merge while main is red; needs --for (without it, a refusal proposes one)."),
     fix_for: list[str] = typer.Option([], "--for", metavar="JOB=BEAD[@PR]", help="Fix-forward: attribute each failing main job to a bead this PR addresses."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Fix-forward: print every check and the verdict, queue nothing."),
     progress_head: str | None = typer.Option(None, "--progress-head", metavar="SHA", help="The reviewed progress head; must match the PR head."),

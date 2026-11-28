@@ -249,3 +249,29 @@ def test_main_red_jobs_uses_latest_red_run_then_the_pin(tool, lib, home, monkeyp
     assert q.main_red_jobs() == {}
     q.save({**q.load(), "main_failure": {"status": "completed", "conclusion": "failure", "databaseId": 3, "headSha": sha}})
     assert q.main_red_jobs()["run"] == 3
+
+
+def test_without_for_a_known_failing_job_proposes_the_line_and_queues_nothing(q, monkeypatch, capsys):
+    """4sl: the KNOWN registry proposes --for; the operator must still pass it (no silent attribution)."""
+    monkeypatch.setattr(q, "main_red_jobs", lambda: {**RED, "jobs": ["End-to-end web-2 (ubuntu-24.04)", "Lint, contracts and types"]})
+    monkeypatch.setattr(q, "known_registry", lambda: [("web-2", "heinzel-management-9kk", ""), ("lint, contracts", "dbd0", "")])
+    assert run_add(q) == 1 and queued(q) == {}
+    err = capsys.readouterr().err
+    assert 'proposed from the KNOWN registry: --for "End-to-end web-2 (ubuntu-24.04)=9kk;Lint, contracts and types=dbd0"' in err
+    assert q.parse_mapping(["End-to-end web-2 (ubuntu-24.04)=9kk;Lint, contracts and types=dbd0"]) == [
+        {"job": "End-to-end web-2 (ubuntu-24.04)", "bead": "heinzel-management-9kk", "pr": ""},
+        {"job": "Lint, contracts and types", "bead": "heinzel-management-dbd0", "pr": ""}]
+
+
+def test_without_for_an_unknown_failing_job_refuses_with_no_proposal(q, monkeypatch, capsys):
+    monkeypatch.setattr(q, "main_red_jobs", lambda: {**RED, "jobs": ["End-to-end web-2 (ubuntu-24.04)", "Docs"]})
+    monkeypatch.setattr(q, "known_registry", lambda: [("web-2", "heinzel-management-9kk", "")])
+    assert run_add(q) == 1
+    err = capsys.readouterr().err
+    assert "proposed" not in err and "not in the KNOWN registry: Docs" in err
+
+
+def test_a_given_for_is_honoured_over_the_registry(q, monkeypatch, capsys):
+    monkeypatch.setattr(q, "known_registry", lambda: [("web-2", "heinzel-management-old", "")])
+    assert run_add(q, "--for", "web-2=9kk", "--dry-run") == 0
+    assert "proposed" not in capsys.readouterr().err
