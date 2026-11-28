@@ -642,6 +642,7 @@ def later_main_passes() -> bool:
     runs = hzlib.resolve_main_runs(runs, restoration_read=True)
     if not isinstance(runs, list) or not runs:
         return False
+    observations = runs
     runs, lane_runs = main_lanes.split_runs(runs)
     if any(r.get("batch_unknown") for r in runs) or not all(valid_main_run(r) for r in [*runs, *lane_runs]):
         return False
@@ -650,6 +651,10 @@ def later_main_passes() -> bool:
     done = [r for r in runs if r["status"] == "completed"]
     if not done or not runs or done[0]["conclusion"] != "success" or done[0]["headSha"] == pinned.get("headSha"):
         return False
+    if done[0].get("event") == "schedule" and done[0].get("attempt") != 1:
+        from . import main_restoration
+
+        return main_restoration.after_capacity_rerun(pinned, done[0], observations, attempt_jobs, compare_status)
     if first_full_recovery(pinned, done[0], lane_runs):
         return True
     # CI intentionally skips the product matrix on documentation-only main pushes. The immediately
