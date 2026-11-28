@@ -237,8 +237,18 @@ LOAD_MAX = 40  # P0 2026-11-07: above this the live web on 8737 stopped answerin
 WEB_TIMEOUT_S = 5
 
 
-def probe_web(port: int) -> float | None:
-    """Seconds the live web took to answer one read-only GET of /, or None when it did not answer within WEB_TIMEOUT_S."""
+WEB_ATTEMPTS = 2  # one retry before "did not answer": a single slow answer under load is not a down web
+
+
+def probe_web(port: int, attempts: int = WEB_ATTEMPTS) -> float | None:
+    """Seconds the live web took to answer a read-only GET of /, or None when no attempt answered within WEB_TIMEOUT_S."""
+    for _ in range(attempts):
+        if (seconds := _probe_web_once(port)) is not None:
+            return seconds
+    return None
+
+
+def _probe_web_once(port: int) -> float | None:
     began = time.monotonic()
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=WEB_TIMEOUT_S) as response:

@@ -133,6 +133,37 @@ def test_a_running_product_is_sampled_with_read_only_commands_and_one_local_get(
     assert {argv[0] for argv in c.calls} == {"lsof", "launchctl", "ps", "netstat"}  # nothing that signals, restarts or opens the product
 
 
+def test_the_web_probe_asks_once_more_before_it_reports_no_answer(monkeypatch):
+    calls = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self, size):
+            return b"<"
+
+    def urlopen(url, timeout):
+        calls.append((url, timeout))
+        if len(calls) == 1:
+            raise TimeoutError("timed out")
+        return Answer()
+
+    monkeypatch.setattr(watch.urllib.request, "urlopen", urlopen)
+    assert watch.probe_web(8737) is not None and len(calls) == 2
+    calls.clear()
+
+    def refused(url, timeout):
+        calls.append((url, timeout))
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(watch.urllib.request, "urlopen", refused)
+    assert watch.probe_web(8737) is None and calls == [("http://127.0.0.1:8737/", watch.WEB_TIMEOUT_S)] * 2
+
+
 def test_the_web_probe_and_the_version_on_disk(tmp_path):
     assert watch.probe_web(1) is None  # nothing listens on port 1 of the loopback interface
     site = tmp_path / "tool" / "lib" / "python3.14" / "site-packages" / "heinzel-0.9.39.dist-info"
