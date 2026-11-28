@@ -226,6 +226,36 @@ def test_candidate_main_and_queue_phases():
     assert "sm head sonar 13" in [sonar["next"], *sonar["also"]] or sonar["next"] == "sm head sonar 13"
 
 
+def test_green_release_pr_still_waits_for_review_or_merge():
+    branch = "release/v0.9.40"
+    snap = state(prs=[pr_row(959, branch=branch, head=HEAD, merge="BLOCKED")],
+                 runs=[run_row(1), run_row(9, branch=branch, sha=HEAD, event="pull_request")],
+                 release={"active": {"version": "0.9.40", "merge_route": "reviewed-release-queue"}})
+    d = rules.decide(snap, NOW)
+    assert d["kind"] == "candidate-running"
+    assert d["phase"] == "candidate v0.9.40 CI green; PR #959 awaits review or merge"
+    assert d["next"] == "sm why 0.9.40"
+
+
+def test_pending_tail_uses_positive_post_tag_evidence_and_leaves_next_cut_runnable():
+    tail = {"trains": [], "tails": [], "active_tail": "0.9.40"}
+    d = rules.decide(state(train=tail), NOW)
+    assert d["kind"] == "release-tail" and d["next"] == "sm why 0.9.40"
+    assert d["phase"] == "release v0.9.40 is past the tag; release tail pending"
+    assert rules.decide(state(train=tail, since_tag={"count": 3}), NOW)["kind"] == "cut-ready"
+    receipt = {"version": "0.9.40", "freeze_lifted_at": "2026-11-24T01:00:00Z"}
+    assert rules.decide(state(release={"active": receipt}), NOW)["kind"] == "release-tail"
+
+
+def test_green_branch_with_unreadable_merge_evidence_does_not_claim_tail():
+    branch = "release/v0.9.40"
+    snap = state(prs=rules.unknown("PR lookup failed"), train=rules.unknown("receipt unreadable"),
+                 runs=[run_row(9, branch=branch, event="pull_request")], release={"active": {"version": "0.9.40"}})
+    d = rules.decide(snap, NOW)
+    assert d["phase"] == "candidate v0.9.40 CI green; merge or tag not verified"
+    assert d["next"] == "sm why 0.9.40" and "prs: PR lookup failed" in d["unknown"]
+
+
 def test_an_unknown_probe_is_named_and_the_decision_is_made_on_the_rest():
     d = rules.decide(state(prs=rules.unknown("gh exited 1: rate limit")), NOW)
     assert d["unknown"] == ["prs: gh exited 1: rate limit"] and d["kind"] == "idle"

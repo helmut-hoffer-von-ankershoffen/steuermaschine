@@ -500,3 +500,41 @@ def test_the_checked_in_launchd_plists_are_templates_that_install_with_the_real_
         installed = text.replace("/Users/USER", "/Users/someone")
         assert "/Users/USER" not in installed
         assert plistlib.loads(installed.encode())["ProgramArguments"][0] == "/Users/someone/.local/bin/sm"
+
+
+# ----------------------------------------------------------------------------- unblock (bead adpb)
+def tagged(monkeypatch, tags):
+    """The train module of the command, with its tag read answered here (it never reaches GitHub)."""
+    fresh = area.train
+
+    def module(warn=False):
+        found = fresh(warn)
+        monkeypatch.setattr(found.Real, "has_tag", lambda self, tag: tag in tags)
+        return found
+
+    monkeypatch.setattr(area, "train", module)
+
+
+def test_unblock_resets_a_blocked_after_tag_train_and_writes_a_note(rt, gh, monkeypatch):
+    tagged(monkeypatch, {"v0.9.36"})
+    blocked = json.loads((REAL / "train" / "v0.9.36.json").read_text()) | {"phase": "blocked", "reason": "compose failed 3 times", "blocked_from": "mini"}
+    (rt.home / "train" / "v0.9.36.json").write_text(json.dumps(blocked))
+    out, done = doc(rt, area.TrainUnblocked, "release", "train", "unblock", "0.9.36", "--reason", "compose fixed")
+    assert out.exit_code == 0 and done.unblocked and done.lines[0].startswith("train v0.9.36 unblocked to phase mini, attempts 0: compose fixed")
+    after = json.loads((rt.home / "train" / "v0.9.36.json").read_text())
+    assert after["phase"] == "mini" and after["attempts"] == 0 and after["unblocked"][0]["was"] == "compose failed 3 times"
+    assert json.loads(next((rt.home / "train").glob("v0.9.36.json.bak-*")).read_text()) == blocked
+    assert " release train: train v0.9.36 unblocked to phase mini" in (rt.home / "records/AGENTS.md").read_text().splitlines()[-1]
+    assert gh.writes() == []
+
+
+def test_unblock_refuses_a_not_accepted_train_and_bad_arguments(rt, gh, monkeypatch):
+    tagged(monkeypatch, {"v0.9.36"})
+    blocked = json.loads((REAL / "train" / "v0.9.36.json").read_text()) | {"phase": "blocked"}  # its real reason: published but NOT ACCEPTED
+    (rt.home / "train" / "v0.9.36.json").write_text(json.dumps(blocked))
+    out = invoke(rt, ["release", "train", "unblock", "0.9.36", "--reason", "x"])
+    assert out.exit_code == 1 and "NOT ACCEPTED, which is final" in out.stdout
+    assert json.loads((rt.home / "train" / "v0.9.36.json").read_text()) == blocked and not list((rt.home / "train").glob("*.bak-*"))
+    assert invoke(rt, ["release", "train", "unblock", "next", "--reason", "x"]).exit_code == 2
+    assert invoke(rt, ["release", "train", "unblock", "0.9.36", "--reason", " "]).exit_code == 2
+    assert invoke(rt, ["release", "train", "unblock", "0.9.36"]).exit_code == 2

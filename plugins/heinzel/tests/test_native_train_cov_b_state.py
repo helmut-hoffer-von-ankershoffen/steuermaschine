@@ -590,3 +590,68 @@ def test_a_detached_runner_outlives_a_tick_whose_stdout_pipe_is_gone(tmp_path):
         time.sleep(0.05)
     assert done.read_text() == "ok"
     assert "runner line 1999" in (state / "v0.9.9.runner.log").read_text()
+
+
+# ---------------------------------------------------------------- unblock (bead adpb): a blocked-after-tag train resumes
+class Tagged(train.Real):
+    def __init__(self, tags=("v0.9.33",)):
+        super().__init__()
+        self.tags, self.notes = set(tags), []
+
+    def has_tag(self, tag):
+        return tag in self.tags
+
+    def note(self, text):
+        self.notes.append(text)
+
+
+def test_unblock_resets_a_blocked_after_tag_train_with_a_backup_and_an_audit_entry():
+    w = Tagged()
+    train.save_state({"version": "0.9.33", "phase": "mini", "attempts": 3, "start": 1})
+    assert train.block(w, train._read(train.version_path("0.9.33")), "compose failed 3 times", owner=False) == 3
+    before = train._read(train.version_path("0.9.33"))
+    assert before["blocked_from"] == "mini" and before["phase"] == "blocked"
+    text = train.unblock("0.9.33", "compose fixed by #812", w)
+    assert text.startswith("train v0.9.33 unblocked to phase mini, attempts 0: compose fixed by #812 (was blocked: compose failed 3 times)")
+    after = train._read(train.version_path("0.9.33"))
+    assert after["phase"] == "mini" and after["attempts"] == 0 and "reason" not in after and "blocked_from" not in after
+    (entry,) = after["unblocked"]
+    assert entry["reason"] == "compose fixed by #812" and entry["was"] == "compose failed 3 times"
+    backups = list(train.STATE_DIR.glob("v0.9.33.json.bak-*"))
+    assert [str(p) for p in backups] == [entry["backup"]] and train._read(backups[0]) == before
+    assert [t["version"] for t in train.trains()] == ["0.9.33"]  # the backup is no train
+    assert train.unblock("0.9.33", "again", w).startswith("refused: train v0.9.33 is not blocked (phase mini)")
+
+
+@pytest.mark.parametrize(("state", "tags", "held", "why"), [
+    (None, ("v0.9.33",), False, "is not blocked (phase absent)"),
+    ({"reason": "r"}, (), False, "has no tag"),
+    ({"reason": "r"}, ("v0.9.33",), True, "is running"),
+    ({"reason": "previous release 0.9.33 NOT ACCEPTED"}, ("v0.9.33",), False, "NOT ACCEPTED, which is final"),
+    ({"reason": "HTTP 403 from PyPI"}, ("v0.9.33",), False, "needs the owner"),
+    ({"reason": "r", "blocked_by_owner": True}, ("v0.9.33",), False, "needs the owner"),
+])
+def test_unblock_refuses_and_writes_nothing(state, tags, held, why):
+    if state is not None:
+        train.save_state({"version": "0.9.33", "phase": "blocked", "attempts": 3, **state})
+    before = sorted(p.name for p in train.STATE_DIR.glob("*.json*")) if train.STATE_DIR.exists() else []
+    if held:
+        with train.file_lock(train.STATE_DIR / "v0.9.33.lock"):
+            text = train.unblock("0.9.33", "fixed", Tagged(tags))
+    else:
+        text = train.unblock("0.9.33", "fixed", Tagged(tags))
+    assert text.startswith("refused:") and why in text, text
+    assert not list(train.STATE_DIR.glob("*.bak-*")) if train.STATE_DIR.exists() else True
+    if not held:
+        assert (sorted(p.name for p in train.STATE_DIR.glob("*.json*")) if train.STATE_DIR.exists() else []) == before
+    assert train.unblock("0.9.33", "  ", Tagged(tags)).startswith("refused: --reason is required")
+
+
+def test_locked_unblock_notes_the_reset(monkeypatch):
+    monkeypatch.setattr(train.Real, "incident_active", lambda self: False)
+    monkeypatch.setattr(train.Real, "has_tag", lambda self, tag: True)
+    notes = []
+    monkeypatch.setattr(train.Real, "note", lambda self, text: notes.append(text))
+    train.save_state({"version": "0.9.33", "phase": "blocked", "reason": "r", "blocked_from": "release"})
+    assert train.locked("unblock", set(), "0.9.33", "fixed") == 0 and notes[-1].startswith("train v0.9.33 unblocked to phase release")
+    assert train.locked("unblock", set(), "0.9.33", "fixed") == 1 and len(notes) == 1

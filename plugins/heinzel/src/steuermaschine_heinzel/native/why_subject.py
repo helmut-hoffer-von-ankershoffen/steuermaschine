@@ -6,6 +6,7 @@
     sm why 0.9.54         a version: the release in flight for that version (was `release status`)
     sm why main           main's CI evidence (was `ci main`)
     sm why fix/topic      a branch: its pull request, as above
+    sm why https://github.com/OWNER/NAME/pull/38   a pull request of the repository the URL names, as above
     sm why lb7p           a bead: the bead in full
 
 Read-only. The functions of the old commands do the reading; this module only picks one by the subject.
@@ -13,6 +14,7 @@ Read-only. The functions of the old commands do the reading; this module only pi
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
 import typer
@@ -23,6 +25,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
 from . import ci_evidence, ci_read, queue, rejudge, release_read, release_stages
+from .admission_lib.identity import SHORT
 from .ci_evidence import CiMain
 from .ci_read import CiWhy
 from .go import world
@@ -35,6 +38,7 @@ from .why import PullRequestWhy, explain
 
 RUN_IDS = 100000  # a number at or above this is a run id, below it a pull request
 VERSION = re.compile(r"v?(\d+\.\d+\.\d+)")
+PR_URL = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[/?#]\S*)?")
 
 
 class WhyNow(Model):
@@ -76,21 +80,33 @@ def kind(subject: str | None) -> str:
         return "version"
     if subject == "main":
         return "main"
+    if PR_URL.fullmatch(subject):
+        return "url"
     return "branch" if "/" in subject else "bead"
 
 
-def pull_request(number: int) -> PullRequestWhy:
-    """The PR explained; a red required check adds its CI cause, a red merge gate adds Sonar's verdict."""
-    w = world()
-    found = explain(w, number)
+def pull_request(number: int, url: str = "") -> PullRequestWhy:
+    """The PR explained; a red required check adds its CI cause, a red merge gate adds Sonar's verdict. A full PR `url`
+    reads the repository it names; a bare number is a PR of the configured (core) repository."""
+    w, key, other = world(), None, False
+    if found_url := PR_URL.fullmatch(url):
+        repo = found_url.group(1)
+        other = repo.lower() != w.repo.lower()
+        if other:
+            word = next((k for k, v in SHORT.items() if k and v.lower() == repo.lower()), None)
+            w, key = dataclasses.replace(w, repo=repo), f"{word} #{number}" if word else f"{repo} #{number}"
+    found = explain(w, number, key) if key else explain(w, number)
     red = {c.name for c in found.checks if c.latest == "FAILURE"}
     more: list[str] = []
     if red:
         try:
-            more += ["CI"] + [f"  {line}" for line in ci_read.explain_ci(w, number).render()]
+            ci = ci_read.explain_ci(w, number)
+            if other:  # the `sm ci` repair commands read the core repository; the watch reads the URL's own
+                ci.next = f"sm ci watch {url}"
+            more += ["CI"] + [f"  {line}" for line in ci.render()]
         except Exception as error:
             more.append(f"CI       unknown: {type(error).__name__}: {error}")
-    if red & set(core_facts.API_CHECKS):  # the merge gate's checks (Core's release policy)
+    if not other and red & set(core_facts.API_CHECKS):  # the merge gate's checks (Core's release policy)
         try:
             more += ["SONAR"] + [f"  {line}" for line in rejudge.sonar_head(number).render()]
         except Exception as error:
@@ -134,9 +150,10 @@ def now() -> WhyNow:
     "sm why 795        (sm why 0.9.54, sm why 44934734258, sm why main, sm why fix/topic, sm why lb7p, sm why)",
     "the command on the WHY or NEXT line it prints",
     "SUBJECT: a number under 100000 is a pull request of the core repository; a larger number is a run id; X.Y.Z a version;\n"
-    "`main` the main branch; a word with a slash a branch (its pull request); any other word a bead. Without SUBJECT: why the\n"
-    "merge queue does not merge, and the release in flight. A pull request with a red required check also shows the CI cause;\n"
-    "a red merge gate also shows Sonar's verdict."))
+    "`main` the main branch; a full GitHub PR URL that pull request in the repository it names; a word with a slash a branch\n"
+    "(its pull request); any other word a bead. Without SUBJECT: why the merge queue does not merge, and the release in\n"
+    "flight. A pull request with a red required check also shows the CI cause; a red merge gate of a core PR also shows\n"
+    "Sonar's verdict."))
 def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A PR number, a version, a run id, `main`, a branch or a bead; none: the queue and the release.")
         ) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
     what = kind(subject)
@@ -155,6 +172,9 @@ def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A 
         return WhyRelease(version=version, status=status, stages=stage_table(version))
     if what == "main":
         return ci_evidence.ci_main()
+    if what == "url":
+        found_url = PR_URL.fullmatch(str(subject))
+        return pull_request(int(found_url.group(2)) if found_url else 0, str(subject))
     if what == "branch":
         return branch(str(subject))
     if what == "bead":

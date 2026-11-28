@@ -15,7 +15,8 @@ The floor is:
   pull ref, or names a PR head (`headRefOid`, `$HEAD_SHA`, ...);
 - no new admission or release write step (`sm head prepare|apply|admit|validate`, `sm release admit|resume`) while
   bin/promote is switching the live sm (`switch_refusal`): promote writes PENDING with its pid before it waits for the
-  running steps to end, and removes it after the switch. A file whose pid is gone is stale and ignored.
+  running steps to end, and removes it after the switch. A file whose pid is gone, or was reused by a process that
+  started after the file was written, is stale and ignored.
 
 `FULL` names the full rule set that `sm-guard` tries as well; when it cannot load, the floor alone decides.
 """
@@ -186,15 +187,49 @@ def dispatch_refusal(command: str) -> str | None:
     return None
 
 
-def switch_pending() -> int | None:
-    """The pid of a running bin/promote that is switching the live sm, else None (no file, unreadable, or its pid gone)."""
+SWITCH_START_SLACK_SECONDS = 2.0  # etime and the file's time have whole seconds; the promote starts before it writes
+
+
+def switch_pending(now: float | None = None) -> int | None:
+    """The pid of a running bin/promote that is switching the live sm, else None (no file, unreadable, or its pid gone).
+    The same start-time check as the core gate (steuermaschine.native.switch_pending): a file whose pid was reused (the
+    process with that pid started after the file's "PID UTC-TIME" was written) is stale. When the start cannot be read
+    the file holds (fail closed)."""
+    import subprocess
+    import time
+    from datetime import UTC, datetime
+
     try:
         text = Path.home().joinpath(*PENDING).read_text().split()
         pid = int(text[0])
         os.kill(pid, 0)
     except (OSError, ValueError, IndexError):
         return None
+    try:
+        written = datetime.strptime(text[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+    except (IndexError, ValueError):
+        return pid
+    try:
+        done = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return pid
+    elapsed = _elapsed_seconds(done.stdout) if done.returncode == 0 else None
+    if elapsed is not None and (time.time() if now is None else now) - elapsed > written + SWITCH_START_SLACK_SECONDS:
+        return None  # the pid now belongs to a process that started after the promote wrote the file
     return pid
+
+
+def _elapsed_seconds(text: str) -> float | None:
+    """`ps -o etime=` (`[[DD-]HH:]MM:SS`) as seconds; None when it is not that form."""
+    value = text.strip()
+    days, _, clock = value.rpartition("-")
+    parts = clock.split(":")
+    if not value or len(parts) not in (2, 3) or not all(p.isdigit() for p in parts) or (days and not days.isdigit()):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return float(seconds + int(days or 0) * 86400)
 
 
 def sm_step(words: list[str], start: int) -> tuple[str, ...] | None:

@@ -4,6 +4,7 @@ The merge rule (`queue_lib/main_plan.gap`) needs GitHub and the verdict store; e
 not about it sees a PR for which the rule holds. Tests of the check itself request `real_main_plan`.
 """
 
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -12,13 +13,16 @@ from steuermaschine import config
 from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native.queue_lib import main_plan
 
+_SANDBOX_RECORDS = Path(tempfile.mkdtemp(prefix="sm-test-records-"))  # one empty sandbox per test session, never a real checkout
+
 
 def _records_for_tests():
     """The setting queue_records_dir has no default (a machine's checkout; production refuses, naming the key). The
-    moved tests compute their paths when a module loads, as before: the configured checkout, else ~/Code/heinzel-management."""
+    moved tests compute their paths when a module loads, as before: the configured checkout, else the session's empty
+    sandbox, so that no test reads or writes the records of this machine."""
     from steuermaschine_heinzel.native.queue_lib import edge
 
-    return edge._records[0] if edge._records else Path("~/Code/heinzel-management").expanduser()
+    return edge._records[0] if edge._records else _SANDBOX_RECORDS
 
 
 def _install_records_default():

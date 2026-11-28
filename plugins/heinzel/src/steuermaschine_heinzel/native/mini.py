@@ -237,7 +237,7 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
             held = updater_hold.held_version(s)
             if held and version_key(held) > version_key(cli) and version_key(held) >= version_key(out.target):
                 out.held = held
-                raise Unverified(updater_hold.held_reason(held, cli))
+                raise Unverified(updater_hold.held_reason(held, cli, receipt(tails / f"v{held}.json")))
             raise Unverified(f"installed v{cli} does not satisfy {out.target_kind} v{out.target}")
         run = exact_acceptance(cli, tails, legacy_receipt)
         if run is None:

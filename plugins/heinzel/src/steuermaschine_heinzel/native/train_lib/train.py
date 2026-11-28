@@ -884,7 +884,8 @@ def finish_live(w, st: dict) -> int:
 
 
 def block(w, st: dict, reason: str, owner: bool) -> int:
-    save_state(st | {"phase": "blocked", "reason": reason, "blocked_at": w.now()})
+    save_state(st | {"phase": "blocked", "reason": reason, "blocked_at": w.now(), "blocked_from": st.get("phase"),
+                     "blocked_by_owner": owner})
     if owner:
         w.notify(f"Release train v{st['version']} needs you: {reason}")
     else:
@@ -1170,7 +1171,46 @@ def clear(version: str | None = None, w=None) -> str:
     return f"train state cleared (was {st.get('phase')} v{st.get('version')}: {st.get('reason', '')})"
 
 
-def locked(command: str, flags: set, version: str | None = None) -> int:
+UNBLOCK_PHASES = ("release", "mini", "finish")  # the phases a train resumes in after its tag
+
+
+def unblock(version: str, reason: str, w=None) -> str:
+    """Reset a train that is blocked AFTER its tag to the phase it was blocked in, with its attempts at zero, so that the
+    next tick resumes it (the release run is resumable past the tag). The old state file is kept beside it as
+    vX.Y.Z.json.bak-UTC and the reset is one audit note. Refused: no blocked train of that version, its runner holds
+    vX.lock, no tag vX.Y.Z (a candidate before its tag is cleared, never reset), a NOT ACCEPTED verdict (final: fix
+    forward and release the next version), or a block only the owner can lift (credentials, permissions)."""
+    w = w or Real()
+    reason = " ".join((reason or "").split())
+    path = version_path(version)
+    st = _read(path)
+    if not reason:
+        return "refused: --reason is required (it goes into the audit note)"
+    if not st or st.get("phase") != "blocked":
+        return f"refused: train v{version} is not blocked (phase {(st or {}).get('phase', 'absent')})"
+    if lock_busy(w, f"v{version}.lock"):
+        return f"refused: train v{version} is running"
+    old = str(st.get("reason") or "")
+    if "NOT ACCEPTED" in old:
+        return f"refused: v{version} was NOT ACCEPTED, which is final: fix forward and release the next version, then sm release train clear {version}"
+    if st.get("blocked_by_owner") or OWNER_ONLY.search(old):
+        return f"refused: the block of v{version} needs the owner ({old[:80]}); it is lifted by the owner, not reset"
+    try:
+        tagged = w.has_tag(f"v{version}")
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable tag is no tag
+        tagged = False
+    if not tagged:
+        return f"refused: v{version} has no tag: a train blocked before its tag is cleared (sm release train clear {version}), never reset"
+    phase = st.get("blocked_from") if st.get("blocked_from") in UNBLOCK_PHASES else "release"
+    backup = path.with_name(f"{path.name}.bak-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}")
+    _write(backup, st)
+    audit = {"at": w.now(), "reason": reason, "was": old, "backup": str(backup), "phase": phase}
+    keep = {k: v for k, v in st.items() if k not in ("reason", "blocked_at", "blocked_from", "blocked_by_owner")}
+    save_state(keep | {"phase": phase, "attempts": 0, "unblocked": [*(st.get("unblocked") or []), audit]})
+    return f"train v{version} unblocked to phase {phase}, attempts 0: {reason} (was blocked: {old[:120]}); backup {backup}"
+
+
+def locked(command: str, flags: set, version: str | None = None, reason: str | None = None) -> int:
     """Under the train lock: the legacy migration, clear, the tick's decisions. Trains run under their own vX.lock."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "train.lock").open("a") as lock:
@@ -1185,6 +1225,13 @@ def locked(command: str, flags: set, version: str | None = None) -> int:
         if "--dry-run" not in flags and (moved := migrate_legacy()):
             print(moved, flush=True)
             Real().note(moved)
+        if command == "unblock":
+            text = unblock(str(version), reason or "", w)
+            print(text)
+            if text.startswith("refused:"):
+                return 1
+            w.note(text)
+            return 0
         if command == "clear":
             text = clear(version)
             print(text)

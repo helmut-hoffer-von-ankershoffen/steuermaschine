@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from ..updater_hold import HELD
+from ..updater_hold import HELD, REJECTED, recovery
 from .words import Words, q
 
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
@@ -18,9 +18,9 @@ RANK = ["candidate-failed", "candidate-running", "main-red", "published-held", "
         "pr-queued-stalled", "pr-queued", "pr-green", "admitted-not-pushed", "apply-refused", "pipeline-interrupted", "pipeline-stale",
         "pipeline-refused", "pipeline-ready", "pipeline-review", "pipeline-waiting", "prepare-running", "packet-approved", "packet-prepared", "packet-new",
         "focus-failed", "focus-local", "focus-validating", "pr-blocked-green", "pr-red", "pr-pending", "main-pending", "packet-stale",
-        "focus-blocked", "rehearsal-red", "rehearsal-running", "cut-ready", "idle"]
+        "focus-blocked", "rehearsal-red", "rehearsal-running", "cut-ready", "release-tail", "idle"]
 BLOCKING = {"candidate-failed", "candidate-running", "main-red", "apply-running"}
-QUIET = ("idle", "cut-ready", "rehearsal-red", "rehearsal-running", "packet-stale", "focus-blocked")
+QUIET = ("idle", "release-tail", "cut-ready", "rehearsal-red", "rehearsal-running", "packet-stale", "focus-blocked")
 
 
 def unknown(why: object) -> dict:
@@ -216,14 +216,22 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
 
     # 1. candidate
     cand = candidate(runs, prs, rel.get("active"))
-    if cand:
+    tail_version = get("train", {}).get("active_tail")
+    receipt = rel.get("active") or {}
+    if not tail_version and not receipt.get("finished") and receipt.get("freeze_lifted_at"):
+        tail_version = receipt.get("version")
+    if tail_version and (not cand or (cand["pr"] is None and cand["version"] == tail_version)):
+        items.append(item("release-tail", f"release v{tail_version} is past the tag; release tail pending",
+                          w.release_why(tail_version), "live"))
+    elif cand:
         v = cand["version"]
         if cand["state"] == "failed":
             items.append(item("candidate-failed", f"candidate v{v} FAILED (CI run {cand['run']}: {cand['conclusion']})", w.ci_why(cand["run"]), "first_attempt"))
             items[-1]["then"] = f"after the cause is fixed forward on main: {w.drop(v, bool(get('tools', {}).get('drop_candidate')))}"
         elif cand["state"] == "green":
-            items.append(item("candidate-running", f"candidate v{v} CI green, release tail (tag, PyPI, compose, acceptance) in flight",
-                              w.release_status(), "live", w.release_finishing(v)))
+            phase = (f"candidate v{v} CI green; PR #{cand['pr']} awaits review or merge" if cand["pr"] is not None else
+                     f"candidate v{v} CI green; merge or tag not verified")
+            items.append(item("candidate-running", phase, w.release_why(v), "live"))
         else:
             items.append(item("candidate-running", f"candidate v{v} {cand['state']} (PR #{cand['pr']}, CI run {cand['run']})",
                               None, "first_attempt", f"candidate CI run {cand['run']} (about 85 min); watch with {w.release_status()}"))
@@ -243,7 +251,13 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
     latest = get("releases", {}).get("latest", "")
     mini = get("mini", {})
     held = mini.get("held") or ""
-    if latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest) and held and version_key(held) >= version_key(latest):
+    rejected = mini.get("rejected") if isinstance(mini.get("rejected"), dict) else None
+    if latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest) and held and version_key(held) >= version_key(latest) and rejected:
+        run, reason = rejected.get("run"), rejected.get("reason") or ""
+        items.append(item("published-held", f"v{latest} published, {REJECTED}: acceptance run {run or 'unknown'} did not accept v{held}"
+                          + (f" ({reason[:80]})" if reason else "") + f" (Mini on {mini['cli']}); recovery: {recovery(run)}",
+                          w.ci_why(run) if run else w.release_status(), "red"))
+    elif latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest) and held and version_key(held) >= version_key(latest):
         items.append(item("published-held", f"v{latest} published, {HELD} (Mini on {mini['cli']}; its updater holds v{held} until acceptance passes)",
                           w.release_status(), "held"))
     elif latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest):
@@ -409,10 +423,10 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
                                   + f" ({seen}){dirty}{older}", packet_cmd, "focus" if not mine else "batch"))
 
     # 7. nothing in flight
-    busy = [i for i in items if i["kind"] in RANK and not i.get("backlog")]
+    busy = [i for i in items if i["kind"] in RANK and i["kind"] != "release-tail" and not i.get("backlog")]
     since = get("since_tag", {}).get("count")
     if focus_open:  # never a rehearsal or a cut while a declared focus head for the next release is unmerged
-        if not [i for i in items if i["kind"] in RANK]:
+        if not [i for i in items if i["kind"] in RANK and i["kind"] != "release-tail"]:
             f = focus_open[0]
             items.append(item("focus-blocked", f"focus v{f.get('for')}: {f.get('branch')} {f['head'][:9]} is not merged and nothing can move it now "
                               "(see ASIDE)", None, "focus", f"the focus head to merge; no rehearsal and no cut before ({w.focus('done', f.get('worktree'), f)} lifts it)"))

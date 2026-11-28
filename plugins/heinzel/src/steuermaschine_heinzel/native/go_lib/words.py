@@ -62,6 +62,9 @@ class Words:
     def release_status(self) -> str:
         return "sm release status"
 
+    def release_why(self, version: str) -> str:
+        return f"sm why {q(version)}"
+
     def release_finishing(self, version: str) -> str:
         return f"the release runner finishing v{version}"
 

@@ -67,7 +67,7 @@ TRAPS = {
 class CiSettings(BaseModel):
     """Settings of the CI reads (mixin of the plugin's settings table)."""
 
-    ci_known_failures_file: Path | None = Field(default=None, description="The reviewed registry of known failures (TOML, [[known]] rows with match, bead, added, until); none: nothing is KNOWN.")
+    ci_known_failures_file: Path | None = Field(default=None, description="The reviewed registry of known failures (TOML [[known]] rows: match or signature, bead, until); none: nothing is KNOWN.")
     ci_research_dir: Path | None = Field(default=None, description="Where the review files of flagged pull requests are (review-N.md, review-N-*.md); read only.")
 
 
@@ -176,13 +176,19 @@ def known_registry(w: probes.World) -> list[Any]:
     return known_failures.load_known(str(Path(str(path)).expanduser())) if path else []
 
 
+def signature_registry(w: probes.World) -> list[Any]:
+    path = w.settings.get("ci_known_failures_file")
+    return known_failures.load_signatures(str(Path(str(path)).expanduser())) if path else []
+
+
 def failed_log(w: probes.World, run: int | str) -> tuple[str, str]:
     """(the failed-step log of a run, why it could not be read)."""
     res = w.gh.run(["run", "view", str(run), "-R", w.repo, "--log-failed"], timeout=120)
     return (res.out, "") if res.rc == 0 else ("", w.gh.why(res))
 
 
-def read_run(w: probes.World, run: int | str, checks: list[str] | None = None, known: list[Any] | None = None, k: int = 4, tail: int = 6) -> RunFailure:
+def read_run(w: probes.World, run: int | str, checks: list[str] | None = None, known: list[Any] | None = None, k: int = 4, tail: int = 6,
+             signatures: list[Any] | None = None) -> RunFailure:
     """One run: its failed jobs classified from the failed steps and their log, the failing tests, the condensed log."""
     info, why = w.gh.try_json(["run", "view", str(run), "-R", w.repo, "--json", "status,conclusion,jobs,workflowName,attempt,headSha"], timeout=30)
     if why or not isinstance(info, dict):
@@ -201,7 +207,9 @@ def read_run(w: probes.World, run: int | str, checks: list[str] | None = None, k
     tests = list(dict.fromkeys(logs.failing_tests(text)))
     rows = [FailedJob(name=j["name"], steps=[s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"], cause=classes[j["name"]][0],
                       source=classes[j["name"]][1] or "", known=known_failures.known_bead([j["name"]], known) or "") for j in failed]
-    return base.model_copy(update={"verdict": line, "rerun_is_next": rerun, "jobs": rows, "tests": tests, "known": known_failures.known_bead(tests, known) or "", "hint": cause.hosted_only_hint(text),
+    # a log signature names an infra failure only when no failing test was found: it never hides a test failure
+    bead = known_failures.known_bead(tests, known) if tests else known_failures.signature_bead(text, signatures)
+    return base.model_copy(update={"verdict": line, "rerun_is_next": rerun, "jobs": rows, "tests": tests, "known": bead or "", "hint": cause.hosted_only_hint(text),
                                    "log": logs.condense(logs.clean(text), k, tail) if text else [], "log_bytes": len(text.encode()), "unknown": why})
 
 
@@ -279,9 +287,9 @@ def rerun_repairs(w: probes.World, target: int, kind: str) -> bool:
 
 
 def explain_ci(w: probes.World, target: int) -> CiWhy:
-    known = known_registry(w)
+    known, signatures = known_registry(w), signature_registry(w)
     if target > RUN_ID_FLOOR:
-        runs = [read_run(w, target, known=known)]
+        runs = [read_run(w, target, known=known, signatures=signatures)]
         tests = any(j.cause == "TEST" for r in runs for j in r.jobs)
         line, nxt, trap = decide(target, "run", runs, [], [], None, rerun_repairs=tests and rerun_repairs(w, target, "run"))
         return CiWhy(target=target, kind="run", cause=line, runs=runs, next=nxt, trap=trap)
@@ -290,7 +298,7 @@ def explain_ci(w: probes.World, target: int) -> CiWhy:
     red_gates = [c for c in rollup if c.get("name") in rejudge.GATE_CHECKS and c.get("conclusion") in logs.FAILING]
     others = [c for c in rollup if c not in red_gates]  # a gate check's details URL names the Merge gate run, not a CI job
     by_run = logs.failing_runs(others)
-    runs = [read_run(w, run, names, known) for run, names in by_run.items()]
+    runs = [read_run(w, run, names, known, signatures=signatures) for run, names in by_run.items()]
     gate_run, found_by = rejudge.trace(w, [str(c.get("detailsUrl") or "") for c in red_gates], pr.head) if red_gates else (None, "")
     gates = [gate_line(c, target, gate_run, found_by) for c in red_gates]
     gates += [f"{c.get('name')}: {c.get('conclusion')}, posted by the check suite of {c.get('workflowName') or 'another workflow'}, not a job of the CI run"

@@ -283,7 +283,10 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                                                                "requires_full_pr": c.plan.web_deferred or c.plan.python_deferred, **tests_counts(steps),
                                                                "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
-        report.receipt_note = (f"{verdicts.CHECKS} {c.sha} ({'written' if state == 'written' else 'this commit already had one'}), measured from {c.base_sha[:12]}: "
+        kept_base = str((verdicts.check_receipt(providers.store, c.sha)[0] or {}).get("base") or "") if state == "kept" else c.base_sha
+        measured = (f"measured from {kept_base[:12]}" if kept_base == c.base_sha else
+                    f"measured from {kept_base[:12] or 'an unrecorded base'}, not from this run's {c.base_sha[:12]}")
+        report.receipt_note = (f"{verdicts.CHECKS} {c.sha} ({'written' if state == 'written' else 'this commit already had one'}), {measured}: "
                                "an approval of this exact commit on that base can be recorded. Steps run: " + ", ".join(s.name for s in report.steps if s.status != SKIP)
                                + "; coverage and whole-project types did not run here: PR CI enforces them"
                                + (f"; deferred to CI: {', '.join(c.ci)}" if c.ci else "") if report.receipt else f"none that counts: {state}")
