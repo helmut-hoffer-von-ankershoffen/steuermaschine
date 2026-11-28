@@ -560,3 +560,35 @@ def test_go_and_alarms_survive_a_waiting_run_record_without_pipeline_or_key():
     listed = invoke(r, ["alarm", "list"])
     assert "stall:unknown:" in listed.stdout and "old has waited" in listed.stdout, listed
     assert "Traceback" not in invoke(r, ["go"]).stderr
+
+
+def writers_lock_held() -> bool:
+    """True when another holder has the project's writers' lock (shared): the exclusive try of `sm self migrate-state` fails."""
+    import fcntl
+
+    from steuermaschine.config import state_home
+
+    with (state_home() / "proj" / "writers.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+
+
+def test_the_core_writers_alarm_ack_and_review_verdict_hold_the_writers_lock(monkeypatch):
+    """l6hk (g1 note 2): the core's own writers take the writers' lock as pipelines and native writes do."""
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    r = rt(Native())
+    store, seen = r.providers.store, []
+    save, put = store.save, store.put_receipt
+    store.save = lambda kind, key, data: (seen.append((kind, writers_lock_held())), save(kind, key, data))[1]
+    store.put_receipt = lambda kind, key, data: (seen.append((kind, writers_lock_held())), put(kind, key, data))[1]
+    invoke(r, ["head", "ship", "abc"])
+    r.providers.clock.t += 16 * 60
+    seen.clear()
+    assert invoke(r, ["alarm", "ack", "stall:head.ship:abc"]).exit_code == 0
+    digest = "e" * 64
+    save("runs.head.demo", "k", {"author": "builder-1", "steps": {"review": {"digest": digest}}})
+    assert invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1"]).exit_code == 0
+    assert seen == [("alarms", True), ("verdicts", True)]

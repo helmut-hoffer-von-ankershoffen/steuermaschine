@@ -346,6 +346,17 @@ def emit_result(result: Any) -> None:
             typer.echo(text if any(getattr(r, "verbatim", False) for r in (many or [result])) else localtime.localize(text))
 
 
+@contextlib.contextmanager
+def core_write(rt: Runtime, path: str) -> Iterator[None]:
+    """One write of a core command (`alarm ack`, `review verdict`): the writers' lock and no start during a promote
+    switch, as a native write and a pipeline run (l6hk)."""
+    with native_mod.writing(rt, native_mod.unit(path, _pipeline_command)) as pending:
+        if pending is not None:
+            fail(f"a promote (pid {pending}) is switching the live sm: `{PROG} {path}` writes and waits until it is done", WAITING,
+                 hint="nothing was written; run the same command again in a minute")
+        yield
+
+
 def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     review = group(app, "review", "review: verdicts of independent reviewers on exact digests.", "Use when a run stopped at a review.",
                    ("verdict writes one receipt on this machine; paid on/off --live sets a CI repository variable; "
@@ -394,24 +405,25 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
             fail(f"{reviewer} drives the run that produced these bytes: a different agent must review")
         if approve and not scope and (unchecked := verdicts.missing_check(store, digest)):
             fail(unchecked)
-        data = {"digest": digest, "verdict": "approve" if approve else "reject", "reviewer": reviewer, "model": model, "notes": notes, "at": rt.providers.clock.now()}
-        if scope:
-            data["scope"] = scope
-        if kind:
-            data["kind"] = kind
-        if head:
+        with core_write(rt, "review verdict"):
+            data = {"digest": digest, "verdict": "approve" if approve else "reject", "reviewer": reviewer, "model": model, "notes": notes, "at": rt.providers.clock.now()}
+            if scope:
+                data["scope"] = scope
+            if kind:
+                data["kind"] = kind
+            if head:
+                try:
+                    verdicts.record_head_verdict(store, digest, head, data)
+                except FileExistsError:
+                    fail(f"{reviewer} already recorded a verdict for {digest[:12]} at {head[:12]} and it cannot be changed")
+                emit(as_json, data, [f"recorded: {data['verdict']} {digest} at {head[:12]} by {reviewer}"], models.Verdict)
+                return
             try:
-                verdicts.record_head_verdict(store, digest, head, data)
+                store.put_receipt("verdicts", digest, data)
             except FileExistsError:
-                fail(f"{reviewer} already recorded a verdict for {digest[:12]} at {head[:12]} and it cannot be changed")
-            emit(as_json, data, [f"recorded: {data['verdict']} {digest} at {head[:12]} by {reviewer}"], models.Verdict)
-            return
-        try:
-            store.put_receipt("verdicts", digest, data)
-        except FileExistsError:
-            fail(f"a verdict for {digest[:12]} is already recorded and cannot be changed: {store.get_receipt('verdicts', digest)}")
-        later = verdicts.deferred_for_digest(store, digest) if approve else ""
-        emit(as_json, data, [f"recorded: {data['verdict']} {digest} by {reviewer}", *([f"{later} (the check of the bound head was not a full local run)"] if later else [])], models.Verdict)
+                fail(f"a verdict for {digest[:12]} is already recorded and cannot be changed: {store.get_receipt('verdicts', digest)}")
+            later = verdicts.deferred_for_digest(store, digest) if approve else ""
+            emit(as_json, data, [f"recorded: {data['verdict']} {digest} by {reviewer}", *([f"{later} (the check of the bound head was not a full local run)"] if later else [])], models.Verdict)
 
     @review.command("list", context_settings=CTX, short_help="Runs stopped at a review, and the verdict recorded for each digest.", help=H(
         "Runs stopped at a review, and the verdict recorded for each digest.",
@@ -524,7 +536,7 @@ def _alarm(rt: Runtime, app: typer.Typer) -> None:
         if key not in {a["key"] for a in rows()}:
             fail(f"no alarm {key} holds now", USAGE)
         store = rt.providers.store
-        with locked(store, "alarms.acks"):
+        with core_write(rt, "alarm ack"), locked(store, "alarms.acks"):
             data = store.load("alarms", "acks") or {}
             data[key] = rt.providers.clock.now()
             store.save("alarms", "acks", data)
