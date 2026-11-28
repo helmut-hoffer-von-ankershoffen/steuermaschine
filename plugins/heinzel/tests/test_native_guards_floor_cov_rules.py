@@ -145,3 +145,20 @@ def test_the_switch_rule_ignores_a_pending_file_whose_pid_was_reused(tmp_path, m
     ps("00:05\n")
     pending.write_text(f"{os.getpid()}\n")  # no time in the file: the pid alone decides, as before
     assert floor.switch_pending(now) == os.getpid() and floor.switch_refusal(step) is not None
+
+
+def test_the_switch_file_holds_when_ps_cannot_run_or_answers_nonsense(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    pending = tmp_path.joinpath(*floor.PENDING)
+    pending.parent.mkdir(parents=True)
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+
+    def broken(*_a, **_k):
+        raise subprocess.TimeoutExpired("ps", 10)
+
+    monkeypatch.setattr(subprocess, "run", broken)
+    assert floor.switch_pending() == os.getpid()  # fail closed
+    assert floor._elapsed_seconds("") is None and floor._elapsed_seconds("x-01:02") is None and floor._elapsed_seconds("1-00:00:01") == 86401.0

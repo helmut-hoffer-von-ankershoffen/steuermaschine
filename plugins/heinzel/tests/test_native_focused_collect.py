@@ -151,3 +151,28 @@ def test_the_command_apply_needs_the_reviewed_digest_and_an_unreadable_world_ref
     c.on(["gh", "api"], Result(1, "", "HTTP 502"))
     down = invoke(app_runtime(tmp_path, c), ["head", "slots", "collect"])
     assert down.exit_code == 1 and "slots collect: cannot read the variables" in down.stderr
+
+
+def test_the_slot_io_collects_nothing_while_state_is_unmigrated_or_unreadable(tmp_path, monkeypatch):
+    from steuermaschine.statemove import MigrationError
+    from steuermaschine.testing import FakeCommands
+    from steuermaschine_heinzel import state as statedir
+
+    *_, referenced = _io(tmp_path, monkeypatch, FakeCommands())
+    real = statedir.path
+    queue = statedir.root() / "queue.json"
+    queue.write_text("{}")
+    queue.chmod(0)
+    try:
+        with pytest.raises(fc.CollectError, match="cannot read"):
+            referenced()
+    finally:
+        queue.chmod(0o600)
+
+    def unmigrated(name, under=None):
+        raise MigrationError("old path")
+
+    monkeypatch.setattr(statedir, "path", unmigrated)
+    with pytest.raises(fc.CollectError, match="is not at its new path"):
+        referenced()
+    monkeypatch.setattr(statedir, "path", real)

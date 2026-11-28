@@ -124,3 +124,21 @@ def test_waiver_binds_the_records_checkout_before_its_known_check(facts):
     facts.proof["owner_waiver"] = {"job": JOBS, "bead": "omr0c", "run_id": 13, "owner_quote": WAIVER["owner_quote"]}
     recovery.recovery_merge(*ARGS, apply=False, **WAIVER)
     assert str(edge.records_dir()) == "/records"
+
+
+def test_unreadable_evidence_and_an_unconfirmed_merge_refuse(facts, monkeypatch):
+    del facts.main["commit"]
+    with pytest.raises(Refuse, match="recovery evidence unavailable"):
+        recovery.recovery_merge(*ARGS, apply=False)
+    facts.main["commit"] = {"sha": BASE}
+    monkeypatch.setattr(recovery.binding, "moved", lambda name: SimpleNamespace(train=lambda *a, **k: (False, "checks pending")))
+    with pytest.raises(Refuse, match="did not receive a confirmed merge: checks pending"):
+        recovery.recovery_merge(*ARGS, apply=True)
+
+
+def test_the_result_renders_its_status_and_waiver():
+    merged = recovery.RecoveryMerge(version="0.9.58", pr=100, head=HEAD, base=BASE, tree=TREE, candidate_run=13, merged=True,
+                                    waiver={"job": JOBS, "bead": "omr0c"})
+    lines = merged.render()
+    assert lines[0].startswith("Merged: v0.9.58 PR #100") and lines[1].startswith("owner waiver: " + JOBS[0])
+    assert recovery.RecoveryMerge(version="0.9.58", pr=100, head=HEAD, base=BASE, tree=TREE, candidate_run=13).render()[0].startswith("Verified")
