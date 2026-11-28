@@ -115,3 +115,45 @@ def test_the_management_view_is_generated_from_the_store(tmp_path):
     lines = out.stdout.splitlines()
     assert lines[0].startswith("# ADR number reservations") and "sm work adr list --markdown" in out.stdout
     assert "| 0150 | Scheduler | feat/a | reserved |" in lines and lines[-1] == "| 0151 | next free | | |"
+
+
+def test_the_views_render_every_shape():
+    one = adr.Reservation(number=150, head="feat/x", title="A | b", new=True)
+    assert one.render() == ["ADR 0150 reserved for feat/x: A | b"]
+    assert adr.Reservation(number=150, head="feat/x", title="t").render() == ["ADR 0150 already reserved for feat/x: t"]
+    view = adr.Reservations(reservations=[one], next_free=151, markdown=True).render()
+    assert view[:len(adr.VIEW_HEAD)] == adr.VIEW_HEAD and view[-1] == "| 0151 | next free | | |" and "A / b" in view[-2]
+    assert adr.Reservations().render() == ["no ADR number is reserved"]
+    imported = adr.AdrImport(imported=[one], drift=[149]).render()
+    assert imported[0] == "would import 0150 feat/x: A | b" and imported[1].startswith("drift: 0149 is already on Core's main")
+
+
+def test_a_reservation_waits_for_the_lock_and_gives_up_after_its_wait():
+    import contextlib
+
+    import pytest
+
+    from steuermaschine.protocols import Busy
+
+    class Held:
+        def __init__(self, busy_for):
+            self.busy_for, self.saved = busy_for, None
+
+        @contextlib.contextmanager
+        def lock(self, _name):
+            if self.busy_for > 0:
+                self.busy_for -= 1
+                raise Busy("held")
+            yield
+
+        def load(self, *_):
+            return self.saved
+
+        def save(self, _kind, _key, value):
+            self.saved = value
+
+    slept: list[float] = []
+    got = adr.reserve(Held(2), lambda: {149}, "feat/x", "t", 1.0, sleep=slept.append)
+    assert got.number == 150 and got.new and len(slept) == 2
+    with pytest.raises(Busy):
+        adr.reserve(Held(10_000), lambda: set(), "feat/x", "t", 1.0, sleep=lambda _s: None)

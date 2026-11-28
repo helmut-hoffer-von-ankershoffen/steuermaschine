@@ -388,3 +388,23 @@ def test_the_review_digest_follows_the_content_of_the_protected_files_not_the_he
         other = context(rt, tmp_path / "wt")
         other.subject.key = OTHER  # the branch was updated: a new head, the same file content
         assert head_admit.protected_review(other)[0] == first
+
+
+def test_the_pr_step_needs_the_confirmed_pr_number_and_the_queue_step_exact_evidence(tmp_path):
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", {**PR_VIEW, "headRefOid": "f" * 40}))
+    common.OVERRIDE["head pr"] = lambda **kw: HeadResult(action="pr", target=kw["bead"], verdict="done", lines=["opened"])
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all"})
+    with native(rt), pytest.raises(Refuse, match="did not report the confirmed PR number"):
+        head_admit.pr(ctx)
+    moved = context(rt, tmp_path / "wt", data={"pr": 812, "guard": "done"})
+    with native(rt), pytest.raises(Refuse, match="missing exact identity or diff guard evidence"):
+        head_admit.queue(moved)
+
+
+def test_a_head_of_a_dropped_release_is_never_shipped(tmp_path, monkeypatch):
+    from steuermaschine_heinzel import dropped_release
+
+    monkeypatch.setattr(dropped_release, "dropped_heads", lambda _root: {HEAD: dropped_release.DroppedRelease("0.9.40", 7)})
+    (tmp_path / "wt").mkdir()
+    with pytest.raises(Refuse, match="Dropped release v0.9.40"):
+        head_admit.identify(fake_providers(vcs=FakeVcs(head=HEAD, branch=BRANCH, base=MAIN)), {}, str(tmp_path / "wt"))
