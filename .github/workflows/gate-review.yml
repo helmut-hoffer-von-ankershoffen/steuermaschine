@@ -6,7 +6,9 @@ name: Gate review
 #   - a Claude review on Opus (the builders run on Sonnet) asks whether the change is correct and whether it weakens a gate
 #     or the release path; the check passes only when the last non-empty line of the model output is exactly
 #     "VERDICT: APPROVE"; the review is posted as a pull request comment;
-#   - the review cannot run (bot sender such as Dependabot, fork, draft, CLAUDE_REVIEW not "true"): the check fails with
+#   - CLAUDE_REVIEW exactly "false" (`sm review paid off`): the operator paused the paid review; the Gate review job is
+#     skipped (never red) and posts no verdict, so a release still needs the status `Gate review` set by hand (below);
+#   - the review cannot run (bot sender such as Dependabot, fork, draft, CLAUDE_REVIEW unset or unrecognized): the check fails with
 #     "needs a human or agent review"; such a pull request is released only with the status `Gate review` set by hand
 #     (bin/release_ci.py record) by a login of the repository variable GATE_REVIEW_CREATORS. A review that did not run
 #     never passes.
@@ -44,6 +46,11 @@ jobs:
           FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           ENABLED: ${{ vars.CLAUDE_REVIEW }}
         run: |
+          if [[ "$ENABLED" == false ]]; then
+            echo "mode=paused" >> "$GITHUB_OUTPUT"
+            echo "Gate review paused by the operator (CLAUDE_REVIEW=false): no model review, no verdict." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [[ "$SENDER_TYPE" == Bot || "$FORK" == true || "$DRAFT" == true || "$ENABLED" != true ]]; then
             mode=refuse
           else
@@ -125,7 +132,7 @@ jobs:
   gate-review:
     name: Gate review
     needs: [scope, model]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.scope.outputs.mode != 'paused' }} # paused: skipped, neither red nor a verdict
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -141,7 +148,7 @@ jobs:
           RESULT: ${{ needs.model.outputs.result }}
         run: |
           if [[ "$MODE" == refuse ]]; then
-            echo "::error::Gate review needs a human or agent review: every pull request is gate-relevant and the model review cannot run for a bot sender, fork, draft or with CLAUDE_REVIEW off"
+            echo "::error::Gate review needs a human or agent review: every pull request is gate-relevant and the model review cannot run for a bot sender, fork, draft or with CLAUDE_REVIEW unset or unrecognized"
             exit 1
           fi
           if [[ "$MODE" != review || "$MODEL" != success ]]; then

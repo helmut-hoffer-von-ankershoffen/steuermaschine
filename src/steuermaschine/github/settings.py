@@ -12,6 +12,8 @@ class GitHubSettings(BaseModel):
     max_pages: int = Field(3, description="Upper bound of pages (100 rows each) one listing reads.")
     merge_method: str = Field("squash", description="squash, merge or rebase: how `Forge.merge` merges.")
     variable_writes: bool = Field(False, description="Allow `Forge.set_variable`. Off: a write of a repository variable is refused.")
+    paid_review_repos: list[str] = Field(default_factory=list, description="OWNER/NAME of each repository whose paid model review `sm review paid` switches. Empty: the repo above.")
+    paid_review_variable: str = Field("CLAUDE_REVIEW", description="The repository variable the Gate review workflows read: true runs the paid review, false skips it.")
 
 
 class SonarSettings(BaseModel):

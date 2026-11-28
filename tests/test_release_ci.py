@@ -880,3 +880,21 @@ def test_a_tool_stall_after_the_swap_rolls_back_by_symlink(follower):
 def test_the_stall_rule_counts_two_tool_errors_within_ten_minutes():
     assert not rc.stalled([]) and not rc.stalled([0.0]) and not rc.stalled([0.0, 601.0])
     assert rc.stalled([0.0, 600.0]) and rc.stalled([0.0, 1000.0, 1300.0])
+
+
+@pytest.mark.parametrize("enabled,mode", [("false", "paused"), ("true", "review"), ("", "refuse"), ("off", "refuse")])
+def test_the_gate_review_scope_skips_cleanly_only_on_an_explicit_false(tmp_path, enabled, mode):
+    """`sm review paid off` sets CLAUDE_REVIEW=false: the scope says paused and the Gate review job is skipped (never red, no
+    verdict); unset or a typo stays a refusal."""
+    import yaml
+
+    flow = yaml.safe_load((BIN.parent / ".github/workflows/gate-review.yml").read_text())
+    script = flow["jobs"]["scope"]["steps"][0]["run"]
+    out, summary = tmp_path / "out", tmp_path / "summary"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary),
+           "SENDER_TYPE": "User", "DRAFT": "false", "FORK": "false", "ENABLED": enabled}
+    subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+    assert f"mode={mode}" in out.read_text().splitlines()
+    judge = flow["jobs"]["gate-review"]
+    assert "needs.scope.outputs.mode != 'paused'" in judge["if"] and "!cancelled()" in judge["if"]
+    assert flow["jobs"]["model"]["if"] == "needs.scope.outputs.mode == 'review'"

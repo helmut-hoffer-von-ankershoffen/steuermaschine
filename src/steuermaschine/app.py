@@ -348,7 +348,8 @@ def emit_result(result: Any) -> None:
 
 def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     review = group(app, "review", "review: verdicts of independent reviewers on exact digests.", "Use when a run stopped at a review.",
-                   "verdict writes one receipt on this machine; list is read-only.", f"{PROG} review list", "the run's command with --approved SHA256", hidden)
+                   ("verdict writes one receipt on this machine; paid on/off --live sets a CI repository variable; "
+                    "list and paid status are read-only."), f"{PROG} review list", "the run's command with --approved SHA256", hidden)
 
     @review.command("verdict", context_settings=CTX, short_help="Record your verdict on one digest. For the reviewer, never the author.", help=H(
         "Record your verdict on one digest. For the reviewer, never the author.",
@@ -426,6 +427,37 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
                     rows.append({"label": s.get("label"), "step": name, "digest": st["digest"], "brief": st.get("brief", ""), "status": st.get("status"),
                                  "verdict": v.get("verdict", "none"), "reviewer": v.get("reviewer", "")})
         emit(as_json, rows, [f"{r['label']} {r['step']}: {r['digest']} verdict {r['verdict']} {r['reviewer']}  brief {r['brief']}" for r in rows] or ["no review in flight"], models.ReviewWait)
+
+    @review.command("paid", context_settings=CTX, short_help="Switch the paid model review (the Claude Gate review on CI) on or off, or show it.", help=H(
+        "Switch the paid model review (the Claude Gate review on CI) on or off, or show it. Dry by default.",
+        "Use when the owner turns the paid review on or off. Off: the Gate review skips cleanly (never red); "
+        "on: the model review runs again. Repositories: [github] paid_review_repos (empty: [github] repo); variable: [github] paid_review_variable.",
+        "status: nothing (read-only). on/off with --live: sets the repository variable (CLAUDE_REVIEW = true or false) in each repository. Without --live: nothing.",
+        f"{PROG} review paid off --live", f"{PROG} review paid status"))
+    def paid(mode: str = typer.Argument("status", metavar="status|on|off", help="status: show; on: run the paid review; off: skip it cleanly."),
+             live: bool = typer.Option(False, "--live", help="Really write the variable."), as_json: bool = JSON) -> None:
+        from .github import cli as github_cli
+        from .github import paid_review
+
+        if mode not in paid_review.MODES:
+            fail(f"'{mode}' is not status, on or off", USAGE, f"{PROG} review paid status")
+        settings = github_cli.table(rt, "github")
+        commands = rt.providers.commands if rt.project is not None else None
+        if commands is None:
+            from .defaults import Subprocess
+
+            commands = Subprocess()
+        if mode == "status" or not live:
+            result = paid_review.switch(commands, settings, mode, live=False)
+        else:
+            with native_mod.writing(rt, native_mod.unit("review paid", paid_review.unit_anchor)) as pending:
+                if pending is not None:
+                    fail(f"a promote (pid {pending}) is switching the live sm: `{PROG} review paid` writes and waits until it is done", WAITING,
+                         hint="nothing was written; run the same command again in a minute")
+                result = paid_review.switch(commands, settings, mode, live=True)
+        emit(as_json, result.model_dump(), result.render(), paid_review.PaidReview)
+        if result.exit_code:
+            raise typer.Exit(result.exit_code)
 
 
 def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:

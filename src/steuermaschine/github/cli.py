@@ -117,8 +117,9 @@ def failed_report(ci: CIRuns, run_id: str, lines: int = 40, max_jobs: int = 5) -
 def register(rt: Runtime, app: typer.Typer) -> None:
     """Add the groups `ci` and `pr` to the core command tree and publish the result models for `sm self schema`."""
     from ..app import CTX, emit, group
+    from .paid_review import PaidReview, PaidReviewRepo
 
-    cast("dict[str, type[Model]]", models.MODELS).update(PROVIDER_MODELS)
+    cast("dict[str, type[Model]]", models.MODELS).update(PROVIDER_MODELS, PaidReview=PaidReview, PaidReviewRepo=PaidReviewRepo)
 
     def show(model: Any) -> None:
         emit(False, model.model_dump(), model.render(), type(model))
