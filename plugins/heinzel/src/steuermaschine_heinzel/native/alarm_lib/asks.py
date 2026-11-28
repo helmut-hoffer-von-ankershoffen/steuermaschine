@@ -3,13 +3,16 @@
 
 It is RECORDED (`queue_lib.stall.process`, source "asks"), because bare `sm` shows only recorded alarms and `sm alarm ack`
 accepts only recorded keys. One alarm, never one per bead: "N open owner-ask/heinzel-issues beads, M new since the last
-ack". The ack (`sm alarm ack asks:open`) stores its time: that is the baseline. Only beads created after it count as new;
-when there are some, the ack is dropped and the alarm holds again. Without an ack every open ask bead is new.
+ack". The ack (`sm alarm ack asks:open`) stores its time. The baseline is the set of ask beads the alarm showed before
+that ack (recorded on every unacknowledged run): a bead outside it is new, also an old bead that got an ask label after
+the ack. Without that set (state from before it existed): beads created after the ack. When there are new ones, the ack
+is dropped and the alarm holds again. Without an ack every open ask bead is new.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -40,10 +43,18 @@ def read_beads(commands: Any, settings: Any, labels: list[str]) -> list[dict[str
     return [b for b in found if isinstance(b, dict)] if isinstance(found, list) else []
 
 
-def counts(beads: list[dict[str, Any]], acked_at: float | None) -> tuple[int, int]:
-    """(open ask beads, those created after the ack; all of them without an ack)."""
+SEEN = "asks-seen"  # the ask beads the unacknowledged alarm showed: {"at": time, "ids": [...]}
+
+
+def counts(beads: list[dict[str, Any]], acked_at: float | None, seen: dict[str, Any] | None = None) -> tuple[int, int]:
+    """(open ask beads, those new since the ack; all of them without an ack). New: not among the beads the alarm showed
+    before the ack; without such a record, created after the ack."""
     if acked_at is None:
         return len(beads), len(beads)
+    at, ids = (seen or {}).get("at"), (seen or {}).get("ids")
+    if isinstance(at, int | float) and at <= acked_at and isinstance(ids, list):
+        shown = {str(i) for i in ids}
+        return len(beads), sum(1 for b in beads if str(b.get("id")) not in shown)
     return len(beads), sum(1 for b in beads if (stamp(b.get("created_at")) or 0) > acked_at)
 
 
@@ -60,12 +71,16 @@ def record(commands: Any, store: Any, settings: Any, labels: list[str], now: flo
     beads = read_beads(commands, settings, labels)
     acks = store.load("alarms", "acks") or {}
     acked_at = acks.get(KEY)
-    total, new = counts(beads, float(acked_at) if isinstance(acked_at, int | float) else None)
+    total, new = counts(beads, float(acked_at) if isinstance(acked_at, int | float) else None, store.load("alarms", SEEN))
     if acked_at is not None and new:
         with store.lock("alarms.acks"):  # something new since the ack: the alarm holds again
             data = store.load("alarms", "acks") or {}
             data.pop(KEY, None)
             store.save("alarms", "acks", data)
+        acked_at = None
+    if acked_at is None:  # unacknowledged: these are the beads an ack would acknowledge
+        with store.lock(f"alarms.{SEEN}"):
+            store.save("alarms", SEEN, {"at": now if now is not None else time.time(), "ids": sorted(str(b.get("id")) for b in beads)})
     found = build(labels, total, new)
     stall.process([found] if found else [], "asks", now, complete=True)
     return found
