@@ -61,7 +61,7 @@ Auto-cut is off by default (setting release_train_auto_cut): a tick then drives 
 
 State: one file per version, ~/.cache/hz-train/vX.Y.Z.json (atomic; phase release, mini, finish, blocked, then done or
 cleared), plus ~/.cache/hz-train/train.json for the cadence (last_start, last_version, red_noted); one log per release,
-~/.cache/hz-train/vX.Y.Z.log. A legacy ~/.cache/hz-train/state.json is migrated under the train lock (so never while
+~/.cache/hz-train/vX.Y.Z.log, and the detached runner's own output in vX.Y.Z.runner.log. A legacy ~/.cache/hz-train/state.json is migrated under the train lock (so never while
 the train that wrote it runs): its train is copied unchanged to vX.Y.Z.json, the cadence to train.json, and the old
 file is kept as state.json.migrated. Every phase is persisted, so a tick after a restart resumes where the last one
 stopped (hz-release itself is resumable); active trains are the versions not done or cleared. A train stops as
@@ -364,9 +364,13 @@ class Real:
 
     def drive(self, version: str) -> int:
         """Start `hz-train run X` in its own session (launchd never runs a second tick while one runs, and kills
-        only the tick's process group); its output goes to the tick's log. The runner takes vX.lock itself."""
-        subprocess.Popen(edge.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
-                         start_new_session=True, env=child_environment())
+        only the tick's process group). Its output goes to its own durable log, vX.runner.log, never to the tick's
+        stdout: a tick started from a pipe exits first, and a runner writing to that pipe would die of BrokenPipeError
+        holding the release. The runner takes vX.lock itself."""
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with (STATE_DIR / f"v{version}.runner.log").open("ab") as log:  # the child keeps its own copy of the descriptor
+            subprocess.Popen(edge.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
+                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=child_environment())
         self.say(f"started: sm daemon train {version} (detached)")
         return 0
 
