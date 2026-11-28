@@ -740,6 +740,9 @@ class RunLock:
                 for number in range(self.fast_cap()):
                     handle = _try_lock(self.p.fast_slot_file(number))
                     if handle is not None:
+                        if self.exclusive_held():  # an exclusive run started between the probe and this slot: it keeps the machine
+                            handle.close()
+                            break
                         return handle, ""
             why = self._why_fast_waits(request)
             if why != noted:
@@ -808,6 +811,9 @@ class RunLock:
                             break
                         handle = _try_lock(self.p.slot_file(number))
                         if handle is not None:
+                            if self.exclusive_held():  # an exclusive run started between the probe and this slot: it keeps the machine
+                                handle.close()
+                                break
                             return handle, ""
                 waited = self.clock.now() - start
                 why = self._why_waiting(request)

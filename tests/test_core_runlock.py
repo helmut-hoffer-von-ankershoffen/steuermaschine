@@ -588,3 +588,22 @@ def test_an_exclusive_run_that_waits_for_the_load_leaves_fast_runs_one_slot(tmp_
     marked, cap, out = seen[0]
     assert (marked, cap, out.exit_code) == (1, 1, 75) and "the cap is 1 of 3 while a full run (--full, exclusive) waits for the load to fall" in out.reason
     assert not list(rl.p.load_waiting.iterdir()) and rl.fast_cap() == 3  # the marker goes with the request
+
+
+def test_a_normal_run_that_probed_before_an_exclusive_one_started_does_not_take_slot_one(tmp_path, monkeypatch):
+    """heinzel-management-qi1j: the exclusive run takes the gate and slot 0 between a normal run's probe and its slot."""
+    import steuermaschine.runlock as runlock_mod
+
+    rl, _ = lock(tmp_path)
+    real, held = runlock_mod._try_lock, []
+
+    def racing(path):
+        if path == rl.p.slot_file(0) and not held:  # the exclusive run arrives right now
+            held.extend([real(rl.p.exclusive), real(rl.p.slot_file(0))])
+        return real(path)
+
+    monkeypatch.setattr(runlock_mod, "_try_lock", racing)
+    out = rl.run(Request(argv=["pytest", "t.py"], max_wait_seconds=6))
+    assert (out.status, out.exit_code) == ("gave_up", 75) and rl.commands.ran == [] and all(held)
+    for handle in held:
+        handle.close()
