@@ -1,0 +1,11 @@
+ALERT    STALL #801 BLOCKED; sm queue why  (silence: sm alarm ack stall:801)
+PHASE    main 437bb247 green, 3 commits since v0.9.39, no candidate
+NEXT     sm release 0.9.40
+TRAP     Consumer pin: a Core change to pyproject dependencies or extras breaks the ten plugin Consumer jobs in the candidate until the plugins are relocked and the Core pin PR is in; check before the cut.
+STATE    main 437bb247 CI green (run 1, workload unknown)
+         latest release v0.9.39; Mini CLI 0.9.39 (live not probed; --live)
+         candidate: none
+         queue: empty; freeze off; nothing queued
+         active runs: none (idle window open)
+         focused slots: PLANS 9%
+         (Ns, read-only)

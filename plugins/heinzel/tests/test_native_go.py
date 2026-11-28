@@ -480,3 +480,26 @@ def test_active_probe_actual_paginated_provider_refuses_incomplete(tmp_path, fai
     assert not any("idle window open" in fact for fact in decision["facts"])
 
 
+
+
+# ------------------------------------------------------------------ cxjm: the core go frame gets the plugin's items
+def test_bare_sm_is_byte_for_byte_the_recorded_golden(tmp_path):
+    """The golden was recorded before the hookimpl (integrate/059-sm, 4f80586a) on this scripted world: registering
+    `sm_go_items` must not change what every agent reads first. Only the timing in the last line varies."""
+    import re
+
+    out = invoke(runtime_for(tmp_path, scripted(tmp_path)), [])
+    text = re.sub(r"\(\d+(\.\d+)?s, read-only\)", "(Ns, read-only)", out.stdout)
+    assert out.exit_code == 0 and text == (Path(__file__).parent / "fixtures" / "go" / "bare-sm.txt").read_text()
+
+
+def test_the_core_frame_collects_the_plugins_items_through_the_hook(tmp_path):
+    from steuermaschine import go as core_go
+
+    rt = runtime_for(tmp_path, scripted(tmp_path))
+    items = rt.plugin.go_items(rt.providers, rt.settings)
+    assert items and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate")
+    report = core_go.compute(rt.project, rt.providers.store, rt.plugin, rt.providers, rt.settings)
+    shown = [(report["phase"], report["next"]), *((i["phase"], i["next"]) for i in report["also"])]
+    assert (items[0].phase, items[0].next) in shown  # the alarm leads the frame for now: ALERT moves into go_report in step two
+    assert core_go.compute(rt.project, rt.providers.store, None, rt.providers, rt.settings)["phase"].startswith("idle")

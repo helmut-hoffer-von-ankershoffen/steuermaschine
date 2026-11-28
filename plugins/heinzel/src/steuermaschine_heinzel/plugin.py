@@ -96,6 +96,14 @@ class Heinzel:
         return alarm.recorded_alarms(providers, settings)
 
     @hookimpl
+    def sm_go_items(self, providers: Any, settings: Any) -> Any:
+        """The plugin's decision as ranked items for the core `go` frame (cxjm step one). Bare `sm` is still the plugin's
+        own `go` until a golden test of it shows the frame's output identical; then the old command retires."""
+        from .native import go
+
+        return go.go_items(providers, settings)
+
+    @hookimpl
     def sm_tool_map(self) -> Any:
         from .toolmap import ROWS
 
