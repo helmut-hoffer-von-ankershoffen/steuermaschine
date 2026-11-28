@@ -2644,7 +2644,7 @@ def release_core(
     publish_acceptance(version, run_id, good)  # before `finished`, so a failed upload is retried on resume
     if good:
         promote_release(version)
-    remember(finished=True, acceptance_run=run_id, accepted=good)
+    remember(finished=True, acceptance_run=run_id, accepted=good, **({} if good else {"verdict": lines}))  # the hold names the cause
     hzlib.say(f"{'ACCEPTED' if good else 'NOT ACCEPTED'} {version} (run {run_id})")
     for line in lines:
         hzlib.say("  " + line)
@@ -2950,7 +2950,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     publish_acceptance(version, run_id, good)
     if good:
         promote_release(version)
-    remember(finished=True, acceptance_run=run_id, accepted=good)
+    remember(finished=True, acceptance_run=run_id, accepted=good, **({} if good else {"verdict": lines}))  # the hold names the cause
     hzlib.say(f"{'ACCEPTED' if good else 'NOT ACCEPTED'} {version} (run {run_id})")
     for line in lines:
         hzlib.say("  " + line)

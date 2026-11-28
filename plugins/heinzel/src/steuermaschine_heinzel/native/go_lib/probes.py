@@ -345,6 +345,13 @@ def probe_mini(w: World, live: bool = False) -> dict[str, Any]:
     found = re.findall(r"^\S+ (\d+\.\d+\.\d+)$", w.sh([binary, "--version"], timeout=10), re.MULTILINE)
     out["cli"] = found[0] if found else None
     out["held"] = updater_hold.held_version(w.settings)
+    if out["held"]:
+        try:
+            tail = next((data for version, data in _source(w).release_tails() if version == out["held"]), None)
+        except Exception:  # the tail is extra: unreadable means the plain hold is named
+            tail = None
+        if (found := updater_hold.rejection(tail)) is not None:
+            out["rejected"] = {"run": found[0], "reason": found[1]}
     return out
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from ..updater_hold import HELD
+from ..updater_hold import HELD, REJECTED, recovery
 from .words import Words, q
 
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
@@ -251,7 +251,13 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
     latest = get("releases", {}).get("latest", "")
     mini = get("mini", {})
     held = mini.get("held") or ""
-    if latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest) and held and version_key(held) >= version_key(latest):
+    rejected = mini.get("rejected") if isinstance(mini.get("rejected"), dict) else None
+    if latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest) and held and version_key(held) >= version_key(latest) and rejected:
+        run, reason = rejected.get("run"), rejected.get("reason") or ""
+        items.append(item("published-held", f"v{latest} published, {REJECTED}: acceptance run {run or 'unknown'} did not accept v{held}"
+                          + (f" ({reason[:80]})" if reason else "") + f" (Mini on {mini['cli']}); recovery: {recovery(run)}",
+                          w.ci_why(run) if run else w.release_status(), "red"))
+    elif latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest) and held and version_key(held) >= version_key(latest):
         items.append(item("published-held", f"v{latest} published, {HELD} (Mini on {mini['cli']}; its updater holds v{held} until acceptance passes)",
                           w.release_status(), "held"))
     elif latest and mini.get("cli") and version_key(mini["cli"]) < version_key(latest):
