@@ -357,7 +357,7 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     def verdict(digest: str = typer.Argument(..., metavar="SHA256", help="The digest named in the reviewer brief."),
                 approve: bool = typer.Option(False, "--approve", help="The bytes are right: the run may go on."),
                 reject: bool = typer.Option(False, "--reject", help="The bytes are wrong: the run stays stopped."),
-                reviewer: str = typer.Option(..., "--reviewer", metavar="NAME", help="Who reviewed; must differ from the run's author."),
+                reviewer: str = typer.Option(..., "--reviewer", metavar="NAME", help="Who reviewed: your own STEUERMASCHINE_AGENT identity; must differ from the run's author."),
                 model: str = typer.Option("", "--model", help="The reviewer's model, recorded as evidence."),
                 notes: str = typer.Option("", "--notes", help="What was checked and what was not."),
                 head: str = typer.Option("", "--head", metavar="SHA", help="The commit this verdict is for (the brief names it): only a verdict for exactly the head being admitted "
@@ -374,13 +374,17 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
             fail("a ci_change verdict is a strong review: give --model and --notes naming the CI paths you read", USAGE)
         store = rt.providers.store
         authors = verdicts.authors_of(store, digest, go_mod.run_states(store))
+        agent = (config_mod.environment().steuermaschine_agent or "").strip()
         if scope:
             proof = verdicts.scoped_proof(store, digest, head, scope) if head and not kind else {}
             if not proof:
                 fail("no verified evidence for this scope, digest and head", USAGE)
-            if config_mod.environment().steuermaschine_agent != reviewer:
+            if agent != reviewer:
                 fail("the reviewer must run this scoped verdict with their own STEUERMASCHINE_AGENT identity")
             authors.update(proof["authors"])
+        if not agent or agent != reviewer.strip():  # the session's identity is the reviewer, never a name typed for someone else
+            fail(f"STEUERMASCHINE_AGENT is {agent or 'unset'}, not --reviewer {reviewer}: run the verdict in the reviewer's own session, "
+                 "with STEUERMASCHINE_AGENT set to the reviewer's identity")
         if not authors:
             fail(f"no run is waiting for a review of {digest[:12]} and no command registered it (`prepare` does): check the digest in the brief", USAGE)
         if reviewer in authors:

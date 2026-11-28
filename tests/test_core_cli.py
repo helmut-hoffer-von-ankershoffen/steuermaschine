@@ -360,7 +360,8 @@ def test_alarm_ack_in_json_prints_one_document_and_exits_0():
     assert doc.root == {"stall:head.ship:abc": r.providers.clock.now()}
 
 
-def test_review_verdict_in_json_prints_one_document_and_exits_0():
+def test_review_verdict_in_json_prints_one_document_and_exits_0(monkeypatch):
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
     r = rt()
     digest = "e" * 64
     r.providers.store.save("runs.head.demo", "k", {"author": "builder-1", "steps": {"review": {"digest": digest}}})
@@ -370,7 +371,8 @@ def test_review_verdict_in_json_prints_one_document_and_exits_0():
     assert r.providers.store.get_receipt("verdicts", digest)["verdict"] == "approve"
 
 
-def test_review_verdict_with_a_head_is_write_once_per_reviewer_and_a_reject_blocks_every_head():
+def test_review_verdict_with_a_head_is_write_once_per_reviewer_and_a_reject_blocks_every_head(monkeypatch):
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
     r = rt()
     digest, head = "e" * 64, "a" * 40
     r.providers.store.save("runs.head.demo", "k", {"author": "builder-1", "steps": {"review": {"digest": digest}}})
@@ -402,7 +404,25 @@ def test_hosted_verdict_requires_exact_registration_and_a_different_reviewer(mon
     assert verdicts.require_independent(store, digest, [], "", head=head, scope=scope)["scope"] == scope
 
 
-def test_an_approve_of_a_digest_bound_to_a_head_needs_the_green_check_receipt_of_that_commit():
+def test_a_verdict_is_bound_to_the_session_identity_not_the_typed_reviewer_name(monkeypatch):
+    r = rt()
+    digest = "e" * 64
+    store = r.providers.store
+    store.save("runs.head.demo", "k", {"author": "builder-1", "steps": {"review": {"digest": digest}}})
+    monkeypatch.delenv("STEUERMASCHINE_AGENT", raising=False)
+    unset = invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1"])
+    assert unset.exit_code == 1 and "STEUERMASCHINE_AGENT is unset" in unset.stderr
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "builder-1")  # the author records an approval under another name
+    forged = invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1"])
+    assert forged.exit_code == 1 and "STEUERMASCHINE_AGENT is builder-1, not --reviewer reviewer-1" in forged.stderr
+    assert store.get_receipt("verdicts", digest) is None
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    assert invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1"]).exit_code == 0
+    assert store.get_receipt("verdicts", digest)["reviewer"] == "reviewer-1"
+
+
+def test_an_approve_of_a_digest_bound_to_a_head_needs_the_green_check_receipt_of_that_commit(monkeypatch):
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
     r = rt()
     digest, head = "f" * 64, "a" * 40
     store = r.providers.store
@@ -418,7 +438,8 @@ def test_an_approve_of_a_digest_bound_to_a_head_needs_the_green_check_receipt_of
     assert store.get_receipt("verdicts", digest)["verdict"] == "approve"
 
 
-def test_an_approve_on_a_receipt_that_deferred_checks_to_ci_says_so():
+def test_an_approve_on_a_receipt_that_deferred_checks_to_ci_says_so(monkeypatch):
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
     r = rt()
     digest, head = "f" * 64, "a" * 40
     store = r.providers.store
@@ -431,7 +452,8 @@ def test_an_approve_on_a_receipt_that_deferred_checks_to_ci_says_so():
     assert verdicts.deferred_note({"green": True}) == "" and verdicts.deferred_note(None) == ""
 
 
-def test_a_reject_needs_no_check_receipt():
+def test_a_reject_needs_no_check_receipt(monkeypatch):
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
     r = rt()
     digest = "f" * 64
     r.providers.store.save("runs.head.demo", "k", {"author": "builder-1", "steps": {"review": {"digest": digest}}})
@@ -440,7 +462,8 @@ def test_a_reject_needs_no_check_receipt():
     assert r.providers.store.get_receipt("verdicts", digest)["verdict"] == "reject"
 
 
-def test_a_ci_change_verdict_needs_its_kind_a_model_and_notes():
+def test_a_ci_change_verdict_needs_its_kind_a_model_and_notes(monkeypatch):
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "r1")
     r = rt()
     sha = "c" * 40
     r.providers.store.save("review.digests", sha, {"digest": sha, "authors": ["release-driver"], "sources": ["release ci_change"]})
