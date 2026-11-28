@@ -282,3 +282,33 @@ def test_core_tables_are_accepted_in_a_settings_file(tmp_path, monkeypatch):
     (tmp_path / "steuermaschine.toml").write_text('[project]\nname = "p"\nplugin = "none"\n[gitlab]\nrepo = "o/r"\n')
     with pytest.raises(config.ConfigError, match=r"\[gitlab\]"):
         config.load(str(tmp_path))
+
+
+def test_ci_cancel_live_holds_the_writers_lock_and_waits_out_a_promote_switch(monkeypatch):  # nl35
+    import contextlib
+
+    from steuermaschine import WAITING
+    from steuermaschine import native as native_mod
+
+    fake = gh()
+    held = []
+    real = native_mod.writing
+
+    @contextlib.contextmanager
+    def writing(rt_, cmd):
+        with real(rt_, cmd) as pending:
+            held.append(cmd.path)
+            try:
+                yield pending
+            finally:
+                held.append("released")
+
+    monkeypatch.setattr(native_mod, "writing", writing)
+    assert invoke(rt(fake), ["ci", "cancel", "7"]).exit_code == 0 and held == []  # a dry run writes nothing and takes no lock
+    monkeypatch.setattr(native_mod, "switch_pending", lambda commands, now: 4242)
+    out = invoke(rt(fake), ["ci", "cancel", "7", "--live"])
+    assert out.exit_code == WAITING and "promote (pid 4242)" in out.stderr and fake.writes() == [], out
+    monkeypatch.setattr(native_mod, "switch_pending", lambda commands, now: None)
+    held.clear()
+    assert invoke(rt(fake), ["ci", "cancel", "7", "--live"]).exit_code == 0 and fake.writes() == ["api -X POST repos/o/r/actions/runs/7/cancel"]
+    assert held == ["ci cancel", "released"]
