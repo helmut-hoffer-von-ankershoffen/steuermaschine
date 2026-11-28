@@ -218,6 +218,7 @@ def test_ship_queues_a_pr_the_guard_passes_with_the_calls_of_the_old_script_in_o
     assert gh.lines() == [
         f"run list -R {CORE} --event pull_request --limit 60 --json status -q " + '[.[]|select(.status=="queued" or .status=="in_progress")]|length',
         f"pr diff 801 -R {CORE}",  # the guard
+        f"pr view 801 -R {CORE} --json state",  # the queue takes an open PR only (a bare number names Core)
         f"pr view 801 -R {CORE} --json headRefOid",  # the queue binds its guard verdict to this head ...
         f"pr diff 801 -R {CORE}",  # the queue guards again when it adds
         f"pr view 801 -R {CORE} --json headRefOid",  # ... and refuses when it moved meanwhile
@@ -849,3 +850,41 @@ def test_head_pr_refuses_another_agents_branch_naming_the_owner_and_nothing_is_p
     monkeypatch.setenv("STEUERMASCHINE_AGENT", "agent-2")
     out = invoke(rt, ["head", "pr", "abc", "fix: x", "--body-file", str(worktree), "--live"])
     assert out.exit_code == 1 and "belongs to agent agent-1" in out.stderr and not published(gh), out
+
+
+def _put(rt, **item):
+    data = json.loads(rt.state_file.read_text())
+    data["items"].append({"after": [], "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": 1, "reviewed_head": "", **item})
+    rt.state_file.write_text(json.dumps(data))
+
+
+def test_a_bare_number_of_a_merged_core_pr_is_refused_and_names_the_open_entry_of_another_repo(rt, gh):
+    """`sm ship 136` meant plugins #136 but queued the long-merged Core #136 ("queued 136"); the plugins entry kept its
+    stale reviewed head and the PR sat for two hours."""
+    _put(rt, key="plugins #801", repo=PLUGINS, pr="801", status="needs work", reviewed_head="1" * 40)
+    gh.on(f"pr view 801 -R {CORE} --json state", {"state": "MERGED"})
+    out = invoke(rt, ["queue", "add", "801"])
+    assert out.exit_code == 1 and "refused 801: the PR is merged, nothing queued; did you mean plugins #801?" in out.stderr
+    assert not any(i["key"] == "801" for i in json.loads(rt.state_file.read_text())["items"] if i.get("added") != 1 and i["status"] == "queued")
+
+
+def test_a_new_reviewed_head_replaces_the_stale_entry_of_the_same_pr(rt, gh):
+    _put(rt, key="plugins #801", repo=PLUGINS, pr="801", status="needs work", reviewed_head="1" * 40, detail="reviewed at 11111111")
+    out = invoke(rt, ["queue", "add", "plugins", "801", "--reviewed", "review: R.md", "--reviewed-head", HEAD])
+    assert out.exit_code == 0 and "queued plugins #801" in out.stdout, out
+    rows = [i for i in json.loads(rt.state_file.read_text())["items"] if i["key"] == "plugins #801"]
+    assert len(rows) == 1 and rows[0]["status"] == "queued" and rows[0]["reviewed_head"] == HEAD and rows[0]["guarded_head"] == HEAD
+
+
+def test_an_operator_authorization_combines_with_a_review_pinned_to_the_same_head(rt, gh):
+    gh.on("pr diff 801", WEAKER).on("--json baseRefOid", {"baseRefOid": "b" * 40})
+    mixed = invoke(rt, ["queue", "add", "plugins", "801", "--authorize-guard", "triage", "--expected-head", HEAD, "--reviewed", "review: R.md",
+                        "--reviewed-head", "f" * 40])
+    assert mixed.exit_code == 1 and "--expected-head with --reviewed needs --reviewed-head naming the same full SHA" in mixed.stderr
+    short = invoke(rt, ["queue", "add", "plugins", "801", "--authorize-guard", "triage", "--expected-head", "abc"])
+    assert short.exit_code == 1 and "needs the full 40-character head SHA" in short.stderr
+    both = invoke(rt, ["queue", "add", "plugins", "801", "--authorize-guard", "triage", "--expected-head", HEAD, "--reviewed", "review: R.md",
+                       "--reviewed-head", HEAD])
+    assert both.exit_code == 0, both
+    row = [i for i in json.loads(rt.state_file.read_text())["items"] if i["key"] == "plugins #801"][-1]
+    assert row["reviewed_head"] == HEAD and row["expected_head"] == HEAD and row["guard_authorization"]["head"] == HEAD

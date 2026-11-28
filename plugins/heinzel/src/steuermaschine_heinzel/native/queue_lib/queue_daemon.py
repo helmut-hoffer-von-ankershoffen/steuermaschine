@@ -1858,6 +1858,30 @@ def pr_head(repo: str, number: str) -> str:
     return head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else ""
 
 
+def expected_head_problem(args, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool) -> str:
+    """Why `--expected-head` cannot be used here, one cause per answer ("" when it can). With --reviewed it needs
+    --reviewed-head naming the same SHA: the review and the operator pin then bind one head."""
+    if not re.fullmatch(r"[0-9a-f]{40}", checked_head):
+        return "needs the full 40-character head SHA"
+    if len(args.pr) != 1:
+        return "takes exactly one PR"
+    if other_lane or getattr(args, "fixes_main", False):
+        return "is for a normal PR, not with --fix-forward, --fixes-main or a main-failure lane"
+    if (reviewed or normal_head) and normal_head != checked_head:
+        return "with --reviewed needs --reviewed-head naming the same full SHA"
+    repo = hzlib.split_key(args.pr[0])[0]
+    if hzlib.requires_independent_review(repo):
+        return f"is not for {repo}, which requires independent review: use --reviewed REASON --reviewed-head SHA"
+    return ""
+
+
+def pr_state(repo: str, number: str) -> str:
+    """OPEN, MERGED or CLOSED, or empty when it cannot be read."""
+    info = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "state", default={}) or {}
+    state = info.get("state", "") if isinstance(info, dict) else ""
+    return state.upper() if isinstance(state, str) else ""
+
+
 def add(args) -> int:
     """Queue the PRs. A PR whose diff weakens a check (hz-diff-guard) is refused unless `--reviewed "reason"` is given, which
     queues it and notes the reason. Returns 1 when any PR was refused."""
@@ -1893,10 +1917,8 @@ def add(args) -> int:
     if authorization is not None and (not authorization.strip() or not checked_head):
         print("refused: --authorize-guard requires an operator reason and --expected-head", file=sys.stderr)
         return 1
-    if checked_head is not None and (not re.fullmatch(r"[0-9a-f]{40}", checked_head) or len(args.pr) != 1
-                                     or reviewed or normal_head or fix_forward or any(p for _, _, p in purposes)
-                                     or getattr(args, "fixes_main", False) or hzlib.requires_independent_review(hzlib.split_key(args.pr[0])[0])):
-        print("refused: --expected-head requires a full SHA and one normal PR under the repository review policy", file=sys.stderr)
+    if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes))):
+        print(f"refused: --expected-head {why}", file=sys.stderr)
         return 1
     if normal_head is not None and (
         not reviewed or not re.fullmatch(r"[0-9a-f]{40}", normal_head)
@@ -1923,6 +1945,11 @@ def add(args) -> int:
     refused, queued = 0, []
     for words in args.pr:
         repo, number, key = hzlib.split_key(words)
+        if (state := pr_state(repo, number)) and state != "OPEN":  # a bare number names a Core PR: an old one is never queued again
+            others = [i["key"] for i in load()["items"] if str(i.get("pr")) == number and i.get("repo") != repo and i.get("status") != "merged"]
+            print(f"refused {key}: the PR is {state.lower()}, nothing queued" + (f"; did you mean {' or '.join(others)}?" if others else ""), file=sys.stderr)
+            refused += 1
+            continue
         guarded_head = pr_head(repo, number)  # the guard's verdict is bound to this head: the merge refuses any other
         operator_base = guard_base(repo, number) if authorization else ""
         found, shown = guard_findings(repo, number)

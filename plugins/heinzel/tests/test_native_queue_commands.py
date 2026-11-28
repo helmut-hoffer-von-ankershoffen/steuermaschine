@@ -159,7 +159,7 @@ def test_add_queues_a_pr_whose_diff_passes_the_guard(rt, gh):
     assert (row["key"], row["repo"], row["status"], row["reviewed_head"], row["fixes_main"], row["after"]) == ("801", CORE, "queued", "", False, [])
     assert row["guarded_head"] == HEAD
     view = f"pr view 801 -R {CORE} --json headRefOid"
-    assert gh.lines() == [view, f"pr diff 801 -R {CORE}", view, f"pr view 801 -R {CORE} --json title,body"] and not gh.writes()
+    assert gh.lines() == [f"pr view 801 -R {CORE} --json state", view, f"pr diff 801 -R {CORE}", view, f"pr view 801 -R {CORE} --json title,body"] and not gh.writes()
     assert rt.notes.read_text() == "## 9. Log\n"
 
 
