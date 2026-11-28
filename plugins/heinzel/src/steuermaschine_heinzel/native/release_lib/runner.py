@@ -3114,6 +3114,17 @@ def plugin_run(key: str) -> dict | None:
     return bound_run(PLUGINS, "release.yml", key, data.get(key), asked, data)
 
 
+def unbound_release_run(dist: str, version: str) -> dict[str, Any]:
+    """The old run of a dispatch whose run ID was never recorded (bead zbu9): it cannot be told apart from the other release
+    runs, so any active release.yml run of the plugins repo may be it and counts as its run; an unreadable list refuses."""
+    runs = hzlib.ghj("run", "list", "-R", PLUGINS, "--workflow", "release.yml", "--limit", "30", "--json", "databaseId,status", default=None)
+    if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
+        raise Stop(f"--redispatch refused: no run ID is recorded for {dist} {version} and the release runs of {PLUGINS} are unreadable; "
+                   f"look: gh run list -R {PLUGINS} --workflow release.yml")
+    active = next((r for r in runs if r.get("status") != "completed"), None)
+    return {"databaseId": active.get("databaseId"), "status": str(active.get("status"))} if active else {"databaseId": None, "status": "completed"}
+
+
 def plugin_run_tag(run_id: int) -> str | None:
     """The RELEASE_TAG the run's publish job released (its step environment in the job log), else None."""
     jobs = hzlib.ghj("api", f"repos/{PLUGINS}/actions/runs/{run_id}/jobs", default=None)
@@ -3150,7 +3161,7 @@ def release_plugin(name: str, timeout: float, redispatch: bool = False) -> int:
         if isinstance(data.get(f"{key}_dispatch"), dict):
             if not redispatch:
                 return  # follow the recorded run
-            run = plugin_run(key) if data.get(f"{key}_run_id") is not None else {"databaseId": None, "status": "completed"}
+            run = plugin_run(key) if data.get(f"{key}_run_id") is not None else unbound_release_run(dist, version)
             if not run or run["status"] != "completed":
                 raise Stop(f"--redispatch refused: the recorded release run of {dist} {version} is not completed"
                            + (f": sm ci watch {run['databaseId']} -R {PLUGINS}" if run else ""))
@@ -3158,6 +3169,9 @@ def release_plugin(name: str, timeout: float, redispatch: bool = False) -> int:
         elif data.get(key) and not redispatch:
             raise Stop(f"the plugin receipt holds only a dispatch time for {dist} {version} (an older sm) and no run of its own; "
                        f"no other run is adopted. Look at the release runs; if none releases {tag}: {again}")
+        elif data.get(key):  # a time-only stamp and --redispatch: its run is unknown, so no release run may be active
+            if (run := unbound_release_run(dist, version))["status"] != "completed":
+                raise Stop(f"--redispatch refused: the recorded release run of {dist} {version} is not completed: sm ci watch {run['databaseId']} -R {PLUGINS}")
         elif not redispatch:  # owner 2026-11-22: CI publishes a plugin when its bump merges; this command only reads
             raise StatusOnly(f"NOT RELEASED: {dist} {version} is not on PyPI yet: the plugins CI publishes it after the green main run of its bump "
                              f"(workflow Release bumped plugins): gh run list -R {PLUGINS} --workflow release.yml. "
