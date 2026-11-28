@@ -385,6 +385,61 @@ def test_review_verdict_with_a_head_is_write_once_per_reviewer_and_a_reject_bloc
     assert r.providers.store.get_receipt("verdicts", digest) is None
 
 
+def _rejected(monkeypatch, head=""):
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    r = rt()
+    digest = "e" * 64
+    r.providers.store.save("runs.head.demo", "k", {"author": "builder-1", "steps": {"review": {"digest": digest}}})
+    out = invoke(r, ["review", "verdict", digest, "--reject", "--reviewer", "reviewer-1", *(["--head", head] if head else [])])
+    assert out.exit_code == 0, out.stdout + out.stderr
+    return r, digest
+
+
+def test_a_mistaken_reject_is_superseded_by_its_reviewer_and_a_fresh_verdict_counts(monkeypatch):
+    """pfl5: the same reviewer supersedes only a reject, with a reason; the gate then reads the fresh verdict."""
+    r, digest = _rejected(monkeypatch)
+    store = r.providers.store
+    done = invoke(r, ["review", "verdict", digest, "--supersede", "--reason", "rejected the wrong digest", "--reviewer", "reviewer-1"])
+    assert done.exit_code == 0, done.stdout + done.stderr
+    assert store.get_receipt("verdicts", digest)["verdict"] == "reject"  # the receipt stays: the audit trail
+    assert verdicts.digest_verdict(store, digest) is None
+    listed = invoke(r, ["review", "list"]).stdout
+    assert "verdict reject (superseded: rejected the wrong digest)" in listed
+    fresh = invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1"])
+    assert fresh.exit_code == 0, fresh.stdout + fresh.stderr
+    assert verdicts.digest_verdict(store, digest)["verdict"] == "approve"
+    assert verdicts.require_independent(store, digest, [], "x")["verdict"] == "approve"
+    again = invoke(r, ["review", "verdict", digest, "--supersede", "--reason", "twice", "--reviewer", "reviewer-1"])
+    assert again.exit_code != 0 and "only a reject" in again.stdout + again.stderr
+
+
+def test_supersede_refuses_another_reviewer_an_approve_and_a_missing_reason(monkeypatch):
+    r, digest = _rejected(monkeypatch)
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-2")
+    other = invoke(r, ["review", "verdict", digest, "--supersede", "--reason", "mine now", "--reviewer", "reviewer-2"])
+    assert other.exit_code != 0 and "only reviewer-1" in other.stdout + other.stderr
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    assert invoke(r, ["review", "verdict", digest, "--supersede", "--reviewer", "reviewer-1"]).exit_code == 2
+    assert invoke(r, ["review", "verdict", digest, "--supersede", "--approve", "--reason", "x", "--reviewer", "reviewer-1"]).exit_code == 2
+    approved = "f" * 64
+    r.providers.store.save("runs.head.demo", "k2", {"author": "builder-1", "steps": {"review": {"digest": approved}}})
+    assert invoke(r, ["review", "verdict", approved, "--approve", "--reviewer", "reviewer-1"]).exit_code == 0
+    no = invoke(r, ["review", "verdict", approved, "--supersede", "--reason", "x", "--reviewer", "reviewer-1"])
+    assert no.exit_code != 0 and "only a reject" in no.stdout + no.stderr
+    assert verdicts.digest_verdict(r.providers.store, digest)["verdict"] == "reject"
+
+
+def test_a_superseded_head_reject_no_longer_blocks_and_the_reviewer_may_record_again(monkeypatch):
+    head = "a" * 40
+    r, digest = _rejected(monkeypatch, head)
+    store = r.providers.store
+    done = invoke(r, ["review", "verdict", digest, "--supersede", "--reason", "wrong head", "--reviewer", "reviewer-1", "--head", head])
+    assert done.exit_code == 0, done.stdout + done.stderr
+    assert verdicts.head_verdict(store, digest, "b" * 40) is None and verdicts.head_verdict(store, digest, head) is None
+    assert invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1", "--head", head]).exit_code == 0
+    assert verdicts.head_verdict(store, digest, head)["verdict"] == "approve"
+
+
 def test_hosted_verdict_requires_exact_registration_and_a_different_reviewer(monkeypatch):
     r = rt()
     store = r.providers.store

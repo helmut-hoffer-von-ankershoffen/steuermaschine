@@ -125,6 +125,11 @@ A `ReviewStop` yields the digest of exact bytes and a brief. The engine:
    run's author. The digest alone is not a review.
 
 A verdict is a receipt: written once, never changed. A rejected digest stays rejected; new bytes get a new review.
+The one undo is for a mistaken reject: its own reviewer runs `sm review verdict DIGEST --supersede --reason TEXT`
+(with `--head SHA` for a verdict at a head). That writes one more receipt (`verdicts-superseded`: the prior verdict's
+sha256, the reason, the time); the reject stays on record and `sm review list` shows `reject (superseded: REASON)`.
+The gates then read the newest verdict that is not superseded, so the reviewer records a fresh one as usual (for a
+digest verdict: once, `verdicts-renewed`). An approve is never superseded, nor another reviewer's verdict.
 The reviewer's model is recorded (`--model`). Identity is cooperative (names given by agents), not authentication;
 see open decision 3.
 

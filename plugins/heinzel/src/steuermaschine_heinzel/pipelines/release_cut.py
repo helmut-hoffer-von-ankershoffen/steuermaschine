@@ -515,7 +515,7 @@ def publish_review(ctx: Ctx) -> tuple[str, str, str]:
 
 
 def _approved(ctx: Ctx, digest: str) -> bool:
-    verdict = ctx.providers.store.get_receipt("verdicts", digest) if digest else None
+    verdict = verdicts.digest_verdict(ctx.providers.store, digest) if digest else None
     return isinstance(verdict, dict) and verdict.get("verdict") == "approve"
 
 

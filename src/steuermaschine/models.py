@@ -212,6 +212,18 @@ class Verdict(Model):
     kind: str = ""  # "" (prepared bytes) or "ci_change" (a commit whose CI paths changed since the last release)
 
 
+class Superseded(Model):
+    """A reject its own reviewer withdrew (`review verdict --supersede`); the prior receipt stays (pfl5)."""
+
+    digest: str
+    head: str = ""
+    reviewer: str
+    reason: str
+    at: float = 0.0
+    prior_sha256: str
+    prior: dict[str, object] = {}
+
+
 class ReviewWait(Model):
     """One run step with a review digest and the verdict recorded for it (`review list`)."""
 
@@ -332,4 +344,4 @@ class Tokens(Model):
 
 MODELS: dict[str, type[BaseModel]] = {m.__name__: m for m in (
     Error, Alarm, GoReport, RunReport, RunState, StepRow, ToolMapRow, ToolGaps, EffectiveConfig, PluginRow, HookRow, ReviewReach, Nothing, Verdict,
-    ReviewWait, FocusList, AlarmAcks, StateMigration, ModelNames, JsonSchema, GateRow, TreeRow, LintFindings, Markdown, Tokens)}
+    ReviewWait, Superseded, FocusList, AlarmAcks, StateMigration, ModelNames, JsonSchema, GateRow, TreeRow, LintFindings, Markdown, Tokens)}

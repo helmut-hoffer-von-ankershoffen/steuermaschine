@@ -50,7 +50,7 @@ from . import config as config_mod
 from . import go as go_mod
 from . import native as native_mod
 from .defaults import Subprocess, core_providers
-from .engine import Engine, Options, Pipeline
+from .engine import Engine, Options, Pipeline, Refuse
 from .helpdoc import H
 from .protocols import Busy, Providers
 
@@ -365,7 +365,8 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     @review.command("verdict", context_settings=CTX, short_help="Record your verdict on one digest. For the reviewer, never the author.", help=H(
         "Record your verdict on one digest. For the reviewer, never the author.",
         "Use after you reviewed the exact bytes named in a reviewer brief.",
-        "writes one verdict on this machine; it cannot be changed afterwards (with --head: once per reviewer and head, and a reject blocks the digest at every head).",
+        "writes one verdict on this machine; it cannot be changed afterwards (with --head: once per reviewer and head, and a reject blocks the digest at every head). "
+        "--supersede --reason withdraws your own mistaken reject: one more receipt, the reject stays on record, then record a fresh verdict.",
         f"{PROG} review verdict 3f2a...64 --approve --reviewer reviewer-1 --notes \"digest recomputed; scope matches\"",
         "tell the coordinator; they run the pipeline command with --approved SHA256"))
     def verdict(digest: str = typer.Argument(..., metavar="SHA256", help="The digest named in the reviewer brief."),
@@ -379,7 +380,13 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
                 scope: str = typer.Option("", "--scope", help="The exact operation named by a verified hosted review registration; requires --head."),
                 kind: str = typer.Option("", "--kind", metavar="KIND", help="ci_change: a strong review of a commit whose CI paths changed since the last "
                                          "release (the release gate asks for it; needs --model and --notes naming the paths)."),
+                supersede: bool = typer.Option(False, "--supersede", help="Withdraw your own reject of this digest (with --head: at that head); needs --reason. "
+                                               "Never an approve, never another reviewer's verdict; once per digest verdict."),
+                reason: str = typer.Option("", "--reason", metavar="TEXT", help="With --supersede: why the reject was a mistake (recorded)."),
                 as_json: bool = JSON) -> None:
+        if supersede:
+            _supersede(digest, approve or reject or bool(scope or kind), reviewer, reason, head, as_json)
+            return
         if approve == reject:
             fail("give exactly one of --approve and --reject", USAGE)
         if kind not in verdicts.KINDS:
@@ -418,12 +425,34 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
                     fail(f"{reviewer} already recorded a verdict for {digest[:12]} at {head[:12]} and it cannot be changed")
                 emit(as_json, data, [f"recorded: {data['verdict']} {digest} at {head[:12]} by {reviewer}"], models.Verdict)
                 return
+            prior = store.get_receipt("verdicts", digest)
+            renew = bool(prior and verdicts.superseded(store, digest, prior))  # pfl5: the one fresh verdict after a withdrawn reject
             try:
-                store.put_receipt("verdicts", digest, data)
+                store.put_receipt(verdicts.RENEWED if renew else "verdicts", digest, data)
             except FileExistsError:
-                fail(f"a verdict for {digest[:12]} is already recorded and cannot be changed: {store.get_receipt('verdicts', digest)}")
+                fail(f"a verdict for {digest[:12]} is already recorded and cannot be changed: {verdicts.digest_verdict(store, digest)}")
             later = verdicts.deferred_for_digest(store, digest) if approve else ""
             emit(as_json, data, [f"recorded: {data['verdict']} {digest} by {reviewer}", *([f"{later} (the check of the bound head was not a full local run)"] if later else [])], models.Verdict)
+
+    def _supersede(digest: str, other_flags: bool, reviewer: str, reason: str, head: str, as_json: bool) -> None:
+        if other_flags:
+            fail("--supersede stands alone: no --approve, --reject, --scope or --kind (record the fresh verdict afterwards)", USAGE)
+        if not reason.strip():
+            fail("--supersede needs --reason: why the reject was a mistake", USAGE)
+        agent = (config_mod.environment().steuermaschine_agent or "").strip()
+        if not agent or agent != reviewer.strip():
+            fail(f"STEUERMASCHINE_AGENT is {agent or 'unset'}, not --reviewer {reviewer}: only the reviewer, in their own session, withdraws a reject")
+        store = rt.providers.store
+        with core_write(rt, "review verdict"):
+            try:
+                data = verdicts.supersede(store, digest, head, reviewer, reason.strip(), rt.providers.clock.now())
+            except Refuse as no:
+                fail(no.message, REFUSED, hint=no.next_cmd)
+            except FileExistsError:
+                fail(f"that verdict for {digest[:12]} is already superseded")
+        emit(as_json, data, [f"superseded: reject {digest}" + (f" at {head[:12]}" if head else "") + f" by {reviewer}: {data['reason']}",
+                             f"record the fresh verdict: {PROG} review verdict {digest} --approve|--reject --reviewer {reviewer}" + (f" --head {head}" if head else "")],
+             models.Superseded)
 
     @review.command("list", context_settings=CTX, short_help="Runs stopped at a review, and the verdict recorded for each digest.", help=H(
         "Runs stopped at a review, and the verdict recorded for each digest.",
@@ -435,9 +464,12 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
         for s in go_mod.run_states(store):
             for name, st in s.get("steps", {}).items():
                 if st.get("digest"):
-                    v = store.get_receipt("verdicts", st["digest"]) or {}
+                    first = store.get_receipt("verdicts", st["digest"]) or {}
+                    v = verdicts.digest_verdict(store, st["digest"]) or {}
+                    withdrawn = verdicts.superseded(store, st["digest"], first) if first else None
+                    shown = v.get("verdict", "none") if v or not withdrawn else f"{first.get('verdict')} (superseded: {withdrawn.get('reason', '')})"
                     rows.append({"label": s.get("label"), "step": name, "digest": st["digest"], "brief": st.get("brief", ""), "status": st.get("status"),
-                                 "verdict": v.get("verdict", "none"), "reviewer": v.get("reviewer", "")})
+                                 "verdict": shown, "reviewer": v.get("reviewer", first.get("reviewer", ""))})
         emit(as_json, rows, [f"{r['label']} {r['step']}: {r['digest']} verdict {r['verdict']} {r['reviewer']}  brief {r['brief']}" for r in rows] or ["no review in flight"], models.ReviewWait)
 
     @review.command("paid", context_settings=CTX, short_help="Switch the paid model review (the Claude Gate review on CI) on or off, or show it.", help=H(
