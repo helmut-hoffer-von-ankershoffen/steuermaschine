@@ -277,3 +277,18 @@ def test_checkpoint_says_so_when_there_is_none_or_the_document_is_unreadable(tmp
     (tmp_path / "AGENTS.md").unlink()
     done = invoke(app_runtime(tmp_path), ["doc", "checkpoint"])
     assert done.exit_code == 0 and done.stdout.startswith("Checkpoint unavailable")
+
+
+def test_refill_reads_the_attributed_load_of_our_trees_not_the_machine(tmp_path, monkeypatch):
+    """7is8: refill's start bar reads start_load: Spotlight at 80 cores does not stop builders; `raw` restores the old bar."""
+    from steuermaschine_heinzel.native import startload
+
+    c = FakeCommands()
+    c.on(["bd"], ok([]))
+    c.on(["gh"], ok([]))
+    c.on(["ps", "-A"], ok("  100     1 8000.0 /System/Library/mds_stores\n  201     1 300.0 " + str(tmp_path) + "/Code/wt/.venv/bin/python -m pytest\n"))
+    monkeypatch.setattr(startload, "raw_load", lambda: 80.0)
+    out = invoke(app_runtime(tmp_path, c, lock_load_root=str(tmp_path / "Code")), ["work", "refill"]).stdout.splitlines()
+    assert out[0].endswith("load 3.0") or out[0].endswith("load 3"), out
+    out = invoke(app_runtime(tmp_path, c, lock_load_root=str(tmp_path / "Code"), lock_load_source="raw"), ["work", "refill"]).stdout.splitlines()
+    assert "0 free slots" in out[0] and "load 80" in out[0], out

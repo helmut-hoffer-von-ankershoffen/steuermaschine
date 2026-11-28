@@ -63,3 +63,10 @@ def test_a_path_value_that_names_an_old_state_path_moves_to_its_new_name(tmp_pat
     assert new["heinzel"]["queue_records_dir"] == "~/Code/records"
     assert "moved to the new state path: heinzel.queue_state_file, heinzel.release_train_state_dir" in run.stdout
     assert str(home) not in run.stdout
+
+
+def test_a_promote_carries_the_start_bar_settings_forward(tmp_path):
+    """7is8: a hand-raised lock_start_load and the load source survive the promote's config migration."""
+    run, new = migrate(tmp_path, '[project]\nname = "p"\nplugin = "heinzel"\n\n[heinzel]\nlock_start_load = 30.0\nlock_load_source = "raw"\n')
+    assert run.returncode == 0, run.stderr
+    assert new["heinzel"]["lock_start_load"] == 30.0 and new["heinzel"]["lock_load_source"] == "raw"

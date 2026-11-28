@@ -23,6 +23,7 @@ from steuermaschine.runlock import sandbox_load
 
 from ..coord_lib.base import child_env, document, optional_path, setting, tracker_dir
 from ..coord_lib.journal import note
+from ..startload import start_load
 
 DEFAULT_TASK = "<the task in one paragraph, with what done looks like>"
 
@@ -165,7 +166,7 @@ def brief(topic: str, branch: str, repository: str = "", task: str = DEFAULT_TAS
         raise BadTopic(f"the topic '{topic}' names the main clone {target.name}, not a builder's worktree")
     if target == tracker.resolve():
         raise BadTopic(f"the topic '{topic}' names the tracker's repository")
-    measured = (load or sandbox_load(get(s, "brief_test_load")) or (lambda: os.getloadavg()[0]))()
+    measured = (load or sandbox_load(get(s, "brief_test_load")) or (lambda: start_load(s or {}, rt.providers.commands)))()
     why = full(measured, working_agents(rt, code, clones[default], {*clones.values(), tracker.name}), float(get(s, "brief_max_load")), int(get(s, "brief_max_agents")))
     if why and not force.strip():
         raise MachineFull(why)

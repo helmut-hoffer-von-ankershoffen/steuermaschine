@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +18,7 @@ from steuermaschine.runlock import sandbox_load
 from .agents_lib import table
 from .coord_lib.base import child_env, tracker_dir
 from .refill_lib import slots as r
+from .startload import start_load
 
 
 class RefillSettings(BaseModel):
@@ -79,7 +79,7 @@ def beads_refill() -> Refill:
         ids = r.agent_ids(table.table_file(s).read_text())
     except OSError:
         ids = {}
-    load = (sandbox_load(s.get("refill_test_load")) or (lambda: os.getloadavg()[0]))()
+    load = (sandbox_load(s.get("refill_test_load")) or (lambda: start_load(s, commands)))()
     free = r.free_slots(prog, load, int(s.get("refill_target_slots") or r.TARGET), float(s.get("refill_max_load") or r.LOAD_MAX))
     now = datetime.fromtimestamp(rt.providers.clock.now(), UTC)
     return Refill(in_progress=len(prog), free_slots=free, ready=len(ready), load=load, dead=r.dead_owners(prog, upd, ids, now, int(s.get("refill_stale_minutes") or 90)),

@@ -62,8 +62,9 @@ def attributed(commands: Any, root: str) -> float | None:
     return round(sum(cpu for pid, (_, cpu, _) in rows.items() if mine(pid)) / 100, 2)
 
 
-def start_load(settings: Mapping[str, Any], commands: Any, raw: Callable[[], float] = raw_load) -> float:
-    """The load every start bar compares with its threshold."""
+def start_load(settings: Mapping[str, Any], commands: Any, raw: Callable[[], float] | None = None) -> float:
+    """The load every start bar compares with its threshold: the run lock, check slots, refill and builder briefs."""
+    raw = raw or (lambda: raw_load())  # looked up at call time, so a test replaces the machine's load in one place
     source = settings.get("lock_load_source") or LockLoadSettings.model_fields["lock_load_source"].default
     if source == "raw":
         return raw()
