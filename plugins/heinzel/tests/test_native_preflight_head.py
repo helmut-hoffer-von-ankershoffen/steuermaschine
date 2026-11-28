@@ -116,7 +116,7 @@ SEEN: list[bytes] = []  # the selection bytes scoped coverage read, per run
 
 def call(core, fake, argv, fmt="json"):
     """`sm head preflight ARGV` with every edge of the checks answered by the fake."""
-    def bound(rt, worktree, allow_full=False):
+    def bound(rt, worktree, allow_full=False, force_rerun=""):
         m.bind("origin/main")
         return m.Ctx(wt=worktree, sh=fake, gate=lambda cmd, cwd=None, env=None: fake(["gate", *cmd], cwd=cwd), meta=lambda c: fake(["meta", c.branch or c.sha], cwd=c.wt),
                      scoped=lambda wt, sel: SEEN.append(Path(sel).read_bytes()) or fake(["scoped-cov", wt, sel], cwd=wt),
