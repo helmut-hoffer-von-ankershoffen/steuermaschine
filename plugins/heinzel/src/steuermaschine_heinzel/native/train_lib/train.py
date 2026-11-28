@@ -646,6 +646,26 @@ def intro_from(subjects: list[str]) -> str:
     return (text[:597] + "...") if len(text) > 600 else text + "."
 
 
+def final_intro(w, st: dict) -> dict:
+    """e1jq: the intro of the final cohort. Repair PRs that joined after the train started grow the cohort; before the
+    release runs (and opens its PR with the intro), the intro is computed again from every releasable commit since the
+    previous tag. A hand-given intro (`intro_given`) always wins; an untagged release only (after the tag the cohort is
+    fixed)."""
+    if st.get("intro_given") or not st.get("previous"):
+        return st
+    _tip, subjects = w.unreleased(f"v{st['previous']}")
+    releasable = [s for s in subjects if not NOT_RELEASABLE.match(s)]
+    if not releasable:
+        return st
+    fresh = intro_from(releasable)
+    if fresh == st.get("intro"):
+        return st
+    w.note(f"train v{st['version']}: intro recomputed for the final cohort ({len(releasable)} commits): {fresh}")
+    st = st | {"intro": fresh, "intro_recomputed": True}
+    save_state(st)
+    return st
+
+
 def tick(w, dry: bool = False, now_flag: bool = False) -> int:
     """Dispatcher: drive every active train whose version lock is free (oldest first), then decide the cut."""
     if wait_for_incident(w):
@@ -789,6 +809,7 @@ def resume(w, st: dict, dry: bool) -> int:
         try:
             if not w.has_tag(f"v{version}"):
                 w.prepare_checkout(st["previous"], version)
+                st = final_intro(w, st)
             if wait_for_incident(w):
                 return 0
             freed: dict = {}
