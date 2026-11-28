@@ -103,3 +103,24 @@ def test_the_agents_session_transcripts_of_the_worktree_count(tmp_path, monkeypa
     seen, killed = [], []
     rb.watch(w.store, {}, tokens_of=lambda p: seen.append(p.name) or 2_000_000, is_alive=lambda pid: True, kill=killed.append, note=lambda t: None)
     assert "s.jsonl" in seen and killed == [4242]  # 2M of the log + 2M of the transcript pass the 3M cap
+
+
+def test_an_unset_worktree_root_or_a_failed_worktree_add_starts_nothing_and_is_recorded(tmp_path):
+    store = fake_providers().store
+    text = rb.maybe_start(store, {"red_builder_worktrees": None}, RED, MERGE, "Tests", core="/core", run=lambda *a, **k: Result(0, "", ""),
+                          spawn=lambda *a: 1, argv_of=lambda brief: ["x"], now=1.0)
+    assert text == "red builder not started: set red_builder_worktrees" and store.load(rb.KIND, "900")["state"] == "not-started"
+    w = world(tmp_path)
+    w.commands.on(["git"], Result(128, "", "fatal: branch exists"))
+    assert w.start() == "red builder not started: git worktree add failed for run 900" and w.spawned == []
+    assert w.store.load(rb.KIND, "900")["why"] == "fatal: branch exists"
+
+
+def test_a_running_builder_under_its_cap_is_left_alone_and_the_pid_check_is_real(tmp_path):
+    import os
+
+    store = fake_providers().store
+    store.save(rb.KIND, "900", {"state": "running", "pid": 7, "log": str(tmp_path / "x.log"), "worktree": str(tmp_path)})
+    store.save(rb.KIND, "901", {"state": "ready"})
+    assert rb.watch(store, {}, tokens_of=lambda path: 1, is_alive=lambda pid: True, note=lambda text: None) == []
+    assert rb.alive(os.getpid()) and not rb.alive(2**22 + 12345)

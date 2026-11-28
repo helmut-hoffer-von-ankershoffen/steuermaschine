@@ -191,3 +191,25 @@ def test_a_core_blob_that_does_not_match_its_id_refuses(management, tmp_path, mo
     with pytest.raises(Refuse) as no:
         texts_check(trusted_runtime(Seen(), tmp_path, clone), wt, title="docs: short", body="x")
     assert "does not match its blob id" in no.value.message
+
+
+@pytest.mark.parametrize(("answer", "why"), [((124, b""), "timed out"), ((127, b""), "no git or no such directory"), ((1, b""), "failed in the Core clone"),
+                                             (OSError("denied"), "could not run in the Core clone")])
+def test_git_reads_through_the_runner_refuse_every_failure(tmp_path, monkeypatch, answer, why):
+    from steuermaschine.defaults import Subprocess
+
+    def run_bytes(self, argv, cwd, timeout, env):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(Subprocess, "run_bytes", run_bytes)
+    with pytest.raises(texts.Unchecked, match=why):
+        texts._git_bytes(tmp_path, "rev-parse", "HEAD")
+    assert texts.repo_name(tmp_path) == ""
+
+
+def test_a_core_path_without_a_blob_id_refuses(tmp_path, monkeypatch):
+    monkeypatch.setattr(texts, "_git_bytes", lambda repo, *args: b"not-a-blob\n")
+    with pytest.raises(texts.Unchecked, match="has no blob id at origin/main"):
+        texts._verified_blob(tmp_path, "scripts/check_confidentiality.py")
