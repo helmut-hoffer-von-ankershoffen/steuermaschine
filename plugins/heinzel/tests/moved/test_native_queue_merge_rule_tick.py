@@ -201,7 +201,7 @@ def pinned_item(queue, lib, monkeypatch):  # noqa: F811
     monkeypatch.setattr(lib, "gh", Github())
     monkeypatch.setattr(queue, "main_state", lambda: "green")
     assert queue.main(["add", "803"]) == 0
-    queue.update("803", guarded_head=PINNED)
+    queue.update("803", guarded_head=PINNED, queue_update={"from": PINNED, "at": 1})  # the queue's own update-branch started at the pin
     return next(i for i in queue.load()["items"] if i["pr"] == "803")
 
 
@@ -210,6 +210,25 @@ def test_a_head_that_is_main_merged_into_the_pinned_head_is_repinned_and_stays_q
     assert queue.repin_after_update(pinned_item, PINNED) == HEAD
     assert pinned_item["guarded_head"] == HEAD and queue.load()["items"][0]["guarded_head"] == HEAD
     assert queue.repin_after_update(pinned_item, HEAD) == HEAD  # already current: nothing to do
+
+
+@pytest.mark.parametrize("record", [None, {"from": PARENT, "at": 1}, "not a record"])
+def test_a_merge_with_the_right_parents_but_no_queue_update_record_keeps_the_pin(queue, lib, monkeypatch, pinned_item, record):  # noqa: F811
+    """Bead 9b1c8: a hand-made merge of main into the pinned head has the same parents; only the queue's own update re-pins."""
+    monkeypatch.setattr(lib, "gh", Updated([PINNED, PARENT]))
+    pinned_item["queue_update"] = record
+    assert queue.repin_after_update(pinned_item, PINNED) == PINNED
+    assert pinned_item["guarded_head"] == PINNED
+
+
+def test_only_the_trains_own_update_of_a_core_head_is_recorded(queue, lib, monkeypatch, pinned_item):  # noqa: F811
+    pinned_item["queue_update"] = None
+    queue.record_queue_update(pinned_item, PINNED, "reviewed head changed; independent review and requeue required")
+    assert pinned_item["queue_update"] is None
+    queue.record_queue_update(pinned_item, PINNED, "behind main: the branch was updated; its CI runs again, requeue once it is green")
+    assert pinned_item["queue_update"]["from"] == PINNED and queue.load()["items"][0]["queue_update"]["from"] == PINNED
+    monkeypatch.setattr(lib, "gh", Updated([PINNED, PARENT]))
+    assert queue.repin_after_update(pinned_item, PINNED) == HEAD and queue.load()["items"][0]["queue_update"] is None
 
 
 @pytest.mark.parametrize("parents, on_main", [([PINNED], True), ([PARENT, "3" * 40], True), ([PINNED, PARENT, "3" * 40], True),

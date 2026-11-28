@@ -66,6 +66,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from . import edge  # moved: siblings are imported relatively, no sys.path entry
 from . import combine_notes as hz_combine_notes  # noqa: E402
@@ -1329,14 +1330,30 @@ def record_merge(item: dict) -> None:
         edge.stamp_merged(item["bead"], item["pr"])  # moved: the stamp is written here, no script is started
 
 
+UPDATED = "behind main: the branch was updated"  # merge_train.train's detail after its own update-branch of a Core head
+
+
+def record_queue_update(item: dict[str, Any], pinned: str, detail: str) -> None:
+    """The train ran update-branch on the pinned head: keep that record, the only one repin_after_update accepts (bead 9b1c8)."""
+    if item["repo"] == hzlib.CORE and detail.startswith(UPDATED):
+        record = {"from": pinned, "at": int(time.time())}
+        update(item["key"], queue_update=record)
+        item["queue_update"] = record
+
+
 def repin_after_update(item: dict, pinned: str) -> str:
     """The head the diff guard read, or the head the queue's own update-branch made of it: a merge commit whose two parents are
     the pinned head and a commit already on main adds main's content and nothing of the PR's own diff, so the guard's verdict
-    still holds. Anything else (a push by hand, a different parent) keeps the old pin and the train refuses the moved head."""
+    still holds. Only the queue's own update counts: its record (`queue_update`, written before the update-branch call) must
+    start at the pinned head (bead 9b1c8). Anything else (a hand-made merge, a push by hand, a different parent) keeps the old
+    pin and the train refuses the moved head."""
     info = hzlib.ghj("pr", "view", item["pr"], "-R", hzlib.CORE, "--json", "headRefOid", default={}) or {}
     current = info.get("headRefOid", "") if isinstance(info, dict) else ""
     if len(current) != 40 or current == pinned:
         return pinned
+    record = item.get("queue_update")
+    if not isinstance(record, dict) or record.get("from") != pinned:
+        return pinned  # no update-branch of the queue started at this pin: a merge with the right parents may be made by hand
     commit = hzlib.ghj("api", f"repos/{hzlib.CORE}/commits/{current}", default={}) or {}
     parents = [p.get("sha", "") for p in commit.get("parents", [])] if isinstance(commit, dict) else []
     if len(parents) != 2 or pinned not in parents:
@@ -1345,8 +1362,8 @@ def repin_after_update(item: dict, pinned: str) -> str:
     onto_main = hzlib.ghj("api", f"repos/{hzlib.CORE}/compare/{other}...main", default={}) or {}
     if not isinstance(onto_main, dict) or onto_main.get("status") not in ("ahead", "identical"):
         return pinned  # the second parent is not on main: this is not main merged into the branch
-    update(item["key"], guarded_head=current)
-    item["guarded_head"] = current
+    update(item["key"], guarded_head=current, queue_update=None)
+    item["guarded_head"], item["queue_update"] = current, None
     log(f"{item['key']}: re-pinned {pinned[:8]} -> {current[:8]} (main merged into the branch by the queue's update)")
     return current
 
@@ -1492,6 +1509,7 @@ def train_tick(now: float | None = None) -> None:
         if item["repo"] == hzlib.CORE:  # the merge rule: checks green on the pinned head, main an ancestor of it, a verdict for protected paths
             head_guard["pre_merge_guard"] = plan_guard(item, head_guard.get("pre_merge_guard"), plan_refusal)
         merged, detail = merge.train(item["repo"], item["pr"], queue_core=item["repo"] == hzlib.CORE, **head_guard)
+        record_queue_update(item, pinned, str(detail))
         if not merged and plan_refusal:
             detail = plan_refusal[0]
             log(f"{item['key']}: {detail}")
