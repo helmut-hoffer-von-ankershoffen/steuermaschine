@@ -308,8 +308,12 @@ def _tools(rt: Runtime, app: typer.Typer) -> None:
         "Use when you want to see how far the port is; the last line is the burn-down.", "nothing (read-only).", f"{PROG} tools gaps --wrapped", f"{PROG} tools map --status missing"))
     def gaps(wrapped: bool = typer.Option(False, "--wrapped", help="Print only the number of plugin commands outside the @native contract "
                                                                      "(mounted through sm_commands, where a wrapper of an old script could hide); 0 is the goal."),
+             callers: list[Path] = typer.Option([], "--callers", metavar="DIR", help="Also list, per missing tool, every file:line under DIR that "
+                                                "still names it (read-only, capped); repeat for more repos."),
              as_json: bool = JSON) -> None:
         found = rows()
+        if callers:
+            found = toolmap.with_callers(found, [c.expanduser() for c in callers])
         result = models.ToolGaps(missing=[r for r in found if r.status == "missing"], counts=toolmap.counts(found), wrapped=len(mounted_commands(rt)))
         if wrapped and not json_mode(as_json):
             typer.echo(str(result.wrapped))

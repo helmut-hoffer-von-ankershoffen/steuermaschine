@@ -11,7 +11,14 @@ A row's status is computed, never written down:
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from .models import ToolMapRow
+
+SKIP_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", "dist", "build"})
+MAX_FILES = 5000  # files read per search, over all roots: a grep over whole repos is capped, not unbounded
+MAX_BYTES = 512_000  # a larger file is skipped (generated or binary)
 
 
 def status(row: ToolMapRow, paths: set[str]) -> str:
@@ -61,3 +68,43 @@ def describe(row: ToolMapRow, prog: str) -> str:
 
 def counts(rows: list[ToolMapRow]) -> dict[str, int]:
     return {k: sum(1 for r in rows if r.status == k) for k in ("native", "missing", "internal", "retired")}
+
+
+def _files(roots: list[Path], max_files: int) -> list[Path]:
+    out: list[Path] = []
+    for root in roots:
+        stack = [root]
+        while stack and len(out) < max_files:
+            here = stack.pop()
+            try:
+                entries = sorted(here.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    if entry.name not in SKIP_DIRS:
+                        stack.append(entry)
+                elif entry.is_file() and len(out) < max_files:
+                    out.append(entry)
+    return out
+
+
+def with_callers(rows: list[ToolMapRow], roots: list[Path], max_files: int = MAX_FILES) -> list[ToolMapRow]:
+    """Rows with `callers`: every `file:line` under `roots` that names the old tool as a whole word (read-only, capped
+    at `max_files` files; larger and unreadable files are skipped). A hand-kept callers list would go stale."""
+    names = {r.tool: re.compile(r"(?<![\w-])" + re.escape(r.tool) + r"(?![\w-])") for r in rows}
+    hits: dict[str, list[str]] = {r.tool: [] for r in rows}
+    for path in _files(roots, max_files):
+        try:
+            if path.stat().st_size > MAX_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for tool, pattern in names.items():
+            if tool not in text:
+                continue
+            hits[tool] += [f"{path}:{n}" for n, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
+    return [r.model_copy(update={"callers": hits[r.tool]}) for r in rows]

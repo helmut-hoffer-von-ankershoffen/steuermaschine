@@ -120,6 +120,7 @@ class ToolMapRow(Model):
     status: str = ""  # computed: native | missing | internal | retired
     ported: int = 0  # computed for a command row: how many of its commands exist (of `requires`, else of its path)
     of: int = 0  # computed: how many commands it needs (len(requires), else 1); 0 for internal and retired rows
+    callers: list[str] | None = None  # computed on request (`sm tools gaps --callers DIR`): `file:line` naming the tool
 
 
 class ToolGaps(Model):
@@ -132,7 +133,8 @@ class ToolGaps(Model):
 
     def render(self) -> list[str]:
         lines = [f"MISSING {r.tool}: becomes `sm {r.path}`" + (f" ({r.ported} of {r.of} commands)" if r.of > 1 else "")
-                 + (f"   owner: {r.owner}" if r.owner else "") for r in self.missing]
+                 + (f"   owner: {r.owner}" if r.owner else "")
+                 + ("" if r.callers is None else "   callers: " + (", ".join(r.callers) or "none")) for r in self.missing]
         c = self.counts
         return [*lines, f"{len(self.missing)} missing, {c.get('native', 0)} native, {c.get('internal', 0)} internal, {c.get('retired', 0)} retired; {self.wrapped} wrapped"]
 
