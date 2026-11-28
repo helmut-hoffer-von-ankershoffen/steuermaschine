@@ -7,6 +7,8 @@ Commands are spelled apart (`SKIP`, `MK`, `OLD`) so that no hook that reads this
 
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 
 from steuermaschine_heinzel import guard_floor as floor
@@ -117,3 +119,29 @@ def test_the_switch_rule_refuses_write_steps_only_while_a_live_promote_switches(
     pending.write_text("not-a-pid")
     assert floor.switch_pending() is None and floor.switch_refusal(step) is None
     assert floor.refusal("git status") is None
+
+
+def test_the_switch_rule_ignores_a_pending_file_whose_pid_was_reused(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from datetime import datetime
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    step = "sm head apply /r/packet.json --approved " + "a" * 64
+    pending = tmp_path.joinpath(*floor.PENDING)
+    pending.parent.mkdir(parents=True)
+    now = datetime(2026, 11, 13, 16, 10, tzinfo=UTC).timestamp()
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+
+    def ps(etime, rc=0):
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, rc, etime, ""))
+
+    ps("00:05\n")  # the process with that pid started 5 s ago, long after the promote wrote the file: reused
+    assert floor.switch_pending(now) is None
+    ps("15:00\n")  # started before the file was written: the promote itself
+    assert floor.switch_pending(now) == os.getpid()
+    ps("", rc=1)  # the start cannot be read: the file holds
+    assert floor.switch_pending(now) == os.getpid()
+    ps("00:05\n")
+    pending.write_text(f"{os.getpid()}\n")  # no time in the file: the pid alone decides, as before
+    assert floor.switch_pending(now) == os.getpid() and floor.switch_refusal(step) is not None

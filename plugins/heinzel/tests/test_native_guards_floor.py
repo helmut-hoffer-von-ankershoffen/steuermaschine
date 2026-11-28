@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import guards_runtime as g
@@ -235,7 +236,8 @@ def test_a_write_step_is_refused_while_a_live_promote_switches(command):
     pending = Path.home() / ".cache" / "sm-promote-switch-pending"
     assert guard_floor.refusal(command) is None
     pending.parent.mkdir(parents=True, exist_ok=True)
-    pending.write_text(f"{os.getpid()} 2026-11-13T15:00:00Z\n")
+    written = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # this test process started before: it is no reused pid
+    pending.write_text(f"{os.getpid()} {written}\n")
     why = guard_floor.refusal(command)
     assert why and f"bin/promote is switching the live sm (pid {os.getpid()})" in why
     pending.write_text("999999999 2026-11-13T15:00:00Z\n")  # the promote is gone: stale, ignored
