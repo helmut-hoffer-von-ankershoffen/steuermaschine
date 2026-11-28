@@ -58,12 +58,16 @@ def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *
     if queued_before and (not expected_head or current == expected_head) and known_failures.guard_cleared(number, items, repo, current):
         return _done(0, f"CLEARED {pr}: guard already cleared at this head (queued or reviewed); nothing to review\n")
     out = ""
-    try:  # as the script: a failed read counts as 0 runs in flight; hzlib.gh bounds it (a timeout is exit 124)
+    in_flight: int | None = None  # None: unknown. A failed or timed-out read (hzlib.gh bounds it: exit 124) is no evidence of 0 (bead p1mu)
+    try:
         code, counted = hzlib.gh("run", "list", "-R", hzlib.CORE, "--event", "pull_request", "--limit", "60", "--json", "status", "-q", IN_FLIGHT)
-        in_flight = int(counted.strip() or 0) if code == 0 else 0
-    except (OSError, ValueError):
-        in_flight = 0
-    if in_flight > 5:
+        unread = f"gh run list exit {code}" if code != 0 else ""
+        in_flight = int(counted.strip() or 0) if code == 0 else None
+    except (OSError, ValueError) as error:
+        unread = f"gh run list unreadable: {type(error).__name__}"
+    if in_flight is None:
+        out += f"NOTE: PR CI runs in flight unknown ({unread}): queue is fine, but push nothing new until it can be read\n"
+    elif in_flight > 5:
         out += f"NOTE: {in_flight} PR CI runs in flight > 5: queue is fine, but push nothing new until it drops\n"
     guard = deps.captured(hzlib.load("diff_guard").main, [pr])
     verdict = (guard.stdout + guard.stderr).rstrip("\n")

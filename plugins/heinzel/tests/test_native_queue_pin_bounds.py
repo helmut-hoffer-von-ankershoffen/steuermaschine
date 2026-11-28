@@ -147,7 +147,8 @@ def test_ship_in_flight_count_is_bounded(monkeypatch):
     monkeypatch.setattr(ship_mod.deps, "captured", lambda main, argv: SimpleNamespace(stdout="UNREADABLE 7\n", stderr=""))
     done = ship_mod.ship("7")
     assert seen["timeout"] == hzlib.GH_READ_TIMEOUT
-    assert done.returncode == 2 and "UNREADABLE 7" in done.stdout and "in flight" not in done.stdout
+    assert done.returncode == 2 and "UNREADABLE 7" in done.stdout
+    assert "NOTE: PR CI runs in flight unknown (gh run list exit 124)" in done.stdout  # bead p1mu: a timeout is unknown, never 0
 
 
 @pytest.mark.parametrize(("head", "bases", "observed", "current"), [

@@ -54,7 +54,7 @@ def nothing_real(tmp_path, monkeypatch):
 @pytest.fixture
 def gh():
     fake = FakeGh().on("pr diff 801", DIFF).on("pr view 801", {"title": "fix: x", "body": "one fix", "headRefOid": HEAD, "headRefName": "fix/x"})
-    return fake.on("run list", [])
+    return fake.on("run list", []).on("--event pull_request", "0\n")  # gh applies the -q filter: a count
 
 
 @pytest.fixture
@@ -271,6 +271,15 @@ def test_ship_says_when_more_than_five_pr_ci_runs_are_in_flight(rt, gh):
     gh.on("--event pull_request", "7\n")
     out = invoke(rt, ["head", "ship", "801"])
     assert out.stdout.splitlines() == ["NOTE: 7 PR CI runs in flight > 5: queue is fine, but push nothing new until it drops", "queued 801"]
+
+
+@pytest.mark.parametrize("answer", [Result(124, "", "timed out"), Result(1, "", "gh: Bad Gateway (HTTP 502)"), "not a number\n"])
+def test_ship_counts_an_unreadable_pr_ci_listing_as_unknown_not_zero(rt, gh, answer):
+    """Bead p1mu: a gh run list timeout (exit 124) or failure is no evidence of 0 runs in flight; say unknown and wait."""
+    gh.on("--event pull_request", answer)
+    out = invoke(rt, ["head", "ship", "801"])
+    assert out.stdout.splitlines()[0].startswith("NOTE: PR CI runs in flight unknown (") and "push nothing new until it can be read" in out.stdout
+    assert out.stdout.splitlines()[-1] == "queued 801"
 
 
 def test_ship_fix_forward_goes_to_the_queues_lane_with_its_options(rt, gh):
