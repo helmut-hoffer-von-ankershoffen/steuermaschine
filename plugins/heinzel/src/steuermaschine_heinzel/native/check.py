@@ -177,6 +177,7 @@ def plugins_check(rt: Any, wt: Path) -> HeadCheck:
     "fails (exit 1). Only a selection of more than 40 test files (and a change nothing narrows) is left to CI: the receipt then\n"
     "stores deferred: true and ci_must_run, and `sm check`, `sm ship` and `sm review verdict --approve` print \"deferred to CI: ...\".\n"
     "A type check stopped at its own limit (124) or without a slot (75) still fails.\n"
+    "The hook's whole-suite Vitest step (no test file named) runs in the heavy lane, alone under the load bars, never in a fast slot.\n"
     "--extended gives the same focused work a 600 s wall budget. It keeps each command limit and leaves whole-suite\n"
     "selection to the existing rules. It cannot be combined with --allow-full.\n"
     "E2E lanes never run here. --sel FILE adds Python and Vitest files. When Core selects all of Vitest, "
@@ -236,6 +237,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                 seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS
                 c.budget = budget.Budget(clock.now, seconds=seconds)
                 c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds), cheap.FAST_SECONDS)
+                c.heavy = budget.gated(c.budget, lambda seconds: _preflight.gated(False, True, seconds), cheap.HEAVY_SECONDS)
             try:
                 selection = affected.selection(select.Repo(wt), c.changed())
             except select.RepoError as why:

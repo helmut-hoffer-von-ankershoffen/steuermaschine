@@ -1070,3 +1070,40 @@ def test_a_kept_receipt_names_its_own_base_not_this_runs(core, rt):  # noqa: F81
     assert done.exit_code == 0, done
     note = done.stdout.splitlines()[-1]
     assert note.startswith(f"receipt: checks {HEAD} (this commit already had one), measured from dddddddddddd, not from this run's {MAIN[:12]}"), note
+
+
+WHOLE_WEB = {**WEB, "web": [*WEB["web"][:3], "&web-tests=uv run --script scripts/web_build.py exec vitest run"]}
+
+
+def test_the_whole_vitest_suite_runs_in_the_heavy_lane_never_in_a_fast_slot(core, rt, monkeypatch):  # noqa: F811
+    """A builder's note: beside three fast slots the whole Vitest suite (about 55 s alone, 335 CPU-s) outgrew the
+    150 s fast-check limit. It now takes the heavy lane, alone under the load bars; the other web steps stay fast."""
+    machine = checkout(core, WHOLE_WEB).on("git diff --name-only", "web/src/a.ts")
+    runtime = rt(machine)
+    lanes: list[tuple[bool, str]] = []
+    original = check._preflight.gated
+
+    def observe(allow_full, full, timeout, force_rerun=""):
+        gate = original(allow_full, full, timeout, force_rerun)
+
+        def run(cmd, cwd=None, env=None):
+            lanes.append((full, " ".join(str(word) for word in cmd)))
+            return gate(cmd, cwd=cwd, env=env)
+
+        return run
+
+    monkeypatch.setattr(check._preflight, "gated", observe)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core)]))
+    assert found.ready, found
+    whole = [full for full, cmd in lanes if cmd.endswith("exec vitest run")]
+    assert whole == [True]  # the whole suite: the heavy lane, once
+    assert all(not full for full, cmd in lanes if "biome ci" in cmd or "tsc --noEmit" in cmd)  # the rest: fast slots
+
+
+def test_only_a_web_tests_step_without_test_files_is_the_whole_suite():
+    from steuermaschine_heinzel.native.check_lib import cheap
+
+    assert cheap.whole_vitest("web-tests", split("web exec vitest run --maxWorkers=2"))
+    assert not cheap.whole_vitest("web-tests", split("web exec vitest run src/a.test.ts"))
+    assert not cheap.whole_vitest("web-tests", split("web exec vitest run ./src/b.spec.tsx"))
+    assert not cheap.whole_vitest("web-lint", split("web exec biome ci ."))

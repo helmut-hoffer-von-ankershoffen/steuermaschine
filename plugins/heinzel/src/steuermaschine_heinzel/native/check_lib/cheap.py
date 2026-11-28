@@ -49,6 +49,8 @@ from .budget import MAX_TEST_FILES, OverBudget, too_many
 STEPS = ("tree", "ruff", "types", "hook", "parity", "web", "docs", "standards", "tests", "bound")
 TIMED_OUT = 124  # the exit code of a command the run lock stopped at its time limit
 FAST_SECONDS = 150  # every command of a fast check is stopped after this long: about two minutes, and a little margin
+HEAVY_SECONDS = 600  # the whole Vitest suite runs alone in the heavy lane: beside three fast slots it outgrew FAST_SECONDS
+VITEST_FILE = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$")
 EXACT_PYTEST_BATCH_FILES = 6  # keep focused commands small enough for their individual time cap
 NO_SLOT = "a fast slot is free in a moment (`sm gate status` shows who holds them); run sm check again; do not bypass the run lock"
 # Runs in the worktree's own interpreter: Core's hook answers for the changed paths; this code only asks.
@@ -119,6 +121,7 @@ class Ctx(head.Ctx):
     unrun: str = ""  # why a step that must run tests ran none of them: the run is never READY (exit 75)
     deferred: str = ""  # why the rest of the run is left to CI (the budget is spent); "": nothing was
     ci: list[str] = field(default_factory=list)  # what CI must run because it did not run here, one line each
+    heavy: Any = None  # the gate of a whole-suite command (the heavy lane, one at a time under the load bars); None: `gate`
 
 
     def log(self, name: str, text: str) -> str:
@@ -400,11 +403,19 @@ def run_named_pytest(c: Ctx, argv: list[str], expected: set[str]) -> tuple[int, 
         return rc, out
 
 
+def whole_vitest(name: str, argv: list[str]) -> bool:
+    """The hook's web-tests step without a test file: the whole Vitest suite, one command."""
+    return name == "web-tests" and not any(VITEST_FILE.search(arg) for arg in argv)
+
+
 def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str, *, own_evidence: bool = False) -> None:
-    """own_evidence: the caller collects and verifies its own pytest report, so no named-file report is added."""
+    """own_evidence: the caller collects and verifies its own pytest report, so no named-file report is added.
+    The whole Vitest suite never runs in a fast slot: beside other suites it timed out there; it takes the heavy lane."""
     for name, argv in steps:
         if name == "web-tests" and c.plan.named_web_tests:
             rc, out = run_named_vitest(c, argv)
+        elif c.heavy is not None and whole_vitest(name, argv):
+            rc, out = c.heavy(argv, cwd=c.wt)
         elif not own_evidence and (expected := hook_pytest_files(c, argv)):
             rc, out = run_named_pytest(c, argv, expected)
         else:
