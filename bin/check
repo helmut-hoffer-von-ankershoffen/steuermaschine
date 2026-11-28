@@ -5,7 +5,7 @@
 # Gates (each must be green to merge a slice or to promote):
 #   tests          every test passes (promote-verdict regressions, tests/test_gate_structure.py, isolation, the json,
 #                  names and settings contracts)
-#   coverage       line+branch >= 90% for the core and for the plugin (full mode only)
+#   coverage       line+branch >= the floors of [tool.steuermaschine.gate] in pyproject.toml (90%), core and plugin (full mode only)
 #   help lint      strict, for every project in tests/projects
 #   typos          src, plugins, examples, tests, docs
 #   ruff           core, examples, core tests
@@ -31,8 +31,10 @@ uv sync --quiet || { echo "check: uv sync failed"; exit 2; }
 cov=(); [ $fast = 0 ] && cov=(--cov --cov-report= --cov-fail-under=0)
 [ $hosted_static = 1 ] || gate "tests" env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --quiet pytest -q -p no:cacheprovider ${cov[@]+"${cov[@]}"}
 if [ $fast = 0 ] && [ $hosted_static = 0 ]; then
-  gate "coverage core >= 90" uv run --quiet coverage report --include='src/steuermaschine/*' --fail-under=90 --format=total
-  gate "coverage plugin >= 90" uv run --quiet coverage report --include='plugins/heinzel/src/steuermaschine_heinzel/*' --fail-under=90 --format=total
+  floor() { uv run --quiet python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['tool']['steuermaschine']['gate']['$1'])"; }
+  floor_core="$(floor coverage_core)"; floor_plugin="$(floor coverage_plugin)"   # one table in pyproject.toml (vdus)
+  gate "coverage core >= $floor_core" uv run --quiet coverage report --include='src/steuermaschine/*' --fail-under=$floor_core --format=total
+  gate "coverage plugin >= $floor_plugin" uv run --quiet coverage report --include='plugins/heinzel/src/steuermaschine_heinzel/*' --fail-under=$floor_plugin --format=total
 fi
 for project in tests/projects/*/; do
   gate "help lint ($(basename "$project"))" env STEUERMASCHINE_PROJECT="$here/$project" XDG_CONFIG_HOME=/nonexistent "$here/.venv/bin/steuermaschine" self lint

@@ -1,9 +1,8 @@
 # The single entry point for CI and release: standard tools only (uv, ruff, mypy, pyright, pytest, gitleaks, commitizen).
-.PHONY: install lint format typecheck typos doclint debt test secrets audit build check release clean
+.PHONY: install lint format typecheck typos doclint debt print-cov-floor test secrets audit build check release clean
 
-# The core with mypy's default rules; the codes below fail on today's code (debt: drop one when its findings are fixed).
-# The repository's [tool.mypy] (strict) stays the debt measure of bin/debt.py, so the gate ignores it.
-MYPY_DEBT := arg-type assignment attr-defined empty-body index operator union-attr var-annotated annotation-unchecked
+# The core with mypy's default rules and no disabled error class (vdus: the former debt list is fixed). The
+# repository's [tool.mypy] (strict) is bin/check's gate and the debt measure of bin/debt.py.
 
 install:
 	uv sync --all-packages --locked
@@ -16,7 +15,7 @@ format:  # apply ruff format (not yet enforced; see lint)
 	uv run ruff format src examples tests
 
 typecheck:
-	uv run mypy --config-file= --python-version 3.15 $(MYPY_DEBT:%=--disable-error-code %) src/steuermaschine
+	uv run mypy --config-file= --python-version 3.15 src/steuermaschine
 	uv run pyright
 
 # The promote gate's typos and debt ratchet (bin/check runs these same two targets): a red one cannot merge. The ratchet
@@ -34,9 +33,12 @@ doclint:
 	STEUERMASCHINE_PROJECT=tests/projects/heinzel STEUERMASCHINE_USER_CONFIG=/dev/null STEUERMASCHINE_HOME="$${TMPDIR:-/tmp}/sm-doclint" \
 		uv run --quiet sm self doc-lint --hidden $(DOCS)
 
-# Coverage floor of the gate (line+branch, core+heinzel plugin, as CI measures it today); [tool.coverage] fail_under
-# = 90 stays the target that bin/check reports as debt.
-COV_FLOOR := 82
+# Coverage floor of the gate (line+branch, core+heinzel plugin, as CI measures it today): coverage_ci of
+# [tool.steuermaschine.gate] in pyproject.toml, where bin/check's core and plugin floors are too (vdus).
+COV_FLOOR := $(shell python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["steuermaschine"]["gate"]["coverage_ci"])')
+
+print-cov-floor:
+	@echo $(COV_FLOOR)
 
 # Typer forces colored help when GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is set; the help tests read plain text.
 test:
