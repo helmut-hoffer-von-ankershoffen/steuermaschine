@@ -1,5 +1,5 @@
 # The single entry point for CI and release: standard tools only (uv, ruff, mypy, pyright, pytest, gitleaks, commitizen).
-.PHONY: install lint format typecheck typos debt test secrets audit build check release clean
+.PHONY: install lint format typecheck typos doclint debt test secrets audit build check release clean
 
 # The core with mypy's default rules; the codes below fail on today's code (debt: drop one when its findings are fixed).
 # The repository's [tool.mypy] (strict) stays the debt measure of bin/debt.py, so the gate ignores it.
@@ -27,6 +27,13 @@ typos:
 debt:
 	uv run --quiet python bin/debt.py --gate
 
+# The handover documents name only real commands (sm self doc-lint, moebg). The heinzel plugin comes from the test
+# project file, never from this machine's user config; state goes to a throwaway directory.
+DOCS := docs/*.md README.md AGENTS.md CLAUDE.md PYPI.md
+doclint:
+	STEUERMASCHINE_PROJECT=tests/projects/heinzel STEUERMASCHINE_USER_CONFIG=/dev/null STEUERMASCHINE_HOME="$${TMPDIR:-/tmp}/sm-doclint" \
+		uv run --quiet sm self doc-lint --hidden $(DOCS)
+
 # Coverage floor of the gate (line+branch, core+heinzel plugin, as CI measures it today); [tool.coverage] fail_under
 # = 90 stays the target that bin/check reports as debt.
 COV_FLOOR := 82
@@ -45,7 +52,7 @@ audit:
 build:
 	rm -rf dist && uv build --package steuermaschine --out-dir dist && uv build --package steuermaschine-heinzel --out-dir dist
 
-check: lint typecheck typos test debt secrets
+check: lint typecheck typos doclint test debt secrets
 
 release:  # bump from Conventional Commits, write CHANGELOG.md, commit, tag v*; then: git push --follow-tags
 	uv run cz bump --yes
