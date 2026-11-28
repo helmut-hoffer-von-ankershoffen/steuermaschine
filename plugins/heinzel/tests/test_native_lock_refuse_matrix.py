@@ -3,7 +3,7 @@
 
 import pytest
 
-from steuermaschine_heinzel.native.lock_lib.refuse import NEVER_MAKE_PR, refusal
+from steuermaschine_heinzel.native.lock_lib.refuse import NEVER_MAKE_PR, desktop_refusal, refusal
 
 REFUSED = [
     (["make", "pr"], NEVER_MAKE_PR),
@@ -64,3 +64,41 @@ def test_focused_and_other_commands_pass(argv):
                    "full suite behind it is not refused; fix it with the unit's next review")
 def test_an_option_value_of_nice_hides_the_command():
     assert refusal(["nice", "-n", "10", "pytest"], {})
+
+
+@pytest.fixture
+def core(tmp_path):
+    """A checkout whose tests/unit/heads holds the desktop installation test beside an ordinary one."""
+    heads = tmp_path / "tests/unit/heads"
+    heads.mkdir(parents=True)
+    for name in ("desktop_installation_test.py", "chat_test.py"):
+        (heads / name).write_text("")
+    wrap = tmp_path / "tests/integration"
+    wrap.mkdir(parents=True)
+    (wrap / "desktop_framework_wrap_test.py").write_text("")
+    (tmp_path / "tests/unit/kernel").mkdir()
+    (tmp_path / "tests/unit/kernel/kernel_test.py").write_text("")
+    return tmp_path
+
+
+@pytest.mark.parametrize(("argv", "name"), [
+    (["pytest", "tests/unit/heads"], "desktop_installation_test.py"),
+    (["pytest", "-q", "tests/unit"], "desktop_installation_test.py"),
+    (["pytest", "tests/unit/heads/desktop_installation_test.py::test_x"], "desktop_installation_test.py"),
+    (["uv", "run", "pytest", "tests/integration/"], "desktop_framework_wrap_test.py"),
+    (["env", "A=1", "python", "-m", "pytest", "tests/unit/kernel", "tests/unit/heads/"], "desktop_installation_test.py"),
+    (["bash", "-c", "cd . && pytest tests"], "desktop_installation_test.py"),
+    (["pytest"], "desktop_installation_test.py"),
+])
+def test_a_selection_holding_a_desktop_test_is_refused_after_folders_are_expanded(core, argv, name):
+    assert name in (desktop_refusal(argv, str(core)) or "")
+
+
+@pytest.mark.parametrize("argv", [
+    ["pytest", "tests/unit/heads/chat_test.py"],
+    ["pytest", "tests/unit/kernel"],
+    ["uv", "run", "pytest", "-k", "desktop_installation_test", "tests/unit/kernel"],
+    ["git", "status"],
+])
+def test_a_selection_without_a_desktop_test_passes(core, argv):
+    assert desktop_refusal(argv, str(core)) is None

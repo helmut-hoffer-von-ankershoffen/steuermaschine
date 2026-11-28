@@ -128,6 +128,15 @@ def test_full_local_suites_are_refused_also_under_an_ancestor_and_allow_full_is_
     assert allowed.returncode == 0
 
 
+def test_a_gated_folder_holding_a_desktop_test_is_refused_even_with_allow_full(home):
+    heads = home / "tests/unit/heads"  # the gate runs in `home`
+    heads.mkdir(parents=True)
+    (heads / "desktop_installation_test.py").write_text("")
+    for options in ((), ("--allow-full",)):
+        done = gate("run", *options, "--", "pytest", "tests/unit/heads", home=home)
+        assert done.returncode == 2 and "desktop test (desktop_installation_test.py)" in done.stderr
+
+
 def test_timed_gate_stops_a_running_command_and_usage_errors_exit_2(home):
     done = gate("run", "--timeout", "1", "--", "sleep", "20", home=home)
     assert done.returncode == 124 and "timed out after 1s" in done.stderr
