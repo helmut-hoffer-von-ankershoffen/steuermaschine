@@ -38,6 +38,9 @@ def verify(candidate: RecoveryMerge, tag_object: str, commit: str, failed_run: i
             or any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (candidate.head, candidate.base, candidate.tree))):
         raise Refuse("expected exact recovery PR, head, base, tree and distinct positive candidate run")
     recovery_preflight.verify(candidate.version, tag_object, commit, failed_run)
+    if waiver is not None:  # the waiver's KNOWN check reads the flaky beads in the records checkout
+        from .queue_lib import edge
+        edge.configure(binding.conf().get("queue_records_dir"))
     repo = f"repos/{hzlib.CORE}"
     branch = f"release/v{candidate.version}"
     try:
