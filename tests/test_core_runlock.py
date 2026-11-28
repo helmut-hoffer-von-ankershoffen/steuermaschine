@@ -251,6 +251,9 @@ def test_failure_classes():
     assert failure_class(["ruff", "check"], 1) == "lint" and failure_class(["pyright"], 1) == "type"
     assert failure_class(["pytest", "--bogus"], 4) == "usage" and failure_class(["python", "x.py"], 2) == "usage"
     assert failure_class(["bin/check"], 1) == "test" and failure_class(["make", "x"], 3) == "other" and failure_class(["pytest"], 0) == ""
+    # heinzel-management-o0ya: a failed make target and a pytest collection error exit 2 and are no usage errors
+    assert failure_class(["make", "lint"], 2) == "lint" and failure_class(["make", "build"], 2) == "other"
+    assert failure_class(["uv", "run", "pytest", "tests/x.py"], 2) == "test" and failure_class(["python", "-m", "pytest"], 2) == "test"
 
 
 def test_git_tree_state_hashes_the_tree_and_the_dirty_state():
