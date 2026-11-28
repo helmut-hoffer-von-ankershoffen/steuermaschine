@@ -1117,7 +1117,15 @@ def record_tool_error(code: object, pinned: str | None, now: float | None = None
         fh.write(f"{int(time.time() if now is None else now)} {rel.name} {INTERNAL}\n")
 
 
+def absolute_program() -> None:
+    """Make `sys.argv[0]` absolute at startup: a command that starts this program again (a push gate, a run lock)
+    does so from another working directory, where a relative start path such as `.venv/bin/sm` names nothing."""
+    if sys.argv and os.sep in sys.argv[0] and not os.path.isabs(sys.argv[0]):
+        sys.argv[0] = os.path.abspath(sys.argv[0])
+
+
 def main(argv: list[str] | None = None) -> None:
+    absolute_program()
     try:
         _main(argv)
     except SystemExit as done:

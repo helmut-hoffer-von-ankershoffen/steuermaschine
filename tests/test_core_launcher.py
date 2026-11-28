@@ -171,3 +171,22 @@ def test_the_exit_code_survives_a_failing_error_record(monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         app.main([])
     assert exit_info.value.code == 70
+
+
+def test_a_relative_start_path_becomes_absolute_before_any_directory_change(tmp_path, monkeypatch):
+    """`sm release recovery-pr` run as `.venv/bin/sm` restarted itself from the candidate checkout and exited 70."""
+    import os
+    import sys
+
+    from steuermaschine import app
+
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", [os.path.join(".venv", "bin", "sm"), "release"])
+    seen: list = []
+    monkeypatch.setattr(app, "_main", lambda argv: seen.append(list(sys.argv)))
+    app.main()
+    assert seen == [[str(tmp_path / ".venv" / "bin" / "sm"), "release"]]
+    monkeypatch.setattr(sys, "argv", ["sm", "x"])  # a bare name is looked up on PATH and stays as it is
+    app.absolute_program()
+    assert sys.argv == ["sm", "x"]

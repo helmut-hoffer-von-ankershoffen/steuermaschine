@@ -2,7 +2,6 @@
 child-process command lines. Real temporary files, no network, no process."""
 
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -82,6 +81,9 @@ def test_child_command_lines_start_this_program_and_name_the_gate_and_ship_verbs
     assert release_edge.sm() == [str(fake)]
     assert release_edge.gate()[-5:] == ["gate", "run", "--full", "--exclusive", "--"]
     assert release_edge.ship(7)[-3:] == ["head", "ship", "7"]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["sm"])  # started as ./sm: the child, in another directory, gets the absolute path
+    assert release_edge.sm() == [str(fake)]
     monkeypatch.setattr(sys, "argv", ["pytest"])
     monkeypatch.setattr(release_edge.shutil, "which", lambda name: None)
     assert release_edge.sm() == ["sm"]

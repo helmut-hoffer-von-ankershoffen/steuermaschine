@@ -4,6 +4,7 @@ script of the old tool set. The queue's edge module is the base; this one adds w
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -46,8 +47,9 @@ def core_checkout() -> str:
 
 
 def sm() -> list[str]:
-    """This program, as a child process starts it."""
-    here = Path(sys.argv[0])
+    """This program, as a child process starts it: always an absolute path, since the child may run in another
+    working directory (`sm.app.main` makes a relative start path absolute before any directory change)."""
+    here = Path(os.path.abspath(sys.argv[0]))
     if here.name in ("sm", "steuermaschine") and here.exists():
         return [str(here)]
     return [shutil.which("sm") or "sm"]
