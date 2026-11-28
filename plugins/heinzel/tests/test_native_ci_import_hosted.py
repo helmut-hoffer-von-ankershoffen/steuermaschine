@@ -96,3 +96,68 @@ def test_the_command_refuses_a_worktree_not_at_the_head(tmp_path):
     c.on(["git", "-C"], Result(0, f"{'c' * 40}\n{TREE}\n", ""))
     out = invoke(app_runtime(tmp_path, c), ["ci", "import-hosted", RUN, "--head", HEAD, "--worktree", str(tmp_path)])
     assert out.exit_code == 2 and "is not at" in out.stderr and not any(call[:2] == ["gh", "api"] for call in c.calls)
+
+
+def _command_runtime(tmp_path, fake):
+    from coord_kit import app_runtime
+
+    from steuermaschine.protocols import Result
+    from steuermaschine.testing import FakeCommands
+    from steuermaschine_heinzel.native.admission_lib.identity import CORE
+
+    fake.run["repository"]["full_name"] = CORE
+
+    class Commands(FakeCommands):
+        def run_bytes(self, argv, cwd, timeout, env):
+            self.calls.append(list(argv))
+            number = int(argv[-1].split("/")[-2])
+            return (0, fake.blobs[number]) if number in fake.blobs else (1, b"")
+
+    c = Commands()
+    c.on(["git", "-C"], Result(0, f"{HEAD}\n{TREE}\n", ""))
+    c.on(["gh", "api"], lambda argv: Result(0, json.dumps(fake.api(argv[-1])), ""))
+    return app_runtime(tmp_path, c), c
+
+
+def test_the_command_records_one_receipt_for_a_green_run(tmp_path):
+    from steuermaschine.testing import invoke
+
+    rt, _ = _command_runtime(tmp_path, Fake())
+    out = invoke(rt, ["--format", "json", "ci", "import-hosted", RUN, "--head", HEAD, "--worktree", str(tmp_path)])
+    assert out.exit_code == 0, out
+    done = json.loads(out.stdout)
+    assert done["recorded"] is True and [lane["status"] for lane in done["lanes"]] == ["PASSED", "PASSED"]
+    assert rt.providers.store.load(hosted.RECEIPT, HEAD)["run_id"] == RUN
+
+
+@pytest.mark.parametrize(("argv", "why"), [(["x1", "--head", HEAD], "RUN_ID must be a run id"), ([RUN, "--head", "abc"], "RUN_ID must be a run id")])
+def test_the_command_refuses_a_malformed_run_or_head(tmp_path, argv, why):
+    from steuermaschine.testing import invoke
+
+    rt, c = _command_runtime(tmp_path, Fake())
+    out = invoke(rt, ["ci", "import-hosted", *argv, "--worktree", str(tmp_path)])
+    assert out.exit_code == 2 and why in out.stderr and not c.calls
+
+
+def test_the_command_refuses_a_run_that_is_not_evidence(tmp_path):
+    from steuermaschine.testing import invoke
+
+    rt, _ = _command_runtime(tmp_path, Fake(tamper="junit-web-1"))
+    out = invoke(rt, ["ci", "import-hosted", RUN, "--head", HEAD, "--worktree", str(tmp_path)])
+    assert out.exit_code == 1 and f"run {RUN} is not evidence for {HEAD[:12]}" in out.stderr
+    assert rt.providers.store.load(hosted.RECEIPT, HEAD) is None
+
+
+def test_the_command_refuses_an_unreadable_api_and_an_undownloadable_artifact(tmp_path):
+    from steuermaschine.protocols import Result
+    from steuermaschine.testing import invoke
+
+    rt, c = _command_runtime(tmp_path, Fake())
+    c.on(["gh", "api"], Result(1, "", "HTTP 404"))
+    out = invoke(rt, ["ci", "import-hosted", RUN, "--head", HEAD, "--worktree", str(tmp_path)])
+    assert out.exit_code == 1 and "not evidence" in out.stderr
+    fake = Fake()
+    rt, _ = _command_runtime(tmp_path, fake)
+    fake.blobs.pop(2)
+    out = invoke(rt, ["ci", "import-hosted", RUN, "--head", HEAD, "--worktree", str(tmp_path)])
+    assert out.exit_code == 1 and "cannot download artifact 2" in out.stderr
