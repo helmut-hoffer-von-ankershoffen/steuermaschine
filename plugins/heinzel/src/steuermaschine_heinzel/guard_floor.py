@@ -8,6 +8,8 @@ The floor is:
   --force-with-lease, -f or -n (-f on a commit is allowed);
 - never run a script of the retired tools directory by hand (`old_tool_refusal`);
 - never `make pr` (`make_pr_refusal`), gated or not;
+- never `git stash` except its reads `list` and `show` (`stash_refusal`): the stash stack is shared by every worktree
+  of a repository, and two builders swapped their uncommitted work through it (bead cwjn);
 - never dispatch a workflow on a PR head SHA where the command line shows it (`dispatch_refusal`): `gh workflow run
   --ref/-r` or a `ref=` / `sha=` field of `gh workflow run` or of `gh api .../dispatches`, whose value is a hex SHA, a
   pull ref, or names a PR head (`headRefOid`, `$HEAD_SHA`, ...);
@@ -33,6 +35,8 @@ OLD_TOOL_BLOCKED = ("Blocked: the scripts of the retired tools directory are not
 MAKE_PR_BLOCKED = ("Blocked: never `make pr` on this machine; run focused tests with `sm gate run -- pytest PATH` and let hosted CI "
                    "run the full gate.")
 DISPATCH_BLOCKED = "Blocked: never dispatch a workflow on a PR head SHA; dispatch on a branch, or use the sm command that validates a head."
+STASH_BLOCKED = ("Blocked: no git stash; its stack is shared by every worktree of the repository, so another agent can pop your work. "
+                 "Commit the work in progress on your own branch instead, with a conventional subject, and continue from that commit.")
 SWITCH_BLOCKED = ("Blocked: bin/promote is switching the live sm (pid {pid}); no new admission or release step starts until it is done. "
                   "Wait a few minutes and run the same command again.")
 
@@ -61,6 +65,9 @@ WRAPPERS = {"env", "exec", "nohup", "time", "nice", "command", "builtin", "sudo"
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SEGMENT = re.compile(r"&&|\|\||[;|&\n()`]|\$\(")
+
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}  # git options with a separate value
+STASH_READS = {"list", "show"}
 
 SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 PR_HEAD = re.compile(r"refs/pull/|(^|/)pull/\d+/(head|merge)|headRefOid|head_?sha|head\.sha|\bheadsha\b|\$\{?[A-Za-z_]*sha[A-Za-z_]*\}?", re.I)
@@ -138,6 +145,19 @@ def make_pr_refusal(command: str) -> str | None:
     return None
 
 
+def stash_refusal(command: str) -> str | None:
+    for words in segments(command):
+        for i in programs(words):
+            if base(words[i]) != "git":
+                continue
+            j = i + 1
+            while j < len(words) and words[j].startswith("-"):
+                j += 2 if words[j] in GIT_VALUE_OPTIONS else 1
+            if j < len(words) and words[j] == "stash" and (words[j + 1] if j + 1 < len(words) else "") not in STASH_READS:
+                return STASH_BLOCKED
+    return None
+
+
 def head_like(value: str) -> bool:
     value = value.strip("'\"")
     return bool(SHA.match(value) or PR_HEAD.search(value))
@@ -196,7 +216,7 @@ def switch_refusal(command: str) -> str | None:
     return SWITCH_BLOCKED.format(pid=pid) if pid is not None else None
 
 
-RULES = (git_refusal, old_tool_refusal, make_pr_refusal, dispatch_refusal, switch_refusal)
+RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, dispatch_refusal, switch_refusal)
 
 
 def refusal(command: str) -> str | None:
