@@ -203,7 +203,7 @@ ASSERTION = re.compile(r"\bassert|\bexpect\(|\bpytest\.raises\b|\bt\.(?:Error|Fa
 DEF_OR_CLASS = re.compile(r"^(\s*)(?:async\s+)?(?:def|class)\s")
 
 
-def fingerprint(hunk: list, at: int) -> tuple[str, ...]:
+def fingerprint(hunk: list[tuple[str, int, str]], at: int) -> tuple[str, ...]:
     """The body of the test defined at `hunk[at]` as far as the hunk shows it: its own side's and the context lines
     (stripped, non-empty) up to the next test, def or class at the same or a lower indentation. Empty when the hunk
     shows no assertion of it: such a test is never taken for a rename."""
@@ -221,7 +221,7 @@ def fingerprint(hunk: list, at: int) -> tuple[str, ...]:
     return tuple(body) if any(ASSERTION.search(line) for line in body) else ()
 
 
-def renamed(removed: list[tuple], added: list[tuple[str, tuple[str, ...]]]) -> set[int]:
+def renamed(removed: list[tuple[str, int, str, str, tuple[str, ...]]], added: list[tuple[str, tuple[str, ...]]]) -> set[int]:
     """Indexes of removed tests that an added test with the same visible body replaces, each added test used once."""
     pool = [body for _, body in added if body]
     paired = set()
