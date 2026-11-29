@@ -1440,12 +1440,21 @@ def repin_after_update(item: dict, pinned: str) -> str:
     return current
 
 
+def pr_side(repo: str, head: str) -> dict[str, tuple[str, str]]:
+    """The PR-side diff of `head` against current main, per file: (status, blob sha); empty when it cannot be read whole."""
+    diff = hzlib.ghj("api", f"repos/{repo}/compare/main...{head}", default={}) or {}
+    files = diff.get("files") if isinstance(diff, dict) else None
+    if not isinstance(files, list) or not files or len(files) >= 300 or not all(isinstance(f, dict) for f in files):
+        return {}
+    return {str(f.get("filename")): (str(f.get("status")), str(f.get("sha"))) for f in files}
+
+
 def repin_base_merges(item: dict[str, Any], pinned: str) -> str:
     """The pin, carried to a new head that only merged the base branch into it (a repository's update-prs workflow, or a
     hand-made "merge main"). The pin moves only when every commit after the pinned head is a two-parent merge whose other
-    parent is on main, the files the PR changes are byte-identical between the pinned and the new head, and the diff
-    guard, run again on the new head, reads it (PASS, or for a reviewed PR the reviewed findings of an unchanged PR-side
-    diff). Anything else keeps the pin, and the train refuses the moved head as before. An operator guard authorization
+    parent is on main, the PR's diff against main is byte-identical at both heads (the same files, each with the same
+    status and blob), and the diff guard, run again on the new head, reads it: PASS, or for a reviewed PR exactly the
+    findings recorded when it was queued (their digest). Anything else keeps the pin, and the train refuses the moved head as before. An operator guard authorization
     is bound to its head and never moves."""
     repo, number = item["repo"], item["pr"]
     if item.get("guard_authorization") or item.get("expected_head"):
@@ -1464,13 +1473,16 @@ def repin_base_merges(item: dict[str, Any], pinned: str) -> str:
         onto_main = hzlib.ghj("api", f"repos/{repo}/compare/{parents[1]}...main", default={}) or {}
         if not isinstance(onto_main, dict) or onto_main.get("status") not in ("ahead", "identical"):
             return pinned  # the merged parent is not on main
-    own = hzlib.ghj("api", f"repos/{repo}/compare/main...{pinned}", default={}) or {}
-    own_files = {f.get("filename") for f in own.get("files", []) if isinstance(f, dict)} if isinstance(own, dict) else set()
-    moved_files = {f.get("filename") for f in after.get("files", []) if isinstance(f, dict)}
-    if not own_files or len(own.get("files", [])) >= 300 or len(after.get("files", [])) >= 300 or own_files & moved_files:
-        return pinned  # the PR's own files changed with the merge (or the lists cannot be complete): read it again by hand
+    before, now_diff = pr_side(repo, pinned), pr_side(repo, current)
+    if not before or before != now_diff:
+        return pinned  # the PR's diff against main is not byte-identical (an evil merge, a new file): read it again by hand
     found, _shown = guard_findings(repo, number)
-    if found is None or (found and not item.get("reviewed_head")) or pr_head(repo, number) != current:
+    if found is None or pr_head(repo, number) != current:
+        return pinned
+    recorded = item.get("guard_digest") or ""
+    if item.get("reviewed_head") and (not recorded or findings_digest(found) != recorded):
+        return pinned  # a reviewed pin carries only the findings the review read
+    if not item.get("reviewed_head") and found:
         return pinned
     fields = {"guarded_head": current, **({"reviewed_head": current} if item.get("reviewed_head") else {})}
     update(item["key"], **fields)
@@ -2040,7 +2052,8 @@ def add(args) -> int:
             what = "unreadable diff" if found is None else ", ".join(sorted({f[2] for f in found}))
             hzlib.note(f"sm queue: {key if repo != hzlib.CORE else '#' + key} queued past the diff guard ({what}), reviewed: {reviewed}")
         queued = [i for i in queued if i["key"] != key]
-        queued.append({"key": key, "repo": repo, "pr": number, "after": after, "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": int(time.time()), "fixes_main": bool(getattr(args, "fixes_main", False)), "diagnostics_main": diagnostics, "safety_fix_main": safety_fix, "mitigation_main": mitigation, "mitigation_evidence": evidence, "reviewed_progress_main": progress, "progress_anchor": progress_anchor, "reviewed_head": reviewed_head, "guarded_head": guarded_head, "bead": (getattr(args, "bead", "") or "").strip()})
+        queued.append({"key": key, "repo": repo, "pr": number, "after": after, "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": int(time.time()), "fixes_main": bool(getattr(args, "fixes_main", False)), "diagnostics_main": diagnostics, "safety_fix_main": safety_fix, "mitigation_main": mitigation, "mitigation_evidence": evidence, "reviewed_progress_main": progress, "progress_anchor": progress_anchor, "reviewed_head": reviewed_head, "guarded_head": guarded_head, "bead": (getattr(args, "bead", "") or "").strip(),
+                       "guard_digest": "" if found is None else findings_digest(found)})
         if checked_head:
             queued[-1]["expected_head"] = checked_head
         if authorization and found:

@@ -874,6 +874,9 @@ def test_a_new_reviewed_head_replaces_the_stale_entry_of_the_same_pr(rt, gh):
     assert out.exit_code == 0 and "queued plugins #801" in out.stdout, out
     rows = [i for i in json.loads(rt.state_file.read_text())["items"] if i["key"] == "plugins #801"]
     assert len(rows) == 1 and rows[0]["status"] == "queued" and rows[0]["reviewed_head"] == HEAD and rows[0]["guarded_head"] == HEAD
+    from steuermaschine_heinzel.native.queue_lib import queue_daemon
+
+    assert rows[0]["guard_digest"] == queue_daemon.findings_digest([])  # what the guard read when it was queued: a later re-pin must match it
 
 
 def test_an_operator_authorization_combines_with_a_review_pinned_to_the_same_head(rt, gh):
