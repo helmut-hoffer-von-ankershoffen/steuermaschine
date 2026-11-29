@@ -346,6 +346,34 @@ def test_resume_without_an_approved_plan_does_not_run(tmp_path):
         release_cut.resume(context(rt, {"intro": "Faster ticks."}))
 
 
+@pytest.mark.parametrize("reviewer", ["test", "producer-7", ""])
+def test_an_approve_by_an_author_of_the_plan_never_counts(tmp_path, reviewer):
+    """554n: the step itself checks not-the-author: this run's author, an agent that registered the bytes, or no name."""
+    from steuermaschine import verdicts
+
+    rt = runtime(tmp_path)
+    ctx = context(rt, {"intro": "Faster ticks.", "review_root": str(tmp_path / "review")})
+    sha, _brief, _file = release_cut.publish_review(ctx)
+    verdicts.register(rt.providers.store, sha, "test", author="producer-7")
+    rt.providers.store.put_receipt("verdicts", sha, {"digest": sha, "verdict": "approve", "reviewer": reviewer})
+    common.OVERRIDE["release resume"] = lambda **kw: pytest.fail("resume ran on an approve by an author")
+    assert not release_cut._approved(ctx, sha)
+    with native(rt), pytest.raises(Refuse, match="no approved publishing plan"):
+        release_cut.resume(ctx)  # an independent approve still passes: test_resume_stopped_without_a_reason_names_its_exit_code
+
+
+def test_an_approve_by_the_agent_driving_the_command_never_counts(tmp_path, monkeypatch):
+    """554n review F1: the driving agent (STEUERMASCHINE_AGENT) differs from the run's author and registered nothing."""
+    rt = runtime(tmp_path)
+    ctx = context(rt, {"intro": "Faster ticks.", "review_root": str(tmp_path / "review")})
+    sha, _brief, _file = release_cut.publish_review(ctx)
+    monkeypatch.setattr(release_cut.verdicts, "current_agent", lambda: "driver-3")
+    rt.providers.store.put_receipt("verdicts", sha, {"digest": sha, "verdict": "approve", "reviewer": "driver-3"})
+    assert not release_cut._approved(ctx, sha)
+    monkeypatch.setattr(release_cut.verdicts, "current_agent", lambda: "someone-else")
+    assert release_cut._approved(ctx, sha)
+
+
 def test_a_release_finished_not_accepted_is_refused_with_absorb(tmp_path):
     rt = runtime(tmp_path)
     common.OVERRIDE["release resume"] = lambda **kw: ReleaseRun(action="resume", version=kw["version"], exit=1, finished=True, accepted=False)

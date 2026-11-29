@@ -62,7 +62,9 @@ class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlar
 
     model_config = ConfigDict(extra="forbid")
     repo: str = Field("helmut-hoffer-von-ankershoffen/heinzel", description="The core repository as OWNER/NAME.")
-    sonar_project: str = Field("helmut-hoffer-von-ankershoffen_heinzel", description="The Sonar project key.")
+    sonar_project: str = Field("helmut-hoffer-von-ankershoffen_heinzel", description="The Sonar project key of the core repository.")
+    sonar_projects: dict[str, str] = Field({}, description="The Sonar project key of each other repository, by OWNER/NAME "
+                                           "(`sm head sonar PR --repo OWNER/NAME`); a repository not listed has no Sonar reading.")
 
 
 CORE_SERVED = frozenset({"doc section", "gate run", "gate status", "lim"})  # command paths the core's own commands serve now
