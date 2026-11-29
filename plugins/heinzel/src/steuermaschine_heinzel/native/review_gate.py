@@ -5,7 +5,7 @@ only when the label `gate-change-approved` was added AFTER its run started. A la
 the fix is to add it again now and re-run the failed guard job. This command does exactly that: it reads the PR and its
 diff, refuses the changes the owner keeps for himself (AGENTS.md, owner rule 11-29: never for paid-review enablement or
 security weakening), finds the failed `Gate guard` job of the head, removes a present label, adds it, records the reason
-as a PR comment and re-runs that job (GitHub re-runs the jobs that need it, CI OK among them).
+as a PR comment and re-runs that job (GitHub re-runs the jobs that need it too).
 """
 
 from __future__ import annotations
