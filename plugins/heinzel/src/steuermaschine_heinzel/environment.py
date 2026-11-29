@@ -108,3 +108,12 @@ def tokens() -> Tokens:
 
 def state_overrides() -> StateOverrides:
     return StateOverrides()
+
+
+class Host(BaseSettings):
+    """Who runs this process, for the bead schema's `by` and actor (`sm work add`): the agent host's marker and the
+    agent's own name. Never configuration."""
+
+    model_config = SettingsConfigDict(extra="ignore", populate_by_name=False)
+    claudecode: str | None = _var("CLAUDECODE", "Set by the Claude Code host in the processes it starts.")
+    sm_agent: str | None = _var("SM_AGENT", "The writing agent's name (coordinator, checker-3, builder-ios).")

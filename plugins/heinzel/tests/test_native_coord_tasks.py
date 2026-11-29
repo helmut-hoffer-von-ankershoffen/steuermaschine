@@ -31,23 +31,33 @@ def bd(c):
     return [call for call in c.calls if call[0] == "bd"]
 
 
-def test_add_creates_the_bead_with_labels_and_prints_the_short_id(tmp_path):
+FULL = ["-k", "bug", "-p", "1", "--size", "s", "--repo", "core", "--area", "ui,web", "-d", "owner words", "--sev", "major", "--repro", "Open hz on a phone",
+        "--expected", "The whole logo", "--actual", "Half of it", "--found-in", "0.9.58", "--by", "claude", "--as", "tester"]
+
+
+def test_add_creates_one_complete_bead_and_prints_the_short_id(tmp_path):
     c = world()
-    done = invoke(app_runtime(tmp_path, c), ["work", "add", "Logo cut off", "-p", "1", "-a", "logo", "-l", "ui,web", "--due", "10:30", "-d", "owner words", "--type", "bug"])
-    today = time.strftime("%Y%m%d", time.localtime(NOW))
-    assert done.stdout == "xy9\n"
-    assert bd(c) == [["bd", "create", "--title", "Logo cut off", "-p", "1", "-t", "bug", "--silent", "-a", "logo", "-l", f"ui,web,due-{today}-1030", "-d", "owner words"]]
+    done = invoke(app_runtime(tmp_path, c), ["work", "add", "Logo is cut off on phones", *FULL, "-a", "logo", "--due", "2026-12-01 10:30", "--source", "#796", "--via", "work"])
+    assert done.stdout.splitlines()[0] == "xy9", done.stderr
+    create = next(call for call in bd(c) if call[1] == "create")
+    assert create[create.index("--type") + 1] == "bug" and create[create.index("--priority") + 1] == "1"
+    assert create[create.index("--labels") + 1] == "bug,phase:idea,size:s,sev:major,core,ui,web"
+    assert json.loads(create[create.index("--metadata") + 1]) == {"schema": "1", "by": "claude", "via": "work", "source": "#796", "found_in": "0.9.58"}
+    assert "## Steps to Reproduce\n\n1. Open hz on a phone" in create[create.index("--description") + 1]
+    assert create[create.index("--due") + 1].endswith(":30:00Z") and create[-2:] == ["--actor", "claude/tester"] and "--assignee" in create
     assert invoke(app_runtime(tmp_path, c), ["work", "add", " "]).exit_code == 2
 
 
-def test_add_with_ask_writes_the_ask_row_too_and_says_so_when_the_table_is_missing(tmp_path):
+def test_add_with_owner_writes_the_ask_row_the_confirmation_and_says_so_when_the_table_is_missing(tmp_path):
     (tmp_path / "AGENTS.md").write_text(TABLE)
     c = world()
-    doc = beads.TaskDone.model_validate(json.loads(invoke(app_runtime(tmp_path, c), ["--format", "json", "work", "add", "Make the logo bigger", "--ask"]).stdout))
-    assert doc.bead == "xy9" and doc.ask_row.startswith("| Make the logo bigger (") and doc.ask_row in (tmp_path / "AGENTS.md").read_text()
-    assert bd(c)[0][-2:] == ["-l", "owner-ask"]
+    doc = json.loads(invoke(app_runtime(tmp_path, c), ["--format", "json", "work", "add", "Make the logo bigger please", *FULL, "--owner"]).stdout)
+    assert doc["bead"] == "xy9" and doc["ask_row"].startswith("| Make the logo bigger please (") and doc["ask_row"] in (tmp_path / "AGENTS.md").read_text()
+    create = next(call for call in bd(c) if call[1] == "create")
+    assert "confirmed" in create[create.index("--labels") + 1].split(",") and json.loads(create[create.index("--metadata") + 1])["via"] == "owner"
+    assert any(call[1:3] == ["comments", "add"] and "confirmed in 0.9.58 by owner" in call[4] for call in bd(c))
     (tmp_path / "AGENTS.md").write_text("no table\n")
-    done = invoke(app_runtime(tmp_path, world()), ["work", "add", "x", "--ask"])
+    done = invoke(app_runtime(tmp_path, world()), ["work", "add", "Make the logo bigger please", *FULL, "--ask"])
     assert done.exit_code == 1 and "the bead exists, but the tracking document has no asks table" in done.stderr
 
 
@@ -55,6 +65,7 @@ def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_f
     stamp = time.strftime("%H:%M", time.localtime(NOW))
     rows = [{"id": "heinzel-management-abc", "labels": ["due-20261112-0900", "ui"]}]
     c = world(rows)
+    c.on(["bd", "show"], lambda argv: ok([{"id": argv[2], "labels": ["phase:idea"], "status": "open"}]))
     rt = app_runtime(tmp_path, c)
     assert invoke(rt, ["work", "note", "abc", "root cause found"]).stdout == "updated heinzel-management-abc\n"
     invoke(rt, ["beads", "tasks", "pr", "heinzel-management-abc", "796", "merged"])
@@ -63,14 +74,17 @@ def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_f
     assert invoke(rt, ["beads", "tasks", "due-set", "abc", "11:45"]).stdout == "ok\n"
     assert invoke(rt, ["work", "done", "abc", "live in 0.9.40"]).stdout == "closed heinzel-management-abc\n"
     calls = bd(c)
-    today = time.strftime("%Y%m%d", time.localtime(NOW))
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} root cause found"] in calls
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} PR #796 merged"] in calls
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} PR #797 open"] in calls
-    assert ["bd", "update", "heinzel-management-abc", "--status", "in_progress", "--assignee", "builder-1"] in calls
-    assert ["bd", "label", "remove", "heinzel-management-abc", "due-20261112-0900"] in calls and ["bd", "label", "add", "heinzel-management-abc", "due-20261113-0900"] in calls
-    assert ["bd", "label", "add", "heinzel-management-abc", f"due-{today}-1145"] in calls
-    assert calls[-2:] == [["bd", "show", "heinzel-management-abc", "--json"], ["bd", "close", "heinzel-management-abc", "--force", "--reason", "live in 0.9.40"]]
+    has = lambda *prefix: any(call[:len(prefix)] == list(prefix) for call in calls)  # noqa: E731  (the writes may carry the detected --actor last)
+    assert has("bd", "update", "heinzel-management-abc", "--remove-label", "phase:idea", "--add-label", "phase:shipped", "--status", "in_progress")
+    assert has("bd", "update", "heinzel-management-abc", "--remove-label", "phase:idea", "--add-label", "phase:review", "--status", "in_progress")
+    assert has("bd", "update", "heinzel-management-abc", "--remove-label", "phase:idea", "--add-label", "phase:building", "--status", "in_progress", "--assignee", "builder-1")
+    assert ["bd", "label", "remove", "heinzel-management-abc", "due-20261112-0900"] in calls
+    assert ["bd", "update", "heinzel-management-abc", "--due", time.strftime("%Y-%m-%dT%H:%M:00Z", time.gmtime(time.mktime((2026, 11, 13, 9, 0, 0, 0, 0, -1))))] in calls
+    assert any(call[:3] == ["bd", "update", "heinzel-management-abc"] and call[3] == "--due" and call[4].endswith(":45:00Z") for call in calls)
+    assert calls[-2:] == [["bd", "update", "heinzel-management-abc", "--remove-label", "phase:idea"], ["bd", "close", "heinzel-management-abc", "--force", "--reason", "live in 0.9.40"]]
     assert invoke(rt, ["work", "done", "abc", " "]).exit_code == 2
 
 
@@ -119,17 +133,16 @@ def verb(args):
 def test_every_write_refuses_with_the_trackers_message_when_bd_fails_and_writes_nothing_after_it(tmp_path):
     (tmp_path / "AGENTS.md").write_text(TABLE)
     cases = [
-        (["bd", "create"], ["add", "New thing", "--ask"]),
-        (["bd", "create"], ["add", "New thing", "--due", "10:00"]),
+        (["bd", "create"], ["add", "A new thing to build", *FULL, "--owner"]),
+        (["bd", "create"], ["add", "A new thing to build", *FULL, "--owner", "--due", "10:00"]),
         (["bd", "update"], ["note", "abc", "x"]),
         (["bd", "update"], ["pr", "abc", "796", "merged"]),
         (["bd", "update"], ["claim", "abc", "builder", "--due", "10:00"]),
         (["bd", "list"], ["claim", "abc", "builder", "--due", "10:00"]),
         (["bd", "label", "remove"], ["claim", "abc", "builder", "--due", "10:00"]),
-        (["bd", "label", "add"], ["claim", "abc", "builder", "--due", "10:00"]),
         (["bd", "list"], ["due-set", "abc", "10:00"]),
         (["bd", "label", "remove"], ["due-set", "abc", "10:00"]),
-        (["bd", "label", "add"], ["due-set", "abc", "10:00"]),
+        (["bd", "update"], ["due-set", "abc", "10:00"]),
         (["bd", "show"], ["done", "abc", "verified live"]),
         (["bd", "close"], ["done", "abc", "verified live"]),
     ]
@@ -155,13 +168,13 @@ def test_add_refuses_when_bd_prints_no_bead_id_and_writes_no_ask_row(tmp_path):
     for printed in ('Error: no issue found matching "nope"\n', "", "heinzel-management-\n", "heinzel-management-AB\n", "other-prefix-xy9\n", "heinzel-management-xy9 extra\n"):
         c = world()
         c.on(["bd", "create"], ok(printed))
-        done = invoke(app_runtime(tmp_path, c), ["work", "add", "New thing", "--ask"])
+        done = invoke(app_runtime(tmp_path, c), ["work", "add", "A new thing to build", *FULL, "--owner"])
         assert done.exit_code == 1 and "printed no bead id" in done.stderr and done.stdout == "", printed
     assert (tmp_path / "AGENTS.md").read_text() == TABLE
     c = world()
     c.on(["bd", "create"], ok("heinzel-management-uz3c.3\n"))
-    assert invoke(app_runtime(tmp_path, c), ["work", "add", "--", "-starts with a dash"]).stdout == "uz3c.3\n"
-    assert c.calls[-1][:4] == ["bd", "create", "--title", "-starts with a dash"]
+    assert invoke(app_runtime(tmp_path, c), ["work", "add", *FULL, "--via", "work", "--source", "#1", "--", "-starts with a dash"]).stdout.startswith("uz3c.3\n")
+    assert next(call for call in c.calls if call[:2] == ["bd", "create"])[:4] == ["bd", "create", "--title", "-starts with a dash"]
 
 
 def test_ids_that_are_not_of_the_projects_form_are_refused_before_bd_runs(tmp_path):
