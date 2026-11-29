@@ -151,7 +151,7 @@ def _repos_read(commands):
     return [argv[argv.index("-R") + 1] for argv in commands.calls if argv[:3] == ["gh", "pr", "view"]]
 
 
-def test_a_bare_number_in_a_plugins_checkout_is_that_repositorys_pr(tmp_path):
+def test_a_bare_number_in_a_plugins_checkout_is_a_pr_of_that_repository(tmp_path):
     view = (FIXTURES / "pr-797-view.json").read_text()
     commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
     commands.on(["git", "remote", "get-url"], Result(0, f"https://github.com/{PLUGINS}.git\n"))
@@ -160,7 +160,7 @@ def test_a_bare_number_in_a_plugins_checkout_is_that_repositorys_pr(tmp_path):
     assert _repos_read(commands) and set(_repos_read(commands)) == {PLUGINS}
 
 
-def test_a_repository_word_and_a_number_name_that_repositorys_pr_from_anywhere(tmp_path):
+def test_a_repository_word_and_a_number_name_a_pr_of_that_repository_from_anywhere(tmp_path):
     view = (FIXTURES / "pr-797-view.json").read_text()
     commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
     out = invoke(rt, ["why", "plugins", "#141"])
