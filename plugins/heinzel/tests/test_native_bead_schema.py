@@ -108,6 +108,33 @@ def test_each_rule_finds_its_fault():
     assert rules(blocked, blocker) == ["ready"]
 
 
+def at(phase, **over):
+    """good() moved to PHASE with the fields that phase needs."""
+    extra = {"building": {"status": "in_progress", "assignee": "builder-1"}, "review": {"status": "in_progress", "notes": "PR #12 open"},
+             "shipped": {"status": "in_progress"}}.get(phase, {})
+    row = good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), f"phase:{phase}"], **extra)
+    return {**row, **over}
+
+
+def test_the_ready_entry_criteria_hold_only_at_ready():
+    unconfirmed = [x for x in good()["labels"] if x not in ("phase:clarified", "confirmed")]
+    meta = {k: v for k, v in good()["metadata"].items() if k != "confirmed_in"}
+    for phase in ("building", "review", "shipped"):
+        later = at(phase, labels=[*unconfirmed, f"phase:{phase}", "needs-screenshot"], priority=1, metadata={**meta, "fixed_in": "0.9.58"})
+        assert rules(later) == [], phase  # waiting for a post-release check, never confirmed, no target: fine after ready
+        assert rules(at(phase, metadata={**good()["metadata"], "fixed_in": "0.9.58"}, acceptance_criteria="")) == ["ready"], phase
+    assert rules(at("ready", labels=[*unconfirmed, "phase:ready"], metadata=meta)) == ["ready"]
+    assert rules(at("ready", labels=[*at("ready")["labels"], "needs-device"])) == ["ready"]
+    assert rules(at("ready", priority=1)) == ["ready"]
+
+
+def test_target_is_asked_only_before_fixed_in():
+    shipped = at("shipped", priority=1, metadata={**good()["metadata"], "fixed_in": "0.9.58", "target": "0.9.58"})
+    assert rules(shipped) == []  # fixed_in in a published release is the version fact; the old target is history
+    assert rules(at("ready", priority=1, metadata={**good()["metadata"], "target": "0.9.58"})) == ["versions"]
+    assert rules(at("ready", priority=1, metadata={**good()["metadata"], "target": "0.9.59"})) == []
+
+
 def test_warnings_and_beads_before_the_cut_over():
     found = schema.lint(good(priority=0, metadata={**good()["metadata"], "inferred": "by"}), V, ctx(good()))
     assert {f.rule for f in found} == {"stale"} and all(f.level == "warn" for f in found) and len(found) == 2
@@ -209,6 +236,33 @@ def test_confirm_and_not_reproduced(tmp_path):
     tried = run(tmp_path, c, ["work", "confirm", "abc", "--not", "followed the steps on 0.9.58", *WHO])
     assert tried.exit_code == 0 and "needs-owner" in bd(c, "update")[-1] and "not reproduced in 0.9.58" in bd(c, "comments")[-1][4]
     assert run(tmp_path, world([good(labels=["feature"])]), ["work", "confirm", "abc", "repro", "x", *WHO]).exit_code == 2
+
+
+def test_confirm_by_ci_of_a_flaky_bug_needs_two_distinct_runs(tmp_path):
+    flaky = good(labels=[*(x for x in good()["labels"] if x != "confirmed"), "flaky"], metadata={k: v for k, v in good()["metadata"].items() if k != "confirmed_in"})
+    url = "https://github.com/o/r/actions/runs/"
+    for ref in (url + "4600000001", f"{url}4600000001/job/77 {url}4600000001", "4600000001, 4600000001"):
+        c = world([flaky])
+        refused = run(tmp_path, c, ["work", "confirm", "abc", "ci", ref, *WHO])
+        assert refused.exit_code == 2 and "two or more failing runs" in refused.stderr and not bd(c, "update"), ref
+    c = world([flaky])
+    done = run(tmp_path, c, ["work", "confirm", "abc", "ci", f"{url}4600000001 {url}4600000002/job/9", *WHO])
+    assert done.exit_code == 0 and "confirmed" in bd(c, "update")[-1]
+    assert fields.run_refs("4600000001 and 4600000002") == {"4600000001", "4600000002"}
+    c = world([good(labels=[x for x in good()["labels"] if x != "confirmed"])])
+    assert run(tmp_path, c, ["work", "confirm", "abc", "ci", url + "4600000001", *WHO]).exit_code == 0  # not flaky: one run
+
+
+def test_set_due_takes_a_bare_date_as_end_of_that_day(tmp_path):
+    import time
+
+    want = time.strftime("%Y-%m-%dT%H:%M:00Z", time.gmtime(time.mktime(time.strptime("2027-01-20 23:59", "%Y-%m-%d %H:%M"))))
+    assert fields.iso("2027-01-20", NOW) == want
+    c = world([good()])
+    assert run(tmp_path, c, ["work", "set", "abc", "due=2027-01-20", *WHO]).exit_code == 0
+    assert want in bd(c, "update")[-1]
+    bad = run(tmp_path, c, ["work", "set", "abc", "due=soon", *WHO])
+    assert bad.exit_code == 2 and "YYYY-MM-DD" in bad.stderr and "due=10:30" not in bad.stderr
 
 
 def test_verify_closes_or_moves_back_to_ready(tmp_path):

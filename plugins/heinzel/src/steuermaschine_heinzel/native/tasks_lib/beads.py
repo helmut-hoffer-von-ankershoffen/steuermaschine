@@ -76,6 +76,8 @@ def dlabel(x: str | None, now: float) -> str | None:
     if not x:
         return None
     v = time.strftime("%Y-%m-%d ", time.localtime(now)) + x if (len(x) <= 5 and ":" in x) else x
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        v += " 23:59"  # a bare date: end of that day, local
     return "due-" + v.replace("-", "").replace(" ", "-").replace(":", "")[:13]
 
 

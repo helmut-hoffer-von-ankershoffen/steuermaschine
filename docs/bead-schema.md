@@ -71,7 +71,7 @@ working log and the `PR #N` lines `sm` writes.
 | `created_at` | Creation date | set by bd |
 | `created_by` | The author as `<by>/<agent>`: `claude/coordinator`, `codex/builder-ios`, `human/owner`. Never a personal name. | set by `sm` through `bd --actor` |
 | `assignee` | Who is on it now | agent name |
-| `due_at` | Deadline (replaces the `due-*` labels) | date-time |
+| `due_at` | Deadline (replaces the `due-*` labels); `due=` takes `HH:MM` (today), `YYYY-MM-DD` (end of day) or `YYYY-MM-DD HH:MM`, local | date-time |
 | `parent`, dependencies | Epic or split origin; `blocked-by`, `discovered-from`; `bd duplicate`, `bd supersede` | bead ids |
 | `close_reason` | Evidence at close; `Not fixed: duplicate of ID | not reproducible | obsolete | too vague` when nothing shipped | text |
 | `issue_type`, `status` | Follow from the kind (2.2) and the phase (2.5); nobody types them | set by `sm` |
@@ -205,7 +205,7 @@ The phase says what has to happen next. It is the only workflow state anyone set
 Bugs and confirmation:
 - `sm work confirm ID HOW REF [--in V]` sets `confirmed`, `confirmed_in` and writes the comment. HOW, strongest
   first: `test` (a test that fails because of it), `repro` (somebody followed the steps on a running build), `ci`
-  (failing runs; for `flaky` two or more on unrelated changes), `owner` (**an owner report counts as confirmed**,
+  (failing runs; for `flaky` two or more on unrelated changes: REF names two distinct run ids or run URLs, else it refuses), `owner` (**an owner report counts as confirmed**,
   decided; `sm work add` does this itself when `via=owner`), `screenshot` or `log` that shows the defect. Reading
   the code and believing it is wrong does not count.
 - A bug becomes `ready` only when confirmed. Exception: the coordinator may make a `sev:critical` bug ready
@@ -247,7 +247,7 @@ the way, - = not allowed, O = optional.
 | `due_at` | O | O | O | O | C | C | O |
 | acceptance criteria | R | R | R | O | O | O | R |
 | `confirmed`, `confirmed_in` | R | - | - | - | - | - | - |
-| `target` | R at P0, P1 | R at P0, P1 | O | O | O | O | O |
+| `target` (until `fixed_in`) | R at P0, P1 | R at P0, P1 | O | O | O | O | O |
 | `fixed_in`, `verified_in` | S | S | S | O | - | - | - |
 
 Size at creation is the filer's estimate; the checker corrects it. Acceptance criteria and confirmation are not
@@ -267,12 +267,15 @@ dependencies, parent and `comment_count`; verified) and the vocabulary file. Out
 6. **origin**: `by` and `via` are in their lists; for beads created after cut-over `source` is
    present when required and `created_by` starts with `<by>/`.
 7. **versions**: every version key is well-formed and names a published release (or `main@sha`); `found_in`
-   present; `verified_in` not before `fixed_in`; `target` not an already published release.
+   present; `verified_in` not before `fixed_in`; `target` not an already published release while `fixed_in` is
+   unset (once set, `fixed_in` is the version fact).
 8. **description**: present, with the kind's headings.
 9. **bug**: `sev:*` on every bug and only there; `confirmed` exactly when `confirmed_in` is set; `flaky`,
    `regression`, `confirmed` only on bugs.
-10. **ready**: from `ready` on: acceptance criteria where the kind needs them; a bug is `confirmed` or
-    `sev:critical`; no waiting tag; no open blocking dependency; P0 and P1 bugs and features have `target`.
+10. **ready**: from `ready` on: acceptance criteria where the kind needs them; no open blocking dependency. At
+    `ready` only (the entry criteria of 2.5; later phases may wait for a post-release check, and a bug fixed from
+    a review finding may never be confirmed): a bug is `confirmed` or `sev:critical`; no waiting tag; P0 and P1
+    bugs and features have `target` unless `fixed_in` is set.
 11. **checked**: from `clarified` on `comment_count` is at least 1; `needs-owner` has `due_at`; decision and spike
     have `due_at`.
 12. **unclear**: `phase:idea` older than 7 days without `needs-owner`; `needs-owner` past its `due_at`.

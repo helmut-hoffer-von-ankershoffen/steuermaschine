@@ -261,7 +261,7 @@ def lint(row: dict[str, Any], v: Vocab, ctx: Context) -> list[Finding]:
         say("description", f"headings missing: {', '.join('## ' + h for h in gone)}", f"bd update {bead} --body-file F")
     _bug(labs, m, kind, v, say, set_fix)
     if phase in LATER:
-        _ready(row, m, labs, kind, v, ctx, say)
+        _ready(row, m, labs, kind, phase, v, ctx, say)
     _checked(row, labs, kind, phase, v, say, set_fix)
     _unclear(row, labs, phase, v, ctx, say)
     _epic(row, labs, kind, ctx, say)
@@ -342,7 +342,7 @@ def _versions(m: dict[str, str], closed: bool, ctx: Context, say: Any, set_fix: 
             continue
         if key in ("found_in", "confirmed_in", "verified_in") and VERSION.fullmatch(value) and ctx.releases.tags and not ctx.releases.published(value):
             say("versions", f"{key}={value} is no published release", f"{set_fix} {key}=VERSION")
-        if key == "target" and not closed and ctx.releases.published(value):
+        if key == "target" and not closed and not m.get("fixed_in") and ctx.releases.published(value):
             say("versions", f"target {value} is already published", f"{set_fix} target=NEXT")
     fixed, verified = m.get("fixed_in", ""), m.get("verified_in", "")
     if VERSION.fullmatch(fixed) and VERSION.fullmatch(verified) and vkey(verified) < vkey(fixed):
@@ -363,17 +363,23 @@ def _bug(labs: list[str], m: dict[str, str], kind: str | None, v: Vocab, say: An
         say("bug", "the tag confirmed and confirmed_in disagree", "sm work confirm ID HOW REF" if "confirmed" not in labs else f"sm work lint {set_fix.split()[-1]} --fix")
 
 
-def _ready(row: dict[str, Any], m: dict[str, str], labs: list[str], kind: str | None, v: Vocab, ctx: Context, say: Any) -> None:
+def _ready(row: dict[str, Any], m: dict[str, str], labs: list[str], kind: str | None, phase: str | None, v: Vocab, ctx: Context,
+           say: Any) -> None:
+    """Rule 10. Acceptance criteria and open blockers hold from `ready` on; the entry criteria of `ready` (confirmed,
+    no waiting tag, target) only at `ready`: later phases legitimately wait for a post-release check, a bug fixed
+    from a review finding may never be confirmed, and once `fixed_in` is set it is the version fact."""
     bead = str(row.get("id", "")).removeprefix(ctx.prefix)
     if kind and v.kinds[kind]["acceptance"] and not str(row.get("acceptance_criteria") or "").strip():
         say("ready", "no acceptance criteria", f"bd update {bead} --acceptance TEXT")
+    if blockers := ctx.open_blockers(row):
+        say("ready", f"open blocker {', '.join(b.removeprefix(ctx.prefix) for b in blockers)}", "sm work show ID")
+    if phase != "ready":
+        return
     if kind == "bug" and "confirmed" not in labs and "sev:critical" not in labs:
         say("ready", "an unconfirmed bug", f"sm work confirm {bead} HOW REF")
     if waiting := [x for x in labs if v.group_of(x) == "waiting"]:
         say("ready", f"waiting tag {', '.join(waiting)}", f"sm work set {bead} -{waiting[0]} WHY")
-    if blockers := ctx.open_blockers(row):
-        say("ready", f"open blocker {', '.join(b.removeprefix(ctx.prefix) for b in blockers)}", "sm work show ID")
-    if kind in ("bug", "feature") and int(row.get("priority") or 9) <= 1 and not m.get("target"):
+    if kind in ("bug", "feature") and int(row.get("priority") or 9) <= 1 and not m.get("target") and not m.get("fixed_in"):
         say("ready", "a P0/P1 without target", f"sm work set {bead} target=VERSION")
 
 
