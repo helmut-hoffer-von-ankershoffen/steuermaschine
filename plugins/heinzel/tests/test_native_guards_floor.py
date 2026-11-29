@@ -152,6 +152,31 @@ def test_a_dispatch_on_a_branch_and_other_gh_calls_are_allowed(command):
     assert hook(command).returncode == 0
 
 
+UPDATE = "update" + "-branch"  # spelled apart: no hook that reads this file mistakes a case for a call
+
+
+@pytest.mark.parametrize("command", [
+    f"gh pr {UPDATE} 109",
+    f"gh pr {UPDATE} 109 -R o/steuermaschine --rebase",
+    f"cd x && gh pr {UPDATE} 7",
+    f"gh api -X PUT repos/o/r/pulls/109/{UPDATE}",
+    f"gh api --method PUT /repos/o/r/pulls/109/{UPDATE} -f expected_head_sha=abc",
+    f"bash -c 'gh pr {UPDATE} 3'",
+])
+def test_refuses_github_s_update_branch_and_names_sm_pr_update(command):
+    """L3 (0.9.59): GitHub's update-branch merge commit tripped the private-term deny-list on sm #109 and #110."""
+    done = hook(command)
+    assert done.returncode == 2 and "sm pr update N" in done.stderr, done
+
+
+@pytest.mark.parametrize("command", [
+    "gh pr view 109", "gh pr merge 109 --squash --auto", "gh api repos/o/r/pulls/109", f"grep -n {UPDATE} notes.md",
+    "sm pr update 109 --repo o/steuermaschine", "git merge origin/main",
+])
+def test_other_pr_commands_and_mentions_of_update_branch_are_allowed(command):
+    assert hook(command).returncode == 0
+
+
 # --- fallback and the reason for the console script ------------------------------------------------------------------------
 
 def test_the_floor_alone_decides_when_the_full_rules_cannot_load(tmp_path):

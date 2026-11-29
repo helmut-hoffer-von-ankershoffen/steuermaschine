@@ -17,6 +17,9 @@ The floor is:
   schema; `sm work add` files it complete. Nor remove a bead's size, severity or phase label without
   adding another of the same group in the same command line (`bd update --remove-label`, `bd label remove`). Reads
   and every other bd write stay allowed;
+- never let GitHub update a PR branch (`update_branch_refusal`): `gh pr update-branch` and `gh api .../update-branch`
+  write a merge commit with GitHub's own subject, which the private-term deny-list refused (sm #109, #110);
+  `sm pr update N` merges origin/main locally with a clean subject and pushes through the hooks;
 - no new admission or release write step (`sm head prepare|apply|admit|validate`, `sm release admit|resume`) while
   bin/promote is switching the live sm (`switch_refusal`): promote writes PENDING with its pid before it waits for the
   running steps to end, and removes it after the switch. A file whose pid is gone, or was reused by a process that
@@ -46,6 +49,9 @@ BEAD_BLOCKED = ("Blocked: no raw `bd {verb}`; it bypasses the bead schema. File 
                 "`sm work add -h` shows them and lists every missing one at once).")
 BEAD_LABEL_BLOCKED = ("Blocked: removing {label} leaves the bead without its {group} label (the bead schema requires one). Change it with "
                       "`sm work set ID {example}`, which swaps the label in one step.")
+UPDATE_BRANCH_BLOCKED = ("Blocked: never let GitHub update a PR branch (its merge commit subject is not ours); run "
+                         "`sm pr update N [--repo OWNER/NAME]`, which merges origin/main locally as `chore: merge origin/main` "
+                         "and pushes through the hooks.")
 SWITCH_BLOCKED = ("Blocked: bin/promote is switching the live sm (pid {pid}); no new admission or release step starts until it is done. "
                   "Wait a few minutes and run the same command again.")
 
@@ -234,6 +240,19 @@ def dispatch_refusal(command: str) -> str | None:
     return None
 
 
+def update_branch_refusal(command: str) -> str | None:
+    for words in segments(command):
+        for i in programs(words):
+            if base(words[i]) != "gh":
+                continue
+            rest = words[i + 1:]
+            if rest[:2] == ["pr", "update-branch"]:
+                return UPDATE_BRANCH_BLOCKED
+            if rest[:1] == ["api"] and any(re.search(r"/pulls/[^/\s]+/update-branch\b", w) for w in rest[1:]):
+                return UPDATE_BRANCH_BLOCKED
+    return None
+
+
 SWITCH_START_SLACK_SECONDS = 2.0  # etime and the file's time have whole seconds; the promote starts before it writes
 
 
@@ -298,7 +317,8 @@ def switch_refusal(command: str) -> str | None:
     return SWITCH_BLOCKED.format(pid=pid) if pid is not None else None
 
 
-RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, dispatch_refusal, bead_refusal, switch_refusal)
+RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, dispatch_refusal, update_branch_refusal, bead_refusal,
+         switch_refusal)
 
 
 def refusal(command: str) -> str | None:
