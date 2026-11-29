@@ -203,6 +203,17 @@ def required_names(w: probes.World, runs: list[dict[str, Any]]) -> list[str]:
     return ruleset.required_in_order(rules) or list(dict.fromkeys(str(r.get("name")) for r in runs if r.get("name")))
 
 
+def main_green(main: MainRun | None, blocked: str) -> bool:
+    """Whether main's latest run lets the queue merge: completed green, and the last tick did not wait on it."""
+    return main is not None and main.status == "completed" and main.conclusion == "success" and "not green" not in blocked
+
+
+def main_run(runs: list[dict[str, Any]]) -> MainRun | None:
+    """Main's latest run out of `probes.main_runs`."""
+    return MainRun(run=runs[0].get("databaseId"), head=str(runs[0].get("headSha") or ""), attempt=runs[0].get("attempt"), status=str(runs[0].get("status") or ""),
+                   conclusion=str(runs[0].get("conclusion") or "")) if runs else None
+
+
 def explain(w: probes.World, number: int, key: str | None = None) -> PullRequestWhy:
     """`key`: the queue key of a PR of another repository (`plugins #38`); default the bare number (a Core PR)."""
     key = key or str(number)
@@ -216,10 +227,9 @@ def explain(w: probes.World, number: int, key: str | None = None) -> PullRequest
     item = next((i for i in items if i.get("status") != "merged"), None) or (items[0] if items else None)
     holds, frozen = legacy.release_holds(w.state_dir), legacy.merge_frozen(w.state_dir)
     runs = probes.main_runs(w)
-    main = MainRun(run=runs[0].get("databaseId"), head=str(runs[0].get("headSha") or ""), attempt=runs[0].get("attempt"), status=str(runs[0].get("status") or ""),
-                   conclusion=str(runs[0].get("conclusion") or "")) if runs else None
+    main = main_run(runs)
     blocked = str(data.get("blocked") or "")
-    main_ok = bool(main) and main.status == "completed" and main.conclusion == "success" and "not green" not in blocked
+    main_ok = main_green(main, blocked)
     found, known = roles(w.settings.get("why_combine_members_glob"), number)
     notes = gate_notes(runs_of_head)
     state, merge_state = str(pr.get("state") or ""), str(pr.get("mergeStateStatus") or "")
