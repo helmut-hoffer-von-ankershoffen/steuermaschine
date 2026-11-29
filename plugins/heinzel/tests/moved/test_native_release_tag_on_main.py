@@ -143,6 +143,7 @@ def rel(tool, home, monkeypatch):
             raise r.Stop("previous release 1.2.3 NOT ACCEPTED (run 5): fix forward")
         return True
     monkeypatch.setattr(r, "previous_accepted", previous)
+    monkeypatch.setattr(r, "hosted_tail_owns", lambda tag: False)  # the driver's own tail (a Core before release-tail.yml)
     monkeypatch.setattr(r, "compose_beside_pypi", lambda *a: w.events.append(("beside",)))
     monkeypatch.setattr(r, "pypi_step", lambda *a: w.events.append(("pypi",)))
     monkeypatch.setattr(r, "compose_step", lambda *a: w.events.append(("compose",)))

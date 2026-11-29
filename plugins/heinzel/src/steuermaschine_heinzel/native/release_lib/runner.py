@@ -1337,6 +1337,61 @@ def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
         raise Stop(f"dispatching {workflow} failed")
 
 
+HOSTED_TAIL = "release-tail.yml"
+"""Core's hosted release tail (ADR 0172): started by Release tag after Publish, it runs PyPI, compose and acceptance."""
+
+
+def hosted_tail_owns(tag: str) -> bool:
+    """True when Core at `tag` has its hosted release tail: then that tail, never this driver, dispatches PyPI, compose
+    and acceptance (two PyPI publishers for one version, 0.9.59). Fails closed: an unreadable answer stops."""
+    code, out = hzlib.gh("api", f"repos/{CORE}/contents/.github/workflows/{HOSTED_TAIL}?ref={tag}", "--jq", ".type")
+    if code == 0 and out.strip() == "file":
+        return True
+    if code != 0 and re.search(r'"status"\s*:\s*"404"|Not Found', out or ""):
+        return False
+    raise Stop(f"cannot tell whether Core's hosted release tail owns {tag} (contents API exit {code}); nothing dispatched")
+
+
+def hosted_tail_run(version: str) -> dict | None:
+    """The newest run of Core's hosted tail for exactly `version` (its run name: "Release tail vX.Y.Z")."""
+    rows = [row for row in runs(CORE, HOSTED_TAIL) if row.get("displayTitle") == f"Release tail v{version}"]
+    return max(rows, key=lambda row: str(row.get("createdAt") or "")) if rows else None
+
+
+def hosted_marker(tag: str) -> dict | None:
+    """The acceptance.json the hosted tail wrote on the release, else None."""
+    code, out = hzlib.gh("release", "download", tag, "-R", CORE, "-p", ACCEPTANCE_ASSET, "-O", "-")
+    try:
+        marker = json.loads(out) if code == 0 else None
+    except ValueError:
+        return None
+    return marker if isinstance(marker, dict) and marker.get("version") == tag.removeprefix("v") else None
+
+
+def follow_hosted_tail(version: str, tag: str, timeout: float, release_hold: Callable[[], None] = lambda: None) -> int:
+    """Past the handoff with a hosted tail: read its run and verdict and wait; dispatch nothing (no PyPI, compose or
+    acceptance run of this driver). A tail that failed without a verdict stops: dispatch Release tail again after the fix."""
+    hzlib.say(f"ok   Core's hosted release tail owns PyPI, compose and acceptance of {tag}; the driver only waits for it")
+    if not state().get("hosted_tail"):
+        remember(hosted_tail=True)
+
+    def finished() -> bool:
+        run = hosted_tail_run(version)
+        return bool(run and run.get("status") == "completed")
+
+    wait(f"hosted release tail of {tag}", finished, timeout)
+    run = hosted_tail_run(version) or {}
+    marker = hosted_marker(tag)
+    if marker is None or type(marker.get("accepted")) is not bool:
+        raise Stop(f"the hosted release tail run {run.get('databaseId')} of {tag} ended {run.get('conclusion')} without a verdict on the "
+                   f"release; nothing was dispatched here: fix the cause, then dispatch Release tail again (sm why {version})")
+    release_hold()
+    good = marker["accepted"] is True
+    remember(finished=True, accepted=good, hosted_tail_run=run.get("databaseId"), acceptance_run=marker.get("acceptance_run"))
+    hzlib.say(f"{'ACCEPTED' if good else 'NOT ACCEPTED'} {version} (hosted tail run {run.get('databaseId')})")
+    return 0 if good else 1
+
+
 def pypi_dispatch(name: str, version: str, tag: str, timeout: float) -> None:
     """Start the PyPI upload once the release producer is ready; waiting for PyPI is `pypi_step`'s."""
     label = f"PyPI {name} {version}"
@@ -2636,6 +2691,13 @@ def release_core(
     lift_freeze_at_tag(owned_hold, freeze)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
     step("release published", lambda: release_published(tag), None, timeout)
+    if hosted_tail_owns(tag):
+        def release_hold() -> None:
+            if owned_hold:
+                release_snapshot_freeze()
+            elif RECEIPT_OVERRIDE is None:
+                freeze.unlink(missing_ok=True)
+        return follow_hosted_tail(version, tag, timeout, release_hold)
     compose_beside_pypi(version, tag, timeout)
     pypi_step("heinzel", version, tag, timeout)
     compose_step(version, timeout)
@@ -2948,6 +3010,8 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout)
+    if hosted_tail_owns(tag):
+        return follow_hosted_tail(version, tag, timeout)
     compose_beside_pypi(version, tag, timeout)
     pypi_step("heinzel", version, tag, timeout)
     compose_step(version, timeout)
