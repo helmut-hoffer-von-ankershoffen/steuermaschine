@@ -120,10 +120,6 @@ def phase_of(row: dict[str, Any]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
-def in_group(row: dict[str, Any], v: Vocab, name: str) -> list[str]:
-    return [x for x in labels(row) if v.group_of(x) == name]
-
-
 def normal_title(title: str) -> str:
     """The title for duplicate search: lowercase, prefix stripped, punctuation and repeated spaces removed."""
     text = PREFIX.sub("", title.strip()).lower()

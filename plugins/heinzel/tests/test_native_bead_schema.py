@@ -287,3 +287,87 @@ def test_a_tracker_failure_during_backfill_refuses(tmp_path):
     c = world([OLD])
     c.on(["bd", "export"], Result(1, "", "boom"))
     assert run(tmp_path, c, ["work", "backfill"]).exit_code == 1
+
+
+def phase(name, row=None):
+    row = row or good()
+    return [*(x for x in row["labels"] if not x.startswith("phase:")), f"phase:{name}"]
+
+
+MESSAGES = [  # (changes to the good bead, a fragment of the one error or warning)
+    ({"description": ""}, "no description"),
+    ({"metadata": {k: v for k, v in good()["metadata"].items() if k != "schema"}}, "no metadata `schema`"),
+    ({"status": "closed"}, "a closed bead keeps a phase label"),
+    ({"labels": [x for x in good()["labels"] if x != "calendar"]}, "no area label"),
+    ({"labels": phase("building"), "status": "in_progress"}, "building without an assignee"),
+    ({"labels": phase("review"), "status": "in_progress", "assignee": "b"}, "without a `PR #N open` note"),
+    ({"labels": phase("shipped"), "status": "in_progress", "assignee": "b", "notes": "PR #1 merged"}, "shipped without fixed_in"),
+    ({"metadata": {**good()["metadata"], "source": ""}}, "no source"),
+    ({"metadata": {k: v for k, v in good()["metadata"].items() if k != "found_in"}}, "no found_in"),
+    ({"metadata": {**good()["metadata"], "target": "soon"}}, "target=soon is not a version"),
+    ({"metadata": {**good()["metadata"], "target": "0.9.57"}}, "target 0.9.57 is already published"),
+    ({"metadata": {**good()["metadata"], "fixed_in": "0.9.58", "verified_in": "0.9.57"}}, "verified_in 0.9.57 is before fixed_in 0.9.58"),
+    ({"labels": [*(x for x in good()["labels"] if x not in ("bug", "confirmed")), "feature"], "issue_type": "feature", "description": "Words",
+      "metadata": {k: v for k, v in good()["metadata"].items() if k != "confirmed_in"}}, "severity sev:minor on a feature"),
+    ({"labels": [*(x for x in phase("ready") if x != "confirmed")], "metadata": {k: v for k, v in good()["metadata"].items() if k != "confirmed_in"}}, "an unconfirmed bug"),
+    ({"labels": phase("ready"), "priority": 1}, "a P0/P1 without target"),
+    ({"labels": [*good()["labels"], "needs-owner"], "due_at": ""}, "needs-owner without due_at"),
+    ({"labels": [*good()["labels"], "needs-owner"], "due_at": "2027-01-01T00:00:00Z"}, "needs-owner past its due_at"),
+    ({"labels": [*good()["labels"], "needs-device"], "updated_at": "2026-12-01T00:00:00Z"}, "waiting and untouched"),
+    ({"labels": phase("review"), "status": "in_progress", "notes": "PR #3 open", "updated_at": "2027-01-01T00:00:00Z"}, "in review for more than"),
+    ({"labels": phase("shipped"), "status": "in_progress", "metadata": {**good()["metadata"], "fixed_in": "0.9.57"}}, "is live for more than"),
+]
+
+
+def test_every_rule_names_its_fault_with_a_fix():
+    for change, fragment in MESSAGES:
+        row = good(**change)
+        found = schema.lint(row, V, ctx(row))
+        assert any(fragment in f.message and f.fix for f in found), (fragment, [f.line() for f in found])
+    epic = good(labels=[*(x for x in good()["labels"] if x not in ("bug", "confirmed", "sev:minor")), "epic"], issue_type="epic", description="Goal",
+                metadata={k: v for k, v in good()["metadata"].items() if k != "confirmed_in"})
+    assert [f.message for f in schema.lint(epic, V, ctx(epic))] == ["an epic without open children"]
+    spike = good(labels=[*(x for x in good()["labels"] if x not in ("bug", "confirmed", "sev:minor")), "spike"], issue_type="spike", description="## Goal\nq",
+                 metadata={k: v for k, v in good()["metadata"].items() if k != "confirmed_in"})
+    assert [f.message for f in schema.lint(spike, V, ctx(spike))] == ["a spike without due_at"]
+    assert schema.metadata({"metadata": '{"by": "claude"}'}) == {"by": "claude"} and schema.metadata({"metadata": "{bad"}) == {} and schema.stamp("nope") is None
+
+
+def test_problems_word_every_wrong_field():
+    def said(**over):
+        base = {"title": "A good title for a bead", "kind": "feature", "priority": "2", "size": "s", "repo": ["core"], "area": ["ui"], "description": "d", "by": "claude",
+                "via": "work", "source": "#1", "found_in": "0.9.58"}
+        return " | ".join(schema.problems(schema.NewBead(**{**base, **over}), V))
+
+    assert said() == ""
+    assert "epics only" in said(size="xl") and "bugs only" in said(tags=["flaky"]) and "--sev is for bugs only" in said(severity="minor")
+    assert "--options" in said(kind="decision", due="10:00") and "--by KIND" in said(by="") and "--target VERSION" in said(target="soon")
+    assert "unknown: nope" in said(area=["nope"]) and "--tag" in said(tags=["confirmed"]) and said(via="hz-issues", source="") == ""
+    assert "sev:major suggests 1" in said(kind="bug", priority="", severity="major")
+    text = schema.description_of(schema.NewBead(title="t", kind="decision", description="d", options="1. a"))
+    assert "## Alternatives Considered\n\n1. a" in text and "## Goal\n\nq" in schema.description_of(schema.NewBead(title="t", kind="spike", goal="q"))
+
+
+def test_backfill_reads_prefixes_versions_notes_and_comments():
+    r = schema.Releases.parse(TAGS)
+
+    def fill(**over):
+        base = {"id": P + "x", "title": "A plain title for a bead", "status": "open", "priority": 2, "issue_type": "task", "description": "", "labels": [],
+                "created_at": "2026-11-20T00:00:00Z"}
+        return repair.backfill({**base, **over}, V, r, over.pop("comments", None) if "comments" in over else None, P)
+
+    adr = fill(title="adr 0147: Split the kernel")
+    assert adr.title == "Split the kernel" and "architecture" in adr.add and adr.meta["source"] == "ADR-0147"
+    assert fill(title="arch step 14 follow-up: Move the queue").meta["source"] == "arch step 14"
+    slack = fill(title="heinzel-slack: Threads are lost")
+    assert {"plugin", "connectors"} <= set(slack.add) and slack.title == "Threads are lost"
+    assert fill(title="weird thing: Kept as it is").title == "" and fill(title="ui: x" + "y" * 30, labels=["web"]).add.count("ui") == 0
+    assert fill(issue_type="decision").add[:1] == ["decision"] and "research" in fill(labels=["research"]).remove
+    assert fill(labels=["rel-0.9.60"]).meta["target"] == "0.9.60" and "target" not in fill(labels=["rel-0.9.57"]).meta
+    assert fill(notes="released_in: v0.9.58 released_at=x").meta["fixed_in"] == "0.9.58" and fill(labels=["in-059"]).meta["fixed_in"] == "0.9.59"
+    assert "phase:review" in fill(notes="PR #4 open").add and "phase:building" in fill(status="in_progress", assignee="b").add
+    comments = [{"text": "Triage 2026-11-29: valid. (plugins) NEEDS-DEVICE", "created_at": "2"}, {"text": "a note", "created_at": "3"}]
+    seen = repair.backfill({"id": P + "x", "title": "A plain title for a bead", "status": "open", "labels": [], "issue_type": "task"}, V, r, comments, P)
+    assert {"plugin", "needs-device"} <= set(seen.add)
+    assert fill(description="see https://github.com/o/r/pull/12 and #13").meta["source"] == "https://github.com/o/r/pull/12"
+    assert fill(description=f"after {P}abc").meta["source"] == f"{P}abc"
