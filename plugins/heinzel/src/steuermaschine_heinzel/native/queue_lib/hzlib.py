@@ -27,7 +27,29 @@ def requires_independent_review(repo: str) -> bool:
     """The owner disabled independent source review for these three repositories."""
     return repo.lower() not in {CORE, PLUGINS, f"{OWNER}/steuermaschine"}
 
+SM = f"{OWNER}/steuermaschine"
 SHORT = {"": CORE, "core": CORE, "plugins": PLUGINS, "acme": f"{OWNER}/heinzel-acme", "sf": f"{OWNER}/heinzel-sf"}
+QUEUE_ONLY = {"sm": SM, "steuermaschine": SM}  # queued by hand (`sm queue add sm 109`); `sm queue auto` and `sm ship` still squash it
+
+
+def queue_repos() -> dict[str, str]:
+    """Every repository the queue takes, by its word: SHORT, `steuermaschine`, and each repository of the setting
+    status_pr_repos (same owner) by its name and, for `heinzel-X`, by `X` (L2, 0.9.59: `sm queue add sm 109` was refused)."""
+    out = {**SHORT, **QUEUE_ONLY}
+    try:
+        names = edge.setting("status_pr_repos") or []
+    except Exception:  # noqa: BLE001 - outside a runtime the reviewed list alone
+        names = []
+    for name in names if isinstance(names, list) else []:
+        name = str(name).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?", name):
+            continue
+        full = name if "/" in name else f"{OWNER}/{name}"
+        short = full.split("/")[1].lower()
+        out.setdefault(short, full)
+        if short.startswith("heinzel-"):
+            out.setdefault(short.removeprefix("heinzel-"), full)
+    return out
 RUN_URL = re.compile(r"/runs/(\d+)")
 
 
@@ -373,9 +395,12 @@ def split_key(tokens: list[str] | str) -> tuple[str, str, str]:
     words = tokens.split() if isinstance(tokens, str) else list(tokens)
     prefix = words[0] if len(words) > 1 else ""
     number = words[-1].lstrip("#")
-    if prefix not in SHORT or not number.isdigit():
+    known = queue_repos()
+    if prefix not in known or not number.isdigit():
         raise ValueError(f"not a PR: {' '.join(words)}")
-    return SHORT[prefix], number, f"{prefix} #{number}" if prefix else number
+    if prefix and prefix not in SHORT:  # a configured name: the key uses the first word of the same repository
+        prefix = next((w for w, r in {**SHORT, **QUEUE_ONLY}.items() if w and r.lower() == known[prefix].lower()), prefix)
+    return known[prefix], number, f"{prefix} #{number}" if prefix else number
 
 
 def failing_tests(repo: str, run_id: int) -> list[str]:
