@@ -53,13 +53,13 @@ def who(by: str = "", agent: str = "", env: dict[str, str] | None = None, tty: b
 
 
 def iso(when: str, now: float) -> str:
-    """HH:MM today or `YYYY-MM-DD HH:MM` (local) as the UTC ISO time bd stores exactly (its own parser shifts plain
+    """HH:MM today, `YYYY-MM-DD` (end of that day) or `YYYY-MM-DD HH:MM` (local) as the UTC ISO time bd stores exactly (its own parser shifts plain
     dates and times; checked on bd 1.3.4)."""
     label = dlabel(when, now) or ""
     try:
         at = time.mktime(time.strptime(label[4:], "%Y%m%d-%H%M"))
     except ValueError:
-        raise Refuse(f"not a time: {when!r} (HH:MM or YYYY-MM-DD HH:MM)", "sm work set ID due=10:30", code=USAGE) from None
+        raise Refuse(f"not a time: {when!r} (HH:MM, YYYY-MM-DD or YYYY-MM-DD HH:MM, local)", 'sm work set ID due="2026-12-01 17:00"', code=USAGE) from None
     return time.strftime("%Y-%m-%dT%H:%M:00Z", time.gmtime(at))
 
 
@@ -417,9 +417,20 @@ def confirm(s: Schema, bead: str, how: str, ref: str, version: str = "", tried: 
         raise Refuse(f"HOW is one of {', '.join(v.how)} (strongest first); reading the code does not count", f"sm work confirm {bead} repro REF", code=USAGE)
     if not ref.strip():
         raise Refuse("give REF: test id, run URL, screenshot path, path:line", f"sm work confirm {bead} {how} REF", code=USAGE)
+    if how == "ci" and "flaky" in schema.labels(row) and len(runs := run_refs(ref)) < 2:
+        raise Refuse(f"a flaky bug is confirmed by ci with two or more failing runs; REF names {len(runs)} distinct run(s)",
+                     f'sm work confirm {bead} ci "RUN_URL_1 RUN_URL_2"', code=USAGE)
     out = s.bd("update", full, "--add-label", "confirmed", "--set-metadata", f"confirmed_in={version}")
     said = s.comment(full, f"confirmed in {version} by {how}", ref)
     return Changed(bead=suffix(full, s.t.prefix), action="confirm", changes=["+confirmed", f"confirmed_in={version}"], comment=said, output=out)
+
+
+RUN = re.compile(r"/runs/(\d+)|(?<![\w/.-])(\d{6,})(?![\w/.-])")
+
+
+def run_refs(ref: str) -> set[str]:
+    """The distinct CI run ids in REF: run URLs (`.../actions/runs/N`) or bare run ids of six or more digits."""
+    return {a or b for a, b in RUN.findall(ref)}
 
 
 def verify(s: Schema, bead: str, how: str, ref: str, version: str = "", still: bool = False) -> Changed:
