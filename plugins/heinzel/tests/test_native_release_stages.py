@@ -44,6 +44,20 @@ def test_the_total_runs_from_the_first_start_to_live_ok_and_renders_in_the_table
     assert any("shard core" in line and "25m00s" in line for line in st.render(rows))
 
 
+def test_hosted_acceptance_does_not_supply_a_missing_live_timestamp():
+    rows = [st.Stage(name="candidate CI", start="2026-11-27T23:55:47Z"),
+            st.Stage(name="acceptance", end="2026-11-28T02:52:50Z", result="success"),
+            st.Stage(name="Mini follow", start="2026-11-28T02:52:50Z"),
+            st.Stage(name="iOS (TestFlight)", end="2026-11-28T05:00:00Z", result="clean")]
+    out = st.render(rows)
+    assert out[-2].startswith("TOTAL cut to hosted acceptance") and out[-2].endswith("177m03s")
+    assert out[-1].startswith("TOTAL cut to LIVE-OK") and out[-1].endswith("?")
+    assert st.total_seconds(rows) is None
+    rows[1].result = "in_progress"
+    assert not any("TOTAL cut to hosted acceptance" in line for line in st.render(rows))
+    assert st.total_seconds(rows[1:]) is None
+
+
 def test_a_missing_fact_is_a_dash_not_a_failure():
     rows = st.stage_rows(st.Facts(ci=[], merged_at="", released_at="", pypi=None, compose=None, acceptance=None, live_at="", ios=None))
     assert all(r.seconds is None for r in rows) and st.total_seconds(rows) is None
