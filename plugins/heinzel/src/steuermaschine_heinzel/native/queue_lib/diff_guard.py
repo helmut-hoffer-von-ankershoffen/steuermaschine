@@ -9,7 +9,8 @@ Reads `gh pr diff`, or a verified Git diff when GitHub refuses to render a large
   timeout    a raised numeric timeout or deadline (timeout-minutes, --session-timeout, STEP_TIMEOUT, any *_timeout / *_deadline)
   threshold  a lowered coverage floor or threshold (fail_under, --cov-fail-under, *_threshold, coverage floors)
   skip       a new skip, skipif, xfail, `.only`, `xit`, `fit`
-  deleted    a deleted test function whose name does not reappear in the diff
+  deleted    a deleted test function whose name does not reappear in the diff and that no added test with the same
+             assertions replaces (a renamed test or a test moved to a renamed file is not "test removed")
   retry      retries or reruns (--reruns, retries: N, nick-fields/retry, flaky)
   coe        continue-on-error that is not `false`
   no-verify  --no-verify
@@ -161,7 +162,8 @@ def numbers(line: str, wanted: re.Pattern) -> list[tuple[str, float]]:
 
 
 def hunks(diff: str) -> list[tuple[str, list]]:
-    """(path, hunk) for every hunk; a hunk is a list of (sign, line number, text), old numbers for `-`, new for `+`."""
+    """(path, hunk) for every hunk; a hunk is a list of (sign, line number, text), old numbers for `-`, new for `+` and
+    for the context lines (sign " ")."""
     found: list[tuple[str, list]] = []
     path, current, old, new = "", None, 0, 0
     for raw in diff.splitlines():
@@ -192,8 +194,42 @@ def hunks(diff: str) -> list[tuple[str, list]]:
             current.append(("-", old, text))
             old += 1
         elif sign == " ":
+            current.append((" ", new, text))
             old, new = old + 1, new + 1
     return found
+
+
+ASSERTION = re.compile(r"\bassert|\bexpect\(|\bpytest\.raises\b|\bt\.(?:Error|Fatal)|\brequire\.")
+DEF_OR_CLASS = re.compile(r"^(\s*)(?:async\s+)?(?:def|class)\s")
+
+
+def fingerprint(hunk: list, at: int) -> tuple[str, ...]:
+    """The body of the test defined at `hunk[at]` as far as the hunk shows it: its own side's and the context lines
+    (stripped, non-empty) up to the next test, def or class at the same or a lower indentation. Empty when the hunk
+    shows no assertion of it: such a test is never taken for a rename."""
+    sign, _, text = hunk[at]
+    indent = len(text) - len(text.lstrip())
+    body = []
+    for other, _, line in hunk[at + 1:]:
+        if other not in (sign, " "):
+            continue
+        found = DEF_OR_CLASS.match(line)
+        if TEST_DEF.match(line) or (found and len(found.group(1)) <= indent):
+            break
+        if line.strip():
+            body.append(line.strip())
+    return tuple(body) if any(ASSERTION.search(line) for line in body) else ()
+
+
+def renamed(removed: list[tuple], added: list[tuple[str, tuple[str, ...]]]) -> set[int]:
+    """Indexes of removed tests that an added test with the same visible body replaces, each added test used once."""
+    pool = [body for _, body in added if body]
+    paired = set()
+    for index, (_, _, _, _, body) in enumerate(removed):
+        if body and body in pool:
+            pool.remove(body)
+            paired.add(index)
+    return paired
 
 
 def compare(path: str, hunk: list, wanted: re.Pattern, rule: str, worse) -> list[tuple]:
@@ -217,7 +253,7 @@ def compare(path: str, hunk: list, wanted: re.Pattern, rule: str, worse) -> list
 
 def scan(diff: str) -> list[tuple]:
     """Every finding as (path, line, rule, text)."""
-    found, removed_tests, added_names = [], [], set()
+    found, removed_tests, added_names, added_tests = [], [], set(), []
     for path, hunk in hunks(diff):
         if path.endswith(DOC_FILES):
             continue
@@ -229,19 +265,22 @@ def scan(diff: str) -> list[tuple]:
                 found.append((path, line, "quarantine", f"quarantine lane changed ({len(changed)} line(s)): {text.strip()[:70]}"))
         found += compare(path, hunk, TIMEOUT_KEY, "timeout", lambda new, old: new > old)
         found += compare(path, hunk, THRESHOLD_KEY, "threshold", lambda new, old: new < old)
-        for sign, line, text in hunk:
+        for at, (sign, line, text) in enumerate(hunk):
             test = TEST_DEF.match(text)
             name = test and next(g for g in test.groups() if g)
             if sign == "-" and name:
-                removed_tests.append((path, line, name, text.strip()))
+                removed_tests.append((path, line, name, text.strip(), fingerprint(hunk, at)))
             elif sign == "+" and name:
                 added_names.add(name)
+                added_tests.append((name, fingerprint(hunk, at)))
             if sign == "+":
                 for rule, pattern in ADDED_RULES:
                     if pattern.search(text):
                         found.append((path, line, rule, text.strip()[:100]))
                         break
-    found += [(p, l, "deleted", f"test removed: {t[:90]}") for p, l, name, t in removed_tests if name not in added_names]
+    gone = [test for test in removed_tests if test[2] not in added_names]
+    moved = renamed(gone, [test for test in added_tests if test[0] not in {t[2] for t in removed_tests}])
+    found += [(p, l, "deleted", f"test removed: {t[:90]}") for i, (p, l, _, t, _) in enumerate(gone) if i not in moved]
     return sorted(set(found), key=lambda f: (f[0], f[1], f[2]))
 
 
