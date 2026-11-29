@@ -35,7 +35,7 @@ def reads(monkeypatch):
     monkeypatch.setattr(why_subject, "world", lambda: SimpleNamespace(repo="o/r", gh=SimpleNamespace(try_json=lambda argv, timeout=30: (calls.append(argv) or [{"number": 9}], ""))))
     monkeypatch.setattr(why_subject, "explain", lambda w, n: pr(n, red={7: ("CI OK", "merge-gate"), 8: ()}.get(n, ())))
     monkeypatch.setattr(ci_read, "explain_ci", lambda w, n: CiWhy(target=n, kind="run" if n > 99999 else "pr", cause=f"cause {n}"))
-    monkeypatch.setattr(why_subject.rejudge, "sonar_head", lambda n: (_ for _ in ()).throw(RuntimeError("sonar down")))
+    monkeypatch.setattr(why_subject.rejudge, "sonar_head", lambda n, repo="": (_ for _ in ()).throw(RuntimeError("sonar down")))
     monkeypatch.setattr(why_subject.queue, "queue_why", lambda: QueueWhy(queued=[], merge_freeze=False, lines=["queue: empty"]))
     monkeypatch.setattr(why_subject.release_read, "release_status", lambda line=False: ReleaseStatus(active=True, version="0.9.55", lines=["release 0.9.55: tag"]))
     return calls
@@ -76,6 +76,11 @@ def test_a_full_pr_url_reads_the_repository_it_names(tmp_path, reads, monkeypatc
     core = why(tmp_path, f"https://github.com/{CORE}/pull/7/checks").stdout  # the core repository's URL: as the bare number
     assert seen == [("explain", CORE, 7, None), ("ci", CORE, 7)] and "SONAR    unknown" in core and "sm ci faillog 7" in core
     assert why_subject.kind("https://github.com/o/r/pull/x") == "branch" and why_subject.kind(url) == "url"
+    monkeypatch.setattr(why_subject, "world", lambda: probes.World(commands=None, clock=None, state_dir=tmp_path, core="", repo=CORE,
+                                                                   settings={"sonar_projects": {PLUGINS: "plugins_key"}}))
+    asked = []
+    monkeypatch.setattr(why_subject.rejudge, "sonar_head", lambda n, repo="": asked.append((n, repo)) or (_ for _ in ()).throw(RuntimeError("sonar down")))
+    assert "SONAR    unknown" in why(tmp_path, url).stdout and asked == [(38, PLUGINS)]  # 8n51: a repository with its own Sonar project
 
 
 @pytest.fixture

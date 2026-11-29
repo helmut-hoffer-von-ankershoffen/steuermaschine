@@ -114,9 +114,10 @@ def pull_request(number: int, url: str = "") -> PullRequestWhy:
             more += ["CI"] + [f"  {line}" for line in ci.render()]
         except Exception as error:
             more.append(f"CI       unknown: {type(error).__name__}: {error}")
-    if not other and red & set(core_facts.API_CHECKS):  # the merge gate's checks (Core's release policy)
-        try:
-            more += ["SONAR"] + [f"  {line}" for line in rejudge.sonar_head(number).render()]
+    sonar_repo = w.repo if other else ""
+    if red & set(core_facts.API_CHECKS) and (not other or sonar_repo.lower() in {str(k).lower() for k in (w.settings.get("sonar_projects") or {})}):
+        try:  # the merge gate's checks (Core's release policy); another repository only with its own Sonar project
+            more += ["SONAR"] + [f"  {line}" for line in rejudge.sonar_head(number, sonar_repo).render()]
         except Exception as error:
             more.append(f"SONAR    unknown: {type(error).__name__}: {error}")
     found.more = more

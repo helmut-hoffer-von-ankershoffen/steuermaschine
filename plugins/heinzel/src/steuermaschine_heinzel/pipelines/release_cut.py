@@ -515,8 +515,17 @@ def publish_review(ctx: Ctx) -> tuple[str, str, str]:
 
 
 def _approved(ctx: Ctx, digest: str) -> bool:
-    verdict = verdicts.digest_verdict(ctx.providers.store, digest) if digest else None
-    return isinstance(verdict, dict) and verdict.get("verdict") == "approve"
+    """An approving verdict on `digest` by someone who did not produce it: not this run's author, not the agent driving
+    this command, nor any agent that registered the bytes or stopped a run at them. A verdict by an author never counts,
+    also when it was recorded."""
+    from steuermaschine.go import run_states
+
+    store = ctx.providers.store
+    verdict = verdicts.digest_verdict(store, digest) if digest else None
+    if not isinstance(verdict, dict) or verdict.get("verdict") != "approve":
+        return False
+    reviewer = str(verdict.get("reviewer") or "")
+    return bool(reviewer) and reviewer not in {ctx.author, verdicts.current_agent()} | verdicts.authors_of(store, digest, run_states(store))
 
 
 def approved_plan(ctx: Ctx) -> dict[str, Any]:
