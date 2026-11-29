@@ -1,7 +1,8 @@
 """A thin layer over the issue tracker (bd) with this project's conventions.
 
-IDs may be the short suffix or full. Deadlines are stored as a label `due-YYYYMMDD-HHMM` (local time), because the
-tracker's own due parser proved unreliable (absolute times came back wrong). Notes are appended with the time and
+IDs may be the short suffix or full. Deadlines are the native due_at, always passed as UTC ISO time because the
+tracker's own parser shifts plain dates and times; old `due-YYYYMMDD-HHMM` labels (local time) are still read and
+removed when a deadline is set. Notes are appended with the time and
 never replace history.
 
 Every call of the tracker is checked: a non-zero exit is a refusal that carries the tracker's own message, and nothing
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +80,11 @@ def dlabel(x: str | None, now: float) -> str | None:
 
 
 def dts(i: dict[str, Any]) -> float | None:
+    if i.get("due_at"):
+        try:
+            return datetime.fromisoformat(str(i["due_at"]).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
     for lab in i.get("labels") or []:
         if lab.startswith("due-") and len(lab) == 17:
             try:
@@ -138,31 +145,20 @@ class Tracker:
                 for lab in i.get("labels") or []:
                     if lab.startswith("due-"):
                         self.run("bd", "label", "remove", id_, lab)
-        lab = dlabel(x, self.clock.now())
-        if lab:
-            self.run("bd", "label", "add", id_, lab)
+        if dlabel(x, self.clock.now()):
+            from .fields import iso
+
+            self.run("bd", "update", id_, "--due", iso(x, self.clock.now()))  # the native due_at (the schema); old due-* labels went above
 
     # -- writes
-    def add(self, title: str, priority: str = "2", agent: str = "", labels: str = "", due: str | None = None, description: str = "", kind: str = "task", ask: bool = False) -> TaskDone:
-        all_labels = ",".join(filter(None, [labels, "owner-ask" if ask else "", dlabel(due, self.clock.now()) or ""]))
-        args = ["bd", "create", "--title", title, "-p", priority, "-t", kind, "--silent", *(["-a", agent] if agent else []), *(["-l", all_labels] if all_labels else []),
-                *(["-d", description] if description else [])]
-        new = self.last(*args)
-        if not (new.startswith(self.prefix) and SUFFIX.fullmatch(new[len(self.prefix):])):
-            raise Refuse(f"the tracker printed no bead id (last line: {new!r}); no ask row was written: look for the bead before adding it again", "sm beads tasks ls all")
-        row = ""
-        if ask:
-            from ..asks_lib import asks
-
-            row = asks.add(f"{title} ({self.stamp()})", self.rt).row
-        return TaskDone(action="add", bead=new.replace(self.prefix, ""), output=new, ask_row=row)
-
     def note(self, bead: str, text: str) -> TaskDone:
         return TaskDone(action="note", bead=bead, output=self.last("bd", "update", self.exact(bead), "--append-notes", f"{self.stamp()} {text}"))
 
     def claim(self, bead: str, agent: str, due: str | None = None) -> TaskDone:
+        from . import fields
+
         full = self.exact(bead)
-        out = self.last("bd", "update", full, "--status", "in_progress", "--assignee", agent)
+        out = fields.move(fields.Schema(self.rt), full, "building", ["--assignee", agent])
         if due:
             self.setdue(full, due)
         return TaskDone(action="claim", bead=bead, output=out)
@@ -172,7 +168,20 @@ class Tracker:
         return TaskDone(action="due-set", bead=bead, output="ok")
 
     def pr(self, bead: str, number: str, state: str = "open") -> TaskDone:
-        return TaskDone(action="pr", bead=bead, output=self.last("bd", "update", self.exact(bead), "--append-notes", f"{self.stamp()} PR #{number} {state}"))
+        """The `PR #N STATE` note, and the phase: open -> review, merged -> shipped with fixed_in (the target when it is
+        not out yet, else the next release)."""
+        from . import fields
+
+        full = self.exact(bead)
+        out = self.last("bd", "update", full, "--append-notes", f"{self.stamp()} PR #{number} {state}")
+        if state in ("open", "merged"):
+            s = fields.Schema(self.rt)
+            if state == "open":
+                fields.move(s, full, "review")
+            else:
+                version = fields.next_release(s, s.fresh(full))
+                fields.move(s, full, "shipped", ["--set-metadata", f"fixed_in={version}"] if version else [])
+        return TaskDone(action="pr", bead=bead, output=out)
 
     def exact(self, bead: str) -> str:
         """The full id of `bead` only when the tracker knows exactly that bead: bd matches a partial id (`abc` finds
@@ -191,7 +200,14 @@ class Tracker:
         return full
 
     def done(self, bead: str, evidence: str) -> TaskDone:
-        return TaskDone(action="done", bead=bead, output=self.last("bd", "close", self.exact(bead), "--force", "--reason", evidence))
+        """Close with the evidence; a closed bead has no phase, so its phase label goes first."""
+        full = self.exact(bead)
+        found = json.loads(self.run("bd", "show", full, "--json"))
+        row = ((found if isinstance(found, list) else [found]) or [{}])[0]
+        phases = [str(x) for x in (row.get("labels") or []) if str(x).startswith("phase:")] if isinstance(row, dict) else []
+        if phases:
+            self.run("bd", "update", full, *[a for x in phases for a in ("--remove-label", x)])
+        return TaskDone(action="done", bead=bead, output=self.last("bd", "close", full, "--force", "--reason", evidence))
 
     # -- reads
     def due(self, minutes: int = 60) -> TaskList:

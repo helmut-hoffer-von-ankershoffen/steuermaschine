@@ -1,0 +1,394 @@
+"""The bead schema (docs/bead-schema.md): the vocabulary, the lint rules, `sm work add|set|triage|confirm|verify|lint|
+backfill|schema`. The tracker (bd) and git are the fake process runner's: no bead is created or changed."""
+
+import json
+import tomllib
+
+from coord_kit import NOW, app_runtime, ok
+
+from steuermaschine.protocols import Result
+from steuermaschine.testing import FakeCommands, invoke
+from steuermaschine_heinzel.native.tasks_lib import fields, repair, schema
+
+P = "heinzel-management-"
+TAGS = "v0.9.57 1795000000\nv0.9.58 1799000000\nedge-v1 1799000001\n"  # git tag --format; NOW is 1800000000
+V = schema.load()
+WHO = ["--by", "claude", "--as", "checker-3"]
+
+
+def good(**over):
+    """A bead that passes every rule (phase clarified)."""
+    row = {"id": P + "abc", "title": "Calendar pane shows yesterday after midnight", "status": "open", "priority": 2, "issue_type": "bug",
+           "description": "Owner words.\n\n## Steps to Reproduce\n1. Open it\n\n## Expected\nToday\n\n## Actual\nYesterday",
+           "acceptance_criteria": "- the pane shows today", "created_at": "2027-01-14T08:00:00Z", "updated_at": "2027-01-15T07:00:00Z", "created_by": "claude/coordinator",
+           "labels": ["bug", "phase:clarified", "size:s", "sev:minor", "core", "calendar", "confirmed"], "comment_count": 1,
+           "metadata": {"schema": "1", "by": "claude", "via": "work", "source": "#796", "found_in": "0.9.58", "confirmed_in": "0.9.58"}}
+    return {**row, **over}
+
+
+def ctx(*rows):
+    return schema.Context(now=NOW, releases=schema.Releases.parse(TAGS), rows={r["id"]: r for r in rows}, cutover=schema.stamp("2026-11-30T00:00:00Z") or 0, prefix=P)
+
+
+def rules(row, *others):
+    return sorted({f.rule for f in schema.lint(row, V, ctx(row, *others)) if f.level == "error"})
+
+
+def world(rows=(), shown=None, export=()):
+    c = FakeCommands()
+    c.on(["bd"], ok("updated\n"))
+    c.on(["bd", "create"], ok(P + "new\n"))
+    c.on(["bd", "close"], ok("closed\n"))
+    c.on(["bd", "list"], ok(list(rows)))
+    by_id = {r["id"]: r for r in [*rows, *(shown or [])]}
+    c.on(["bd", "show"], lambda argv: ok([by_id.get(argv[2], {"id": argv[2]})]))
+    c.on(["bd", "export"], ok("\n".join(json.dumps(r) for r in export)))
+    c.on(["git"], ok(""))
+    c.on(["git", "-C"], lambda argv: ok(TAGS) if "tag" in argv else ok("abcdef1\n"))
+    return c
+
+
+def bd(c, verb=None):
+    return [call for call in c.calls if call[0] == "bd" and (verb is None or call[1] == verb)]
+
+
+def run(tmp_path, c, argv, **env):
+    return invoke(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")), argv)
+
+
+# -- vocabulary
+
+def test_the_vocabulary_is_package_data_with_a_version_and_exports_unchanged(tmp_path):
+    assert V.version == 1 and V.group_of("bug") == "kind" and V.group_of("sev:major") == "severity" and V.group_of("merged-12") == "extra"
+    assert V.group_of("heinzel-issues") == "extra" and V.group_of("step14") is None and V.kinds["spike"]["type"] == "spike"
+    shown = run(tmp_path, world(), ["work", "schema"])
+    assert shown.exit_code == 0 and "bead schema 1" in shown.stdout and "sev:critical" in shown.stdout
+    out = run(tmp_path, world(), ["work", "schema", "--export", str(tmp_path)])
+    assert out.exit_code == 0 and tomllib.loads((tmp_path / "bead-schema.toml").read_text())["schema"] == 1
+    assert (tmp_path / "bead-schema.toml").read_text() == schema.schema_text()
+
+
+def test_releases_read_the_core_tags_and_answer_newest_at_and_after():
+    r = schema.Releases.parse(TAGS)
+    assert r.newest() == "0.9.58" and r.published("0.9.58+37") and not r.published("0.9.59")
+    assert r.at(1796000000) == "0.9.57" and r.at(1) == "0.9.57" and r.at(None) == "0.9.58"
+    assert r.after(1796000000) == "0.9.58" and r.after(NOW) == "0.9.59" and schema.Releases().after(NOW) is None
+    assert schema.vkey("0.9.58+37") > schema.vkey("0.9.58") and schema.well_formed("main@abcdef1") and not schema.well_formed("v0.9.58")
+
+
+# -- lint rules
+
+def test_a_complete_bead_has_no_finding():
+    assert schema.lint(good(), V, ctx(good())) == []
+
+
+def test_each_rule_finds_its_fault():
+    assert rules(good(title="ui: short")) == ["title"]
+    assert rules(good(labels=[*good()["labels"], "step14"])) == ["labels"]
+    assert rules(good(labels=[x for x in good()["labels"] if x != "size:s"])) == ["labels"]
+    assert rules(good(issue_type="task")) == ["kind"]
+    assert rules(good(priority=4)) == ["priority"]
+    assert rules(good(status="in_progress")) == ["phase"]
+    assert rules(good(metadata={**good()["metadata"], "by": "robot"})) == ["origin"]
+    assert rules(good(metadata={**good()["metadata"], "found_in": "0.9.99"})) == ["versions"]
+    assert rules(good(metadata={**good()["metadata"], "schema": "0"})) == ["schema"]
+    assert rules(good(description="Only words")) == ["description"]
+    assert rules(good(labels=[x for x in good()["labels"] if x != "sev:minor"])) == ["bug"]
+    assert rules(good(labels=[x for x in good()["labels"] if x != "confirmed"])) == ["bug"]
+    assert rules(good(comment_count=0)) == ["checked"]
+    ready = good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), "phase:ready", "needs-device"], acceptance_criteria="")
+    assert rules(ready) == ["ready"]
+    old_idea = good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), "phase:idea"], created_at="2026-12-01T00:00:00Z")
+    assert rules(old_idea) == ["unclear"]
+    assert rules(good(labels=[*(x for x in good()["labels"] if x != "size:s"), "size:xl"])) == ["epic"]
+    child = good(id=P + "kid", parent=P + "abc")
+    assert rules(good(), child) == ["epic"]
+    blocker = good(id=P + "blk")
+    blocked = good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), "phase:ready"], dependencies=[{"type": "blocks", "depends_on_id": P + "blk"}])
+    assert rules(blocked, blocker) == ["ready"]
+
+
+def test_warnings_and_beads_before_the_cut_over():
+    found = schema.lint(good(priority=0, metadata={**good()["metadata"], "inferred": "by"}), V, ctx(good()))
+    assert {f.rule for f in found} == {"stale"} and all(f.level == "warn" for f in found) and len(found) == 2
+    before = good(created_at="2026-11-01T00:00:00Z", created_by="Somebody", metadata={**good()["metadata"], "source": ""})
+    assert rules(before) == []  # source and created_by are asked only after the cut-over
+    assert rules(good(created_by="Somebody")) == ["origin"]
+
+
+# -- add
+
+def test_add_refuses_with_every_missing_field_at_once_and_creates_nothing(tmp_path):
+    c = world()
+    done = run(tmp_path, c, ["work", "add", "ui: x", "-k", "bug", "--by", "codex"])
+    assert done.exit_code == 2 and not bd(c, "create")
+    for part in ("TITLE", "-p 0-3", "--size", "--repo", "--area", "-d TEXT", "--sev", "--repro STEP --expected TEXT --actual TEXT", "--via", "--source"):
+        assert part in done.stderr, part
+    spike = run(tmp_path, c, ["work", "add", "How fast is the new kernel", "-k", "spike", "-p", "2", "--size", "s", "--repo", "core", "--area", "kernel",
+                              "-d", "q", "--via", "sweep", "--source", "ADR-0147", *WHO])
+    assert spike.exit_code == 2 and "--goal" in spike.stderr and "--due" in spike.stderr
+
+
+def test_add_refuses_a_duplicate_title_unless_new_and_dry_run_creates_nothing(tmp_path):
+    args = ["work", "add", "Calendar pane shows yesterday after midnight!", "-k", "feature", "-p", "2", "--size", "s", "--repo", "core", "--area", "calendar",
+            "-d", "words", "--from", "abc", *WHO]
+    c = world([good()])
+    dup = run(tmp_path, c, args)
+    assert dup.exit_code == 2 and "same title" in dup.stderr and not bd(c, "create")
+    dry = run(tmp_path, c, [*args, "--new", "--dry-run"])
+    command = json.loads(dry.stdout)
+    assert dry.exit_code == 0 and not bd(c, "create") and command[:2] == ["bd", "create"] and f"discovered-from:{P}abc" in command
+    assert json.loads(command[command.index("--metadata") + 1]) == {"schema": "1", "by": "claude", "via": "work", "source": P + "abc", "found_in": "0.9.58"}
+    made = run(tmp_path, c, [*args, "--new", "--found-in", "main"])
+    assert made.exit_code == 0 and "found in main@abcdef1" in made.stdout
+
+
+def test_who_is_detected_from_the_host():
+    assert fields.who(env={"CLAUDECODE": "1"}, tty=False) == fields.Who("claude", "unknown")
+    assert fields.who(env={}, tty=True) == fields.Who("human", "owner")
+    assert fields.who(env={"SM_AGENT": "coordinator"}, tty=False).actor == ""
+    assert fields.who("codex", "builder-ios", env={}, tty=False).actor == "codex/builder-ios"
+
+
+# -- set, triage, confirm, verify
+
+def test_set_replaces_a_kind_and_needs_why_for_a_waiting_tag(tmp_path):
+    c = world([good()])
+    done = run(tmp_path, c, ["work", "set", "abc", *WHO, "--", "+feature", "-calendar", "+ui", "size=m"])
+    assert done.exit_code == 2  # size=m is not a key: size is a label
+    done = run(tmp_path, c, ["work", "set", "abc", *WHO, "--", "+feature", "-calendar", "+ui", "+size:m", "target=0.9.60"])
+    update = bd(c, "update")[-1]
+    assert done.exit_code == 0 and update[update.index("--type") + 1] == "feature" and "bug" in update and "size:s" in update and "target=0.9.60" in update
+    wait = run(tmp_path, c, ["work", "set", "abc", "+needs-device", *WHO])
+    assert wait.exit_code == 2 and "needs WHY" in wait.stderr
+    ok_ = run(tmp_path, c, ["work", "set", "abc", "+needs-device", "only on a real iPhone", *WHO])
+    assert ok_.exit_code == 0 and bd(c, "comments")[-1][4].endswith("needs-device. only on a real iPhone. Remains: nothing.")
+    assert run(tmp_path, c, ["work", "set", "abc", "+nonsense", *WHO]).exit_code == 2
+    assert run(tmp_path, c, ["work", "set", "abc", "found_in=v1", *WHO]).exit_code == 2
+
+
+def test_only_the_coordinator_sets_ready_and_only_when_the_rule_passes(tmp_path):
+    c = world([good()])
+    assert "only the coordinator" in run(tmp_path, c, ["work", "set", "abc", "phase=ready", *WHO]).stderr
+    unready = good(acceptance_criteria="")
+    c2 = world([unready])
+    refused = run(tmp_path, c2, ["work", "set", "abc", "phase=ready", "--as", "coordinator", "--by", "claude"])
+    assert refused.exit_code == 2 and "no acceptance criteria" in refused.stderr
+    done = run(tmp_path, c, ["work", "set", "abc", "phase=ready", "--as", "coordinator", "--by", "claude"])
+    assert done.exit_code == 0 and "phase:clarified" in bd(c, "update")[-1] and "phase:ready" in bd(c, "update")[-1]
+    assert run(tmp_path, c, ["work", "set", "abc", "phase=building", *WHO]).exit_code == 2
+    back = run(tmp_path, c, ["work", "set", "abc", "phase=idea", *WHO])
+    assert back.exit_code == 2 and "needs WHY" in back.stderr
+    assert run(tmp_path, c, ["work", "set", "abc", "phase=idea", "two readings", *WHO]).exit_code == 0
+    assert "phase clarified -> idea" in bd(c, "comments")[-1][4]
+
+
+def test_triage_writes_the_comment_moves_the_phase_and_drops_confirmed_names_from_inferred(tmp_path):
+    idea = good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), "phase:idea"], metadata={**good()["metadata"], "inferred": "found_in,by"})
+    c = world([idea])
+    done = run(tmp_path, c, ["work", "triage", "abc", "valid", "--evidence", "core@1a2b3c4 web/Pane.tsx:88", "found_in=0.9.57", "+ui", *WHO])
+    update = bd(c, "update")[-1]
+    assert done.exit_code == 0 and "phase:clarified" in update and "phase:idea" in update and "inferred=by" in update and "found_in=0.9.57" in update
+    assert bd(c, "comments")[-1][4] == "Triage 2027-01-15: valid. core@1a2b3c4 web/Pane.tsx:88. Remains: nothing."
+    ask = run(tmp_path, c, ["work", "triage", "abc", "ask: which pane? 1. day 2. week", "--evidence", "the title", *WHO])
+    assert ask.exit_code == 0 and "needs-owner" in bd(c, "update")[-1] and "--due" in bd(c, "update")[-1]
+    closed = run(tmp_path, c, ["work", "triage", "abc", "duplicate of xyz", "--evidence", "same steps", *WHO])
+    close = bd(c, "close")[-1]
+    assert closed.exit_code == 0 and close[close.index("--reason") + 1] == "Not fixed: duplicate of xyz. same steps"
+    assert run(tmp_path, c, ["work", "triage", "abc", "maybe", "--evidence", "x", *WHO]).exit_code == 2
+    own = run(tmp_path, c, ["work", "triage", "abc", "valid", "--evidence", "x", "--by", "claude", "--as", "coordinator"])
+    assert own.exit_code == 2 and "never triages a bead it filed" in own.stderr
+
+
+def test_confirm_and_not_reproduced(tmp_path):
+    c = world([good(labels=[x for x in good()["labels"] if x != "confirmed"], metadata={k: v for k, v in good()["metadata"].items() if k != "confirmed_in"})])
+    done = run(tmp_path, c, ["work", "confirm", "abc", "repro", "steps on 0.9.58+37", "--in", "0.9.58+37", *WHO])
+    assert done.exit_code == 0 and bd(c, "update")[-1][3:7] == ["--add-label", "confirmed", "--set-metadata", "confirmed_in=0.9.58+37"]
+    assert "confirmed in 0.9.58+37 by repro" in bd(c, "comments")[-1][4]
+    assert run(tmp_path, c, ["work", "confirm", "abc", "reading", "code", *WHO]).exit_code == 2
+    tried = run(tmp_path, c, ["work", "confirm", "abc", "--not", "followed the steps on 0.9.58", *WHO])
+    assert tried.exit_code == 0 and "needs-owner" in bd(c, "update")[-1] and "not reproduced in 0.9.58" in bd(c, "comments")[-1][4]
+    assert run(tmp_path, world([good(labels=["feature"])]), ["work", "confirm", "abc", "repro", "x", *WHO]).exit_code == 2
+
+
+def test_verify_closes_or_moves_back_to_ready(tmp_path):
+    shipped = good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), "phase:shipped"], status="in_progress", metadata={**good()["metadata"], "fixed_in": "0.9.58"})
+    c = world([shipped])
+    done = run(tmp_path, c, ["work", "verify", "abc", "repro", "steps on 0.9.58+40", "--in", "0.9.58", *WHO])
+    assert done.exit_code == 0 and "verified_in=0.9.58" in bd(c, "update")[-1] and "phase:shipped" in bd(c, "update")[-1] and bd(c, "close")
+    assert run(tmp_path, c, ["work", "verify", "abc", "repro", "x", "--in", "0.9.57", *WHO]).exit_code == 2  # before fixed_in
+    assert run(tmp_path, c, ["work", "verify", "abc", "repro", "x", "--in", "0.9.60", *WHO]).exit_code == 2  # not released
+    c = world([shipped])
+    still = run(tmp_path, c, ["work", "verify", "abc", "--still", "--in", "0.9.58", *WHO])
+    update = bd(c, "update")[-1]
+    assert still.exit_code == 0 and "phase:ready" in update and "--unset-metadata" in update and "confirmed_in=0.9.58" in update and not bd(c, "close")
+
+
+# -- lint and backfill on the tracker
+
+def test_lint_exits_1_on_errors_summary_is_silent_when_unchanged_and_fix_repairs(tmp_path):
+    bad = good(id=P + "bad", issue_type="task", labels=[*good()["labels"], "plugins", "due-20270120-0900"], status="in_progress")
+    c = world([good(), bad])
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    done = invoke(rt, ["work", "lint"])
+    assert done.exit_code == 1 and "bad kind bd type is task" in done.stdout and "abc " not in done.stdout
+    assert invoke(rt, ["work", "lint", "abc"]).exit_code == 0
+    assert invoke(rt, ["work", "lint", "--rule", "kind"]).stdout.count("\n") == 1
+    first = invoke(rt, ["work", "lint", "--summary"])
+    assert "2 beads" in first.stdout and invoke(rt, ["work", "lint", "--summary"]).stdout == ""
+    assert invoke(rt, ["work", "lint", "--since", "2027-02-01"]).exit_code == 0
+    assert invoke(rt, ["work", "lint", "--rule", "nope"]).exit_code == 2
+    invoke(rt, ["work", "lint", "--fix"])
+    fix = bd(c, "update")[-1]
+    for part in (["--add-label", "plugin"], ["--remove-label", "plugins"], ["--remove-label", "due-20270120-0900"], ["--type", "bug"], ["--status", "open"]):
+        assert any(fix[i:i + 2] == part for i in range(len(fix))), part
+    assert fix[fix.index("--due") + 1].endswith("Z")
+    report = json.loads(invoke(rt, ["--format", "json", "work", "lint"]).stdout)
+    assert report["findings"][0]["bead"] == "bad" and {"rule", "message", "fix", "level"} <= set(report["findings"][0])
+
+
+OLD = {"id": P + "old", "title": "ui: calendar pane: owner wants week view", "status": "open", "priority": 1, "issue_type": "task",
+       "description": "Owner report 2026-11-28 20:52: it is wrong in 0.9.57", "created_at": "2026-11-20T00:00:00Z", "created_by": "Somebody",
+       "labels": ["owner-report", "059", "due-20261201-1030", "plugins", "bug"], "comment_count": 1}
+SIZED = {**OLD, "id": P + "sized", "title": "flaky: Coverage job", "labels": ["flaky", "size:m", "backlog"], "metadata": {"by": "codex", "via": "review"},
+         "description": "", "notes": "08:00 PR #12 merged"}
+
+
+def test_backfill_fills_only_what_is_absent():
+    p = repair.backfill(OLD, V, schema.Releases.parse(TAGS), [{"text": "Triage 2026-11-29: valid. Size: L. [core]", "created_at": "x"}], P)
+    assert p.meta == {"schema": "1", "by": "claude", "via": "owner", "source": "owner 2026-11-28 20:52", "found_in": "0.9.57", "target": "0.9.59", "confirmed_in": "0.9.57"}
+    # the renamed plugin is a repo already, so the comment's [core] is not added
+    assert set(p.add) == {"plugin", "ui", "confirmed", "size:l", "phase:idea"} and p.title == "Calendar pane: owner wants week view"
+    assert p.type == "" and repair.fix(OLD, V).type == "bug"  # the kind label is there: its type is lint --fix's
+    assert set(p.remove) == {"plugins", "owner-report", "059", "due-20261201-1030"} and p.due == "2026-12-01 10:30" and set(p.inferred) == {"by", "confirmed_in"}
+    q = repair.backfill(SIZED, V, schema.Releases.parse(TAGS), [], P)
+    assert "by" not in q.meta and "via" not in q.meta and "size:s" not in q.add and q.status == "deferred" and "phase:shipped" in q.add
+    assert q.meta["fixed_in"] == "0.9.59" and "fixed_in" in q.inferred and q.title == "Coverage job" and "bug" in q.add
+    spike = repair.backfill({**OLD, "labels": ["research"]}, V, schema.Releases.parse(TAGS), [], P)
+    assert "spike" in spike.add and "research" in spike.remove and spike.type == "spike"
+    done = repair.backfill({**good(), "metadata": {**good()["metadata"]}}, V, schema.Releases.parse(TAGS), [], P)
+    assert done.empty()
+
+
+def test_backfill_is_a_dry_run_unless_apply_and_rereads_each_bead_before_writing(tmp_path):
+    c = world([OLD, SIZED], export=[{**OLD, "comments": [{"text": "Triage x: size:s", "created_at": "1"}]}])
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    dry = invoke(rt, ["work", "backfill"])
+    assert dry.exit_code == 0 and "would write 2 of 2 beads" in dry.stdout and "+size:s" in dry.stdout and not bd(c, "update")
+    sized_now = {**SIZED, "labels": [*SIZED["labels"], "phase:idea"]}  # a checker wrote the phase meanwhile
+    c = world([OLD, SIZED], shown=[sized_now], export=[])
+    c.on(["bd", "show"], lambda argv: ok([sized_now if argv[2] == P + "sized" else OLD]))
+    applied = invoke(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")), ["work", "backfill", "--apply"])
+    assert applied.exit_code == 0 and bd(c, "backup") and len(bd(c, "update")) == 2
+    assert "phase:shipped" not in bd(c, "update")[1]
+
+
+def test_a_tracker_failure_during_backfill_refuses(tmp_path):
+    c = world([OLD])
+    c.on(["bd", "export"], Result(1, "", "boom"))
+    assert run(tmp_path, c, ["work", "backfill"]).exit_code == 1
+
+
+def phase(name, row=None):
+    row = row or good()
+    return [*(x for x in row["labels"] if not x.startswith("phase:")), f"phase:{name}"]
+
+
+MESSAGES = [  # (changes to the good bead, a fragment of the one error or warning)
+    ({"description": ""}, "no description"),
+    ({"metadata": {k: v for k, v in good()["metadata"].items() if k != "schema"}}, "no metadata `schema`"),
+    ({"status": "closed"}, "a closed bead keeps a phase label"),
+    ({"labels": [x for x in good()["labels"] if x != "calendar"]}, "no area label"),
+    ({"labels": phase("building"), "status": "in_progress"}, "building without an assignee"),
+    ({"labels": phase("review"), "status": "in_progress", "assignee": "b"}, "without a `PR #N open` note"),
+    ({"labels": phase("shipped"), "status": "in_progress", "assignee": "b", "notes": "PR #1 merged"}, "shipped without fixed_in"),
+    ({"metadata": {**good()["metadata"], "source": ""}}, "no source"),
+    ({"metadata": {k: v for k, v in good()["metadata"].items() if k != "found_in"}}, "no found_in"),
+    ({"metadata": {**good()["metadata"], "target": "soon"}}, "target=soon is not a version"),
+    ({"metadata": {**good()["metadata"], "target": "0.9.57"}}, "target 0.9.57 is already published"),
+    ({"metadata": {**good()["metadata"], "fixed_in": "0.9.58", "verified_in": "0.9.57"}}, "verified_in 0.9.57 is before fixed_in 0.9.58"),
+    ({"labels": [*(x for x in good()["labels"] if x not in ("bug", "confirmed")), "feature"], "issue_type": "feature", "description": "Words",
+      "metadata": {k: v for k, v in good()["metadata"].items() if k != "confirmed_in"}}, "severity sev:minor on a feature"),
+    ({"labels": [*(x for x in phase("ready") if x != "confirmed")], "metadata": {k: v for k, v in good()["metadata"].items() if k != "confirmed_in"}}, "an unconfirmed bug"),
+    ({"labels": phase("ready"), "priority": 1}, "a P0/P1 without target"),
+    ({"labels": [*good()["labels"], "needs-owner"], "due_at": ""}, "needs-owner without due_at"),
+    ({"labels": [*good()["labels"], "needs-owner"], "due_at": "2027-01-01T00:00:00Z"}, "needs-owner past its due_at"),
+    ({"labels": [*good()["labels"], "needs-device"], "updated_at": "2026-12-01T00:00:00Z"}, "waiting and untouched"),
+    ({"labels": phase("review"), "status": "in_progress", "notes": "PR #3 open", "updated_at": "2027-01-01T00:00:00Z"}, "in review for more than"),
+    ({"labels": phase("shipped"), "status": "in_progress", "metadata": {**good()["metadata"], "fixed_in": "0.9.57"}}, "is live for more than"),
+]
+
+
+def test_every_rule_names_its_fault_with_a_fix():
+    for change, fragment in MESSAGES:
+        row = good(**change)
+        found = schema.lint(row, V, ctx(row))
+        assert any(fragment in f.message and f.fix for f in found), (fragment, [f.line() for f in found])
+    epic = good(labels=[*(x for x in good()["labels"] if x not in ("bug", "confirmed", "sev:minor")), "epic"], issue_type="epic", description="Goal",
+                metadata={k: v for k, v in good()["metadata"].items() if k != "confirmed_in"})
+    assert [f.message for f in schema.lint(epic, V, ctx(epic))] == ["an epic without open children"]
+    spike = good(labels=[*(x for x in good()["labels"] if x not in ("bug", "confirmed", "sev:minor")), "spike"], issue_type="spike", description="## Goal\nq",
+                 metadata={k: v for k, v in good()["metadata"].items() if k != "confirmed_in"})
+    assert [f.message for f in schema.lint(spike, V, ctx(spike))] == ["a spike without due_at"]
+    assert schema.metadata({"metadata": '{"by": "claude"}'}) == {"by": "claude"} and schema.metadata({"metadata": "{bad"}) == {} and schema.stamp("nope") is None
+
+
+def test_problems_word_every_wrong_field():
+    def said(**over):
+        base = {"title": "A good title for a bead", "kind": "feature", "priority": "2", "size": "s", "repo": ["core"], "area": ["ui"], "description": "d", "by": "claude",
+                "via": "work", "source": "#1", "found_in": "0.9.58"}
+        return " | ".join(schema.problems(schema.NewBead(**{**base, **over}), V))
+
+    assert said() == ""
+    assert "epics only" in said(size="xl") and "bugs only" in said(tags=["flaky"]) and "--sev is for bugs only" in said(severity="minor")
+    assert "--options" in said(kind="decision", due="10:00") and "--by KIND" in said(by="") and "--target VERSION" in said(target="soon")
+    assert "unknown: nope" in said(area=["nope"]) and "--tag" in said(tags=["confirmed"]) and said(via="hz-issues", source="") == ""
+    assert "sev:major suggests 1" in said(kind="bug", priority="", severity="major")
+    text = schema.description_of(schema.NewBead(title="t", kind="decision", description="d", options="1. a"))
+    assert "## Alternatives Considered\n\n1. a" in text and "## Goal\n\nq" in schema.description_of(schema.NewBead(title="t", kind="spike", goal="q"))
+
+
+def test_backfill_reads_prefixes_versions_notes_and_comments():
+    r = schema.Releases.parse(TAGS)
+
+    def fill(**over):
+        base = {"id": P + "x", "title": "A plain title for a bead", "status": "open", "priority": 2, "issue_type": "task", "description": "", "labels": [],
+                "created_at": "2026-11-20T00:00:00Z"}
+        return repair.backfill({**base, **over}, V, r, over.pop("comments", None) if "comments" in over else None, P)
+
+    adr = fill(title="adr 0147: Split the kernel")
+    assert adr.title == "Split the kernel" and "architecture" in adr.add and adr.meta["source"] == "ADR-0147"
+    assert fill(title="arch step 14 follow-up: Move the queue").meta["source"] == "arch step 14"
+    slack = fill(title="heinzel-slack: Threads are lost")
+    assert {"plugin", "connectors"} <= set(slack.add) and slack.title == "Threads are lost"
+    assert fill(title="weird thing: Kept as it is").title == "" and fill(title="ui: x" + "y" * 30, labels=["web"]).add.count("ui") == 0
+    assert fill(issue_type="decision").add[:1] == ["decision"] and "research" in fill(labels=["research"]).remove
+    assert fill(labels=["rel-0.9.60"]).meta["target"] == "0.9.60" and "target" not in fill(labels=["rel-0.9.57"]).meta
+    assert fill(notes="released_in: v0.9.58 released_at=x").meta["fixed_in"] == "0.9.58" and fill(labels=["in-059"]).meta["fixed_in"] == "0.9.59"
+    assert "phase:review" in fill(notes="PR #4 open").add and "phase:building" in fill(status="in_progress", assignee="b").add
+    comments = [{"text": "Triage 2026-11-29: valid. (plugins) NEEDS-DEVICE", "created_at": "2"}, {"text": "a note", "created_at": "3"}]
+    seen = repair.backfill({"id": P + "x", "title": "A plain title for a bead", "status": "open", "labels": [], "issue_type": "task"}, V, r, comments, P)
+    assert {"plugin", "needs-device"} <= set(seen.add)
+    assert fill(description="see https://github.com/o/r/pull/12 and #13").meta["source"] == "https://github.com/o/r/pull/12"
+    assert fill(description=f"after {P}abc").meta["source"] == f"{P}abc"
+
+
+def test_stats_count_open_and_closed_and_break_the_open_ones_down_from_one_read(tmp_path):
+    shipped = good(id=P + "s", labels=phase("shipped"), status="in_progress", priority=1, metadata={**good()["metadata"], "target": "0.9.59", "fixed_in": "0.9.59"})
+    loose = {"id": P + "l", "title": "x", "status": "open", "priority": 3, "labels": ["flaky", "needs-owner"]}
+    rows = [good(), shipped, loose, {"id": P + "c1", "status": "closed", "closed_at": "2027-01-15T07:00:00Z"},
+            {"id": P + "c2", "status": "closed", "closed_at": "2027-01-10T07:00:00Z"}, {"id": P + "c3", "status": "closed", "closed_at": "2026-12-01T07:00:00Z"}]
+    c = world(rows)
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    done = invoke(rt, ["work", "stats"])
+    assert done.exit_code == 0 and done.stdout.splitlines()[0] == "beads: 3 open, 3 closed (1 today, 2 this week)"
+    assert [c_ for c_ in c.calls if c_[0] == "bd"] == [["bd", "list", "--all", "--json", "--limit", "0"]] and not bd(c, "update")
+    data = json.loads(invoke(rt, ["work", "stats", "--json"]).stdout)
+    assert data["by"]["priority"] == {"P1": 1, "P2": 1, "P3": 1} and data["by"]["phase"] == {"clarified": 1, "none": 1, "shipped": 1}
+    assert data["by"]["severity"] == {"sev:minor": 2} and data["by"]["tags"] == {"needs-owner": 1, "confirmed": 2, "flaky": 1}
+    assert data["by"]["target"] == {"unscheduled": 2, "0.9.59": 1} and data["failing"] == 1 and data["lint_errors"] >= 3
+    one = invoke(rt, ["work", "stats", "--by", "kind", "--release", "0.9.59"])
+    assert one.stdout == "kind      bug 1\n"
+    assert invoke(rt, ["work", "stats", "--by", "nope"]).exit_code == 2
+    c.on(["bd", "list"], ok("not json"))
+    assert invoke(rt, ["work", "stats"]).exit_code == 1

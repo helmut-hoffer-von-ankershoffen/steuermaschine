@@ -111,7 +111,12 @@ def test_harvest_files_one_flaky_bead_per_job_once(tmp_path):
     assert done.state == "harvested" and done.ledgers == ["flake-ledger-11-2"]
     assert [(f.action, f.bead, f.job) for f in done.filed] == [("noted", "old", "Focused tests (web)"), ("added", "new", "Coverage")]
     create = next(c for c in world.c.calls if c[:2] == ["bd", "create"])
-    assert create[3] == "flaky: Coverage" and "flaky" in create and LINE2 in create
+    assert create[3] == "CI job Coverage fails and passes on the same code" and any(LINE2 in a for a in create)
+    labels = create[create.index("--labels") + 1].split(",")
+    assert {"bug", "phase:idea", "size:s", "sev:minor", "core", "ci", "flaky"} <= set(labels) and create[create.index("--priority") + 1] == "2"
+    meta = json.loads(create[create.index("--metadata") + 1])
+    assert meta == {"schema": "1", "by": "script", "via": "ci", "source": f"https://github.com/{REPO}/actions/runs/11", "found_in": "main@aaaaaaa"}
+    assert create[-2:] == ["--actor", "script/merge-ledger"]
     again = invoke(runtime, ["ci", "flake-ledger"])
     assert again.exit_code == 0 and "0 new, 0 flaky bead(s)" in again.stdout
 
