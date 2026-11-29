@@ -163,13 +163,26 @@ def letter(raw: Any) -> str:
     return LETTERS.get(str(raw).split(".")[0], "?") if raw not in (None, "") else "?"
 
 
-def sonar_head(pr: int) -> SonarHead:
-    """Read Sonar for one pull request (the plugin's sonar_project; the HTTP function a test injects)."""
+def sonar_project_of(settings: Any, repo: str = "") -> str:
+    """The Sonar project key of `repo` (OWNER/NAME): `sonar_project` for the core repository or no repo, else its entry in
+    `sonar_projects` (matched case-insensitively). Refuses with the setting to fill in when there is none."""
+    core = str(settings.get("repo") or "")
+    if not repo or repo.lower() == core.lower():
+        if not (project := str(settings.get("sonar_project") or "")):
+            raise Refuse("the setting `sonar_project` is empty", "sm self config")
+        return project
+    found = {str(k).lower(): str(v) for k, v in (settings.get("sonar_projects") or {}).items()}
+    if not (project := found.get(repo.lower(), "")):
+        raise Refuse(f"no Sonar project is configured for {repo}: add it to the setting `sonar_projects`", "sm self config")
+    return project
+
+
+def sonar_head(pr: int, repo: str = "") -> SonarHead:
+    """Read Sonar for one pull request of `repo` (default: the core repository; `sonar_project_of`), with the HTTP
+    function a test injects."""
     rt = runtime()
     fetch = getattr(rt.providers, "extra", {}).get("http_fetch") or urllib_fetch
-    project = str(rt.settings.get("sonar_project") or "")
-    if not project:
-        raise Refuse("the setting `sonar_project` is empty", "sm self config")
+    project = sonar_project_of(rt.settings, repo)
     sonar = Sonar(project, fetch=fetch, clock=rt.providers.clock)
     report = SonarHead(pr=pr, project=project)
     data, why = sonar.get("qualitygates/project_status", {"projectKey": project, "pullRequest": pr})
@@ -394,9 +407,10 @@ def ci_merge_gate_rejudge(pr: int = typer.Argument(..., metavar="PR", help="The 
     "Sonar's verdict on one pull request: the quality gate, the new-code ratings, open bugs and vulnerabilities.",
     "Use when merge-gate is red, after a Sonar closure, or before you call a pull request clean.",
     "nothing (read-only: Sonar's public web API).",
-    "sm head sonar 803",
+    "sm head sonar 803   (sm head sonar 141 --repo OWNER/heinzel-plugins: a repository of the setting sonar_projects)",
     "the NEXT line: a re-judge when clean, a reviewed closure for a false positive, else a new head",
     "Ratings are A to E (A is 1). A smell, duplication or the maintainability rating clears only with a new head; a bug or\n"
     "vulnerability that was reviewed as a false positive is closed with sm ci sonar-close."))
-def head_sonar(pr: int = typer.Argument(..., metavar="PR", help="The pull request number of the Core repository.")) -> SonarHead:
-    return sonar_head(pr)
+def head_sonar(pr: int = typer.Argument(..., metavar="PR", help="The pull request number (of the Core repository unless --repo)."),
+               repo: str = typer.Option("", "--repo", metavar="OWNER/NAME", help="Another repository; its Sonar key is in the setting sonar_projects.")) -> SonarHead:
+    return sonar_head(pr, repo)

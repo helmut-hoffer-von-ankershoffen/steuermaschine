@@ -8,8 +8,15 @@ from steuermaschine_heinzel.native.queue_lib import edge
 TOOLS = Path(edge.__file__).resolve().parent  # what the old tests called the tools directory: where the moved modules are
 
 
+# The old tools whose tests are kept but which never moved into the plugin: only these skip for an unknown name. Any
+# other unknown name is a rename or a typo in the move tables; a skip there once hid about 100 tests (bead yq82).
+NOT_MOVED = frozenset({"hz-ask", "hz-brief", "hz-hour", "hz-next", "hz-watch"})
+
+
 def load(name: str):
     dotted = edge.module_of(name)
+    if dotted is None and name.removesuffix(".py") not in NOT_MOVED:
+        pytest.fail(f"{name} is not in the move tables (edge.MAPS) and not in NOT_MOVED: a renamed tool must keep its tests running")
     if dotted is None or not edge.whole(name):
         pytest.skip(f"{name} as a whole has not moved into the plugin (yet, or it belongs to another slice)")
     module = edge.fresh(dotted)

@@ -90,17 +90,19 @@ def stage_rows(f: Facts) -> list[Stage]:
     return rows
 
 
-def total_seconds(rows: list[Stage]) -> int | None:
-    """Cut to LIVE-OK: the first start to the end of the Mini follow (else to the last known end of a main stage)."""
-    main = [r for r in rows if not r.name.startswith(" ") and not r.name.startswith("iOS")]
-    starts = [t for r in main if (t := parse(r.start)) is not None]
-    ends = [t for r in main if (t := parse(r.end)) is not None]
-    return int(max(ends) - min(starts)) if starts and ends else None
+def total_seconds(rows: list[Stage], stage: str = "Mini follow", result: str = "LIVE-OK") -> int | None:
+    """Elapsed from candidate CI start to the recorded successful endpoint."""
+    start = next((parse(row.start) for row in rows if row.name == "candidate CI"), None)
+    end = next((parse(row.end) for row in rows if row.name == stage and row.result == result), None)
+    return int(end - start) if start is not None and end is not None and end >= start else None
 
 
 def render(rows: list[Stage]) -> list[str]:
     width = max(len(r.name) for r in rows)
     out = [f"{r.name.ljust(width)}  {(r.start[11:19] or '-').ljust(8)} -> {(r.end[11:19] or '-').ljust(8)}  {minutes(r.seconds).rjust(7)}  {r.result}".rstrip() for r in rows]
+    accepted = total_seconds(rows, "acceptance", "success")
+    if accepted is not None:
+        out.append(f"{'TOTAL cut to hosted acceptance'.ljust(width)}  {minutes(accepted).rjust(28)}")
     return [*out, f"{'TOTAL cut to LIVE-OK'.ljust(width)}  {minutes(total_seconds(rows)).rjust(28)}"]
 
 
