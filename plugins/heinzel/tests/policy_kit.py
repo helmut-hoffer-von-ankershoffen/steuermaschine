@@ -85,6 +85,7 @@ def manifest(shape: str = "old", **override) -> dict:
         "focused_job": "Focused tests ({lane})",
         "gate_checks": {"coverage": "coverage-floor", "sonar": "merge-gate"},
         "not_ci": {"except": ["docs/conftest.md"], "match": ["*.md", "docs/**"]},
+        "nonblocking_jobs": ["Browser journey (Xvfb)"],
     }
     return data | override
 

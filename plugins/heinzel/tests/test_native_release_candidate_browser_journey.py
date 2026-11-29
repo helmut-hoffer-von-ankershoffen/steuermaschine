@@ -24,10 +24,10 @@ def test_a_workflow_without_the_journey_is_unchanged():
 
 @pytest.mark.parametrize("changed", [{"run_attempt": 2}, {"run_id": 8}, {"head_sha": "b" * 40}, {"status": "in_progress"}])
 def test_a_rerun_or_foreign_journey_refuses(changed):
-    with pytest.raises(rc.CandidateError, match="browser journey job changed or reran"):
+    with pytest.raises(rc.CandidateError, match="non-blocking job Browser journey .Xvfb. changed or reran"):
         rc.browser_journey_lane([job(rc.BROWSER_JOURNEY, **changed)], 7, HEAD)
 
 
 def test_two_journeys_refuse():
-    with pytest.raises(rc.CandidateError, match="duplicated browser journey job"):
+    with pytest.raises(rc.CandidateError, match="duplicated non-blocking job Browser journey"):
         rc.browser_journey_lane([job(rc.BROWSER_JOURNEY), job(rc.BROWSER_JOURNEY)], 7, HEAD)
