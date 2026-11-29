@@ -1,4 +1,4 @@
-"""24huq: open pull requests older than 48h without a green CI OK raise ONE recorded STALE alarm that bare `sm` shows and
+"""24huq: open pull requests older than 48h without green CI raise ONE recorded STALE alarm that bare `sm` shows and
 `sm alarm ack prs:stale` acknowledges; a pull request that turns stale after the ack raises it again."""
 
 import pytest
@@ -39,7 +39,7 @@ def test_the_rule_takes_old_prs_without_green_ci_and_keeps_young_or_green_ones()
                               node(4, NOW - 72 * HOUR, None), node(5, NOW - 50 * HOUR, "", "IN_PROGRESS")]), NOW)
     assert [(r.number, r.ci) for r in found] == [(1, "FAIL 1"), (4, "none"), (5, "running 1")]
     text = stale.build(found)["text"]
-    assert text.startswith("STALE 3 open PRs older than 48h without a green CI OK: heinzel#1 (FAIL 1, ") and "sm status --prs" in text
+    assert text.startswith("STALE 3 open PRs older than 48h without green CI: heinzel#1 (FAIL 1, ") and "sm status --prs" in text
     assert stale.build([]) is None
     unreadable = rows([node(6, NOW - 99 * HOUR, "FAILURE")])[0].model_copy(update={"created": "not a time"})
     assert stale.stale([unreadable], NOW) == []

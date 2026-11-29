@@ -1,4 +1,4 @@
-"""One combined STALE alarm for open pull requests older than STALE_HOURS whose head has no green CI OK, across the
+"""One combined STALE alarm for open pull requests older than STALE_HOURS whose head has no green CI, across the
 repositories of `sm status --prs` (setting `status_pr_repos`), so triage is a line in bare `sm`, not a manual sweep.
 
 It is RECORDED (`queue_lib.stall.process`, source "stale"), because bare `sm` shows only recorded alarms and `sm alarm ack`
@@ -26,7 +26,7 @@ def stale_since(row: prtable.PrRow) -> float | None:
 
 
 def stale(rows: list[prtable.PrRow], now: float) -> list[prtable.PrRow]:
-    """The open pull requests older than STALE_HOURS whose head has no green CI OK (failed, running or no checks)."""
+    """The open pull requests older than STALE_HOURS whose head has no green CI (failed, running or no checks)."""
     return [r for r in rows if r.ci != "ok" and (since := stale_since(r)) is not None and since <= now]
 
 
@@ -34,7 +34,7 @@ def build(rows: list[prtable.PrRow]) -> dict[str, Any] | None:
     if not rows:
         return None
     named = ", ".join(f"{r.repo}#{r.number} ({r.ci}, {r.age})" for r in rows)
-    return alarm("ALERT", KEY, f"STALE {len(rows)} open PRs older than {STALE_HOURS}h without a green CI OK: {named}; sm status --prs")
+    return alarm("ALERT", KEY, f"STALE {len(rows)} open PRs older than {STALE_HOURS}h without green CI: {named}; sm status --prs")
 
 
 def record(gh: Any, store: Any, owner: str, repos: list[str], now: float) -> dict[str, Any] | None:

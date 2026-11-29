@@ -1540,7 +1540,7 @@ _stale_read = 0.0
 
 
 def record_stale(now: float) -> None:
-    """The combined STALE alarm for old pull requests without a green CI OK, at most every STALE_EVERY seconds; a failure is
+    """The combined STALE alarm for old pull requests without green CI, at most every STALE_EVERY seconds; a failure is
     logged, never stops merges."""
     global _stale_read
     if now - _stale_read < STALE_EVERY:
