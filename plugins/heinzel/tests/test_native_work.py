@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from coord_kit import app_runtime, ok  # noqa: F401  (fixtures)
-from test_native_coord_tasks import bd, world
+from test_native_coord_tasks import FULL, bd, world
 
 from steuermaschine.app import command_tree
 from steuermaschine.testing import invoke
@@ -35,9 +35,9 @@ def test_the_alias_runs_the_same_command_object(tmp_path):
 
 def test_work_tasks_add_creates_the_bead_like_beads_tasks_add(tmp_path):
     c = world()
-    done = invoke(app_runtime(tmp_path, c), ["work", "add", "Logo cut off", "-p", "1"])
-    assert done.stdout == "xy9\n"
-    assert bd(c)[0][:4] == ["bd", "create", "--title", "Logo cut off"]
+    done = invoke(app_runtime(tmp_path, c), ["work", "add", "Logo is cut off on phones", *FULL, "--via", "work", "--source", "#1"])
+    assert done.stdout.splitlines()[0] == "xy9"
+    assert next(call for call in bd(c) if call[1] == "create")[:4] == ["bd", "create", "--title", "Logo is cut off on phones"]
 
 
 def test_work_tasks_ls_reads_like_beads_tasks_ls(tmp_path):
@@ -65,8 +65,10 @@ def test_work_help_names_the_work_items_and_its_verbs():
 
 def test_work_add_is_beads_tasks_add(tmp_path):
     c = world()
-    assert invoke(app_runtime(tmp_path, c), ["work", "add", "Logo cut off", "-l", "a,b", "-l", "c"]).stdout == "xy9\n"
-    assert bd(c)[0][:4] == ["bd", "create", "--title", "Logo cut off"] and "a,b,c" in bd(c)[0]
+    assert invoke(app_runtime(tmp_path, c), ["work", "add", "Logo is cut off on phones", *FULL, "--via", "work", "--source", "#1", "--tag", "a11y,perf"]).stdout.startswith("xy9\n")
+    create = next(call for call in bd(c) if call[1] == "create")
+    assert create[:4] == ["bd", "create", "--title", "Logo is cut off on phones"] and create[create.index("--labels") + 1].endswith(",a11y,perf")
+    assert invoke(app_runtime(tmp_path, world()), ["work", "add", "Logo is cut off on phones", *FULL, "--via", "work", "--source", "#1", "--tag", "nonsense"]).exit_code == 2
 
 
 def test_the_tracker_sets_beads_dir_so_work_runs_from_any_directory(tmp_path):

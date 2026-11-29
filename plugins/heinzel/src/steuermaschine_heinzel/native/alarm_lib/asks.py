@@ -31,16 +31,21 @@ class AskAlarmSettings(BaseModel):
 
 
 def read_beads(commands: Any, settings: Any, labels: list[str]) -> list[dict[str, Any]]:
-    """The open beads with any of `labels`, from the tracker. Raises RuntimeError when it cannot be read."""
-    done = commands.run(["bd", "list", "--status", "open", "--label-any", ",".join(labels), "--json", "--limit", "0"],
-                        cwd=str(tracker_dir(settings)), env=child_env(settings), timeout=60)
-    if done.rc:
-        raise RuntimeError(f"bd exited {done.rc}")
-    try:
-        found = json.loads(done.out[done.out.index("["):]) if "[" in done.out else []
-    except ValueError:
-        raise RuntimeError("bd list is not JSON") from None
-    return [b for b in found if isinstance(b, dict)] if isinstance(found, list) else []
+    """The open beads with any of `labels` or with the bead schema's `via=owner` (the backfill moves the owner-ask
+    label there), from the tracker, each once. Raises RuntimeError when it cannot be read."""
+    out: dict[str, dict[str, Any]] = {}
+    for query in (["--label-any", ",".join(labels)], ["--metadata-field", "via=owner"]):
+        done = commands.run(["bd", "list", "--status", "open", *query, "--json", "--limit", "0"], cwd=str(tracker_dir(settings)), env=child_env(settings), timeout=60)
+        if done.rc:
+            raise RuntimeError(f"bd exited {done.rc}")
+        try:
+            found = json.loads(done.out[done.out.index("["):]) if "[" in done.out else []
+        except ValueError:
+            raise RuntimeError("bd list is not JSON") from None
+        for b in found if isinstance(found, list) else []:
+            if isinstance(b, dict):
+                out.setdefault(str(b.get("id")), b)
+    return list(out.values())
 
 
 SEEN = "asks-seen"  # the ask beads the unacknowledged alarm showed: {"at": time, "ids": [...]}

@@ -9,7 +9,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.native import Group, native, runtime
 
-from .tasks_lib import beads
+from .tasks_lib import beads, fields, schema
 
 TASKS = Group("beads tasks", H(
     "beads tasks: create, note, claim, schedule, close and list beads with this project's conventions.",
@@ -17,28 +17,62 @@ TASKS = Group("beads tasks", H(
     "add, note, claim, due-set, pr and done write to the issue tracker; due, ls and show only read.",
     'sm beads tasks add "Logo is cut off on phones" --ask -a logo-builder --due 10:30',
     "sm beads brief TOPIC BRANCH --bead ID"))
+def split(text: str) -> list[str]:
+    return [x.strip() for x in text.split(",") if x.strip()]
+
+
 ID = typer.Argument(..., metavar="ID", help="The bead id, full or the short suffix.")
 
 
 @native("beads tasks add", writes=True, replaces=("hz-tasks",), help=H(
-    "Create a bead; with --ask also record the owner ask in the tracking document.",
-    "Use for every actionable owner message and every new piece of work, after searching for an existing bead.",
-    "creates one bead in the issue tracker (bd create); with --ask also adds one ask row to the tracking document.",
-    'sm beads tasks add "Logo is cut off on phones" --ask -a logo-builder --due 10:30',
-    "sm beads brief TOPIC BRANCH --bead ID",
-    "Prints the new bead's short id. --due takes HH:MM (today) or `YYYY-MM-DD HH:MM`; it is stored as a label\n"
-    "due-YYYYMMDD-HHMM in local time."))
-def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="The bead title, one line."), priority: str = typer.Option("2", "-p", "--priority", metavar="N", help="0 (highest) to 4."),
+    "Create a complete bead (docs/bead-schema.md): kind, priority, size, repo, area, description, origin and version are required.",
+    "Use for every actionable owner message and every new piece of work; an open bead with the same title is refused.",
+    "creates one bead (bd create with type, priority, labels, metadata, actor); --owner also adds one ask row to the\n"
+    "tracking document and, for a bug, the confirmation comment.",
+    'sm work add "Logo is cut off on phones" -k bug -p 1 --size s --repo core --area ui,web -d "owner words" --sev major \\\n'
+    '    --repro "Open hz on a phone" --expected "The whole logo" --actual "The right half" --owner',
+    "sm work show ID; a checker triages it (sm work triage)",
+    "Prints the new bead's short id, then by, via, found_in. Every missing or invalid field is listed at once (exit 2).\n"
+    "by is detected (CLAUDECODE: claude; a terminal: human); Codex agents pass --by codex. The agent name: --as or SM_AGENT.\n"
+    "--owner: via=owner, source=owner <now> (a bug counts as confirmed). --from ID: via=work, source=ID, discovered-from.\n"
+    "--found-in defaults to the newest core release; `--found-in main` names origin/main. The phase is always idea.\n"
+    "--due takes HH:MM (today) or `YYYY-MM-DD HH:MM` (local)."))
+def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="One sentence, 12-110 characters, no prefix."),
+                    kind: str = typer.Option("", "-k", "--kind", "--type", metavar="KIND", help="bug, feature, documentation, test, refactor, chore, decision, spike, epic."),
+                    priority: str = typer.Option("", "-p", "--priority", metavar="N", help="0 (now) to 3 (sometime); no default."),
+                    size: str = typer.Option("", "--size", metavar="S", help="xs, s, m, l, xl (epics only)."),
+                    repo: str = typer.Option("", "--repo", metavar="R[,R]", help="core, plugin, sm, apple, desktop, site, management."),
+                    area: str = typer.Option("", "--area", metavar="A[,A]", help="Where in the product (sm work schema)."),
+                    description: str = typer.Option("", "-d", "--description", metavar="TEXT", help="The reporter's words."),
+                    body_file: str = typer.Option("", "--body-file", metavar="F", help="The description from a file (- for stdin)."),
+                    sev: str = typer.Option("", "--sev", metavar="S", help="Bugs: critical, major, minor, trivial."),
+                    repro: list[str] | None = typer.Option(None, "--repro", metavar="STEP", help="Bugs: one step (repeat)."),
+                    expected: str = typer.Option("", "--expected", metavar="TEXT", help="Bugs: what should happen."),
+                    actual: str = typer.Option("", "--actual", metavar="TEXT", help="Bugs: what happens."),
+                    options: str = typer.Option("", "--options", metavar="TEXT", help="Decisions: ranked alternatives, recommendation first."),
+                    goal: str = typer.Option("", "--goal", metavar="TEXT", help="Spikes: the question."),
+                    due: str = typer.Option("", "--due", metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM."),
+                    tag: str = typer.Option("", "--tag", metavar="T[,T]", help="Traits and waiting tags."),
+                    accept: list[str] | None = typer.Option(None, "--accept", metavar="TEXT", help="One acceptance criterion (repeat)."),
+                    found_in: str = typer.Option("", "--found-in", metavar="V", help="The version it refers to; `main` for origin/main."),
+                    target: str = typer.Option("", "--target", metavar="V", help="The release it is planned for."),
+                    via: str = typer.Option("", "--via", metavar="CHANNEL", help="The channel it came in through (sm work schema: via)."),
+                    source: str = typer.Option("", "--source", metavar="REF", help="Where a reader opens the origin."),
+                    from_bead: str = typer.Option("", "--from", metavar="ID", help="Found while working on this bead."),
+                    parent: str = typer.Option("", "--parent", metavar="ID", help="The epic."),
+                    blocked_by: str = typer.Option("", "--blocked-by", metavar="ID", help="A bead that must close first."),
                     agent: str = typer.Option("", "-a", "--assignee", metavar="AGENT", help="Who works on it."),
-                    labels: list[str] | None = typer.Option(None, "-l", "--labels", metavar="LABEL[,LABEL...]", help="A label."),
-                    due: str | None = typer.Option(None, "--due", metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM."),
-                    description: str = typer.Option("", "-d", "--description", metavar="TEXT", help="The owner's words."),
-                    kind: str = typer.Option("task", "--type", metavar="TYPE", help="task, bug, feature, ..."),
-                    ask: bool = typer.Option(False, "--ask", help="Also record the owner ask in the tracking document.")) -> beads.TaskDone:
-    if not title.strip():
-        raise Refuse("give a title", 'sm beads tasks add "title"', code=USAGE)
+                    by: str = typer.Option("", "--by", metavar="KIND", help="human, claude, codex, heinzel, script (default: detected)."),
+                    as_agent: str = typer.Option("", "--as", metavar="NAME", help="The writing agent's name (default: SM_AGENT)."),
+                    owner: bool = typer.Option(False, "--owner", "--ask", help="An owner message: via=owner, and the ask row in the tracking document."),
+                    new: bool = typer.Option(False, "--new", help="Create even though an open bead has the same title."),
+                    dry_run: bool = typer.Option(False, "--dry-run", help="Print the bd command; create nothing.")) -> fields.Added:
+    bead = schema.NewBead(title=title.strip(), kind=kind, priority=priority, size=size, repo=split(repo), area=split(area), tags=split(tag), description=description,
+                          severity=sev, repro=list(repro or []), expected=expected, actual=actual, options=options, goal=goal, due=due, accept=list(accept or []),
+                          by=by, via=via, source=source, found_in=found_in, target=target)
     try:
-        return beads.Tracker(runtime()).add(title, priority, agent, ",".join(labels or []), due, description, kind, ask)
+        return fields.add(fields.Schema(runtime(), by, as_agent), bead, assignee=agent, parent=parent, blocked_by=blocked_by, from_bead=from_bead, owner=owner,
+                          force_new=new, dry_run=dry_run, body_file=body_file)
     except LookupError as exc:
         raise Refuse(f"the bead exists, but the tracking document has no asks table (no line starts with '{exc.args[0]}'): add the row by hand", "sm doc ask TEXT") from None
 
@@ -56,7 +90,7 @@ def beads_tasks_note(bead: str = ID, text: str = typer.Argument(..., metavar="TE
 @native("beads tasks claim", writes=True, replaces=("hz-tasks",), help=H(
     "Give a bead to an agent: status in progress, assignee, optionally a deadline.",
     "Use when an agent starts on a bead.",
-    "sets status and assignee of the bead; with --due replaces its due label (bd update, bd label).",
+    "sets phase building, status and assignee of the bead; with --due its due_at (bd update; old due-* labels are removed).",
     "sm beads tasks claim ligy details-builder --due 10:30",
     "sm beads agents add BEAD PR AGENT_ID MODEL"))
 def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="AGENT", help="The agent that works on it."),
@@ -67,7 +101,7 @@ def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="
 @native("beads tasks due-set", writes=True, replaces=("hz-tasks",), help=H(
     "Set or replace the deadline of a bead.",
     "Use when a deadline is agreed or moves.",
-    "removes the bead's due-* labels and adds the new one (bd label).",
+    "sets the bead's due_at and removes old due-* labels (bd update, bd label).",
     "sm beads tasks due-set ligy 10:30",
     "sm beads tasks due"))
 def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM.")) -> beads.TaskDone:
@@ -77,7 +111,8 @@ def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar=
 @native("beads tasks pr", writes=True, replaces=("hz-tasks",), help=H(
     "Note a pull request on its bead.",
     "Use when a pull request is opened, merged or closed for a bead.",
-    "appends one note `PR #N STATE` to the bead (bd update --append-notes).",
+    "appends one note `PR #N STATE` to the bead (bd update --append-notes); open: phase review; merged: phase shipped\n"
+    "and fixed_in (the target when it is not out yet, else the next release).",
     "sm beads tasks pr ligy 796 merged",
     "sm beads stamp ID --merged PR   (after the merge)"))
 def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR", help="The pull request number."),
@@ -88,7 +123,7 @@ def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR
 @native("beads tasks done", writes=True, replaces=("hz-tasks",), help=H(
     "Close a bead with its evidence.",
     "Use after the bead's behaviour was verified live, never before; `sm beads sweep` shows the evidence.",
-    "CLOSES the bead with the reason (bd close --force).",
+    "removes the phase label and CLOSES the bead with the reason (bd update, bd close --force).",
     'sm beads tasks done ligy "live in 0.9.40: details open on first tap (screenshot in the bead)"',
     "sm beads sweep --prs N",
     "The id must name exactly one bead: the tracker matches partial ids, so it is resolved with bd show first and\n"

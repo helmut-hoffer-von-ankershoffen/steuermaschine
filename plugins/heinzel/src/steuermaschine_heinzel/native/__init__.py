@@ -67,6 +67,7 @@ from . import (
     surface,
     sweep,
     tasks,
+    tasks_schema,
     tick,
     train,
     velocity,
@@ -80,7 +81,7 @@ MODULES: list[Any] = [
     coord, dispatch, docs, flakes, go, guards, handoff, junit, leakwatch, loadguard, loops, lock, merge_ledger, merge_ready, merges, mini,
     plugin_gallery, preflight, queue, queue_hold, queue_main, raw_transfer, refill, rejudge, release, release_ci, release_drive, release_ios, release_read, release_recovery_merge, release_tools,
     ship, ship_driver, skills,
-    status, surface, sweep, tasks, tick, train, velocity, why, why_subject, work,
+    status, surface, sweep, tasks, tasks_schema, tick, train, velocity, why, why_subject, work,
 ]
 
 

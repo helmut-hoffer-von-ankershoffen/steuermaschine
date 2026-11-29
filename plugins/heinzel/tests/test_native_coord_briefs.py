@@ -76,9 +76,13 @@ def test_brief_makes_the_worktree_and_prints_the_prompt(tmp_path):
 
 def test_brief_names_the_bead_and_the_other_repository(tmp_path):
     c = world(tmp_path)
+    c.on(["bd", "show"], lambda argv: ok(json.dumps([{"id": argv[2], "labels": ["phase:ready"], "status": "open"}])))
+    c.on(["bd", "update"], ok("updated\n"))
     done = invoke(app_runtime(tmp_path, **rt_of(tmp_path, c)), ["work", "brief", "sounds", "feat/s", "--repo", "plugins", "--bead", "ab12"])
     assert f"Worktree: {tmp_path}/Code/heinzel-plugins-sounds" in done.stdout
     assert "Bead: ab12 (note the PR on it; after merge: sm beads stamp ab12 --merged <PR>)" in done.stdout
+    update = next(call for call in c.calls if call[:2] == ["bd", "update"])  # the bead schema: phase, status and assignee together
+    assert update[3:11] == ["--remove-label", "phase:ready", "--add-label", "phase:building", "--status", "in_progress", "--assignee", "builder-sounds"]
     done = invoke(app_runtime(tmp_path, **rt_of(tmp_path, c)), ["work", "brief", "x", "feat/x", "--repo", "nope"])
     assert done.exit_code == 2 and "unknown repository 'nope'" in done.stderr
 
