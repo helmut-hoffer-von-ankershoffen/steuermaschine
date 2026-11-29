@@ -23,7 +23,8 @@ MAIN = re.compile(r"main@[0-9a-f]{7,40}")
 PREFIX = re.compile(r"^\[?[A-Za-z0-9 ./+-]{1,24}\]?:\s")
 HEADING = re.compile(r"^##\s+(.+?)\s*$", re.M)
 RULES = ("schema", "title", "labels", "kind", "priority", "phase", "origin", "versions", "description", "bug", "ready", "checked",
-         "unclear", "epic", "stale")
+         "unclear", "epic", "stale", "worktree")
+WHERE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*:/\S.*")  # metadata `worktree`: `<short host>:<absolute path>`
 LATER = ("ready", "building", "review", "shipped")  # the phases from `ready` on (rule 10)
 CHECKED = ("clarified", *LATER)  # the phases from `clarified` on (rule 11)
 PARKED = ("deferred", "pinned")  # statuses that keep any phase: put on ice, or a standing bead that is never closed
@@ -76,6 +77,11 @@ class Vocab:
         if label in (*self.raw["labels"]["extra"], self.issues_label) or any(re.fullmatch(p, label) for p in self.raw["labels"]["patterns"]):
             return "extra"
         return None
+
+    @property
+    def worktree_phases(self) -> tuple[str, ...]:
+        """The phases a bead keeps its metadata `worktree` in; every other phase (and a close) clears it."""
+        return tuple(self.raw["metadata"].get("worktree_phases") or ("building", "review"))
 
     def suggest(self, severity: str) -> int | None:
         value = self.raw["suggest"].get(severity)
@@ -220,6 +226,7 @@ class Context:
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)
     cutover: float = 0.0
     prefix: str = ""
+    worktree_cutover: float = 0.0  # a bead in building created before it may lack `worktree` (a warning)
 
     def children(self, bead: str) -> list[str]:
         out = []
@@ -267,6 +274,7 @@ def lint(row: dict[str, Any], v: Vocab, ctx: Context) -> list[Finding]:
     _unclear(row, labs, phase, v, ctx, say)
     _epic(row, labs, kind, ctx, say)
     _stale(row, m, labs, phase, v, ctx, say)
+    _worktree(row, m, phase, closed, v, ctx, say, set_fix)
     return out
 
 
@@ -427,6 +435,20 @@ def _stale(row: dict[str, Any], m: dict[str, str], labs: list[str], phase: str |
     hint = v.suggest(sev[0]) if len(sev) == 1 else None
     if hint is not None and isinstance(row.get("priority"), int) and abs(int(row["priority"]) - hint) >= 2:
         say("stale", f"P{row['priority']} for {sev[0]} (suggested P{hint})", "answer it in the Triage comment", "warn")
+
+
+def _worktree(row: dict[str, Any], m: dict[str, str], phase: str | None, closed: bool, v: Vocab, ctx: Context, say: Any, set_fix: str) -> None:
+    """Rule 15: a bead in building names its worktree (`<host>:<path>`); only building and review keep one."""
+    where = m.get("worktree", "")
+    if where and not WHERE.fullmatch(where):
+        say("worktree", f"worktree={where} is not <host>:<absolute path>", f"{set_fix} worktree=HOST:/PATH")
+    keeps = phase in v.worktree_phases and not closed
+    if where and not keeps:
+        say("worktree", f"worktree {where} on a bead {'closed' if closed else 'in phase ' + (phase or 'none')}: it is stale", f"{set_fix} worktree=", "warn")
+    if phase == "building" and not closed and not where:
+        old = (stamp(row.get("created_at")) or 0) <= ctx.worktree_cutover
+        say("worktree", "phase building without a worktree" + (" (filed before the worktree rule)" if old else ""),
+            f"{set_fix} worktree=HOST:/PATH   (sm work brief and sm ship write it)", "warn" if old else "error")
 
 
 # -- creation

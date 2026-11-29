@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import sys
 import time
 from dataclasses import dataclass
@@ -66,6 +67,20 @@ def iso(when: str, now: float) -> str:
     except ValueError:
         raise Refuse(f"not a time: {when!r} (HH:MM, YYYY-MM-DD or YYYY-MM-DD HH:MM, local)", 'sm work set ID due="2026-12-01 17:00"', code=USAGE) from None
     return time.strftime("%Y-%m-%dT%H:%M:00Z", time.gmtime(at))
+
+
+def where(path: str | Path, host: str | None = None) -> str:
+    """The metadata `worktree` of a worktree on this machine: `<short hostname>:<absolute path>`."""
+    name = (host if host is not None else socket.gethostname()).split(".")[0] or "localhost"
+    return f"{name}:{Path(path).expanduser().resolve()}"
+
+
+def unset_worktree(row: dict[str, Any], v: schema.Vocab, to: str | None = None) -> list[str]:
+    """The bd arguments that clear a set `worktree` when the bead goes to phase TO (None: it closes) outside the
+    phases that keep it; nothing otherwise."""
+    if not schema.metadata(row).get("worktree") or (to is not None and to in v.worktree_phases):
+        return []
+    return ["--unset-metadata", "worktree"]
 
 
 def due_iso(patch: repair.Patch) -> repair.Patch:
@@ -129,7 +144,9 @@ class Schema:
 
     def context(self, rows: list[dict[str, Any]]) -> schema.Context:
         cut = schema.stamp(self.v.raw["limits"].get("cutover")) or 0.0
-        return schema.Context(now=self.t.clock.now(), releases=self.releases(), rows={str(r.get("id")): r for r in rows}, cutover=cut, prefix=self.t.prefix)
+        tree_cut = schema.stamp(self.v.raw["limits"].get("worktree_cutover")) or 0.0
+        return schema.Context(now=self.t.clock.now(), releases=self.releases(), rows={str(r.get("id")): r for r in rows}, cutover=cut, prefix=self.t.prefix,
+                              worktree_cutover=tree_cut)
 
     # -- writes
     def bd(self, *args: str) -> str:
@@ -304,6 +321,8 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
             raise Refuse(f"{key}={value} is not a version (0.9.58, 0.9.58+37, main@sha7)", "sm work schema", code=USAGE)
         if key in ("by", "via") and value not in v.meta(key):
             raise Refuse(f"{key} is one of {', '.join(v.meta(key))}", "sm work schema", code=USAGE)
+        if key == "worktree" and value and not schema.WHERE.fullmatch(value):
+            raise Refuse(f"worktree={value} is not <host>:<absolute path>", f"sm work set ID worktree={where('.')}", code=USAGE)
         if key == "priority":
             if value not in ("0", "1", "2", "3"):
                 raise Refuse("priority is 0-3", "sm work set ID priority=2", code=USAGE)
@@ -326,6 +345,9 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
         else:
             unset.append(key)
         changes.append(f"{key}={value}")
+    if "phase" in e.keys and "worktree" not in e.keys and unset_worktree(row, v, e.keys["phase"]):
+        unset.append("worktree")  # the bead leaves building and review: its worktree is history
+        changes.append("worktree=")
     inferred = [x for x in meta.get("inferred", "").split(",") if x]
     confirmed = {k for k in e.keys} | {v.group_of(x) or "" for x in e.add}
     if inferred and confirmed & set(inferred):
@@ -408,8 +430,8 @@ def triage(s: Schema, bead: str, verdict: str, evidence: str, remains: str, item
     if word in v.raw["triage"]["closing"]:
         reason = verdict if word == "fixed in" else f"Not fixed: {verdict}"
         drop = [x for x in schema.labels(row) if x.startswith("phase:")]
-        if drop:
-            s.bd("update", full, *[a for x in drop for a in ("--remove-label", x)])
+        if drop or unset_worktree(row, v):
+            s.bd("update", full, *[a for x in drop for a in ("--remove-label", x)], *unset_worktree(row, v))
         out = s.bd("close", full, "--force", "--reason", f"{reason}. {evidence}")
     return Changed(bead=suffix(full, s.t.prefix), action=f"triage {word.rstrip(':')}", changes=changes, comment=said, output=out)
 
@@ -458,7 +480,7 @@ def verify(s: Schema, bead: str, how: str, ref: str, version: str = "", still: b
     phases = [x for x in schema.labels(row) if x.startswith("phase:")]
     if still:
         args = [*[a for x in phases if x != "phase:ready" for a in ("--remove-label", x)], "--add-label", "phase:ready", "--status", "open",
-                "--set-metadata", f"confirmed_in={version}", *(["--unset-metadata", "fixed_in"] if meta.get("fixed_in") else [])]
+                "--set-metadata", f"confirmed_in={version}", *(["--unset-metadata", "fixed_in"] if meta.get("fixed_in") else []), *unset_worktree(row, v, "ready")]
         if schema.kind_of(row, v) == "bug":
             args += ["--add-label", "confirmed"]
         out = s.bd("update", full, *args)
@@ -471,7 +493,7 @@ def verify(s: Schema, bead: str, how: str, ref: str, version: str = "", still: b
         raise Refuse(f"verified_in {version} is before fixed_in {fixed}", f"sm work verify {bead} {how} REF --in {fixed}", code=USAGE)
     if s.releases().tags and not s.releases().published(version):
         raise Refuse(f"{version} is no published release: verify on the released build", "sm release", code=USAGE)
-    s.bd("update", full, "--set-metadata", f"verified_in={version}", *[a for x in phases for a in ("--remove-label", x)])
+    s.bd("update", full, "--set-metadata", f"verified_in={version}", *[a for x in phases for a in ("--remove-label", x)], *unset_worktree(row, v))
     said = s.comment(full, f"verified in {version} by {how}", ref)
     out = s.bd("close", full, "--force", "--reason", f"verified in {version} by {how}: {ref}")
     return Changed(bead=suffix(full, s.t.prefix), action="verify", changes=[f"verified_in={version}", "closed"], comment=said, output=out)
@@ -479,14 +501,29 @@ def verify(s: Schema, bead: str, how: str, ref: str, version: str = "", still: b
 
 # -- phase moves of the commands that do the thing
 
-def move(s: Schema, bead: str, to: str, extra: list[str] | None = None) -> str:
-    """Write phase TO and its status together (claim, pr, merge); extra bd update arguments ride along."""
+def move(s: Schema, bead: str, to: str, extra: list[str] | None = None, worktree: str = "") -> str:
+    """Write phase TO and its status together (claim, pr, merge); extra bd update arguments ride along. WORKTREE (a
+    path on this machine) sets the metadata `worktree`; a phase outside building and review clears it."""
     row = s.fresh(bead)
     full = str(row["id"])
     drop = [x for x in schema.labels(row) if x.startswith("phase:") and x != f"phase:{to}"]
+    tree = ["--set-metadata", f"worktree={where(worktree)}"] if worktree else unset_worktree(row, s.v, to)
     args = [*[a for x in drop for a in ("--remove-label", x)], *(["--add-label", f"phase:{to}"] if f"phase:{to}" not in schema.labels(row) else []),
-            *(["--status", s.v.phases[to]] if row.get("status") not in (s.v.phases[to], "deferred") else []), *(extra or [])]
+            *(["--status", s.v.phases[to]] if row.get("status") not in (s.v.phases[to], "deferred") else []), *(extra or []), *tree]
     return s.bd("update", full, *args) if args else ""
+
+
+def mark_worktree(s: Schema, bead: str, worktree: str) -> str:
+    """`sm ship WORKTREE`: name the worktree on the bead it ships, when the bead is in building or review (any other
+    phase would make it stale at once). Returns what was done, for the ship output."""
+    row = s.fresh(bead)
+    full, phase, value = str(row["id"]), schema.phase_of(row) or "", where(worktree)
+    if phase not in s.v.worktree_phases:
+        return f"worktree not recorded on {suffix(full, s.t.prefix)}: phase {phase or 'none'}"
+    if schema.metadata(row).get("worktree") == value:
+        return f"worktree {value} on {suffix(full, s.t.prefix)}"
+    s.bd("update", full, "--set-metadata", f"worktree={value}")
+    return f"worktree {value} recorded on {suffix(full, s.t.prefix)}"
 
 
 def next_release(s: Schema, row: dict[str, Any]) -> str:
@@ -616,8 +653,20 @@ def backfill(s: Schema, apply: bool = False, ids: list[str] | None = None) -> Ba
 
 # -- stats
 
-BREAKDOWNS = ("priority", "phase", "kind", "severity", "size", "repo", "area", "tags", "target")
+BREAKDOWNS = ("priority", "phase", "kind", "severity", "size", "repo", "area", "tags", "target", "worktree")
 TAGS = ("needs-owner", "needs-screenshot", "needs-device", "confirmed", "flaky")
+
+
+class Building(Model):
+    """One bead in building or review and where it is worked on."""
+
+    bead: str
+    phase: str
+    assignee: str = ""
+    worktree: str = ""
+
+    def line(self) -> str:
+        return f"  {self.bead:<6} {self.phase:<8} {(self.assignee or '-')[:20]:<20} {self.worktree or '-'}"
 
 
 class Stats(Model):
@@ -629,6 +678,7 @@ class Stats(Model):
     lint_errors: int = 0
     failing: int = 0
     by: dict[str, dict[str, int]] = {}
+    building: list[Building] = []  # with --by worktree: the beads in building and review, with their worktree
     only: str = ""
     as_json: bool = False
 
@@ -641,7 +691,7 @@ class Stats(Model):
         for name, counts in self.by.items():
             cells = "  ".join(f"{k} {n}" for k, n in counts.items()) or "-"
             rows.append(f"{name:<9} {cells}")
-        return [*head, *rows]
+        return [*head, *rows, *(b.line() for b in self.building)]
 
 
 def stats(s: Schema, by: str = "", release: str = "", as_json: bool = False) -> Stats:
@@ -665,6 +715,8 @@ def stats(s: Schema, by: str = "", release: str = "", as_json: bool = False) -> 
         ordered = sorted(tally.items(), key=lambda x: (-x[1], x[0]))
         return dict(ordered[:top] if top else ordered)
 
+    working = [r for r in opened if schema.phase_of(r) in v.worktree_phases]
+
     def group(name: str) -> list[str]:
         return [x for r in opened for x in schema.labels(r) if v.group_of(x) == name]
 
@@ -678,8 +730,11 @@ def stats(s: Schema, by: str = "", release: str = "", as_json: bool = False) -> 
         "area": count(group("area"), 10),
         "tags": {t: n for t in TAGS if (n := sum(1 for r in opened if t in schema.labels(r)))},
         "target": count([schema.metadata(r).get("target") or "unscheduled" for r in opened]),
+        "worktree": count([(schema.metadata(r).get("worktree") or "none").split(":")[0] for r in working]),  # per host
     }
     ctx = s.context(opened)
     errors = [f for r in opened for f in schema.lint(r, v, ctx) if f.level == "error"]
     return Stats(open=len(opened), closed=len(closed), closed_today=sum(1 for t in at if t >= midnight), closed_week=sum(1 for t in at if t >= now - 7 * schema.DAY),
-                 release=release, lint_errors=len(errors), failing=len({f.bead for f in errors}), by={by: breakdown[by]} if by else breakdown, only=by, as_json=as_json)
+                 release=release, lint_errors=len(errors), failing=len({f.bead for f in errors}), by={by: breakdown[by]} if by else breakdown, only=by, as_json=as_json,
+                 building=[Building(bead=suffix(str(r.get("id")), s.t.prefix), phase=schema.phase_of(r) or "", assignee=str(r.get("assignee") or ""),
+                                    worktree=schema.metadata(r).get("worktree", "")) for r in working] if by == "worktree" else [])

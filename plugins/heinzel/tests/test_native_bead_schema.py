@@ -112,8 +112,10 @@ def at(phase, **over):
     """good() moved to PHASE with the fields that phase needs."""
     extra = {"building": {"status": "in_progress", "assignee": "builder-1"}, "review": {"status": "in_progress", "notes": "PR #12 open"},
              "shipped": {"status": "in_progress"}}.get(phase, {})
-    row = good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), f"phase:{phase}"], **extra)
-    return {**row, **over}
+    row = {**good(labels=[*(x for x in good()["labels"] if x != "phase:clarified"), f"phase:{phase}"], **extra), **over}
+    if phase == "building":  # a bead in building names its worktree (rule worktree)
+        row["metadata"] = {"worktree": "mini:/work/heinzel-abc", **row["metadata"]}
+    return row
 
 
 def test_the_ready_entry_criteria_hold_only_at_ready():
@@ -446,3 +448,101 @@ def test_stats_count_open_and_closed_and_break_the_open_ones_down_from_one_read(
     assert invoke(rt, ["work", "stats", "--by", "nope"]).exit_code == 2
     c.on(["bd", "list"], ok("not json"))
     assert invoke(rt, ["work", "stats"]).exit_code == 1
+
+
+# -- the metadata `worktree` (where a bead is built)
+
+TREE = "mini:/work/heinzel-abc"
+
+
+def test_lint_asks_a_building_bead_for_its_worktree_and_flags_a_stale_one():
+    building = at("building")
+    assert rules(building) == []
+    bare = {**building, "metadata": {k: v for k, v in building["metadata"].items() if k != "worktree"}}
+    found = [f for f in schema.lint(bare, V, ctx(bare)) if f.rule == "worktree"]
+    assert [(f.level, f.message) for f in found] == [("error", "phase building without a worktree")] and "worktree=HOST:/PATH" in found[0].fix
+    old = {**bare, "created_at": "2026-11-20T00:00:00Z"}
+    before = schema.Context(now=NOW, releases=schema.Releases.parse(TAGS), rows={old["id"]: old}, cutover=0, prefix=P,
+                            worktree_cutover=schema.stamp("2026-12-01T00:00:00Z") or 0)
+    assert [(f.rule, f.level) for f in schema.lint(old, V, before) if f.rule == "worktree"] == [("worktree", "warn")]
+    stale = good(metadata={**good()["metadata"], "worktree": TREE})
+    warn = [f for f in schema.lint(stale, V, ctx(stale)) if f.rule == "worktree"]
+    assert rules(stale) == [] and [f.level for f in warn] == ["warn"] and warn[0].fix == "sm work set abc worktree=" and "phase clarified" in warn[0].message
+    assert rules(at("review", metadata={**good()["metadata"], "worktree": TREE})) == []  # review keeps it
+    assert rules(at("building", metadata={**good()["metadata"], "worktree": "just-a-dir"})) == ["worktree"]
+    assert "worktree" in schema.RULES and V.worktree_phases == ("building", "review")
+
+
+def test_the_schema_names_worktree_and_set_writes_checks_and_clears_it(tmp_path):
+    raw = tomllib.loads(schema.schema_text())
+    assert "worktree" in raw["metadata"]["keys"] and raw["limits"]["worktree_cutover"]
+    shown = run(tmp_path, world(), ["work", "schema"])
+    assert "worktree  optional <host>:<absolute path>, kept in phase building and review" in shown.stdout and "keys" in shown.stdout
+    c = world([at("building")])
+    assert run(tmp_path, c, ["work", "set", "abc", "worktree=mini:/work/other", *WHO]).exit_code == 0
+    assert "worktree=mini:/work/other" in bd(c, "update")[-1]
+    bad = run(tmp_path, c, ["work", "set", "abc", "worktree=nowhere", *WHO])
+    assert bad.exit_code == 2 and "<host>:<absolute path>" in bad.stderr
+    assert run(tmp_path, c, ["work", "set", "abc", "worktree=", *WHO]).exit_code == 0
+    assert bd(c, "update")[-1][3:5] == ["--unset-metadata", "worktree"]
+    back = run(tmp_path, c, ["work", "set", "abc", "phase=ready", "builder stopped", "--as", "coordinator", "--by", "claude"])
+    update = bd(c, "update")[-1]
+    assert back.exit_code == 0 and "phase:ready" in update and update[update.index("--unset-metadata") + 1] == "worktree"
+
+
+def test_the_phase_moves_set_and_clear_the_worktree(tmp_path, monkeypatch):
+    monkeypatch.setattr(fields.socket, "gethostname", lambda: "mini.local")
+    assert fields.where("/work/x/../heinzel-abc") == "mini:/work/heinzel-abc" and fields.where("/w", host="") == "localhost:/w"
+    ready = at("ready")
+    c = world([ready])
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    assert invoke(rt, ["beads", "tasks", "claim", "abc", "builder-1", "--worktree", str(tmp_path / "wt")]).exit_code == 0
+    assert f"worktree=mini:{(tmp_path / 'wt').resolve()}" in bd(c, "update")[-1]
+    review = at("review", metadata={**good()["metadata"], "worktree": TREE})
+    c = world([review])
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    assert invoke(rt, ["beads", "tasks", "pr", "abc", "12", "merged"]).exit_code == 0
+    merged = bd(c, "update")[-1]
+    assert "phase:shipped" in merged and merged[merged.index("--unset-metadata") + 1] == "worktree"
+    assert invoke(rt, ["beads", "tasks", "pr", "abc", "12", "open"]).exit_code == 0
+    assert "--unset-metadata" not in bd(c, "update")[-1]  # review keeps it
+    assert invoke(rt, ["work", "done", "abc", "live in 0.9.58"]).exit_code == 0
+    assert "--unset-metadata" in bd(c, "update")[-1] and bd(c, "close")
+    c = world([review])
+    assert run(tmp_path, c, ["work", "triage", "abc", "obsolete", "--evidence", "gone", *WHO]).exit_code == 0
+    assert any("--unset-metadata" in call for call in bd(c, "update"))
+    shipped = at("shipped", metadata={**good()["metadata"], "fixed_in": "0.9.58", "worktree": TREE})
+    c = world([shipped])
+    assert run(tmp_path, c, ["work", "verify", "abc", "--still", "--in", "0.9.58", *WHO]).exit_code == 0
+    assert bd(c, "update")[-1].count("--unset-metadata") == 2  # fixed_in and worktree
+
+
+def test_ship_records_the_worktree_on_a_bead_in_building_or_review_only(tmp_path, monkeypatch):
+    from steuermaschine_heinzel.native import ship_driver
+
+    monkeypatch.setattr(fields.socket, "gethostname", lambda: "mini")
+    for phase_name, written in (("building", True), ("review", True), ("ready", False)):
+        c = world([at(phase_name, metadata={**good()["metadata"]})])
+        s = fields.Schema(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")))
+        said = fields.mark_worktree(s, "abc", str(tmp_path))
+        assert bool(bd(c, "update")) == written and (f"worktree=mini:{tmp_path.resolve()}" in bd(c, "update")[-1] if written else "phase ready" in said), phase_name
+    same = at("building", metadata={**good()["metadata"], "worktree": f"mini:{tmp_path.resolve()}"})
+    c = world([same])
+    assert "recorded" not in fields.mark_worktree(fields.Schema(app_runtime(tmp_path, c)), "abc", str(tmp_path)) and not bd(c, "update")
+    rt = app_runtime(tmp_path, world([at("building")]))
+    assert ship_driver.mark_bead(rt, "abc", str(tmp_path), live=False) == [] and ship_driver.mark_bead(rt, "none", str(tmp_path), live=True) == []
+    broken = FakeCommands()
+    broken.on(["bd"], Result(1, "", "no database"))
+    assert "worktree not recorded on abc" in ship_driver.mark_bead(app_runtime(tmp_path, broken), "abc", str(tmp_path), live=True)[0]
+
+
+def test_show_and_stats_display_the_worktree(tmp_path):
+    building = at("building", id=P + "bld")
+    c = world([good(), building])
+    c.on(["bd", "show"], lambda argv: ok([building]) if "--json" in argv else ok(f"{P}bld · title\nmore\n"))
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    assert invoke(rt, ["work", "show", "bld"]).stdout == f"{P}bld · title\nworktree: {TREE}\nmore\n"
+    out = invoke(rt, ["work", "stats", "--by", "worktree"]).stdout.splitlines()
+    assert out[0] == "worktree  mini 1" and out[1].split() == ["bld", "building", "builder-1", TREE]
+    data = json.loads(invoke(rt, ["work", "stats", "--json"]).stdout)
+    assert data["by"]["worktree"] == {"mini": 1} and data["building"] == []

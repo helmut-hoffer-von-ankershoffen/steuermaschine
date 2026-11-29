@@ -34,7 +34,7 @@ class SchemaShown(Model):
 
 
 @native("beads schema", writes=False, help=H(
-    "The bead vocabulary: kinds, label groups, metadata values; --export writes the schema file for other readers.",
+    "The bead vocabulary: kinds, label groups, metadata keys and values; --export writes the schema file for other readers.",
     "Use before filing or correcting a bead, and to give the hz Issues plugin the same vocabulary.",
     "nothing; with --export PATH one file (bead-schema.toml) at PATH.",
     "sm work schema --export plugins/heinzel-issues/bead-schema.toml",
@@ -42,7 +42,8 @@ class SchemaShown(Model):
 def beads_schema(export: str = typer.Option("", "--export", metavar="PATH", help="Write the schema file there.")) -> SchemaShown:
     v = schema.load()
     groups = {name: v.group(name) for name in ("size", "severity", "repo", "area", "trait", "waiting", "phase")}
-    groups |= {"by": v.meta("by"), "via": v.meta("via"), "how": v.how}
+    groups |= {"by": v.meta("by"), "via": v.meta("via"), "how": v.how, "keys": v.meta("keys"),
+               "worktree": [f"optional <host>:<absolute path>, kept in phase {' and '.join(v.worktree_phases)}"]}
     shown = SchemaShown(version=v.version, groups=groups, kinds={k: str(x["type"]) for k, x in v.kinds.items()})
     if export:
         path = Path(export).expanduser()
@@ -94,8 +95,9 @@ def beads_backfill(ids: list[str] | None = typer.Argument(None, metavar="[ID...]
     'sm work set ab12 -- +ui -web +size:s target=0.9.60   |   sm work set ab12 phase=idea "two readings possible"',
     "sm work lint ID",
     "+TAG adds, -TAG removes (put `--` before the changes when one starts with -), key=value sets (key= removes a\n"
-    "metadata key). Keys: priority, title, due, assignee,"
-    "phase and the metadata keys. A kind, size or severity replaces the old one. phase=ready: only the coordinator\n"
+    "metadata key). Keys: priority, title, due, assignee, "
+    "phase and the metadata keys (worktree=HOST:/PATH; a phase outside building and review clears it).\n"
+    "A kind, size or severity replaces the old one. phase=ready: only the coordinator\n"
     "(--as coordinator or SM_AGENT=coordinator), and only when the ready rule passes; building, review and shipped\n"
     "are written by claim and pr; clarified by triage. Anyone may move a bead back."))
 def beads_set(bead: str = ID, items: list[str] = typer.Argument(..., metavar="+TAG|-TAG|KEY=VALUE|WHY...", help="The changes, and the reason last."),
@@ -164,7 +166,8 @@ def beads_verify(bead: str = ID, how: str = typer.Argument("", metavar="HOW", he
     "nothing (read-only: one bd list).",
     "sm work stats --release 0.9.59",
     "sm work lint --summary   (the failing beads)",
-    "--by FIELD shows one breakdown (" + ", ".join(fields.BREAKDOWNS) + "); area shows the top 10. --release X counts only\n"
+    "--by FIELD shows one breakdown (" + ", ".join(fields.BREAKDOWNS) + "); area shows the top 10; worktree counts the beads\n"
+    "in building and review per host and lists each with its assignee and worktree. --release X counts only\n"
     "beads with target=X. --json prints the counts as one JSON object."))
 def beads_stats(by: str = typer.Option("", "--by", metavar="FIELD", help="Only this breakdown."),
                 release: str = typer.Option("", "--release", metavar="X", help="Only beads with target=X."),

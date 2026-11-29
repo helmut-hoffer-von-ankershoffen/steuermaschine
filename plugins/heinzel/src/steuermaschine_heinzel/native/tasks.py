@@ -90,12 +90,14 @@ def beads_tasks_note(bead: str = ID, text: str = typer.Argument(..., metavar="TE
 @native("beads tasks claim", writes=True, replaces=("hz-tasks",), help=H(
     "Give a bead to an agent: status in progress, assignee, optionally a deadline.",
     "Use when an agent starts on a bead.",
-    "sets phase building, status and assignee of the bead; with --due its due_at (bd update; old due-* labels are removed).",
-    "sm beads tasks claim ligy details-builder --due 10:30",
+    "sets phase building, status and assignee of the bead; with --worktree its metadata worktree (<host>:<path>); with --due its\n"
+    "due_at (bd update; old due-* labels are removed).",
+    "sm beads tasks claim ligy details-builder --worktree ~/Code/heinzel-details --due 10:30",
     "sm beads agents add BEAD PR AGENT_ID MODEL"))
 def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="AGENT", help="The agent that works on it."),
-                      due: str | None = typer.Option(None, "--due", metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM.")) -> beads.TaskDone:
-    return beads.Tracker(runtime()).claim(bead, agent, due)
+                      due: str | None = typer.Option(None, "--due", metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM."),
+                      worktree: str = typer.Option("", "--worktree", metavar="PATH", help="The builder's worktree on this machine.")) -> beads.TaskDone:
+    return beads.Tracker(runtime()).claim(bead, agent, due, worktree)
 
 
 @native("beads tasks due-set", writes=True, replaces=("hz-tasks",), help=H(
@@ -112,7 +114,7 @@ def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar=
     "Note a pull request on its bead.",
     "Use when a pull request is opened, merged or closed for a bead.",
     "appends one note `PR #N STATE` to the bead (bd update --append-notes); open: phase review; merged: phase shipped\n"
-    "and fixed_in (the target when it is not out yet, else the next release).",
+    "and fixed_in (the target when it is not out yet, else the next release), and the worktree cleared.",
     "sm beads tasks pr ligy 796 merged",
     "sm beads stamp ID --merged PR   (after the merge)"))
 def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR", help="The pull request number."),
@@ -123,7 +125,7 @@ def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR
 @native("beads tasks done", writes=True, replaces=("hz-tasks",), help=H(
     "Close a bead with its evidence.",
     "Use after the bead's behaviour was verified live, never before; `sm beads sweep` shows the evidence.",
-    "removes the phase label and CLOSES the bead with the reason (bd update, bd close --force).",
+    "removes the phase label and the worktree, and CLOSES the bead with the reason (bd update, bd close --force).",
     'sm beads tasks done ligy "live in 0.9.40: details open on first tap (screenshot in the bead)"',
     "sm beads sweep --prs N",
     "The id must name exactly one bead: the tracker matches partial ids, so it is resolved with bd show first and\n"
@@ -155,9 +157,9 @@ def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]
 
 
 @native("beads tasks show", writes=False, replaces=("hz-tasks",), help=H(
-    "One bead in full (capped at 1800 characters).",
+    "One bead in full (capped at 1800 characters), with its worktree (<host>:<path>) when one is set.",
     "Use before working on, noting or closing a bead.",
-    "nothing (read-only).",
+    "nothing (read-only: bd show, as text and as JSON).",
     "sm beads tasks show ligy",
     "sm beads tasks note ID TEXT"))
 def beads_tasks_show(bead: str = ID) -> beads.TaskShown:

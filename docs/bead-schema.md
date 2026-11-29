@@ -172,7 +172,7 @@ filer still states `-p`. A gap of two or more is a lint warning, answered in the
 
 ### 2.4 Metadata
 
-Nine keys, each one value. Versions are `0.9.58`, with a build `0.9.58+37`, or `main@<sha7>` before a release.
+Nine keys and one optional key (`worktree`), each one value. Versions are `0.9.58`, with a build `0.9.58+37`, or `main@<sha7>` before a release.
 
 | Key | Question it answers | Values | Written by |
 | --- | --- | --- | --- |
@@ -185,6 +185,12 @@ Nine keys, each one value. Versions are `0.9.58`, with a build `0.9.58+37`, or `
 | `fixed_in` | Which release contains the change | one version | `sm` at merge |
 | `verified_in` | Where the fix or feature was seen working after release | one version, not before `fixed_in` | `sm work verify` |
 | `inferred` | Which fields the backfill or the hz form guessed | comma list of field names, or `incomplete` (4.3) | backfill, plugin; shortened as a checker confirms |
+| `worktree` | Where the bead is being worked on: machine and directory | `<host>:<absolute path>`, host the short hostname (`mini:/Users/me/Code/heinzel-logo`); only in phase `building` and `review` | `sm work brief TOPIC BRANCH --bead ID`, `sm beads tasks claim ID AGENT --worktree PATH`, `sm ship WORKTREE --live` (bead in `building` or `review`), by hand `sm work set ID worktree=HOST:/PATH`; cleared by every move out of `building`/`review` (merged -> `shipped`, a move back, verify, done, a closing triage) |
+
+`worktree` never goes stale: only the two phases in which somebody works on the bead keep it (`worktree_phases`
+in the vocabulary), and each command that moves the bead elsewhere unsets it in the same `bd update`.
+`sm work show ID` prints it as the second line; `sm work stats --by worktree` counts the beads in `building` and
+`review` per host and lists each with its assignee and worktree.
 
 Affected versions are computed, not stored: every release from `found_in` up to, not including, `fixed_in`.
 
@@ -197,7 +203,7 @@ The phase says what has to happen next. It is the only workflow state anyone set
 | `idea` | Filed, complete, not yet checked; may be ambiguous | everything `sm work add` requires (2.7) | `sm work add`, always | open |
 | `clarified` | One reading only, still valid in the current release | a checker's `Triage` comment with evidence; no open duplicate | `sm work triage` (anyone but the filer) | open |
 | `ready` | A builder can start without asking anyone | acceptance criteria (where the kind needs them); bug: `confirmed`; no waiting tag; no open blocker | **coordinator only**: `sm work set ID phase=ready` | open |
-| `building` | Somebody is on it | assignee | `sm work brief` | in_progress |
+| `building` | Somebody is on it | assignee, `worktree` | `sm work brief` | in_progress |
 | `review` | A PR is open | `PR #N open` in notes | `sm` when the PR opens | in_progress |
 | `shipped` | Merged; waits for the release and the live check | `fixed_in` | `sm` at merge | in_progress |
 
@@ -290,6 +296,9 @@ dependencies, parent and `comment_count`; verified) and the vocabulary file. Out
 13. **epic**: `size:xl` only on epics; an epic has children; nothing else has.
 14. **stale** (warning): a waiting tag over 14 days; `review` over 3 days; `shipped` more than 2 days after its
     release went live; `inferred` not empty; priority and severity two or more apart.
+15. **worktree**: a bead in `building` has `worktree` (error; a warning for a bead created before
+    `worktree_cutover` in the vocabulary's limits); a `worktree` is `<host>:<absolute path>` (error); a `worktree`
+    on a bead outside `building` and `review` is a warning, fixed with `sm work set ID worktree=`.
 
 That only the coordinator set `phase:ready`, and that the filer did not triage their own bead, is enforced by the
 command at write time; lint cannot see it.
@@ -480,6 +489,7 @@ judgment: kind for plain tasks, severity, missing descriptions (191), size where
 | Everything Codex filed | `bd list --metadata-field by=codex` |
 | Planned for a release | `bd list --metadata-field target=0.9.59` |
 | Bugs seen in a version | `bd list -l bug --metadata-field found_in=0.9.58` |
+| Where each bead in work is built | `sm work stats --by worktree` |
 | Counts per tag | `bd count --by-label` |
 
 ## 9. Decisions

@@ -25,6 +25,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 
 from ..coord_lib.base import child_env, setting, tracker_dir
+from . import schema
 
 
 class TaskDone(Model):
@@ -156,11 +157,11 @@ class Tracker:
     def note(self, bead: str, text: str) -> TaskDone:
         return TaskDone(action="note", bead=bead, output=self.last("bd", "update", self.exact(bead), "--append-notes", f"{self.stamp()} {text}"))
 
-    def claim(self, bead: str, agent: str, due: str | None = None) -> TaskDone:
+    def claim(self, bead: str, agent: str, due: str | None = None, worktree: str = "") -> TaskDone:
         from . import fields
 
         full = self.exact(bead)
-        out = fields.move(fields.Schema(self.rt), full, "building", ["--assignee", agent])
+        out = fields.move(fields.Schema(self.rt), full, "building", ["--assignee", agent], worktree=worktree)
         if due:
             self.setdue(full, due)
         return TaskDone(action="claim", bead=bead, output=out)
@@ -207,8 +208,9 @@ class Tracker:
         found = json.loads(self.run("bd", "show", full, "--json"))
         row = ((found if isinstance(found, list) else [found]) or [{}])[0]
         phases = [str(x) for x in (row.get("labels") or []) if str(x).startswith("phase:")] if isinstance(row, dict) else []
-        if phases:
-            self.run("bd", "update", full, *[a for x in phases for a in ("--remove-label", x)])
+        tree = ["--unset-metadata", "worktree"] if isinstance(row, dict) and schema.metadata(row).get("worktree") else []  # a closed bead is worked on nowhere
+        if phases or tree:
+            self.run("bd", "update", full, *[a for x in phases for a in ("--remove-label", x)], *tree)
         return TaskDone(action="done", bead=bead, output=self.last("bd", "close", full, "--force", "--reason", evidence))
 
     # -- reads
@@ -223,4 +225,16 @@ class Tracker:
         return TaskList(rows=[self.row(i) for i in found[:60]], view=status)
 
     def show(self, bead: str) -> TaskShown:
-        return TaskShown(bead=bead, text=self.run("bd", "show", self.bid(bead))[:1800])
+        """bd's own view; a bead with a metadata `worktree` gets it as the second line (bd show does not print metadata)."""
+        full = self.bid(bead)
+        text = self.run("bd", "show", full)
+        try:
+            found = json.loads(self.run("bd", "show", full, "--json"))
+            row = (found if isinstance(found, list) else [found])[0]
+            tree = schema.metadata(row).get("worktree", "") if isinstance(row, dict) else ""
+        except (ValueError, IndexError, Refuse):
+            tree = ""
+        if tree:
+            first, _, rest = text.partition("\n")
+            text = f"{first}\nworktree: {tree}" + (f"\n{rest}" if rest else "")
+        return TaskShown(bead=bead, text=text[:1800])
