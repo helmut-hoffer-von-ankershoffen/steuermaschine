@@ -1535,6 +1535,35 @@ def record_asks(now: float) -> None:
         log(f"ask alarm failed: {error!r}")
 
 
+STALE_EVERY = 1800  # seconds between two reads of the open pull requests for the STALE alarm
+STALE_TIMEOUT = 10.0  # seconds one GitHub read of the STALE alarm may take
+_stale_read = 0.0
+
+
+def record_stale(now: float) -> None:
+    """The combined STALE alarm for old pull requests without green CI, at most every STALE_EVERY seconds; a failure is
+    logged, never stops merges."""
+    global _stale_read
+    if now - _stale_read < STALE_EVERY:
+        return
+    _stale_read = now
+    try:
+        import importlib
+
+        from steuermaschine.github import Gh
+        from steuermaschine.native import runtime
+
+        # by name, as the ask alarm: an import statement would put the alarm code into the review digest of every queue writer
+        stale = importlib.import_module("steuermaschine_heinzel.native.alarm_lib.stale")
+        prtable = importlib.import_module("steuermaschine_heinzel.native.status_lib.prtable")
+        rt = runtime()
+        repo = str(rt.settings.get("repo") or "")
+        gh = Gh(rt.providers.commands, repo=repo, timeout=STALE_TIMEOUT, clock=rt.providers.clock)
+        stale.record(gh, rt.providers.store, repo.split("/")[0], list(rt.settings.get("status_pr_repos") or prtable.DEFAULT_REPOS), now)
+    except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
+        log(f"stale alarm failed: {error!r}")
+
+
 def tick(now: float | None = None) -> None:
     """Run one tick under the runner's queue lock: main's known-flake rerun, the owner asks, then GitHub auto-merge on
     every queued PR and the auto-revert of a red main (auto_arm.py; owner decision 2026-11-22)."""
@@ -1547,6 +1576,7 @@ def tick(now: float | None = None) -> None:
         log(f"main-rerun failed: {error!r}")
     record_asks(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    record_stale(now)  # after the merges: a slow GitHub read never delays them
 
 
 def train_tick(now: float | None = None) -> None:
