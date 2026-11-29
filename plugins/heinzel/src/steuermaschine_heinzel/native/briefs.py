@@ -22,7 +22,7 @@ __all__ = ["BriefSettings"]
     "Create a builder's worktree on a new branch from origin/main and print the exact prompt; with only a BEAD, print a generated brief.",
     "Use when a ready bead gets a builder; check `sm beads refill` first, and never brief the same topic twice.",
     "fetches origin/main and adds a git worktree and branch on this machine; with --bead the bead's phase building,\n"
-    "status and assignee builder-TOPIC (bd update); with --force one line in the journal.",
+    "status, assignee builder-TOPIC and worktree <host>:<path> (bd update); with --force one line in the journal.",
     'sm beads brief logo feat/logo --task "Bigger logo in the header. Done = a PR with a screenshot." --bead ab12   |   sm beads brief ab12',
     "start the builder with the printed prompt; later `sm beads tasks pr BEAD PR`.",
     "`sm work brief BEAD` (one argument) creates nothing: it prints the brief generated from the bead: task,\n"
@@ -59,7 +59,7 @@ def beads_brief(topic: str = typer.Argument(..., metavar="TOPIC|BEAD", help="Sho
         from .tasks_lib import fields
 
         s = fields.Schema(runtime())
-        fields.move(s, bead, "building", ["--assignee", f"builder-{topic}"])  # the bead schema: brief writes phase, status and assignee
+        fields.move(s, bead, "building", ["--assignee", f"builder-{topic}"], worktree=made.worktree)  # the bead schema: brief writes phase, status, assignee, worktree
     return made
 
 

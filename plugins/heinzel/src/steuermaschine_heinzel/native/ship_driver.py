@@ -138,6 +138,19 @@ def queue_pr(number: str, live: bool, reason: str | None) -> ShipResult:
                       next=f"sm why {number}", lines=[*done.lines, *done.errors])
 
 
+def mark_bead(rt: Any, bead: str, worktree: str, live: bool) -> list[str]:
+    """Name WORKTREE on the shipped bead (metadata `worktree`, docs/bead-schema.md 2.4): with --live and a bead only.
+    Never stops a ship: a tracker that cannot be read or written is one line of the output."""
+    if not live or not bead or bead == "none":
+        return []
+    from .tasks_lib import fields
+
+    try:
+        return [f"BEAD     {fields.mark_worktree(fields.Schema(rt), bead, worktree)}"]
+    except Refuse as exc:
+        return [f"BEAD     worktree not recorded on {bead}: {exc}"]
+
+
 def other_repo(rt: Any, worktree: str) -> str | None:
     """The `owner/name` of the worktree's origin when it is not the core repository, else None (also when unreadable)."""
 
@@ -160,6 +173,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     title, bead = plan.inputs.get("title", ""), plan.inputs.get("bead", "none")
     if not title:
         raise Refuse("no title: the commit subjects of the branch could not be read", f"sm ship {worktree} --set title=\"type(scope): title\"", code=2)
+    gallery += mark_bead(rt, bead, worktree, live)
     if plugins:
         gallery += gallery_sync.into_head(rt, where)  # a fresh gallery in the shipped commit, or a refusal naming the command
     done = head.head_pr(bead=bead, title=title, body_file=Path(given["body"]) if given.get("body") else None,
@@ -184,7 +198,8 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "heinzel-management); a branch behind origin/main gets main merged in by sm (subject \"chore: merge origin/main\"; a conflict is\n"
     "aborted and named); the bead comes from --set bead, a `Bead:` trailer of a commit, or a bead id in the branch name, else `none`;\n"
     "the title from --set title or the newest conventional commit subject. What cannot be found is ONE refusal naming the exact\n"
-    "--set, before any check. DERIVED in the output says what was found. A plugins worktree first gets every stale screenshot\n"
+    "--set, before any check. With --live a bead in building or review gets the metadata worktree (<host>:<path>) of WORKTREE.\n"
+    "DERIVED in the output says what was found. A plugins worktree first gets every stale screenshot\n"
     "gallery regenerated (deterministic capture, no agent) and the regenerated files into the head commit (amended while unpushed,\n"
     "else one docs(screenshots) commit); a gallery that cannot be regenerated refuses, naming the exact command.\n"
     "The queue loop arms GitHub auto-merge (squash, pinned to the guarded head; off during a Core release freeze) only when the train's checks, the\n"
@@ -216,6 +231,8 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     pl = pipeline()
     _given(rt.providers.store, pl, "", set_)  # refuses a --set of a name the pipeline does not take, before anything is touched
     plan = prepare.prepare(rt.providers.commands, worktree, given, configured=core_repo(), live=live)  # main merged when behind; repository, bead, title found; ONE refusal, before the check
+    for line in mark_bead(rt, str(plan.inputs.get("bead", "none")), worktree, live):
+        rt.say(line)
     subject = identify(rt.providers, rt.settings, worktree)  # after the merge: the head of this run
     store = rt.providers.store
     kept = _given(store, pl, subject.key, set_)

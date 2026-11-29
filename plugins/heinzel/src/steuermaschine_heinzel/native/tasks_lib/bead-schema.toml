@@ -92,8 +92,11 @@ shipped = "in_progress"
 by = ["human", "claude", "codex", "heinzel", "script"]
 via = ["owner", "hz-issues", "work", "review", "sweep", "ci"]
 versions = ["found_in", "confirmed_in", "target", "fixed_in", "verified_in"]
-keys = ["schema", "by", "via", "source", "found_in", "confirmed_in", "target", "fixed_in", "verified_in", "inferred"]
+keys = ["schema", "by", "via", "source", "found_in", "confirmed_in", "target", "fixed_in", "verified_in", "inferred", "worktree"]
 source_optional_via = ["hz-issues"]
+# Optional `worktree` = `<host>:<absolute path>` (short hostname): where the bead is being built. Written by brief, claim
+# --worktree and ship; cleared when the bead leaves the phases below, so it never goes stale.
+worktree_phases = ["building", "review"]
 
 # How a bug is confirmed or a fix verified, strongest first.
 [confirm]
@@ -121,6 +124,8 @@ waiting_days = 14
 review_days = 3
 shipped_days = 2
 owner_due_days = 3
+# A bead in phase building created before this has no `worktree` yet: a warning, not an error.
+worktree_cutover = "2026-12-01T00:00:00Z"
 
 # Backfill (section 6): old labels to new ones, labels whose fact moved elsewhere, and the title prefix map.
 [renames]
