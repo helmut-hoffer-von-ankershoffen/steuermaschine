@@ -1535,6 +1535,25 @@ def record_asks(now: float) -> None:
         log(f"ask alarm failed: {error!r}")
 
 
+def record_beadlint(now: float) -> None:
+    """The net under the bead schema (`alarm_lib/beadlint.py`): lint and repair the beads created since the setting
+    alarm_lint_since, one ALERT per bead still failing. Reads bd only when it was touched; a failure is logged, never
+    stops merges."""
+    try:
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        # by name, as the ask alarm: an import statement would put the lint code into the review digest of every queue writer
+        beadlint = importlib.import_module("steuermaschine_heinzel.native.alarm_lib.beadlint")
+        rt = runtime()
+        done = beadlint.record(rt, now, str(rt.settings.get("alarm_lint_since") or beadlint.SINCE))
+        for line in (done or {}).get("fixed", []):
+            log(f"bead lint fixed {line}")
+    except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
+        log(f"bead lint alarm failed: {error!r}")
+
+
 STALE_EVERY = 1800  # seconds between two reads of the open pull requests for the STALE alarm
 STALE_TIMEOUT = 10.0  # seconds one GitHub read of the STALE alarm may take
 _stale_read = 0.0
@@ -1575,6 +1594,7 @@ def tick(now: float | None = None) -> None:
     except Exception as error:
         log(f"main-rerun failed: {error!r}")
     record_asks(now)
+    record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     record_stale(now)  # after the merges: a slow GitHub read never delays them
 

@@ -26,6 +26,7 @@ RULES = ("schema", "title", "labels", "kind", "priority", "phase", "origin", "ve
          "unclear", "epic", "stale")
 LATER = ("ready", "building", "review", "shipped")  # the phases from `ready` on (rule 10)
 CHECKED = ("clarified", *LATER)  # the phases from `clarified` on (rule 11)
+PARKED = ("deferred", "pinned")  # statuses that keep any phase: put on ice, or a standing bead that is never closed
 DAY = 86400.0
 
 
@@ -308,7 +309,7 @@ def _phase(row: dict[str, Any], m: dict[str, str], phase: str, v: Vocab, say: An
     if phase not in v.phases:
         return
     status, want = row.get("status"), v.phases[phase]
-    if status not in (want, "deferred") and not (status == "blocked" and want == "open"):
+    if status not in (want, *PARKED) and not (status == "blocked" and want == "open"):
         say("phase", f"status {status}, phase {phase} implies {want}", f"sm work lint {row.get('id', '')!s} --fix")
     if phase == "building" and not row.get("assignee"):
         say("phase", "phase building without an assignee", "sm work brief ...")
