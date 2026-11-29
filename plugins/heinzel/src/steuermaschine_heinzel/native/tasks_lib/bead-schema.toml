@@ -142,6 +142,7 @@ improvement = "feature"
 research = "spike"
 
 [backfill]
+issues_via = "hz-issues"  # the `via` of a bead with the Issues label
 kind_labels = ["bug", "feature", "improvement", "refactor", "test", "documentation", "docs", "chore", "decision", "research"]
 owner_labels = ["owner-report", "owner-ask", "owner", "owner-decision"]
 review_labels = ["review-followup"]

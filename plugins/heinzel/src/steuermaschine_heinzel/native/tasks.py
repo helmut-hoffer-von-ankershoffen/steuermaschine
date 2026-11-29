@@ -56,7 +56,7 @@ def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="One 
                     accept: list[str] | None = typer.Option(None, "--accept", metavar="TEXT", help="One acceptance criterion (repeat)."),
                     found_in: str = typer.Option("", "--found-in", metavar="V", help="The version it refers to; `main` for origin/main."),
                     target: str = typer.Option("", "--target", metavar="V", help="The release it is planned for."),
-                    via: str = typer.Option("", "--via", metavar="CHANNEL", help="owner, hz-issues, work, review, sweep, ci."),
+                    via: str = typer.Option("", "--via", metavar="CHANNEL", help="The channel it came in through (sm work schema: via)."),
                     source: str = typer.Option("", "--source", metavar="REF", help="Where a reader opens the origin."),
                     from_bead: str = typer.Option("", "--from", metavar="ID", help="Found while working on this bead."),
                     parent: str = typer.Option("", "--parent", metavar="ID", help="The epic."),

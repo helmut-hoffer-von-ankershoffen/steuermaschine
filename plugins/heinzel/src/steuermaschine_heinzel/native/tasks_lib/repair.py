@@ -216,7 +216,7 @@ def _via(labs: list[str], description: str, v: Vocab) -> str | None:
     b = v.raw["backfill"]
     if any(x in labs for x in b["owner_labels"]) or description.lstrip().startswith("Owner"):
         return "owner"
-    for names, via in ((["heinzel-issues", v.issues_label], "hz-issues"), (["flaky"], "ci"), (b["review_labels"], "review"), (b["sweep_labels"], "sweep")):
+    for names, via in ((["heinzel-issues", v.issues_label], str(b["issues_via"])), (["flaky"], "ci"), (b["review_labels"], "review"), (b["sweep_labels"], "sweep")):
         if any(x in labs for x in names):
             return via
     return None

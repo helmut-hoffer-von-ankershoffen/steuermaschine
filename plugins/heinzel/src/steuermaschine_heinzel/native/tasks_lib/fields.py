@@ -11,7 +11,6 @@ named `coordinator` may set `phase=ready`.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import time
@@ -41,7 +40,11 @@ class Who:
 
 
 def who(by: str = "", agent: str = "", env: dict[str, str] | None = None, tty: bool | None = None) -> Who:
-    env = dict(os.environ) if env is None else env
+    if env is None:
+        from ...environment import Host
+
+        host = Host()
+        env = {k: v for k, v in (("CLAUDECODE", host.claudecode), ("SM_AGENT", host.sm_agent)) if v}
     tty = sys.stdin.isatty() if tty is None else tty
     if not by:
         by = "claude" if env.get("CLAUDECODE") else "human" if tty else ""
@@ -326,7 +329,7 @@ def _phase(s: Schema, row: dict[str, Any], to: str, patch: repair.Patch, verdict
     now = schema.phase_of(row) or ""
     back = bool(now) and now in ORDER and ORDER.index(to) < ORDER.index(now)
     if to in ("building", "review", "shipped") and not allow_late and not back:
-        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm work claim | sm work pr", code=USAGE)
+        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm beads tasks claim | sm beads tasks pr", code=USAGE)
     if to == "clarified" and not back and not allow_late:
         raise Refuse("phase clarified comes with a Triage verdict", "sm work triage ID valid --evidence E", code=USAGE)
     if to == "ready":
