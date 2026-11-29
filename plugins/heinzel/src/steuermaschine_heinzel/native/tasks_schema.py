@@ -91,9 +91,10 @@ def beads_backfill(ids: list[str] | None = typer.Argument(None, metavar="[ID...]
     "Change labels, metadata and native fields of a bead through the schema's rules.",
     "Use for every correction of a bead; a move back, a waiting tag or a priority far from the severity needs WHY.",
     "one bd update; with WHY one `Triage` comment.",
-    'sm work set ab12 +ui -web size=s target=0.9.60   |   sm work set ab12 phase=idea "two readings possible"',
+    'sm work set ab12 -- +ui -web +size:s target=0.9.60   |   sm work set ab12 phase=idea "two readings possible"',
     "sm work lint ID",
-    "+TAG adds, -TAG removes, key=value sets (key= removes a metadata key). Keys: priority, title, due, assignee,\n"
+    "+TAG adds, -TAG removes (put `--` before the changes when one starts with -), key=value sets (key= removes a\n"
+    "metadata key). Keys: priority, title, due, assignee,"
     "phase and the metadata keys. A kind, size or severity replaces the old one. phase=ready: only the coordinator\n"
     "(--as coordinator or SM_AGENT=coordinator), and only when the ready rule passes; building, review and shipped\n"
     "are written by claim and pr; clarified by triage. Anyone may move a bead back."))
@@ -107,7 +108,7 @@ def beads_set(bead: str = ID, items: list[str] = typer.Argument(..., metavar="+T
     "Use at the end of every check of a bead (docs/bead-schema.md section 5); never on a bead you filed.",
     "one bd update and one comment; valid: phase clarified; ask: needs-owner and due_at; fixed in, duplicate of,\n"
     "not a bug, obsolete, too vague: CLOSES the bead.",
-    'sm work triage ab12 valid --evidence "core@1a2b3c4 web/src/Pane.tsx:88" --remains "nothing" size=s +ui',
+    'sm work triage ab12 valid --evidence "core@1a2b3c4 web/src/Pane.tsx:88" --remains "nothing" -- +size:s +ui -web',
     "sm work lint ID (prints nothing when it is complete)",
     "VERDICT: valid | fixed in V | duplicate of ID | not a bug | obsolete | too vague | ask: QUESTION (options ranked).\n"
     "The set arguments are those of `sm work set`; the names they set leave `inferred`. End --remains with\n"

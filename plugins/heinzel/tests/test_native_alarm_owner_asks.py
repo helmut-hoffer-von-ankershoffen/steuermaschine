@@ -109,3 +109,13 @@ def test_without_a_recorded_baseline_the_creation_time_decides():
     assert asks.counts(beads, NOW) == (2, 1)
     assert asks.counts(beads, NOW, {"at": NOW + 1, "ids": []}) == (2, 1)  # recorded after the ack: not the baseline
     assert asks.counts(beads, NOW, {"at": NOW - 1, "ids": ["t-old", "t-new"]}) == (2, 0)
+
+
+def test_beads_with_via_owner_count_too_and_each_bead_once(tmp_path):
+    """The bead schema moves the owner-ask label to the metadata via=owner: both queries count, a bead in both once."""
+    rt, commands = runtime(tmp_path, [])
+    labelled, moved = bead("labelled", NOW - 100), {**bead("moved", NOW - 50), "labels": [], "metadata": {"via": "owner"}}
+    commands.on(["bd", "list"], lambda argv: Result(0, json.dumps([labelled, moved] if "--metadata-field" in argv else [labelled])))
+    out = invoke(rt, ["alarm", "asks"])
+    assert out.exit_code == 0 and "2 open owner-ask/heinzel-issues beads" in out.stdout, out
+    assert any(a[:2] == ["bd", "list"] and "via=owner" in a for a in commands.calls)
