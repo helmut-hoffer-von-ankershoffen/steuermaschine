@@ -156,3 +156,17 @@ def beads_verify(bead: str = ID, how: str = typer.Argument("", metavar="HOW", he
     if not still and not (how and ref):
         raise Refuse("give HOW and REF (or --still)", "sm work verify ID repro REF --in VERSION", code=USAGE)
     return fields.verify(fields.Schema(runtime(), by, as_agent), bead, how, ref, version, still)
+
+
+@native("beads stats", writes=False, help=H(
+    "Bead counts: open and closed (today, this week), open beads by priority, phase, kind, severity, size, repo, area, tags, target; lint errors.",
+    "Use when the owner asks how the work list stands, or before planning a release (--release).",
+    "nothing (read-only: one bd list).",
+    "sm work stats --release 0.9.59",
+    "sm work lint --summary   (the failing beads)",
+    "--by FIELD shows one breakdown (" + ", ".join(fields.BREAKDOWNS) + "); area shows the top 10. --release X counts only\n"
+    "beads with target=X. --json prints the counts as one JSON object."))
+def beads_stats(by: str = typer.Option("", "--by", metavar="FIELD", help="Only this breakdown."),
+                release: str = typer.Option("", "--release", metavar="X", help="Only beads with target=X."),
+                as_json: bool = typer.Option(False, "--json", help="One JSON object.")) -> fields.Stats:
+    return fields.stats(fields.Schema(runtime()), by, release, as_json)

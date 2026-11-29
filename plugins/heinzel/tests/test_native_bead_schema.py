@@ -371,3 +371,24 @@ def test_backfill_reads_prefixes_versions_notes_and_comments():
     assert {"plugin", "needs-device"} <= set(seen.add)
     assert fill(description="see https://github.com/o/r/pull/12 and #13").meta["source"] == "https://github.com/o/r/pull/12"
     assert fill(description=f"after {P}abc").meta["source"] == f"{P}abc"
+
+
+def test_stats_count_open_and_closed_and_break_the_open_ones_down_from_one_read(tmp_path):
+    shipped = good(id=P + "s", labels=phase("shipped"), status="in_progress", priority=1, metadata={**good()["metadata"], "target": "0.9.59", "fixed_in": "0.9.59"})
+    loose = {"id": P + "l", "title": "x", "status": "open", "priority": 3, "labels": ["flaky", "needs-owner"]}
+    rows = [good(), shipped, loose, {"id": P + "c1", "status": "closed", "closed_at": "2027-01-15T07:00:00Z"},
+            {"id": P + "c2", "status": "closed", "closed_at": "2027-01-10T07:00:00Z"}, {"id": P + "c3", "status": "closed", "closed_at": "2026-12-01T07:00:00Z"}]
+    c = world(rows)
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    done = invoke(rt, ["work", "stats"])
+    assert done.exit_code == 0 and done.stdout.splitlines()[0] == "beads: 3 open, 3 closed (1 today, 2 this week)"
+    assert [c_ for c_ in c.calls if c_[0] == "bd"] == [["bd", "list", "--all", "--json", "--limit", "0"]] and not bd(c, "update")
+    data = json.loads(invoke(rt, ["work", "stats", "--json"]).stdout)
+    assert data["by"]["priority"] == {"P1": 1, "P2": 1, "P3": 1} and data["by"]["phase"] == {"clarified": 1, "none": 1, "shipped": 1}
+    assert data["by"]["severity"] == {"sev:minor": 2} and data["by"]["tags"] == {"needs-owner": 1, "confirmed": 2, "flaky": 1}
+    assert data["by"]["target"] == {"unscheduled": 2, "0.9.59": 1} and data["failing"] == 1 and data["lint_errors"] >= 3
+    one = invoke(rt, ["work", "stats", "--by", "kind", "--release", "0.9.59"])
+    assert one.stdout == "kind      bug 1\n"
+    assert invoke(rt, ["work", "stats", "--by", "nope"]).exit_code == 2
+    c.on(["bd", "list"], ok("not json"))
+    assert invoke(rt, ["work", "stats"]).exit_code == 1

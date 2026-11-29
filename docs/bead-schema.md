@@ -13,6 +13,8 @@ Implementation notes (where the code differs from or adds to the design below)
 - `sm work done` removes the phase and closes; it does not run the rules yet (most open beads fail them until the
   sweep), nor does `sm work brief` refuse a bead that is not `ready` (section 7 step 6).
 - The cut-over is `limits.cutover` in the vocabulary file.
+- `sm work stats [--by FIELD] [--release X] [--json]` counts open and closed beads, the open ones by priority, phase,
+  kind, severity, size, repo, area (top 10), tags and target, and the lint errors, from one `bd list --all`.
 
 
 Changelog

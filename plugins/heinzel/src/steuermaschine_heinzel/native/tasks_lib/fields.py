@@ -586,3 +586,79 @@ def backfill(s: Schema, apply: bool = False, ids: list[str] | None = None) -> Ba
         if apply:
             s.bd(*patch.args(row)[1:])
     return Backfill(applied=apply, beads=len(rows), changed=changed, counts=counts, samples=samples)
+
+
+# -- stats
+
+BREAKDOWNS = ("priority", "phase", "kind", "severity", "size", "repo", "area", "tags", "target")
+TAGS = ("needs-owner", "needs-screenshot", "needs-device", "confirmed", "flaky")
+
+
+class Stats(Model):
+    open: int = 0
+    closed: int = 0
+    closed_today: int = 0
+    closed_week: int = 0
+    release: str = ""
+    lint_errors: int = 0
+    failing: int = 0
+    by: dict[str, dict[str, int]] = {}
+    only: str = ""
+    as_json: bool = False
+
+    def render(self) -> list[str]:
+        if self.as_json:
+            return [json.dumps(self.model_dump(exclude={"as_json"}), sort_keys=True)]
+        head = [f"beads{' for ' + self.release if self.release else ''}: {self.open} open, {self.closed} closed ({self.closed_today} today, {self.closed_week} this week)",
+                f"lint: {self.lint_errors} errors on {self.failing} of {self.open} open beads"] if not self.only else []
+        rows = []
+        for name, counts in self.by.items():
+            cells = "  ".join(f"{k} {n}" for k, n in counts.items()) or "-"
+            rows.append(f"{name:<9} {cells}")
+        return [*head, *rows]
+
+
+def stats(s: Schema, by: str = "", release: str = "", as_json: bool = False) -> Stats:
+    """Counts of the beads from one `bd list --all` read: open and closed, and the open ones by field."""
+    if by and by not in BREAKDOWNS:
+        raise Refuse(f"--by is one of {', '.join(BREAKDOWNS)}", "sm work stats --by phase", code=USAGE)
+    v, now = s.v, s.t.clock.now()
+    out = s.t.run("bd", "list", "--all", "--json", "--limit", "0")
+    try:
+        found = json.loads(out)
+    except ValueError:
+        raise Refuse("the tracker's bead list is not JSON", "sm work list all") from None
+    rows = [r for r in (found if isinstance(found, list) else found.get("issues", [])) if isinstance(r, dict)]
+    if release:
+        rows = [r for r in rows if schema.metadata(r).get("target") == release]
+    opened = [r for r in rows if r.get("status") != "closed"]
+    closed = [r for r in rows if r.get("status") == "closed"]
+    day = time.localtime(now)
+    midnight = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
+    at = [schema.stamp(r.get("closed_at")) or 0 for r in closed]
+
+    def count(values: list[str], top: int = 0) -> dict[str, int]:
+        tally: dict[str, int] = {}
+        for value in values:
+            tally[value] = tally.get(value, 0) + 1
+        ordered = sorted(tally.items(), key=lambda x: (-x[1], x[0]))
+        return dict(ordered[:top] if top else ordered)
+
+    def group(name: str) -> list[str]:
+        return [x for r in opened for x in schema.labels(r) if v.group_of(x) == name]
+
+    breakdown = {
+        "priority": count([f"P{r.get('priority')}" for r in opened]),
+        "phase": count([schema.phase_of(r) or "none" for r in opened]),
+        "kind": count([schema.kind_of(r, v) or "none" for r in opened]),
+        "severity": count([next((x for x in schema.labels(r) if v.group_of(x) == "severity"), "none") for r in opened if schema.kind_of(r, v) == "bug"]),
+        "size": count([next((x for x in schema.labels(r) if v.group_of(x) == "size"), "none") for r in opened]),
+        "repo": count(group("repo")),
+        "area": count(group("area"), 10),
+        "tags": {t: n for t in TAGS if (n := sum(1 for r in opened if t in schema.labels(r)))},
+        "target": count([schema.metadata(r).get("target") or "unscheduled" for r in opened]),
+    }
+    ctx = s.context(opened)
+    errors = [f for r in opened for f in schema.lint(r, v, ctx) if f.level == "error"]
+    return Stats(open=len(opened), closed=len(closed), closed_today=sum(1 for t in at if t >= midnight), closed_week=sum(1 for t in at if t >= now - 7 * schema.DAY),
+                 release=release, lint_errors=len(errors), failing=len({f.bead for f in errors}), by={by: breakdown[by]} if by else breakdown, only=by, as_json=as_json)
