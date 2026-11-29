@@ -26,8 +26,9 @@ def stale_since(row: prtable.PrRow) -> float | None:
 
 
 def stale(rows: list[prtable.PrRow], now: float) -> list[prtable.PrRow]:
-    """The open pull requests older than STALE_HOURS whose head has no green CI (failed, running or no checks)."""
-    return [r for r in rows if r.ci != "ok" and (since := stale_since(r)) is not None and since <= now]
+    """The open pull requests older than STALE_HOURS whose head has no green CI (failed, running or no checks). Drafts
+    are not ready by intent and are left out; bot pull requests count (the owner wants no PR left open)."""
+    return [r for r in rows if r.state != "DRAFT" and r.ci != "ok" and (since := stale_since(r)) is not None and since <= now]
 
 
 def build(rows: list[prtable.PrRow]) -> dict[str, Any] | None:

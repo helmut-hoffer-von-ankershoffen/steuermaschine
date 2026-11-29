@@ -323,6 +323,21 @@ def test_the_hook_check_fails_when_a_git_hook_calls_a_prek_that_is_gone(tmp_path
     assert cheap.stale_hooks(unknown) == []
 
 
+
+def test_a_bare_prek_pin_is_resolved_on_path(tmp_path, monkeypatch):
+    """mgis review F4: `PREK="prek"` runs whatever prek is on PATH; it is stale only when none is there."""
+    hooks, bin_dir = tmp_path / "hooks", tmp_path / "bin"
+    hooks.mkdir()
+    bin_dir.mkdir()
+    (hooks / "pre-commit").write_text('PREK="prek"\n')
+    c, _ = context(tmp_path, {"--git-path hooks": (0, f"{hooks}\n")}, [])
+    monkeypatch.setenv("PATH", str(bin_dir))
+    assert cheap.stale_hooks(c) == ["pre-commit"]
+    (bin_dir / "prek").write_text("#!/bin/sh\n")
+    (bin_dir / "prek").chmod(0o755)
+    assert cheap.stale_hooks(c) == []
+
+
 def test_parity_runs_the_lock_template_and_contract_checks_for_the_paths_each_reads(tmp_path):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/sync_template.py").write_text("")

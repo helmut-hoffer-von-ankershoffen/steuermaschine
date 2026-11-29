@@ -1536,6 +1536,7 @@ def record_asks(now: float) -> None:
 
 
 STALE_EVERY = 1800  # seconds between two reads of the open pull requests for the STALE alarm
+STALE_TIMEOUT = 10.0  # seconds one GitHub read of the STALE alarm may take
 _stale_read = 0.0
 
 
@@ -1557,7 +1558,7 @@ def record_stale(now: float) -> None:
         prtable = importlib.import_module("steuermaschine_heinzel.native.status_lib.prtable")
         rt = runtime()
         repo = str(rt.settings.get("repo") or "")
-        gh = Gh(rt.providers.commands, repo=repo, timeout=30.0, clock=rt.providers.clock)
+        gh = Gh(rt.providers.commands, repo=repo, timeout=STALE_TIMEOUT, clock=rt.providers.clock)
         stale.record(gh, rt.providers.store, repo.split("/")[0], list(rt.settings.get("status_pr_repos") or prtable.DEFAULT_REPOS), now)
     except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
         log(f"stale alarm failed: {error!r}")
@@ -1574,8 +1575,8 @@ def tick(now: float | None = None) -> None:
     except Exception as error:
         log(f"main-rerun failed: {error!r}")
     record_asks(now)
-    record_stale(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    record_stale(now)  # after the merges: a slow GitHub read never delays them
 
 
 def train_tick(now: float | None = None) -> None:

@@ -33,6 +33,7 @@ import functools
 import json
 import re
 import shlex
+import shutil
 import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
@@ -434,6 +435,13 @@ PREK_PIN = re.compile(r'^PREK="([^"]+)"\s*$', re.M)  # the prek a prek-generated
 GIT_HOOKS = ("pre-commit", "pre-push", "commit-msg")
 
 
+def resolvable(pin: str) -> bool:
+    """A prek pin a hook can run: an existing file, or a bare command name found on PATH."""
+    if "/" not in pin:
+        return shutil.which(pin) is not None
+    return Path(pin).is_file()
+
+
 def stale_hooks(c: Ctx) -> list[str]:
     """The git hooks of the worktree (core.hooksPath, else the shared hooks directory) whose pinned prek is gone, as when
     the worktree whose virtual environment held it was deleted. Unreadable hooks are not judged here."""
@@ -447,7 +455,7 @@ def stale_hooks(c: Ctx) -> list[str]:
             text = (where if where.is_absolute() else c.wt / where).joinpath(name).read_text()
         except (OSError, UnicodeDecodeError):
             continue
-        if any(not Path(pin).is_file() for pin in PREK_PIN.findall(text)):
+        if any(not resolvable(pin) for pin in PREK_PIN.findall(text)):
             stale.append(name)
     return stale
 

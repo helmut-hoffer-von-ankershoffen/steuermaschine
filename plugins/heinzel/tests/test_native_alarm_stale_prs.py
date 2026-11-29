@@ -41,6 +41,8 @@ def test_the_rule_takes_old_prs_without_green_ci_and_keeps_young_or_green_ones()
     text = stale.build(found)["text"]
     assert text.startswith("STALE 3 open PRs older than 48h without green CI: heinzel#1 (FAIL 1, ") and "sm status --prs" in text
     assert stale.build([]) is None
+    draft = rows([node(7, NOW - 99 * HOUR, "FAILURE")])[0].model_copy(update={"state": "DRAFT"})
+    assert stale.stale([draft], NOW) == []  # review F3: a draft is not ready by intent
     unreadable = rows([node(6, NOW - 99 * HOUR, "FAILURE")])[0].model_copy(update={"created": "not a time"})
     assert stale.stale([unreadable], NOW) == []
 
@@ -94,3 +96,17 @@ def test_the_queue_tick_reads_at_most_every_half_hour_and_never_fails_on_the_ala
     monkeypatch.setattr(stale, "record", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
     queue_daemon.record_stale(NOW + queue_daemon.STALE_EVERY)
     assert logged and "stale alarm failed" in logged[0]
+
+
+def test_the_tick_reads_the_stale_alarm_after_the_merges_with_a_short_timeout(monkeypatch):
+    """Review F2: a slow GitHub read for the alarm never delays auto_arm.tick."""
+    order = []
+    monkeypatch.setattr(queue_daemon, "_main_rerun", lambda auto: None)
+    monkeypatch.setattr(queue_daemon, "record_asks", lambda now: order.append("asks"))
+    monkeypatch.setattr(queue_daemon, "record_stale", lambda now: order.append("stale"))
+    from steuermaschine_heinzel.native.queue_lib import auto_arm
+
+    monkeypatch.setattr(auto_arm, "tick", lambda module: order.append("merges"))
+    queue_daemon.tick(NOW)
+    assert order == ["asks", "merges", "stale"]
+    assert queue_daemon.STALE_TIMEOUT <= 10
