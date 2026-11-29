@@ -1,0 +1,202 @@
+# The bead schema: the one vocabulary of `sm work add|set|triage|confirm|verify|lint|backfill` (docs/bead-schema.md).
+# `sm work schema --export PATH` writes this file for other readers (the hz Issues plugin vendors a copy); a bead whose
+# metadata `schema` is older than `schema` below fails lint. Raise `schema` with every change a reader must know.
+schema = 1
+
+# Kind tag -> bd issue_type, the description headings it needs at creation, whether `ready` needs acceptance criteria.
+[kinds.bug]
+type = "bug"
+headings = ["Steps to Reproduce", "Expected", "Actual"]
+acceptance = true
+
+[kinds.feature]
+type = "feature"
+headings = []
+acceptance = true
+
+[kinds.documentation]
+type = "task"
+headings = []
+acceptance = true
+
+[kinds.test]
+type = "task"
+headings = []
+acceptance = true
+
+[kinds.refactor]
+type = "task"
+headings = []
+acceptance = true
+
+[kinds.chore]
+type = "chore"
+headings = []
+acceptance = false
+
+[kinds.decision]
+type = "decision"
+headings = ["Alternatives Considered"]
+acceptance = false
+due = true
+
+[kinds.spike]
+type = "spike"
+headings = ["Goal"]
+acceptance = false
+due = true
+
+[kinds.epic]
+type = "epic"
+headings = []
+acceptance = true
+
+[labels]
+# Label groups (2.2). Count: "1" exactly one, "1+" one or more, "*" any, "bug" exactly one on bugs and none elsewhere.
+size = ["size:xs", "size:s", "size:m", "size:l", "size:xl"]
+severity = ["sev:critical", "sev:major", "sev:minor", "sev:trivial"]
+repo = ["core", "plugin", "sm", "apple", "desktop", "site", "management"]
+area = ["cli", "ui", "web", "ios", "macos", "electron", "widget", "player", "audio", "browser", "chat", "calendar",
+        "connectors", "settings", "onboarding", "notifications", "push", "mcp", "api", "updater", "daemon", "release",
+        "ci", "queue", "copy", "design", "architecture", "kernel", "install", "icloud", "auth", "plugin-api", "process"]
+trait = ["flaky", "confirmed", "regression", "security", "privacy", "a11y", "perf", "i18n", "breaking"]
+waiting = ["needs-owner", "needs-design", "needs-device", "needs-screenshot", "blocked"]
+phase = ["phase:idea", "phase:clarified", "phase:ready", "phase:building", "phase:review", "phase:shipped"]
+# Labels outside the groups that are still allowed: the Issues plugin's own label, and the merge and release stamps
+# `sm beads stamp` writes (patterns, full match).
+extra = ["heinzel-issues"]
+patterns = ['merged-\d+', 'released-v\d+\.\d+\.\d+']
+
+[counts]
+kind = "1"
+phase = "1"
+size = "1"
+severity = "bug"
+repo = "1+"
+area = "1+"
+
+# Traits allowed on bugs only.
+[bug_only]
+traits = ["flaky", "confirmed", "regression"]
+
+# Phase -> the bd status it implies (deferred is always allowed besides).
+[phases]
+idea = "open"
+clarified = "open"
+ready = "open"
+building = "in_progress"
+review = "in_progress"
+shipped = "in_progress"
+
+[metadata]
+by = ["human", "claude", "codex", "heinzel", "script"]
+via = ["owner", "hz-issues", "work", "review", "sweep", "ci"]
+versions = ["found_in", "confirmed_in", "target", "fixed_in", "verified_in"]
+keys = ["schema", "by", "via", "source", "found_in", "confirmed_in", "target", "fixed_in", "verified_in", "inferred"]
+source_optional_via = ["hz-issues"]
+
+# How a bug is confirmed or a fix verified, strongest first.
+[confirm]
+how = ["test", "repro", "ci", "owner", "screenshot", "log"]
+
+# Severity -> the suggested priority of a bug.
+[suggest]
+"sev:critical" = 0
+"sev:major" = 1
+"sev:minor" = 2
+"sev:trivial" = 3
+
+[triage]
+verdicts = ["valid", "fixed in", "duplicate of", "not a bug", "obsolete", "too vague", "ask:"]
+closing = ["fixed in", "duplicate of", "not a bug", "obsolete", "too vague"]
+
+[limits]
+# Beads created after the cut-over must name their source and their author (rule 6); the 7-day idea clock of the
+# backfilled beads starts here (rule 12).
+cutover = "2026-11-30T00:00:00Z"
+title_min = 12
+title_max = 110
+idea_days = 7
+waiting_days = 14
+review_days = 3
+shipped_days = 2
+owner_due_days = 3
+
+# Backfill (section 6): old labels to new ones, labels whose fact moved elsewhere, and the title prefix map.
+[renames]
+plugins = "plugin"
+steuermaschine = "sm"
+hz = "core"
+arch = "architecture"
+update = "updater"
+accessibility = "a11y"
+performance = "perf"
+e2e = "ci"
+testing = "ci"
+ux = "design"
+handover = "process"
+prs = "process"
+small-fix = "size:xs"
+docs = "documentation"
+improvement = "feature"
+research = "spike"
+
+[backfill]
+kind_labels = ["bug", "feature", "improvement", "refactor", "test", "documentation", "docs", "chore", "decision", "research"]
+owner_labels = ["owner-report", "owner-ask", "owner", "owner-decision"]
+review_labels = ["review-followup"]
+sweep_labels = ["sonar", "old-asks-audit"]
+defer_labels = ["backlog", "deferred"]
+moved_labels = ["owner-ask", "owner-report", "owner", "owner-decision", "in-059", "review-followup", "old-asks-audit", "sonar"]
+moved_patterns = ['\d{3}', 'release-\d+\.\d+\.\d+', 'rel-\d+\.\d+\.\d+', '\d+\.\d+\.\d+', 'in-\d{3}']
+
+# Each word of a title prefix -> what it means. A prefix is stripped only when every word maps.
+[prefix.flaky]
+labels = ["flaky"]
+kind = "bug"
+[prefix.bug]
+kind = "bug"
+[prefix.feat]
+kind = "feature"
+[prefix.ui]
+labels = ["ui"]
+[prefix.web]
+labels = ["web"]
+[prefix.ios]
+labels = ["ios"]
+[prefix.macos]
+labels = ["macos"]
+[prefix.mac]
+labels = ["macos"]
+[prefix.ci]
+labels = ["ci"]
+[prefix.calendar]
+labels = ["calendar"]
+[prefix.player]
+labels = ["player"]
+[prefix.audio]
+labels = ["audio"]
+[prefix.browser]
+labels = ["browser"]
+[prefix.daemon]
+labels = ["daemon"]
+[prefix.queue]
+labels = ["queue"]
+[prefix.release]
+labels = ["release"]
+[prefix.core]
+labels = ["core"]
+[prefix.sm]
+labels = ["sm"]
+[prefix.apple]
+labels = ["apple"]
+[prefix.plugin]
+labels = ["plugin"]
+[prefix.plugins]
+labels = ["plugin"]
+[prefix.swift]
+labels = ["apple"]
+[prefix.native]
+labels = ["apple"]
+[prefix.handover]
+labels = ["process", "management"]

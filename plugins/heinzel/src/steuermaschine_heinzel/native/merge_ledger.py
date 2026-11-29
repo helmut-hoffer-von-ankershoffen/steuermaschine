@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import re
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -29,7 +30,7 @@ from steuermaschine.protocols import Busy
 
 from . import merge_tier
 from .queue_lib import core_facts
-from .tasks_lib import beads
+from .tasks_lib import beads, fields, schema
 
 SEEN = "heinzel.merge_tier.flakes"  # store kind: one record per harvested ledger (artifact name or main run)
 JUDGE = "heinzel.merge_tier.judge"  # store lock: one main judge at a time
@@ -94,16 +95,29 @@ def file_flakes(rt: Any, text: str) -> list[Filed]:
     tracker = beads.Tracker(rt)
     open_by_title = {str(i.get("title")): str(i.get("id")) for i in tracker.jl(None) if i.get("status") != "closed"}
     done = []
+    writer = fields.Schema(rt, "script", "merge-ledger", env={}, tty=False)
+    repo = str(rt.settings.get("repo") or "")
     for flake in merge_tier.flakes(text):
-        title = f"flaky: {flake.job}"
-        if bead := open_by_title.get(title):
+        title = flaky_title(flake.job)
+        if bead := open_by_title.get(title) or open_by_title.get(f"flaky: {flake.job}"):  # the old title form too
             tracker.note(bead, flake.line)
             done.append(Filed(job=flake.job, bead=bead.removeprefix(tracker.prefix), action="noted", line=flake.line))
             continue
-        added = tracker.add(title, "2", labels="flaky", description=flake.line, kind="bug")
+        run = f"https://github.com/{repo}/actions/runs/{flake.run}" if repo else f"run {flake.run}"
+        new = schema.NewBead(title=title, kind="bug", priority="2", size="s", repo=["core"], area=["ci"], tags=["flaky"],
+                             description=f"The merge tier's flake ledger: the job passed only on a rerun.\n\n{flake.line}", severity="minor",
+                             repro=[f"Run the job {flake.job} on an unchanged head"], expected="It passes on the first attempt",
+                             actual=f"Attempt {flake.attempt} ended {flake.conclusion}; the rerun passed", via="ci", source=run,
+                             found_in=f"main@{flake.head[:7]}" if re.fullmatch(r"[0-9a-f]{7,40}", flake.head) else "")
+        added = fields.add(writer, new, force_new=True)
         open_by_title[title] = tracker.prefix + added.bead
         done.append(Filed(job=flake.job, bead=added.bead, action="added", line=flake.line))
     return done
+
+
+def flaky_title(job: str) -> str:
+    """One sentence of the schema's length; the job name stays whole up to the limit."""
+    return f"CI job {job} fails and passes on the same code"[:110]
 
 
 def file_once(rt: Any, key: str, text: Callable[[], str], record: dict[str, Any], patience: float = 0) -> list[Filed] | None:
