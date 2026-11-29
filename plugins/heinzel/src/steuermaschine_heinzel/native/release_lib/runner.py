@@ -90,6 +90,7 @@ from . import (
     edge,  # moved: siblings are imported relatively, no sys.path entry
 )
 from . import notes_audit as release_notes_audit  # noqa: E402
+from . import pr_body as release_pr_body  # noqa: E402
 from . import rejection as release_rejection
 from . import snapshot as release_snapshot  # noqa: E402
 
@@ -1060,7 +1061,7 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
         raise Stop("release notes are empty; branch preserved without push")
     with tempfile.TemporaryDirectory(prefix="sm-release-pr-") as directory:
         body = Path(directory) / "notes.md"
-        body.write_text(notes.stdout, encoding="utf-8")
+        body.write_text(release_pr_body.release_pr_body(notes.stdout, CORE, tag), encoding="utf-8")
         _verify_checked_release_head(work, branch, checked_head)
         destination = f"refs/heads/{branch}"
         existing = edge.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
