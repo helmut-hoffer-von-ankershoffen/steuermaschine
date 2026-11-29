@@ -3079,7 +3079,8 @@ UNBOUND = ("the plugin release was dispatched but GitHub named no run ID for it;
 def plugin_dispatch(key: str, dist: str) -> None:
     """Dispatch one plugin release and bind it to exactly the run GitHub created for it (bead heinzel-management-ovvg).
 
-    The dispatch asks GitHub for the new run's ID (`return_run_details`); a resume follows only that ID. The run list
+    The dispatch pins API version 2026-03-10, whose reply names the new run's ID (`workflow_run_id`; that version drops
+    `return_run_details`); a resume follows only that ID. The run list
     cannot show a run's inputs, and every plugin release runs on the same main head, so a reply without an ID stops:
     no run is guessed (not the newest of any plugin, not one by time and head)."""
     code, sha = hzlib.gh("api", f"repos/{PLUGINS}/commits/main", "--jq", ".sha")
@@ -3090,8 +3091,9 @@ def plugin_dispatch(key: str, dist: str) -> None:
     remember(**{key: now_iso(-5), f"{key}_run_id": None, f"{key}_run_attempt": None,
                 f"{key}_dispatch": {"repo": PLUGINS, "workflow": "release.yml", "ref": "main", "sha": sha, "event": "workflow_dispatch",
                                     "inputs": inputs}})
-    code, out = hzlib.gh("api", "-X", "POST", f"repos/{PLUGINS}/actions/workflows/release.yml/dispatches", "-f", "ref=main",
-                         *(arg for name, value in inputs.items() for arg in ("-f", f"inputs[{name}]={value}")), "-F", "return_run_details=true")
+    code, out = hzlib.gh("api", "-X", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
+                         f"repos/{PLUGINS}/actions/workflows/release.yml/dispatches", "-f", "ref=main",
+                         *(arg for name, value in inputs.items() for arg in ("-f", f"inputs[{name}]={value}")))
     if code != 0:
         raise Stop("dispatching release.yml failed")
     try:
