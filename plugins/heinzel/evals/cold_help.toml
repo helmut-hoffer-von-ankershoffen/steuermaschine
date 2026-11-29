@@ -71,7 +71,7 @@ example = "sm status"
 [[case]]
 task = "the owner asked for something new, record it"
 expect = "work add"
-example = "sm work add \"Logo is cut off on phones\""
+example = "sm work add \"Logo is cut off on phones\" -k bug -p 1 --size s --repo core --area ui -d \"owner words\" --sev major --repro STEP --expected TEXT --actual TEXT --owner"
 
 [[case]]
 task = "add a finding to bead lb7p"

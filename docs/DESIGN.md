@@ -429,6 +429,17 @@ review file, its files or an exemption: `@native` has no such argument. `sm self
 disagrees with the Changes line.
 The apply verdict of a head or release (`sm review verdict`, `verdicts.require_independent`) is a separate gate.
 
+### The bead schema
+
+The beads (`sm work ...`) follow one schema: [bead-schema.md](bead-schema.md). Its vocabulary is package data,
+`native/tasks_lib/bead-schema.toml`, versioned with `schema = N`; `sm work schema --export PATH` hands the same file to
+other readers (the hz Issues plugin vendors it with that version). One pure validator (`tasks_lib/schema.py`) serves
+`work add` (every field at once, or nothing is created), `work set|triage|confirm|verify` (each the single writer of
+its facts), `work lint` (fourteen rules plus the schema version; exit 1 on an error; `--fix` for repairs without
+judgment) and `work backfill` (`tasks_lib/repair.py`: dry run by default, fills only what is absent, re-reads each
+bead before writing). The phase label and bd's status are written together by `brief`, `claim`, `pr`, `set` and
+`done`.
+
 ## 9. Running it without breaking it (built: `bin/promote`, `bin/rollback`)
 
 The live `sm` was broken twice on its first night because development and use shared one checkout. Now:

@@ -257,11 +257,15 @@ SIZED = {**OLD, "id": P + "sized", "title": "flaky: Coverage job", "labels": ["f
 def test_backfill_fills_only_what_is_absent():
     p = repair.backfill(OLD, V, schema.Releases.parse(TAGS), [{"text": "Triage 2026-11-29: valid. Size: L. [core]", "created_at": "x"}], P)
     assert p.meta == {"schema": "1", "by": "claude", "via": "owner", "source": "owner 2026-11-28 20:52", "found_in": "0.9.57", "target": "0.9.59", "confirmed_in": "0.9.57"}
-    assert set(p.add) == {"plugin", "ui", "confirmed", "size:l", "phase:idea"}  # the renamed plugin is a repo already: [core] is not added and p.type == "bug" and p.title == "Calendar pane: owner wants week view"
+    # the renamed plugin is a repo already, so the comment's [core] is not added
+    assert set(p.add) == {"plugin", "ui", "confirmed", "size:l", "phase:idea"} and p.title == "Calendar pane: owner wants week view"
+    assert p.type == "" and repair.fix(OLD, V).type == "bug"  # the kind label is there: its type is lint --fix's
     assert set(p.remove) == {"plugins", "owner-report", "059", "due-20261201-1030"} and p.due == "2026-12-01 10:30" and set(p.inferred) == {"by", "confirmed_in"}
     q = repair.backfill(SIZED, V, schema.Releases.parse(TAGS), [], P)
     assert "by" not in q.meta and "via" not in q.meta and "size:s" not in q.add and q.status == "deferred" and "phase:shipped" in q.add
     assert q.meta["fixed_in"] == "0.9.59" and "fixed_in" in q.inferred and q.title == "Coverage job" and "bug" in q.add
+    spike = repair.backfill({**OLD, "labels": ["research"]}, V, schema.Releases.parse(TAGS), [], P)
+    assert "spike" in spike.add and "research" in spike.remove and spike.type == "spike"
     done = repair.backfill({**good(), "metadata": {**good()["metadata"]}}, V, schema.Releases.parse(TAGS), [], P)
     assert done.empty()
 

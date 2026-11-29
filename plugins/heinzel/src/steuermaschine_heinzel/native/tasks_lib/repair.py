@@ -187,6 +187,9 @@ def _renames(p: Plan, v: Vocab) -> None:
 
 def _kind(p: Plan, v: Vocab, prefix: tuple[str, list[dict[str, Any]], str] | None) -> None:
     if p.has_group("kind"):
+        renamed = _added_kind(p, v)  # a rename (research -> spike) gave the kind: its type comes with it
+        if renamed and p.row.get("issue_type") != v.kinds[renamed]["type"]:
+            p.patch.type = v.kinds[renamed]["type"]
         return
     renames = v.raw["renames"]
     picked, guessed = None, False

@@ -75,7 +75,7 @@ def beads_lint(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", h
 
 @native("beads backfill", writes=True, help=H(
     "Fill the schema fields a script can know on the beads that are not closed; a dry run unless --apply.",
-    "Use once at the cut-over (docs/bead-schema.md section 6), then `sm work lint --fix`.",
+    "Use at the cut-over, once (docs/bead-schema.md section 6), then `sm work lint --fix`.",
     "nothing; with --apply first `bd backup sync`, then one bd update per bead. It fills only what is absent: a set\n"
     "key, a label group with a value or a phase is never changed, and each bead is read again right before it is written.",
     "sm work backfill",
