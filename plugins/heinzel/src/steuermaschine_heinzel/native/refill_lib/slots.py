@@ -34,6 +34,14 @@ def suggest_model(bead):
     return "Sonnet"
 
 
+TIER_OF = {"Haiku": "small", "Sonnet": "standard", "Opus": "strong", "Fable": "strong"}  # ljnfi: routing names a tier
+
+
+def suggest_tier(bead):
+    """The agent tier a bead needs: small for chores and docs, standard by default, strong for risky work and design."""
+    return TIER_OF[suggest_model(bead)]
+
+
 def short(bead_id):
     return bead_id.split("-")[-1]
 
@@ -72,7 +80,7 @@ def free_slots(in_progress, load, target=TARGET, load_max=LOAD_MAX):
 def start_lines(ready, in_progress, slots):
     busy = {b["id"] for b in in_progress}
     pick = [b for b in sorted(ready, key=lambda b: b.get("priority", 9)) if b["id"] not in busy and not (b.get("metadata") or {}).get("merged_in")]
-    return [f"START {short(b['id'])} P{b.get('priority', '?')} {suggest_model(b)}: {b['title'][:80]}" for b in pick[:slots]]
+    return [f"START {short(b['id'])} P{b.get('priority', '?')} {suggest_tier(b)}: {b['title'][:80]}" for b in pick[:slots]]
 
 
 def refill_line(slots, ready_n):

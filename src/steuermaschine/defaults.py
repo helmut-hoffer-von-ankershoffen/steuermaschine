@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import fcntl
 import json
+import locale
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -97,8 +99,16 @@ class FileStore:
     def put_receipt(self, kind: str, key: str, data: dict[str, Any]) -> None:
         path = self._path("receipts", kind, key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        draft = path.with_name(f".{path.name}.{os.getpid()}.draft")  # whole or not at all: a reader never sees half a receipt
-        draft.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        # whole or not at all: a reader never sees half a receipt. The draft is this writer's own (pid alone is shared by
+        # the threads of a process and by a reused pid): exclusive create, a random part, never another writer's file.
+        while True:
+            draft = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.draft")
+            try:
+                with draft.open("x") as handle:
+                    handle.write(json.dumps(data, indent=1, sort_keys=True) + "\n")
+                break
+            except FileExistsError:
+                continue
         try:
             os.link(draft, path)  # a receipt is written once: FileExistsError when it is there
         finally:
@@ -153,6 +163,13 @@ class BriefFiles:
         raise NotImplementedError("no agent runner is configured: start an agent yourself and give it " + brief_ref)
 
 
+def _timeout_text(output: bytes | str | None) -> str:
+    # TimeoutExpired can contain bytes even when subprocess.run uses text mode.
+    if isinstance(output, bytes):
+        return output.decode(locale.getpreferredencoding(False), errors="replace")
+    return output or ""
+
+
 class Subprocess:
     """The one process runner. Everything that starts a process goes through a `Commands` provider."""
 
@@ -179,8 +196,10 @@ class Subprocess:
             p = subprocess.run(argv, cwd=cwd, timeout=timeout, env=env, capture_output=True, text=True, check=False)
         except FileNotFoundError as exc:
             return Result(127, "", str(exc))
-        except subprocess.TimeoutExpired:
-            return Result(124, "", f"timed out after {timeout}s: {argv[0]}")
+        except subprocess.TimeoutExpired as exc:
+            stderr = _timeout_text(exc.stderr)
+            separator = "\n" if stderr and not stderr.endswith("\n") else ""
+            return Result(124, _timeout_text(exc.stdout), f"{stderr}{separator}timed out after {timeout}s: {argv[0]}")
         return Result(p.returncode, p.stdout, p.stderr)
 
     def run_bytes(self, argv: list[str], cwd: str, timeout: float, env: dict[str, str], *, input: bytes | None = None) -> tuple[int, bytes]:

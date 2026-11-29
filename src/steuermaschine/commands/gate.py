@@ -39,7 +39,7 @@ POLICY = "gate.policy"  # key in `Providers.extra`: the project's policy factory
 class GateRun(Model):
     """What `sm gate run` did. The command's own output went to the terminal; that of a background run goes to its log."""
 
-    status: str  # ran | refused | gave_up | started (in the background)
+    status: str  # ran | refused | gave_up | reused (bspq: green evidence with the same key, nothing ran) | started (in the background)
     command: list[str]
     code: int
     lane: str = ""
@@ -64,6 +64,13 @@ class GateRun(Model):
 def default_policy(home: Path) -> Policy:
     """The lock of a project whose plugin hands in no policy: files in `<state>/gate`, the core limits, no refusals."""
     return Policy(directory=home / "gate", prefix="sm-gate", history=home / "gate" / "history.jsonl")
+
+
+def history_file(rt: Any) -> Path | None:
+    """Where this project's run lock writes its history (`sm self stats` reads it): the plugin's policy, else `default_policy`."""
+    factory: Callable[..., Policy] | None = (rt.providers.extra or {}).get(POLICY)
+    chosen = factory(rt.settings or {}, rt.providers.commands, rt.providers.clock, False, os.getcwd()) if factory else default_policy(Path(rt.project.home))
+    return chosen.history
 
 
 def with_tree_state(chosen: Policy, commands: Runner) -> Policy:
@@ -144,6 +151,8 @@ def gate_run(command: list[str] = typer.Argument(..., metavar="COMMAND...", help
              full: bool = typer.Option(False, "--full", hidden=True, help="A full local run: the heavy lane with its load bar and the push lane; "
                                                                       "without it the fast lane takes the command at any load."),
              force_rerun: str = typer.Option("", "--force-rerun", metavar="REASON", help="Rerun a command that already failed on this very tree; the reason goes to the history."),
+             reuse_evidence: bool = typer.Option(False, "--reuse-evidence", help="Do not run again what ran green with the same evidence key (clean tree, "
+                                                 "argv, directory, scope variables, gate recipe, interpreter, lockfile); never a red or dirty run."),
              bg: bool = typer.Option(False, "--bg", help="Start it in the background and return at once: default signals, a log file, `sm gate wait ID` for the exit code."),
              bg_job: str = typer.Option("", "--bg-job", metavar="ID", hidden=True, help="Internal: this process is the background run ID (set by --bg).")) -> GateRun:
     if force_rerun and (bad := bad_reason(force_rerun)):
@@ -153,14 +162,15 @@ def gate_run(command: list[str] = typer.Argument(..., metavar="COMMAND...", help
     if bg and not bg_job:
         options = [word for flag, value in (("--priority", priority), ("--max-wait", max_wait), ("--timeout", timeout), ("--force-rerun", force_rerun.strip()))
                    if value for word in (flag, str(value))]
-        options += [flag for flag, on in (("--light", light), ("--hold-exempt", hold_exempt), ("--allow-full", allow_full), ("--exclusive", exclusive), ("--full", full)) if on]
+        options += [flag for flag, on in (("--light", light), ("--hold-exempt", hold_exempt), ("--allow-full", allow_full), ("--exclusive", exclusive), ("--full", full),
+                                          ("--reuse-evidence", reuse_evidence)) if on]
         job = background.start(background_directory(lock.p), launcher(options, list(command), str(getattr(rt.project, "root", "") or "")), list(command),
                                os.getcwd(), child_environment(), rt.providers.clock, spawn=SPAWN)
         return GateRun(status="started", command=list(command), code=0, job=job.id, pid=job.pid, log=job.log)
     if bg_job:
         background.reset_signals()  # whatever the starter had ignored: the command and its children get the defaults
     request = Request(argv=command, environ=child_environment(), timeout_seconds=timeout, priority=priority, max_wait_seconds=max_wait, light=light,
-                      hold_exempt=hold_exempt, cwd=os.getcwd(), exclusive=exclusive, full=full, force_rerun=force_rerun.strip())
+                      hold_exempt=hold_exempt, cwd=os.getcwd(), exclusive=exclusive, full=full, force_rerun=force_rerun.strip(), reuse_evidence=reuse_evidence)
     if not bg_job:
         return execute(lock, request, rt.say)
     code = background.LOST

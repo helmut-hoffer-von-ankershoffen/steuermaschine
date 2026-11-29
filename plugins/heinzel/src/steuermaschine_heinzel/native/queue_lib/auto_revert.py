@@ -121,6 +121,7 @@ def make_revert(sha: str, merge: dict[str, Any], branch: str, subject: str, body
 
 def check(q: Any) -> str:
     """One look at Core's main; returns what was done (also logged). Mutating callers hold the queue lock."""
+    watch_red_builders(q)
     red = turned_red(q)
     if not red:
         return ""
@@ -134,6 +135,8 @@ def check(q: Any) -> str:
     merge = merge_of(red["sha"])
     key = f"main-red:{red['run']}"
     jobs = ", ".join(unknown)
+    if not merge.get("why"):
+        start_red_builder(q, red, merge, jobs)  # beside the revert, never instead of it (wjbsq)
     if why := merge.get("why"):
         text = f"main run {red['run']} turned red at {red['sha'][:8]} ({jobs}); no auto-revert: {why}"
         return finish(q, red, key, text, {"why": why})
@@ -164,6 +167,59 @@ def check(q: Any) -> str:
         q.save(data)
     return finish(q, red, key, f"main run {red['run']} turned red at #{merge['pr']} ({jobs}): revert PR #{number} opened, auto-merge follows",
                   {"pr": number, "branch": branch})
+
+
+def watch_red_builders(q: Any) -> None:
+    """Every tick: the cap and the report of a running red-main builder (wjbsq)."""
+    from steuermaschine.models import Tokens
+
+    from . import red_builder
+
+    def tokens_of(log: Path) -> int:
+        try:
+            return Tokens.count(log.read_text(errors="replace").splitlines()).total
+        except OSError:
+            return 0
+
+    try:
+        io = red_builder_io()
+        red_builder.watch(io["store"], io["settings"], tokens_of=tokens_of, note=lambda text: hzlib.note(f"sm queue: {text}"))
+    except Exception as error:  # noqa: BLE001 - never stops the revert check
+        q.log(f"red builder watch failed: {error!r}")
+
+
+def red_builder_io() -> dict[str, Any]:
+    """The seams of the red-main builder in the queue tick: the plugin's store and settings, the process runner, a
+    detached start and the standard tier's argv. A test replaces this function."""
+    from steuermaschine import background, config
+    from steuermaschine.native import runtime
+
+    from ..agent_tiers import AgentTier, AgentTiersSettings, agent_argv
+
+    rt = runtime()
+    settings = rt.settings or {}
+    tiers = {k: (v if isinstance(v, AgentTier) else AgentTier.model_validate(v))
+             for k, v in (settings.get("agent_tiers") or AgentTiersSettings.model_fields["agent_tiers"].default).items()}
+    return {"store": rt.providers.store, "settings": settings, "run": rt.providers.commands.run, "now": rt.providers.clock.now(),
+            "core": str(Path(str(settings.get("core_repo_dir") or "")).expanduser()) if settings.get("core_repo_dir") else "",
+            "spawn": lambda argv, cwd, log: background.spawn_detached(argv, config.child_environment(), cwd, log),
+            "argv_of": lambda brief: agent_argv(tiers, "standard", brief, paid_allowed=bool(settings.get("agent_paid_allowed")))}
+
+
+def start_red_builder(q: Any, red: dict[str, Any], merge: dict[str, Any], jobs: str) -> None:
+    from . import red_builder
+
+    try:
+        io = red_builder_io()
+        if not io["core"]:
+            return
+        text = red_builder.maybe_start(io["store"], io["settings"], red, merge, jobs, core=io["core"], run=io["run"], spawn=io["spawn"],
+                                       argv_of=io["argv_of"], now=io["now"])
+    except Exception as error:  # noqa: BLE001 - the builder is extra; the revert below always runs
+        text = f"red builder failed to start: {error!r}"
+    if text:
+        q.log(f"auto-revert: {text}")
+        hzlib.note(f"sm queue: {text}")
 
 
 def finish(q: Any, red: dict[str, Any], key: str, text: str, record: dict[str, Any]) -> str:

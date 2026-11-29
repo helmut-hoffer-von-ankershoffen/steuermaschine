@@ -430,7 +430,7 @@ def test_release_owned_hold_allows_existing_candidate_but_blocks_new_cut(train, 
     w.incident_active = train.Real().incident_active
     w.freeze_active = train.Real().freeze_active
     assert train.tick(w) == 0 and not w.calls
-    train.save_state(LEGACY | {"attempts": 0})
+    train.save_state(LEGACY | {"attempts": 0, "intro_given": True})  # a hand-given intro: the final-cohort recompute (e1jq) keeps it
     assert train.tick(w) == 1
     assert ("release", LEGACY["version"], LEGACY["intro"]) in w.calls
     assert ("defer_cancel",) in w.calls

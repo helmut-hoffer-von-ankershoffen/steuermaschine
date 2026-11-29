@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from ... import state as statedir  # the plugin's state paths
 from ..queue_lib import hzlib
@@ -47,9 +48,9 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def decode(raw):
-    def unique(pairs):
-        result = {}
+def decode(raw: str | bytes) -> dict[str, Any]:
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
         for key, value in pairs:
             if key in result:
                 raise InvalidRejection('duplicate JSON field')
@@ -216,16 +217,18 @@ def guard(version):
             raise InvalidRejection('rejected release version cannot be resumed or dispatched')
 
 
-def api(endpoint):
+def api(endpoint: str) -> dict[str, Any]:
     code, output = hzlib.gh('api', endpoint)
     if code or len(output) > LIMIT:
         raise InvalidRejection('GitHub evidence unavailable or oversized')
     return decode(output)
 
 
-def paginated(endpoint, key):
+def paginated(endpoint: str, key: str) -> list[Any]:
     """Require stable total_count and unique IDs, including every page."""
-    result, seen, total = [], set(), None
+    result: list[Any] = []
+    seen: set[int] = set()
+    total: int | None = None
     for page in range(1, 102):
         data = api(f'{endpoint}{"&" if "?" in endpoint else "?"}per_page=100&page={page}')
         count, rows = data.get('total_count'), data.get(key)

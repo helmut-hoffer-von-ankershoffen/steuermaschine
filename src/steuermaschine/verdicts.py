@@ -16,14 +16,32 @@ from __future__ import annotations
 from typing import Any
 
 from .config import environment
-from .engine import CHECKS, DIGEST_KIND, Refuse, check_receipt, deferred_for_digest, deferred_note, head_verdict, missing_check, need_check, record_check, record_head_verdict
+from .engine import (
+    CHECKS,
+    DIGEST_KIND,
+    RENEWED,
+    SUPERSEDED,
+    VERDICT_LEDGER,
+    Refuse,
+    check_receipt,
+    deferred_for_digest,
+    deferred_note,
+    digest_verdict,
+    head_verdict,
+    missing_check,
+    need_check,
+    record_check,
+    record_head_verdict,
+    superseded,
+    verdict_sha256,
+)
 
 KIND = DIGEST_KIND
 CI_CHANGE = "ci_change"  # a verdict on a commit whose CI paths changed since the last release: the release gate needs it
 KINDS = ("", CI_CHANGE)  # "": a verdict on prepared bytes (the 04ro gate)
-__all__ = ["CHECKS", "CI_CHANGE", "KIND", "KINDS", "authors_of", "check_receipt", "current_agent", "deferred_for_digest",
-           "deferred_note", "head_verdict", "missing_check", "need_check", "record_check", "record_head_verdict", "register",
-           "require_independent"]
+__all__ = ["CHECKS", "CI_CHANGE", "KIND", "KINDS", "RENEWED", "SUPERSEDED", "authors_of", "check_receipt", "current_agent",
+           "deferred_for_digest", "deferred_note", "digest_verdict", "head_verdict", "missing_check", "need_check", "record_check",
+           "record_head_verdict", "register", "require_independent", "supersede", "superseded", "verdict_sha256"]
 
 
 def current_agent() -> str:
@@ -54,7 +72,7 @@ def require_independent(store: Any, digest: str, run_states: list[dict[str, Any]
     """The approving verdict receipt for `digest`, or a Refuse naming the command that records it. With `kind`
     (`CI_CHANGE`), only a receipt of that kind counts: a verdict on prepared bytes never covers a CI change. With `head`, only
     a verdict recorded for exactly that commit counts (`head_verdict`)."""
-    receipt = head_verdict(store, digest, head, scope) if head else store.get_receipt("verdicts", digest)
+    receipt = head_verdict(store, digest, head, scope) if head else digest_verdict(store, digest)
     if not receipt:
         raise Refuse(f"no verdict is recorded for {digest}: the digest alone is not a review", recorded)
     if kind and receipt.get("kind", "") != kind:
@@ -72,6 +90,32 @@ def require_independent(store: Any, digest: str, run_states: list[dict[str, Any]
     elif unchecked := missing_check(store, digest):
         raise Refuse(unchecked, recorded)
     return dict(receipt)
+
+
+def supersede(store: Any, digest: str, head: str, reviewer: str, reason: str, at: float) -> dict[str, Any]:
+    """Withdraw `reviewer`'s own reject of `digest` (at `head`, or the digest verdict): one new receipt naming the prior
+    verdict's sha256, the reason and the time; the prior receipt stays. Refuse for an approve, another reviewer's verdict,
+    a renewed digest verdict, or nothing to withdraw (pfl5)."""
+    if head:
+        live = [e for e in (store.load(VERDICT_LEDGER, f"{digest}.{head}") or {}).get("entries", []) if not superseded(store, digest, e)]
+        mine = [e for e in live if e.get("reviewer") == reviewer]
+        prior = mine[-1] if mine else (live[-1] if live else None)
+    else:
+        receipt = store.get_receipt("verdicts", digest)
+        if receipt and superseded(store, digest, receipt):
+            raise Refuse(f"the verdict for {digest[:12]} was superseded once already: a renewed verdict stands, only a reject can be "
+                         "withdrawn and only once", "sm review list")
+        prior = receipt
+    if not prior:
+        raise Refuse(f"no verdict for {digest[:12]}" + (f" at {head[:12]}" if head else "") + " to supersede", "sm review list")
+    if prior.get("reviewer") != reviewer:
+        raise Refuse(f"only {prior.get('reviewer')}, who recorded it, may supersede this verdict", "sm review list")
+    if prior.get("verdict") != "reject":
+        raise Refuse("only a reject can be superseded; an approve never is", "sm review list")
+    data = {"digest": digest, "head": head, "reviewer": reviewer, "reason": reason, "at": at,
+            "prior_sha256": verdict_sha256(prior), "prior": prior}
+    store.put_receipt(SUPERSEDED, f"{digest}.{data['prior_sha256']}", data)
+    return data
 
 
 def scoped_proof(store: Any, digest: str, head: str, scope: str) -> dict[str, Any]:

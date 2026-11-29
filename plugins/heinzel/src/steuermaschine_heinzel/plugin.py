@@ -34,6 +34,8 @@ from .native.handoff import HandoffSettings
 from .native.leakwatch import LeakwatchSettings
 from .native.loadguard import LoadguardSettings
 from .native.lock import LockSettings
+from .native.queue_lib.red_builder import RedBuilderSettings
+from .native.release_lib.tag_plugin import TagPluginSettings
 from .native.loops import LoopsSettings
 from .native.merge_tier import MergeTierSettings
 from .native.mini import MiniSettings
@@ -54,7 +56,7 @@ from .native.why import WhySettings
 from .native.window import WindowSettings
 
 
-class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BriefSettings, CiOpsSettings, CiSettings, ClassifySettings, CombineSettings, CoordSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MergeTierSettings, MiniSettings, PreflightSettings, QueueSettings, RefillSettings, ReleaseSettings, SelectSettings, ShipSettings, SkillsSettings, StatusSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
+class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BriefSettings, CiOpsSettings, CiSettings, ClassifySettings, CombineSettings, CoordSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MergeTierSettings, MiniSettings, PreflightSettings, QueueSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, SelectSettings, ShipSettings, SkillsSettings, StatusSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
     """The table [heinzel]. Every field can also be set as SM_HEINZEL__<FIELD> in the environment.
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 
@@ -96,6 +98,22 @@ class Heinzel:
         return alarm.recorded_alarms(providers, settings)
 
     @hookimpl
+    def sm_go_items(self, providers: Any, settings: Any) -> Any:
+        """The plugin's decision as ranked items for the core `go` frame (cxjm step one). Bare `sm` is still the plugin's
+        own `go` until a golden test of it shows the frame's output identical; then the old command retires."""
+        from .native import go
+
+        return go.go_items(providers, settings)
+
+    @hookimpl
+    def sm_go_report(self, report: Any, providers: Any, settings: Any) -> None:
+        """cxjm step two: the plugin's ALERT, ASIDE, STATE and UNKNOWN lines in the core frame. Bare `sm` stays the
+        plugin's own `go` until the frame's output equals its golden."""
+        from .native import go
+
+        go.go_report(report, providers, settings)
+
+    @hookimpl
     def sm_tool_map(self) -> Any:
         from .toolmap import ROWS
 
@@ -114,6 +132,15 @@ class Heinzel:
         from .native import docs, lock
 
         return {gate.POLICY: lock.policy, doc.DOCUMENT: lambda: docs.default_document(settings), lim.DIRECTORY: settings.get("guards_lim_dir")}
+
+    @hookimpl
+    def sm_provided_units(self, settings: Any) -> Any:
+        """zccq: the run lock policy handed to `gate run` is part of its review digest (lock.py and lock_lib)."""
+        from steuermaschine.native import unit
+
+        from .native import lock
+
+        return [unit("gate run", lock.policy)]
 
     @hookimpl
     def sm_journal_migrate(self, providers: Any, settings: Any) -> Any:

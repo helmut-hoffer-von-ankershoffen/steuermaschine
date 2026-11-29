@@ -8,12 +8,15 @@ The floor is:
   --force-with-lease, -f or -n (-f on a commit is allowed);
 - never run a script of the retired tools directory by hand (`old_tool_refusal`);
 - never `make pr` (`make_pr_refusal`), gated or not;
+- never `git stash` except its reads `list` and `show` (`stash_refusal`): the stash stack is shared by every worktree
+  of a repository, and two builders swapped their uncommitted work through it (bead cwjn);
 - never dispatch a workflow on a PR head SHA where the command line shows it (`dispatch_refusal`): `gh workflow run
   --ref/-r` or a `ref=` / `sha=` field of `gh workflow run` or of `gh api .../dispatches`, whose value is a hex SHA, a
   pull ref, or names a PR head (`headRefOid`, `$HEAD_SHA`, ...);
 - no new admission or release write step (`sm head prepare|apply|admit|validate`, `sm release admit|resume`) while
   bin/promote is switching the live sm (`switch_refusal`): promote writes PENDING with its pid before it waits for the
-  running steps to end, and removes it after the switch. A file whose pid is gone is stale and ignored.
+  running steps to end, and removes it after the switch. A file whose pid is gone, or was reused by a process that
+  started after the file was written, is stale and ignored.
 
 `FULL` names the full rule set that `sm-guard` tries as well; when it cannot load, the floor alone decides.
 """
@@ -33,6 +36,8 @@ OLD_TOOL_BLOCKED = ("Blocked: the scripts of the retired tools directory are not
 MAKE_PR_BLOCKED = ("Blocked: never `make pr` on this machine; run focused tests with `sm gate run -- pytest PATH` and let hosted CI "
                    "run the full gate.")
 DISPATCH_BLOCKED = "Blocked: never dispatch a workflow on a PR head SHA; dispatch on a branch, or use the sm command that validates a head."
+STASH_BLOCKED = ("Blocked: no git stash; its stack is shared by every worktree of the repository, so another agent can pop your work. "
+                 "Commit the work in progress on your own branch instead, with a conventional subject, and continue from that commit.")
 SWITCH_BLOCKED = ("Blocked: bin/promote is switching the live sm (pid {pid}); no new admission or release step starts until it is done. "
                   "Wait a few minutes and run the same command again.")
 
@@ -56,11 +61,14 @@ OLD_PATH = re.compile(r"(^|/)(hz-[a-z][a-z0-9-]*|hz_[a-z0-9_]+\.py)$")
 OLD_NAME = re.compile(r"^hz-[a-z][a-z0-9-]*$")
 READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep", "rg", "wc", "diff", "cmp", "git", "ls", "file", "stat",
            "bat", "vim", "vi", "nano", "code", "open", "echo", "printf", "cd", "pushd", "readlink", "realpath", "which", "type", "find",
-           "cp", "mv", "rm", "ln", "chmod", "touch", "shasum", "sha256sum", "md5", "jq", "sort", "uniq", "tee", "test", "["}
+           "cp", "mv", "rm", "ln", "chmod", "touch", "mkdir", "rmdir", "shasum", "sha256sum", "md5", "jq", "sort", "uniq", "tee", "test", "["}
 WRAPPERS = {"env", "exec", "nohup", "time", "nice", "command", "builtin", "sudo", "xargs", "caffeinate", "timeout", "gtimeout"}
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SEGMENT = re.compile(r"&&|\|\||[;|&\n()`]|\$\(")
+
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}  # git options with a separate value
+STASH_READS = {"list", "show"}
 
 SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 PR_HEAD = re.compile(r"refs/pull/|(^|/)pull/\d+/(head|merge)|headRefOid|head_?sha|head\.sha|\bheadsha\b|\$\{?[A-Za-z_]*sha[A-Za-z_]*\}?", re.I)
@@ -138,6 +146,19 @@ def make_pr_refusal(command: str) -> str | None:
     return None
 
 
+def stash_refusal(command: str) -> str | None:
+    for words in segments(command):
+        for i in programs(words):
+            if base(words[i]) != "git":
+                continue
+            j = i + 1
+            while j < len(words) and words[j].startswith("-"):
+                j += 2 if words[j] in GIT_VALUE_OPTIONS else 1
+            if j < len(words) and words[j] == "stash" and (words[j + 1] if j + 1 < len(words) else "") not in STASH_READS:
+                return STASH_BLOCKED
+    return None
+
+
 def head_like(value: str) -> bool:
     value = value.strip("'\"")
     return bool(SHA.match(value) or PR_HEAD.search(value))
@@ -166,15 +187,49 @@ def dispatch_refusal(command: str) -> str | None:
     return None
 
 
-def switch_pending() -> int | None:
-    """The pid of a running bin/promote that is switching the live sm, else None (no file, unreadable, or its pid gone)."""
+SWITCH_START_SLACK_SECONDS = 2.0  # etime and the file's time have whole seconds; the promote starts before it writes
+
+
+def switch_pending(now: float | None = None) -> int | None:
+    """The pid of a running bin/promote that is switching the live sm, else None (no file, unreadable, or its pid gone).
+    The same start-time check as the core gate (steuermaschine.native.switch_pending): a file whose pid was reused (the
+    process with that pid started after the file's "PID UTC-TIME" was written) is stale. When the start cannot be read
+    the file holds (fail closed)."""
+    import subprocess
+    import time
+    from datetime import UTC, datetime
+
     try:
         text = Path.home().joinpath(*PENDING).read_text().split()
         pid = int(text[0])
         os.kill(pid, 0)
     except (OSError, ValueError, IndexError):
         return None
+    try:
+        written = datetime.strptime(text[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+    except (IndexError, ValueError):
+        return pid
+    try:
+        done = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return pid
+    elapsed = _elapsed_seconds(done.stdout) if done.returncode == 0 else None
+    if elapsed is not None and (time.time() if now is None else now) - elapsed > written + SWITCH_START_SLACK_SECONDS:
+        return None  # the pid now belongs to a process that started after the promote wrote the file
     return pid
+
+
+def _elapsed_seconds(text: str) -> float | None:
+    """`ps -o etime=` (`[[DD-]HH:]MM:SS`) as seconds; None when it is not that form."""
+    value = text.strip()
+    days, _, clock = value.rpartition("-")
+    parts = clock.split(":")
+    if not value or len(parts) not in (2, 3) or not all(p.isdigit() for p in parts) or (days and not days.isdigit()):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return float(seconds + int(days or 0) * 86400)
 
 
 def sm_step(words: list[str], start: int) -> tuple[str, ...] | None:
@@ -196,7 +251,7 @@ def switch_refusal(command: str) -> str | None:
     return SWITCH_BLOCKED.format(pid=pid) if pid is not None else None
 
 
-RULES = (git_refusal, old_tool_refusal, make_pr_refusal, dispatch_refusal, switch_refusal)
+RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, dispatch_refusal, switch_refusal)
 
 
 def refusal(command: str) -> str | None:

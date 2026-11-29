@@ -30,6 +30,8 @@ HEAD = "e9c943810ea75cfad155a431a2f168b2a9559828"
 OTHER = "f00d943810ea75cfad155a431a2f168b2a955982"
 MAIN = "1947731c" + "0" * 32
 BRANCH = "fix/update-all"
+PR_VIEW = {"number": 812, "state": "OPEN", "headRefName": BRANCH, "headRefOid": HEAD, "baseRefName": "main", "isCrossRepository": False,
+           "headRepositoryOwner": {"login": "o"}, "headRepository": {"name": "core"}}
 
 
 class BrokenRemote(FakeVcs):
@@ -69,15 +71,30 @@ def native(rt: Runtime) -> using:
 
 
 # ----------------------------------------------------------------------------- PR
-def test_the_pr_probe_finds_only_the_pr_open_at_this_exact_head(tmp_path):
-    rows = [{"number": 700, "headRefOid": OTHER}, {"number": 812, "headRefOid": HEAD}]
-    gh = FakeGh().on(f"--head {BRANCH}", [{"number": 700, "headRefOid": OTHER}], rows)
-    ctx = context(runtime(tmp_path, gh), tmp_path / "wt")
-    assert head_admit.pr_probe(ctx) is None and "pr" not in ctx.data  # only an older head of the branch is open
-    assert head_admit.pr_probe(ctx) == "PR #812 is open at this head" and ctx.data["pr"] == 812
+def test_the_pr_probe_requires_exact_open_identity_and_recorded_guard(tmp_path):
+    gh = FakeGh().on("pr view 812", PR_VIEW | {"baseRefName": "release"}, PR_VIEW)
+    rt = runtime(tmp_path, gh)
+    ctx = context(rt, tmp_path / "wt")
+    assert head_admit.pr_probe(ctx) is None and not gh.calls
+    head_admit.pr_owned.save_pending(rt.providers.store, "o/core", BRANCH, HEAD, {"number": 812, "guard": "needs_review"})
+    assert head_admit.pr_probe(ctx) is None and "pr" not in ctx.data
+    assert head_admit.pr_probe(ctx) == "PR #812 is open at this head and its guard ran"
+    assert ctx.data == {"pr": 812, "guard": "needs_review"}
 
 
-@pytest.mark.parametrize("exit_code, kind, text", [(75, Wait, "sm head pr: main CI is red; wait"), (1, Refuse, "sm head pr refused: push refused; hook failed")])
+def test_pending_readback_resumes_the_validation_and_uses_the_confirmed_pr_number(tmp_path):
+    gh = FakeGh().on(f"--head {BRANCH}", [{"number": 700, "headRefOid": OTHER}])
+    rt = runtime(tmp_path, gh)
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all"})
+    head_admit.pr_owned.save_pending(rt.providers.store, ctx.settings["repo"], BRANCH, HEAD, {"number": 812})
+    assert head_admit.pr_probe(ctx) is None and not gh.calls
+    common.OVERRIDE["head pr"] = lambda **kw: HeadResult(action="pr", target=kw["bead"], verdict="done", lines=["812"], exit=0)
+    with native(rt):
+        assert head_admit.pr(ctx) == "PR #812 open and queued"
+    assert ctx.data["pr"] == 812 and not gh.calls
+
+
+@pytest.mark.parametrize("exit_code, kind, text", [(75, Wait, "sm head pr: main CI is red; wait"), (1, Refuse, "sm head pr refused: hook failed; push refused")])
 def test_a_head_pr_that_did_not_open_the_pr_waits_or_refuses(tmp_path, exit_code, kind, text):
     rt = runtime(tmp_path)
     lines = ["main CI is red", "wait"] if exit_code == 75 else ["push refused"]
@@ -96,7 +113,7 @@ def test_head_pr_flagged_by_the_diff_guard_is_open_but_not_queued(tmp_path):
 
     def pr(**kw: Any) -> HeadResult:
         seen.update(kw)
-        return HeadResult(action="pr", target=kw["bead"], verdict="needs_review", lines=["flagged"], exit=0)
+        return HeadResult(action="pr", target=kw["bead"], verdict="needs_review", lines=["flagged", "812"], exit=0)
 
     common.OVERRIDE["head pr"] = pr
     body = tmp_path / "body.md"
@@ -104,6 +121,23 @@ def test_head_pr_flagged_by_the_diff_guard_is_open_but_not_queued(tmp_path):
     with native(rt):
         assert head_admit.pr(ctx) == "PR #812 open; the diff guard flagged it"
     assert ctx.data["guard"] == "needs_review" and seen["body_file"] == body and seen["reason"] is None and seen["live"] is True
+
+
+def test_no_queue_opens_the_pr_and_stops_before_the_queue_with_exit_0(tmp_path):
+    gh = FakeGh().on("pr view 812", PR_VIEW)
+    rt = runtime(tmp_path, gh)
+    seen: dict[str, Any] = {}
+    common.OVERRIDE["head pr"] = lambda **kw: seen.update(kw) or HeadResult(action="pr", target=kw["bead"], verdict="done", lines=["PASS 812", "812"])
+    common.OVERRIDE["queue add"] = lambda **kw: pytest.fail("--no-queue must not queue")
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all", "no_queue": "yes"})
+    with native(rt):
+        assert head_admit.pr(ctx) == "PR #812 open, not queued"
+        with pytest.raises(Refuse, match="PR #812 is open and not queued") as stop:
+            head_admit.queue(ctx)
+    assert seen["no_queue"] is True and stop.value.code == 0 and stop.value.next_cmd == f"sm ship {tmp_path / 'wt'} --live"
+    common.OVERRIDE["head pr"] = lambda **kw: HeadResult(action="pr", target=kw["bead"], verdict="needs_review", lines=["NEEDS_REVIEW 812", "812"], exit=2)
+    with native(rt):
+        assert head_admit.pr(ctx) == "PR #812 open, not queued; the diff guard flagged it"
 
 
 def test_head_pr_needs_bead_and_title(tmp_path):
@@ -114,7 +148,7 @@ def test_head_pr_needs_bead_and_title(tmp_path):
 
 # ----------------------------------------------------------------------------- queue
 def test_the_queue_step_needs_a_pr_and_a_review_of_a_flagged_one(tmp_path):
-    rt = runtime(tmp_path)
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
     added: list[dict[str, Any]] = []
     common.OVERRIDE["queue add"] = lambda **kw: added.append(kw) or HeadResult(action="add", target="812", verdict="done")
     no_pr = context(rt, tmp_path / "wt")
@@ -135,12 +169,17 @@ def test_the_queue_step_needs_a_pr_and_a_review_of_a_flagged_one(tmp_path):
 
 
 def test_the_queue_probe_adopts_a_pr_already_in_the_queue(tmp_path):
-    rt = runtime(tmp_path)
-    common.OVERRIDE["queue list"] = lambda **kw: QueueList(entries=[QueueEntry(key="core#700", repo="core", pr="700", status="queued"),
-                                                                    QueueEntry(key="core#812", repo="core", pr="812", status="merging")])
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    entry = QueueEntry(key="812", repo="o/core", pr="812", status="merging", guarded_head=HEAD)
+    common.OVERRIDE["queue list"] = lambda **kw: QueueList(entries=[entry])
     with native(rt):
-        assert head_admit.queue_probe(context(rt, tmp_path / "wt", data={"pr": 812})) == "PR #812 is in the queue (merging)"
-        assert head_admit.queue_probe(context(rt, tmp_path / "wt", data={"pr": 900})) is None
+        assert head_admit.queue_probe(context(rt, tmp_path / "wt", data={"pr": 812, "guard": "done"})) == "PR #812 is in the queue (merging)"
+        flagged = context(rt, tmp_path / "wt", data={"pr": 812, "guard": "needs_review"})
+        assert head_admit.queue_probe(flagged) is None
+        entry.reviewed_head = HEAD
+        assert head_admit.queue_probe(flagged) == "PR #812 is in the queue (merging)"
+        assert head_admit.queue_probe(context(rt, tmp_path / "wt", data={"pr": 812})) is None
+        assert head_admit.queue_probe(context(rt, tmp_path / "wt", data={"pr": 900, "guard": "done"})) is None
 
 
 # ----------------------------------------------------------------------------- identify and check
@@ -349,3 +388,23 @@ def test_the_review_digest_follows_the_content_of_the_protected_files_not_the_he
         other = context(rt, tmp_path / "wt")
         other.subject.key = OTHER  # the branch was updated: a new head, the same file content
         assert head_admit.protected_review(other)[0] == first
+
+
+def test_the_pr_step_needs_the_confirmed_pr_number_and_the_queue_step_exact_evidence(tmp_path):
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", {**PR_VIEW, "headRefOid": "f" * 40}))
+    common.OVERRIDE["head pr"] = lambda **kw: HeadResult(action="pr", target=kw["bead"], verdict="done", lines=["opened"])
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all"})
+    with native(rt), pytest.raises(Refuse, match="did not report the confirmed PR number"):
+        head_admit.pr(ctx)
+    moved = context(rt, tmp_path / "wt", data={"pr": 812, "guard": "done"})
+    with native(rt), pytest.raises(Refuse, match="missing exact identity or diff guard evidence"):
+        head_admit.queue(moved)
+
+
+def test_a_head_of_a_dropped_release_is_never_shipped(tmp_path, monkeypatch):
+    from steuermaschine_heinzel import dropped_release
+
+    monkeypatch.setattr(dropped_release, "dropped_heads", lambda _root: {HEAD: dropped_release.DroppedRelease("0.9.40", 7)})
+    (tmp_path / "wt").mkdir()
+    with pytest.raises(Refuse, match=r"Dropped release v0\.9\.40"):
+        head_admit.identify(fake_providers(vcs=FakeVcs(head=HEAD, branch=BRANCH, base=MAIN)), {}, str(tmp_path / "wt"))

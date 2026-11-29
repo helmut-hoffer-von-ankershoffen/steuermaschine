@@ -78,6 +78,7 @@ class QueueEntry(Model):
     detail: str = ""
     after: list[str] = []
     reviewed_head: str = ""
+    guarded_head: str = ""
     fixes_main: bool = False
     fix_forward: bool = False
     exception: str = Field("", description="diagnostics, safety fix, mitigation or reviewed progress: the reason given")
@@ -192,7 +193,8 @@ def _run(module, argv: list[str]) -> tuple[int, list[str], list[str]]:
 def _entry(item: dict) -> QueueEntry:
     exception = item.get("safety_fix_main") or item.get("mitigation_main") or item.get("diagnostics_main") or item.get("reviewed_progress_main") or ""
     return QueueEntry(key=item["key"], repo=item.get("repo", ""), pr=str(item.get("pr", "")), status=item["status"], detail=item.get("detail", "") or "",
-                      after=list(item.get("after") or []), reviewed_head=item.get("reviewed_head") or "", fixes_main=bool(item.get("fixes_main")),
+                      after=list(item.get("after") or []), reviewed_head=item.get("reviewed_head") or "", guarded_head=item.get("guarded_head") or "",
+                      fixes_main=bool(item.get("fixes_main")),
                       fix_forward=bool(item.get("fix_forward")), exception=exception, bead=item.get("bead") or "", added=item.get("added"),
                       waiting_since=item.get("waiting_since"), ready_since=item.get("ready_since"), wait_reason=item.get("wait_reason") or "",
                       merge_sha=item.get("merge_sha") or "")
@@ -300,7 +302,7 @@ def queue_add(
     safety_fix_main: str | None = typer.Option(None, "--safety-fix-main", metavar="REASON", help="One reviewed core safety fix, not a main CI fix; needs --reviewed and --safety-head."),
     mitigation_main: str | None = typer.Option(None, "--mitigation-main", metavar="REASON", help="One reviewed measured mitigation; needs --reviewed, --mitigation-head, --mitigation-evidence."),
     reviewed_progress_main: str | None = typer.Option(None, "--reviewed-progress-main", metavar="REASON", help="Owner-approved reviewed progress past a known main failure."),
-    fix_forward: bool = typer.Option(False, "--fix-forward", help="One fix|test|ci core PR with green PR CI may merge while main is red; needs --for."),
+    fix_forward: bool = typer.Option(False, "--fix-forward", help="One fix|test|ci core PR with green PR CI may merge while main is red; needs --for (without it, a refusal proposes one)."),
     fix_for: list[str] = typer.Option([], "--for", metavar="JOB=BEAD[@PR]", help="Fix-forward: attribute each failing main job to a bead this PR addresses."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Fix-forward: print every check and the verdict, queue nothing."),
     progress_head: str | None = typer.Option(None, "--progress-head", metavar="SHA", help="The reviewed progress head; must match the PR head."),

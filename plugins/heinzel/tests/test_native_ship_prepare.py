@@ -4,6 +4,8 @@ public repository shipped by hand, a branch holding a merge commit. A scripted m
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,7 +14,9 @@ from test_pipeline_head_admit import native, runtime
 
 from steuermaschine.engine import Refuse
 from steuermaschine.protocols import Result
+from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native import ship_driver
+from steuermaschine_heinzel.native.go_lib import probes
 from steuermaschine_heinzel.native.ship_lib import prepare
 
 OWNER = "helmut-hoffer-von-ankershoffen"
@@ -38,6 +42,8 @@ class Git:
             return Result(0, f"git@github.com:{slug}.git\n", "")
         if "rev-parse --abbrev-ref HEAD" in line:
             return Result(0, self.branch + "\n", "")
+        if "rev-parse HEAD" in line and hasattr(self, "head"):
+            return Result(0, self.head + "\n", "")
         if " fetch " in line:
             return Result(1, "", "offline") if self.fetch_fails else Result(0, "", "")
         if "--is-ancestor" in line:
@@ -66,7 +72,7 @@ def drive(tmp_path, monkeypatch, git, set_=None, live=True, engine=None):
     fake = engine or FakeEngine()
     monkeypatch.setattr(ship_driver, "engine", lambda: fake)
     with native(rt):
-        return fake, ship_driver.ship(worktree(tmp_path), live=live, approved="", author="", set_=set_, wait=None)
+        return fake, ship_driver.ship(worktree(tmp_path), live=live, approved="", author="", set_=set_, wait=None, no_queue=False)
 
 
 # ----------------------------------------------------------------------------- the bead and the title are found before any check
@@ -93,7 +99,7 @@ def test_the_title_is_the_newest_conventional_subject_and_the_bead_comes_from_a_
     git = Git(log=[("fix(ship): resolve inputs first", "Why.\n\nBead: heinzel-management-ab12c\n"), ("older", "")])
     fake, result = drive(tmp_path, monkeypatch, git)
     (_, _, opts), = fake.calls
-    assert opts.inputs == {"bead": "heinzel-management-ab12c", "title": "fix(ship): resolve inputs first"}
+    assert opts.inputs == {"bead": "heinzel-management-ab12c", "title": "fix(ship): resolve inputs first", "no_queue": ""}
     assert any("bead=heinzel-management-ab12c (from a trailer of the commits)" in d for d in result.derived) and any("title=" in d for d in result.derived)
     assert "DERIVED" in "\n".join(result.render())
 
@@ -106,7 +112,7 @@ def test_the_bead_comes_from_the_branch_name_else_the_plain_default(tmp_path, mo
 
 def test_a_set_input_beats_what_is_derived(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, Git(), set_=["bead=abc", "title=fix: mine"])
-    assert fake.calls[0][2].inputs == {"bead": "abc", "title": "fix: mine"} and not any(d.startswith("title=") for d in result.derived)
+    assert fake.calls[0][2].inputs == {"bead": "abc", "title": "fix: mine", "no_queue": ""} and not any(d.startswith("title=") for d in result.derived)
 
 
 def test_a_title_over_72_characters_is_refused_up_front(tmp_path, monkeypatch):
@@ -208,3 +214,39 @@ def test_the_driver_still_refuses_an_unknown_input_name_before_it_touches_git(tm
     with pytest.raises(Refuse, match="NAME one of"):
         drive(tmp_path, monkeypatch, git, set_=["nope=1"])
     assert not git.ran(" merge ")
+
+def archive_dropped(root, head):
+    directory = root / "release-dropped"
+    directory.mkdir()
+    version = "0.9.55"
+    receipt = {"version": version, "release_pr_opened": {"pr": 962, "head": head, "at": "2026-11-25T11:00:00Z"},
+               "drop": {"version": version, "evidence": {"recorded_pr": 962, "closed_prs": [962],
+                        "tag": False, "github_release": False, "pypi": 404, "merged_pr": False, "branch": False}}}
+    (directory / "v0.9.55-20261125T120000Z.json").write_text(json.dumps(receipt))
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_dropped_head_refuses_before_checks_review_or_merge(tmp_path, monkeypatch, live):
+    archive_dropped(tmp_path, "a" * 40)
+    monkeypatch.setattr(statedir, "root", lambda: tmp_path)
+    monkeypatch.setattr(ship_driver, "core_repo", lambda: f"{OWNER}/heinzel")
+    git = Git(repo="heinzel", branch="retired/release-0.9.55-c4c12d6c", behind=True)
+    git.head = "a" * 40
+    engine = FakeEngine()
+    with pytest.raises(Refuse, match=r"Dropped release v0\.9\.55 .*#962"):
+        drive(tmp_path, monkeypatch, git, live=live, engine=engine)
+    assert not engine.calls and not git.ran(" fetch ") and not git.ran(" merge ")
+    git.head = "b" * 40
+    assert drive(tmp_path, monkeypatch, git, live=live, engine=engine)[0].calls
+
+
+def test_next_skips_exact_dropped_run_and_keeps_the_replacement(tmp_path):
+    retired, replacement = "a" * 40, "b" * 40
+    archive_dropped(tmp_path, retired)
+    runs = [
+        {"pipeline": "head.admit", "key": head, "arg": str(tmp_path),
+         "next": f"sm ship {tmp_path} --live", "status": "waiting"}
+        for head in (retired, replacement)
+    ]
+    world = SimpleNamespace(runs=runs, state_dir=tmp_path, sh=lambda *_, **__: replacement)
+    assert [row["key"] for row in probes.probe_pipelines(world)] == [replacement]

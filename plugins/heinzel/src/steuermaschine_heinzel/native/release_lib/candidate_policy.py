@@ -15,7 +15,7 @@ TAG_ON_MAIN_SOURCES: dict | None = None
 # Owner waiver (owner 2026-11-07, v0.9.29): one candidate job that failed on attempt 1 by an in-date KNOWN flake and
 # passed when only the failed jobs were rerun (attempt 2). Everything else stays first-attempt evidence.
 HARD = ("failure", "timed_out", "startup_failure")
-BEAD = re.compile(r"[a-z0-9]{3}")
+BEAD = re.compile(r"(?:heinzel-management-)?[a-z0-9]{2,6}")  # a bd id as the KNOWN registry takes it (known_failures.BEAD_ID)
 
 
 # Core's merge-gate workflow (workflow_run after CI) POSTs check runs on the PR head through the github-actions app: the
@@ -162,12 +162,20 @@ def _jobs(get, run_id: int, attempt: int) -> list[dict]:
     return data["jobs"]
 
 
+def known_beads(tags: str, job: str) -> set[str]:
+    """The beads of `JOB=KNOWN(a, b)` in a classifier's tags, exactly: a bead is a member, never a prefix of one."""
+    found = re.search(rf"(?:^|[\s,]){re.escape(job)}=KNOWN\(([^)]*)\)", str(tags))
+    return {word for word in re.split(r"[\s,]+", found.group(1)) if word} if found else set()
+
+
 def waived_view(get, head: str, waiver: dict, classify, event: str | None = None, *, aggregate: str, runs: str) -> tuple:
     """Check the waiver against live evidence, then return a reader that shows attempt 1 with only the waived jobs
     replaced by their passing attempt-2 outcome, plus the record for the receipt. Refuses anything else."""
     job, bead, quote = (waiver.get(k) for k in ("job", "bead", "owner_quote"))
-    _require(isinstance(job, str) and job and job != aggregate, "a single named job is required")
-    _require(isinstance(bead, str) and BEAD.fullmatch(bead), "bead id must be 3 lowercase characters")
+    jobs = [job] if isinstance(job, str) else job
+    _require(isinstance(jobs, list) and jobs and len(set(jobs)) == len(jobs)
+             and all(isinstance(j, str) and j and j != aggregate for j in jobs), "named waived jobs are required")
+    _require(isinstance(bead, str) and BEAD.fullmatch(bead), "bead id must be a bd id of 2 to 6 lowercase characters")
     _require(isinstance(quote, str) and len(quote.strip()) >= 10, "the owner's own words are required")
     only = f"&event={event}" if event else ""
     listing = get(f"{runs}?head_sha={head}{only}&per_page=100&page=1")
@@ -183,19 +191,20 @@ def waived_view(get, head: str, waiver: dict, classify, event: str | None = None
              and first.get("head_sha") == head and first.get("status") == "completed", "attempt 1 identity")
     one, two = _jobs(get, run_id, 1), _jobs(get, run_id, 2)
     failed = {j["name"] for j in one if j.get("conclusion") in HARD or j.get("conclusion") == "cancelled"}
-    _require(failed - {aggregate} == {job}, f"attempt 1 failed jobs {sorted(failed)} are not exactly the waived job")
+    _require(failed - {aggregate} == set(jobs), f"attempt 1 failed jobs {sorted(failed)} are not exactly the waived jobs")
     by_name = {j["name"]: j for j in two}
     for name in failed:
         rerun = by_name.get(name)
         _require(isinstance(rerun, dict) and rerun.get("run_attempt") == 2 and rerun.get("head_sha") == head
                  and rerun.get("status") == "completed" and rerun.get("conclusion") == "success",
                  f"{name} did not pass on attempt 2")
-    rerun = by_name[job]
-    _require(type(rerun.get("runner_id")) is int and rerun["runner_id"] > 0 and rerun.get("steps"),
-             "the waived job's rerun never ran on a runner")
+    for name in jobs:
+        rerun = by_name[name]
+        _require(type(rerun.get("runner_id")) is int and rerun["runner_id"] > 0 and rerun.get("steps"),
+                 f"the waived job {name}'s rerun never ran on a runner")
     verdict, tags = classify(run_id, 1)
-    _require(verdict == "known" and f"KNOWN({bead})" in tags,
-             f"attempt 1 is not an in-date KNOWN failure of bead {bead} ({verdict}: {tags})")
+    _require(verdict == "known" and all(bead in known_beads(tags, name) for name in jobs),
+             f"attempt 1 is not an in-date KNOWN failure of bead {bead} for every waived job ({verdict}: {tags})")
     run_view = first | {"conclusion": "success"}
     patched = {name: by_name[name]["conclusion"] for name in failed}
 
@@ -211,5 +220,6 @@ def waived_view(get, head: str, waiver: dict, classify, event: str | None = None
         return get(path)
 
     record = {"job": job, "bead": bead, "owner_quote": quote.strip(), "run_id": run_id, "run_attempt": 2,
-              "attempt1_failed": sorted(failed), "rerun_job_id": rerun.get("id"), "known": tags}
+              "attempt1_failed": sorted(failed), "rerun_job_id": by_name[jobs[0]].get("id"),
+              "rerun_job_ids": [by_name[name].get("id") for name in jobs], "known": tags}
     return reader, record

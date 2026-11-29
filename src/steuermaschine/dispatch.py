@@ -87,6 +87,17 @@ def _usage(exc: BaseException) -> tuple[str, int, str] | None:
     return str(message()), code, str(getattr(ctx, "command_path", "") or "")
 
 
+# An old form of a group that now has a `run -- COMMAND` verb: `sm gate pytest ...` names the run lock's old spelling.
+WRAPPER_GROUPS = {"gate": "run"}
+
+
+def _old_form_hint(message: str, path: str) -> str:
+    """The hint for `PROG GROUP COMMAND` where GROUP wraps commands only through `GROUP run -- COMMAND` (sm gap 14)."""
+    words = path.split()
+    verb = WRAPPER_GROUPS.get(words[-1]) if words and message.startswith("No such command") else None
+    return f"the run lock takes the command after `--`: {path} {verb} -- COMMAND [ARGS...]" if verb else ""
+
+
 def run(root: Any, args: list[str], prog: str, as_json: Callable[[], bool], echo: Callable[..., None] = typer.echo) -> int:
     """Run the command tree once and return the exit code. It never lets a parser error print text on stdout."""
     try:
@@ -108,9 +119,12 @@ def run(root: Any, args: list[str], prog: str, as_json: Callable[[], bool], echo
             echo(Error(error=f"{type(exc).__name__}: {exc}", code=INTERNAL, hint="a bug in the tool or a plugin; the traceback is on stderr").model_dump_json())
             return INTERNAL
         message, code, path = usage
+        hint = _old_form_hint(message, path)
         if as_json():
-            echo(Error(error=message, code=code or USAGE, hint=f"{path or prog} --help").model_dump_json())
+            echo(Error(error=message, code=code or USAGE, hint=hint or f"{path or prog} --help").model_dump_json())
         else:
             exc.show()  # type: ignore[attr-defined]  # the parser's own text: usage line, then the error, on stderr
+            if hint:
+                echo(f"  {hint}", err=True)
         return code or USAGE
     return result if isinstance(result, int) and not isinstance(result, bool) else 0

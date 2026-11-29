@@ -31,6 +31,8 @@ class LeakwatchSettings(BaseModel):
     leakwatch_state_dir: Path | None = Field(default=None, description="Directory of the samples file (samples.jsonl) the sampler appends to.")
     leakwatch_config_file: Path | None = Field(default=None, description="A TOML file whose values override the built-in thresholds; none: the built-in ones.")
     leakwatch_daemon_label: str = Field(default="", description="The launchd label of the product's daemon; empty: io.github.<owner of `repo`>.heinzel.daemon.")
+    leakwatch_runtime_file: Path | None = Field(default=None, description="The live web's ui/runtime.json (in the hz state directory): its ready instance id "
+                                                "judges a restart, since the web restarts in place on the same PID; none: no instance id is read.")
 
 
 class LeakMetric(Model):
@@ -100,7 +102,8 @@ def configured() -> dict:
     if not s.get("leakwatch_state_dir"):
         raise Refuse("the setting leakwatch_state_dir is not set: the directory of the samples file", "sm self config")
     watch.configure(run=rt.providers.commands.run, state=str(s["leakwatch_state_dir"]), config=s.get("leakwatch_config_file"),
-                    daemon_label=str(s.get("leakwatch_daemon_label") or f"io.github.{owner}.heinzel.daemon"))
+                    daemon_label=str(s.get("leakwatch_daemon_label") or f"io.github.{owner}.heinzel.daemon"),
+                    runtime=s.get("leakwatch_runtime_file"))
     return watch.load_config()
 
 

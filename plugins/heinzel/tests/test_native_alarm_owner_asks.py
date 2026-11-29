@@ -88,3 +88,24 @@ def test_an_unreadable_tracker_refuses_and_records_nothing(tmp_path):
     commands.on(["bd", "list"], Result(1, "", "boom"))
     out = invoke(rt, ["alarm", "asks"])
     assert out.exit_code != 0 and "tracker cannot be read" in out.stderr and alerts(rt) == []
+
+
+def test_an_old_bead_labelled_after_the_ack_raises_it_again(tmp_path):
+    rt, commands = runtime(tmp_path, [bead("old", NOW - 100)])
+    invoke(rt, ["alarm", "asks"])
+    invoke(rt, ["alarm", "ack", asks.KEY])
+    commands.on(["bd", "list"], Result(0, json.dumps([bead("old", NOW - 100), bead("relabelled", NOW - 9000)])))
+    out = invoke(rt, ["alarm", "asks"])
+    assert "2 open owner-ask/heinzel-issues beads, 1 new since the last ack" in out.stdout, out
+    assert asks.KEY not in (rt.providers.store.load("alarms", "acks") or {})
+    assert len(alerts(rt)) == 1
+    invoke(rt, ["alarm", "ack", asks.KEY])  # acknowledged again: both are now in the baseline
+    invoke(rt, ["alarm", "asks"])
+    assert alerts(rt) == []
+
+
+def test_without_a_recorded_baseline_the_creation_time_decides():
+    beads = [bead("old", NOW - 100), bead("new", NOW + 60)]
+    assert asks.counts(beads, NOW) == (2, 1)
+    assert asks.counts(beads, NOW, {"at": NOW + 1, "ids": []}) == (2, 1)  # recorded after the ack: not the baseline
+    assert asks.counts(beads, NOW, {"at": NOW - 1, "ids": ["t-old", "t-new"]}) == (2, 0)

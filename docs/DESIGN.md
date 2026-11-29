@@ -125,6 +125,11 @@ A `ReviewStop` yields the digest of exact bytes and a brief. The engine:
    run's author. The digest alone is not a review.
 
 A verdict is a receipt: written once, never changed. A rejected digest stays rejected; new bytes get a new review.
+The one undo is for a mistaken reject: its own reviewer runs `sm review verdict DIGEST --supersede --reason TEXT`
+(with `--head SHA` for a verdict at a head). That writes one more receipt (`verdicts-superseded`: the prior verdict's
+sha256, the reason, the time); the reject stays on record and `sm review list` shows `reject (superseded: REASON)`.
+The gates then read the newest verdict that is not superseded, so the reviewer records a fresh one as usual (for a
+digest verdict: once, `verdicts-renewed`). An approve is never superseded, nor another reviewer's verdict.
 The reviewer's model is recorded (`--model`). Identity is cooperative (names given by agents), not authentication;
 see open decision 3.
 
@@ -209,7 +214,7 @@ cause) for an unknown hook, a wrong signature or another `sm_api_version`.
 | Hook | Contributes |
 |---|---|
 | `sm_api_version` (required), `sm_settings` | identity; a pydantic model for the plugin's table `[<name>]` (unknown keys are an error) |
-| `sm_forge`, `sm_ci`, `sm_vcs`, ... (one per protocol of section 4), `sm_provider_extras` | providers; `base` has the core defaults |
+| `sm_forge`, `sm_ci`, `sm_vcs`, ... (one per protocol of section 4), `sm_provider_extras`, `sm_provided_units` | providers; `base` has the core defaults; the units of callables injected into core write commands (`unit("gate run", lock.policy)`: part of that path's review digest; `sm self lint` names an undeclared one) |
 | `sm_pipelines`, `sm_steps`, `sm_gates`, `sm_traps` | pipelines (`sm <subject> <verb>`), steps inserted into another plugin's pipeline, gates, trap texts |
 | `sm_step_run` (wrapper) | policy around EVERY step: a veto with a reason, an audit after it |
 | `sm_commands`, `sm_native`, `sm_native_paths` | a Typer app merged at the root (outside the `@native` contract: `sm tools gaps --wrapped` counts its commands); native commands (`@native`, read or write); paths where the engine command stays |
@@ -235,7 +240,7 @@ Only the listed plugins load; every other installed plugin is blocked. The core'
 
 | Kind | Hooks | Rule |
 |---|---|---|
-| collecting | `sm_pipelines`, `sm_gates`, `sm_traps`, `sm_steps`, `sm_commands`, `sm_native`, `sm_go_items`, `sm_go_report`, `sm_alarms`, `sm_tool_map`, `sm_help_lint_rules`, `sm_provider_extras`, settings tables | every plugin's result is used, base first; where results are keyed (pipeline id, gate name, trap key, command path, settings key, extras key) the later plugin's entry replaces the earlier one's |
+| collecting | `sm_pipelines`, `sm_gates`, `sm_traps`, `sm_steps`, `sm_commands`, `sm_native`, `sm_go_items`, `sm_go_report`, `sm_alarms`, `sm_tool_map`, `sm_help_lint_rules`, `sm_provider_extras`, `sm_provided_units`, settings tables | every plugin's result is used, base first; where results are keyed (pipeline id, gate name, trap key, command path, settings key, extras key) the later plugin's entry replaces the earlier one's |
 | provider | `sm_forge`, `sm_ci`, `sm_store`, ... (`firstresult`) | the outermost plugin that returns one provides it; inner plugins and the core default are not asked |
 | wrapper | `sm_step_run` | the outermost plugin's wrapper runs first and last, around every inner wrapper and the step |
 
@@ -378,7 +383,6 @@ Everything Heinzelmännchen-specific. The core has no word of it (`tests/test_co
 | Native commands: `head`, `ci`, `queue`, `release`, `daemon`, `mini`, `beads`, `doc`, `gate`, `guard`, `timing`, `lim`, `note`, `status`, `tick`, `why` | `native/<area>.py`, logic in `native/<area>_lib/`; registry `native/__init__.py` | built, live; every command `@native` with a result model |
 | Pipelines `head admit` and `release cut` | `pipelines/head_admit.py`, `pipelines/release_cut.py`, `pipelines/common.py` | built and reviewed; each step calls a native command through `native.call`, so that command's own writers' lock holds |
 | Tool map | `toolmap.py`, registered through `Plugin.tool_map()` | built |
-| Traps | `traps.py`, keyed per step | built |
 
 ### The two pipelines
 

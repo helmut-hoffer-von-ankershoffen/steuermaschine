@@ -63,6 +63,7 @@ sm head ship . --live      # continues: merge, tag, finished
 | `sm head ...` | Take one head through the project's pipeline |
 | `sm release ...` | Take one version through the release pipeline |
 | `sm review verdict` / `list` | Record or list an independent verdict on an exact digest |
+| `sm review paid status\|on\|off` | Show or switch the paid model review on CI (repository variable `CLAUDE_REVIEW`; dry unless `--live`) |
 | `sm pr ...`, `sm ci ...` | One pull request, the CI runs, and why something does not merge |
 | `sm focus ...` | The heads or versions the owner declared the critical path |
 | `sm alarm ...` | Stalls and failures that need someone now |

@@ -116,7 +116,7 @@ SEEN: list[bytes] = []  # the selection bytes scoped coverage read, per run
 
 def call(core, fake, argv, fmt="json"):
     """`sm head preflight ARGV` with every edge of the checks answered by the fake."""
-    def bound(rt, worktree, allow_full=False):
+    def bound(rt, worktree, allow_full=False, force_rerun=""):
         m.bind("origin/main")
         return m.Ctx(wt=worktree, sh=fake, gate=lambda cmd, cwd=None, env=None: fake(["gate", *cmd], cwd=cwd), meta=lambda c: fake(["meta", c.branch or c.sha], cwd=c.wt),
                      scoped=lambda wt, sel: SEEN.append(Path(sel).read_bytes()) or fake(["scoped-cov", wt, sel], cwd=wt),
@@ -378,6 +378,12 @@ def test_the_contract_is_judged_only_from_a_readable_toolkit_after_adr_0003(core
         assert rc == 1 and "need a relock first" in failure["message"] and why in failure["message"], failure
     assert m.plugin_api("PLUGIN_API = {1: {'pydantic': 2}}\nPLUGIN_API = {}\n") is None and m.plugin_api("def (") is None
     assert m.outside_contract(["pydantic>=2,<3", "not a requirement ((("], {"pydantic": 2, "rich": 15}) == ["rich is no base requirement (the contract provides rich 15)"]
+
+
+def test_every_boundary_of_a_range_is_probed():  # heinzel-management-zgp0 (1)
+    assert m.outside_contract(["rich>=15,!=16.0,<16.5"], {"rich": 15}) == ["rich!=16.0,<16.5,>=15 admits versions outside rich 15"]
+    assert m.outside_contract(["rich>14.9999,<16"], {"rich": 15}) == ["rich<16,>14.9999 admits versions outside rich 15"]
+    assert m.outside_contract(["rich>=15.1,<16", "pydantic==2.*"], {"rich": 15, "pydantic": 2}) == []
 
 
 def test_consumer_check_uses_the_pinned_ref_and_a_wheel_of_the_head(core, capsys):

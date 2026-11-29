@@ -148,6 +148,7 @@ class Deferral(Model):
     not_queued: int = 0
     runs: list[DeferDecision] = []
     notes: list[str] = []
+    mode: str = ""  # the option the live run needs besides --cancel ("--cancel-closed"); "" for the plain deferral
 
     @classmethod
     def from_decisions(cls, rows: list[dict[str, Any]], live: bool, notes: list[str], **details: Any) -> Deferral:
@@ -172,7 +173,8 @@ class Deferral(Model):
     def render(self) -> list[str]:
         lines = self.notes + [line for row in self.runs for line in row.render()]
         if self.state == "dry_run":
-            lines.append(f"dry run: nothing was cancelled or recorded; `sm ci defer --cancel` cancels the {self.would_cancel} run(s) marked `would cancel`")
+            live = " ".join(filter(None, ["sm ci defer", self.mode, "--cancel"]))
+            lines.append(f"dry run: nothing was cancelled or recorded; `{live}` cancels the {self.would_cancel} run(s) marked `would cancel`")
         if self.failed:
             lines.append(f"Cancelled {self.cancelled}. Failed {self.failed} ({self.not_queued} GitHub reported as not queued).")
         return lines
@@ -184,10 +186,12 @@ def parent_command(rt: NativeRuntime) -> str:
 
 
 def defer(cancel: bool = False, if_main_starved: bool = False, minutes: int | None = None, keep: str | None = None, force_release: bool = False,
-          supersede_main: bool = False) -> Deferral:
+          supersede_main: bool = False, cancel_closed: bool = False) -> Deferral:
     """The body of `sm ci defer`; the release train calls it with `cancel=True, force_release=True`."""
     rt = runtime()
     help_cmd = "sm ci defer --help"
+    if cancel_closed and (supersede_main or if_main_starved or force_release or keep is not None or minutes is not None):
+        raise Refuse("--cancel-closed stands alone (with --cancel or as a dry run)", help_cmd, code=2)
     if supersede_main and (if_main_starved or force_release or keep is not None or minutes is not None):
         raise Refuse("--supersede-main stands alone (with --cancel or as a dry run)", help_cmd, code=2)
     if force_release and if_main_starved:
@@ -209,11 +213,16 @@ def defer(cancel: bool = False, if_main_starved: bool = False, minutes: int | No
     notes: list[str] = []
     waited = None
 
-    from_file = [] if supersede_main else keep_file_numbers(rt)
+    from_file = [] if supersede_main or cancel_closed else keep_file_numbers(rt)
     typed = keep.replace(",", " ").split() if keep else []
 
     def work() -> Deferral:
         nonlocal waited
+        if cancel_closed:
+            result = Deferral.from_decisions(defer_lib.cancel_closed(edge, cancel), cancel, notes, mode="--cancel-closed")
+            if not result.cancelled + result.would_cancel + result.failed:
+                result.notes.append("no active PR run belongs to a closed or merged PR")
+            return result
         if supersede_main:
             rows = defer_lib.supersede_main(edge, cancel)
             result = Deferral.from_decisions(rows, cancel, notes)
@@ -277,14 +286,17 @@ def deferred_ids() -> set[str]:
     "--force-release is for the release train only: it also cancels runs with started macOS jobs. Every attempt is logged.\n"
     "--supersede-main: when more than two push runs of main CI are queued, cancel the older never-started ones and keep the newest\n"
     "two (main's tip is what gates); never a run in progress, never release/*; not recorded for a re-run; logged.\n"
+    "--cancel-closed: cancel allowlisted PR runs whose PR (same branch and head SHA) is closed or merged; a branch with an\n"
+    "open PR is spared, so is a started macOS job; never main or release/*; not recorded for a re-run; logged.\n"
     "Exit 1 when any attempt fails, including when GitHub reports that a run has not been queued yet."))
 def ci_defer(cancel: bool = typer.Option(False, "--cancel", help="Cancel for real. Without it nothing is cancelled: the command shows what it would do."),
              if_main_starved: bool = typer.Option(False, "--if-main-starved", help="Act only when a queued main CI run has waited --minutes or longer."),
              minutes: int | None = typer.Option(None, "--minutes", metavar="MIN", min=0, help="The wait that counts as starved (default 15); needs --if-main-starved."),
              keep: str | None = typer.Option(None, "--keep", metavar="PR[,PR...]", help="Leave the runs of these PRs' head branches alone (fix PRs get the runners first)."),
              force_release: bool = typer.Option(False, "--force-release", help="Release train only: also cancel runs whose macOS jobs have started."),
-             supersede_main: bool = typer.Option(False, "--supersede-main", help="Cancel queued main CI runs older than the newest two (never started, never release/*).")) -> Deferral:
-    return defer(cancel, if_main_starved, minutes, keep, force_release, supersede_main)
+             supersede_main: bool = typer.Option(False, "--supersede-main", help="Cancel queued main CI runs older than the newest two (never started, never release/*)."),
+             cancel_closed: bool = typer.Option(False, "--cancel-closed", help="Cancel active PR runs of closed or merged PRs (never main or release/*).")) -> Deferral:
+    return defer(cancel, if_main_starved, minutes, keep, force_release, supersede_main, cancel_closed)
 
 
 @native("ci deferred", writes=False, replaces=("hz-ci-defer",), help=H(
@@ -576,9 +588,11 @@ def closures_of(edge: sonar_close.Edge, live: bool) -> tuple[list[Closure], list
     return rows, calls
 
 
-def rejudge_after(rt: NativeRuntime, pr: int) -> tuple[list[str], bool]:
+def rejudge_after(rt: NativeRuntime, pr: int, project: str) -> tuple[list[str], bool]:
     """`ci merge-gate rejudge PR` after a closure: (its lines or why it did not run, whether it failed). A refusal or a
     wait never fails the closure; any other error is reported after the closures and fails the command."""
+    if not project or project != rt.settings.get("sonar_project"):
+        return ["re-judge: not run: the closure belongs to a different or unconfigured Sonar project"], False
     if not setting(rt, "ci_ops_rejudge_after_close"):
         return [f"re-judge: off (setting ci_ops_rejudge_after_close); run sm ci merge-gate rejudge {pr}"], False
     try:
@@ -602,7 +616,7 @@ def rejudge_after(rt: NativeRuntime, pr: int) -> tuple[list[str], bool]:
     "the full rule (python:S5332) and transition (falsepositive or accept). The whole plan is checked before the first write:\n"
     "every requested key must be open, in that PR, in that project, file and rule. Any mismatch refuses (exit 1) with no write.\n"
     "The `sonar` CLI must be signed in; no token passes through this command. After a live closure on a PR it runs\n"
-    "`sm ci merge-gate rejudge PR` (setting ci_ops_rejudge_after_close): the gate checks are judged again only then."))
+    "`sm ci merge-gate rejudge PR` for the configured Sonar project only (setting ci_ops_rejudge_after_close)."))
 def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar="FILE", help="Another reviewed manifest (default: setting ci_ops_sonar_closures_file)."),
                    apply: bool = typer.Option(False, "--apply", help="Change Sonar. Without it the command only shows what it would close."),
                    pull_request: int | None = typer.Option(None, "--pull-request", metavar="NUMBER", help="Close exact reviewed issues of this pull request."),
@@ -622,7 +636,7 @@ def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar=
         raise Refuse(f"{exc}{done}", "sm ci sonar-close --help") from None
     rows, calls = closures_of(edge, apply)
     closed = any(row.state == "closed" for row in rows)
-    judged, failed = rejudge_after(rt, pull_request) if apply and closed and pull_request else ([], False)
+    judged, failed = rejudge_after(rt, pull_request, edge.project) if apply and closed and pull_request else ([], False)
     return SonarClose(live=apply, project=edge.project, pull_request=pull_request, open_before=edge.open_before or 0, open_after=edge.open_after,
                       closures=rows, calls=calls, lines=lines, rejudge=judged, rejudge_failed=failed)
 
@@ -638,7 +652,7 @@ def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar=
     "the full rule (python:S5332) and transition (falsepositive or accept). The whole plan is checked before the first write:\n"
     "every requested key must be open, in that PR, in that project, file and rule. Any mismatch refuses (exit 1) with no write.\n"
     "Without PR: main's file/rule rows of the manifest. The `sonar` CLI must be signed in; no token passes through this command.\n"
-    "After a live closure on a PR it runs the merge gate's re-judge (setting ci_ops_rejudge_after_close)."))
+    "After a live PR closure it re-judges the merge gate for the configured Sonar project only (setting ci_ops_rejudge_after_close)."))
 def review_sonar(pr: int | None = typer.Argument(None, metavar="[PR]", help="The pull request whose reviewed issues are closed; none: main's rows."),
                  pull_request: int | None = typer.Option(None, "--pull-request", metavar="NUMBER", help="The same as PR."),
                  issue: list[str] | None = typer.Option(None, "--issue", metavar="KEY[,KEY...]", help="An exact issue key; needs a PR."),

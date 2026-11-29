@@ -248,3 +248,15 @@ def test_tree_all_lists_hidden_commands():
     hidden = {r["path"] for r in rows if r["hidden"]}
     assert "sm box plumbing" in hidden and "sm self tree" in hidden and "sm stuff list" not in hidden
     assert "WH sm box put:" in invoke(rt(), ["self", "tree", "--all"]).stdout or "RH sm box put:" in invoke(rt(), ["self", "tree", "--all"]).stdout
+
+
+def test_calls_fold_an_old_name_and_a_mounted_path_into_their_target(tmp_path, monkeypatch):
+    """Bead 2ujq: `box list` (renamed, and the target the verb `stuff list` mounts) and `stuff list` are one command."""
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(tmp_path))
+    r = rt(tmp_path)
+    invoke(r, ["stuff", "list"])
+    invoke(r, ["box", "list", "red"])
+    usagelog.count_call(r.project.home, "box list", 0, datetime.now(UTC).timestamp())  # as an older version logged the walked path
+    doc = json.loads(invoke(r, ["--format", "json", "self", "stats", "--calls"]).stdout)
+    rows = {c["command"]: c for c in doc["commands"]}
+    assert rows["stuff list"]["calls"] == rows["box list"]["calls"] == 3 and doc["calls"] == 3

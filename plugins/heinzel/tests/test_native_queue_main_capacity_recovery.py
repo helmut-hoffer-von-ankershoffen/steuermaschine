@@ -330,3 +330,140 @@ def test_only_subsequent_successful_first_attempt_schedule_is_noncompeting(evide
             assess(evidence)
     else:
         assert assess(evidence) == original
+
+
+@pytest.fixture
+def scheduled_evidence(evidence):
+    responses, listing, hold, aggregate, _, log = evidence
+    prior = responses["actions/runs/2"]
+    scheduled = prior | {"id": 3, "event": "schedule", "created_at": "2026-11-26T05:23:00Z", "display_title": f"CI {HEAD}"}
+    prior["conclusion"] = "success"
+    listing["workflow_runs"].insert(0, scheduled)
+    listing["total_count"] += 1
+    responses["actions/runs/3"] = scheduled
+    workflow = WORKFLOW.replace("  ci-ok:", "  electron:\n    name: Electron (${{ matrix.os }})\n  ci-ok:")
+    workflow = workflow.replace("needs: [test]", "needs: [test, electron]")
+    responses[f"contents/.github/workflows/ci.yml?ref={HEAD}"]["content"] = base64.b64encode(workflow.encode()).decode()
+    hold.update(run_id=3, name=ELECTRON)
+    aggregate["run_id"] = 3
+    names = [LINUX, MACOS, LINUX_UNIT, MACOS_UNIT]
+    jobs = [hold, aggregate, *(execution(job(30 + n, name, 3), TEST_STEP) for n, name in enumerate(names))]
+    responses["actions/runs/3/attempts/1/jobs?per_page=100&page=1"] = {"jobs": jobs, "total_count": len(jobs)}
+    log[1] = "  NEEDS: " + json.dumps({"test": {"result": "success"}, "electron": {"result": "abandoned"}}, indent=2)
+    log[3] = "##[error]Required job electron ended with abandoned"
+    return evidence
+
+
+def schedule_args(evidence):
+    responses, _, _, _, _, lines = evidence
+    log = "\n".join(f"2026-11-26T05:30:00.0000000Z {line}" for line in lines).encode()
+    return {"api": responses.__getitem__, "read_log": lambda _: log}
+
+
+def test_scheduled_capacity_requires_the_full_workload_and_exact_capacity_cell(scheduled_evidence):
+    proof = recovery.assess_scheduled(HEAD, 3, **schedule_args(scheduled_evidence))
+    assert (proof.head, proof.scheduled_run, proof.prior_runs, proof.jobs) == (HEAD, 3, (1, 2, 3), (20,))
+
+
+@pytest.mark.parametrize("defect", ["attempt", "wrong event", "wrong workflow", "newer", "runner", "product failure",
+                                    "unproved mac cell", "missing workload", "other aggregate dependency"])
+def test_scheduled_recovery_refuses_ambiguous_or_noncapacity_evidence(scheduled_evidence, defect):
+    responses, listing, hold, _, notes, log = scheduled_evidence
+    source = responses["actions/runs/3"]
+    jobs = responses["actions/runs/3/attempts/1/jobs?per_page=100&page=1"]["jobs"]
+    if defect == "attempt":
+        source["run_attempt"] = 2
+    elif defect == "wrong event":
+        source["event"] = "workflow_dispatch"
+    elif defect == "wrong workflow":
+        source["path"] = ".github/workflows/other.yml"
+    elif defect == "newer":
+        listing["workflow_runs"].append(source | {"id": 4, "created_at": "2026-11-26T06:00:00Z"})
+        listing["total_count"] += 1
+    elif defect == "runner":
+        hold["runner_id"] = 5
+    elif defect == "product failure":
+        jobs[-1]["conclusion"] = "failure"
+    elif defect == "unproved mac cell":
+        notes.clear()
+    elif defect == "missing workload":
+        jobs[-1]["steps"].clear()
+    elif defect == "other aggregate dependency":
+        log[3] = "##[error]Required job test ended with abandoned"
+    with pytest.raises((CandidateError, recovery.candidate_capacity.InvalidCapacity)):
+        recovery.assess_scheduled(HEAD, 3, **schedule_args(scheduled_evidence))
+
+
+def scheduled_dispatch(store, evidence, post, authorize=lambda: None):
+    return recovery.dispatch_scheduled(store, HEAD, 3, **schedule_args(evidence),
+                                       now=lambda: datetime(2026, 11, 26, 6, tzinfo=UTC), authorize=authorize, post=post)
+
+
+@pytest.mark.parametrize("response", ["bound", "missing", "old-run", "wrong-lane", "wrong-head", "wrong-attempt", "main-moved"])
+def test_scheduled_dispatch_is_single_and_binds_only_a_fresh_first_attempt(scheduled_evidence, response):
+    responses = scheduled_evidence[0]
+    store, sent = MemoryStore(), []
+
+    def post(workflow):
+        sent.append(workflow)
+        intent = store.get_receipt(recovery.DISPATCH, HEAD)
+        assert (intent["lane"], intent["scheduled_run"], intent["prior_runs"]) == ("all", 3, [1, 2, 3])
+        if response == "missing":
+            raise TimeoutError("reply lost")
+        overrides = {"old-run": {"created_at": "2026-11-26T05:00:00Z"}, "wrong-lane": {"display_title": f"CI macOS main {HEAD}"},
+                     "wrong-head": {"head_sha": "b" * 40}, "wrong-attempt": {"run_attempt": 2}}
+        responses["actions/runs/4"] = responses["actions/runs/3"] | {"id": 4, "event": "workflow_dispatch",
+            "created_at": "2026-11-26T06:00:00Z", "status": "queued", "conclusion": None} | overrides.get(response, {})
+        if response == "main-moved":
+            responses["git/ref/heads/main"]["object"]["sha"] = "b" * 40
+        return {"workflow_run_id": 4, "html_url": f"https://github.com/{hzlib.CORE}/actions/runs/4"}
+
+    for _ in range(2):
+        if response == "bound":
+            result = scheduled_dispatch(store, scheduled_evidence, post)
+            assert (result["run"], result["original_run"], result["head"]) == (4, 3, HEAD)
+        else:
+            with pytest.raises(CandidateError):
+                scheduled_dispatch(store, scheduled_evidence, post)
+    assert sent == ["ci.yml"]
+    with pytest.raises(CandidateError, match="already recorded"):
+        dispatch(store, scheduled_evidence, lambda _: pytest.fail("must not post a second lane"))
+
+
+def test_newer_run_during_hold_check_prevents_scheduled_intent(scheduled_evidence):
+    responses, listing, *_ = scheduled_evidence
+    store = MemoryStore()
+
+    def authorize():
+        listing["workflow_runs"].append(responses["actions/runs/3"] | {"id": 4, "event": "workflow_dispatch",
+            "status": "queued", "conclusion": None, "created_at": "2026-11-26T06:00:00Z"})
+        listing["total_count"] += 1
+
+    with pytest.raises(CandidateError, match="competing"):
+        scheduled_dispatch(store, scheduled_evidence, lambda _: pytest.fail("must not post"), authorize)
+    assert not store.receipts
+
+
+def test_native_scheduled_option_dispatches_all_and_rejects_mixed_ids(scheduled_evidence, monkeypatch):
+    responses = scheduled_evidence[0]
+    args = schedule_args(scheduled_evidence)
+    sent = []
+
+    def post(*command):
+        sent.append(command)
+        responses["actions/runs/4"] = responses["actions/runs/3"] | {"id": 4, "event": "workflow_dispatch",
+            "created_at": "2026-11-26T06:00:00Z", "status": "queued", "conclusion": None}
+        return 0, json.dumps({"workflow_run_id": 4, "html_url": f"https://github.com/{hzlib.CORE}/actions/runs/4"})
+
+    monkeypatch.setattr(queue_main.hzlib, "gh", post)
+    monkeypatch.setattr(queue_main.hzlib, "merge_frozen", lambda: False)
+    monkeypatch.setattr(queue_main.queue_hold, "current", lambda _rt: None)
+    monkeypatch.setattr(queue_main.main_checkpoint, "get", args["api"])
+    monkeypatch.setattr(queue_main.main_capacity, "read_aggregate_log", args["read_log"])
+    with using(NativeRuntime(fake_providers(), {}, None)):
+        with pytest.raises(Refuse, match="supply --scheduled-run or both"):
+            queue_main.queue_main_capacity(HEAD, 1, dispatch=True, scheduled_run=3)
+        assert queue_main.queue_main_capacity(HEAD, scheduled_run=3).proof["jobs"] == [20]
+        assert not sent
+        assert queue_main.queue_main_capacity(HEAD, dispatch=True, scheduled_run=3).proof["run"] == 4
+    assert len(sent) == 1 and sent[0][-3:] == ("ref=main", "-f", "inputs[lane]=all")

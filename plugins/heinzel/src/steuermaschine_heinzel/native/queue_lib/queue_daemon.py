@@ -66,6 +66,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from . import edge  # moved: siblings are imported relatively, no sys.path entry
 from . import combine_notes as hz_combine_notes  # noqa: E402
@@ -76,6 +77,7 @@ from . import main_checkpoint  # noqa: E402
 from . import main_lanes  # noqa: E402
 from . import release_candidate as rc  # noqa: E402
 from . import core_facts  # noqa: E402
+from . import core_policy  # noqa: E402
 from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
@@ -350,8 +352,46 @@ def superseded_by_pending(runs, found, done) -> bool:
     return any(r.get("status") != "completed" for r in newer) and len(done) > 1
 
 
+def full_dispatch_template_timeout(policy: core_policy.Policy, jobs: list[dict[str, Any]], aggregate_job: dict[str, Any],
+                                   run: int, sha: str) -> bool:
+    """Prove the full dispatch inventory and its aggregate's exact template cancellation verdict."""
+    from . import main_capacity, main_checkpoint
+
+    template = "Plugin template"
+    source = "Release candidate source"
+    try:
+        expected = policy.expected_jobs("workflow_dispatch")
+        if any(expected.get(name) != "success" for name in (template, policy.aggregate, source)):
+            return False
+        ordinary = rc.quarantine_lane(jobs, run, sha, policy)
+        if len(ordinary) == len(jobs):
+            return False
+        # The inventory is shared with release dispatches, where the source artifact job is required.
+        expected.update({template: "cancelled", policy.aggregate: "failure", source: "skipped"})
+        if {job["name"]: job["conclusion"] for job in ordinary} != expected:
+            return False
+        workflow = rc.source_bytes(main_checkpoint.get, policy.workflow, sha, (policy.workflow,)).decode()
+        body = main_capacity.workflow_jobs(workflow).get("template", "")
+        lines = body.splitlines()
+        for line in ("    name: Plugin template", "    runs-on: ubuntu-24.04", "    timeout-minutes: 10"):
+            if line not in lines:
+                return False
+        _, separator, steps_text = body.partition("\n    steps:\n")
+        steps = re.split(r"^      - ", steps_text, flags=re.MULTILINE)[1:]
+        if not separator or sum(step.strip() == "run: make template-test AUDIT=1" for step in steps) != 1:
+            return False
+        dependency = main_capacity.dependency_check(main_checkpoint.get, policy, sha, workflow=workflow)
+        label = dependency.names.get("template")
+        if label is None or not label.fullmatch(template):
+            return False
+        main_capacity.check_aggregate(aggregate_job, dependency, {template}, main_capacity.read_aggregate_log)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return False
+    return True
+
+
 def latest_required_timeout(runs: list[dict]) -> dict:
-    """Read exact first-attempt evidence for a started Secret scan's provider timeout.
+    """Read exact first-attempt evidence for a started required job's provider timeout.
 
     Cancellation alone is inconclusive. This narrow required-job shape is red evidence,
     never a green result, a rerun authorization or a replacement for the historical pin.
@@ -369,12 +409,19 @@ def latest_required_timeout(runs: list[dict]) -> dict:
             or tip.get("object") != {"sha": sha, "type": "commit", "url": f"https://api.github.com/{prefix}/git/commits/{sha}"}
             or not isinstance(run, dict)
             or type(run.get("id")) is not int or type(run.get("run_attempt")) is not int
-            or (run.get("id"), run.get("head_sha"), run.get("head_branch"), run.get("event"), run.get("path"),
+            or (run.get("id"), run.get("head_sha"), run.get("head_branch"),
                 run.get("run_attempt"), run.get("status"), run.get("conclusion"))
-            != (run_id, sha, "main", "push", core_facts.at_main().workflow, 1, "completed", "cancelled")
+            != (run_id, sha, "main", 1, "completed", "cancelled")
             or not isinstance(run.get("repository"), dict) or run["repository"].get("full_name") != hzlib.CORE
             or not isinstance(run.get("head_repository"), dict) or run["head_repository"].get("full_name") != hzlib.CORE
             or type(run.get("check_suite_id")) is not int or run["check_suite_id"] <= 0):
+        return {}
+    event = run.get("event")
+    dispatch = event == "workflow_dispatch"
+    if event != "push" and not (dispatch and run.get("display_title") == f"CI {sha}"):
+        return {}
+    policy = core_facts.safe(sha)
+    if policy is None or run.get("path") != policy.workflow:
         return {}
     jobs = attempt_jobs(run_id, 1)
     if (not jobs or any(type(j.get("id")) is not int or j["id"] <= 0
@@ -384,37 +431,39 @@ def latest_required_timeout(runs: list[dict]) -> dict:
                    != (run_id, 1, sha, "completed") for j in jobs)
             or len({j["id"] for j in jobs}) != len(jobs) or len({j["name"] for j in jobs}) != len(jobs)):
         return {}
+    name, minutes = ("Plugin template", 10) if dispatch else ("Secret scan", 3)
     bad = {j["name"]: j for j in jobs if j.get("conclusion") not in {"success", "skipped", "neutral"}}
-    if set(bad) != {"Secret scan", aggregate()} or bad[aggregate()].get("conclusion") != "failure":
+    if set(bad) != {name, policy.aggregate} or bad[policy.aggregate].get("conclusion") != "failure":
         return {}
-    job = bad["Secret scan"]
+    job = bad[name]
+    aggregate_job = bad[policy.aggregate]
     if (job.get("conclusion") != "cancelled" or type(job.get("runner_id")) is not int or job["runner_id"] <= 0
             or not isinstance(job.get("runner_name"), str) or not job["runner_name"].startswith("GitHub Actions ")
             or job.get("runner_group_name") != "GitHub Actions"
-            or job.get("check_run_url") != f"https://api.github.com/{prefix}/check-runs/{job['id']}"):
+            or job.get("check_run_url") != f"https://api.github.com/{prefix}/check-runs/{job['id']}"
+            or (dispatch and job.get("labels") != ["ubuntu-24.04"])):
         return {}
     try:
         started = datetime.fromisoformat(job["started_at"])
         completed = datetime.fromisoformat(job["completed_at"])
         steps = job["steps"]
         if (not isinstance(steps, list) or not steps or not started.tzinfo or not completed.tzinfo
-                or (completed - started).total_seconds() < 180
+                or (completed - started).total_seconds() < minutes * 60
                 or not all(isinstance(s, dict) and s.get("status") == "completed"
                            and s.get("conclusion") in ("success", "skipped", "cancelled") for s in steps)
                 or not any(s.get("conclusion") == "cancelled"
+                           and (not dispatch or s.get("name") == "Run make template-test AUDIT=1")
                            and started <= datetime.fromisoformat(s["started_at"])
-                           < datetime.fromisoformat(s["completed_at"]) <= completed for s in steps)
-                or not isinstance(bad[aggregate()].get("steps"), list)
-                or not all(isinstance(s, dict) for s in bad[aggregate()]["steps"])
-                or not any(s.get("name") == "Fail if any required job failed" and s.get("conclusion") == "failure"
-                           for s in bad[aggregate()]["steps"])):
+                           < datetime.fromisoformat(s["completed_at"]) <= completed for s in steps)):
+            return {}
+        if dispatch and [step.get("name") for step in steps if step.get("conclusion") == "cancelled"] != ["Run make template-test AUDIT=1"]:
             return {}
     except (KeyError, TypeError, ValueError):
         return {}
     check = hzlib.ghj("api", f"{prefix}/check-runs/{job['id']}", default=None)
     if (not isinstance(check, dict)
             or (check.get("id"), check.get("name"), check.get("head_sha"), check.get("status"), check.get("conclusion"))
-            != (job["id"], "Secret scan", sha, "completed", "cancelled")
+            != (job["id"], name, sha, "completed", "cancelled")
             or not isinstance(check.get("app"), dict) or check["app"].get("id") != 15368
             or check["app"].get("slug") != "github-actions"
             or not isinstance(check.get("check_suite"), dict) or check["check_suite"].get("id") != run["check_suite_id"]
@@ -426,9 +475,18 @@ def latest_required_timeout(runs: list[dict]) -> dict:
                        and a.get("blob_href") == f"https://github.com/{hzlib.CORE}/blob/{sha}/.github"
                        and a.get("title") == "" and isinstance(a.get("message"), str) for a in annotations)
             or {a.get("message") for a in annotations}
-            != {"The job has exceeded the maximum execution time of 3m0s", "The operation was canceled."}):
+            != {f"The job has exceeded the maximum execution time of {minutes}m0s", "The operation was canceled."}):
         return {}
-    return {"run": run_id, "sha": sha, "jobs": ["Secret scan"]}
+    if dispatch:
+        if (not full_dispatch_template_timeout(policy, jobs, aggregate_job, run_id, sha)
+                or hzlib.ghj("api", f"{prefix}/git/ref/heads/main", default=None) != tip):
+            return {}
+    else:
+        steps = aggregate_job.get("steps")
+        if (not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps)
+                or not any(s.get("name") == "Fail if any required job failed" and s.get("conclusion") == "failure" for s in steps)):
+            return {}
+    return {"run": run_id, "sha": sha, "jobs": [name]}
 
 
 class MergeTier:
@@ -641,6 +699,7 @@ def later_main_passes() -> bool:
     runs = hzlib.resolve_main_runs(runs, restoration_read=True)
     if not isinstance(runs, list) or not runs:
         return False
+    observations = runs
     runs, lane_runs = main_lanes.split_runs(runs)
     if any(r.get("batch_unknown") for r in runs) or not all(valid_main_run(r) for r in [*runs, *lane_runs]):
         return False
@@ -649,6 +708,10 @@ def later_main_passes() -> bool:
     done = [r for r in runs if r["status"] == "completed"]
     if not done or not runs or done[0]["conclusion"] != "success" or done[0]["headSha"] == pinned.get("headSha"):
         return False
+    if done[0].get("event") == "schedule" and done[0].get("attempt") != 1:
+        from . import main_restoration
+
+        return main_restoration.after_capacity_rerun(pinned, done[0], observations, attempt_jobs, compare_status)
     if first_full_recovery(pinned, done[0], lane_runs):
         return True
     # CI intentionally skips the product matrix on documentation-only main pushes. The immediately
@@ -1020,10 +1083,20 @@ RUN_ID = re.compile(r"/actions/runs/(\d+)")
 
 
 def parse_mapping(values: list[str]) -> list[dict]:
-    """`--for "web-2=bph,web-1=k2@602"` or a bare `--for bph` (covers every failing job). Raises ValueError."""
+    """`--for "web-2=bph,web-1=k2@602"` or a bare `--for bph` (covers every failing job). Raises ValueError.
+    A job name may contain commas ("Lint, contracts and types=dbd0"): with JOB=, a comma splits only after a bead."""
     rows = []
     for value in values or []:
-        for part in (p.strip() for p in re.split(r"[,;]", value)):
+        parts = []
+        for chunk in value.split(";"):
+            if "=" not in chunk:
+                parts += chunk.split(",")
+                continue
+            entries = re.findall(r"[^=]*=[^,=]*", chunk)
+            if "".join(entries) != chunk or any(not e.strip(" ,").partition("=")[0].strip() for e in entries):
+                raise ValueError(f"bad --for entry {chunk.strip()!r}: use JOB=BEAD or JOB=BEAD@PR")
+            parts += entries
+        for part in (p.strip().strip(",").strip() for p in parts):
             if not part:
                 continue
             job, _, rest = part.partition("=") if "=" in part else ("", "", part)
@@ -1329,14 +1402,30 @@ def record_merge(item: dict) -> None:
         edge.stamp_merged(item["bead"], item["pr"])  # moved: the stamp is written here, no script is started
 
 
+UPDATED = "behind main: the branch was updated"  # merge_train.train's detail after its own update-branch of a Core head
+
+
+def record_queue_update(item: dict[str, Any], pinned: str, detail: str) -> None:
+    """The train ran update-branch on the pinned head: keep that record, the only one repin_after_update accepts (bead 9b1c8)."""
+    if item["repo"] == hzlib.CORE and detail.startswith(UPDATED):
+        record = {"from": pinned, "at": int(time.time())}
+        update(item["key"], queue_update=record)
+        item["queue_update"] = record
+
+
 def repin_after_update(item: dict, pinned: str) -> str:
     """The head the diff guard read, or the head the queue's own update-branch made of it: a merge commit whose two parents are
     the pinned head and a commit already on main adds main's content and nothing of the PR's own diff, so the guard's verdict
-    still holds. Anything else (a push by hand, a different parent) keeps the old pin and the train refuses the moved head."""
+    still holds. Only the queue's own update counts: its record (`queue_update`, written before the update-branch call) must
+    start at the pinned head (bead 9b1c8). Anything else (a hand-made merge, a push by hand, a different parent) keeps the old
+    pin and the train refuses the moved head."""
     info = hzlib.ghj("pr", "view", item["pr"], "-R", hzlib.CORE, "--json", "headRefOid", default={}) or {}
     current = info.get("headRefOid", "") if isinstance(info, dict) else ""
     if len(current) != 40 or current == pinned:
         return pinned
+    record = item.get("queue_update")
+    if not isinstance(record, dict) or record.get("from") != pinned:
+        return pinned  # no update-branch of the queue started at this pin: a merge with the right parents may be made by hand
     commit = hzlib.ghj("api", f"repos/{hzlib.CORE}/commits/{current}", default={}) or {}
     parents = [p.get("sha", "") for p in commit.get("parents", [])] if isinstance(commit, dict) else []
     if len(parents) != 2 or pinned not in parents:
@@ -1345,9 +1434,62 @@ def repin_after_update(item: dict, pinned: str) -> str:
     onto_main = hzlib.ghj("api", f"repos/{hzlib.CORE}/compare/{other}...main", default={}) or {}
     if not isinstance(onto_main, dict) or onto_main.get("status") not in ("ahead", "identical"):
         return pinned  # the second parent is not on main: this is not main merged into the branch
-    update(item["key"], guarded_head=current)
-    item["guarded_head"] = current
+    update(item["key"], guarded_head=current, queue_update=None)
+    item["guarded_head"], item["queue_update"] = current, None
     log(f"{item['key']}: re-pinned {pinned[:8]} -> {current[:8]} (main merged into the branch by the queue's update)")
+    return current
+
+
+def pr_side(repo: str, head: str) -> dict[str, tuple[str, str]]:
+    """The PR-side diff of `head` against current main, per file: (status, blob sha); empty when it cannot be read whole."""
+    diff = hzlib.ghj("api", f"repos/{repo}/compare/main...{head}", default={}) or {}
+    files = diff.get("files") if isinstance(diff, dict) else None
+    if not isinstance(files, list) or not files or len(files) >= 300 or not all(isinstance(f, dict) for f in files):
+        return {}
+    return {str(f.get("filename")): (str(f.get("status")), str(f.get("sha"))) for f in files}
+
+
+def repin_base_merges(item: dict[str, Any], pinned: str) -> str:
+    """The pin, carried to a new head that only merged the base branch into it (a repository's update-prs workflow, or a
+    hand-made "merge main"). The pin moves only when every commit after the pinned head is a two-parent merge whose other
+    parent is on main, the PR's diff against main is byte-identical at both heads (the same files, each with the same
+    status and blob), and the diff guard, run again on the new head, reads it: PASS, or for a reviewed PR exactly the
+    findings recorded when it was queued (their digest). Anything else keeps the pin, and the train refuses the moved head as before. An operator guard authorization
+    is bound to its head and never moves."""
+    repo, number = item["repo"], item["pr"]
+    if item.get("guard_authorization") or item.get("expected_head"):
+        return pinned
+    current = pr_head(repo, number)
+    if not current or current == pinned:
+        return pinned
+    after = hzlib.ghj("api", f"repos/{repo}/compare/{pinned}...{current}", default={}) or {}
+    commits = after.get("commits") if isinstance(after, dict) else None
+    if not isinstance(commits, list) or after.get("status") != "ahead" or not commits or len(commits) != after.get("total_commits"):
+        return pinned  # the new head does not descend from the pin, or the list is truncated
+    for commit in commits:
+        parents = [p.get("sha", "") for p in commit.get("parents", [])] if isinstance(commit, dict) else []
+        if len(parents) != 2:
+            return pinned  # a commit of its own after the pin: a new diff to read
+        onto_main = hzlib.ghj("api", f"repos/{repo}/compare/{parents[1]}...main", default={}) or {}
+        if not isinstance(onto_main, dict) or onto_main.get("status") not in ("ahead", "identical"):
+            return pinned  # the merged parent is not on main
+    before, now_diff = pr_side(repo, pinned), pr_side(repo, current)
+    if not before or before != now_diff:
+        return pinned  # the PR's diff against main is not byte-identical (an evil merge, a new file): read it again by hand
+    found, _shown = guard_findings(repo, number)
+    if found is None or pr_head(repo, number) != current:
+        return pinned
+    recorded = item.get("guard_digest") or ""
+    if item.get("reviewed_head") and (not recorded or findings_digest(found) != recorded):
+        return pinned  # a reviewed pin carries only the findings the review read
+    if not item.get("reviewed_head") and found:
+        return pinned
+    fields = {"guarded_head": current, **({"reviewed_head": current} if item.get("reviewed_head") else {})}
+    update(item["key"], **fields)
+    item.update(fields)
+    text = f"{item['key']}: pin {pinned[:8]} -> {current[:8]}: only main merged in, the PR's files unchanged, diff guard read again"
+    log(text)
+    hzlib.note(f"sm queue: {text}")
     return current
 
 
@@ -1492,6 +1634,7 @@ def train_tick(now: float | None = None) -> None:
         if item["repo"] == hzlib.CORE:  # the merge rule: checks green on the pinned head, main an ancestor of it, a verdict for protected paths
             head_guard["pre_merge_guard"] = plan_guard(item, head_guard.get("pre_merge_guard"), plan_refusal)
         merged, detail = merge.train(item["repo"], item["pr"], queue_core=item["repo"] == hzlib.CORE, **head_guard)
+        record_queue_update(item, pinned, str(detail))
         if not merged and plan_refusal:
             detail = plan_refusal[0]
             log(f"{item['key']}: {detail}")
@@ -1542,6 +1685,9 @@ def train_tick(now: float | None = None) -> None:
                     shas.append(commit or str(detail)[:8])
                     if commit and item.get("fixes_main"):
                         fix_shas.append(commit)
+        elif (str(detail).startswith(("reviewed head changed", "head moved after the diff guard"))
+              and (moved := repin_base_merges(item, pinned)) != pinned):  # update-prs.yml merged main in, and that is all
+            update(item["key"], detail=f"pin moved to {moved[:8]}: only main merged in; the train merges it on a later tick")
         else:
             stuck_or_merged(item, "needs work", detail)
     if went:  # keep every member for attribution; intermediate admissions never claim full CI
@@ -1768,6 +1914,30 @@ def pr_head(repo: str, number: str) -> str:
     return head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else ""
 
 
+def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool) -> str:
+    """Why `--expected-head` cannot be used here, one cause per answer ("" when it can). With --reviewed it needs
+    --reviewed-head naming the same SHA: the review and the operator pin then bind one head."""
+    if not re.fullmatch(r"[0-9a-f]{40}", checked_head):
+        return "needs the full 40-character head SHA"
+    if len(args.pr) != 1:
+        return "takes exactly one PR"
+    if other_lane or getattr(args, "fixes_main", False):
+        return "is for a normal PR, not with --fix-forward, --fixes-main or a main-failure lane"
+    if (reviewed or normal_head) and normal_head != checked_head:
+        return "with --reviewed needs --reviewed-head naming the same full SHA"
+    repo = hzlib.split_key(args.pr[0])[0]
+    if hzlib.requires_independent_review(repo):
+        return f"is not for {repo}, which requires independent review: use --reviewed REASON --reviewed-head SHA"
+    return ""
+
+
+def pr_open_state(repo: str, number: str) -> str:
+    """OPEN, MERGED or CLOSED, or empty when it cannot be read."""
+    info = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "state", default={}) or {}
+    state = info.get("state", "") if isinstance(info, dict) else ""
+    return state.upper() if isinstance(state, str) else ""
+
+
 def add(args) -> int:
     """Queue the PRs. A PR whose diff weakens a check (hz-diff-guard) is refused unless `--reviewed "reason"` is given, which
     queues it and notes the reason. Returns 1 when any PR was refused."""
@@ -1803,10 +1973,8 @@ def add(args) -> int:
     if authorization is not None and (not authorization.strip() or not checked_head):
         print("refused: --authorize-guard requires an operator reason and --expected-head", file=sys.stderr)
         return 1
-    if checked_head is not None and (not re.fullmatch(r"[0-9a-f]{40}", checked_head) or len(args.pr) != 1
-                                     or reviewed or normal_head or fix_forward or any(p for _, _, p in purposes)
-                                     or getattr(args, "fixes_main", False) or hzlib.requires_independent_review(hzlib.split_key(args.pr[0])[0])):
-        print("refused: --expected-head requires a full SHA and one normal PR under the repository review policy", file=sys.stderr)
+    if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes))):
+        print(f"refused: --expected-head {why}", file=sys.stderr)
         return 1
     if normal_head is not None and (
         not reviewed or not re.fullmatch(r"[0-9a-f]{40}", normal_head)
@@ -1833,6 +2001,11 @@ def add(args) -> int:
     refused, queued = 0, []
     for words in args.pr:
         repo, number, key = hzlib.split_key(words)
+        if (state := pr_open_state(repo, number)) and state != "OPEN":  # a bare number names a Core PR: an old one is never queued again
+            others = [i["key"] for i in load()["items"] if str(i.get("pr")) == number and i.get("repo") != repo and i.get("status") != "merged"]
+            print(f"refused {key}: the PR is {state.lower()}, nothing queued" + (f"; did you mean {' or '.join(others)}?" if others else ""), file=sys.stderr)
+            refused += 1
+            continue
         guarded_head = pr_head(repo, number)  # the guard's verdict is bound to this head: the merge refuses any other
         operator_base = guard_base(repo, number) if authorization else ""
         found, shown = guard_findings(repo, number)
@@ -1879,7 +2052,8 @@ def add(args) -> int:
             what = "unreadable diff" if found is None else ", ".join(sorted({f[2] for f in found}))
             hzlib.note(f"sm queue: {key if repo != hzlib.CORE else '#' + key} queued past the diff guard ({what}), reviewed: {reviewed}")
         queued = [i for i in queued if i["key"] != key]
-        queued.append({"key": key, "repo": repo, "pr": number, "after": after, "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": int(time.time()), "fixes_main": bool(getattr(args, "fixes_main", False)), "diagnostics_main": diagnostics, "safety_fix_main": safety_fix, "mitigation_main": mitigation, "mitigation_evidence": evidence, "reviewed_progress_main": progress, "progress_anchor": progress_anchor, "reviewed_head": reviewed_head, "guarded_head": guarded_head, "bead": (getattr(args, "bead", "") or "").strip()})
+        queued.append({"key": key, "repo": repo, "pr": number, "after": after, "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": int(time.time()), "fixes_main": bool(getattr(args, "fixes_main", False)), "diagnostics_main": diagnostics, "safety_fix_main": safety_fix, "mitigation_main": mitigation, "mitigation_evidence": evidence, "reviewed_progress_main": progress, "progress_anchor": progress_anchor, "reviewed_head": reviewed_head, "guarded_head": guarded_head, "bead": (getattr(args, "bead", "") or "").strip(),
+                       "guard_digest": "" if found is None else findings_digest(found)})
         if checked_head:
             queued[-1]["expected_head"] = checked_head
         if authorization and found:
@@ -1894,6 +2068,23 @@ def add(args) -> int:
             data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
             save(data)
     return 1 if refused else 0
+
+
+def proposed_mapping() -> str:
+    """4sl: a --for line from main's failing jobs and the KNOWN registry, to check and pass by hand (never applied).
+    Any failing job the registry does not know means no proposal at all."""
+    from . import known_failures as hz_digest
+
+    red = main_red_jobs()
+    if not red:
+        return "  no proposal: no proven red main run with failed jobs"
+    known = known_registry()
+    bead_of: Any = hz_digest.known_bead  # the moved registry reader is untyped (debt)
+    beads = {job: bead_of([job], known) for job in red["jobs"]}
+    if unknown := [job for job, bead in beads.items() if not bead]:
+        return f"  no proposal: failing main job(s) of run {red['run']} not in the KNOWN registry: {', '.join(unknown)}"
+    line = ";".join(f"{job}={str(bead).removeprefix('heinzel-management-')}" for job, bead in beads.items())
+    return f"  proposed from the KNOWN registry: --for \"{line}\"  (check each bead; pass it yourself)"
 
 
 def add_fix_forward(args, reviewed: str, after: list[str]) -> int:
@@ -1911,6 +2102,7 @@ def add_fix_forward(args, reviewed: str, after: list[str]) -> int:
         return 1
     if not mapping:
         print("refused: --fix-forward needs --for \"JOB=BEAD[@PR]\" for every failing main job", file=sys.stderr)
+        print(proposed_mapping(), file=sys.stderr)
         return 1
     repo, number, key = hzlib.split_key(args.pr[0])
     found, shown = guard_findings(repo, number)

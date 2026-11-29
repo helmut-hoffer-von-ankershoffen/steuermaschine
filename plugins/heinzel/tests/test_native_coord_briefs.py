@@ -253,3 +253,17 @@ def test_working_count_counts_what_the_brief_refuses_by(tmp_path):
     rt = app_runtime(tmp_path, **rt_of(tmp_path, c))
     working, cap = brief.working_count(rt.providers.commands, rt.settings)
     assert cap == 6 and working == 0
+
+
+def test_the_brief_gate_reads_the_attributed_load(tmp_path, monkeypatch):
+    """7is8: an indexer at 80 cores does not refuse a brief; with lock_load_source = raw it does."""
+    from steuermaschine_heinzel.native import startload
+
+    monkeypatch.setattr(startload, "raw_load", lambda: 80.0)
+    c = world(tmp_path)
+    c.on(["ps", "-A"], ok("  100     1 8000.0 /System/Library/mds_stores\n  201     1 200.0 " + str(tmp_path) + "/Code/wt/.venv/bin/python\n"))
+    done = invoke(app_runtime(tmp_path, **rt_of(tmp_path, c, load=None, lock_load_root=str(tmp_path / "Code"))), ["work", "brief", "logo", "feat/logo"])
+    assert done.exit_code == 0, done.stderr
+    c = world(tmp_path)
+    done = invoke(app_runtime(tmp_path, **rt_of(tmp_path, c, load=None, lock_load_source="raw")), ["work", "brief", "logo2", "feat/logo2"])
+    assert done.exit_code == 1 and "load 80.0 is over 40" in done.stderr

@@ -11,10 +11,43 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
+
+from steuermaschine.hashing import canonical_sha256
+from steuermaschine.protocols import Store
 
 from .. import state as statedir
 
 FOLDER = "pr-opened"
+PENDING = "heinzel.pr-readback-pending"
+IDENTITY_FIELDS = "number,state,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,headRepositoryOwner"
+
+
+def pending_key(repo: str, branch: str, head: str) -> str:
+    return canonical_sha256(json.dumps([repo.lower(), branch, head]))
+
+
+def pending_pr(store: Store, repo: str, branch: str, head: str) -> dict[str, Any]:
+    """The pinned PR operation. An intent alone is never admission evidence."""
+    return store.load(PENDING, pending_key(repo, branch, head)) or {}
+
+
+def save_pending(store: Store, repo: str, branch: str, head: str, data: dict[str, Any] | None = None) -> None:
+    key = pending_key(repo, branch, head)
+    if data is None:
+        store.delete(PENDING, key)
+    else:
+        store.save(PENDING, key, data)
+
+
+def identity_problems(view: dict[str, Any], repo: str, number: int, branch: str) -> list[str]:
+    owner, repository = view.get("headRepositoryOwner"), view.get("headRepository")
+    slug = f"{owner.get('login', '')}/{repository.get('name', '')}" if isinstance(owner, dict) and isinstance(repository, dict) else ""
+    return [what for what, bad in (("a different PR", type(view.get("number")) is not int or view.get("number") != number),
+                                  ("not open", str(view.get("state", "")).upper() != "OPEN"),
+                                  ("from another repository (a fork)", view.get("isCrossRepository") is not False or slug.lower() != repo.lower()),
+                                  (f"not on the branch {branch}", view.get("headRefName") != branch),
+                                  ("not into main", view.get("baseRefName") != "main")) if bad]
 
 
 def record_path(repo: str, pr: int, root: Path | None = None) -> Path:

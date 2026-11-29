@@ -223,9 +223,15 @@ class Rejudge(Model):
     verdicts: list[Verdict] = []
 
     @property
+    def missing(self) -> list[str]:
+        """The gate checks that reported no verdict on the head after the re-run (bmni: one green check of two is no pass)."""
+        found = {v.name for v in self.verdicts}
+        return [name for name in GATE_CHECKS if name not in found]
+
+    @property
     def exit_code(self) -> int:
-        # done without a gate check is no verdict: never exit 0 on it
-        return 1 if self.state == "done" and (not self.verdicts or any(v.conclusion != "success" for v in self.verdicts)) else 0
+        # done without every gate check is no verdict: never exit 0 on it
+        return 1 if self.state == "done" and (self.missing or any(v.conclusion != "success" for v in self.verdicts)) else 0
 
     def render(self) -> list[str]:
         word = {"would_rerun": "would re-run (dry run, nothing changed)", "running": "re-run started, still running", "done": "re-run finished"}[self.state]
@@ -234,6 +240,8 @@ class Rejudge(Model):
         out += [f"VERDICT  {v.name}: {v.status} {v.conclusion}".rstrip() for v in self.verdicts]
         if self.state == "done" and not self.verdicts:
             out.append(f"VERDICT  none: no {' or '.join(GATE_CHECKS)} check found on head {self.head[:8]} after the re-run")
+        elif self.state == "done" and self.missing:
+            out.append(f"VERDICT  missing: no {' or '.join(self.missing)} check found on head {self.head[:8]} after the re-run")
         if self.state == "running":
             out.append(f"NEXT     sm ci why {self.pr}   (the gate run is still judging)")
         elif self.state == "done":

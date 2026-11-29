@@ -157,11 +157,12 @@ def test_probe_queue_train_release_holds(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "active_trains", lambda d: [{"version": "1.0.0", "phase": "cut", "reason": "r"}, {"version": "1.0.1", "phase": "x"}])
     monkeypatch.setattr(L, "release_tails", lambda d: [("0.9.1", {"finished": True, "accepted": True}),
                                                        ("0.9.2", {"finished": True, "absorbed_by": "0.9.3", "acceptance_run": 5}),
-                                                       ("0.9.3", {"acceptance_requested": True}), ("0.9.4", {})])
+                                                       ("0.9.3", {"version": "0.9.3", "acceptance_requested": True}), ("0.9.4", {"version": "0.0.1"})])
     w.commands.table["ps"] = res("5 1 python x-train run 1.0.0\n")
     t = probes.probe_train(w)
     assert "running" in t["trains"][0] and "idle" in t["trains"][1] and ": r" in t["trains"][0]
     assert len(t["tails"]) == 2 and t["tails"][0].startswith("0.9.3 tail: acceptance dispatched")
+    assert t["active_tail"] == "0.9.3"
     w.commands.table["ps"] = res("", 1)
     assert probes.probe_train(w)["trains"]
     monkeypatch.setattr(L, "accepted_versions", lambda d: ["1.0.0", "1.2.0"])

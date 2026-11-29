@@ -436,3 +436,58 @@ def test_supersede_main_leaves_two_or_fewer_queued_runs_alone_and_stands_alone(t
     for extra in (["--if-main-starved"], ["--keep", "603"], ["--force-release"]):
         assert invoke(rt, ["ci", "defer", "--supersede-main", *extra]).exit_code == 2
     assert "--supersede-main" in invoke(rt, ["ci", "defer", "--help"]).stdout
+
+
+# ----------------------------------------------------------------------------- --cancel-closed (nddk)
+def _pr_run(i, branch, sha, wf="CI", event="pull_request"):
+    return {**_r(i, branch, wf, event), "headSha": sha}
+
+
+def closing(tmp_path, monkeypatch):
+    """Runs of: a merged PR (1), a closed PR (2), an open PR (3), a branch reused by a new open PR after a closed one (4),
+    main (5), release/* (6), a closed PR's older head (7), a closed PR with a started macOS job (8)."""
+    world = World()
+    world.runs = {"queued": [_pr_run(1, "fix/merged", "a" * 40), _pr_run(2, "fix/closed", "b" * 40), _pr_run(3, "fix/open", "c" * 40),
+                             _pr_run(4, "fix/reused", "d" * 40), _pr_run(5, "main", "e" * 40), _pr_run(6, "release/0.9.59", "f" * 40)],
+                  "in_progress": [_pr_run(7, "fix/closed", "9" * 40), _pr_run(8, "fix/mac", "8" * 40)]}
+    prs = {"fix/merged": [{"number": 10, "state": "MERGED", "headRefOid": "a" * 40}],
+           "fix/closed": [{"number": 11, "state": "CLOSED", "headRefOid": "b" * 40}],
+           "fix/open": [{"number": 12, "state": "OPEN", "headRefOid": "c" * 40}],
+           "fix/reused": [{"number": 13, "state": "CLOSED", "headRefOid": "d" * 40}, {"number": 14, "state": "OPEN", "headRefOid": "d" * 40}],
+           "fix/mac": [{"number": 15, "state": "CLOSED", "headRefOid": "8" * 40}]}
+
+    def pr_list(argv):
+        return prs.get(argv[argv.index("--head") + 1], [])
+
+    world.on("pr list", pr_list)
+    world.jobs = {"8": {"jobs": [{"labels": ["macos-latest"], "status": "in_progress"}]}}
+    world.default_jobs = {"jobs": [{"labels": ["ubuntu-latest"], "status": "queued"}]}
+    return world, runtime(tmp_path, monkeypatch, world)
+
+
+def test_cancel_closed_dry_run_cancels_nothing_and_names_what_it_would(tmp_path, monkeypatch):
+    world, rt = closing(tmp_path, monkeypatch)
+    done = invoke(rt, ["--format", "json", "ci", "defer", "--cancel-closed"])
+    result = ci_ops.Deferral.model_validate(json.loads(done.stdout))
+    assert done.exit_code == 0 and world.cancelled == [] and result.state == "dry_run"
+    actions = {r.run: r.action for r in result.runs}
+    assert actions == {"1": "would_cancel", "2": "would_cancel", "3": "spared", "4": "spared", "7": "spared", "8": "spared"}
+    assert deferred.audit_lines(rt.providers.store) == []
+    assert "`sm ci defer --cancel-closed --cancel` cancels the 2 run(s)" in invoke(rt, ["ci", "defer", "--cancel-closed"]).stdout
+
+
+def test_cancel_closed_cancels_only_runs_of_closed_or_merged_prs_and_logs_each(tmp_path, monkeypatch):
+    world, rt = closing(tmp_path, monkeypatch)
+    done = invoke(rt, ["ci", "defer", "--cancel-closed", "--cancel"])
+    assert done.exit_code == 0 and sorted(world.cancelled) == ["1", "2"], done
+    assert deferred.runs(rt.providers.store) == []  # nothing to re-run: the PR is closed
+    lines = [line.split(" ", 1)[1].split(" caller=")[0] for line in deferred.audit_lines(rt.providers.store)]
+    assert "cancelled-closed id=1 pr=10 state=MERGED" in lines and "cancelled-closed id=2 pr=11 state=CLOSED" in lines
+    assert not any("pr list" in line and "main" in line.split("--head ")[-1].split()[0] for line in world.gh_lines())
+
+
+def test_cancel_closed_stands_alone(tmp_path, monkeypatch):
+    _, rt = closing(tmp_path, monkeypatch)
+    for extra in (["--if-main-starved"], ["--keep", "603"], ["--force-release"], ["--supersede-main"]):
+        assert invoke(rt, ["ci", "defer", "--cancel-closed", *extra]).exit_code == 2
+    assert "--cancel-closed" in invoke(rt, ["ci", "defer", "--help"]).stdout

@@ -1,6 +1,7 @@
 """Guarded compressed focused registry admission; prepare is read-only, apply is exact-pinned.
 
-No retirement, migration, generic writer, automatic rollback or remote CAS is provided.
+No migration, generic writer, automatic rollback or remote CAS is provided; retirement of entries of closed heads is
+admission_lib/focused_collect.py (`sm head slots collect`, pzos).
 Nonconsumer exceptions require independently reviewed immutable source receipts, never names.
 """
 from __future__ import annotations
@@ -506,7 +507,7 @@ def report_blockers(rt, claimed):
 def stuck_queued_receipts(rt, claimed):
     """Snapshot active unclaimed runs that are harmless zombies now into receipts for review.
 
-    Read-only: the cancel probe (a POST) is left to prepare/apply. Runs that fail any
+    Read-only: the cancel probe (a POST) is left to apply; prepare sends none either. Runs that fail any
     read check are listed under `excluded` and stay blockers.
     """
     registries = (registry_text(rt.registry()),)

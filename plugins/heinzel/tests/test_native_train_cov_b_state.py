@@ -542,3 +542,116 @@ def test_locked(monkeypatch, capsys):
 def test_self_test_passes(capsys):
     assert train.self_test() == 0
     assert "SELF-TEST PASSED" in capsys.readouterr().out
+
+
+def test_real_drive_gives_the_runner_its_own_log(monkeypatch):
+    started = []
+    monkeypatch.setattr(train.edge, "train_run", lambda v: ["run", v])
+    monkeypatch.setattr(train.subprocess, "Popen", lambda cmd, **k: started.append(k))
+    assert train.Real().drive("0.9.9") == 0
+    out = started[0]["stdout"]
+    assert out.name == str(train.STATE_DIR / "v0.9.9.runner.log") and out.closed  # the parent's copy is closed
+    assert started[0]["stderr"] is subprocess.STDOUT
+
+
+RUNNER = """import pathlib, sys, time
+gate, done = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+deadline = time.monotonic() + 20
+while not gate.exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+for n in range(2000):
+    print("runner line", n, flush=True)
+done.write_text("ok")
+"""
+
+TICK = """import sys
+from pathlib import Path
+from steuermaschine_heinzel.native.train_lib import train
+train.STATE_DIR = Path(sys.argv[1])
+train.edge.train_run = lambda version: [sys.executable, "-c", sys.argv[2], sys.argv[3], sys.argv[4]]
+train.Real().drive("0.9.9")
+"""
+
+
+def test_a_detached_runner_outlives_a_tick_whose_stdout_pipe_is_gone(tmp_path):
+    import sys
+    import time
+
+    gate, done, state = tmp_path / "gate", tmp_path / "done", tmp_path / "state"
+    tick = subprocess.Popen([sys.executable, "-c", TICK, str(state), RUNNER, str(gate), str(done)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    assert tick.stdout is not None
+    assert b"started" in tick.stdout.readline()
+    assert tick.wait(timeout=30) == 0
+    tick.stdout.close()  # the ephemeral reader is gone, as when the launching shell exits
+    gate.write_text("go")
+    deadline = time.monotonic() + 30
+    while not done.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert done.read_text() == "ok"
+    assert "runner line 1999" in (state / "v0.9.9.runner.log").read_text()
+
+
+# ---------------------------------------------------------------- unblock (bead adpb): a blocked-after-tag train resumes
+class Tagged(train.Real):
+    def __init__(self, tags=("v0.9.33",)):
+        super().__init__()
+        self.tags, self.notes = set(tags), []
+
+    def has_tag(self, tag):
+        return tag in self.tags
+
+    def note(self, text):
+        self.notes.append(text)
+
+
+def test_unblock_resets_a_blocked_after_tag_train_with_a_backup_and_an_audit_entry():
+    w = Tagged()
+    train.save_state({"version": "0.9.33", "phase": "mini", "attempts": 3, "start": 1})
+    assert train.block(w, train._read(train.version_path("0.9.33")), "compose failed 3 times", owner=False) == 3
+    before = train._read(train.version_path("0.9.33"))
+    assert before["blocked_from"] == "mini" and before["phase"] == "blocked"
+    text = train.unblock("0.9.33", "compose fixed by #812", w)
+    assert text.startswith("train v0.9.33 unblocked to phase mini, attempts 0: compose fixed by #812 (was blocked: compose failed 3 times)")
+    after = train._read(train.version_path("0.9.33"))
+    assert after["phase"] == "mini" and after["attempts"] == 0 and "reason" not in after and "blocked_from" not in after
+    (entry,) = after["unblocked"]
+    assert entry["reason"] == "compose fixed by #812" and entry["was"] == "compose failed 3 times"
+    backups = list(train.STATE_DIR.glob("v0.9.33.json.bak-*"))
+    assert [str(p) for p in backups] == [entry["backup"]] and train._read(backups[0]) == before
+    assert [t["version"] for t in train.trains()] == ["0.9.33"]  # the backup is no train
+    assert train.unblock("0.9.33", "again", w).startswith("refused: train v0.9.33 is not blocked (phase mini)")
+
+
+@pytest.mark.parametrize(("state", "tags", "held", "why"), [
+    (None, ("v0.9.33",), False, "is not blocked (phase absent)"),
+    ({"reason": "r"}, (), False, "has no tag"),
+    ({"reason": "r"}, ("v0.9.33",), True, "is running"),
+    ({"reason": "previous release 0.9.33 NOT ACCEPTED"}, ("v0.9.33",), False, "NOT ACCEPTED, which is final"),
+    ({"reason": "HTTP 403 from PyPI"}, ("v0.9.33",), False, "needs the owner"),
+    ({"reason": "r", "blocked_by_owner": True}, ("v0.9.33",), False, "needs the owner"),
+])
+def test_unblock_refuses_and_writes_nothing(state, tags, held, why):
+    if state is not None:
+        train.save_state({"version": "0.9.33", "phase": "blocked", "attempts": 3, **state})
+    before = sorted(p.name for p in train.STATE_DIR.glob("*.json*")) if train.STATE_DIR.exists() else []
+    if held:
+        with train.file_lock(train.STATE_DIR / "v0.9.33.lock"):
+            text = train.unblock("0.9.33", "fixed", Tagged(tags))
+    else:
+        text = train.unblock("0.9.33", "fixed", Tagged(tags))
+    assert text.startswith("refused:") and why in text, text
+    assert not list(train.STATE_DIR.glob("*.bak-*")) if train.STATE_DIR.exists() else True
+    if not held:
+        assert (sorted(p.name for p in train.STATE_DIR.glob("*.json*")) if train.STATE_DIR.exists() else []) == before
+    assert train.unblock("0.9.33", "  ", Tagged(tags)).startswith("refused: --reason is required")
+
+
+def test_locked_unblock_notes_the_reset(monkeypatch):
+    monkeypatch.setattr(train.Real, "incident_active", lambda self: False)
+    monkeypatch.setattr(train.Real, "has_tag", lambda self, tag: True)
+    notes = []
+    monkeypatch.setattr(train.Real, "note", lambda self, text: notes.append(text))
+    train.save_state({"version": "0.9.33", "phase": "blocked", "reason": "r", "blocked_from": "release"})
+    assert train.locked("unblock", set(), "0.9.33", "fixed") == 0 and notes[-1].startswith("train v0.9.33 unblocked to phase release")
+    assert train.locked("unblock", set(), "0.9.33", "fixed") == 1 and len(notes) == 1

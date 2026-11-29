@@ -220,16 +220,28 @@ def read_calls(folder: Path) -> list[tuple[str, str]]:
     return out
 
 
-def calls(rows: list[tuple[str, str]], tree: dict[str, bool], days: int = 30, now: datetime | None = None) -> CallsReport:
-    """`tree`: command path (without the program name) -> hidden; every one of them is listed."""
+def canonical(command: str, same: dict[str, str]) -> str:
+    """The command `command` is another name of (an old name, the target a verb mounts), followed to its end; cycles stop."""
+    seen = {command}
+    while (command := same.get(command, command)) not in seen:
+        seen.add(command)
+    return command
+
+
+def calls(rows: list[tuple[str, str]], tree: dict[str, bool], days: int = 30, now: datetime | None = None,
+          same: dict[str, str] | None = None) -> CallsReport:
+    """`tree`: command path (without the program name) -> hidden; every one of them is listed. `same`: another name -> the
+    command it is (old names, mounted targets); a name and its command share one count, so neither looks unused (bead 2ujq)."""
+    same = same or {}
     since = ((now or datetime.now(UTC)) - timedelta(days=days)).strftime("%Y-%m-%d")
     covered = min((day for day, _ in rows), default="")
     window = [(day, command) for day, command in rows if day >= since]
-    count = Counter(command for _, command in window)
+    count = Counter(canonical(command, same) for _, command in window)
     last: dict[str, str] = {}
     for day, command in window:
-        last[command] = max(day, last.get(command, ""))
-    names = sorted(set(tree) | set(count))
-    found = [CallCount(command=n, calls=count.get(n, 0), last=last.get(n, ""), hidden=tree.get(n, False)) for n in names]
+        last[canonical(command, same)] = max(day, last.get(canonical(command, same), ""))
+    names = sorted(set(tree) | {command for _, command in window})
+    found = [CallCount(command=n, calls=count.get(canonical(n, same), 0), last=last.get(canonical(n, same), ""), hidden=tree.get(n, False))
+             for n in names]
     return CallsReport(days=days, since=since, covered_from=covered, trusted=bool(covered) and covered <= since, calls=len(window),
                        commands=sorted(found, key=lambda c: (-c.calls, c.command)))

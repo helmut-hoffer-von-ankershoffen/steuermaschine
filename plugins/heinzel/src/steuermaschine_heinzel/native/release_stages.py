@@ -133,7 +133,7 @@ def released_at(w: probes.World, version: str) -> str:
     return str((found or {}).get("publishedAt") or "")
 
 
-def gather(w: probes.World, version: str, receipt: dict[str, Any]) -> list[Stage]:
+def gather(w: probes.World, version: str, receipt: dict[str, Any], *, persist: bool = True) -> list[Stage]:
     saved = read_record(w.state_dir, version)
     ci, merged = pull_request_facts(w, version)
     facts = Facts(ci=ci, merged_at=merged, released_at=released_at(w, version),
@@ -143,7 +143,8 @@ def gather(w: probes.World, version: str, receipt: dict[str, Any]) -> list[Stage
     rows = stage_rows(facts)
     old = {r["name"]: r for r in saved.get("stages", [])}
     rows = [r if r.start or r.end else Stage.model_validate(old[r.name]) if r.name in old else r for r in rows]  # an expired run keeps its recorded row
-    record(w.state_dir, version, rows, str(saved.get("live_at") or ""))
+    if persist:
+        record(w.state_dir, version, rows, str(saved.get("live_at") or ""))
     return rows
 
 

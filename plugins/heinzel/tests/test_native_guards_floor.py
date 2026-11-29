@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import guards_runtime as g
@@ -100,6 +101,8 @@ def test_refuses_a_script_of_the_retired_tools_directory_run_by_hand(command):
     "git checkout -b hz-fix",
     "hz status",
     f"sm gate run -- pytest ~/Code/{OLD}/tests/test_loadguard.py",
+    "mkdir research/hz-arch-critique-2026-11",  # heinzel-management-rtw0: a path segment named hz-... is no tool run
+    "mkdir -p ~/Code/heinzel-management/research/hz-arch-critique",
 ])
 def test_reading_or_naming_an_old_tool_is_allowed(command):
     assert hook(command).returncode == 0
@@ -189,11 +192,35 @@ def test_sm_guard_git_applies_the_same_floor(monkeypatch, tmp_path):
         assert invoke(g.runtime_of(tmp_path), ["guard", "git"]).exit_code == code, command
 
 
+STASH_REFUSED = ["git stash", "git stash push -u -m tag", "git stash pop", "git stash apply stash@{0}", "git stash save x", "git stash drop",
+                 "git -C /w stash", "cd /w && git stash -u", "env GIT_DIR=x git stash pop", "bash -c 'git stash'", "git -c a=b stash clear"]
+STASH_ALLOWED = ["git stash list", "git stash show -p stash@{0}", "git -C /w stash list", "grep 'git stash' notes.md", "echo git stash",
+                 "git status", "git log --grep stash"]
+
+
+@pytest.mark.parametrize("command", STASH_REFUSED)
+def test_refuses_git_stash_writes_and_names_the_wip_commit(command):
+    """cwjn: the stash stack is shared by every linked worktree; two builders swapped uncommitted work through it."""
+    why = guard_floor.refusal(command)
+    assert why == guard_floor.STASH_BLOCKED and "Commit the work in progress on your own branch" in why
+
+
+@pytest.mark.parametrize("command", STASH_ALLOWED)
+def test_stash_reads_and_mentions_are_allowed(command):
+    assert guard_floor.refusal(command) is None
+
+
+def test_the_hook_refuses_git_stash():
+    done = hook("git stash push -m x")
+    assert done.returncode == 2 and "Blocked: no git stash" in done.stderr
+
+
 def test_the_floor_is_standard_library_only_and_names_no_old_tool_in_its_texts():
     text = Path(guard_floor.__file__).read_text()
     imports = {line.split()[1].split(".")[0] for line in text.splitlines() if line.startswith(("import ", "from "))}
     assert imports <= {"__future__", "os", "pathlib", "re", "shlex"}, imports
-    for message in (guard_floor.GIT_BLOCKED, guard_floor.OLD_TOOL_BLOCKED, guard_floor.MAKE_PR_BLOCKED, guard_floor.DISPATCH_BLOCKED, guard_floor.SWITCH_BLOCKED):
+    for message in (guard_floor.GIT_BLOCKED, guard_floor.OLD_TOOL_BLOCKED, guard_floor.MAKE_PR_BLOCKED, guard_floor.STASH_BLOCKED,
+                    guard_floor.DISPATCH_BLOCKED, guard_floor.SWITCH_BLOCKED):
         assert "hz-" not in message
 
 
@@ -209,7 +236,8 @@ def test_a_write_step_is_refused_while_a_live_promote_switches(command):
     pending = Path.home() / ".cache" / "sm-promote-switch-pending"
     assert guard_floor.refusal(command) is None
     pending.parent.mkdir(parents=True, exist_ok=True)
-    pending.write_text(f"{os.getpid()} 2026-11-13T15:00:00Z\n")
+    written = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # this test process started before: it is no reused pid
+    pending.write_text(f"{os.getpid()} {written}\n")
     why = guard_floor.refusal(command)
     assert why and f"bin/promote is switching the live sm (pid {os.getpid()})" in why
     pending.write_text("999999999 2026-11-13T15:00:00Z\n")  # the promote is gone: stale, ignored

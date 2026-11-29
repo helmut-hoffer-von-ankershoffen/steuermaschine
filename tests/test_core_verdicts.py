@@ -148,3 +148,18 @@ def test_a_file_receipt_is_written_whole_once_and_leaves_no_draft(tmp_path):
     (folder / ("b" * 40 + ".json")).write_text("{")  # a damaged file from before: refused in words
     verdicts.need_check(store, D, "b" * 40, "tool check")
     assert "cannot be read" in verdicts.missing_check(store, D)
+
+
+def test_a_file_receipt_draft_never_takes_another_writers_draft(tmp_path):
+    import os
+
+    from steuermaschine.defaults import FileStore
+
+    store = FileStore(tmp_path)
+    folder = tmp_path / "receipts" / verdicts.CHECKS
+    folder.mkdir(parents=True)
+    other = folder / f".{'c' * 40}.json.{os.getpid()}.draft"  # a thread of this process, or a process whose pid this one reuses
+    other.write_text("theirs")
+    store.put_receipt(verdicts.CHECKS, "c" * 40, {"green": True})
+    assert other.read_text() == "theirs" and store.get_receipt(verdicts.CHECKS, "c" * 40) == {"green": True}
+    assert sorted(path.name for path in folder.iterdir()) == sorted(["c" * 40 + ".json", other.name])

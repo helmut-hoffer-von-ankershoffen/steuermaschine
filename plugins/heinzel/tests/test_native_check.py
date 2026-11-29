@@ -307,15 +307,17 @@ def test_the_priority_is_lowered_to_background_on_a_grant_only(tmp_path, monkeyp
             return Result(0, "", "")
 
     commands = Commands()
+    niced: list = []
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(slots.sys, "platform", "darwin")
+    monkeypatch.setattr(slots.os, "nice", lambda n: niced.append(n) or n)
     with slots.pool(tmp_path, demote=lambda: slots.lower_priority(commands)):
         pass
-    assert commands.calls and commands.calls[0][:3] == ["taskpolicy", "-b", "-p"]
-    commands.calls.clear()
+    # macOS too: nice, never taskpolicy -b (it confines a run to the efficiency cores and timed guards fail on time)
+    assert niced == [10] and not commands.calls
+    niced.clear()
     with slots.pool(tmp_path, load=lambda: 99.0, demote=lambda: slots.lower_priority(commands)):
         pass
-    assert not commands.calls  # a deferred run is never demoted: it runs nothing
+    assert not niced  # a deferred run is never demoted: it runs nothing
 
 
 def test_a_check_with_all_four_slots_held_exits_75_runs_nothing_and_is_never_ready(core, rt, tmp_path):  # noqa: F811
@@ -379,11 +381,29 @@ def test_a_selection_over_40_test_files_runs_the_owning_tests_and_defers_the_res
     assert verdicts.deferred_note(stored) == "1 of 41 test files ran locally; 40 deferred to PR CI (required check)"
 
 
+@pytest.mark.parametrize("count", [1, 41])
+def test_changed_test_fallback_runs_only_conventional_unit_files(core, rt, count):  # noqa: F811
+    units = ["tests/unit/nested/changed_test.py", "tests/unit/test_other.py"]
+    outside = ["tests/e2e/x_test.py", "tests/integration/test_x.py", "tests/unit/helpers.py", "tests/unit/conftest.py"]
+    machine = many_tests(core, count)
+    for path in [*units, *outside, *(f"tests/unit/t{n}_test.py" for n in range(1, count))]:
+        target = core / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("")
+    changed = ["src/heinzel/x.py", *units, *outside]
+    machine.on("git diff --name-only", "\n".join(changed))
+    found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
+    assert found.ready
+    runs = [argv for argv, _, _ in machine.ran("pytest")]
+    assert all(any(path in argv for argv in runs) for path in ["tests/unit/x_test.py", *units])
+    assert not any(path in argv for argv in runs for path in outside)
+
+
 def test_a_selection_over_40_test_files_that_no_test_owns_is_exit_75_and_writes_no_receipt(core, rt):  # noqa: F811
     for n in range(41):
         (core / "tests/unit" / f"t{n}_test.py").parent.mkdir(parents=True, exist_ok=True)
         (core / "tests/unit" / f"t{n}_test.py").write_text("")
-    machine = many_tests(core, 41, owned=False)
+    machine = many_tests(core, 41, owned=False).on("git diff --name-only", "src/heinzel/x.py\ntests/unit/t1_test.py")
     runtime = rt(machine)
     done = invoke(runtime, ["--format", "json", "check", str(core)])
     assert done.exit_code == 75 and "no test owns a changed module" in done.stdout + done.stderr, done
@@ -400,6 +420,52 @@ def test_a_test_that_imports_the_changed_module_owns_it(core, rt):  # noqa: F811
     found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
     assert found.ready and found.ci_must_run == ["40 of 41 selected test files"]
     assert any("tests/unit/t7_test.py" in call[0] for call in machine.ran("pytest"))
+
+
+def test_package_initializer_ownership_is_exact_and_keeps_explicit_and_changed_tests(core):  # noqa: F811
+    from steuermaschine_heinzel.native.check_lib import cheap
+
+    paths = [
+        "tests/unit/descendant_test.py",
+        "tests/unit/prefix_package_test.py",
+        "tests/unit/exact_test.py",
+        "tests/unit/changed_test.py",
+        "tests/unit/explicit_test.py",
+    ]
+    texts = {
+        paths[0]: "from heinzel.package.child import Value\n",
+        paths[1]: "from heinzel.package_tools import Value\n",
+        paths[2]: "from heinzel.package import Value\n",
+        paths[3]: "VALUE = 1\n",
+        paths[4]: "VALUE = 2\n",
+    }
+    for path, text in texts.items():
+        target = core / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    source = "src/heinzel/package/__init__.py"
+    changed = [source, paths[3]]
+    ctx = cheap.Ctx(wt=core)
+    ctx.changed = lambda *prefixes, filter_="": [path for path in changed if not prefixes or any(path.startswith(prefix) for prefix in prefixes)]
+    ctx.plan.changed = changed
+    ctx.plan.pytest = paths[:3]
+    ctx.plan.extra = [paths[4]]
+
+    assert cheap.owning_tests(ctx, paths[:3]) == [paths[2]]
+    assert cheap.selected_tests(ctx) == [*paths[:3], paths[4], paths[3]]
+
+
+def test_a_package_initializer_without_an_exact_local_owner_still_fails_closed(core, rt):  # noqa: F811
+    for n in range(41):
+        test = core / "tests/unit" / f"t{n}_test.py"
+        test.parent.mkdir(parents=True, exist_ok=True)
+        test.write_text("from heinzel.package.child import Value\n")
+    machine = many_tests(core, 41, owned=False).on("git diff --name-only", "src/heinzel/package/__init__.py")
+    runtime = rt(machine)
+    done = invoke(runtime, ["--format", "json", "check", str(core)])
+    assert done.exit_code == 75 and "no test owns a changed module" in done.stdout + done.stderr
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
 
 
 def test_40_test_files_still_run_here(core, rt):  # noqa: F811
@@ -483,9 +549,9 @@ def test_extended_budget_runs_selected_guards_without_the_whole_suite(core, rt, 
     calls = []
     original = check._preflight.gated
 
-    def observe(allow_full, full, timeout):
+    def observe(allow_full, full, timeout, force_rerun=""):
         calls.append((allow_full, full, timeout))
-        return original(allow_full, full, timeout)
+        return original(allow_full, full, timeout, force_rerun)
 
     monkeypatch.setattr(check._preflight, "gated", observe)
     machine.on("uv run typos", slow_docs)
@@ -804,3 +870,263 @@ def test_concurrent_checks_keep_pytest_cleanup_private(tmp_path, monkeypatch):
     assert roots[0] != roots[1]
     assert all(root.parent == tmp_path and not root.exists() for root in roots)
     assert sentinel.exists()
+
+
+def pytest_report(worktree, cases):
+    def write(argv):
+        assert "junit_family=xunit1" in argv
+        report = Path(next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--junitxml=")))
+        assert not report.exists() and not report.is_relative_to(worktree)
+        if cases is not None:
+            report.write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>", encoding="utf-8")
+        return "pytest exited successfully"
+
+    return write
+
+
+@pytest.mark.parametrize(("changes", "wanted", "deferred"), [
+    ("src/heinzel/x.py", "tests/unit/x_test.py", False),
+    ("src/heinzel/x.py", "tests/unit/prose_rules_test.py", True),
+    ("pyproject.toml", "tests/unit/x_test.py", True),
+    ("tests/unit/x_test.py", "tests/unit/prose_rules_test.py", True),
+])
+def test_exact_pytest_limits_selection_and_preserves_guards(core, rt, tmp_path, changes, wanted, deferred):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": [wanted]}))
+    machine = checkout(core, DOCS).on("git diff --name-only", changes).on(
+        "junit_family=xunit1", pytest_report(core, f'<testcase file="{wanted}"/>'),
+    )
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact"]))
+    assert found.ready and found.receipt
+    (command, _, _), = machine.ran("junit_family=xunit1")
+    assert command[command.index("--") + 1:] == [wanted]
+    assert machine.ran("tests/integration/guides_test.py") and machine.ran("tests/unit/documentation_test.py")
+    assert step(found, "standards").status == "PASS"
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    assert receipt["requires_full_pr"] is deferred
+    assert ("automatic Python test selection" in receipt["ci_must_run"]) is deferred
+
+
+@pytest.mark.parametrize("cases", [
+    None, "",
+    '<testcase file="tests/unit/x_test.py"><skipped/></testcase>',
+    '<testcase file="tests/unit/x_test.py"><failure/></testcase>',
+    '<testcase file="tests/unit/x_test.py"/><testcase file="tests/unit/prose_rules_test.py"/>',
+])
+def test_exact_pytest_rejects_incomplete_or_unsuccessful_evidence(core, rt, tmp_path, cases):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": ["tests/unit/x_test.py"]}))
+    machine = checkout(core).on("junit_family=xunit1", pytest_report(core, cases))
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact"]))
+    assert not found.ready and not found.receipt
+    assert any("invalid exact pytest evidence" in failure.message for failure in found.failures)
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
+@pytest.mark.parametrize(("paths", "exit_code"), [
+    ([], 2), (["tests/unit/x_test.py::test_x"], 2), (["tests/unit"], 1),
+    (["tests/unit/../unit/x_test.py"], 1), (["tests/unit/missing_test.py"], 1),
+    (["/tests/unit/x_test.py"], 1), (["--help"], 1),
+])
+def test_exact_pytest_rejects_invalid_paths_without_running_the_selection(core, rt, tmp_path, paths, exit_code):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": paths}))
+    machine = checkout(core)
+    runtime = rt(machine)
+    assert invoke(runtime, ["check", str(core), "--sel", str(sel), "--pytest-exact"]).exit_code == exit_code
+    assert not machine.ran("junit_family=xunit1")
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
+@pytest.mark.parametrize(("guard_suffix", "skipped", "guard_failure", "executions"), [
+    ([], [], False, 1),
+    ([], ["--skip", "tests"], False, 1),
+    (["-k", "one"], [], False, 2),
+    ([], [], True, 1),
+])
+def test_docs_tooling_and_guards_share_only_an_identical_scheduled_pytest(
+    core, rt, tmp_path, guard_suffix, skipped, guard_failure, executions,  # noqa: F811
+):
+    test_file = "tests/unit/x_test.py"
+    cmd = ["uv", "run", "pytest", test_file, "-n", "2", "-x", "-q", "--session-timeout=120"]
+    hook = {**DOCS, "docs": [f"tooling-x_test={' '.join(cmd)}"], "guards": [cmd + guard_suffix]}
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": [test_file]}))
+    machine = checkout(core, hook).on("junit_family=xunit1", pytest_report(core, f'<testcase file="{test_file}"/>'))
+    if guard_failure:
+        machine.on(" ".join(cmd), Result(1, "", "guard failed"))
+    runtime = rt(machine)
+    result = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact", *skipped]))
+    assert len(machine.ran(" ".join(cmd))) == executions
+    assert ("scheduled in tests" in step(result, "docs").detail) == (not skipped and not guard_suffix)
+    # The docs step may verify the named file through its own JUnit report; only the exact batch uses "--".
+    assert any("--" in argv for argv, _, _ in machine.ran("junit_family=xunit1")) == (not skipped)
+    assert bool(result.receipt) == (not skipped and not guard_failure)
+    if guard_failure:
+        assert step(result, "tests").status == "FAIL"
+
+
+def test_shared_docs_guard_reads_current_workspace_and_env_wrappers_stay_separate(core, rt):  # noqa: F811
+    file = "tests/unit/x_test.py"
+    command = ["uv", "run", "pytest", file, "-n", "2", "-x", "-q", "--session-timeout=120"]
+    hook = {**DOCS, "docs": [f"tooling-x_test={' '.join(command)}"], "guards": [command, ["env", "MODE=extra", *command]]}
+    machine = checkout(core, hook)
+
+    def change_file(argv):
+        (core / file).write_text("changed after docs")
+        return ""
+
+    def verify(argv):
+        return Result(1, "", "changed after docs") if (core / file).read_text() else ""
+
+    machine.on("tests/unit/standards_test.py", change_file).on(" ".join(command), verify)
+    result = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
+    assert [call[0] for call in machine.ran(" ".join(command))] == hook["guards"]
+    assert step(result, "tests").status == "FAIL" and not result.receipt
+
+
+def test_budget_ending_before_shared_docs_guard_names_the_unrun_command_and_withholds_receipt(core, rt):  # noqa: F811
+    command = "uv run pytest tests/unit/x_test.py -n 2 -x -q --session-timeout=120"
+    hook = {**DOCS, "docs": [f"tooling-x_test={command}"], "guards": [split(command)]}
+    machine = checkout(core, hook)
+    runtime = rt(machine)
+
+    def spend_budget(argv):
+        runtime.providers.clock.t += 91
+        return Result(0, "", "")
+
+    machine.on("tests/unit/standards_test.py", spend_budget)
+    result = invoke(runtime, ["check", str(core)])
+    assert result.exit_code == 75
+    assert f"docs/tooling-x_test ({command})" in result.stderr
+    assert not machine.ran(command)
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+
+
+@pytest.mark.parametrize(("problem", "expected_batches"), [
+    ("none", 3), ("first", 1), ("last", 3), ("missing", 2), ("wrong_batch", 2),
+])
+def test_exact_pytest_batches_require_every_selected_file(core, rt, tmp_path, problem, expected_batches):  # noqa: F811
+    files = [f"tests/unit/part_{n}_test.py" for n in range(13)]
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": files}))
+    machine = checkout(core, **dict.fromkeys(files, ""))
+    runtime = rt(machine)
+    batches = []
+
+    def run_batch(argv):
+        batch = argv[argv.index("--") + 1:]
+        batches.append(batch)
+        number = len(batches)
+        if (problem, number) in {("first", 1), ("last", 3)}:
+            return Result(1, "", "assertion failed")
+        actual = batch
+        if number == 2 and problem == "missing":
+            actual = batch[:-1]
+        if number == 2 and problem == "wrong_batch":
+            actual = batches[0]
+        return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in actual))(argv)
+
+    machine.on("junit_family=xunit1", run_batch)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--extended", "--pytest-exact", "--sel", str(sel)]))
+    assert len(batches) == expected_batches
+    assert found.ready == found.receipt == (problem == "none")
+    assert bool(runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)) == found.ready
+    verified_batches = batches if found.ready else batches[:-1]
+    assert step(found, "tests").data["verified_files"] == [path for batch in verified_batches for path in batch]
+    if found.ready:
+        assert [path for batch in batches for path in batch] == files
+        assert max(map(len, batches)) - min(map(len, batches)) <= 1
+        assert step(found, "tests").data["tests"] == files
+
+
+def test_exact_pytest_batches_share_the_extended_wall_budget(core, rt, tmp_path):  # noqa: F811
+    files = [f"tests/unit/part_{n}_test.py" for n in range(36)]
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": files}))
+    machine = checkout(core, **dict.fromkeys(files, ""))
+    runtime = rt(machine)
+    batches = []
+
+    def run_batch(argv):
+        batch = argv[argv.index("--") + 1:]
+        batches.append(batch)
+        runtime.providers.clock.t += 120
+        return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in batch))(argv)
+
+    machine.on("junit_family=xunit1", run_batch)
+    done = invoke(runtime, ["check", str(core), "--extended", "--pytest-exact", "--sel", str(sel)])
+    assert done.exit_code == 75 and "local budget of 600 s is spent" in done.stderr
+    assert len(batches) == 5
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
+def test_a_kept_receipt_names_its_own_base_not_this_runs(core, rt):  # noqa: F811
+    runtime = rt(checkout(core, WEB))
+    runtime.providers.store.put_receipt(verdicts.CHECKS, HEAD, {"green": True, "head": HEAD, "base": "d" * 40})
+    done = invoke(runtime, ["check", str(core)])
+    assert done.exit_code == 0, done
+    note = done.stdout.splitlines()[-1]
+    assert note.startswith(f"receipt: checks {HEAD} (this commit already had one), measured from dddddddddddd, not from this run's {MAIN[:12]}"), note
+
+
+WHOLE_WEB = {**WEB, "web": [*WEB["web"][:3], "&web-tests=uv run --script scripts/web_build.py exec vitest run"]}
+
+
+def test_the_whole_vitest_suite_runs_in_the_heavy_lane_never_in_a_fast_slot(core, rt, monkeypatch):  # noqa: F811
+    """A builder's note: beside three fast slots the whole Vitest suite (about 55 s alone, 335 CPU-s) outgrew the
+    150 s fast-check limit. It now takes the heavy lane, alone under the load bars; the other web steps stay fast."""
+    machine = checkout(core, WHOLE_WEB).on("git diff --name-only", "web/src/a.ts")
+    runtime = rt(machine)
+    lanes: list[tuple[bool, str]] = []
+    original = check._preflight.gated
+
+    def observe(allow_full, full, timeout, force_rerun=""):
+        gate = original(allow_full, full, timeout, force_rerun)
+
+        def run(cmd, cwd=None, env=None):
+            lanes.append((full, " ".join(str(word) for word in cmd)))
+            return gate(cmd, cwd=cwd, env=env)
+
+        return run
+
+    monkeypatch.setattr(check._preflight, "gated", observe)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core)]))
+    assert found.ready, found
+    whole = [full for full, cmd in lanes if cmd.endswith("exec vitest run")]
+    assert whole == [True]  # the whole suite: the heavy lane, once
+    assert all(not full for full, cmd in lanes if "biome ci" in cmd or "tsc --noEmit" in cmd)  # the rest: fast slots
+
+
+def test_only_a_web_tests_step_without_test_files_is_the_whole_suite():
+    from steuermaschine_heinzel.native.check_lib import cheap
+
+    assert cheap.whole_vitest("web-tests", split("web exec vitest run --maxWorkers=2"))
+    assert not cheap.whole_vitest("web-tests", split("web exec vitest run src/a.test.ts"))
+    assert not cheap.whole_vitest("web-tests", split("web exec vitest run ./src/b.spec.tsx"))
+    assert not cheap.whole_vitest("web-lint", split("web exec biome ci ."))
+
+
+@pytest.mark.parametrize("option", ["--vitest-exact", "--pytest-exact"])
+def test_the_exact_selections_are_core_only_and_refuse_before_any_plugin_check(core, rt, option):  # noqa: F811
+    (core / ".git").touch()
+    machine = checkout(core).on("remote get-url origin", "https://github.com/example/heinzel-plugins.git")
+    done = invoke(rt(machine), ["check", str(core), option])
+    assert done.exit_code == 2 and f"{option} applies to Core checks" in done.stderr and not machine.ran("screenshots-check")
+
+
+@pytest.mark.parametrize("full_option", ["--allow-full", "--full"])
+def test_pytest_exact_is_not_a_full_run(core, rt, full_option):  # noqa: F811
+    machine = checkout(core)
+    done = invoke(rt(machine), ["check", str(core), "--pytest-exact", full_option])
+    assert done.exit_code == 2 and "--pytest-exact cannot be combined" in done.stderr and machine.calls == []
+
+
+@pytest.mark.parametrize(("selection", "why"), [({"python": "x"}, "must be lists of test paths"), ({}, "--pytest-exact requires --sel")])
+def test_pytest_exact_needs_a_python_list(core, rt, tmp_path, selection, why):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps(selection))
+    done = invoke(rt(checkout(core)), ["check", str(core), "--sel", str(sel), "--pytest-exact"])
+    assert done.exit_code == 2 and why in done.stderr

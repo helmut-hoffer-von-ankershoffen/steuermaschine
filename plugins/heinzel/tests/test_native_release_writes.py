@@ -548,3 +548,26 @@ def test_live_runs_the_mini_update_only_after_accepted_and_exits_on_its_proof(tm
     assert invoke(rt, ["release", "resume", "0.9.41", "--live"]).exit_code == 1
     assert invoke(rt, ["release", "resume", "patch", "--live"]).exit_code == 2
     assert invoke(rt, ["release", "resume", "0.9.41", "--pause", "--live"]).exit_code == 2
+
+
+def test_release_resume_refuses_an_unset_records_checkout_before_its_first_step(tmp_path, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import edge
+
+    gh = FakeGh()
+    make(tmp_path, monkeypatch, gh)
+    monkeypatch.delenv("SM_HEINZEL__QUEUE_RECORDS_DIR", raising=False)
+    conf = {"release_dir": str(tmp_path / "work"), "release_core_checkout": str(tmp_path / "core")}
+    stack = stack_of(plugin)
+    settings, _ = stack.validate({"heinzel": conf}, Path("."))
+    rt = Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings, _providers=fake_providers(commands=gh))
+    seen = []
+    monkeypatch.setattr(area, "run", lambda module, argv, **kwargs: seen.append(argv) or (0, [], []))
+    saved = list(edge._records)
+    try:
+        out = invoke(rt, ["release", "resume", "0.9.41"])
+        assert out.exit_code != 0 and "queue_records_dir" in out.stderr, out
+        assert seen == [] and gh.writes() == []
+        assert invoke(rt, ["release", "resume", "0.9.41", "--pause"]).exit_code == 0  # a pause never reads the records
+        assert seen == [["0.9.41", "--pause"]]
+    finally:
+        edge._records[:] = saved

@@ -36,6 +36,13 @@ def test_nothing_in_the_plugin_starts_an_old_script():
         assert "tools_dir" not in text and "heinzel-management/tools" not in text, path
 
 
+def test_the_plugin_ships_no_unwired_trap_table():
+    """lrch: sm_traps gives no traps, so a step-keyed table beside it is dead code naming steps that no longer exist."""
+    package = Path(steuermaschine_heinzel.__file__).parent
+    assert plugin.sm_traps({}) == {}
+    assert not (package / "traps.py").exists()
+
+
 def test_every_old_tool_has_exactly_one_row_and_a_missing_one_names_its_owner():
     tools = [r.tool for r in ROWS]
     assert len(tools) == len(set(tools)) and len(tools) >= 84
@@ -75,3 +82,8 @@ def test_tools_gaps_lists_what_is_not_ported_with_its_owner_and_where_says_not_p
         tool = line.split()[1].rstrip(":")
         where = invoke(r, ["tools", "where", tool])
         assert where.exit_code == 1 and "not ported yet" in where.stdout and "owner: heinzel-native-" in where.stdout
+
+
+def test_tools_where_copy_names_the_check_that_runs_the_copy_standards():  # 9fn6
+    where = invoke(rt(), ["tools", "where", "copy"])
+    assert where.exit_code == 0 and where.stdout.startswith("copy -> sm check ") and "copy-standards" in where.stdout, where

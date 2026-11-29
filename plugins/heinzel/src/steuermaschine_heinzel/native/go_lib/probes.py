@@ -19,6 +19,7 @@ from steuermaschine.github.client import Gh
 from steuermaschine.github.forge import GitHub
 from steuermaschine.hashing import canonical_sha256
 
+from ... import dropped_release
 from .. import updater_hold
 from ..queue_lib import core_facts, hzlib
 from . import legacy
@@ -215,13 +216,15 @@ def probe_train(w: World) -> dict[str, Any]:
     running = {m[1] for _, _, cmd in _processes_or_none(w) if (m := re.search(r"-train run (\d+\.\d+\.\d+)", cmd))}
     trains = [f"train v{t['version']}: {t.get('phase')} ({'running' if t.get('version') in running else 'idle'}, attempts {t.get('attempts', 0)})"
               + (f": {t['reason']}" if t.get("reason") else "") for t in _source(w).active_trains()]
-    tails = []
+    tails, active_tail = [], None
     for version, data in _source(w).release_tails():
+        if data.get("version") == version and not data.get("finished"):
+            active_tail = version
         absorbed = f" (absorbed by {data['absorbed_by']})" if data.get("absorbed_by") else ""
         verdict = ("ACCEPTED" if data.get("accepted") else f"NOT ACCEPTED{absorbed}") if data.get("finished") else (
             "acceptance dispatched" if data.get("acceptance_requested") else "tail running")
         tails.append(f"{version} tail: {verdict}, acceptance run {data.get('acceptance_run_id') or data.get('acceptance_run') or '-'}")
-    return {"trains": trains, "tails": tails[-2:]}
+    return {"trains": trains, "tails": tails[-2:], "active_tail": active_tail}
 
 
 def _processes_or_none(w: World) -> list[Any]:
@@ -301,8 +304,12 @@ def probe_pipelines(w: World) -> list[Any]:
     out = []
     days = float((getattr(w, "settings", None) or {}).get("go_history_days") or HISTORY_DAYS)
     now = w.now() if hasattr(w, "now") else None
+    root = getattr(w, "state_dir", None)
+    retired = dropped_release.dropped_heads(root) if root is not None else {}
     for state in w.runs:
         if not isinstance(state, dict) or state.get("status") in OPEN or from_deleted_admission(state) or (now is not None and is_history(state, now, days)):
+            continue
+        if state.get("pipeline") == "head.admit" and state.get("key") in retired:
             continue
         row = {k: state.get(k) for k in ("pipeline", "key", "label", "arg", "status", "phase", "next", "waiting_on", "trap", "running", "pid", "review", "fingerprint")}
         row["external_done"] = any(v.get("status") == "done" and k in ("apply", "pr", "queue", "admit apply", "resume") for k, v in (state.get("steps") or {}).items())
@@ -338,6 +345,13 @@ def probe_mini(w: World, live: bool = False) -> dict[str, Any]:
     found = re.findall(r"^\S+ (\d+\.\d+\.\d+)$", w.sh([binary, "--version"], timeout=10), re.MULTILINE)
     out["cli"] = found[0] if found else None
     out["held"] = updater_hold.held_version(w.settings)
+    if out["held"]:
+        try:
+            tail = next((data for version, data in _source(w).release_tails() if version == out["held"]), None)
+        except Exception:  # the tail is extra: unreadable means the plain hold is named
+            tail = None
+        if (found := updater_hold.rejection(tail)) is not None:
+            out["rejected"] = {"run": found[0], "reason": found[1]}
     return out
 
 

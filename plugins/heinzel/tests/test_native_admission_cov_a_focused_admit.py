@@ -304,6 +304,20 @@ def test_parse_registry_and_keys_and_merge():
         fa.merge_registry("{}", big)
 
 
+def test_a_write_stays_below_the_observed_github_refusal_while_the_current_value_still_parses():
+    """uz3c: GitHub refused a 49051-byte value below the 48 KiB read limit. A merge may not produce such a value (fail
+    closed at 40000 bytes, as the V2 slots), and a current value up to 48 KiB still parses."""
+    assert fa.MAX_REGISTRY_WRITE_BYTES == 40000 and fa.MAX_REGISTRY_BYTES == 48 * 1024  # never raised
+    current = json.dumps({f"pull_request:{SHA_A}": {"event": "pull_request", "head": SHA_A, "pad": "x" * 47000}})
+    assert 40000 < len(current) < fa.MAX_REGISTRY_BYTES and fa.parse_registry(current)
+    assert fa.merge_registry(current, json.loads(current)[f"pull_request:{SHA_A}"]) == (current, False)  # no write, no refusal
+    near = {"event": "pull_request", "head": SHA_B, "pad": "x" * 49000}  # 49051-ish: what GitHub refused
+    with pytest.raises(fa.AdmissionError, match="40000-byte write limit"):
+        fa.merge_registry("{}", near)
+    fits = {"event": "pull_request", "head": SHA_B, "pad": "x" * 39000}
+    assert fa.merge_registry("{}", fits)[1] is True
+
+
 # ---------- the writer lock ----------
 
 def test_lock_serializes_and_refuses_unsafe_places(tmp_path, monkeypatch):

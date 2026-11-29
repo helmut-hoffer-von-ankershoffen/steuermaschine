@@ -60,7 +60,7 @@ def alarms(store: Any, plugin: Any, providers: Any, settings: Any, now: float, s
     for s in run_states(store):
         since = s.get("waiting_since")
         if s.get("status") == "waiting" and since and (now - since) / 60 >= stall_minutes:
-            found.append(Alarm(f"stall:{s['pipeline']}:{s['key'][:12]}", "alert",
+            found.append(Alarm(f"stall:{s.get('pipeline') or 'unknown'}:{str(s.get('key') or '')[:12]}", "alert",
                                f"{s.get('label')} has waited {(now - since) / 60:.0f} min: {s.get('waiting_on') or s.get('phase')}", s.get("next", "")))
     if plugin is not None:
         found += plugin.alarms(providers, settings)
@@ -93,29 +93,54 @@ def compute(project: Any, store: Any, plugin: Any, providers: Any, settings: Any
     for key, f in focus.items():
         if not any(s.get("key") == key or s.get("arg") == key for s in states):
             items.append(GoItem(35, f"focus {key}{' for ' + f['for'] if f.get('for') else ''}: no run yet", f.get("next", "")))
-    items.sort(key=lambda i: (i.rank, not i.next))
+    top, rest = pick(items)
+    report = {"schema_version": GO_SCHEMA, "project": project.name, "plugin": project.plugin, **_head(top, rest),
+              "alarms": alarm_rows, "state": {"runs": counts, "focus": sorted(focus)}, "read_only": True}
+    if plugin is not None:
+        plugin.go_report(report, providers, settings)  # layers may add ALSO items, set the trap, or print ALERT/ASIDE/STATE
+        if report.get("alerts"):  # a layer prints the alarms as ALERT lines: they do not take the PHASE a second time
+            added, trap = report["also"][len(rest):], report["trap"] if report["trap"] != top.trap else None
+            top, rest = pick([i for i in items if not (i.rank == 0 and i.phase.startswith("ALERT "))])
+            report.update(_head(top, rest))
+            report["also"] += added
+            if trap is not None:
+                report["trap"] = trap
+    return report
+
+
+def pick(items: list[GoItem]) -> tuple[GoItem, list[GoItem]]:
+    """The item that becomes PHASE/NEXT (the first runnable one; an unacknowledged ALERT always leads) and the rest."""
+    items = sorted(items, key=lambda i: (i.rank, not i.next))
     runnable = [i for i in items if i.next]
     top = (runnable or items or [GoItem(90, "idle: nothing in flight", f"{PROG} head status")])[0]
     if top.rank > 0 and items and items[0].rank == 0:
         top = items[0]
-    rest = [i for i in items if i is not top]
-    report = {"schema_version": GO_SCHEMA, "project": project.name, "plugin": project.plugin, "phase": top.phase, "next": top.next, "waiting_on": top.waiting_on,
-            "trap": top.trap, "also": [{"phase": i.phase, "next": i.next, "waiting_on": i.waiting_on} for i in rest],
-            "alarms": alarm_rows, "state": {"runs": counts, "focus": sorted(focus)}, "read_only": True}
-    if plugin is not None:
-        plugin.go_report(report, providers, settings)  # layers may add ALSO items or set the trap
-    return report
+    return top, [i for i in items if i is not top]
+
+
+def _head(top: GoItem, rest: list[GoItem]) -> dict[str, Any]:
+    return {"phase": top.phase, "next": top.next, "waiting_on": top.waiting_on, "trap": top.trap,
+            "also": [{"phase": i.phase, "next": i.next, "waiting_on": i.waiting_on} for i in rest]}
+
+
+def _block(title: str, rows: list[str]) -> list[str]:
+    return [f"{title if n == 0 else '':<8} {row}" for n, row in enumerate(rows)]
 
 
 def render(report: dict[str, Any]) -> list[str]:
-    out = [f"PHASE    {report['phase']}", f"NEXT     {report['next'] or 'nothing runnable now'}"]
+    """The frame. A layer may add `alerts` (printed first), `aside`, `facts` (its STATE lines instead of the counts) and
+    `unknown` (probes that failed) to the report (`sm_go_report`)."""
+    out = [*_block("ALERT", report.get("alerts") or []), f"PHASE    {report['phase']}", f"NEXT     {report['next'] or 'nothing runnable now'}"]
     if report.get("waiting_on"):
         out.append(f"WAITING  {report['waiting_on']}")
     if report.get("trap"):
         out.append(f"TRAP     {report['trap']}")
     for n, item in enumerate(report.get("also", [])):
         out.append(f"{'ALSO    ' if n == 0 else '        '} {item['phase']}" + (f" -> {item['next']}" if item["next"] else ""))
+    out += _block("ASIDE", report.get("aside") or [])
     runs = ", ".join(f"{v} {k}" for k, v in sorted(report["state"]["runs"].items())) or "none"
-    out.append(f"STATE    project {report['project']} (plugin {report['plugin']}); runs: {runs}; focus: {', '.join(report['state']['focus']) or 'none'}")
+    out += _block("STATE", report.get("facts") or [f"project {report['project']} (plugin {report['plugin']}); runs: {runs}; "
+                                                    f"focus: {', '.join(report['state']['focus']) or 'none'}"])
+    out += _block("UNKNOWN", report.get("unknown") or [])
     out.append("         (read-only)")
     return out

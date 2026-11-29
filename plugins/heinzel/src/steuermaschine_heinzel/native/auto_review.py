@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
 from steuermaschine.config import child_environment
 from steuermaschine.engine import Refuse
@@ -30,6 +30,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Busy
 
+from .agent_tiers import DEFAULT_TIERS, AgentTier, AgentTiersSettings, agent_argv
 from .go import world
 from .merge_ready import ci_reasons
 from .queue_lib import hzlib
@@ -42,6 +43,7 @@ FAMILIES = ("opus", "sonnet", "haiku", "fable", "gpt", "codex")
 NO_TOOLS = ""  # `--tools ""`: the reviewer gets no tool at all, so an injected diff cannot make it read local files
 DENIED_TOOLS = "Edit,Write,MultiEdit,NotebookEdit,Bash,WebFetch,WebSearch,Task"
 PERMISSION_MODE = "dontAsk"  # anything not allowed is denied; never the user's defaultMode (auto)
+NO_MCP = "--strict-mcp-config"  # without --mcp-config: no MCP server of the user, a project or a plugin, so no MCP tool
 DIFF_LIMIT = 200_000  # bytes of diff given to the reviewer; a larger one is not reviewed by an agent
 ATTEMPTS, DAYS, PASS_LOCK = "heinzel.auto-review.attempts", "heinzel.auto-review.days", "heinzel.auto-review.pass"
 AUTH_NOTE = "headless review cannot authenticate"
@@ -49,10 +51,11 @@ AUTH_FAILED = re.compile(r"not logged in|please run /login|invalid api key|oauth
 REVIEWER_MODEL = re.compile(r"\breviewer-model=(\S+)")
 
 
-class AutoReviewSettings(BaseModel):
+class AutoReviewSettings(AgentTiersSettings):
     """Settings of `sm review dispatch` (mixin of the plugin's settings table)."""
 
-    review_agent_command: list[str] = Field(["claude", "-p"], description="The headless agent that reviews a gate-touching PR; the prompt is the last argument.")
+    review_agent_command: list[str] = Field(["claude", "-p"], description="Former setting, read for one release: the headless reviewer before agent_tiers; "
+                                            "a value other than the default is used while agent_tiers keeps its default.")
     review_agent_timeout_seconds: int = Field(1500, ge=60, description="How long one headless review may run.")
     review_models: dict[str, str] = Field({"opus": "sonnet", "sonnet": "opus", "haiku": "opus", "": "opus"},
                                           description="Author model family -> reviewer model: always a different one (a mapping to the same family is refused). The empty key is for an author that is not recognized.")
@@ -250,6 +253,19 @@ def review_dispatch(number: int = typer.Argument(..., metavar="PR", help="The pu
     return run_review(rt, out, settings, full, number)
 
 
+def review_argv(settings: AutoReviewSettings, model: str, prompt: str) -> list[str]:
+    """The reviewer's call: the strong agent tier with the reviewer model (ljnfi). A changed former review_agent_command
+    is honoured while agent_tiers is the default (one release). The default strong tier is today's call: no tool, no
+    MCP server, dontAsk, and `--` before the prompt so it is a positional, never a tool name."""
+    tiers = settings.agent_tiers
+    default = AutoReviewSettings.model_fields["review_agent_command"].default
+    if settings.review_agent_command != default and {k: v.model_dump() for k, v in tiers.items()} == {
+            k: AgentTier(**v).model_dump() for k, v in DEFAULT_TIERS.items()}:
+        return [*settings.review_agent_command, "--model", model, "--permission-mode", PERMISSION_MODE, NO_MCP, "--tools", NO_TOOLS,
+                f"--disallowedTools={DENIED_TOOLS}", "--", prompt]
+    return agent_argv(tiers, "strong", prompt, model=model, paid_allowed=settings.agent_paid_allowed)
+
+
 def run_review(rt: Any, out: Dispatched, settings: AutoReviewSettings, full: str, number: int) -> Dispatched:
     """One headless review under the pass lock, the attempt count and the day's budget; the verdict is posted bound to the head."""
     store, commands = rt.providers.store, rt.providers.commands
@@ -265,8 +281,7 @@ def run_review(rt: Any, out: Dispatched, settings: AutoReviewSettings, full: str
             if diff.rc or not diff.out.strip() or len(diff.out) > DIFF_LIMIT:
                 out.note = "the diff is unreadable or larger than the reviewer is given; review it by hand"
                 return out
-            argv = [*settings.review_agent_command, "--model", out.reviewer_model, "--permission-mode", PERMISSION_MODE, "--tools", NO_TOOLS,
-                    f"--disallowedTools={DENIED_TOOLS}", "--", brief(full, number, out.head, out.reasons, diff.out)]  # `--`: the prompt is a positional, never a tool name
+            argv = review_argv(settings, out.reviewer_model, brief(full, number, out.head, out.reasons, diff.out))
             with tempfile.TemporaryDirectory(prefix="sm-review-") as scratch:  # the child gets CLAUDE_CODE_OAUTH_TOKEN when this process has it
                 res = commands.run(argv, cwd=scratch, timeout=float(settings.review_agent_timeout_seconds), env=child_environment())
             if res.rc != 0 and AUTH_FAILED.search(f"{res.out}\n{res.err}"):

@@ -60,6 +60,10 @@ class GoReport(Model):
     also: list[GoItem] = []
     alarms: list[Alarm] = []
     state: GoState = GoState()
+    alerts: list[str] = []  # a layer's ALERT lines (sm_go_report), printed first
+    aside: list[str] = []  # a layer's ASIDE lines: not on the ship path
+    facts: list[str] = []  # a layer's STATE lines, printed instead of the run counts
+    unknown: list[str] = []  # a layer's probes that failed, with the reason
     read_only: bool = True
 
 
@@ -118,6 +122,9 @@ class ToolMapRow(Model):
     core: bool = False  # the generic core command at `path` fully replaces the tool (no plugin code needed)
     requires: list[str] = []  # for a `path` that is a group: every command path the old tool's subcommands became
     status: str = ""  # computed: native | missing | internal | retired
+    ported: int = 0  # computed for a command row: how many of its commands exist (of `requires`, else of its path)
+    of: int = 0  # computed: how many commands it needs (len(requires), else 1); 0 for internal and retired rows
+    callers: list[str] | None = None  # computed on request (`sm tools gaps --callers DIR`): `file:line` naming the tool
 
 
 class ToolGaps(Model):
@@ -129,7 +136,9 @@ class ToolGaps(Model):
     wrapped: int = 0
 
     def render(self) -> list[str]:
-        lines = [f"MISSING {r.tool}: becomes `sm {r.path}`" + (f"   owner: {r.owner}" if r.owner else "") for r in self.missing]
+        lines = [f"MISSING {r.tool}: becomes `sm {r.path}`" + (f" ({r.ported} of {r.of} commands)" if r.of > 1 else "")
+                 + (f"   owner: {r.owner}" if r.owner else "")
+                 + ("" if r.callers is None else "   callers: " + (", ".join(r.callers) or "none")) for r in self.missing]
         c = self.counts
         return [*lines, f"{len(self.missing)} missing, {c.get('native', 0)} native, {c.get('internal', 0)} internal, {c.get('retired', 0)} retired; {self.wrapped} wrapped"]
 
@@ -207,6 +216,18 @@ class Verdict(Model):
     at: float = 0.0  # epoch seconds of the clock provider, as stored
     scope: str = ""  # exact hosted operation, when the verdict uses its verified evidence
     kind: str = ""  # "" (prepared bytes) or "ci_change" (a commit whose CI paths changed since the last release)
+
+
+class Superseded(Model):
+    """A reject its own reviewer withdrew (`review verdict --supersede`); the prior receipt stays (pfl5)."""
+
+    digest: str
+    head: str = ""
+    reviewer: str
+    reason: str
+    at: float = 0.0
+    prior_sha256: str
+    prior: dict[str, object] = {}
 
 
 class ReviewWait(Model):
@@ -329,4 +350,4 @@ class Tokens(Model):
 
 MODELS: dict[str, type[BaseModel]] = {m.__name__: m for m in (
     Error, Alarm, GoReport, RunReport, RunState, StepRow, ToolMapRow, ToolGaps, EffectiveConfig, PluginRow, HookRow, ReviewReach, Nothing, Verdict,
-    ReviewWait, FocusList, AlarmAcks, StateMigration, ModelNames, JsonSchema, GateRow, TreeRow, LintFindings, Markdown, Tokens)}
+    ReviewWait, Superseded, FocusList, AlarmAcks, StateMigration, ModelNames, JsonSchema, GateRow, TreeRow, LintFindings, Markdown, Tokens)}

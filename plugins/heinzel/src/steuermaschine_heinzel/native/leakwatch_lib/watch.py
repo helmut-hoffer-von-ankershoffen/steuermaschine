@@ -7,7 +7,9 @@ ports, children, orphans, zombies, RSS and virtual memory, CPU over 2 s, threads
 the load and the seconds the web took to answer. `table` is the report, `findings` the check.
 
 The caller fills EDGE (`configure`): run (the process runner), state (directory of samples.jsonl, rotated at 20 MB),
-config (an optional TOML file that overrides DEFAULTS), daemon_label (the launchd label of the daemon)."""
+config (an optional TOML file that overrides DEFAULTS), daemon_label (the launchd label of the daemon), runtime (an
+optional path of the web's ui/runtime.json: its ready `instance` is the evidence of a restart; the web restarts with
+os.execve on the same PID, so a PID is never evidence)."""
 
 import http.client
 import json
@@ -237,8 +239,18 @@ LOAD_MAX = 40  # P0 2026-11-07: above this the live web on 8737 stopped answerin
 WEB_TIMEOUT_S = 5
 
 
-def probe_web(port: int) -> float | None:
-    """Seconds the live web took to answer one read-only GET of /, or None when it did not answer within WEB_TIMEOUT_S."""
+WEB_ATTEMPTS = 2  # one retry before "did not answer": a single slow answer under load is not a down web
+
+
+def probe_web(port: int, attempts: int = WEB_ATTEMPTS) -> float | None:
+    """Seconds the live web took to answer a read-only GET of /, or None when no attempt answered within WEB_TIMEOUT_S."""
+    for _ in range(attempts):
+        if (seconds := _probe_web_once(port)) is not None:
+            return seconds
+    return None
+
+
+def _probe_web_once(port: int) -> float | None:
     began = time.monotonic()
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=WEB_TIMEOUT_S) as response:
@@ -250,11 +262,28 @@ def probe_web(port: int) -> float | None:
     return round(time.monotonic() - began, 2)
 
 
+def ready_instance(path: object) -> str | None:
+    """The ready instance id the live web publishes in its ui/runtime.json, or None (no path, no file, no id)."""
+    if not path:
+        return None
+    try:
+        value = json.loads(Path(os.path.expanduser(str(path))).read_text()).get("instance")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and value else None
+
+
 def take_sample(cfg: dict, sleep=time.sleep, clock=time.time, probe=probe_web, loadavg=os.getloadavg) -> dict:
     sample = _take_sample(cfg, sleep, clock)
     sample["load1"] = round(loadavg()[0], 1)
     sample["web_s"] = probe(cfg["port"]) if sample.get("running") else None
+    sample["instance"] = ready_instance(EDGE.get("runtime")) if sample.get("running") else None
     return sample
+
+
+def instance_changed(a: dict[str, object], b: dict[str, object]) -> bool:
+    """Both samples carry a ready instance id and it differs: the web restarted, whatever its PID."""
+    return bool(a.get("instance") and b.get("instance") and a["instance"] != b["instance"])
 
 
 def _take_sample(cfg: dict, sleep=time.sleep, clock=time.time) -> dict:
@@ -360,7 +389,7 @@ def rss_context(samples: list[dict], run: int) -> str:
         if not sample.get("running"):
             break
         if epoch and (sample["server_pid"] != epoch[-1]["server_pid"] or sample["version"] != epoch[-1]["version"]
-                      or (sample["uptime_s"] or 0) > (epoch[-1]["uptime_s"] or 0)):
+                      or (sample["uptime_s"] or 0) > (epoch[-1]["uptime_s"] or 0) or instance_changed(sample, epoch[-1])):
             break
         epoch.append(sample)
     epoch.reverse()
@@ -394,8 +423,11 @@ def findings(samples: list[dict], cfg: dict, now: float | None = None) -> list[s
             out.append("hz was down and is back (restart)")
         elif b["server_pid"] != a["server_pid"] or (b["uptime_s"] or 0) < (a["uptime_s"] or 0):
             out.append(f"hz restarted: pid {a['server_pid']}->{b['server_pid']}, uptime {a['uptime_s']}->{b['uptime_s']} s")
+        elif instance_changed(a, b):
+            out.append(f"hz restarted in place: ready instance {a['instance']}->{b['instance']} (pid {b['server_pid']} kept)")
         elif b["version"] != a["version"]:
-            out.append(f"hz package on disk changed: {a['version']}->{b['version']}; server restart not observed")
+            seen = f" (ready instance {b['instance']} unchanged)" if a.get("instance") and b.get("instance") else ""
+            out.append(f"hz package on disk changed: {a['version']}->{b['version']}; server restart not observed{seen}")
     out = out[-1:]
     if t["fds"] > cfg["fds_max"]:
         out.append(f"{t['fds']} open fds, limit {cfg['fds_max']}")

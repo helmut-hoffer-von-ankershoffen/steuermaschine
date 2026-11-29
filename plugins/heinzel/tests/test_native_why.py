@@ -47,13 +47,16 @@ def test_the_recorded_pr_is_explained_line_for_line_as_the_old_tool_did(tmp_path
     assert out.exit_code == 0 and out.stdout.splitlines() == [legacy.sweep(line, ROWS) for line in old], out
     assert out.stdout.splitlines()[-1] == "  WHY: not in the queue: sm queue add 797"
     assert {tuple(argv[:3]) for argv in commands.calls} == {("gh", "pr", "view"), ("gh", "api", f"repos/{REPO}/commits/5e409527037b01f4fd7ad525bbfc13a39f37b7ae/check-runs"),
-                                                             ("gh", "api", f"repos/{REPO}/rules/branches/main"), ("gh", "run", "list")}
+                                                             ("gh", "api", f"repos/{REPO}/rules/branches/main"), ("gh", "run", "list"),
+                                                             ("git", "remote", "get-url")}  # which repository the checkout is
 
 
 def test_a_pr_without_the_required_checks_names_them_like_the_old_tool(tmp_path):
     view = json.dumps({"state": "OPEN", "mergeStateStatus": "BLOCKED", "headRefOid": "cb15803" + "0" * 33, "title": "fix(release): hold stable releases as pre-releases until acceptance"})
     _, rt = runtime_for(tmp_path, view, "", queue={"items": []})
-    assert invoke(rt, ["why", "690"]).stdout.splitlines() == (FIXTURES / "pr-690-old.txt").read_text().splitlines()
+    old = (FIXTURES / "pr-690-old.txt").read_text().splitlines()
+    listed = [f"  blocker: required check {name}: MISSING" for name in REQUIRED]  # oi8fe: every blocker, before WHY
+    assert invoke(rt, ["why", "690"]).stdout.splitlines() == [*old[:-1], *listed, old[-1]]
 
 
 def test_json_is_one_document_and_roles_are_unknown_without_member_lists(tmp_path):
@@ -106,3 +109,61 @@ def test_the_verdict_in_the_order_a_person_would_test_it():
     assert verdict(7, "OPEN", "CLEAN", GREEN, queued, False, ["v0.9.40"], True) == "merge hold:  v0.9.40"
     assert verdict(7, "OPEN", "CLEAN", GREEN, queued, False, [], False) == "main's latest run is not green for the queue"
     assert verdict(7, "OPEN", "UNSTABLE", GREEN, queued, False, [], True) == "ready: waits for the next 5 minute batch"
+
+
+RED_MAIN = [{"databaseId": 43307443400, "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd", "attempt": 1, "status": "completed", "conclusion": "failure"}]
+
+
+def _check(name, conclusion, url="", summary=""):
+    return json.dumps({"completed_at": "2026-11-12T21:43:05Z", "conclusion": conclusion, "name": name, "status": "completed",
+                       "url": url, "summary": summary})
+
+
+def test_every_independent_blocker_is_listed_with_its_run_link(tmp_path):
+    """oi8fe: main red and a red required gate both show, each check with its run URL; WHY keeps the first."""
+    view = json.dumps({"state": "OPEN", "mergeStateStatus": "BLOCKED", "headRefOid": "5e409527037b01f4fd7ad525bbfc13a39f37b7ae", "title": "fix: x"})
+    runs = "\n".join([_check("CI OK", "success"), _check("coverage-floor", "success"),
+                      _check("merge-gate", "failure", "https://github.com/o/r/actions/runs/1/job/2")])
+    _, rt = runtime_for(tmp_path, view, runs, queue={"items": [{"key": "797", "status": "queued"}]}, main_runs=RED_MAIN)
+    out = invoke(rt, ["why", "797"]).stdout.splitlines()
+    assert "  blocker: required check merge-gate: FAILURE https://github.com/o/r/actions/runs/1/job/2" in out
+    assert "  blocker: main's latest run is not green for the queue" in out
+    assert "  WHY: required check not green: merge-gate" in out
+    assert not any("provider" in line for line in out)
+
+
+def test_a_provider_class_needs_affirmative_evidence():
+    found = per_name([json.loads(_check("merge-gate", "failure", "u", "Claude review stopped: spending limit reached"))], ["merge-gate"])
+    assert found[0].provider == "billing or spending limit" and found[0].url == "u"
+    assert per_name([json.loads(_check("merge-gate", "failure", "u", "review found 2 problems"))], ["merge-gate"])[0].provider == ""
+    assert per_name([json.loads(_check("merge-gate", "success", "u", "spending limit"))], ["merge-gate"])[0].provider == ""
+
+
+def test_one_blocker_prints_no_blocker_list(tmp_path):
+    _, rt = runtime_for(tmp_path, (FIXTURES / "pr-797-view.json").read_text(), (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
+    assert not [line for line in invoke(rt, ["why", "797"]).stdout.splitlines() if "blocker:" in line]
+
+
+PLUGINS = "helmut-hoffer-von-ankershoffen/heinzel-plugins"
+
+
+def _repos_read(commands):
+    return [argv[argv.index("-R") + 1] for argv in commands.calls if argv[:3] == ["gh", "pr", "view"]]
+
+
+def test_a_bare_number_in_a_plugins_checkout_is_a_pr_of_that_repository(tmp_path):
+    view = (FIXTURES / "pr-797-view.json").read_text()
+    commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
+    commands.on(["git", "remote", "get-url"], Result(0, f"https://github.com/{PLUGINS}.git\n"))
+    out = invoke(rt, ["why", "141"])
+    assert out.exit_code == 0, out
+    assert _repos_read(commands) and set(_repos_read(commands)) == {PLUGINS}
+
+
+def test_a_repository_word_and_a_number_name_a_pr_of_that_repository_from_anywhere(tmp_path):
+    view = (FIXTURES / "pr-797-view.json").read_text()
+    commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
+    out = invoke(rt, ["why", "plugins", "#141"])
+    assert out.exit_code == 0 and set(_repos_read(commands)) == {PLUGINS}, out
+    bad = invoke(rt, ["why", "nope", "141"])
+    assert bad.exit_code == 2 and "two words name a PR of another repository" in bad.stderr

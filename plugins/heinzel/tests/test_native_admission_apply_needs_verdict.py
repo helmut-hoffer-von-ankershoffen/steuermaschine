@@ -4,8 +4,10 @@ author, and `sm review verdict` records a verdict for a digest a prepare produce
 Fakes only: a throwaway HOME, the in-memory store, no real process; the registry write itself is replaced."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -59,7 +61,8 @@ def apply_(rt, which, sha=SHA):
 
 
 def verdict(rt, reviewer, *flags):
-    return invoke(rt, ["review", "verdict", SHA, *(flags or ("--approve",)), "--reviewer", reviewer])
+    with mock.patch.dict(os.environ, {"STEUERMASCHINE_AGENT": reviewer}):  # the reviewer's own session
+        return invoke(rt, ["review", "verdict", SHA, *(flags or ("--approve",)), "--reviewer", reviewer])
 
 
 @pytest.mark.parametrize("which", ["release"])
@@ -116,7 +119,8 @@ def test_verdict_for_an_unknown_digest_is_still_refused():
 def test_verdict_json_for_a_prepared_digest(applied):
     rt = runtime()
     prepare(rt, "release")
-    done = invoke(rt, ["--format", "json", "review", "verdict", SHA, "--approve", "--reviewer", "reviewer-1"])
+    with mock.patch.dict(os.environ, {"STEUERMASCHINE_AGENT": "reviewer-1"}):
+        done = invoke(rt, ["--format", "json", "review", "verdict", SHA, "--approve", "--reviewer", "reviewer-1"])
     assert done.exit_code == 0 and json.loads(done.stdout)["reviewer"] == "reviewer-1"
 
 

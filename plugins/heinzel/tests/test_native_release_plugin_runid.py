@@ -180,6 +180,29 @@ def test_redispatch_refuses_while_the_recorded_run_is_active(rel):
     assert not rel.fake.dispatched()
 
 
+UNBOUND_DISPATCH = {"repo": "x", "workflow": "release.yml", "ref": "main", "sha": SHA, "event": "workflow_dispatch", "inputs": {}}
+
+
+@pytest.mark.parametrize("stamp", [{"plugin-heinzel-google-0.9.4_dispatch": UNBOUND_DISPATCH}, {"plugin-heinzel-google-0.9.4": "2026-11-13T18:51:37Z"}])
+def test_redispatch_without_a_recorded_run_id_refuses_while_a_release_run_is_active(rel, stamp):
+    """Bead zbu9: with no run ID the old run cannot be checked by ID; any active release run may be it, so nothing is dispatched."""
+    rel.plugin_receipt().write_text(json.dumps(stamp))
+    rel.fake.listed = [*rel.fake.listed, {"databaseId": AGAIN, "status": "in_progress"}]
+    with pytest.raises(rel.Stop, match=rf"--redispatch refused: .* not completed: sm ci watch {AGAIN}"):
+        rel.release_plugin("google", 3600, redispatch=True)
+    rel.fake.listed = "unreadable"
+    with pytest.raises(rel.Stop, match=r"--redispatch refused: no run ID is recorded .* unreadable"):
+        rel.release_plugin("google", 3600, redispatch=True)
+    assert not rel.fake.dispatched()
+
+
+def test_redispatch_without_a_recorded_run_id_dispatches_when_no_release_run_is_active(rel):
+    rel.plugin_receipt().write_text(json.dumps({"plugin-heinzel-google-0.9.4_dispatch": UNBOUND_DISPATCH}))
+    finish_after(rel, GOOGLE, "success", "heinzel-google/v0.9.4")
+    assert rel.release_plugin("google", 3600, redispatch=True) == 0
+    assert len(rel.fake.dispatched()) == 1 and any(c[:2] == ("run", "list") for c in rel.fake.calls)
+
+
 def test_a_time_only_stamp_dispatches_with_redispatch(rel):
     rel.plugin_receipt().write_text(json.dumps({"plugin-heinzel-google-0.9.4": "2026-11-13T18:51:37Z"}))
     finish_after(rel, GOOGLE, "success", "heinzel-google/v0.9.4")

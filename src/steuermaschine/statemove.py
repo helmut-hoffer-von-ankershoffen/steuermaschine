@@ -58,7 +58,7 @@ def problems(moves: Sequence[Move], back: bool = False) -> list[str]:
     out = []
     for m in moves:
         if back:
-            if _real(m.old) and os.path.lexists(m.new):
+            if _real(m.old) and os.path.lexists(m.new) and not _half_moved(m):
                 out.append(f"{m.old} and {m.new} both hold state")
             elif m.old.is_symlink() and not _links_to(m.old, m.new):
                 out.append(f"{m.old} is a link to {os.readlink(m.old)}, not to {m.new}")
@@ -68,12 +68,21 @@ def problems(moves: Sequence[Move], back: bool = False) -> list[str]:
                 out.append(f"{m.old} is a link to {os.readlink(m.old)}, not to {m.new}")
             continue
         if os.path.lexists(m.new):
-            out.append(f"{m.old} and {m.new} both hold state")
+            if not _half_moved(m):
+                out.append(f"{m.old} and {m.new} both hold state")
             continue
         parent = _existing_parent(m.new)
         if os.stat(m.old, follow_symlinks=False).st_dev != os.stat(parent).st_dev:
             out.append(f"{m.old} and {m.new} are on different file systems; an atomic rename is not possible")
     return out
+
+
+def _half_moved(m: Move) -> bool:
+    """A file move that stopped between its two steps: the new name is a hard link of the old file (the same inode), the
+    old name is not yet a symbolic link. It is one state under two names, so the next pass only finishes it (bead gamy)."""
+    return (_real(m.old) and not m.old.is_dir() and not m.new.is_symlink() and m.new.is_file()
+            and os.stat(m.old, follow_symlinks=False).st_ino == os.stat(m.new, follow_symlinks=False).st_ino
+            and os.stat(m.old, follow_symlinks=False).st_dev == os.stat(m.new, follow_symlinks=False).st_dev)
 
 
 def _existing_parent(path: Path) -> Path:
@@ -111,7 +120,8 @@ def forward(moves: Sequence[Move], log: Callable[[str], None]) -> list[str]:
                 os.symlink(m.new, m.old)
             line = f"moved directory {m.old} -> {m.new} (the old name links to it)"
         else:
-            os.link(m.old, m.new, follow_symlinks=False)
+            if not _half_moved(m):  # a pass that stopped after the hard link resumes with the symbolic link
+                os.link(m.old, m.new, follow_symlinks=False)
             _link_over(m.new, m.old)
             line = f"moved file {m.old} -> {m.new} (the old name links to it)"
         log(line)
@@ -125,6 +135,12 @@ def back(moves: Sequence[Move], log: Callable[[str], None]) -> list[str]:
         raise MigrationError("; ".join(found))
     done = []
     for m in moves:
+        if _half_moved(m):  # either pass stopped between its two steps: the old name already holds the file
+            m.new.unlink()
+            line = f"moved file {m.new} -> {m.old} (it was at both names)"
+            log(line)
+            done.append(line)
+            continue
         if not os.path.lexists(m.new) or _real(m.old):
             continue
         if m.new.is_dir() and not m.new.is_symlink():

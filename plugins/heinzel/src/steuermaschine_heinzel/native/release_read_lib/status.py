@@ -123,17 +123,22 @@ def summarize(train, pr, runs, jobs, frozen, now):
             "checks": pr.get("checks") if pr else None, "frozen": frozen, "blockers": blockers, "next": nxt}
 
 
+def freeze_text(frozen: object) -> str:
+    """`frozen`: the reason text (or True: the gate hold), empty or False when nothing waits."""
+    return "off" if not frozen else "ON (gate hold)" if frozen is True else f"ON ({frozen})"
+
+
 def render(s):
     if not s.get("active"):
         return "no release in flight"
     if s.get("tail") is not None:
         return "\n".join([f"RELEASE v{s['version']}  tagged  train phase {s['phase']}  age {s['age_min']} min", "tail stages:",
-                          *s["tail"], f"freeze: {'ON (gate hold)' if s['frozen'] else 'off'}", "next: " + s["next"]])
+                          *s["tail"], f"freeze: {freeze_text(s['frozen'])}", "next: " + s["next"]])
     ck = s["checks"] or {}
     return "\n".join([
         f"RELEASE v{s['version']}  PR #{s['pr']}  train phase {s['phase']}  age {s['age_min']} min",
         f"candidate PR checks: ok {ck.get('ok', '?')}  fail {ck.get('fail', '?')}  running {ck.get('run', '?')}  skipped {ck.get('skip', '?')}",
         f"candidate CI: {s['ci']}   acceptance: {s['acc']} (attempt {s['acc_attempt']})",
-        f"freeze: {'ON (gate hold)' if s['frozen'] else 'off'}",
+        f"freeze: {freeze_text(s['frozen'])}",
         "blockers: " + ("; ".join(s["blockers"]) or "none"),
         "next: " + s["next"]])

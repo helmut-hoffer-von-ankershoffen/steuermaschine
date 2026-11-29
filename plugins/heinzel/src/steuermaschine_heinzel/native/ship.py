@@ -156,11 +156,12 @@ def is_focus(worktree: Path) -> bool:
     "branch has commits this head lacks (it never rebases or forces). The title and the body are checked against the\n"
     "commit-message rule and the confidential terms before anything is pushed or opened; nothing you wrote is printed\n"
     "before that. It pushes the checked commit (SHA:refs/heads/BRANCH) and ships only this repository's PR at that SHA.\n"
-    "Exit 75: the push check says WAIT, or the run lock was not free within head_pr_lock_max_wait_seconds.\n"
+    "Exit 75: the push check says WAIT, the run lock was not free, or GitHub has not confirmed the pushed SHA on an existing PR.\n"
     "The push takes a fast slot of the run lock (up to three at once, fewer under load, no load bar; a focus head goes ahead of the\n"
     "others): its pre-push hook runs the fast checks. Full suites run on hosted PR CI. A release/* push is a full, exclusive run:\n"
     "it starts only on an idle machine below the load bars and no other command starts beside it.\n"
     "Exit 2 after the PR is open: the guard answered NEEDS_REVIEW. It does not run the repository's `make pr`.\n"
+    "--no-queue: push and open the PR, run the diff guard, and leave the PR out of the merge queue; shipping the same head later queues it.\n"
     "While `sm queue hold` holds the queue, --live refuses with the hold's reason (exit 1, nothing pushed)."))
 def head_pr(
     bead: str = typer.Argument(..., metavar="BEAD", help="The bead this head closes; the default body names it."),
@@ -169,6 +170,7 @@ def head_pr(
     reason: str | None = typer.Option(None, "--reason", metavar="TEXT", help="Review reason passed to the ship step."),
     worktree: Path = typer.Option(Path("."), "--worktree", metavar="DIR", help="The worktree of the head (default: here)."),
     live: bool = typer.Option(False, "--live", help="Push, open the PR and queue it. Without it: checks and the plan only."),
+    no_queue: bool = typer.Option(False, "--no-queue", help="Push and open the PR (and run the diff guard), but do not queue it."),
 ) -> HeadResult:
     from steuermaschine.github import GitHub
 
@@ -179,9 +181,9 @@ def head_pr(
     branch_owner.guard_write(commands, worktree, record=live)  # one writer per branch: another agent's branch is refused, naming its owner
     # the repository is the one the worktree's origin names (a plugins worktree opens a plugins PR), else the configured one
     forge = GitHub(commands, repo=repos.repo_of_checkout(commands, str(Path(worktree).expanduser().resolve()), ship=True) or str(conf.get("repo") or hzlib.CORE))
-    done = pr.open_pr(worktree, bead, title, body_file, reason, commands=commands, forge=forge, live=live,
+    done = pr.open_pr(worktree, bead, title, body_file, reason, commands=commands, forge=forge, live=live, store=runtime().providers.store,
                       max_wait=int(conf.get("head_pr_lock_max_wait_seconds") or ShipSettings.model_fields["head_pr_lock_max_wait_seconds"].default),
-                      critical=is_focus(worktree))
+                      critical=is_focus(worktree), queue=not no_queue)
     verdict = "done" if live and done.returncode == 0 else {0: "dry_run", 2: "needs_review" if "NEEDS_REVIEW" in done.stdout else "refused", 75: "wait"}.get(done.returncode, "refused")
     return _result("pr", bead, done, {}, default=verdict)
 

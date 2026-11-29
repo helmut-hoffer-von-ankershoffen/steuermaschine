@@ -23,8 +23,9 @@ from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subje
 from steuermaschine.github import Gh
 from steuermaschine.native import unit
 
+from .. import dropped_release
 from .. import state as statedir
-from ..native import protected
+from ..native import pr_owned, protected
 from ..native.queue_lib import hzlib
 from .common import need, ok, run
 
@@ -35,6 +36,7 @@ INPUTS = {
     "title": "the PR title, at most 72 characters",
     "body_file": "a file with the PR body (default: `Bead BEAD.`)",
     "reviewed": "the written reason of an independent review, when the diff guard flagged the PR",
+    "no_queue": "non-empty: open the PR and stop before the queue (`sm ship --no-queue`); empty again queues it",
 }
 TRAPS = {
     "check": "Fix ALL findings in ONE commit: every correction is a new head and a new run of CI.",
@@ -50,6 +52,8 @@ def anchor() -> None:
 
 def identify(providers: Any, settings: dict[str, Any], worktree: str) -> Subject:
     subject = identify_head(providers, settings, worktree)
+    if retired := dropped_release.dropped_heads(statedir.root()).get(subject.key):
+        raise Refuse(retired.reason(), "sm queue list")
     subject.fingerprint = {"head": subject.key}
     return subject
 
@@ -148,20 +152,20 @@ def _gh(ctx: Ctx) -> Gh:
 
 
 # ----------------------------------------------------------------------------- PR and queue
-def _pr_of(ctx: Ctx) -> int | None:
-    data, _why = _gh(ctx).try_json(["pr", "list", "-R", _repo(ctx), "--head", ctx.subject.facts["branch"], "--state", "open", "--json", "number,headRefOid"])
-    for row in data or []:
-        if row.get("headRefOid") == ctx.subject.key:
-            return int(row["number"])
-    return None
+def current_pr_matches(ctx: Ctx, number: int) -> bool:
+    repo, branch = _repo(ctx), ctx.subject.facts["branch"]
+    view, why = _gh(ctx).try_json(["pr", "view", str(number), "-R", repo, "--json", pr_owned.IDENTITY_FIELDS], timeout=15, retry=False)
+    return (not why and isinstance(view, dict) and view.get("headRefOid") == ctx.subject.key
+            and not pr_owned.identity_problems(view, repo, number, branch))
 
 
 def pr_probe(ctx: Ctx) -> str | None:
-    number = _pr_of(ctx)
-    if number is None:
+    evidence = pr_owned.pending_pr(ctx.providers.store, _repo(ctx), ctx.subject.facts["branch"], ctx.subject.key)
+    number, guard = evidence.get("number"), evidence.get("guard")
+    if type(number) is not int or number <= 0 or guard not in ("done", "needs_review") or not current_pr_matches(ctx, number):
         return None
-    ctx.data["pr"] = number
-    return f"PR #{number} is open at this head"
+    ctx.data.update(pr=number, guard=guard)
+    return f"PR #{number} is open at this head and its guard ran"
 
 
 def pr(ctx: Ctx) -> str:
@@ -169,25 +173,35 @@ def pr(ctx: Ctx) -> str:
     title = need(ctx, "title", "the PR title")
     body = ctx.inputs.get("body_file")
     done = run("head pr", bead=bead, title=title, body_file=Path(str(body)).expanduser() if body else None, reason=ctx.inputs.get("reviewed") or None,
-               worktree=Path(ctx.subject.facts["worktree"]), live=True)
+               worktree=Path(ctx.subject.facts["worktree"]), live=True, no_queue=bool(ctx.inputs.get("no_queue")))
     if done.verdict not in ("done", "needs_review"):
-        text = "; ".join(done.lines + done.errors)[:500]
         if done.exit_code == 75:
             from steuermaschine.engine import Wait
 
-            raise Wait(f"sm head pr: {text}", "the push check (main CI or the run lock)")
+            text = "; ".join(done.errors + done.lines)[:500]
+            pending = pr_owned.pending_pr(ctx.providers.store, _repo(ctx), ctx.subject.facts["branch"], ctx.subject.key)
+            waiting_on = "the push lock or GitHub PR head readback" if pending else "the push check (main CI or the run lock)"
+            raise Wait(f"sm head pr: {text}", waiting_on)
+        text = "; ".join(done.errors + done.lines)[:500]
         raise Refuse(f"sm head pr refused: {text}")
-    ctx.data["guard"] = done.verdict
-    ctx.data["pr"] = _pr_of(ctx)
+    if not done.lines or not done.lines[-1].isdigit():
+        raise Refuse("sm head pr did not report the confirmed PR number")
+    ctx.data.update(guard=done.verdict, pr=int(done.lines[-1]))
+    if ctx.inputs.get("no_queue"):
+        return f"PR #{ctx.data['pr']} open, not queued" + ("" if done.verdict == "done" else "; the diff guard flagged it")
     return f"PR #{ctx.data['pr']} open" + (" and queued" if done.verdict == "done" else "; the diff guard flagged it")
 
 
 def queue_probe(ctx: Ctx) -> str | None:
     number = ctx.data.get("pr")
-    if not number:
+    guard = ctx.data.get("guard")
+    if not number or guard not in ("done", "needs_review") or not current_pr_matches(ctx, number):
         return None
-    listed = run("queue list", active=False)
-    hit = next((e for e in listed.entries if str(e.pr) == str(number)), None)
+    listed = run("queue list", active=True)
+    repo, head = _repo(ctx).lower(), ctx.subject.key
+    hit = next((entry for entry in listed.entries if (entry.repo.lower() == repo and str(entry.pr) == str(number)
+                and entry.status in ("queued", "merging") and entry.guarded_head == head
+                and (entry.reviewed_head == head if guard == "needs_review" else entry.reviewed_head in ("", head)))), None)
     return f"PR #{number} is in the queue ({hit.status})" if hit else None
 
 
@@ -195,6 +209,10 @@ def queue(ctx: Ctx) -> str:
     number = ctx.data.get("pr")
     if not number:
         raise Refuse("no PR is known for this head: the pr step did not record one", f"sm head admit {ctx.subject.facts['worktree']}")
+    if ctx.inputs.get("no_queue"):  # not a refusal of the head: the run stops here on purpose, exit 0
+        raise Refuse(f"PR #{number} is open and not queued (--no-queue)", f"sm ship {ctx.subject.facts['worktree']} --live", code=0)
+    if ctx.data.get("guard") not in ("done", "needs_review") or not current_pr_matches(ctx, number):
+        raise Refuse(f"PR #{number} is missing exact identity or diff guard evidence for this head", f"sm head admit {ctx.subject.facts['worktree']}")
     reviewed = ctx.inputs.get("reviewed")
     expected_pin = not reviewed and not repository_review_required(ctx)
     if ctx.data.get("guard") == "needs_review" and not reviewed and not expected_pin:

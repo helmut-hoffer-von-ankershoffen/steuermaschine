@@ -156,7 +156,8 @@ def test_ci_runs_passes_the_filters():
 
 def test_settings_are_layered_environment_over_project_file_over_user_file(monkeypatch):
     r = rt()
-    assert github_cli.table(r, "github") == {"repo": "o/r", "timeout_seconds": 5.0, "max_pages": 3, "merge_method": "squash", "variable_writes": False}
+    assert github_cli.table(r, "github") == {"repo": "o/r", "timeout_seconds": 5.0, "max_pages": 3, "merge_method": "squash", "variable_writes": False,
+                                             "paid_review_repos": [], "paid_review_variable": "CLAUDE_REVIEW"}
     monkeypatch.setenv("SM_GITHUB__REPO", "env/repo")
     monkeypatch.setenv("SM_GITHUB__MAX_PAGES", "1")
     assert (github_cli.table(r, "github")["repo"], github_cli.table(r, "github")["max_pages"]) == ("env/repo", 1)
@@ -282,3 +283,81 @@ def test_core_tables_are_accepted_in_a_settings_file(tmp_path, monkeypatch):
     (tmp_path / "steuermaschine.toml").write_text('[project]\nname = "p"\nplugin = "none"\n[gitlab]\nrepo = "o/r"\n')
     with pytest.raises(config.ConfigError, match=r"\[gitlab\]"):
         config.load(str(tmp_path))
+
+
+def test_ci_cancel_live_holds_the_writers_lock_and_waits_out_a_promote_switch(monkeypatch):  # nl35
+    import contextlib
+
+    from steuermaschine import WAITING
+    from steuermaschine import native as native_mod
+
+    fake = gh()
+    held = []
+    real = native_mod.writing
+
+    @contextlib.contextmanager
+    def writing(rt_, cmd):
+        with real(rt_, cmd) as pending:
+            held.append(cmd.path)
+            try:
+                yield pending
+            finally:
+                held.append("released")
+
+    monkeypatch.setattr(native_mod, "writing", writing)
+    assert invoke(rt(fake), ["ci", "cancel", "7"]).exit_code == 0 and held == []  # a dry run writes nothing and takes no lock
+    monkeypatch.setattr(native_mod, "switch_pending", lambda commands, now: 4242)
+    out = invoke(rt(fake), ["ci", "cancel", "7", "--live"])
+    assert out.exit_code == WAITING and "promote (pid 4242)" in out.stderr and fake.writes() == [], out
+    monkeypatch.setattr(native_mod, "switch_pending", lambda commands, now: None)
+    held.clear()
+    assert invoke(rt(fake), ["ci", "cancel", "7", "--live"]).exit_code == 0 and fake.writes() == ["api -X POST repos/o/r/actions/runs/7/cancel"]
+    assert held == ["ci cancel", "released"]
+
+
+def paid_gh(values):
+    """A fake gh whose CLAUDE_REVIEW per repository is `values[repo]` (None: unset), and which records writes."""
+    fake = FakeGh()
+    for repo, value in values.items():
+        fake.on(f"repos/{repo}/actions/variables/CLAUDE_REVIEW", 404 if value is None else {"name": "CLAUDE_REVIEW", "value": value})
+        fake.on(f"variable set CLAUDE_REVIEW -R {repo}", "")
+    return fake
+
+
+PAID = {"github": {"repo": "o/core", "paid_review_repos": ["o/core", "o/sm", "o/plugins"]}}
+
+
+def test_review_paid_status_reads_every_configured_repository_and_writes_nothing():
+    fake = paid_gh({"o/core": "false", "o/sm": "true", "o/plugins": None})
+    out = invoke(rt(fake, tables=PAID), ["review", "paid", "status"])
+    assert out.exit_code == 0, out
+    assert "o/core: off" in out.stdout and "o/sm: on" in out.stdout and "o/plugins: unset" in out.stdout and fake.writes() == []
+    doc = json.loads(invoke(rt(fake, tables=PAID), ["--format", "json", "review", "paid"]).stdout)
+    assert [(r["repo"], r["state"]) for r in doc["repos"]] == [("o/core", "off"), ("o/sm", "on"), ("o/plugins", "unset")]
+
+
+def test_review_paid_off_is_dry_by_default_and_live_sets_false_where_it_differs():
+    fake = paid_gh({"o/core": "true", "o/sm": "false", "o/plugins": None})
+    out = invoke(rt(fake, tables=PAID), ["review", "paid", "off"])
+    assert out.exit_code == 0 and "dry run, nothing was written" in out.stdout and fake.writes() == [], out
+    out = invoke(rt(fake, tables=PAID), ["--format", "json", "review", "paid", "off", "--live"])
+    assert out.exit_code == 0, out
+    doc = json.loads(out.stdout)
+    assert [(r["repo"], r["state"], r["write"]) for r in doc["repos"]] == [("o/core", "off", "written"), ("o/sm", "off", "unchanged"), ("o/plugins", "off", "written")]
+    assert fake.writes() == ["variable set CLAUDE_REVIEW -R o/core --body false", "variable set CLAUDE_REVIEW -R o/plugins --body false"]
+
+
+def test_review_paid_on_restores_true_and_defaults_to_the_github_repo():
+    fake = paid_gh({"o/r": "false"})
+    out = invoke(rt(fake), ["review", "paid", "on", "--live"])
+    assert out.exit_code == 0 and "o/r: on -> written" in out.stdout, out
+    assert fake.writes() == ["variable set CLAUDE_REVIEW -R o/r --body true"]
+
+
+def test_review_paid_refuses_an_unknown_mode_and_reports_an_unreadable_repository():
+    fake = paid_gh({"o/r": "true"})
+    out = invoke(rt(fake), ["review", "paid", "maybe", "--live"])
+    assert out.exit_code == 2 and fake.calls == [] and fake.writes() == []
+    broken = FakeGh().on("actions/variables/CLAUDE_REVIEW", 500)
+    out = invoke(rt(broken), ["review", "paid", "off", "--live"])
+    assert out.exit_code == 1 and "unknown" in out.stdout and broken.writes() == []

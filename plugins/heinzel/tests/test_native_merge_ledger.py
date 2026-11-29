@@ -41,6 +41,7 @@ class World:
         self.c.on(["bd", "list"], ok([{"id": "heinzel-management-old", "title": "flaky: Focused tests (web)", "status": "open"}]))
         self.c.on(["bd", "create"], ok("heinzel-management-new\n"))
         self.c.on(["bd", "update"], ok("updated\n"))
+        self.c.on(["bd", "show"], lambda argv: ok([{"id": argv[2]}]))  # bd knows the noted bead exactly (729d: writers check it)
         self.ancestors = {GREEN}
 
     def gh_api(self, argv: list[str]) -> Result:

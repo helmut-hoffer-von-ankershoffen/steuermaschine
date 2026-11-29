@@ -79,6 +79,7 @@ from ... import state as statedir  # the plugin's state paths
 from ..queue_lib import (
     core_facts,
     hzlib,  # noqa: E402
+    main_lanes,
     release_flow,
 )
 from . import acceptance_capacity as release_acceptance_capacity
@@ -1036,7 +1037,7 @@ def _verify_checked_release_head(work: str, branch: str, checked_head: str) -> N
             raise Stop("checked release head/branch changed or checkout is dirty; preserving branch without PR creation")
 
 
-def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
+def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard: Callable[[bool], None] | None = None, recovery_base: str = "") -> int:
     """Push through the ordinary hook with the reviewed release-only selectors, then open its PR."""
     branch = f"release/{tag}"
     gate = edge.gate()  # moved: the run lock is `sm gate run --`, no script is started
@@ -1066,7 +1067,12 @@ def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
                                   capture_output=True, text=True, check=False)
         if existing.returncode != 0 or existing.stdout.strip():
             raise Stop("remote release branch exists or cannot be checked; preserving it without push")
-        pushed = edge.run([*gate, "git", "push", "--quiet", "origin", f"{checked_head}:{destination}"],
+        lease = []
+        if recovery_guard:
+            recovery_guard(False)
+            # Empty expected object: create only. A concurrent creator retains its branch.
+            lease = [f"--force-with-lease={destination}:"]
+        pushed = edge.run([*gate, "git", "push", "--quiet", *lease, "origin", f"{checked_head}:{destination}"],
                                 cwd=work, env=env, capture_output=True, text=True, check=False)
         if pushed.returncode != 0:
             raise Stop(f"release branch push failed; preserving branch without deletion: {(pushed.stderr or '').strip()[-300:]}")
@@ -1075,8 +1081,10 @@ def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
                                 capture_output=True, text=True, check=False)
         if remote.returncode != 0 or remote.stdout.splitlines() != [f"{checked_head}\t{destination}"]:
             raise Stop("remote release branch does not match the checked release head; preserving branch without PR creation")
+        if recovery_guard:
+            recovery_guard(True)
         try:
-            created = edge.run(["gh", "pr", "create", "--base", "main", "--head", branch,
+            created = edge.run(["gh", "pr", "create", *(["-R", CORE] if recovery_guard else []), "--base", "main", "--head", branch,
                                 "--title", f"chore(release): {tag}", "--body-file", str(body)],
                                cwd=work, env=env, capture_output=True, text=True, check=False, timeout=hzlib.GH_WRITE_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -1087,25 +1095,35 @@ def publish_release_pr(work: str, tag: str, checked_head: str) -> int:
     url = re.fullmatch(rf"https://github\.com/{re.escape(CORE)}/pull/([1-9][0-9]*)", created.stdout.strip(), re.IGNORECASE)
     if url is None:
         raise Stop("cannot prove the created release PR number; the branch and any PR are preserved")
+    if recovery_guard:
+        return verify_opened_release_pr(tag, checked_head, int(url[1]), expected_base=recovery_base)
     return record_opened_release_pr(tag, checked_head, int(url[1]))
 
 
 RELEASE_PR_TITLE = "chore(release): {tag}"
 
 
-def record_opened_release_pr(tag: str, head: str, number: int) -> int:
-    """Pin the PR just created, without waiting for candidate CI."""
+def verify_opened_release_pr(tag: str, head: str, number: int, *, expected_base: str = "") -> int:
+    """Verify the new PR and its disabled auto-merge before any receipt is written."""
+    fields = "number,state,title,baseRefName,headRefName,headRefOid,isCrossRepository,autoMergeRequest,body"
     opened = hzlib.ghj("pr", "view", str(number), "-R", CORE,
-                       "--json", "number,state,title,baseRefName,headRefName,headRefOid,isCrossRepository,autoMergeRequest,body",
+                       "--json", fields + (",baseRefOid,isDraft" if expected_base else ""),
                        default=None)
     title = RELEASE_PR_TITLE.format(tag=tag)
     if (not isinstance(opened, dict) or opened.get("state") != "OPEN" or opened.get("title") != title
+            or (expected_base and (opened.get("baseRefOid") != expected_base or opened.get("isDraft") is not False))
             or opened.get("baseRefName") != "main" or opened.get("headRefName") != f"release/{tag}"
             or opened.get("isCrossRepository") is not False or opened.get("headRefOid") != head
             or "autoMergeRequest" not in opened or opened["autoMergeRequest"] is not None
             or not str(opened.get("body") or "").strip()
             or type(opened.get("number")) is not int or opened["number"] != number):
         raise Stop(f"the opened release PR for {tag} is not the checked one; it is preserved for inspection")
+    return number
+
+
+def record_opened_release_pr(tag: str, head: str, number: int) -> int:
+    """Pin the PR just created, without waiting for candidate CI."""
+    verify_opened_release_pr(tag, head, number)
     version = tag.removeprefix("v")
     pending = state()
     if not pending or pending.get("version") == version:
@@ -1168,7 +1186,7 @@ def waiver_path() -> Path:
 def record_waiver(version: str, spec: str, quote: str) -> None:
     """Owner waiver request for one KNOWN-flake candidate job; release_candidate_policy decides against live evidence."""
     job, sep, bead = spec.rpartition("=")
-    if not sep or not job.strip() or not re.fullmatch(r"[a-z0-9]{3}", bead.strip()) or len(quote.strip()) < 10:
+    if not sep or not job.strip() or not release_candidate_policy.BEAD.fullmatch(bead.strip()) or len(quote.strip()) < 10:
         raise Stop('--waive-job needs "JOB NAME=bead" and --owner-quote with the owner\'s own words')
     data = {"version": version, "job": job.strip(), "bead": bead.strip(), "owner_quote": quote.strip(), "at": now_iso()}
     waiver_path().write_text(json.dumps(data))
@@ -1245,9 +1263,14 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
 
 def main_tip_green() -> bool:
     tip = hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
-    latest = (hzlib.resolve_main_runs(runs(CORE, core_facts.ci_file(), branch="main")) or [])[:3]
+    # The dispatched macOS lane (main_lanes) is no proof for main's push run: judge the push runs, refuse a red lane at the tip.
+    push, lanes = main_lanes.split_runs(hzlib.resolve_main_runs(runs(CORE, core_facts.ci_file(), branch="main")) or [])
+    latest = push[:3]
     if any(r["status"] != "completed" for r in latest):
         return False
+    red_lane = next((r for r in lanes if r["headSha"] == tip and r["status"] == "completed" and r["conclusion"] != "success"), None)
+    if red_lane and not (red_lane["conclusion"] == "failure" and hzlib.only_never_started_macos_jobs_failed(CORE, red_lane["databaseId"])):
+        raise Stop(f"main tip {tip[:8]} macOS lane is {red_lane['conclusion']} (run {red_lane['databaseId']}); fix main first")
     if latest and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "failure":
         if hzlib.only_never_started_macos_jobs_failed(CORE, latest[0]["databaseId"]):
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
@@ -2211,6 +2234,13 @@ def archive_dropped(version: str, stamp: str) -> Path:
         waiver = waiver_path()
         if pending_waiver(version) is not None:
             os.replace(waiver, target.with_suffix(".waiver.json"))
+        memo = receipt.with_name("release-main-gate.json")  # a recut of this version judges main again
+        try:
+            remembered = json.loads(memo.read_text())
+        except (OSError, ValueError):
+            remembered = None
+        if isinstance(remembered, dict) and remembered.get("version") == version:
+            os.replace(memo, target.with_suffix(".main-gate.json"))
         receipt.unlink()
         fsync_dir(receipt.parent)
     except OSError as exc:
@@ -2620,7 +2650,7 @@ def release_core(
     publish_acceptance(version, run_id, good)  # before `finished`, so a failed upload is retried on resume
     if good:
         promote_release(version)
-    remember(finished=True, acceptance_run=run_id, accepted=good)
+    remember(finished=True, acceptance_run=run_id, accepted=good, **({} if good else {"verdict": lines}))  # the hold names the cause
     hzlib.say(f"{'ACCEPTED' if good else 'NOT ACCEPTED'} {version} (run {run_id})")
     for line in lines:
         hzlib.say("  " + line)
@@ -2926,7 +2956,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     publish_acceptance(version, run_id, good)
     if good:
         promote_release(version)
-    remember(finished=True, acceptance_run=run_id, accepted=good)
+    remember(finished=True, acceptance_run=run_id, accepted=good, **({} if good else {"verdict": lines}))  # the hold names the cause
     hzlib.say(f"{'ACCEPTED' if good else 'NOT ACCEPTED'} {version} (run {run_id})")
     for line in lines:
         hzlib.say("  " + line)
@@ -3090,6 +3120,17 @@ def plugin_run(key: str) -> dict | None:
     return bound_run(PLUGINS, "release.yml", key, data.get(key), asked, data)
 
 
+def unbound_release_run(dist: str, version: str) -> dict[str, Any]:
+    """The old run of a dispatch whose run ID was never recorded (bead zbu9): it cannot be told apart from the other release
+    runs, so any active release.yml run of the plugins repo may be it and counts as its run; an unreadable list refuses."""
+    runs = hzlib.ghj("run", "list", "-R", PLUGINS, "--workflow", "release.yml", "--limit", "30", "--json", "databaseId,status", default=None)
+    if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
+        raise Stop(f"--redispatch refused: no run ID is recorded for {dist} {version} and the release runs of {PLUGINS} are unreadable; "
+                   f"look: gh run list -R {PLUGINS} --workflow release.yml")
+    active = next((r for r in runs if r.get("status") != "completed"), None)
+    return {"databaseId": active.get("databaseId"), "status": str(active.get("status"))} if active else {"databaseId": None, "status": "completed"}
+
+
 def plugin_run_tag(run_id: int) -> str | None:
     """The RELEASE_TAG the run's publish job released (its step environment in the job log), else None."""
     jobs = hzlib.ghj("api", f"repos/{PLUGINS}/actions/runs/{run_id}/jobs", default=None)
@@ -3126,7 +3167,7 @@ def release_plugin(name: str, timeout: float, redispatch: bool = False) -> int:
         if isinstance(data.get(f"{key}_dispatch"), dict):
             if not redispatch:
                 return  # follow the recorded run
-            run = plugin_run(key) if data.get(f"{key}_run_id") is not None else {"databaseId": None, "status": "completed"}
+            run = plugin_run(key) if data.get(f"{key}_run_id") is not None else unbound_release_run(dist, version)
             if not run or run["status"] != "completed":
                 raise Stop(f"--redispatch refused: the recorded release run of {dist} {version} is not completed"
                            + (f": sm ci watch {run['databaseId']} -R {PLUGINS}" if run else ""))
@@ -3134,6 +3175,9 @@ def release_plugin(name: str, timeout: float, redispatch: bool = False) -> int:
         elif data.get(key) and not redispatch:
             raise Stop(f"the plugin receipt holds only a dispatch time for {dist} {version} (an older sm) and no run of its own; "
                        f"no other run is adopted. Look at the release runs; if none releases {tag}: {again}")
+        elif data.get(key):  # a time-only stamp and --redispatch: its run is unknown, so no release run may be active
+            if (run := unbound_release_run(dist, version))["status"] != "completed":
+                raise Stop(f"--redispatch refused: the recorded release run of {dist} {version} is not completed: sm ci watch {run['databaseId']} -R {PLUGINS}")
         elif not redispatch:  # owner 2026-11-22: CI publishes a plugin when its bump merges; this command only reads
             raise StatusOnly(f"NOT RELEASED: {dist} {version} is not on PyPI yet: the plugins CI publishes it after the green main run of its bump "
                              f"(workflow Release bumped plugins): gh run list -R {PLUGINS} --workflow release.yml. "

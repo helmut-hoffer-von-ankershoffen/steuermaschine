@@ -50,14 +50,15 @@ def drive(tmp_path, monkeypatch, set_=None, fake=None, **options):
     fake = fake or FakeEngine()
     monkeypatch.setattr(ship_driver, "engine", lambda: fake)
     with native(rt):
-        return fake, ship_driver.ship(worktree(tmp_path), live=options.pop("live", False), approved="", author="", set_=set_, wait=options.pop("wait", None))
+        return fake, ship_driver.ship(options.pop("target", None) or worktree(tmp_path), live=options.pop("live", False), approved="", author="", set_=set_,
+                                      wait=options.pop("wait", None), no_queue=options.pop("no_queue", False))
 
 
 def test_the_driver_hands_the_given_inputs_to_the_pipeline_unchanged(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
     (pl, arg, opts), = fake.calls
     assert pl.id == "head.admit" and arg == worktree(tmp_path) and opts.live
-    assert opts.inputs == {"bead": "abc", "title": "fix: x"} and result.exit_code == 0 and not result.merged
+    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": ""} and result.exit_code == 0 and not result.merged
 
 
 def test_an_unknown_input_name_is_refused(tmp_path, monkeypatch):
@@ -78,7 +79,7 @@ def waiting(tmp_path, monkeypatch, view, listing, minutes=10):
     monkeypatch.setattr(ship_driver, "engine", lambda: FakeEngine())
     with native(rt):
         rt.providers.store.save("runs.head.admit", HEAD, {"data": {"pr": 7}, "inputs": {}})
-        return rt, ship_driver.ship(worktree(tmp_path), live=True, approved="", author="", set_=None, wait=minutes)
+        return rt, ship_driver.ship(worktree(tmp_path), live=True, approved="", author="", set_=None, wait=minutes, no_queue=False)
 
 
 def test_wait_ends_zero_when_the_pr_merged(tmp_path, monkeypatch):
@@ -132,7 +133,7 @@ def test_wait_with_a_finished_run_and_no_pr_refuses(tmp_path, monkeypatch):
     rt = runtime(tmp_path)
     monkeypatch.setattr(ship_driver, "engine", lambda: FakeEngine())
     with native(rt), pytest.raises(Refuse, match="no PR is recorded"):
-        ship_driver.ship(worktree(tmp_path), live=True, approved="", author="", set_=None, wait=5)
+        ship_driver.ship(worktree(tmp_path), live=True, approved="", author="", set_=None, wait=5, no_queue=False)
 
 
 def test_an_unreadable_github_and_no_queue_entry_is_unknown_not_dropped(tmp_path, monkeypatch):
@@ -151,5 +152,23 @@ def test_the_approved_digest_and_the_author_reach_the_pipeline(tmp_path, monkeyp
     fake = FakeEngine()
     monkeypatch.setattr(ship_driver, "engine", lambda: fake)
     with native(rt):
-        ship_driver.ship(worktree(tmp_path), live=True, approved="d" * 64, author="builder-1", set_=None, wait=None)
+        ship_driver.ship(worktree(tmp_path), live=True, approved="d" * 64, author="builder-1", set_=None, wait=None, no_queue=False)
     assert fake.calls[0][2].approved == "d" * 64 and fake.calls[0][2].author == "builder-1"
+
+
+def test_no_queue_asks_the_pipeline_to_stop_before_the_queue_and_reports_the_open_pr(tmp_path, monkeypatch):
+    stop = Report("t", "head.admit", HEAD, "x", "refused", "queue refused: PR #812 is open and not queued (--no-queue)", exit_code=0)
+    monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
+    fake, result = drive(tmp_path, monkeypatch, fake=FakeEngine(stop), live=True, no_queue=True)
+    (_, _, opts), = fake.calls
+    assert opts.inputs["no_queue"] == "yes"
+    assert (result.status, result.pr, result.exit_code, result.next) == ("open", 812, 0, f"sm ship {worktree(tmp_path)} --live")
+    fake, again = drive(tmp_path, monkeypatch, fake=FakeEngine(), live=True)  # the next run without the flag queues
+    assert fake.calls[0][2].inputs["no_queue"] == "" and again.status == "finished"
+
+
+@pytest.mark.parametrize("options", [{"target": "812"}, {"wait": 5}])
+def test_no_queue_refuses_a_pr_number_and_a_wait(tmp_path, monkeypatch, options):
+    with pytest.raises(Refuse, match="--no-queue opens a PR from a worktree") as no:
+        drive(tmp_path, monkeypatch, live=True, no_queue=True, **options)
+    assert no.value.code == 2

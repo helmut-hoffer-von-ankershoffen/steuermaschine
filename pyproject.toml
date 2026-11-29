@@ -141,6 +141,11 @@ disallow_untyped_calls = false
 branch = true
 source = ["steuermaschine", "steuermaschine_heinzel"]
 
+[tool.steuermaschine.gate]  # vdus: the gate's coverage floors, line+branch, in one place
+coverage_core = 90  # bin/check: src/steuermaschine
+coverage_plugin = 90  # bin/check: the heinzel plugin
+coverage_ci = 82  # make check (hosted CI), core and plugin together; becomes bin/check's bar once both reach 90
+
 [tool.coverage.report]
 fail_under = 90
 show_missing = true

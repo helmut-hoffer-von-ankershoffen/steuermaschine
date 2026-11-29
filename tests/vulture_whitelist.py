@@ -11,3 +11,6 @@ signum, frame
 # approved review unit head-ship (native/preflight_lib/head.py) and the queue unit (native/queue_lib/flakes_read.py),
 # moved verbatim
 chained, defaultdict
+
+# urllib calls HTTPRedirectHandler.redirect_request with this parameter; the override (release_lib/ios_inventory.py) must accept it
+newurl

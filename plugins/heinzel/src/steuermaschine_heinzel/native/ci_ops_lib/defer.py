@@ -237,3 +237,67 @@ def supersede_main(edge: Edge, live: bool) -> list[dict[str, Any]]:
             action = "not_queued" if done.state == "not_queued" else "failed"
             row(run, action, done.state.removeprefix("unknown: ").replace("_", " "), done.would_run)
     return rows
+
+
+CLOSED_STATES = ("CLOSED", "MERGED")
+
+
+def cancel_closed(edge: Edge, live: bool) -> list[dict[str, Any]]:
+    """Cancel the allowlisted active PR runs whose pull request is closed or merged (nddk). A run is matched to its PR by
+    head branch AND head SHA; a branch that also has an open PR is spared (a reused name), as is a run no closed PR has
+    at its head, a run whose PR list or jobs cannot be read, and a run with a started macOS job. The allowlist already
+    excludes main, release/*, bump/* and non-PR events. Not recorded for a re-run; every attempt is in the audit log."""
+    rows: list[dict[str, Any]] = []
+    found = []
+    for status in ("queued", "in_progress"):
+        listed, why = edge.gh.try_json(["run", "list", "-R", edge.repo, "--status", status, "--limit", "100", "--json", f"{RUN_FIELDS},headSha"])
+        if why:
+            raise Stop(f"cannot read the {status} runs: {why}")
+        found += [r for r in listed or [] if eligible(r, edge.clock.now()) and r.get("event") in PR_EVENTS]
+
+    def row(run: dict[str, Any], action: str, reason: str = "", would_run: str = "") -> None:
+        rows.append({"run": str(run["databaseId"]), "branch": run["headBranch"], "workflow": run["workflowName"], "event": run["event"],
+                     "action": action, "reason": reason, "would_run": would_run})
+
+    def note(text: str) -> None:
+        if live:
+            deferred.audit(edge.store, edge.clock, text)
+
+    prs_of: dict[str, Any] = {}
+    for run in found:
+        rid, branch, sha = str(run["databaseId"]), run["headBranch"], str(run.get("headSha") or "")
+        if branch not in prs_of:
+            prs_of[branch], _ = edge.gh.try_json(["pr", "list", "-R", edge.repo, "--state", "all", "--head", branch, "--limit", "20",
+                                                  "--json", "number,state,headRefOid"])
+        prs = prs_of[branch]
+        if not isinstance(prs, list) or not all(isinstance(p, dict) for p in prs):
+            row(run, "spared", "its pull requests cannot be read")
+            continue
+        if any(p.get("state") == "OPEN" for p in prs):
+            row(run, "spared", "an open PR has this branch")
+            continue
+        closed = next((p for p in prs if p.get("state") in CLOSED_STATES and sha and p.get("headRefOid") == sha), None)
+        if closed is None:
+            row(run, "spared", "no closed or merged PR has this head")
+            continue
+        jobs, why = edge.gh.api(f"actions/runs/{rid}/jobs", {"per_page": 100})
+        if why or not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
+            row(run, "spared", "jobs unknown")
+            continue
+        if started := macos_started(jobs["jobs"]):
+            note(f"spared id={rid} branch={branch} workflow={run['workflowName']} reason=macos-started n={started}")
+            row(run, "spared", f"macOS started: {started} job(s), let it finish")
+            continue
+        reason = f"PR #{closed.get('number')} is {closed.get('state')}"
+        if live:
+            note(f"attempt id={rid} workflow={run['workflowName']} event={run['event']} branch={branch} caller={edge.caller()[:160]} self={edge.command} mode=--cancel-closed")
+        done = edge.hub.cancel_run(rid, live=live)
+        if done.state == "cancelled":
+            note(f"cancelled-closed id={rid} pr={closed.get('number')} state={closed.get('state')}")
+            row(run, "cancelled", reason, done.would_run)
+        elif done.state == "dry_run":
+            row(run, "would_cancel", reason, done.would_run)
+        else:
+            note(f"FAILED id={rid}")
+            row(run, "not_queued" if done.state == "not_queued" else "failed", done.state.removeprefix("unknown: ").replace("_", " "), done.would_run)
+    return rows

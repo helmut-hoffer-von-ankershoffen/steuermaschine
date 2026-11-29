@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +18,7 @@ from steuermaschine.runlock import sandbox_load
 from .agents_lib import table
 from .coord_lib.base import child_env, tracker_dir
 from .refill_lib import slots as r
+from .startload import start_load
 
 
 class RefillSettings(BaseModel):
@@ -45,15 +45,15 @@ class Refill(Model):
 
 
 @native("beads refill", writes=False, replaces=("hz-refill",), help=H(
-    "Ready beads against free builder slots: owners that stopped, and which bead to start next with which model.",
+    "Ready beads against free builder slots: owners that stopped, and which bead to start next with which agent tier.",
     "Use when a builder finished or stopped, and at every tick while slots are free.",
     "nothing (read-only: the issue tracker, open pull requests, the agent routing table, the load).",
     "sm beads refill",
     "sm beads brief TOPIC BRANCH --bead ID   (for each START line)",
     "Free slots = the target minus beads in progress; none at or above the load limit. DEAD: a bead in progress with\n"
     "no bead update and no pull request push for 90 minutes, with the agent id to resume. START: one line per ready\n"
-    "bead that fills a slot: bead, priority, suggested model (Haiku chores and docs, Sonnet small UI, Opus install,\n"
-    "update, sign-in and debugging, Fable design)."))
+    "bead that fills a slot: bead, priority, the suggested agent tier (small: chores and docs; standard: small UI; strong:\n"
+    "install, update, sign-in, debugging and design), named as the routing table's agent for that tier."))
 def beads_refill() -> Refill:
     rt: Any = runtime()
     s = rt.settings or {}
@@ -79,7 +79,7 @@ def beads_refill() -> Refill:
         ids = r.agent_ids(table.table_file(s).read_text())
     except OSError:
         ids = {}
-    load = (sandbox_load(s.get("refill_test_load")) or (lambda: os.getloadavg()[0]))()
+    load = (sandbox_load(s.get("refill_test_load")) or (lambda: start_load(s, commands)))()
     free = r.free_slots(prog, load, int(s.get("refill_target_slots") or r.TARGET), float(s.get("refill_max_load") or r.LOAD_MAX))
     now = datetime.fromtimestamp(rt.providers.clock.now(), UTC)
     return Refill(in_progress=len(prog), free_slots=free, ready=len(ready), load=load, dead=r.dead_owners(prog, upd, ids, now, int(s.get("refill_stale_minutes") or 90)),

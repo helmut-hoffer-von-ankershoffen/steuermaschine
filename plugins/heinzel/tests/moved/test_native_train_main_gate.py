@@ -224,6 +224,24 @@ def test_default_release_path_still_requires_first_attempt_green_tip(rel, monkey
         rel.main_tip_green()
 
 
+def lane(rid, sha=TIP, conclusion="success"):
+    return run(rid, sha, conclusion=conclusion) | {"displayTitle": "CI macOS main", "event": "workflow_dispatch"}
+
+
+def test_default_release_path_judges_main_push_runs_not_the_macos_lane(rel, monkeypatch):
+    """x646y: a green macOS-lane run at the tip cannot stand for a red Linux push run there."""
+    monkeypatch.setattr(rel.hzlib, "resolve_main_runs", lambda rows: rows)
+    monkeypatch.setattr(rel.hzlib, "only_never_started_macos_jobs_failed", lambda repo, rid: False)
+    monkeypatch.setattr(rel, "runs", lambda *a, **kw: [lane(2), run(1, TIP, conclusion="failure")])
+    with pytest.raises(rel.Stop, match="red"):
+        rel.main_tip_green()
+    monkeypatch.setattr(rel, "runs", lambda *a, **kw: [lane(2), run(1, TIP, conclusion="success")])
+    assert rel.main_tip_green() is True
+    monkeypatch.setattr(rel, "runs", lambda *a, **kw: [lane(2, conclusion="failure"), run(1, TIP, conclusion="success")])
+    with pytest.raises(rel.Stop, match="macOS lane"):
+        rel.main_tip_green()
+
+
 @pytest.mark.parametrize("argv", [["patch", "--candidate-gate"], ["--plugin", "clock", "--candidate-gate"],
                                   ["0.9.29", "--pause", "--candidate-gate"]])
 def test_candidate_gate_is_refused_outside_an_exact_core_release(rel, argv):
@@ -237,3 +255,16 @@ def test_help_texts_name_the_candidate_gate(tmp_path):
     train = subprocess.run([sys.executable, "-c", "import sys; from steuermaschine_heinzel.native.train_lib import train; sys.exit(train.main(sys.argv[1:]))", "--help"], capture_output=True, text=True, timeout=30, env=env)
     assert train.returncode == 0 and "the CANDIDATE is the gate" in train.stdout and "never cancelled" in train.stdout
     assert '"--candidate-gate"' in (TOOLS.parent / "train_lib" / "train.py").read_text()
+
+
+def test_a_dropped_release_takes_its_main_gate_memo_along(rel, home):
+    """heinzel-management-fqjo: a recut after `sm release drop` judges main again instead of adopting the old pass."""
+    memo = statedir.root() / "release-main-gate.json"
+    memo.write_text(json.dumps({"version": "0.9.29", "kind": "known"}))
+    rel.global_receipt().write_text(json.dumps({"version": "0.9.29"}))
+    target = rel.archive_dropped("0.9.29", "20261128T000000Z")
+    assert not memo.exists() and json.loads(target.with_suffix(".main-gate.json").read_text())["version"] == "0.9.29"
+    memo.write_text(json.dumps({"version": "0.9.30", "kind": "known"}))
+    rel.global_receipt().write_text(json.dumps({"version": "0.9.29"}))
+    rel.archive_dropped("0.9.29", "20261128T000001Z")
+    assert json.loads(memo.read_text())["version"] == "0.9.30"  # another version's pass stays

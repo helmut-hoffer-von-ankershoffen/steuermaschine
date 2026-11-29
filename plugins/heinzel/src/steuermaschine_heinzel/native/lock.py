@@ -21,14 +21,15 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from steuermaschine import USAGE
 from steuermaschine.native import runtime
-from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, RunLock, git_tree_state, with_focus
+from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, RunLock, evidence_parts, git_tree_state, with_focus
 
 from .. import state as statedir  # the plugin's state paths
 from .lock_lib import refuse
+from .startload import LockLoadSettings, start_load
 
 WORKER_CAPS = {"VITEST_MAX_WORKERS": 8, "VITEST_MAX_THREADS": 8, "VITEST_MAX_FORKS": 8, "PYTEST_XDIST_AUTO_NUM_WORKERS": 8}
 MAX_LOAD, HEAVY_SLOTS = 40.0, 3  # settings may lower these, never raise them: above them the live service starved
@@ -36,7 +37,7 @@ DOCS_ONLY = re.compile(r"(^|/)[^/]+\.(md|txt|rst)$|^(docs|research)/")
 DEFAULT_FILES = {"lock_directory": ".", "lock_history": "gate-history.jsonl", "lock_allow_full_log": "gate-allow-full.log"}  # in the state directory
 
 
-class LockSettings(BaseModel):
+class LockSettings(LockLoadSettings):
     """Settings of the run lock, a mixin of the plugin's table."""
 
     lock_directory: Path | None = Field(None, description="Directory of the run lock's files; none: the project's state directory.")
@@ -96,6 +97,10 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
             return None
         return Refusal(USAGE, f"{why}. {refuse.ROUTE}") if why else None
 
+    def desktop_tests(argv: Sequence[str], environ: Mapping[str, str]) -> Refusal | None:
+        why = refuse.desktop_refusal(list(argv), cwd or os.getcwd())  # never admitted, not even with --allow-full
+        return Refusal(USAGE, f"{why}.") if why else None
+
     return Policy(directory=expand("lock_directory"), prefix=str(setting(settings, "lock_prefix")), label="sm gate",
                   max_load=min(MAX_LOAD, float(setting(settings, "lock_max_load"))), heavy_slots=max(1, min(HEAVY_SLOTS, int(setting(settings, "lock_heavy_slots")))),
                   heavy_slot_limit=HEAVY_SLOTS, extra_slot_load=float(setting(settings, "lock_extra_slot_load")),
@@ -103,11 +108,39 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
                   start_load=min(MAX_LOAD, max(0.0, float(setting(settings, "lock_start_load")))), reserved_slots=max(0, int(setting(settings, "lock_reserved_slots"))),
                   fast_slots=max(0, min(HEAVY_SLOTS, int(setting(settings, "lock_fast_slots")))),
                   exclusive_commands=PUSH_COMMANDS if setting(settings, "lock_push_lane") else (),
-                  held_env="HZ_GATE_HELD", history=expand("lock_history"), refusals=(full_suite,),
-                  is_light=lambda argv: docs_only_push(commands, argv), tree_state=git_tree_state(commands))
+                  held_env="HZ_GATE_HELD", history=expand("lock_history"), refusals=(desktop_tests, full_suite),
+                  is_light=lambda argv: docs_only_push(commands, argv), tree_state=git_tree_state(commands),
+                  evidence_parts=evidence_parts(commands, recipe_digest(settings)))
+
+
+def recipe_digest(settings: Mapping) -> str:
+    """bspq: the gate recipe's digest: this policy's code (lock.py, lock_lib) and every lock_* setting. A change to either
+    changes every evidence key, so no green run of the old recipe is reused."""
+    import hashlib
+    import json
+
+    here = Path(__file__).resolve()
+    files = [here, *sorted((here.parent / "lock_lib").glob("*.py"))]
+    body = {"code": [hashlib.sha256(f.read_bytes()).hexdigest() for f in files],
+            "settings": {k: str(v) for k, v in sorted(dict(settings or {}).items()) if str(k).startswith("lock_")}}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
 def lock_of(allow_full: bool = False) -> RunLock:
     rt = runtime()
     table, commands, clock = rt.settings, rt.providers.commands, rt.providers.clock
-    return RunLock(with_focus(policy(table, commands, clock, allow_full, os.getcwd()), rt.providers.store), commands, clock, say=rt.say)
+    return RunLock(with_focus(policy(table, commands, clock, allow_full, os.getcwd()), rt.providers.store), commands, clock,
+                   load=lambda: start_load(table, commands), say=rt.say)
+
+
+FORCE_RERUN_HELP = "Rerun a command that already failed on this very tree (the run lock refuses it otherwise); the reason goes to the gate history."
+
+
+def force_reason(reason: str, usage: str) -> str:
+    """The checked reason of a command's --force-rerun (empty: none given); refuses (exit 2) a reason the run lock would refuse."""
+    from steuermaschine.engine import Refuse
+    from steuermaschine.runlock import bad_reason
+
+    if reason and (bad := bad_reason(reason)):
+        raise Refuse(bad, usage, code=2)
+    return reason.strip()

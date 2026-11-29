@@ -31,6 +31,7 @@ import re
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from steuermaschine.config import child_environment
@@ -174,7 +175,7 @@ def jobs_of(rid):
     return jobs
 
 
-def workflow_path(run):
+def workflow_path(run: dict[str, Any]) -> str:
     return (run.get("path") or "").split("@", 1)[0]
 
 
@@ -234,10 +235,10 @@ def rows(*, strict=False):
                 if strict:
                     raise
             else:
-                expected = c.WORKFLOW if row["kind"] == "dispatch" else core_facts.ci_file()
-                if "attempt" in row and (
-                    workflow_path(run) != f".github/workflows/{expected}" or run["head_branch"] != row["branch"]
-                ):
+                # A rerun names its workflow since 6wws; an older rerun receipt is a CI rerun.
+                expected = (f".github/workflows/{c.WORKFLOW}" if row["kind"] == "dispatch"
+                            else row.get("workflow") or f".github/workflows/{core_facts.ci_file()}")
+                if "attempt" in row and (workflow_path(run) != expected or run["head_branch"] != row["branch"]):
                     raise SystemExit(f"refusing: focused receipt does not match run {row['run']}")
                 if "head_sha" in row and not exact_run_matches(run, row["branch"], row["head_sha"]):
                     raise SystemExit(f"refusing: reviewed focused receipt does not match run {row['run']}")
@@ -303,13 +304,15 @@ def _capacity(wants_arm, new_jobs=1, new_arm_jobs=None, rerun_id=None):
     return why
 
 
-def record(rid, kind, what, branch, attempt, jobs, arm_jobs, *, head_sha=None):
+def record(rid, kind, what, branch, attempt, jobs, arm_jobs, *, head_sha=None, workflow=None):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with STATE.open("a") as f:
         row = {"run": rid, "kind": kind, "what": what, "branch": branch, "attempt": attempt, "jobs": jobs,
                "arm_jobs": arm_jobs, "at": stamp(), "t": EDGE.clock.now(), "result": None}
         if head_sha is not None:
             row["head_sha"] = head_sha
+        if workflow is not None:
+            row["workflow"] = workflow
         f.write(json.dumps(row) + "\n")
 
 
@@ -386,7 +389,7 @@ def start_rerun(run, targets, one_job, wait_for_slot):
         pending.write_text(json.dumps({"kind": "rerun", "run": rid, "attempt": attempt}) + "\n")
         args = ["--job", str(targets[0]["id"])] if one_job else ["--failed"]
         gh("run", "rerun", str(rid), "-R", R, *args)
-        record(rid, "rerun", names, run["head_branch"], attempt, len(targets), arm_jobs)
+        record(rid, "rerun", names, run["head_branch"], attempt, len(targets), arm_jobs, workflow=workflow_path(run))
         pending.unlink()
         return attempt
 
@@ -423,8 +426,24 @@ def cmd_repeats(a):
     return 0
 
 
+def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -> str | None:
+    """None when a rerun of `targets` in `run` is allowed: a CI run, or a run of another workflow whose every target
+    job is a required context of Core's policy at main. The merge-gate workflow is never re-run (6wws)."""
+    path = workflow_path(run)
+    if path == core_facts.ci_path():
+        return None
+    policy = core_facts.at_main()
+    if path == policy.judge_workflow:
+        return f"refusing: run {run['id']} is the merge-gate workflow; it is never re-run here"
+    outside = [j["name"] for j in targets if j["name"] not in policy.required_contexts]
+    if outside:
+        return f"refusing: run {run['id']} ({path}): {', '.join(outside)[:120]} is not a required check of Core's policy"
+    return None
+
+
 def cmd_rerun(a):
     n = int(a.target)
+    workflow = getattr(a, "workflow", None) or "CI"
     if n > 100000:
         rid = n
         run = run_state(rid)
@@ -433,15 +452,13 @@ def cmd_rerun(a):
         pr = ghj("pr", "view", str(n), "-R", R, "--json", "headRefName,headRefOid")
         branch = pr["headRefName"]
         runs = ghj("run", "list", "-R", R, "--branch", branch, "--limit", "30", "--json", "databaseId,headSha,workflowName,createdAt,status")
-        picked = c.pick_run(runs, pr["headRefOid"])
+        picked = c.pick_run(runs, pr["headRefOid"], workflow)
         if not picked:
-            raise SystemExit(f"#{n}: no CI run for head {pr['headRefOid'][:8]}")
+            raise SystemExit(f"#{n}: no {workflow} run for head {pr['headRefOid'][:8]}")
         rid = picked["databaseId"]
         run = run_state(rid)
         if run["head_branch"] != branch or run.get("head_sha") != pr["headRefOid"]:
             raise SystemExit(f"refusing: run {rid} does not match the PR branch and head")
-    if workflow_path(run) != core_facts.ci_path():
-        raise SystemExit(f"refusing: run {rid} is outside the CI workflow")
     # Merge tier (Core ADR 0149): a rerun of a red main run is a valid repair; release/* keeps the first-attempt rule.
     if why := c.branch_refusal(branch, a.force or (branch == "main" and getattr(a, "merge_tier", lambda: False)())):
         raise SystemExit(why)
@@ -457,6 +474,8 @@ def cmd_rerun(a):
         targets = c.failed_jobs(jobs)
         if not targets:
             raise SystemExit(f"run {rid}: no failed job to re-run")
+    if why := rerun_workflow_refusal(run, targets):
+        raise SystemExit(why)
     if a.repeat > 1:
         if not a.job:
             raise SystemExit("--repeat needs --job (one job, re-run N times)")

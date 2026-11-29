@@ -225,9 +225,10 @@ def test_text_for_standard_input_reaches_the_command(core, rt):
 
 def test_the_settings_of_the_area_are_typed_described_and_free_of_home_paths():
     fields = preflight.PreflightSettings.model_fields
-    assert set(fields) == {"preflight_base", "preflight_plugins_repo", "preflight_output_dir", "preflight_terms_file", "preflight_standards"}
+    assert set(fields) == {"preflight_base", "preflight_plugins_repo", "preflight_output_dir", "preflight_terms_file", "preflight_standards",
+                           "preflight_trusted_checker_repos"}
     assert all(field.description for field in fields.values())
-    paths = [name for name in fields if name not in {"preflight_base", "preflight_standards"}]  # the rest default to none: no default names a path of a machine
+    paths = [name for name in fields if name not in {"preflight_base", "preflight_standards", "preflight_trusted_checker_repos"}]  # the rest default to none: no default names a path of a machine
     assert all(fields[name].default is None and fields[name].annotation == Path | None for name in paths)
 
 
@@ -348,3 +349,27 @@ def test_the_coverage_arithmetic_counts_lines_and_branch_arcs_of_whole_files():
     assert lines == ["src/a.py: 80.00% (4/5) missing lines [4] missing branches []", "src/empty.py: 100.00% (0/0) missing lines [] missing branches []"]
     assert (covered, total) == (4, 5) and scoped_cov.scoped_line(covered, total) == "SCOPED 80.000% (4/5) threshold 90"
     assert head.parse_scoped(scoped_cov.scoped_line(covered, total)) == 80.0
+
+
+def test_a_force_rerun_reason_reaches_every_gated_check_and_a_bad_one_runs_nothing(core, rt, tmp_path, monkeypatch):  # X1
+    seen = []
+
+    class Gate:
+        commands = Subprocess()
+
+        def run(self, request):
+            seen.append(request.force_rerun)
+            return type("O", (), {"status": "ran", "exit_code": 0, "reason": ""})()
+
+    monkeypatch.setattr(preflight, "lock_of", lambda allow_full=False: Gate())
+    with native_runtime(rt(Subprocess())):
+        assert preflight.gated(force_rerun="the shared cache was rebuilt")(["true"])[0] == 0
+    assert seen == ["the shared cache was rebuilt"]
+    bounds = []
+    real = preflight.bound
+    monkeypatch.setattr(preflight, "bound", lambda *a, **k: bounds.append(k.get("force_rerun")) or real(*a, **k))
+    machine = Machine()
+    assert invoke(rt(machine), ["head", "preflight", str(core), "--force-rerun", "the shared cache was rebuilt"]).exit_code == 0
+    assert bounds == ["the shared cache was rebuilt"]
+    bad = invoke(rt(machine), ["head", "preflight", str(core), "--force-rerun", "-x"])
+    assert bad.exit_code == 2 and "--force-rerun needs a reason" in bad.stderr and len(bounds) == 1

@@ -33,9 +33,10 @@ from steuermaschine.protocols import Busy
 
 from . import mini, release_ios, release_stages
 from .go import world
-from .queue_lib import hzlib
+from .queue_lib import edge, hzlib
 from .release_lib.binding import moved
 from .release_lib.names import translate
+from .release_lib.tag_plugin import TagRelease
 
 EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 STEP = re.compile(r"^ok {3}(?P<name>.+?)(?P<already> \(already\))?$")
@@ -248,6 +249,8 @@ def release_resume(
     if live and (action != "resume" or not EXACT.fullmatch(version)):
         raise Refuse("--live goes with resuming an exact X.Y.Z only", "sm release resume 0.9.53 --live", code=2)
     module = runner()
+    if action == "resume":  # its candidate gate reads the known failures and beads of the records checkout
+        edge.require_records()
     exact = action == "resume" and bool(EXACT.fullmatch(version))
     opened = False
 
@@ -397,7 +400,23 @@ def release_replace_compose(
 def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plugin, with or without the `heinzel-` prefix."),
                    timeout: int | None = typer.Option(None, "--timeout", metavar="MINUTES", help="Minutes to wait for PyPI (default 120)."),
                    redispatch: bool = typer.Option(False, "--redispatch", help="Dispatch the release (CI did not publish it), or again after the recorded run completed without it "
-                                                   "(or an older sm left only a dispatch time).")) -> ReleaseRun:
+                                                   "(or an older sm left only a dispatch time)."),
+                   live: bool = typer.Option(False, "--live", help="A plugin released by tag (setting release_repos): dispatch its release.yml, or follow the "
+                                             "recorded run, check its release PR and, after the merge, the tag and the GitHub release."),
+                   new: bool = typer.Option(False, "--new", help="A plugin released by tag: start the next release after the recorded one was released.")) -> ReleaseRun | TagRelease:
+    from . import release_tools
+    from .release_lib import tag_plugin
+
+    rt = runtime()
+    if (tagged := tag_plugin.entry(rt.settings, name)) is not None:
+        if redispatch:
+            raise Refuse(f"{name} is released by tag ({tagged.repo}): --redispatch is for plugins of the plugins repository", f"sm release plugin {name} --live", code=2)
+        try:
+            return tag_plugin.release(rt, name.removeprefix("heinzel-"), tagged, live is True, float(timeout or 120), new is True)
+        except release_tools.Stop as stop:
+            raise Refuse(f"{name}: {stop}", f"sm release plugin {name} --live") from None
+    if live or new:
+        raise Refuse(f"{name} is released through the plugins repository: --live and --new are for plugins released by tag", f"sm release plugin {name}", code=2)
     module = runner()
     code, lines, errors = run(module, ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else []), *(["--redispatch"] if redispatch else [])])
     return outcome(module, "plugin", "", code, lines, errors)
@@ -588,3 +607,39 @@ def _drop(version: str, reason: str, close_pr: bool, adopt_pr: int | None = None
                        closed_pull_requests=list(evidence.get("closed_by_drop") or []), branch_deleted=bool(evidence.get("branch_deleted_by_drop")),
                        cut_state_archived=archived_cut, other_holds_remain=any(line.startswith("note: other merge holds remain") for line in lines),
                        lines=lines + [e for e in errors if not e.startswith("STOPPED: ")])
+
+
+class RecoveryPullRequest(Model):
+    version: str
+    head: str
+    base: str
+    original_pr: int
+    opened_pr: int | None
+
+    def render(self) -> list[str]:
+        action = f"Opened #{self.opened_pr}" if self.opened_pr else "Dry run passed"
+        return [f"{action} for v{self.version}: {self.head} on {self.base}; original PR #{self.original_pr}"]
+
+
+@native("release recovery-pr", writes=True, help=H(
+    "Check and open the notes-only candidate for an unpublished same-version recovery.",
+    "Use after the protected signing fix and while the merge queue is held.",
+    "Dry run by default; --apply pushes through ordinary release hooks and opens one PR with auto-merge off.",
+    "sm release recovery-pr VERSION --worktree PATH --tag-object SHA --commit SHA --failed-run ID --original-pr N --base SHA --head SHA",
+    "Verify the first original candidate run before any release or tag action."))
+def recovery_pull_request(
+    version: str = typer.Argument(..., metavar="VERSION", help="The unpublished release version, for example 0.9.59."),
+    worktree: Path = typer.Option(..., "--worktree", metavar="PATH", help="The prepared release checkout on release/vVERSION."),
+    tag_object: str = typer.Option(..., "--tag-object", metavar="SHA", help="The full SHA of the existing annotated tag object."),
+    commit: str = typer.Option(..., "--commit", metavar="SHA", help="The full SHA of the tagged release commit."),
+    failed_run: int = typer.Option(..., "--failed-run", metavar="ID", help="The release-tag run that failed to publish the tag."),
+    original_pr: int = typer.Option(..., "--original-pr", metavar="N", help="The merged original release PR of this version."),
+    base: str = typer.Option(..., "--base", metavar="SHA", help="The full SHA of the corrected protected main."),
+    head: str = typer.Option(..., "--head", metavar="SHA", help="The full SHA of the prepared notes-only release head."),
+    apply: bool = typer.Option(False, "--apply/--dry-run", help="Push the head and open the PR (default: check only)."),
+) -> RecoveryPullRequest:
+    from .release_lib import recovery_pr
+
+    runner()  # configure the ordinary release publisher's run-lock and paths
+    number = recovery_pr.open_candidate(str(worktree.resolve()), version, tag_object, commit, failed_run, original_pr, base, head, apply)
+    return RecoveryPullRequest(version=version, base=base, head=head, original_pr=original_pr, opened_pr=number)

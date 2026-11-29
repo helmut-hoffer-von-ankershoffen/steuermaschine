@@ -147,7 +147,7 @@ def other_repo(rt: Any, worktree: str) -> str | None:
     return name if name and "/" in name and name.lower() != core_repo().lower() else None
 
 
-def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[str, str]) -> ShipResult:
+def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[str, str], no_queue: bool = False) -> ShipResult:
     """Another repository: the old `sm head pr` (checks, one push, the PR, the queue entry)."""
     from pathlib import Path
 
@@ -163,7 +163,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     if plugins:
         gallery += gallery_sync.into_head(rt, where)  # a fresh gallery in the shipped commit, or a refusal naming the command
     done = head.head_pr(bead=bead, title=title, body_file=Path(given["body"]) if given.get("body") else None,
-                        reason=given.get("reviewed") or None, worktree=Path(worktree), live=live)
+                        reason=given.get("reviewed") or None, worktree=Path(worktree), live=live, no_queue=no_queue)
     number = next((int(m.group(1)) for line in done.lines if (m := re.search(r"PR #(\d+)", line))), None)
     return ShipResult(worktree=worktree, status=done.verdict, phase=f"{repo}: {done.verdict}", pr=number, exit=done.exit_code,
                       next=f"sm why {number}" if number else f"sm ship {worktree} --live", derived=plan.derived,
@@ -194,6 +194,8 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "release, publish, PyPI or acceptance scripts, quarantine.toml, the coverage config or a conftest.py stops with the digest of exactly\n"
     "those paths; a different agent records `sm review verdict DIGEST --approve`, then run this again with --approved DIGEST.\n"
     "The diff guard stays too: a flagged PR is queued only with --set reviewed=\"review: FILE\".\n"
+    "--no-queue: everything up to the open PR (check, push, PR, diff guard), then stop before the queue with exit 0: the PR is\n"
+    "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"
     "exit 75 when the ceiling is reached (run it again to keep waiting)."))
 def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean worktree of the head, on its own work branch; or an open PR number."),
@@ -201,22 +203,28 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
          approved: str = typer.Option("", "--approved", metavar="SHA256", help="The digest a different agent approved at the protected-path stop."),
          author: str = typer.Option("", "--as", metavar="NAME", help="Who drives this run; the reviewer must be someone else."),
          set_: list[str] | None = typer.Option(None, "--set", metavar="NAME=VALUE", help="An input of `head admit` (remembered)."),
-         wait: int | None = typer.Option(None, "--wait", min=1, metavar="MINUTES", help="After the queue step, wait up to MINUTES for the PR to merge.")) -> ShipResult:
+         wait: int | None = typer.Option(None, "--wait", min=1, metavar="MINUTES", help="After the queue step, wait up to MINUTES for the PR to merge."),
+         no_queue: bool = typer.Option(False, "--no-queue", help="Open the PR (check, push, PR, diff guard) and stop before the merge queue.")) -> ShipResult:
     rt = runtime()
     given = {pair.partition("=")[0]: pair.partition("=")[2] for pair in set_ or []}
+    if no_queue and (worktree.isdigit() or wait is not None or "no_queue" in given):
+        raise Refuse("--no-queue opens a PR from a worktree: not with a PR number, --wait or --set no_queue", f"sm ship {worktree} --live --no-queue", code=2)
     if worktree.isdigit():
         return queue_pr(worktree, live, given.get("reviewed"))
     if (origin := other_repo(rt, worktree)) is not None:
-        return open_elsewhere(rt, worktree, origin, live, given)
+        return open_elsewhere(rt, worktree, origin, live, given, no_queue)
     pl = pipeline()
     _given(rt.providers.store, pl, "", set_)  # refuses a --set of a name the pipeline does not take, before anything is touched
     plan = prepare.prepare(rt.providers.commands, worktree, given, configured=core_repo(), live=live)  # main merged when behind; repository, bead, title found; ONE refusal, before the check
     subject = identify(rt.providers, rt.settings, worktree)  # after the merge: the head of this run
     store = rt.providers.store
     kept = _given(store, pl, subject.key, set_)
-    inputs = {**plan.inputs, **kept}  # --set wins, then what this head remembers, then what was derived
+    inputs = {**plan.inputs, **kept, "no_queue": "yes" if no_queue else ""}  # --set wins, then what this head remembers, then what was derived; --no-queue holds for this run only
     report = engine().advance(pl, worktree, Options(live=live, approved=approved, author=author or config.environment().steuermaschine_agent or "coordinator", inputs=inputs))
     number = _pr(store, pl, subject.key)
+    if no_queue and report.status == "refused" and not report.exit_code and number is not None:  # the planned stop before the queue
+        result = _summary(worktree, report, plan.derived, number, False)
+        return result.model_copy(update={"status": "open", "phase": f"PR #{number} is open and not queued (--no-queue)", "next": f"sm ship {worktree} --live"})
     if wait is None or report.status != "finished" or report.exit_code:
         return _summary(worktree, report, plan.derived, number, False)
     if number is None:

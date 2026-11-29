@@ -9,7 +9,7 @@ process table by a test of the project plugin that uses them, which starts a rea
 `sm daemon … --loop 1` and reads `ps`.
 
 What counts as an sm process (`Shapes.argv_of`): the first word, or the script word after an interpreter (python*, sh,
-bash, zsh, with its options; `python -m steuermaschine`), is an entry (basename `steuermaschine` or `sm`); or that word
+bash, zsh, with its options; `python -m steuermaschine`), is an entry (basename `steuermaschine` or `sm`; `Python*` is the macOS framework interpreter); or that word
 lies below an install root (the stable install: `<root>/releases/<id>/venv/...`, `<root>/current/venv/...`).
 
 Fail closed: `establish` raises `Unestablished` when no install root is known (no setting, and the running program is
@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ENTRIES = ("steuermaschine", "sm")
-INTERPRETER = re.compile(r"^(python[0-9.]*|sh|bash|zsh|dash)$")
+INTERPRETER = re.compile(r"^([Pp]ython[0-9.]*|sh|bash|zsh|dash)$")  # `Python`: the macOS framework interpreter
 VALUE_OPTIONS = {"--format"}  # root options of sm that take a separate value
 PY_VALUE_OPTIONS = {"-W", "-X", "-Q"}  # interpreter options that take a separate value
 

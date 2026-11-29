@@ -10,9 +10,11 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -48,7 +50,7 @@ from . import config as config_mod
 from . import go as go_mod
 from . import native as native_mod
 from .defaults import Subprocess, core_providers
-from .engine import Engine, Options, Pipeline
+from .engine import Engine, Options, Pipeline, Refuse
 from .helpdoc import H
 from .protocols import Busy, Providers
 
@@ -210,7 +212,12 @@ def _status_command(rt: Runtime, sub: typer.Typer, subject: str) -> None:
         f"{PROG} {subject} status --json",
         "the NEXT of the row you care about."))
     def status(as_json: bool = JSON, all_: bool = typer.Option(False, "--all", help="Include finished runs.")) -> None:
-        rows = [s for s in go_mod.run_states(rt.providers.store) if s["pipeline"].startswith(subject + ".") and (all_ or s.get("status") != "finished")]
+        # The run store also holds legacy replan archives without a pipeline field.
+        rows = [
+            s for s in go_mod.run_states(rt.providers.store)
+            if isinstance(pipeline := s.get("pipeline"), str) and pipeline.startswith(subject + ".")
+            and (all_ or s.get("status") != "finished")
+        ]
         lines = [f"{s.get('status', '?'):9} {s.get('label')}  {s.get('phase')}\n          NEXT {s.get('next') or 'nothing runnable now'}" for s in rows]
         emit(as_json, rows, lines or [f"no {subject} in flight"], models.RunState)
 
@@ -301,8 +308,12 @@ def _tools(rt: Runtime, app: typer.Typer) -> None:
         "Use when you want to see how far the port is; the last line is the burn-down.", "nothing (read-only).", f"{PROG} tools gaps --wrapped", f"{PROG} tools map --status missing"))
     def gaps(wrapped: bool = typer.Option(False, "--wrapped", help="Print only the number of plugin commands outside the @native contract "
                                                                      "(mounted through sm_commands, where a wrapper of an old script could hide); 0 is the goal."),
+             callers: list[Path] = typer.Option([], "--callers", metavar="DIR", help="Also list, per missing tool, every file:line under DIR that "
+                                                "still names it (read-only, capped); repeat for more repos."),
              as_json: bool = JSON) -> None:
         found = rows()
+        if callers:
+            found = toolmap.with_callers(found, [c.expanduser() for c in callers])
         result = models.ToolGaps(missing=[r for r in found if r.status == "missing"], counts=toolmap.counts(found), wrapped=len(mounted_commands(rt)))
         if wrapped and not json_mode(as_json):
             typer.echo(str(result.wrapped))
@@ -339,20 +350,33 @@ def emit_result(result: Any) -> None:
             typer.echo(text if any(getattr(r, "verbatim", False) for r in (many or [result])) else localtime.localize(text))
 
 
+@contextlib.contextmanager
+def core_write(rt: Runtime, path: str) -> Iterator[None]:
+    """One write of a core command (`alarm ack`, `review verdict`): the writers' lock and no start during a promote
+    switch, as a native write and a pipeline run (l6hk)."""
+    with native_mod.writing(rt, native_mod.unit(path, _pipeline_command)) as pending:
+        if pending is not None:
+            fail(f"a promote (pid {pending}) is switching the live sm: `{PROG} {path}` writes and waits until it is done", WAITING,
+                 hint="nothing was written; run the same command again in a minute")
+        yield
+
+
 def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     review = group(app, "review", "review: verdicts of independent reviewers on exact digests.", "Use when a run stopped at a review.",
-                   "verdict writes one receipt on this machine; list is read-only.", f"{PROG} review list", "the run's command with --approved SHA256", hidden)
+                   ("verdict writes one receipt on this machine; paid on/off --live sets a CI repository variable; "
+                    "list and paid status are read-only."), f"{PROG} review list", "the run's command with --approved SHA256", hidden)
 
     @review.command("verdict", context_settings=CTX, short_help="Record your verdict on one digest. For the reviewer, never the author.", help=H(
         "Record your verdict on one digest. For the reviewer, never the author.",
         "Use after you reviewed the exact bytes named in a reviewer brief.",
-        "writes one verdict on this machine; it cannot be changed afterwards (with --head: once per reviewer and head, and a reject blocks the digest at every head).",
+        "writes one verdict on this machine; it cannot be changed afterwards (with --head: once per reviewer and head, and a reject blocks the digest at every head). "
+        "--supersede --reason withdraws your own mistaken reject: one more receipt, the reject stays on record, then record a fresh verdict.",
         f"{PROG} review verdict 3f2a...64 --approve --reviewer reviewer-1 --notes \"digest recomputed; scope matches\"",
         "tell the coordinator; they run the pipeline command with --approved SHA256"))
     def verdict(digest: str = typer.Argument(..., metavar="SHA256", help="The digest named in the reviewer brief."),
                 approve: bool = typer.Option(False, "--approve", help="The bytes are right: the run may go on."),
                 reject: bool = typer.Option(False, "--reject", help="The bytes are wrong: the run stays stopped."),
-                reviewer: str = typer.Option(..., "--reviewer", metavar="NAME", help="Who reviewed; must differ from the run's author."),
+                reviewer: str = typer.Option(..., "--reviewer", metavar="NAME", help="Who reviewed: your own STEUERMASCHINE_AGENT identity; must differ from the run's author."),
                 model: str = typer.Option("", "--model", help="The reviewer's model, recorded as evidence."),
                 notes: str = typer.Option("", "--notes", help="What was checked and what was not."),
                 head: str = typer.Option("", "--head", metavar="SHA", help="The commit this verdict is for (the brief names it): only a verdict for exactly the head being admitted "
@@ -360,7 +384,13 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
                 scope: str = typer.Option("", "--scope", help="The exact operation named by a verified hosted review registration; requires --head."),
                 kind: str = typer.Option("", "--kind", metavar="KIND", help="ci_change: a strong review of a commit whose CI paths changed since the last "
                                          "release (the release gate asks for it; needs --model and --notes naming the paths)."),
+                supersede: bool = typer.Option(False, "--supersede", help="Withdraw your own reject of this digest (with --head: at that head); needs --reason. "
+                                               "Never an approve, never another reviewer's verdict; once per digest verdict."),
+                reason: str = typer.Option("", "--reason", metavar="TEXT", help="With --supersede: why the reject was a mistake (recorded)."),
                 as_json: bool = JSON) -> None:
+        if supersede:
+            _supersede(digest, approve or reject or bool(scope or kind), reviewer, reason, head, as_json)
+            return
         if approve == reject:
             fail("give exactly one of --approve and --reject", USAGE)
         if kind not in verdicts.KINDS:
@@ -369,37 +399,64 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
             fail("a ci_change verdict is a strong review: give --model and --notes naming the CI paths you read", USAGE)
         store = rt.providers.store
         authors = verdicts.authors_of(store, digest, go_mod.run_states(store))
+        agent = (config_mod.environment().steuermaschine_agent or "").strip()
         if scope:
             proof = verdicts.scoped_proof(store, digest, head, scope) if head and not kind else {}
             if not proof:
                 fail("no verified evidence for this scope, digest and head", USAGE)
-            if config_mod.environment().steuermaschine_agent != reviewer:
+            if agent != reviewer:
                 fail("the reviewer must run this scoped verdict with their own STEUERMASCHINE_AGENT identity")
             authors.update(proof["authors"])
+        if not agent or agent != reviewer.strip():  # the session's identity is the reviewer, never a name typed for someone else
+            fail(f"STEUERMASCHINE_AGENT is {agent or 'unset'}, not --reviewer {reviewer}: run the verdict in the reviewer's own session, "
+                 "with STEUERMASCHINE_AGENT set to the reviewer's identity")
         if not authors:
             fail(f"no run is waiting for a review of {digest[:12]} and no command registered it (`prepare` does): check the digest in the brief", USAGE)
         if reviewer in authors:
             fail(f"{reviewer} drives the run that produced these bytes: a different agent must review")
         if approve and not scope and (unchecked := verdicts.missing_check(store, digest)):
             fail(unchecked)
-        data = {"digest": digest, "verdict": "approve" if approve else "reject", "reviewer": reviewer, "model": model, "notes": notes, "at": rt.providers.clock.now()}
-        if scope:
-            data["scope"] = scope
-        if kind:
-            data["kind"] = kind
-        if head:
+        with core_write(rt, "review verdict"):
+            data = {"digest": digest, "verdict": "approve" if approve else "reject", "reviewer": reviewer, "model": model, "notes": notes, "at": rt.providers.clock.now()}
+            if scope:
+                data["scope"] = scope
+            if kind:
+                data["kind"] = kind
+            if head:
+                try:
+                    verdicts.record_head_verdict(store, digest, head, data)
+                except FileExistsError:
+                    fail(f"{reviewer} already recorded a verdict for {digest[:12]} at {head[:12]} and it cannot be changed")
+                emit(as_json, data, [f"recorded: {data['verdict']} {digest} at {head[:12]} by {reviewer}"], models.Verdict)
+                return
+            prior = store.get_receipt("verdicts", digest)
+            renew = bool(prior and verdicts.superseded(store, digest, prior))  # pfl5: the one fresh verdict after a withdrawn reject
             try:
-                verdicts.record_head_verdict(store, digest, head, data)
+                store.put_receipt(verdicts.RENEWED if renew else "verdicts", digest, data)
             except FileExistsError:
-                fail(f"{reviewer} already recorded a verdict for {digest[:12]} at {head[:12]} and it cannot be changed")
-            emit(as_json, data, [f"recorded: {data['verdict']} {digest} at {head[:12]} by {reviewer}"], models.Verdict)
-            return
-        try:
-            store.put_receipt("verdicts", digest, data)
-        except FileExistsError:
-            fail(f"a verdict for {digest[:12]} is already recorded and cannot be changed: {store.get_receipt('verdicts', digest)}")
-        later = verdicts.deferred_for_digest(store, digest) if approve else ""
-        emit(as_json, data, [f"recorded: {data['verdict']} {digest} by {reviewer}", *([f"{later} (the check of the bound head was not a full local run)"] if later else [])], models.Verdict)
+                fail(f"a verdict for {digest[:12]} is already recorded and cannot be changed: {verdicts.digest_verdict(store, digest)}")
+            later = verdicts.deferred_for_digest(store, digest) if approve else ""
+            emit(as_json, data, [f"recorded: {data['verdict']} {digest} by {reviewer}", *([f"{later} (the check of the bound head was not a full local run)"] if later else [])], models.Verdict)
+
+    def _supersede(digest: str, other_flags: bool, reviewer: str, reason: str, head: str, as_json: bool) -> None:
+        if other_flags:
+            fail("--supersede stands alone: no --approve, --reject, --scope or --kind (record the fresh verdict afterwards)", USAGE)
+        if not reason.strip():
+            fail("--supersede needs --reason: why the reject was a mistake", USAGE)
+        agent = (config_mod.environment().steuermaschine_agent or "").strip()
+        if not agent or agent != reviewer.strip():
+            fail(f"STEUERMASCHINE_AGENT is {agent or 'unset'}, not --reviewer {reviewer}: only the reviewer, in their own session, withdraws a reject")
+        store = rt.providers.store
+        with core_write(rt, "review verdict"):
+            try:
+                data = verdicts.supersede(store, digest, head, reviewer, reason.strip(), rt.providers.clock.now())
+            except Refuse as no:
+                fail(no.message, REFUSED, hint=no.next_cmd)
+            except FileExistsError:
+                fail(f"that verdict for {digest[:12]} is already superseded")
+        emit(as_json, data, [f"superseded: reject {digest}" + (f" at {head[:12]}" if head else "") + f" by {reviewer}: {data['reason']}",
+                             f"record the fresh verdict: {PROG} review verdict {digest} --approve|--reject --reviewer {reviewer}" + (f" --head {head}" if head else "")],
+             models.Superseded)
 
     @review.command("list", context_settings=CTX, short_help="Runs stopped at a review, and the verdict recorded for each digest.", help=H(
         "Runs stopped at a review, and the verdict recorded for each digest.",
@@ -411,10 +468,44 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
         for s in go_mod.run_states(store):
             for name, st in s.get("steps", {}).items():
                 if st.get("digest"):
-                    v = store.get_receipt("verdicts", st["digest"]) or {}
+                    first = store.get_receipt("verdicts", st["digest"]) or {}
+                    v = verdicts.digest_verdict(store, st["digest"]) or {}
+                    withdrawn = verdicts.superseded(store, st["digest"], first) if first else None
+                    shown = v.get("verdict", "none") if v or not withdrawn else f"{first.get('verdict')} (superseded: {withdrawn.get('reason', '')})"
                     rows.append({"label": s.get("label"), "step": name, "digest": st["digest"], "brief": st.get("brief", ""), "status": st.get("status"),
-                                 "verdict": v.get("verdict", "none"), "reviewer": v.get("reviewer", "")})
+                                 "verdict": shown, "reviewer": v.get("reviewer", first.get("reviewer", ""))})
         emit(as_json, rows, [f"{r['label']} {r['step']}: {r['digest']} verdict {r['verdict']} {r['reviewer']}  brief {r['brief']}" for r in rows] or ["no review in flight"], models.ReviewWait)
+
+    @review.command("paid", context_settings=CTX, short_help="Switch the paid model review (the Claude Gate review on CI) on or off, or show it.", help=H(
+        "Switch the paid model review (the Claude Gate review on CI) on or off, or show it. Dry by default.",
+        "Use when the owner turns the paid review on or off. Off: the Gate review skips cleanly (never red); "
+        "on: the model review runs again. Repositories: [github] paid_review_repos (empty: [github] repo); variable: [github] paid_review_variable.",
+        "status: nothing (read-only). on/off with --live: sets the repository variable (CLAUDE_REVIEW = true or false) in each repository. Without --live: nothing.",
+        f"{PROG} review paid off --live", f"{PROG} review paid status"))
+    def paid(mode: str = typer.Argument("status", metavar="status|on|off", help="status: show; on: run the paid review; off: skip it cleanly."),
+             live: bool = typer.Option(False, "--live", help="Really write the variable."), as_json: bool = JSON) -> None:
+        from .github import cli as github_cli
+        from .github import paid_review
+
+        if mode not in paid_review.MODES:
+            fail(f"'{mode}' is not status, on or off", USAGE, f"{PROG} review paid status")
+        settings = github_cli.table(rt, "github")
+        commands = rt.providers.commands if rt.project is not None else None
+        if commands is None:
+            from .defaults import Subprocess
+
+            commands = Subprocess()
+        if mode == "status" or not live:
+            result = paid_review.switch(commands, settings, mode, live=False)
+        else:
+            with native_mod.writing(rt, native_mod.unit("review paid", paid_review.unit_anchor)) as pending:
+                if pending is not None:
+                    fail(f"a promote (pid {pending}) is switching the live sm: `{PROG} review paid` writes and waits until it is done", WAITING,
+                         hint="nothing was written; run the same command again in a minute")
+                result = paid_review.switch(commands, settings, mode, live=True)
+        emit(as_json, result.model_dump(), result.render(), paid_review.PaidReview)
+        if result.exit_code:
+            raise typer.Exit(result.exit_code)
 
 
 def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
@@ -481,7 +572,7 @@ def _alarm(rt: Runtime, app: typer.Typer) -> None:
         if key not in {a["key"] for a in rows()}:
             fail(f"no alarm {key} holds now", USAGE)
         store = rt.providers.store
-        with locked(store, "alarms.acks"):
+        with core_write(rt, "alarm ack"), locked(store, "alarms.acks"):
             data = store.load("alarms", "acks") or {}
             data[key] = rt.providers.clock.now()
             store.save("alarms", "acks", data)
@@ -502,14 +593,22 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
     def migrate_state(back: bool = typer.Option(False, "--back", help="Move every new path back to its old name (for an older release)."),
                       check: bool = typer.Option(False, "--check", help="Only say which paths still hold state at the old name; exit 3 if any."),
                       listing: bool = typer.Option(False, "--list", help="Only list every move with its state."),
-                      keep: Path | None = typer.Option(None, "--keep", metavar="FILE", help="With --back: a JSON list (from --list --format json of the target release) of moves that stay."),
+                      keep: Path | None = typer.Option(None, "--keep", metavar="FILE", help="With --back: the moves that stay: the JSON object `--list --format json` of the target release prints "
+                                                     "(its `moves`), or a JSON list of such rows."),
                       wait: int = typer.Option(600, "--wait", metavar="SECONDS", help="How long to wait for running write commands to finish before refusing."),
                       as_json: bool = JSON) -> None:
         if rt.project is None:
             fail("no project: there is no state to migrate", USAGE)
         moves = rt.plugin.state_moves(rt.settings, rt.project.home) if rt.plugin is not None else []
         if keep is not None and back:
-            kept = {row.get("old") for row in json.loads(keep.read_text()).get("moves", [])}
+            try:
+                listed = json.loads(keep.read_text())
+            except (OSError, ValueError) as exc:
+                fail(f"--keep {keep}: not a readable JSON file: {exc}", USAGE)
+            stay = listed.get("moves") if isinstance(listed, dict) else listed
+            if not isinstance(stay, list) or not all(isinstance(row, dict) for row in stay):
+                fail(f"--keep {keep}: expected the object `self migrate-state --list --format json` prints, or a list of its moves", USAGE)
+            kept = {row.get("old") for row in stay}
             moves = [m for m in moves if str(m.old) not in kept]
 
         def rows() -> list[models.StateMoveRow]:
@@ -598,7 +697,7 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
     @self_.command("stats", context_settings=CTX, short_help="How the tool itself is used: calls, durations, refusals, gate time, top friction.", help=H(
         "How `sm` itself is used: calls, p50/p95 durations, refusals, reruns, flaky commands, gate time, top friction.",
         "Use at the start of each day to find what to improve in the tooling; a repeated refusal of one command is a signal that someone routes by hand.",
-        "nothing (read-only; it reads invocations.jsonl and gate-history.jsonl in the state directory; reports unchanged reruns and flaky candidates by tree SHA).",
+        "nothing (read-only; it reads invocations.jsonl in the state directory and the run lock's history file; reports unchanged reruns and flaky candidates by tree SHA).",
         f"{PROG} self stats --since 7d", "file a bead for each Top friction line"))
     def stats(since: str = typer.Option("1d", "--since", metavar="1d|7d|30d", help="The window to report: the last 1, 7 or 30 days."),
               calls: bool = typer.Option(False, "--calls", help="Calls per command over 30 days (or --since), every command listed; says whether the counts are trusted."),
@@ -610,10 +709,14 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         home = rt.project.home
         if calls:
             paths = {r["path"].removeprefix(PROG).strip(): r["hidden"] for r in helpdoc.tree(command_tree(rt), PROG) if not r["group"]}
-            counted = statsreport.calls(statsreport.read_calls(home / usagelog.CALLS), paths, 30 if since == "1d" else statsreport.WINDOWS[since])
+            counted = statsreport.calls(statsreport.read_calls(home / usagelog.CALLS), paths, 30 if since == "1d" else statsreport.WINDOWS[since],
+                                        same=surface_names(rt, paths))
             emit(as_json, counted.model_dump(), counted.render(), statsreport.CallsReport)
             return
-        report = statsreport.build(statsreport.read_lines(home / usagelog.FILE), statsreport.read_lines(home / "gate-history.jsonl"), since)
+        from .commands import gate as gate_commands  # the run lock's own history file, wherever the project's policy keeps it (bead cnk5)
+
+        history = gate_commands.history_file(rt)
+        report = statsreport.build(statsreport.read_lines(home / usagelog.FILE), statsreport.read_lines(history) if history else [], since)
         emit(as_json, report.model_dump(), report.render(), statsreport.StatsReport)
 
     @self_.command("gates", context_settings=CTX, short_help="The gates of this project and what each one means.", help=H(
@@ -712,6 +815,26 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         found = models.Tokens.count(text.splitlines())
         emit(as_json, found.model_dump(), found.render(), models.Tokens)
 
+    @self_.command("doc-lint", context_settings=CTX, short_help="Lint handover documents: size cap, unknown sm commands, skill size.", help=H(
+        "Lint handover documents: AGENTS.md over 16 KB, unknown `sm` commands in backticks, a skill over 40 hand-written lines.",
+        "Use when you change AGENTS.md, CLAUDE.md, a skill or a doc that names sm commands (a pre-commit hook and CI run it).",
+        "nothing (read-only; it reads the files).", f"{PROG} self doc-lint AGENTS.md CLAUDE.md skills/*/SKILL.md", "fix the first line it prints, then run it again",
+        "A skill's command list goes between the generated markers (paste `sm self doc` there); it does not count."))
+    def doc_lint(files: list[Path] = typer.Argument(..., metavar="PATH...", help="The documents to check."),
+                 hidden: bool = typer.Option(False, "--hidden", help="Hidden commands (old names, plumbing) count as known: for runbooks, not for start documents."),
+                 as_json: bool = JSON) -> None:
+        from . import doclint
+
+        paths = {tuple(r["path"].split()[1:]) for r in helpdoc.tree(command_tree(rt), PROG, writes_of(rt)) if hidden or not r["hidden"]}
+        problems: list[str] = []
+        for path in files:
+            try:
+                problems += doclint.lint(path.expanduser(), paths)
+            except OSError as exc:
+                fail(f"cannot read {path}: {exc.strerror}", USAGE)
+        emit(as_json, problems, problems or [f"doc lint: {len(files)} file(s) pass"], models.LintFindings)
+        raise typer.Exit(1 if problems else 0)
+
     @self_.command("lint", context_settings=CTX, short_help="Check every command's help against the help contract.", help=H(
         "Check every command's help against the help contract (purpose, Use when, Changes:, Example:, Next:).",
         "Use when you add or change a command, in core or in a plugin.", "nothing (read-only; it runs no command).",
@@ -724,6 +847,8 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
             problems += [f"{row['path']}: {found}" for row in rows if (found := rule(row))]
         root = command_tree(rt)
         problems += listopts.findings(root, PROG)  # one parser for list options
+        problems += [f"provider extra {found}: injected into a core write command without a unit (declare it in sm_provided_units)"
+                     for found in (undeclared_injections(rt) if rt.project is not None else [])]
         if surface.of(natives(rt))[0] is not None:  # the `sm -h` contract of a declared surface replaces the root's five lines
             problems += surface.help_findings(root.help or "")
         emit(as_json, problems, problems or ["help contract: every command passes"], models.LintFindings)
@@ -788,7 +913,44 @@ def write_units(rt: Runtime) -> list[Any]:
     its pipelines. `self reviews` names those a change reaches."""
     writers = [c for c in natives(rt) if getattr(c, "writes", False)]
     pipelines = [pl.unit for pl in (rt.pipelines() if rt.project else []) if pl.unit is not None]
-    return [*core_units(), *writers, *pipelines]
+    return [*core_units(), *writers, *pipelines, *provided_units(rt)]
+
+
+def injected_writes() -> dict[str, str]:
+    """`Providers.extra` key -> the core write command whose behaviour the injected callable decides."""
+    from .commands import gate
+
+    return {gate.POLICY: "gate run"}
+
+
+def _injected(rt: Runtime) -> list[tuple[str, str, Any]]:
+    extra = (rt.providers.extra or {}) if rt.providers else {}
+    return [(key, path, extra[key]) for key, path in injected_writes().items()
+            if callable(extra.get(key)) and getattr(extra[key], "__module__", None)]
+
+
+def _declared(rt: Runtime) -> list[Any]:
+    plugin = rt.plugin
+    return list(plugin.provided_units(rt.settings)) if plugin is not None and hasattr(plugin, "provided_units") else []
+
+
+def _covers(unit: Any, path: str, factory: Any) -> bool:
+    return bool(unit.path == path and getattr(unit.fn, "__module__", None) == getattr(factory, "__module__", ""))
+
+
+def provided_units(rt: Runtime) -> list[Any]:
+    """The code a plugin hands to a core write command at run time, which no import shows: the units it declares
+    (`sm_provided_units`, zccq), and for an injection it did not declare, the injected callable itself (so the run lock's
+    policy, `gate.POLICY`, stays part of `gate run` either way; `sm self lint` names the missing declaration)."""
+    declared = _declared(rt)
+    inferred = [native_mod.unit(path, factory) for _key, path, factory in _injected(rt) if not any(_covers(u, path, factory) for u in declared)]
+    return [*declared, *inferred]
+
+
+def undeclared_injections(rt: Runtime) -> list[str]:
+    """`KEY -> PATH` for every callable injected into a core write command without a declared unit."""
+    declared = _declared(rt)
+    return [f"{key} -> {path}" for key, path, factory in _injected(rt) if not any(_covers(u, path, factory) for u in declared)]
 
 
 GATE_CODE = ("bin/promote", "bin/rollback", "bin/check")  # the promote gate of this repository: promote, promote_lib.sh, promote_verdict.py
@@ -800,6 +962,20 @@ def promoted_commit() -> str:
     pointer = native_mod._release()
     name = Path(pointer).name if pointer else ""
     return name if len(name) >= 7 and all(c in "0123456789abcdef" for c in name) else ""
+
+
+def surface_names(rt: Runtime, paths: Iterable[str]) -> dict[str, str]:
+    """Another name -> the command it is: the target of a verb -> the verb's path, an old name -> the command its new name
+    runs (the longest leading words of the new name that are a command; fixed arguments are not part of it)."""
+    _, verbs, renames, _ = surface.of(natives(rt))
+    known = set(paths)
+    same = {v.target: v.path for v in verbs if v.target != v.path}
+    for r in renames:
+        words = r.new.split()
+        target = next((" ".join(words[:n]) for n in range(len(words), 0, -1) if " ".join(words[:n]) in known), "")
+        if target and target != r.old:
+            same[r.old] = target
+    return same
 
 
 def _declared_writes(rt: Runtime) -> dict[str, bool]:
@@ -857,17 +1033,32 @@ def execute(rt: Runtime, args: list[str]) -> int:
     return run_logged(rt, command_tree(rt), list(args) or ["go"])
 
 
+def _catch_sigterm() -> Any:
+    """Turn SIGTERM into an exit 143 that unwinds, so the invocation is still logged; only where nothing else handles it
+    (the default action, in the main thread). Returns the handler to restore, or None when nothing was changed."""
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
+        return None
+    return signal.signal(signal.SIGTERM, usagelog.terminated)
+
+
 def run_logged(rt: Runtime, root: Any, args: list[str]) -> int:
     """Run the command tree once and append the invocation to the log (usagelog.py; it never fails or blocks)."""
     started, began = time.time(), time.perf_counter()
     code = INTERNAL  # an exception that leaves `dispatch.run` is logged as a tool error and still propagates
+    previous = _catch_sigterm()
     try:
         code = dispatch.run(root, args, PROG, json_mode)
         return code
     except KeyboardInterrupt:
         code = 130
         raise
+    except SystemExit as stop:
+        if stop.code == usagelog.TERMINATED:
+            code = usagelog.TERMINATED
+        raise
     finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
         usagelog.record(rt.project.home if rt.project else None, None if config_mod.environment().pytest_current_test else Subprocess(), root, args, started, began, code)
 
 
@@ -926,7 +1117,15 @@ def record_tool_error(code: object, pinned: str | None, now: float | None = None
         fh.write(f"{int(time.time() if now is None else now)} {rel.name} {INTERNAL}\n")
 
 
+def absolute_program() -> None:
+    """Make `sys.argv[0]` absolute at startup: a command that starts this program again (a push gate, a run lock)
+    does so from another working directory, where a relative start path such as `.venv/bin/sm` names nothing."""
+    if sys.argv and os.sep in sys.argv[0] and not os.path.isabs(sys.argv[0]):
+        sys.argv[0] = os.path.abspath(sys.argv[0])
+
+
 def main(argv: list[str] | None = None) -> None:
+    absolute_program()
     try:
         _main(argv)
     except SystemExit as done:

@@ -61,7 +61,7 @@ Auto-cut is off by default (setting release_train_auto_cut): a tick then drives 
 
 State: one file per version, ~/.cache/hz-train/vX.Y.Z.json (atomic; phase release, mini, finish, blocked, then done or
 cleared), plus ~/.cache/hz-train/train.json for the cadence (last_start, last_version, red_noted); one log per release,
-~/.cache/hz-train/vX.Y.Z.log. A legacy ~/.cache/hz-train/state.json is migrated under the train lock (so never while
+~/.cache/hz-train/vX.Y.Z.log, and the detached runner's own output in vX.Y.Z.runner.log. A legacy ~/.cache/hz-train/state.json is migrated under the train lock (so never while
 the train that wrote it runs): its train is copied unchanged to vX.Y.Z.json, the cadence to train.json, and the old
 file is kept as state.json.migrated. Every phase is persisted, so a tick after a restart resumes where the last one
 stopped (hz-release itself is resumable); active trains are the versions not done or cleared. A train stops as
@@ -364,9 +364,13 @@ class Real:
 
     def drive(self, version: str) -> int:
         """Start `hz-train run X` in its own session (launchd never runs a second tick while one runs, and kills
-        only the tick's process group); its output goes to the tick's log. The runner takes vX.lock itself."""
-        subprocess.Popen(edge.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
-                         start_new_session=True, env=child_environment())
+        only the tick's process group). Its output goes to its own durable log, vX.runner.log, never to the tick's
+        stdout: a tick started from a pipe exits first, and a runner writing to that pipe would die of BrokenPipeError
+        holding the release. The runner takes vX.lock itself."""
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with (STATE_DIR / f"v{version}.runner.log").open("ab") as log:  # the child keeps its own copy of the descriptor
+            subprocess.Popen(edge.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
+                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=child_environment())
         self.say(f"started: sm daemon train {version} (detached)")
         return 0
 
@@ -642,6 +646,26 @@ def intro_from(subjects: list[str]) -> str:
     return (text[:597] + "...") if len(text) > 600 else text + "."
 
 
+def final_intro(w, st: dict) -> dict:
+    """e1jq: the intro of the final cohort. Repair PRs that joined after the train started grow the cohort; before the
+    release runs (and opens its PR with the intro), the intro is computed again from every releasable commit since the
+    previous tag. A hand-given intro (`intro_given`) always wins; an untagged release only (after the tag the cohort is
+    fixed)."""
+    if st.get("intro_given") or not st.get("previous"):
+        return st
+    _tip, subjects = w.unreleased(f"v{st['previous']}")
+    releasable = [s for s in subjects if not NOT_RELEASABLE.match(s)]
+    if not releasable:
+        return st
+    fresh = intro_from(releasable)
+    if fresh == st.get("intro"):
+        return st
+    w.note(f"train v{st['version']}: intro recomputed for the final cohort ({len(releasable)} commits): {fresh}")
+    st = st | {"intro": fresh, "intro_recomputed": True}
+    save_state(st)
+    return st
+
+
 def tick(w, dry: bool = False, now_flag: bool = False) -> int:
     """Dispatcher: drive every active train whose version lock is free (oldest first), then decide the cut."""
     if wait_for_incident(w):
@@ -785,6 +809,7 @@ def resume(w, st: dict, dry: bool) -> int:
         try:
             if not w.has_tag(f"v{version}"):
                 w.prepare_checkout(st["previous"], version)
+                st = final_intro(w, st)
             if wait_for_incident(w):
                 return 0
             freed: dict = {}
@@ -880,7 +905,8 @@ def finish_live(w, st: dict) -> int:
 
 
 def block(w, st: dict, reason: str, owner: bool) -> int:
-    save_state(st | {"phase": "blocked", "reason": reason, "blocked_at": w.now()})
+    save_state(st | {"phase": "blocked", "reason": reason, "blocked_at": w.now(), "blocked_from": st.get("phase"),
+                     "blocked_by_owner": owner})
     if owner:
         w.notify(f"Release train v{st['version']} needs you: {reason}")
     else:
@@ -1166,7 +1192,46 @@ def clear(version: str | None = None, w=None) -> str:
     return f"train state cleared (was {st.get('phase')} v{st.get('version')}: {st.get('reason', '')})"
 
 
-def locked(command: str, flags: set, version: str | None = None) -> int:
+UNBLOCK_PHASES = ("release", "mini", "finish")  # the phases a train resumes in after its tag
+
+
+def unblock(version: str, reason: str, w=None) -> str:
+    """Reset a train that is blocked AFTER its tag to the phase it was blocked in, with its attempts at zero, so that the
+    next tick resumes it (the release run is resumable past the tag). The old state file is kept beside it as
+    vX.Y.Z.json.bak-UTC and the reset is one audit note. Refused: no blocked train of that version, its runner holds
+    vX.lock, no tag vX.Y.Z (a candidate before its tag is cleared, never reset), a NOT ACCEPTED verdict (final: fix
+    forward and release the next version), or a block only the owner can lift (credentials, permissions)."""
+    w = w or Real()
+    reason = " ".join((reason or "").split())
+    path = version_path(version)
+    st = _read(path)
+    if not reason:
+        return "refused: --reason is required (it goes into the audit note)"
+    if not st or st.get("phase") != "blocked":
+        return f"refused: train v{version} is not blocked (phase {(st or {}).get('phase', 'absent')})"
+    if lock_busy(w, f"v{version}.lock"):
+        return f"refused: train v{version} is running"
+    old = str(st.get("reason") or "")
+    if "NOT ACCEPTED" in old:
+        return f"refused: v{version} was NOT ACCEPTED, which is final: fix forward and release the next version, then sm release train clear {version}"
+    if st.get("blocked_by_owner") or OWNER_ONLY.search(old):
+        return f"refused: the block of v{version} needs the owner ({old[:80]}); it is lifted by the owner, not reset"
+    try:
+        tagged = w.has_tag(f"v{version}")
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable tag is no tag
+        tagged = False
+    if not tagged:
+        return f"refused: v{version} has no tag: a train blocked before its tag is cleared (sm release train clear {version}), never reset"
+    phase = st.get("blocked_from") if st.get("blocked_from") in UNBLOCK_PHASES else "release"
+    backup = path.with_name(f"{path.name}.bak-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}")
+    _write(backup, st)
+    audit = {"at": w.now(), "reason": reason, "was": old, "backup": str(backup), "phase": phase}
+    keep = {k: v for k, v in st.items() if k not in ("reason", "blocked_at", "blocked_from", "blocked_by_owner")}
+    save_state(keep | {"phase": phase, "attempts": 0, "unblocked": [*(st.get("unblocked") or []), audit]})
+    return f"train v{version} unblocked to phase {phase}, attempts 0: {reason} (was blocked: {old[:120]}); backup {backup}"
+
+
+def locked(command: str, flags: set, version: str | None = None, reason: str | None = None) -> int:
     """Under the train lock: the legacy migration, clear, the tick's decisions. Trains run under their own vX.lock."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "train.lock").open("a") as lock:
@@ -1181,6 +1246,13 @@ def locked(command: str, flags: set, version: str | None = None) -> int:
         if "--dry-run" not in flags and (moved := migrate_legacy()):
             print(moved, flush=True)
             Real().note(moved)
+        if command == "unblock":
+            text = unblock(str(version), reason or "", w)
+            print(text)
+            if text.startswith("refused:"):
+                return 1
+            w.note(text)
+            return 0
         if command == "clear":
             text = clear(version)
             print(text)

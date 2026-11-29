@@ -79,12 +79,40 @@ VERDICT_LEDGER = "review.verdicts"  # state: the verdicts of one digest at one h
 REJECT_LEDGER = "review.rejects"  # state: every reject of a digest at any head; it blocks until the protected content (the digest) changes
 
 
+SUPERSEDED = "verdicts-superseded"  # receipts: a reject its own reviewer withdrew (`--supersede`), keyed DIGEST.PRIOR_SHA256 (pfl5)
+RENEWED = "verdicts-renewed"  # receipts: the one fresh digest verdict recorded after a superseded digest verdict
+
+
+def verdict_sha256(entry: dict[str, Any]) -> str:
+    """The identity of one recorded verdict (a receipt or a ledger entry), as a supersede names it."""
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def superseded(store: Any, digest: str, entry: dict[str, Any]) -> dict[str, Any] | None:
+    """The supersede receipt of this exact verdict, or None. Only a reject is ever superseded (the command refuses others)."""
+    found = store.get_receipt(SUPERSEDED, f"{digest}.{verdict_sha256(entry)}")
+    return found if isinstance(found, dict) and found.get("prior_sha256") == verdict_sha256(entry) else None
+
+
+def digest_verdict(store: Any, digest: str) -> dict[str, Any] | None:
+    """The digest verdict that counts (no --head): the receipt, or after its reject was superseded the renewed one (None
+    until it is recorded)."""
+    receipt = store.get_receipt("verdicts", digest)
+    if receipt and superseded(store, digest, receipt):
+        receipt = store.get_receipt(RENEWED, digest)
+    return dict(receipt) if isinstance(receipt, dict) else None
+
+
 def record_head_verdict(store: Any, digest: str, head: str, data: dict[str, Any]) -> None:
     """Add a verdict for (digest, head). Write-once per (digest, head, reviewer): FileExistsError when that reviewer has one
-    there already, so a reject can never be overwritten. A reject also blocks the digest at every head."""
+    there already, so a reject can never be overwritten (only withdrawn by its reviewer: `superseded`). A reject also
+    blocks the digest at every head."""
     with store.lock(f"{VERDICT_LEDGER}.{digest}"):
         entries = (store.load(VERDICT_LEDGER, f"{digest}.{head}") or {}).get("entries", [])
-        if any(e.get("reviewer") == data.get("reviewer") for e in entries):
+        if any(e.get("reviewer") == data.get("reviewer") and not superseded(store, digest, e) for e in entries):
             raise FileExistsError(f"{data.get('reviewer')} already has a verdict for {digest[:12]} at {head[:12]}")
         store.save(VERDICT_LEDGER, f"{digest}.{head}", {"entries": [*entries, dict(data, head=head)]})
         if data.get("verdict") != "approve":
@@ -95,11 +123,11 @@ def record_head_verdict(store: Any, digest: str, head: str, data: dict[str, Any]
 def head_verdict(store: Any, digest: str, head: str, scope: str = "") -> dict[str, Any] | None:
     """The verdict that counts for (digest, head): a reject of the digest at ANY head blocks (until the protected content, so the
     digest, changes); else the newest approval recorded for exactly this head. An approval for another head never counts."""
-    rejects = (store.load(REJECT_LEDGER, digest) or {}).get("entries", [])
+    rejects = [e for e in (store.load(REJECT_LEDGER, digest) or {}).get("entries", []) if not superseded(store, digest, e)]
     if rejects:
         return dict(rejects[0])
     entries = (store.load(VERDICT_LEDGER, f"{digest}.{head}") or {}).get("entries", [])
-    entries = [e for e in entries if not e.get("scope") or e["scope"] == scope]
+    entries = [e for e in entries if (not e.get("scope") or e["scope"] == scope) and not superseded(store, digest, e)]
     return dict(max(enumerate(entries), key=lambda ie: (str(ie[1].get("at", "")), ie[0]))[1]) if entries else None
 
 
@@ -425,7 +453,9 @@ class Engine:
                     for_head = step.head(ctx) if step.head else ""
                     under_review = str(rest[0]) if rest and rest[0] else ""
                     rec = steps.get(step.name, {})
-                    if rec.get("status") == "done" and (rec.get("digest") == digest or frozen):
+                    # kept although its bytes changed only when a later external step already acted on the approval
+                    used = any(done(s.name) and s.external for s in pipeline.steps[i + 1:])
+                    if rec.get("status") == "done" and (rec.get("digest") == digest or used):
                         say(f"{tag} already approved: {rec.get('digest')}")
                         continue
                     if rec.get("status") == "done":
@@ -456,7 +486,7 @@ class Engine:
                     if approved != digest:
                         raise Refuse(f"--approved {opts.approved[:12]}... is not the digest of the bytes under review ({digest}). "
                                      "Changed bytes need a new verdict", cmd, USAGE)
-                    verdict = head_verdict(store, digest, for_head) if for_head else store.get_receipt("verdicts", digest)
+                    verdict = head_verdict(store, digest, for_head) if for_head else digest_verdict(store, digest)
                     if not verdict:
                         raise Refuse(f"no verdict is recorded for {digest}" + (f" at head {for_head[:12]}" if for_head else "") + ": the digest alone is not a review", record)
                     if verdict.get("verdict") != "approve":
@@ -491,7 +521,6 @@ class Engine:
                     detail = f"{detail} (adopted: already true)"
                 steps[step.name] = {"status": "done", "detail": detail, "at": stamp(self.p.clock.now()),
                                     "fingerprint": {k: subject.fingerprint.get(k) for k in step.binds}}
-                frozen = frozen or step.external
                 say(f"{tag} done: {detail}")
                 save()
             except Wait as wait:

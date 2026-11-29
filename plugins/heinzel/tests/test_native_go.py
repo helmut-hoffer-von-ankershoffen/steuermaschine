@@ -226,6 +226,36 @@ def test_candidate_main_and_queue_phases():
     assert "sm head sonar 13" in [sonar["next"], *sonar["also"]] or sonar["next"] == "sm head sonar 13"
 
 
+def test_green_release_pr_still_waits_for_review_or_merge():
+    branch = "release/v0.9.40"
+    snap = state(prs=[pr_row(959, branch=branch, head=HEAD, merge="BLOCKED")],
+                 runs=[run_row(1), run_row(9, branch=branch, sha=HEAD, event="pull_request")],
+                 release={"active": {"version": "0.9.40", "merge_route": "reviewed-release-queue"}})
+    d = rules.decide(snap, NOW)
+    assert d["kind"] == "candidate-running"
+    assert d["phase"] == "candidate v0.9.40 CI green; PR #959 awaits review or merge"
+    assert d["next"] == "sm why 0.9.40"
+
+
+def test_pending_tail_uses_positive_post_tag_evidence_and_leaves_next_cut_runnable():
+    tail = {"trains": [], "tails": [], "active_tail": "0.9.40"}
+    d = rules.decide(state(train=tail), NOW)
+    assert d["kind"] == "release-tail" and d["next"] == "sm why 0.9.40"
+    assert d["phase"] == "release v0.9.40 is past the tag; release tail pending"
+    assert rules.decide(state(train=tail, since_tag={"count": 3}), NOW)["kind"] == "cut-ready"
+    receipt = {"version": "0.9.40", "freeze_lifted_at": "2026-11-24T01:00:00Z"}
+    assert rules.decide(state(release={"active": receipt}), NOW)["kind"] == "release-tail"
+
+
+def test_green_branch_with_unreadable_merge_evidence_does_not_claim_tail():
+    branch = "release/v0.9.40"
+    snap = state(prs=rules.unknown("PR lookup failed"), train=rules.unknown("receipt unreadable"),
+                 runs=[run_row(9, branch=branch, event="pull_request")], release={"active": {"version": "0.9.40"}})
+    d = rules.decide(snap, NOW)
+    assert d["phase"] == "candidate v0.9.40 CI green; merge or tag not verified"
+    assert d["next"] == "sm why 0.9.40" and "prs: PR lookup failed" in d["unknown"]
+
+
 def test_an_unknown_probe_is_named_and_the_decision_is_made_on_the_rest():
     d = rules.decide(state(prs=rules.unknown("gh exited 1: rate limit")), NOW)
     assert d["unknown"] == ["prs: gh exited 1: rate limit"] and d["kind"] == "idle"
@@ -386,7 +416,7 @@ def test_an_alert_acknowledged_with_sm_alarm_ack_no_longer_leads_go():
 def test_go_items_for_the_core_frame_carry_phase_next_and_the_rest(tmp_path):
     rt = runtime_for(tmp_path, scripted(tmp_path))
     items = go_mod.go_items(rt.providers, rt.settings)
-    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release cut 0.9.40"
+    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release 0.9.40"  # the visible verb, as sm go prints it
 
 
 # ------------------------------------------------------------------ the rehearsal verdict: the store document first, the old file only without one
@@ -450,3 +480,48 @@ def test_active_probe_actual_paginated_provider_refuses_incomplete(tmp_path, fai
     assert not any("idle window open" in fact for fact in decision["facts"])
 
 
+
+
+# ------------------------------------------------------------------ cxjm: the core go frame gets the plugin's items
+def test_bare_sm_is_byte_for_byte_the_recorded_golden(tmp_path):
+    """The golden was recorded before the hookimpl (integrate/059-sm, 4f80586a) on this scripted world: registering
+    `sm_go_items` must not change what every agent reads first. Only the timing in the last line varies."""
+    import re
+
+    out = invoke(runtime_for(tmp_path, scripted(tmp_path)), [])
+    text = re.sub(r"\(\d+(\.\d+)?s, read-only\)", "(Ns, read-only)", out.stdout)
+    assert out.exit_code == 0 and text == (Path(__file__).parent / "fixtures" / "go" / "bare-sm.txt").read_text()
+
+
+def test_the_core_frame_collects_the_plugins_items_through_the_hook(tmp_path):
+    from steuermaschine import go as core_go
+
+    rt = runtime_for(tmp_path, scripted(tmp_path))
+    items = rt.plugin.go_items(rt.providers, rt.settings)
+    assert items and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate")
+    report = core_go.compute(rt.project, rt.providers.store, rt.plugin, rt.providers, rt.settings)
+    shown = [(report["phase"], report["next"]), *((i["phase"], i["next"]) for i in report["also"])]
+    assert (items[0].phase, items[0].next) in shown  # the alarm leads the frame for now: ALERT moves into go_report in step two
+    assert core_go.compute(rt.project, rt.providers.store, None, rt.providers, rt.settings)["phase"].startswith("idle")
+
+
+def test_step_two_the_core_frame_prints_the_plugins_alert_aside_and_state(tmp_path):
+    """cxjm step two: the plugin's ALERT, ASIDE, STATE and UNKNOWN lines reach the core frame through `sm_go_report`;
+    without the plugin the frame prints its own counts as before."""
+    from steuermaschine import go as core_go
+
+    rt = runtime_for(tmp_path, scripted(tmp_path))
+    report = core_go.compute(rt.project, rt.providers.store, rt.plugin, rt.providers, rt.settings)
+    lines = core_go.render(report)
+    golden = (Path(__file__).parent / "fixtures" / "go" / "bare-sm.txt").read_text().splitlines()
+    assert lines[0] == golden[0]  # the ALERT line, word for word
+    assert lines[:-1] == golden[:-1] and lines[-1] == "         (read-only)"  # the whole frame equals the golden but for the timing
+    assert [ln for ln in lines if ln.startswith("STATE")] == [golden[4]]
+    state = golden[4:-1]
+    assert lines[-1 - len(state):-1] == state  # every STATE line of the plugin, in order, before "(read-only)"
+    assert sum(1 for ln in lines if "STALL #801" in ln) == 1  # the alarm is printed once, as ALERT, not again as PHASE
+    from steuermaschine.models import GoReport
+
+    assert [ln[9:] for ln in state] == GoReport.model_validate(report).facts  # the frame's --format json stays typed
+    bare = core_go.render(core_go.compute(rt.project, rt.providers.store, None, rt.providers, rt.settings))
+    assert not any(ln.startswith("ALERT") for ln in bare) and bare[-2].startswith("STATE    project")

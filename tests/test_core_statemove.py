@@ -92,6 +92,38 @@ def test_one_problem_refuses_the_whole_pass_and_nothing_moves(world):
     assert statemove.problems(moves, back=True) == [f"{old / 'q.lock'} is a link to {old / 'elsewhere'}, not to {new / 'queue.lock'}"]
 
 
+def test_a_pass_that_stopped_between_the_hard_link_and_the_symbolic_link_resumes(world):
+    """Bead gamy: forward makes the new name a hard link first, then the old name a symbolic link. A pass that stopped in
+    between leaves one file under two names (the same inode): the next pass finishes it instead of refusing."""
+    old, new, moves = world
+    new.mkdir(parents=True)
+    os.link(old / "q.json", new / "queue.json")
+    assert statemove.problems(moves) == [] and statemove.problems(moves, back=True) == []
+    done = statemove.forward(moves, lambda _: None)
+    assert len(done) == 3 and (old / "q.json").is_symlink() and (new / "queue.json").read_text() == '{"items": [1]}'
+    assert statemove.pending(moves) == []
+
+
+def test_back_finishes_a_file_that_is_at_both_names(world):
+    old, new, moves = world
+    new.mkdir(parents=True)
+    os.link(old / "q.json", new / "queue.json")
+    done = statemove.back(moves, lambda _: None)
+    assert done == [f"moved file {new / 'queue.json'} -> {old / 'q.json'} (it was at both names)"]
+    assert not os.path.lexists(new / "queue.json") and (old / "q.json").read_text() == '{"items": [1]}' and not (old / "q.json").is_symlink()
+
+
+def test_a_copy_at_the_new_name_is_still_two_states(world):
+    old, new, moves = world
+    new.mkdir(parents=True)
+    (new / "queue.json").write_text('{"items": [1]}')  # same bytes, another inode: not a half-done move
+    with pytest.raises(MigrationError, match="both hold state"):
+        statemove.forward(moves, lambda _: None)
+    with pytest.raises(MigrationError, match="both hold state"):
+        statemove.back(moves, lambda _: None)
+    assert not (old / "q.json").is_symlink()
+
+
 def test_another_file_system_is_refused(world, monkeypatch):
     _old, new, moves = world
     real = os.stat
@@ -182,6 +214,22 @@ def test_the_command_checks_lists_moves_and_moves_back(world, monkeypatch, tmp_p
     keep.write_text(json.dumps({"moves": [{"old": str(old / "train")}]}))  # the target release knows the train's new name
     assert invoke(rt, ["self", "migrate-state", "--back", "--keep", str(keep)]).exit_code == 0
     assert not (old / "q.json").is_symlink() and (old / "train").is_symlink()
+
+
+def test_keep_takes_the_listing_object_or_a_list_of_its_moves_and_refuses_anything_else(world, tmp_path):
+    """31l2: the help said a JSON list while the code read an object with `moves`; a list crashed with a trace."""
+    old, _new, moves = world
+    rt, _project = runtime(moves, tmp_path)
+    assert invoke(rt, ["self", "migrate-state"]).exit_code == 0
+    keep = tmp_path / "keep.json"
+    keep.write_text(json.dumps([{"old": str(old / "train")}]))
+    assert invoke(rt, ["self", "migrate-state", "--back", "--keep", str(keep)]).exit_code == 0
+    assert not (old / "q.json").is_symlink() and (old / "train").is_symlink()
+    for text in ("not json", json.dumps({"moves": "x"}), json.dumps(["x"])):
+        keep.write_text(text)
+        done = invoke(rt, ["self", "migrate-state", "--back", "--keep", str(keep)])
+        assert done.exit_code == 2 and "--keep" in done.stderr and "Traceback" not in done.stdout + done.stderr, done.stderr
+    assert "a JSON list of such rows" in " ".join(invoke(rt, ["self", "migrate-state", "-h"]).stdout.split())
 
 
 def test_the_command_refuses_while_a_writer_runs_and_on_a_problem(world, tmp_path):
