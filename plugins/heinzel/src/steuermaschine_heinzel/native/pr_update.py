@@ -69,10 +69,14 @@ def main_clone(rt: Any, word: str) -> Path:
     from .briefs_lib.builder import BriefSettings, get
     from .coord_lib.base import optional_path, tracker_dir
 
-    clones: dict[str, str] = dict(get(rt.settings, "brief_clones"))
+    settings = rt.settings.of("heinzel") if hasattr(rt.settings, "of") else rt.settings  # the plugin's table
+    clones: dict[str, str] = dict(get(settings, "brief_clones"))
+    known = hzlib.queue_repos()
+    full = known.get(word, "")
+    word = next((w for w in clones if w == word or (full and known.get(w, "").lower() == full.lower())), word)  # `sm` or `steuermaschine`
     if word not in clones:
         raise Refuse(f"no main clone of {word or 'this repository'} is configured", "sm self config   (setting brief_clones), or pass --worktree PATH", code=2)
-    code = optional_path(rt.settings, "brief_code_dir", BriefSettings) or tracker_dir(rt.settings).parent
+    code = optional_path(settings, "brief_code_dir", BriefSettings) or tracker_dir(settings).parent
     return Path(code) / clones[word]
 
 
