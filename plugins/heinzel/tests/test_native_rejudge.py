@@ -351,3 +351,16 @@ def test_sonar_close_reports_the_closures_when_the_rejudge_breaks_and_exits_1(tm
     assert report.rejudge[0] == "re-judge: FAILED: KeyError: 'head'"
     text = invoke(rt, ["review", "sonar", "--pull-request", "803", "--issue", "K", "--apply"])
     assert text.exit_code == 1 and "re-judge: FAILED" in text.stdout
+
+
+def test_head_sonar_reads_another_repository_with_its_own_project_key_and_refuses_an_unlisted_one(tmp_path):
+    web = Web()
+    rt = runtime_for(tmp_path, FakeGh(), web, sonar_projects={"Example/Plugins": "example_plugins"})
+    out = invoke(rt, ["head", "sonar", "141", "--repo", "example/plugins"])
+    assert out.exit_code == 0 and out.stdout.startswith("SONAR    PR 141: gate OK"), out
+    assert web.asked and all("example_plugins" in url and PROJECT not in url for url in web.asked)
+    assert rejudge.sonar_project_of({"repo": REPO, "sonar_project": PROJECT}, REPO.upper()) == PROJECT  # the core repository by name
+    unlisted = invoke(rt, ["head", "sonar", "5", "--repo", "example/acme"])
+    assert unlisted.exit_code == 1 and "no Sonar project is configured for example/acme" in unlisted.stderr and "sonar_projects" in unlisted.stderr
+    with pytest.raises(rejudge.Refuse, match="`sonar_project` is empty"):
+        rejudge.sonar_project_of({"repo": REPO, "sonar_project": ""})
