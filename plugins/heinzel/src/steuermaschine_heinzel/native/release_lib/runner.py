@@ -1352,13 +1352,13 @@ def hosted_tail_owns(tag: str) -> bool:
     raise Stop(f"cannot tell whether Core's hosted release tail owns {tag} (contents API exit {code}); nothing dispatched")
 
 
-def hosted_tail_run(version: str) -> dict | None:
+def hosted_tail_run(version: str) -> dict[str, Any] | None:
     """The newest run of Core's hosted tail for exactly `version` (its run name: "Release tail vX.Y.Z")."""
     rows = [row for row in runs(CORE, HOSTED_TAIL) if row.get("displayTitle") == f"Release tail v{version}"]
     return max(rows, key=lambda row: str(row.get("createdAt") or "")) if rows else None
 
 
-def hosted_marker(tag: str) -> dict | None:
+def hosted_marker(tag: str) -> dict[str, Any] | None:
     """The acceptance.json the hosted tail wrote on the release, else None."""
     code, out = hzlib.gh("release", "download", tag, "-R", CORE, "-p", ACCEPTANCE_ASSET, "-O", "-")
     try:
@@ -2346,24 +2346,32 @@ def drop_candidate(version: str, reason: str, close_pr: bool, *, adopt_pr: int |
 
 def candidate_first_attempt_failed(head: str) -> int:
     """The one candidate CI run of `head`, when its first attempt completed as a failure; anything else refuses."""
+    from ..queue_lib import core_policy, release_candidate
+
     get = release_candidate_policy._api
     try:
-        policy = release_candidate_policy.core_policy.at_commit_api(get, head)
+        policy = core_policy.at_commit_api(get, head)
         data = get(f"{policy.workflow_runs}?head_sha={head}&per_page=100")
         rows = [row for row in data.get("workflow_runs", []) if row.get("head_sha") == head]
         if len(rows) != 1 or type(rows[0].get("id")) is not int:
             raise Stop(f"recut refused: {len(rows)} candidate runs on {head[:12]}, not exactly one")
         first = get(f"actions/runs/{rows[0]['id']}/attempts/1")
-    except release_candidate_policy.release_candidate.CandidateError as exc:
+    except release_candidate.CandidateError as exc:
         raise Stop(f"recut refused: the candidate run of {head[:12]} is unreadable: {exc}") from exc
     if first.get("status") != "completed" or first.get("conclusion") != "failure":
         raise Stop(f"recut refused: the first attempt of candidate run {rows[0]['id']} is {first.get('status')}/"
                    f"{first.get('conclusion')}, not a failure; nothing to recut")
-    return rows[0]["id"]
+    return int(rows[0]["id"])
+
+
+def git_run(work: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """One git command in the canonical release clone."""
+    done: subprocess.CompletedProcess[str] = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+    return done
 
 
 def git_ref(work: str, *args: str) -> str:
-    done = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+    done = git_run(work, *args)
     if done.returncode not in (0, 1, 2):
         raise Stop(f"recut refused: git {args[0]} failed in the canonical release clone")
     return done.stdout.strip() if done.returncode == 0 else ""
@@ -2421,10 +2429,10 @@ def recut_candidate(version: str, reason: str, intro: str, timeout: float, snaps
         raise Stop(f"recut: closing release PR #{number} failed after its reason comment; run the same command again")
     drop_candidate(version, f"recut: {reason}", True)
     on_branch = git_ref(work, "rev-parse", "--abbrev-ref", "HEAD") == branch
-    if on_branch and edge.run(["git", "-C", work, "switch", "-q", "main"], capture_output=True, text=True, check=False).returncode:
+    if on_branch and git_run(work, "switch", "-q", "main").returncode:
         raise Stop(f"recut: dropped, but the canonical clone cannot leave {branch}; switch it to main, delete {branch}, "
                    f"then sm release {version} --intro ...")
-    deleted = edge.run(["git", "-C", work, "update-ref", "-d", f"refs/heads/{branch}", head], capture_output=True, text=True, check=False)
+    deleted = git_run(work, "update-ref", "-d", f"refs/heads/{branch}", head)
     if deleted.returncode:
         raise Stop(f"recut: dropped, but the local {branch} moved off {head[:12]}; it is preserved for review")
     hzlib.say(f"ok   recut {tag}: PR #{number} closed, remote and local {branch} deleted at {head[:12]}; cutting again from main")

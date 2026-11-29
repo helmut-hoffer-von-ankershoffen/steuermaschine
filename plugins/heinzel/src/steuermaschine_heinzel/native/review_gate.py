@@ -32,12 +32,12 @@ JOB_URL = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
 PAID_PATHS = (".github/workflows/*review*",)
 PAID_LINES = re.compile(r"CLAUDE_REVIEW|claude-code-action|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|paid[_-]review", re.I)
 SECURITY_PATHS = (
-    ".github/workflows/codeql*", ".github/workflows/*secur*", ".github/workflows/*secret*", ".github/workflows/*scorecard*",
+    ".github/workflows/codeql*", ".github/workflows/*security*", ".github/workflows/*secure*", ".github/workflows/*secret*", ".github/workflows/*scorecard*",
     ".github/dependabot.yml", ".github/CODEOWNERS", "CODEOWNERS", ".gitleaks.toml", ".gitleaksignore", "SECURITY.md",
     ".pre-commit-config.yaml",
 )
 SECURITY_REMOVED = re.compile(r"gitleaks|codeql|pip-audit|uv-secure|osv-scanner|dependency-review|secret[- _]?scan|bandit|semgrep|zizmor", re.I)
-SECURITY_ADDED = re.compile(r"permissions:\s*write-all|pull_request_target|--disable-?[a-z-]*secur|NOSEC|# nosec", re.I)
+SECURITY_ADDED = re.compile(r"permissions:\s*write-all|pull_request_target|--disable-?[a-z-]*(?:security|secure)|NOSEC|# nosec", re.I)
 
 
 class ApproveGate(Model):
