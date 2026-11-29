@@ -23,7 +23,7 @@ from steuermaschine.native import native, runtime
 
 from .go import world
 from .go_lib import legacy, probes
-from .status_lib import gate, owner, prtable, table
+from .status_lib import gate, owner, prstats, prtable, table
 
 DEFAULT_REPOS = {"heinzel": "", "heinzel-plugins": "plugins ", "heinzel-acme": "acme "}
 
@@ -38,6 +38,7 @@ class StatusSettings(BaseModel):
     status_doc_cap_bytes: int = Field(16 * 1024, description="`sm status --write`: refuse growth past this size; archive older checkpoints and log lines. Existing excess may remain with a warning.")
     status_keep_checkpoints: int = Field(3, description="`sm status --write`: the newest checkpoints that stay in the tracking document.")
     status_pr_repos: list[str] = Field(default=prtable.DEFAULT_REPOS, description="Repositories of `sm status --prs` and the owner update (same owner as `repo`).")
+    status_stats_repos: list[str] | None = Field(None, description="Repositories of `sm status --stats`: NAME (same owner as `repo`) or OWNER/NAME. Unset: status_pr_repos.")
     status_decisions_file: Path | None = Field(None, description="The owner's open decisions, one per line (`- [ ] text`; `- [x]` is closed); `sm status --owner` lists the open ones.")
 
 
@@ -154,6 +155,28 @@ def collect_prs(w: probes.World) -> PrTable:
     return PrTable(rows=[r for rows, _ in got for r in rows], unknown=[why for _, why in got if why])
 
 
+def collect_stats(w: probes.World, repo: str | None = None) -> prstats.PrStats:
+    """`sm status --stats`: reads GitHub (one search document per page), the queue's state file and main's latest run. No lock."""
+    from . import why
+
+    owner_name = w.repo.split("/")[0]
+    names = [prstats.full_name(owner_name, r) for r in (w.settings.get("status_stats_repos") or w.settings.get("status_pr_repos") or prtable.DEFAULT_REPOS)]
+    if repo:
+        picked = [n for n in names if repo.lower() in (n.lower(), n.split("/")[-1].lower())]
+        if not picked:
+            raise Refuse(f"--repo {repo}: not one of {', '.join(n.split('/')[-1] for n in names)}", "sm status --stats", code=2)
+        names = picked
+    now = w.now()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        searched = pool.submit(prstats.fetch, w.gh, names, now)
+        runs = pool.submit(probes.main_runs, w, 1) if w.repo.lower() in {n.lower() for n in names} else None
+        nodes, whys = searched.result()
+        data = legacy.queue_state(w.state_dir)
+        main_ok = {w.repo.lower(): why.main_green(why.main_run(runs.result()), str(data.get("blocked") or ""))} if runs else {}
+    holds = (legacy.merge_frozen(w.state_dir), legacy.release_holds(w.state_dir))
+    return prstats.build(nodes, names, now, data, holds, main_ok, whys)
+
+
 def collect_owner(w: probes.World, since: str) -> owner.OwnerUpdate:
     from .tasks_lib import beads
 
@@ -239,7 +262,12 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "--prs: one table over gh of every repository (setting status_pr_repos): merge state, CI (the advisory review check and\n"
     "Focused runs never count), Sonar, unresolved review threads, age as a duration, author. Nothing is stored.\n"
     "--owner [--since 2h]: the owner update, rendered from reads only: releases since the time, pull requests per repository,\n"
-    "bead counts, main's CI, merges today against yesterday, and the open lines of the decisions file (status_decisions_file)."))
+    "bead counts, main's CI, merges today against yesterday, and the open lines of the decisions file (status_decisions_file).\n"
+    "--stats [--repo NAME]: pull request statistics over status_stats_repos (else status_pr_repos); the first line is `open PRs: N`.\n"
+    "Per repository: open, drafts, bots, age (<1d, 1-2d, 2-7d, >7d), CI (green, red, pending, none), mergeable, behind,\n"
+    "conflicting, queued; merged and closed unmerged in 24h and 7d. Then the median time open->merge over 7d and how many\n"
+    "merges of 7d have a red head CI now; WHY counts the first reason of `sm why PR` per open PR; then one line per open PR.\n"
+    "It reads one GitHub search per page, the queue's state file without its lock and main's latest run. Also `sm pr stats`."))
 def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the handoff document."),
            check: bool = typer.Option(False, "--check", help="Exit 1 when a pull request has no owner."),
            stale: bool = typer.Option(False, "--stale", help="Only the pull requests unchanged for more than six hours."),
@@ -247,7 +275,15 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            live: bool = typer.Option(False, "--live", help="With --write: also commit and push the handoff."),
            prs: bool = typer.Option(False, "--prs", help="One table of the open pull requests of every repository: state, CI, Sonar, unresolved threads, age, author."),
            owner_update: bool = typer.Option(False, "--owner", help="The 2-hourly owner update: releases, pull requests per repository, beads, main CI, merges, open decisions."),
-           since: str = typer.Option("2h", "--since", metavar="TIME", help="With --owner: releases since 2h, 90m, 1d or an ISO time with its zone.")) -> Status | PrTable | owner.OwnerUpdate:
+           since: str = typer.Option("2h", "--since", metavar="TIME", help="With --owner: releases since 2h, 90m, 1d or an ISO time with its zone."),
+           stats: bool = typer.Option(False, "--stats", help="Pull request statistics: open PRs by age, CI, merge state, queue and reason; merges and closes of 24h and 7d."),
+           repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME).")) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats:
+    if repo and not stats:
+        raise Refuse("--repo goes with --stats", "sm status --stats --repo NAME", code=2)
+    if stats and (prs or owner_update or write or md or check or stale):
+        raise Refuse("--stats is a view of its own; only --repo goes with it", "sm status --stats", code=2)
+    if stats:
+        return collect_stats(world(), repo)
     if live and not write:
         raise Refuse("--live goes with --write", "sm status --write --live", code=2)
     if prs and owner_update:
@@ -263,6 +299,15 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
         found.written = write_document(live, found)
         found.read_only = False
     return found
+
+
+@native("pr stats", help=H(
+    "Pull request statistics over every configured repository: the same as `sm status --stats`.",
+    "Use when you typed `sm pr stats`; the visible name is `sm status --stats`.",
+    "nothing (read-only).",
+    "sm status --stats", "sm why PR for one pull request"))
+def pr_stats(repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="Only this repository (NAME or OWNER/NAME).")) -> prstats.PrStats:
+    return collect_stats(world(), repo)
 
 
 BEGIN = "<!-- sm status --write: begin (generated; do not edit) -->"
