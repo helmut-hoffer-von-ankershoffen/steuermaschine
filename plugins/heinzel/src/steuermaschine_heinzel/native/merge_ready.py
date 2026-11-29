@@ -151,7 +151,9 @@ def check(d: dict[str, Any], pr: int, repo: str, research: Path | None, actions_
         bad.append("missing or invalid checked head")
     if d["state"] != "OPEN":
         bad.append("state " + d["state"])
-    if d["mergeStateStatus"] != "CLEAN":
+    if d["mergeStateStatus"] == "UNKNOWN":  # GitHub is still computing it: not a verdict on the PR (L2, 0.9.59)
+        bad.append("mergeState UNKNOWN: GitHub is still computing it; ask again in a minute")
+    elif d["mergeStateStatus"] != "CLEAN":
         bad.append("mergeState " + d["mergeStateStatus"])
     rolled = d.get("statusCheckRollup") or []
     if required is None:

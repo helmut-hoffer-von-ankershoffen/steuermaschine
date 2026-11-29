@@ -155,7 +155,10 @@ def load() -> dict:
             "batch": data.get("batch", {}), "red_batch": data.get("red_batch", {}), "main_failure": data.get("main_failure", {}), "progress_history": data.get("progress_history", []), "batch_proof": data.get("batch_proof", {}),
             "fix_forward_runs": data.get("fix_forward_runs", {}), "main_reruns": data.get("main_reruns", {}),
             "main_restored": data.get("main_restored", {}), "main_rerun_last": data.get("main_rerun_last", ""),
-            **({"main_proof": data["main_proof"]} if data.get("main_proof") else {})}  # the tick's main-proof attempt
+            **({"main_proof": data["main_proof"]} if data.get("main_proof") else {}),
+            **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
+            # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
+            **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {})}  # the tick's main-proof attempt
 
 
 def save(data: dict) -> None:
@@ -267,9 +270,12 @@ def assess(item: dict, merge) -> str:
     if item.get("reviewed_progress_main") and not any(c.get("name") == aggregate() and c.get("conclusion") == "SUCCESS" and c.get("status") == "COMPLETED" for c in rollup):
         return "wait"
     status = info.get("mergeStateStatus")
-    if status == "BEHIND" and repo != hzlib.CORE:
-        hzlib.gh("pr", "update-branch", number, "-R", repo)
-        log(f"{item['key']}: branch updated")
+    if status == "BEHIND" and repo != hzlib.CORE:  # never GitHub's update-branch: its merge commit subject is not ours (L3, 0.9.59)
+        word = next((w for w, r in hzlib.queue_repos().items() if w and r.lower() == repo.lower()), repo)
+        reason = f"behind main: update it with `sm pr update {number}" + (f" --repo {word}" if word else "") + "`, then ship the new head"
+        if item.get("wait_reason") != reason:
+            log(f"{item['key']}: {reason}")
+            update(item["key"], wait_reason=reason, waiting_since=item.get("waiting_since") or int(time.time()))
         return "wait"
     if status == "DIRTY":
         stuck_or_merged(item, "needs work", "merge conflicts")
@@ -919,6 +925,56 @@ def main_rerun_plan() -> tuple[str, str, dict]:
 
 
 FOCUSED_JOB = "Focused tests"  # Core's focused jobs (`Focused tests (python)`, ...) accept run attempt 1 only (CandidateError)
+
+
+FLAKY_ROUTE = ("a rerun restores merges only, never the first attempt a release needs; route: a fix PR for the flake "
+               "(ship it, then `sm queue add N --fixes-main`) gives main a fresh first-attempt run")
+
+
+def flaky_red_main() -> dict:
+    """L13 (0.9.59): {run, sha, attempt, jobs: {job: bead}} when main's newest completed push run is red ONLY by jobs the
+    KNOWN registry names with a bead that is open; {} otherwise (green, unknown jobs, a closed or unreadable bead)."""
+    rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", ci_workflow(), "--branch", "main", "-L", "10",
+                     "--json", "status,conclusion,databaseId,headSha,attempt,displayTitle", default=None)
+    if not isinstance(rows, list) or not rows or not all(valid_main_run(r) for r in rows):
+        return {}
+    rows, _ = main_lanes.split_runs(rows)
+    done = next((r for r in rows if r["status"] == "completed"), None)
+    if done is None or done["conclusion"] not in ("failure", "timed_out"):
+        return {}
+    attempt = int(done.get("attempt") or 1)
+    jobs = attempt_jobs(done["databaseId"], attempt)
+    if jobs is None or any(j.get("status") != "completed" for j in jobs):
+        return {}
+    failed, beads, _ = main_attempt_failures(done["databaseId"], done["headSha"], jobs)
+    if not failed or any(not beads.get(job) for job in failed):
+        return {}
+    for bead in set(beads.values()):
+        info = bead_info(str(bead))
+        if not info or str(info.get("status", "")).lower() in ("closed", "done", "tombstone"):
+            return {}
+    return {"run": done["databaseId"], "sha": done["headSha"], "attempt": attempt, "jobs": {job: beads[job] for job in failed}}
+
+
+def flaky_text(found: dict) -> str:
+    named = ", ".join(f"{job} (bead {str(bead).removeprefix('heinzel-management-')}, open)" for job, bead in found["jobs"].items())
+    return f"main run {found['run']} at {found['sha'][:8]} attempt {found['attempt']} is red only by known-flaky job(s) {named}; {FLAKY_ROUTE}"
+
+
+def record_flaky_main(now: float) -> None:
+    """The ALERT `main-flaky:RUN` for bare `sm` while main is red only by known flakes; the previous one is cleared."""
+    try:
+        found = flaky_red_main()
+        key = f"main-flaky:{found['run']}" if found else ""
+        before = load().get("main_flaky_alarm", "")
+        if before and before != key:
+            edge.clear_alarm(before)
+        if found:
+            edge.raise_alarm(key, "ALERT", flaky_text(found))
+        if before != key:
+            update(main_flaky_alarm=key)
+    except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
+        log(f"flaky-main alarm failed: {error!r}")
 
 
 def rerun_refusing_jobs(jobs: list[dict], beads: dict) -> list[str]:
@@ -1596,6 +1652,7 @@ def tick(now: float | None = None) -> None:
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
 
 
@@ -1922,7 +1979,7 @@ def pr_words(tokens: list[str]) -> list[list[str]]:
     out, held = [], []
     for token in tokens:
         parts = token.split()
-        if len(parts) == 1 and parts[0] in hzlib.SHORT and parts[0]:
+        if len(parts) == 1 and parts[0] in hzlib.queue_repos() and parts[0]:
             held = parts
             continue
         out.append(held + parts)
@@ -2227,7 +2284,9 @@ def item_waits(items: list[dict], now: float) -> list[str]:
     for item in items:
         if item.get("status") != "queued":
             continue
-        if item.get("waiting_since"):
+        if item.get("green_waiting_since") and (age := int((now - item["green_waiting_since"]) / 60)) > 15:
+            out.append(f"item {item['key']}: green checks and unmerged for {age} min: {item.get('detail') or 'no reason recorded'}")
+        elif item.get("waiting_since"):
             out.append(f"item {item['key']}: waiting {int((now - item['waiting_since']) / 60)} min: {item.get('wait_reason') or 'reason not recorded'}")
         elif item.get("ready_since"):
             age = int((now - item["ready_since"]) / 60)
@@ -2245,7 +2304,8 @@ def why() -> int:
     print(f"merge freeze: {'ON [' + freeze_holder() + ']' if frozen else 'off'}")
     if data["last_batch"]:
         age = int((time.time() - data["last_batch"]) / 60)
-        print(f"last batch {age} min ago" + ("" if age >= BATCH_SECONDS / 60 else " (cadence: one per 5 minutes)"))
+        # the retired serial train's batch: the loop arms auto-merge per PR and records no batch (L1, 0.9.59: read as a stall)
+        print(f"last batch of the retired serial train {age} min ago (not a stall: the loop arms each queued PR every tick)")
     runs = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", ci_workflow(), "--branch", "main", "-L", "5",
                      "--json", "status,conclusion,databaseId,headSha,attempt,createdAt") or []
     for r in runs[:5]:
@@ -2257,6 +2317,9 @@ def why() -> int:
     print("restored-by-rerun (merges only): " + (f"yes, run {restored['run']} attempt 2 green, KNOWN: {', '.join(restored['beads'])}" if restored else "no"))
     kind, text, _ = main_rerun_plan()
     print(f"main-rerun: {'would rerun ' + text if kind == 'rerun' else ('nothing to rerun: ' if kind == 'none' else 'refused: ') + text}")
+    flaky = flaky_red_main()
+    if flaky:
+        print(flaky_text(flaky))
     if data.get("blocked"):
         print(f"last tick waiting: {data['blocked']}")
     stalls = item_waits(data["items"], time.time())
@@ -2274,7 +2337,7 @@ def why() -> int:
         print(f"verdict: #{stale[0][0]} {stale[0][1]}")
         return 0
     if not queued:
-        reason = "nothing queued"
+        reason = "nothing queued" + (f"; main is red only by known flakes ({', '.join(flaky['jobs'])}): a fix PR for a fresh first attempt" if flaky else "")
     elif frozen:
         reason = "merge freeze holds all core PRs"
     elif data.get("blocked") == "merge freeze is on":

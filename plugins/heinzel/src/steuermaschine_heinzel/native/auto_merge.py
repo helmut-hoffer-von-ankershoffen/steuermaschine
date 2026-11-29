@@ -66,6 +66,8 @@ def eligible(row: prtable.PrRow) -> str:
     """"" when the table row passes every cheap rule, else the reason it does not (rows that merely wait are not reasons to act on)."""
     if row.state == "DRAFT":
         return "draft"
+    if row.state == "UNKNOWN":  # GitHub is still computing it: the next pass asks again, never a verdict (L2, 0.9.59)
+        return "merge state UNKNOWN: asked again next pass"
     if row.state not in READY_STATES:
         return f"merge state {row.state}"
     if row.ci != "ok":

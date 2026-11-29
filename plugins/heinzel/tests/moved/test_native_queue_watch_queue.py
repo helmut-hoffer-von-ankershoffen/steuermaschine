@@ -286,11 +286,13 @@ def test_behind_core_is_not_updated_and_review_is_ignored(queue, lib, monkeypatc
     assert queue.merges == [(lib.CORE, "393")]
 
 
-def test_behind_non_core_is_still_updated(queue, lib, monkeypatch):
+def test_behind_non_core_is_never_updated_by_github_and_names_sm_pr_update(queue, lib, monkeypatch):
+    """L3 (0.9.59): GitHub's update-branch merge commit tripped the private-term deny-list; the route is `sm pr update`."""
     add(queue, "plugins", "38")
     fake = setup(monkeypatch, lib, queue, [view(status="BEHIND")])
     queue.train_tick(now=10_000)
-    assert ("pr", "update-branch", "38", "-R", lib.PLUGINS) in fake.calls
+    assert not any(call[:2] == ("pr", "update-branch") for call in fake.calls)
+    assert "sm pr update 38 --repo plugins" in queue.load()["items"][-1]["wait_reason"]
     assert not queue.merges
 
 
