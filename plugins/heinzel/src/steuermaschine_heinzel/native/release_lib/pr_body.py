@@ -8,6 +8,7 @@ which holds the full notes and becomes the GitHub release notes.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 LIMIT = 65536  # characters GitHub accepts in a pull request body
 MARGIN = 1024  # headroom below the limit: GitHub counts some characters differently from Python
@@ -23,7 +24,7 @@ def changelog_url(repository: str, tag: str) -> str:
 def summary(notes: str, repository: str, tag: str) -> str:
     """The intro (text before the first section), each section with its entry count, and the CHANGELOG.md link."""
     intro: list[str] = []
-    sections: list[list] = []
+    sections: list[list[Any]] = []
     for line in notes.splitlines():
         found = SECTION.match(line)
         if found:

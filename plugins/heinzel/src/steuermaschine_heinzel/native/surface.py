@@ -18,7 +18,7 @@ SURFACE = Surface(
         ("", "where things stand, and the ONE next command (NEXT) with its flags"),
         ("check [WORKTREE]", "the cheap checks of a change, before it goes out: READY, or every failure with its fix"),
         ("ship WORKTREE|PR", "push the change, open its pull request and queue it for merge (--live); --wait to see the merge"),
-        ("review next|verdict|sonar PR", "what waits for an independent review; record a verdict; close reviewed Sonar findings"),
+        ("review next|verdict|sonar|approve-gate PR", "what waits for an independent review; record a verdict; close reviewed Sonar findings; approve a routine gate change"),
         ("release [VERSION]", "release a version in GitHub Actions and watch it (the Mini follows by itself); `release plugin NAME`"),
         ("why [SUBJECT]", "why something does not move: a PR number, a version, a run id, `main`, a branch, a bead"),
         ("status", "every open pull request with its action and owner; --write: the hourly update (--live: push it)"),
@@ -30,7 +30,7 @@ SURFACE = Surface(
     ),
     visible=(
         "check", "ship", "why", "status", "note",
-        "review", "review next", "review verdict", "review sonar",
+        "review", "review next", "review verdict", "review sonar", "review approve-gate",
         "release", "release plugin", "release drive",
         "work", "work add", "work list", "work show", "work note", "work done", "work brief", "work refill", "work sweep",
         "work set", "work triage", "work confirm", "work verify", "work lint", "work schema", "work backfill", "work stats",
