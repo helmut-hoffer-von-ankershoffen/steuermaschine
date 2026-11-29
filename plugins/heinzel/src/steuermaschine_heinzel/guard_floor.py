@@ -13,6 +13,10 @@ The floor is:
 - never dispatch a workflow on a PR head SHA where the command line shows it (`dispatch_refusal`): `gh workflow run
   --ref/-r` or a `ref=` / `sha=` field of `gh workflow run` or of `gh api .../dispatches`, whose value is a hex SHA, a
   pull ref, or names a PR head (`headRefOid`, `$HEAD_SHA`, ...);
+- never create a bead with raw bd (`bead_refusal`): `bd create|new|q|create-form` and `bd todo add` bypass the bead
+  schema; `sm work add` files it complete. Nor remove a bead's size, severity or phase label without
+  adding another of the same group in the same command line (`bd update --remove-label`, `bd label remove`). Reads
+  and every other bd write stay allowed;
 - no new admission or release write step (`sm head prepare|apply|admit|validate`, `sm release admit|resume`) while
   bin/promote is switching the live sm (`switch_refusal`): promote writes PENDING with its pid before it waits for the
   running steps to end, and removes it after the switch. A file whose pid is gone, or was reused by a process that
@@ -38,6 +42,10 @@ MAKE_PR_BLOCKED = ("Blocked: never `make pr` on this machine; run focused tests 
 DISPATCH_BLOCKED = "Blocked: never dispatch a workflow on a PR head SHA; dispatch on a branch, or use the sm command that validates a head."
 STASH_BLOCKED = ("Blocked: no git stash; its stack is shared by every worktree of the repository, so another agent can pop your work. "
                  "Commit the work in progress on your own branch instead, with a conventional subject, and continue from that commit.")
+BEAD_BLOCKED = ("Blocked: no raw `bd {verb}`; it bypasses the bead schema. File the bead with `sm work add TITLE ...` (every field; "
+                "`sm work add -h` shows them and lists every missing one at once).")
+BEAD_LABEL_BLOCKED = ("Blocked: removing {label} leaves the bead without its {group} label (the bead schema requires one). Change it with "
+                      "`sm work set ID {example}`, which swaps the label in one step.")
 SWITCH_BLOCKED = ("Blocked: bin/promote is switching the live sm (pid {pid}); no new admission or release step starts until it is done. "
                   "Wait a few minutes and run the same command again.")
 
@@ -69,6 +77,10 @@ SEGMENT = re.compile(r"&&|\|\||[;|&\n()`]|\$\(")
 
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}  # git options with a separate value
 STASH_READS = {"list", "show"}
+
+BD_CREATES = {"create", "new", "q", "create-form"}
+BD_VALUE_OPTIONS = {"--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"}
+REQUIRED_GROUPS = {"size:": ("size", "+size:s"), "sev:": ("severity", "+sev:minor"), "phase:": ("phase", "phase=clarified")}
 
 SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 PR_HEAD = re.compile(r"refs/pull/|(^|/)pull/\d+/(head|merge)|headRefOid|head_?sha|head\.sha|\bheadsha\b|\$\{?[A-Za-z_]*sha[A-Za-z_]*\}?", re.I)
@@ -156,6 +168,41 @@ def stash_refusal(command: str) -> str | None:
                 j += 2 if words[j] in GIT_VALUE_OPTIONS else 1
             if j < len(words) and words[j] == "stash" and (words[j + 1] if j + 1 < len(words) else "") not in STASH_READS:
                 return STASH_BLOCKED
+    return None
+
+
+def bd_verbs(words: list[str], i: int) -> list[str]:
+    """The subcommand words of a bd call whose program is words[i], global options (and their values) skipped."""
+    j = i + 1
+    while j < len(words) and words[j].startswith("-"):
+        j += 2 if words[j] in BD_VALUE_OPTIONS else 1
+    return words[j:]
+
+
+def bead_refusal(command: str) -> str | None:
+    calls = [rest for words in segments(command) for i in programs(words) if base(words[i]) == "bd"
+             for rest in [bd_verbs(words, i)] if rest and not {"-h", "--help", "--dry-run"} & set(rest)]
+    for rest in calls:
+        if rest[0] in BD_CREATES:
+            return BEAD_BLOCKED.format(verb=rest[0])
+        if rest[:2] == ["todo", "add"]:
+            return BEAD_BLOCKED.format(verb="todo add")
+    removed, added = [], set()
+    for rest in calls:
+        if rest[:2] == ["label", "remove"]:
+            removed += rest[3:4]
+        elif rest[:2] == ["label", "add"]:
+            added.update(rest[3:4])
+        elif rest[0] == "update":
+            for k, word in enumerate(rest[:-1]):
+                if word == "--remove-label":
+                    removed += rest[k + 1].split(",")
+                elif word in ("--add-label", "--set-labels"):
+                    added.update(rest[k + 1].split(","))
+    for label in removed:
+        for prefix, (group, example) in REQUIRED_GROUPS.items():
+            if label.startswith(prefix) and not any(x.startswith(prefix) for x in added):
+                return BEAD_LABEL_BLOCKED.format(label=label, group=group, example=example)
     return None
 
 
@@ -251,7 +298,7 @@ def switch_refusal(command: str) -> str | None:
     return SWITCH_BLOCKED.format(pid=pid) if pid is not None else None
 
 
-RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, dispatch_refusal, switch_refusal)
+RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, dispatch_refusal, bead_refusal, switch_refusal)
 
 
 def refusal(command: str) -> str | None:

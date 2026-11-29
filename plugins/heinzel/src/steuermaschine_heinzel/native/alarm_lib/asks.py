@@ -28,6 +28,8 @@ class AskAlarmSettings(BaseModel):
 
     alarm_ask_labels: list[str] = Field(["owner-ask", "heinzel-issues"], description="Bead labels whose open beads raise the one combined ask alarm "
                                         "(the owner's asks, in-app reports).")
+    alarm_lint_since: str = Field("2026-11-29", description="Beads created on or after this date (YYYY-MM-DD) that fail the bead schema raise one ALERT "
+                                  "each on the queue tick, after `sm work lint --fix` repaired the mechanical ones.")
 
 
 def read_beads(commands: Any, settings: Any, labels: list[str]) -> list[dict[str, Any]]:

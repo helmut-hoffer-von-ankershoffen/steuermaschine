@@ -15,6 +15,14 @@ Implementation notes (where the code differs from or adds to the design below)
 - The cut-over is `limits.cutover` in the vocabulary file.
 - `sm work stats [--by FIELD] [--release X] [--json]` counts open and closed beads, the open ones by priority, phase,
   kind, severity, size, repo, area (top 10), tags and target, and the lint errors, from one `bd list --all`.
+- Lint and stats judge the same beads: every bead that is not closed, pinned ones included (plain `bd list` leaves
+  pinned beads out, so both read `bd list --all`). A pinned bead keeps any phase, like a deferred one.
+- The agent command guard (`sm-guard`, the Bash hook's floor) refuses a raw `bd create`, `bd new`, `bd q`,
+  `bd create-form` and `bd todo add` and names `sm work add`; it also refuses removing a size, severity or phase label
+  without adding another of its group in the same command line. Reads and other bd writes pass.
+- The net for what still slips through: every queue tick runs `sm work lint --errors --since DATE --fix` (setting
+  `alarm_lint_since`, default 2026-11-29) when bd's `.beads/last-touched` changed, and records one ALERT `lint:ID` per
+  bead still failing, with its fix command (`alarm_lib/beadlint.py`).
 
 
 Changelog

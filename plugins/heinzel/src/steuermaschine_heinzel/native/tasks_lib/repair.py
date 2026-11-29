@@ -315,7 +315,7 @@ def fix(row: dict[str, Any], v: Vocab) -> Patch:
     if kind and row.get("issue_type") != v.kinds[kind]["type"]:
         p.patch.type = v.kinds[kind]["type"]
     phase = schema.phase_of(row)
-    if phase in v.phases and row.get("status") not in (v.phases[phase], "deferred", "closed") and not (row.get("status") == "blocked" and v.phases[phase] == "open"):
+    if phase in v.phases and row.get("status") not in (v.phases[phase], *schema.PARKED, "closed") and not (row.get("status") == "blocked" and v.phases[phase] == "open"):
         p.patch.status = v.phases[phase]
     for label in p.labels:
         if m := DUE.fullmatch(label):

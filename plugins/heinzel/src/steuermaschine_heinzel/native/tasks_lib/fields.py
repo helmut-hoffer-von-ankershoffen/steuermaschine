@@ -39,6 +39,11 @@ class Who:
         return f"{self.by}/{self.agent}" if self.by else ""
 
 
+def in_scope(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The beads `sm work lint` and `sm work stats` judge: not closed. Pinned, deferred and blocked beads count."""
+    return [r for r in rows if r.get("status") != "closed"]
+
+
 def who(by: str = "", agent: str = "", env: dict[str, str] | None = None, tty: bool | None = None) -> Who:
     if env is None:
         from ...environment import Host
@@ -104,8 +109,18 @@ class Schema:
             return f"main@{sha}" if sha else ""
         return given or self.releases().newest() or ""
 
+    def everything(self) -> list[dict[str, Any]]:
+        """Every bead, closed ones included, from one `bd list --all` (plain `bd list` leaves out pinned beads)."""
+        out = self.t.run("bd", "list", "--all", "--json", "--limit", "0")
+        try:
+            found = json.loads(out)
+        except ValueError:
+            raise Refuse("the tracker's bead list is not JSON", "sm work list all") from None
+        return [r for r in (found if isinstance(found, list) else found.get("issues", [])) if isinstance(r, dict)]
+
     def rows(self) -> list[dict[str, Any]]:
-        return self.t.jl(None, strict=True)
+        """The beads lint and stats judge: every bead that is not closed, pinned ones included (one scope for both)."""
+        return in_scope(self.everything())
 
     def fresh(self, bead: str) -> dict[str, Any]:
         full = self.t.exact(bead)
@@ -634,15 +649,10 @@ def stats(s: Schema, by: str = "", release: str = "", as_json: bool = False) -> 
     if by and by not in BREAKDOWNS:
         raise Refuse(f"--by is one of {', '.join(BREAKDOWNS)}", "sm work stats --by phase", code=USAGE)
     v, now = s.v, s.t.clock.now()
-    out = s.t.run("bd", "list", "--all", "--json", "--limit", "0")
-    try:
-        found = json.loads(out)
-    except ValueError:
-        raise Refuse("the tracker's bead list is not JSON", "sm work list all") from None
-    rows = [r for r in (found if isinstance(found, list) else found.get("issues", [])) if isinstance(r, dict)]
+    rows = s.everything()
     if release:
         rows = [r for r in rows if schema.metadata(r).get("target") == release]
-    opened = [r for r in rows if r.get("status") != "closed"]
+    opened = in_scope(rows)
     closed = [r for r in rows if r.get("status") == "closed"]
     day = time.localtime(now)
     midnight = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))

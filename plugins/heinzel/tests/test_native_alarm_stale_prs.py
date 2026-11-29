@@ -103,10 +103,11 @@ def test_the_tick_reads_the_stale_alarm_after_the_merges_with_a_short_timeout(mo
     order = []
     monkeypatch.setattr(queue_daemon, "_main_rerun", lambda auto: None)
     monkeypatch.setattr(queue_daemon, "record_asks", lambda now: order.append("asks"))
+    monkeypatch.setattr(queue_daemon, "record_beadlint", lambda now: order.append("beadlint"))
     monkeypatch.setattr(queue_daemon, "record_stale", lambda now: order.append("stale"))
     from steuermaschine_heinzel.native.queue_lib import auto_arm
 
     monkeypatch.setattr(auto_arm, "tick", lambda module: order.append("merges"))
     queue_daemon.tick(NOW)
-    assert order == ["asks", "merges", "stale"]
+    assert order == ["asks", "beadlint", "merges", "stale"]
     assert queue_daemon.STALE_TIMEOUT <= 10

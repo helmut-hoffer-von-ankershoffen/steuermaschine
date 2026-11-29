@@ -162,3 +162,35 @@ def test_the_switch_file_holds_when_ps_cannot_run_or_answers_nonsense(tmp_path, 
     monkeypatch.setattr(subprocess, "run", broken)
     assert floor.switch_pending() == os.getpid()  # fail closed
     assert floor._elapsed_seconds("") is None and floor._elapsed_seconds("x-01:02") is None and floor._elapsed_seconds("1-00:00:01") == 86401.0
+
+
+BD = "b" + "d"  # spelled apart: the hook reads the command lines that write this file
+
+
+@pytest.mark.parametrize(("command", "verb"), [
+    (f"{BD} create 'Logo is cut off' -p 1", "create"), (f"{BD} --db /x/.beads new 'A title here'", "new"), (f"cd /r && {BD} q 'Quick one'", "q"),
+    (f"{BD} create-form", "create-form"), (f"{BD} todo add 'Something'", "todo add"), (f"env BEADS_DIR=/x {BD} -C /r create t", "create"),
+    (f"zsh -c '{BD} create t'", "create"),
+])
+def test_the_bead_rule_refuses_every_raw_bd_creation_and_names_sm_work_add(command, verb):
+    why = floor.refusal(command)
+    assert why == floor.BEAD_BLOCKED.format(verb=verb) and "sm work add" in why
+
+
+@pytest.mark.parametrize("command", [
+    f"{BD} list --json", f"{BD} show abc", f"{BD} create --help", f"{BD} create t --dry-run", f"{BD} close abc --reason done",
+    f"{BD} update abc --append-notes x", f"{BD} comments add abc '{BD} create is refused'", f"grep '{BD} create' notes.md", "sm work add 'A title here'",
+    f"{BD} label remove abc ui", f"{BD} todo", f"{BD} update abc --remove-label size:s --add-label size:m",
+    f"{BD} label remove abc phase:idea && {BD} label add abc phase:clarified",
+])
+def test_the_bead_rule_allows_reads_other_writes_and_label_swaps(command):
+    assert floor.bead_refusal(command) is None
+
+
+@pytest.mark.parametrize(("command", "label"), [
+    (f"{BD} update abc --remove-label size:s", "size:s"), (f"{BD} update abc --remove-label ui,sev:major", "sev:major"),
+    (f"{BD} label remove abc phase:idea", "phase:idea"),
+])
+def test_the_bead_rule_refuses_removing_a_required_label_without_a_replacement(command, label):
+    why = floor.refusal(command)
+    assert why and label in why and "sm work set" in why
