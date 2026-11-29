@@ -33,6 +33,7 @@ import functools
 import json
 import re
 import shlex
+import shutil
 import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
@@ -430,14 +431,48 @@ def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str, *, 
             c.passed_docs_guards.add(tuple(argv))
 
 
+PREK_PIN = re.compile(r'^PREK="([^"]+)"\s*$', re.M)  # the prek a prek-generated git hook calls first
+GIT_HOOKS = ("pre-commit", "pre-push", "commit-msg")
+
+
+def resolvable(pin: str) -> bool:
+    """A prek pin a hook can run: an existing file, or a bare command name found on PATH."""
+    if "/" not in pin:
+        return shutil.which(pin) is not None
+    return Path(pin).is_file()
+
+
+def stale_hooks(c: Ctx) -> list[str]:
+    """The git hooks of the worktree (core.hooksPath, else the shared hooks directory) whose pinned prek is gone, as when
+    the worktree whose virtual environment held it was deleted. Unreadable hooks are not judged here."""
+    rc, out = c.git("rev-parse", "--path-format=absolute", "--git-path", "hooks")
+    if rc or not out.strip():
+        return []
+    where = Path(out.strip().splitlines()[0])
+    stale = []
+    for name in GIT_HOOKS:
+        try:
+            text = (where if where.is_absolute() else c.wt / where).joinpath(name).read_text()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if any(not resolvable(pin) for pin in PREK_PIN.findall(text)):
+            stale.append(name)
+    return stale
+
+
 def step_hook(c: Ctx) -> Step:
     """Core's hook must answer: it alone knows the web steps, the document steps and the early guards of the changed
-    paths. A hook that is missing, fails or says something else leaves them unknown, and unknown is not green."""
+    paths. A hook that is missing, fails or says something else leaves them unknown, and unknown is not green. The git
+    hooks of every worktree must call a prek that exists (bead mgis)."""
     s = Step("hook")
+    if stale := stale_hooks(c):
+        s.fail(f"the git hook(s) {', '.join(stale)} call a prek that no longer exists (the environment that held it was deleted)",
+               "reinstall the hooks from the main checkout against a prek that stays (`uv tool install prek`); never skip them")
     if c.plan.hook:
         return s.fail(f"{c.plan.hook}: the web steps, the document steps and the early guards of this head are unknown",
                       f"run `uv run python {head.HOOK_SCRIPT} --help` in the worktree and fix the cause; without the hook's answer no receipt is written")
-    s.detail = f"{head.HOOK_SCRIPT} answered: {len(c.plan.web_files)} web file(s), {len(c.plan.docs_files)} document(s), {len(c.plan.guards)} early guard command(s)"
+    if s.status != FAIL:
+        s.detail = f"{head.HOOK_SCRIPT} answered: {len(c.plan.web_files)} web file(s), {len(c.plan.docs_files)} document(s), {len(c.plan.guards)} early guard command(s)"
     return s
 
 
