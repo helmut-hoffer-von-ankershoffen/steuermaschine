@@ -113,7 +113,8 @@ def test_the_dispatch_records_its_run_id_and_the_head_the_run_took(rel):
     assert data["plugin-heinzel-google-0.9.4_dispatch"]["sha"] == MOVED
     assert data["plugin-heinzel-google-0.9.4_dispatch"]["inputs"] == {"plugin": "heinzel-google", "publish": "true", "registry": "pypi"}
     [post] = rel.fake.dispatched()
-    assert "inputs[plugin]=heinzel-google" in post and "return_run_details=true" in post
+    assert "inputs[plugin]=heinzel-google" in post and "X-GitHub-Api-Version: 2026-03-10" in post
+    assert "return_run_details=true" not in post  # API version 2026-03-10 drops it and names the run by itself
     assert rel.said[-1] == f"RELEASED heinzel-google 0.9.4, verified on PyPI (run {GOOGLE}, heinzel-google/v0.9.4)"
 
 
