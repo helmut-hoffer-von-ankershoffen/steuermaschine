@@ -131,6 +131,33 @@ def quarantine_lane(jobs: list[dict[str, Any]], run_id: object, head: str, polic
     return [job for job in jobs if job.get("name") not in names]
 
 
+BROWSER_JOURNEY = "Browser journey (Xvfb)"
+"""Core's hosted Xvfb browser journey (scripts/release_candidate.py, bead 9h8l): a non-blocking candidate lane."""
+
+
+def browser_journey_lane(jobs: list[dict[str, Any]], run_id: object, head: str) -> list[dict[str, Any]]:
+    """Check Core's non-blocking browser journey job and return the others for the exact inventory.
+
+    Mirrors Core's own `browser_journey_lane`: absent from a workflow that predates it; otherwise at most one job, on
+    this run's first attempt and exact head, completed with any conclusion. It never blocks the candidate.
+
+    Raises:
+        CandidateError: The journey ran twice, was rerun or belongs to another run or head.
+    """
+    found = [job for job in jobs if job.get("name") == BROWSER_JOURNEY]
+    require(len(found) <= 1, "duplicated browser journey job")
+    for job in found:
+        require(
+            job.get("run_id") == run_id
+            and job.get("run_attempt") == 1
+            and job.get("head_sha") == head
+            and job.get("status") == "completed"
+            and job.get("conclusion") in {"success", "failure", "skipped", "cancelled"},
+            "browser journey job changed or reran",
+        )
+    return [job for job in jobs if job.get("name") != BROWSER_JOURNEY]
+
+
 def job_inventory(get: Callable[[str], Any], run_id: int) -> list[dict[str, Any]]:
     """Exhaust the immutable first-attempt job pages and refuse inconsistent totals or duplicate IDs.
 
@@ -238,6 +265,7 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
             "dispatch source differs from the exact release head",
         )
     jobs = quarantine_lane(jobs, run["id"], expected_head, policy)
+    jobs = browser_journey_lane(jobs, run["id"], expected_head)
     inventory = policy.expected_jobs(event)
     require(
         len(jobs) == len(inventory) and {job.get("name") for job in jobs} == set(inventory),
