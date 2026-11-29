@@ -47,7 +47,8 @@ def test_the_recorded_pr_is_explained_line_for_line_as_the_old_tool_did(tmp_path
     assert out.exit_code == 0 and out.stdout.splitlines() == [legacy.sweep(line, ROWS) for line in old], out
     assert out.stdout.splitlines()[-1] == "  WHY: not in the queue: sm queue add 797"
     assert {tuple(argv[:3]) for argv in commands.calls} == {("gh", "pr", "view"), ("gh", "api", f"repos/{REPO}/commits/5e409527037b01f4fd7ad525bbfc13a39f37b7ae/check-runs"),
-                                                             ("gh", "api", f"repos/{REPO}/rules/branches/main"), ("gh", "run", "list")}
+                                                             ("gh", "api", f"repos/{REPO}/rules/branches/main"), ("gh", "run", "list"),
+                                                             ("git", "remote", "get-url")}  # which repository the checkout is
 
 
 def test_a_pr_without_the_required_checks_names_them_like_the_old_tool(tmp_path):
@@ -141,3 +142,28 @@ def test_a_provider_class_needs_affirmative_evidence():
 def test_one_blocker_prints_no_blocker_list(tmp_path):
     _, rt = runtime_for(tmp_path, (FIXTURES / "pr-797-view.json").read_text(), (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
     assert not [line for line in invoke(rt, ["why", "797"]).stdout.splitlines() if "blocker:" in line]
+
+
+PLUGINS = "helmut-hoffer-von-ankershoffen/heinzel-plugins"
+
+
+def _repos_read(commands):
+    return [argv[argv.index("-R") + 1] for argv in commands.calls if argv[:3] == ["gh", "pr", "view"]]
+
+
+def test_a_bare_number_in_a_plugins_checkout_is_that_repositorys_pr(tmp_path):
+    view = (FIXTURES / "pr-797-view.json").read_text()
+    commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
+    commands.on(["git", "remote", "get-url"], Result(0, f"https://github.com/{PLUGINS}.git\n"))
+    out = invoke(rt, ["why", "141"])
+    assert out.exit_code == 0, out
+    assert _repos_read(commands) and set(_repos_read(commands)) == {PLUGINS}
+
+
+def test_a_repository_word_and_a_number_name_that_repositorys_pr_from_anywhere(tmp_path):
+    view = (FIXTURES / "pr-797-view.json").read_text()
+    commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
+    out = invoke(rt, ["why", "plugins", "#141"])
+    assert out.exit_code == 0 and set(_repos_read(commands)) == {PLUGINS}, out
+    bad = invoke(rt, ["why", "nope", "141"])
+    assert bad.exit_code == 2 and "two words name a PR of another repository" in bad.stderr
