@@ -2420,10 +2420,10 @@ def recut_candidate(version: str, reason: str, intro: str, timeout: float, snaps
     if hzlib.gh("pr", "close", str(number), "-R", CORE)[0] != 0:
         raise Stop(f"recut: closing release PR #{number} failed after its reason comment; run the same command again")
     drop_candidate(version, f"recut: {reason}", True)
-    if git_ref(work, "rev-parse", "--abbrev-ref", "HEAD") == branch:
-        if edge.run(["git", "-C", work, "switch", "-q", "main"], capture_output=True, text=True, check=False).returncode:
-            raise Stop(f"recut: dropped, but the canonical clone cannot leave {branch}; switch it to main, delete {branch}, "
-                       f"then sm release {version} --intro ...")
+    on_branch = git_ref(work, "rev-parse", "--abbrev-ref", "HEAD") == branch
+    if on_branch and edge.run(["git", "-C", work, "switch", "-q", "main"], capture_output=True, text=True, check=False).returncode:
+        raise Stop(f"recut: dropped, but the canonical clone cannot leave {branch}; switch it to main, delete {branch}, "
+                   f"then sm release {version} --intro ...")
     deleted = edge.run(["git", "-C", work, "update-ref", "-d", f"refs/heads/{branch}", head], capture_output=True, text=True, check=False)
     if deleted.returncode:
         raise Stop(f"recut: dropped, but the local {branch} moved off {head[:12]}; it is preserved for review")
