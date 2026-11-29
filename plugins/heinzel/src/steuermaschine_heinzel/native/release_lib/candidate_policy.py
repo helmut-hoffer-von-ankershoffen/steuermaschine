@@ -162,6 +162,12 @@ def _jobs(get, run_id: int, attempt: int) -> list[dict]:
     return data["jobs"]
 
 
+def known_beads(tags: str, job: str) -> set[str]:
+    """The beads of `JOB=KNOWN(a, b)` in a classifier's tags, exactly: a bead is a member, never a prefix of one."""
+    found = re.search(rf"(?:^|[\s,]){re.escape(job)}=KNOWN\(([^)]*)\)", str(tags))
+    return {word for word in re.split(r"[\s,]+", found.group(1)) if word} if found else set()
+
+
 def waived_view(get, head: str, waiver: dict, classify, event: str | None = None, *, aggregate: str, runs: str) -> tuple:
     """Check the waiver against live evidence, then return a reader that shows attempt 1 with only the waived jobs
     replaced by their passing attempt-2 outcome, plus the record for the receipt. Refuses anything else."""
@@ -197,7 +203,7 @@ def waived_view(get, head: str, waiver: dict, classify, event: str | None = None
         _require(type(rerun.get("runner_id")) is int and rerun["runner_id"] > 0 and rerun.get("steps"),
                  f"the waived job {name}'s rerun never ran on a runner")
     verdict, tags = classify(run_id, 1)
-    _require(verdict == "known" and all(f"{name}=KNOWN({bead}" in tags for name in jobs),
+    _require(verdict == "known" and all(bead in known_beads(tags, name) for name in jobs),
              f"attempt 1 is not an in-date KNOWN failure of bead {bead} for every waived job ({verdict}: {tags})")
     run_view = first | {"conclusion": "success"}
     patched = {name: by_name[name]["conclusion"] for name in failed}

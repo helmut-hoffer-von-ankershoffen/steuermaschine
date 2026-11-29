@@ -311,3 +311,14 @@ def test_the_candidate_reader_compares_no_source_checksum(monkeypatch):
     monkeypatch.setattr(release_candidate, "validate", lambda *_: {"source_boundary": "passed"})
     expected = release_candidate.ExpectedCandidate(99, 17, HEAD, TREE)
     assert release_candidate.verify(get, lambda _: buffer.getvalue(), expected, kit.policy(commit=HEAD)) == {"source_boundary": "passed"}
+
+
+def test_a_waiver_bead_must_be_a_member_of_the_known_tag_never_a_prefix():
+    """Review of #107: `KNOWN(wz` matched `KNOWN(wzd)`; the bead list of the tag is parsed and matched exactly."""
+    prefix = lambda run, attempt: ("known", f"{JOB}=KNOWN(wzd) via 1 failing test(s)")  # noqa: E731
+    with pytest.raises(release_candidate.CandidateError, match="every waived job"):
+        policy.waived_view(_world(), HEAD, WAIVER | {"bead": "wz"}, prefix, aggregate="CI OK", runs=RUNS)
+    several = lambda run, attempt: ("known", f"{JOB}=KNOWN(0bb, wz) via 1 failing test(s)")  # noqa: E731
+    _, record = policy.waived_view(_world(), HEAD, WAIVER | {"bead": "wz"}, several, aggregate="CI OK", runs=RUNS)
+    assert record["bead"] == "wz"
+    assert policy.known_beads(f"{E2E}=KNOWN(a), {JOB}=KNOWN(b,c)", JOB) == {"b", "c"} and policy.known_beads("x", JOB) == set()
