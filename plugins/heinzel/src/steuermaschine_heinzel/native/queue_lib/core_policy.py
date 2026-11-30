@@ -36,13 +36,15 @@ MAX_PATH = 1024  # bytes of one path, UTF-8
 EVENTS = ("pull_request", "workflow_dispatch")
 KEYS = frozenset((
     "policy", "repository", "workflow", "recorder", "aggregate", "expected_jobs", "quarantine", "test_jobs",
-    "lanes", "required_contexts", "focused_job", "not_ci", "judge_workflow", "gate_checks",
+    "lanes", "required_contexts", "focused_job", "not_ci", "judge_workflow", "gate_checks", "nonblocking_jobs",
 ))
-OPTIONAL_KEYS = frozenset(("lanes", "focused_job", "gate_checks", "judge_workflow"))  # Core's focused-plan and merge-gate parts: a policy may drop them
+OPTIONAL_KEYS = frozenset(("lanes", "focused_job", "gate_checks", "judge_workflow", "nonblocking_jobs"))  # Core's focused-plan and merge-gate parts: a policy may drop them
 GATE_ROLES = frozenset(("coverage", "sonar"))  # what each check the merge-gate workflow posts judges
 QUARANTINE_KEYS = frozenset(("registry", "plan", "runs", "idle"))
 LANE_KEYS = frozenset(("runner", "python", "kind"))
 NOT_CI_KEYS = frozenset(("except", "match"))
+LEGACY_NONBLOCKING = frozenset(("Browser journey (Xvfb)",))
+"""The non-blocking candidate jobs of a Core commit whose policy predates `nonblocking_jobs` (sm #117, Core 0.9.59)."""
 SHA = re.compile(r"[0-9a-f]{40}")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -91,6 +93,7 @@ class Policy:
     gate_checks: dict[str, str]  # role (coverage, sonar) -> the check's name; {} when the policy has no merge-gate checks
     not_ci: tuple[str, ...]
     ci_except: frozenset[str]
+    nonblocking: frozenset[str] = LEGACY_NONBLOCKING  # candidate jobs that run but never block; Core's nonblocking_jobs
 
     def expected_jobs(self, event: str) -> dict[str, str]:
         """The complete candidate inventory of `event`: job name -> its required conclusion."""
@@ -233,8 +236,14 @@ def parse(raw: bytes, commit: str) -> Policy:
     ci_except = frozenset(_names(raw_not_ci["except"], "not-CI exceptions", empty=True))
     require(all(repo_path(p) and not set(p) & set("[*?") for p in ci_except),
             "release policy not-CI exception is not a literal repository path")
+    nonblocking = LEGACY_NONBLOCKING
+    if "nonblocking_jobs" in data:
+        nonblocking = frozenset(_names(data["nonblocking_jobs"], "non-blocking jobs", empty=True))
+    require(not nonblocking & {name for job in jobs.values() for name in job}, "release policy non-blocking job in inventory")
+    require(not nonblocking & lane_names, "release policy non-blocking job is a quarantine lane job")
+    require(not nonblocking & contexts, "release policy non-blocking job is a required context")
     return Policy(commit, repository, workflow, recorder, judge, aggregate, jobs, quarantine, test_jobs, lanes, contexts,
-                  focused, dict(gates), not_ci, ci_except)
+                  focused, dict(gates), not_ci, ci_except, nonblocking)
 
 
 def at_commit_api(get: Callable[[str], Any], commit: str) -> Policy:

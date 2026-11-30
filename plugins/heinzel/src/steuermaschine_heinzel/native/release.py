@@ -193,7 +193,11 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "VERSION is X.Y.Z, `patch` (the unfinished release, else the next patch) or `migrate-legacy`.\n"
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
     "It also runs `sm release ios VERSION`: a TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish.\n"
-    "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity.\n"
+    "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut.\n"
+    "--recut --reason R: for an unpublished, untagged candidate whose first attempt failed: verifies the PR head and the\n"
+    "remote and local release branches equal the recorded head, comments R and closes the PR, deletes both branches at\n"
+    "that head and cuts again from main's gated tip (the old PR's intro unless --intro). Refuses when anything differs\n"
+    "or a tag, GitHub release or PyPI release exists.\n"
     "The candidate gate needs the candidate's first attempt green: never rerun a failed candidate job to pass it.\n"
     "A failed compose run is replaced once by a fresh compose (same inputs) when plugins main moved past it and a plugin\n"
     "version changed since is on PyPI; the receipt keeps the failed run under compose_replaced. Otherwise it stops."))
@@ -206,10 +210,12 @@ def release_resume(
     wait_previous: int | None = typer.Option(None, "--wait-previous", metavar="MINUTES", help="Minutes to wait for the previous release's verdict (default --timeout)."),
     candidate_gate: bool = typer.Option(False, "--candidate-gate", help="Train path only: main may be unfinished or red by KNOWN failures; the candidate stays the gate."),
     refresh: bool = typer.Option(False, "--refresh", help="Tag-on-green-main only: after a refused candidate and its fix, cut the refresh commit at the same version."),
+    recut: bool = typer.Option(False, "--recut", help="Drop the unpublished, untagged candidate whose first attempt failed (PR, remote and local branch verified at "
+                               "its recorded head), then cut again from main's gated tip; needs --reason."),
     pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns."),
     prepare_only: bool = typer.Option(False, "--prepare-only", help="Resume the paused hold and PR readiness only, then exit."),
     absorb: bool = typer.Option(False, "--absorb", help="Record that the next release absorbs this finished NOT ACCEPTED release; needs --reason."),
-    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release: the written reason."),
+    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release or --recut: the written reason."),
     acceptance_ref: str | None = typer.Option(None, "--acceptance-ref", metavar="REF", help="An explicit corrected acceptance harness ref (main)."),
     replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Preserve and replace this exact completed rejected acceptance attempt."),
     replace_reason: str | None = typer.Option(None, "--replace-reason", help="Written infra-only reason; needed when the rejected run was rerun after its bound attempt."),
@@ -236,7 +242,7 @@ def release_resume(
                                              ("migrate-legacy", version == "migrate-legacy")) if on), "resume")
     if reviewed_queue:
         argv.append("--reviewed-queue")
-    argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--pause", pause),
+    argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--recut", recut), ("--pause", pause),
                                    ("--prepare-only", prepare_only), ("--reject-release", reject_release)) if on]
     for flag, value in (("--intro", intro or None), ("--timeout", timeout), ("--wait-previous", wait_previous), ("--reason", reason), ("--acceptance-ref", acceptance_ref),
                         ("--replace-acceptance-run", replace_acceptance_run), ("--replace-reason", replace_reason), ("--waive-job", waive_job), ("--owner-quote", owner_quote),

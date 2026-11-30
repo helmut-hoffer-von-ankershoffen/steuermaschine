@@ -59,6 +59,8 @@ class World:
             return 0, MAIN_COMMIT
         if a[0] == "api" and a[1].endswith("commits/v0.9.12"):
             return 0, TAG_COMMIT
+        if a[0] == "api" and "/contents/.github/workflows/release-tail.yml?ref=" in a[1]:
+            return 1, NOT_FOUND  # a Core before its hosted tail: the driver runs PyPI, compose and acceptance itself
         if a[0] == "api" and "/contents/.github/workflows/pypi.yml?ref=" in a[1]:
             return 0, (Path(__file__).parent / "fixtures/pypi-legacy.yml").read_text()
         if a[0] == "api" and "/contents/.github/workflows/acceptance.yml?ref=" in a[1]:
