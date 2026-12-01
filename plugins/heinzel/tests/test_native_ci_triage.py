@@ -315,6 +315,7 @@ def ready(tmp_path, data, *args, actions: str | None = ""):
 
 def test_go_and_refusals(tmp_path):
     for kw, word in [({}, None), ({"mergeStateStatus": "BEHIND"}, "mergeState"),
+                     ({"mergeStateStatus": "UNKNOWN"}, "still computing it; ask again"),
                      ({"files": [{"path": ".github/workflows/ci.yml"}]}, "ci.yml"),
                      ({"comments": []}, "verdict"),
                      ({"headRefOid": ""}, "checked head"),

@@ -30,6 +30,7 @@ def test_the_cheap_rules_name_what_is_missing():
     assert area.eligible(row(ci="FAIL 1")) == "CI FAIL 1" and area.eligible(row(ci="running 3")) == "CI running 3"
     assert area.eligible(row(sonar="FAIL")) == "Sonar FAIL" and "2 unresolved" in area.eligible(row(threads=2))
     assert area.eligible(row(state="BEHIND")) == ""
+    assert area.eligible(row(state="UNKNOWN")) == "merge state UNKNOWN: asked again next pass"  # L2: never a verdict
 
 
 @pytest.mark.parametrize("name", ["heinzel", "heinzel-plugins", "steuermaschine"])

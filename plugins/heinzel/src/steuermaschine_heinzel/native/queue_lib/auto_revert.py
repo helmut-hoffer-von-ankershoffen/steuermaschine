@@ -7,8 +7,9 @@ One check per queue tick (`auto_arm.tick`):
    main TURNED red on exactly that commit. Main red before it: no revert (the commit is not proven to be the cause).
 2. Every failing job of that attempt is classified against the known-failure registry, as `sm queue main-rerun` does.
    All KNOWN: a flake; the main rerun handles it. One UNKNOWN job: the merge is the cause.
-3. The commit is a squash merge of a PR (`subject (#N)`), not a release commit (release/* head or a `release` subject)
-   and not itself a revert. Anything else: an alarm only.
+3. The commit is a squash merge of a PR (`subject (#N)`), not a release or integration commit (a release/* or
+   integrate/* head, a `release`, `chore(release)` or `feat: integrate` subject) and not itself a revert. Anything
+   else: an ALERT naming the failing jobs, never a revert (the 0.9.59 integration PR #1009 was reverted after a flake).
 4. One revert PR per merge, idempotent by branch name `revert/pr-N`: a blob-less shallow clone in a temporary directory,
    `git revert --no-commit`, one commit authored and committed as the owner's noreply identity (never the reverted
    PR's author), a plain push of the new branch (never a force), `gh pr create`, and then the same rules as any PR: the
@@ -28,7 +29,8 @@ from typing import Any
 from . import edge, hzlib, main_lanes
 
 SQUASH = re.compile(r"^(?P<title>.+) \(#(?P<pr>\d+)\)$")
-RELEASE = re.compile(r"^(release|chore\(release\)|revert)\b", re.IGNORECASE)
+RELEASE = re.compile(r"^(release\b|revert\b|chore\(release\)|feat(\([^)]*\))?!?: integrate\b)", re.IGNORECASE)
+NEVER_HEADS = ("release/", "integrate/")  # a release or integration PR carries the whole train: never reverted by the tool
 OWNER_NAME = hzlib.OWNER
 OWNER_EMAIL = f"1826050+{hzlib.OWNER}@users.noreply.github.com"
 RED = ("failure", "timed_out")
@@ -80,12 +82,14 @@ def merge_of(sha: str) -> dict[str, Any]:
     if not found:
         return {"why": f"commit {sha[:8]} is not the squash merge of a PR ({subject[:60]!r})"}
     if RELEASE.match(subject):
-        return {"why": f"commit {sha[:8]} is a release or revert commit: never reverted by the tool"}
+        return {"why": f"commit {sha[:8]} is a release, integration or revert commit: never reverted by the tool"}
     pull = hzlib.ghj("pr", "view", found["pr"], "-R", hzlib.CORE, "--json", "headRefName,mergeCommit", default=None)
     if not isinstance(pull, dict) or str((pull.get("mergeCommit") or {}).get("oid") or "") != sha:
         return {"why": f"PR #{found['pr']} cannot be read, or its merge commit is not {sha[:8]}"}
-    if str(pull.get("headRefName", "")).startswith("release/"):
-        return {"why": f"PR #{found['pr']} is a release PR: never reverted by the tool"}
+    head = str(pull.get("headRefName", ""))
+    if head.startswith(NEVER_HEADS):
+        kind = "a release" if head.startswith("release/") else "an integration"
+        return {"why": f"PR #{found['pr']} is {kind} PR ({head}): never reverted by the tool"}
     return {"pr": found["pr"], "title": found["title"]}
 
 

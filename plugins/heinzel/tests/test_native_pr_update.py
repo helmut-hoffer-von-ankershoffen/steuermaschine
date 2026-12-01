@@ -1,0 +1,169 @@
+"""`sm pr update N` (L3, 0.9.59): origin/main merged locally with a clean subject and pushed through the hooks, never
+GitHub's update-branch, whose merge commit tripped the private-term deny-list on sm #109 and #110."""
+
+import pytest
+from test_native_queue_commands import gh, nothing_real, rt  # noqa: F401 - fixtures
+
+from steuermaschine.protocols import Result
+from steuermaschine.testing import invoke
+
+SM = "helmut-hoffer-von-ankershoffen/steuermaschine"
+HEAD = "a" * 40
+MERGE = "b" * 40
+WT = "/work/sm-109"
+OPEN = {"state": "OPEN", "headRefName": "fix/x", "headRefOid": HEAD, "isCrossRepository": False}
+
+
+@pytest.fixture
+def git(gh):  # noqa: F811
+    gh.on("pr view 109", OPEN)
+    gh.on("rev-parse --abbrev-ref HEAD", "fix/x\n").on("status --porcelain", "").on("fetch --quiet origin main fix/x", "")
+    gh.on("rev-parse HEAD", HEAD + "\n", MERGE + "\n")
+    gh.on("merge-base --is-ancestor origin/main HEAD", Result(1, "", ""))
+    gh.on("merge --no-ff -m chore: merge origin/main origin/main", "")
+    gh.on("push origin HEAD:refs/heads/fix/x", "")
+    return gh
+
+
+def test_it_merges_origin_main_with_the_clean_subject_and_pushes_through_the_run_lock(rt, git):  # noqa: F811
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0, out
+    calls = [" ".join(c) for c in git.calls]
+    assert f"git -C {WT} merge --no-ff -m chore: merge origin/main origin/main" in calls
+    push = next(c for c in git.calls if "push" in c)
+    assert push[-5:] == ["-C", WT, "push", "origin", "HEAD:refs/heads/fix/x"] and "gate" in push and "run" in push
+    assert not any(w in push for w in ("--force", "-f", "--no-verify", "--force-with-lease"))
+    assert not any("update-branch" in c for c in calls) and any(f"-R {SM}" in c for c in calls)
+    assert "chore: merge origin/main" in out.stdout and "pushed" in out.stdout
+
+
+def test_no_push_stops_after_the_local_commit(rt, git):  # noqa: F811
+    out = invoke(rt, ["pr", "update", "109", "--repo", SM, "--worktree", WT, "--no-push"])
+    assert out.exit_code == 0 and not any("push" in c for c in git.calls) and "not pushed" in out.stdout
+
+
+def test_a_branch_that_contains_main_is_left_alone(rt, git):  # noqa: F811
+    git.on("merge-base --is-ancestor origin/main HEAD", "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0 and "nothing to do" in out.stdout
+    assert not any("merge" in c and "--no-ff" in c for c in git.calls) and not any("push" in c for c in git.calls)
+
+
+def test_a_conflict_aborts_the_merge_names_the_files_and_pushes_nothing(rt, git):  # noqa: F811
+    git.on("merge --no-ff -m chore: merge origin/main origin/main", Result(1, "", "CONFLICT"))
+    git.on("diff --name-only --diff-filter=U", "src/a.py\n").on("merge --abort", "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "src/a.py" in out.stderr and "nothing was pushed" in out.stderr
+    assert any(c[-2:] == ["merge", "--abort"] for c in git.calls) and not any("push" in c for c in git.calls)
+
+
+@pytest.mark.parametrize(("needle", "answer", "message"), [
+    ("rev-parse --abbrev-ref HEAD", "main\n", "not the PR's branch"),
+    ("status --porcelain", " M x.py\n", "uncommitted changes"),
+    ("pr view 109", {**OPEN, "state": "MERGED"}, "is merged"),
+    ("pr view 109", {**OPEN, "isCrossRepository": True}, "fork"),
+    ("rev-parse --abbrev-ref HEAD", Result(128, "", "fatal: not a git repository"), "is not a git worktree"),
+])
+def test_it_refuses_what_it_must_not_touch(rt, git, needle, answer, message):  # noqa: F811
+    git.on(needle, answer)
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code in (1, 2) and message in out.stderr, out
+    assert not any("push" in c for c in git.calls)
+
+
+def test_local_commits_the_pr_lacks_are_refused(rt, git):  # noqa: F811
+    git.on("rev-parse HEAD", "c" * 40 + "\n").on("merge-base --is-ancestor " + "c" * 40, Result(1, "", ""))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "has commits the PR head" in out.stderr and not any("push" in c for c in git.calls)
+
+
+def test_an_unknown_repository_word_is_a_usage_error(rt):  # noqa: F811
+    assert invoke(rt, ["pr", "update", "109", "--repo", "nope"]).exit_code == 2
+
+
+CLONE = "/code/steuermaschine"
+
+
+def test_without_worktree_it_uses_the_worktree_that_has_the_branch(rt, git):  # noqa: F811
+    rt.settings.of("heinzel")["brief_code_dir"] = "/code"
+    git.on(f"-C {CLONE} worktree list --porcelain", f"worktree {CLONE}\nHEAD {'0' * 40}\nbranch refs/heads/main\n\nworktree /code/sm-x\nHEAD {HEAD}\nbranch refs/heads/fix/x\n")
+    out = invoke(rt, ["pr", "update", "109", "--repo", SM])
+    assert out.exit_code == 0, out
+    assert any(c[:3] == ["git", "-C", "/code/sm-x"] and "merge" in c for c in git.calls)
+
+
+@pytest.mark.parametrize(("local", "argv"), [
+    (Result(1, "", ""), ["worktree", "add", "-b", "fix/x", "/code/steuermaschine-update-109", "origin/fix/x"]),
+    (Result(0, "x", ""), ["worktree", "add", "/code/steuermaschine-update-109", "fix/x"]),
+])
+def test_without_a_worktree_of_the_branch_one_is_added_beside_the_clone(rt, git, local, argv):  # noqa: F811
+    rt.settings.of("heinzel")["brief_code_dir"] = "/code"
+    git.on(f"-C {CLONE} worktree list --porcelain", f"worktree {CLONE}\nbranch refs/heads/main\n")
+    git.on(f"-C {CLONE} fetch --quiet origin fix/x", "").on(f"-C {CLONE} rev-parse --verify --quiet refs/heads/fix/x", local)
+    git.on(f"-C {CLONE} worktree add", "")
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm"]).exit_code == 0
+    assert ["git", "-C", CLONE, *argv] in git.calls
+
+
+@pytest.mark.parametrize(("needle", "answer", "message"), [
+    (f"-C {CLONE} worktree list --porcelain", Result(1, "", "boom"), "cannot list the worktrees"),
+    (f"-C {CLONE} fetch --quiet origin fix/x", Result(1, "", "gone"), "cannot fetch origin/fix/x"),
+    (f"-C {CLONE} worktree add", Result(1, "", "exists"), "cannot add a worktree"),
+])
+def test_worktree_discovery_failures_refuse(rt, git, needle, answer, message):  # noqa: F811
+    rt.settings.of("heinzel")["brief_code_dir"] = "/code"
+    git.on(f"-C {CLONE} worktree list --porcelain", f"worktree {CLONE}\nbranch refs/heads/main\n")
+    git.on(f"-C {CLONE} fetch --quiet origin fix/x", "").on(f"-C {CLONE} rev-parse --verify --quiet refs/heads/fix/x", Result(1, "", ""))
+    git.on(f"-C {CLONE} worktree add", "").on(needle, answer)
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm"])
+    assert out.exit_code == 1 and message in out.stderr, out
+
+
+def test_the_clone_is_found_under_any_word_of_the_repository(rt, git):  # noqa: F811
+    """The live setting names the sm clone `steuermaschine`, not `sm`."""
+    rt.settings.of("heinzel")["brief_code_dir"] = "/code"
+    rt.settings.of("heinzel")["brief_clones"] = {"core": "heinzel", "steuermaschine": "steuermaschine"}
+    git.on(f"-C {CLONE} worktree list --porcelain", "worktree /code/sm-x\nbranch refs/heads/fix/x\n")
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm"]).exit_code == 0
+
+
+def test_a_repository_without_a_clone_names_the_setting(rt, git):  # noqa: F811
+    rt.settings.of("heinzel")["brief_clones"] = {"core": "heinzel"}
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm"])
+    assert out.exit_code == 2 and "brief_clones" in out.stderr
+
+
+@pytest.mark.parametrize(("answer", "message"), [
+    (Result(1, "", "gh: Not Found"), "cannot read"),
+    ({**OPEN, "headRefOid": "x"}, "cannot be read"),
+])
+def test_an_unreadable_pr_refuses(rt, git, answer, message):  # noqa: F811
+    git.on("pr view 109", answer)
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and message in out.stderr
+
+
+def test_a_local_branch_behind_the_pr_head_is_fast_forwarded_first(rt, git):  # noqa: F811
+    old = "c" * 40
+    git.on("rev-parse HEAD", old + "\n", MERGE + "\n").on(f"merge-base --is-ancestor {old} {HEAD}", "").on(f"merge --ff-only --quiet {HEAD}", "")
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT]).exit_code == 0
+    assert ["git", "-C", WT, "merge", "--ff-only", "--quiet", HEAD] in git.calls
+
+
+def test_a_refused_push_keeps_the_commit_and_says_so(rt, git):  # noqa: F811
+    git.on("push origin HEAD:refs/heads/fix/x", Result(1, "", "pre-push: private term"))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "was refused" in out.stderr and "private term" in out.stderr
+
+
+def test_a_merge_a_hook_refuses_without_conflicts_is_aborted(rt, git):  # noqa: F811
+    git.on("merge --no-ff -m chore: merge origin/main origin/main", Result(1, "", "commit-msg: refused"))
+    git.on("diff --name-only --diff-filter=U", "").on("merge --abort", "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "a hook refused it?" in out.stderr and "commit-msg: refused" in out.stderr
+
+
+def test_core_is_the_default_repository(rt, git):  # noqa: F811
+    git.on("pr view 109", OPEN)
+    assert invoke(rt, ["pr", "update", "109", "--worktree", WT]).exit_code == 0
+    assert any("-R helmut-hoffer-von-ankershoffen/heinzel" in " ".join(c) and "pr" in c for c in git.calls)

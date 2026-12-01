@@ -121,7 +121,7 @@ def test_assess_failures_and_merge_states(monkeypatch):
     updated = []
     monkeypatch.setattr(hzlib, "gh", lambda *a: updated.append(a) or (0, ""))
     view(monkeypatch, mergeStateStatus="BEHIND")
-    assert qd.assess(item("3", repo=hzlib.PLUGINS), Merge()) == "wait" and updated
+    assert qd.assess(item("3", repo=hzlib.PLUGINS), Merge()) == "wait" and not updated  # never GitHub's update-branch (L3)
     assert qd.assess(item(), Merge()) == "ready"
     view(monkeypatch, mergeStateStatus="DIRTY")
     assert qd.assess(item(), Merge()) == "done"

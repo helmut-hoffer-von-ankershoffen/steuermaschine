@@ -24,11 +24,23 @@ Core arming except a PR that fixes main (fixes_main, fix-forward, or a reviewed 
 An incident, verified release hold, or uncertain hold state freezes every repository.
 An open release/* PR also holds Core. The reviewed release's exact candidate
 uses an immediate protected squash after rechecking its evidence.
+
+The pre-candidate fix lane (L1, 0.9.59): the release takes its hold before its gate reads main; when main is red the
+gate stops and the hold stays, so the fixes that main needs for the candidate could not merge (#1012 and #1013 waited
+from 13:46 until merged by hand). The owner rule is "scope freezes when the candidate starts": while the release's own
+hold is the only freeze, its receipt shows no candidate yet (no release PR, candidate CI, tag or later step), no
+release/* PR is open and main is red, a PR that fixes main (the same set the red-main hold admits) is armed.
+Every other PR stays held.
+
+A queued PR whose checks are all green and that is still not merged after GREEN_WAIT_SECONDS raises an ALERT
+`queue-green:KEY` naming what holds it and the route (`sm queue why`); it clears when the PR merges or leaves the queue.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -38,6 +50,10 @@ from ..release_lib import exact_queue
 from . import hzlib
 
 ARMED = "auto-merge armed"
+GREEN_WAIT_SECONDS = 15 * 60
+GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
+PRE_CANDIDATE_KEYS = {"version", "freeze_token", "finished", "hold_events", "merge_route"}
+PLUGIN_KEY = re.compile(r"plugin-heinzel-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+\.[0-9]+\.[0-9]+")
 HELD = "merge freeze: auto-merge off until it lifts"
 SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -56,6 +72,70 @@ def freeze_without_candidate(repo: str) -> str:
     if hzlib.merge_frozen():
         return "merge freeze is on"
     return release_pr_open() if repo.lower() == hzlib.CORE.lower() else ""
+
+
+def pre_candidate_release() -> str:
+    """The version of the release whose own hold is the only freeze while its candidate has not started, else ''.
+    Anything unreadable, unknown or later in the receipt is '' (the hold holds)."""
+    from ... import state as statedir
+
+    if hzlib.freeze_scope() != "release":
+        return ""
+    try:
+        data = json.loads(statedir.path("release.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict) or not isinstance(data.get("version"), str) or data.get("finished", False) is not False:
+        return ""
+    if any(key not in PRE_CANDIDATE_KEYS and not PLUGIN_KEY.fullmatch(key) for key in data):
+        return ""
+    return data["version"]
+
+
+def fixes_main(q: Any, item: dict[str, Any]) -> bool:
+    return bool(q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]))
+
+
+def hold_reason(q: Any, item: dict[str, Any]) -> str:
+    """`freeze_without_candidate`, except the pre-candidate fix lane (module doc): a Core PR that fixes a red main is
+    not held by a release hold whose candidate has not started."""
+    why = freeze_without_candidate(item["repo"])
+    if why != "merge freeze is on" or item["repo"].lower() != hzlib.CORE.lower():
+        return why
+    if not pre_candidate_release() or release_pr_open() or q.main_state() != "red" or not fixes_main(q, item):
+        return why
+    return ""
+
+
+def green_checks(info: dict[str, Any]) -> bool:
+    """Every latest check of the PR completed green (and there is one)."""
+    rollup = hzlib.latest_checks(info.get("statusCheckRollup") or [])
+    return bool(rollup) and all((c.get("conclusion") or c.get("state") or "").upper() in GREEN
+                                and (c.get("status") or "COMPLETED").upper() == "COMPLETED" for c in rollup)
+
+
+def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: float) -> None:
+    """Raise `queue-green:KEY` when a queued PR has been green and unmerged longer than GREEN_WAIT_SECONDS (L1)."""
+    key = f"queue-green:{item['key']}"
+    row = next((i for i in q.load()["items"] if i["key"] == item["key"]), None)
+    if row is None or row.get("status") != "queued" or not isinstance(info, dict) or info.get("state") != "OPEN" or not green_checks(info):
+        if row is not None and row.get("green_waiting_since"):
+            q.update(item["key"], green_waiting_since=None)
+        q.edge.clear_alarm(key)
+        return
+    since = row.get("green_waiting_since")
+    if not since:
+        q.update(item["key"], green_waiting_since=int(now))
+        return
+    minutes = int((now - since) / 60)
+    if now - since <= GREEN_WAIT_SECONDS:
+        return
+    detail = str(row.get("detail") or "no reason recorded")
+    holder = f" [{q.freeze_holder()}]" if detail == HELD else ""
+    number = item["pr"] if item["repo"].lower() == hzlib.CORE.lower() else item["key"].replace("#", "")
+    text = (f"queued PR {item['key']} has green checks and is not merged after {minutes} min: {detail}{holder}; "
+            f"see sm queue why and sm why {number}")
+    q.edge.raise_alarm(key, "ALERT", text)
 
 
 def arm(repo: str, number: str, head: str) -> tuple[bool, str]:
@@ -154,8 +234,8 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
     return reason, bool(reason) and ("required checks not green" in reason or "cannot" in reason)
 
 
-def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]]) -> None:
-    """One queued entry through the rules above; `q` is the queue module (state, log, records)."""
+def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[str, Any] | None = None) -> None:
+    """One queued entry through the rules above; `q` is the queue module (state, log, records). SEEN gets the PR as read."""
     if not q.deps_met(item, items):
         return
     pinned = item.get("reviewed_head") or item.get("guarded_head") or ""
@@ -166,6 +246,8 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]]) -> None:
     if not isinstance(info, dict) or not info.get("state"):
         q.log(f"{item['key']}: the PR cannot be read; the next tick reads it again")
         return
+    if seen is not None:
+        seen["info"] = info
     if info["state"] == "MERGED":
         if not q.record_reviewed_main_fix(item, info):
             q.log(f"{item['key']}: merged fix cannot be bound to its reviewed head and squash commit; the red pin stays")
@@ -191,7 +273,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]]) -> None:
     candidate = None
     try:
         candidate = exact_queue.queue_candidate(item)
-        why = "" if candidate else freeze_without_candidate(item["repo"])
+        why = "" if candidate else hold_reason(q, item)
         if candidate and armed:
             why = "reviewed releases require an immediate merge; disabling deferred auto-merge"
     except (Refuse, OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
@@ -303,7 +385,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]]) -> None:
             q.update(item["key"], detail=f"not armed: #{others[0]} is armed; one Core PR at a time")
             return
     done, error = arm(item["repo"], item["pr"], pinned)
-    late = freeze_without_candidate(item["repo"]) if done else ""
+    late = hold_reason(q, item) if done else ""
     if late:
         # the freeze started between the check above and the arm, possibly after the cut's disarm_all: undo it now
         if disarm(item["repo"], item["pr"]):
@@ -353,10 +435,15 @@ def tick(q: Any) -> None:
     """Every queued entry once, then the auto-revert of a red Core main. A failure of one never stops the others."""
     items = q.load()["items"]
     for item in [i for i in items if i["status"] == "queued"]:
+        seen: dict[str, Any] = {}
         try:
-            one(q, item, items)
+            one(q, item, items, seen)
         except Exception as error:  # noqa: BLE001 - one unreadable PR must not stop the others
             q.log(f"{item['key']}: arm failed: {error!r}")
+        try:
+            watch_green(q, item, seen.get("info"), time.time())
+        except Exception as error:  # noqa: BLE001 - the alarm is extra; it never stops the arms
+            q.log(f"{item['key']}: green-wait alarm failed: {error!r}")
     from . import auto_revert
 
     try:

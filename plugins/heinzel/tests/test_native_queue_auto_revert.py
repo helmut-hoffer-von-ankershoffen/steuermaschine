@@ -120,10 +120,14 @@ def test_main_red_before_the_commit_is_not_reverted(world):
 
 
 @pytest.mark.parametrize(("change", "why"), [
-    ({"message": "release: 0.9.56 (#801)"}, "release or revert commit"),
-    ({"message": "revert: feat: x (#801)"}, "release or revert commit"),
+    ({"message": "release: 0.9.56 (#801)"}, "release, integration or revert commit"),
+    ({"message": "revert: feat: x (#801)"}, "release, integration or revert commit"),
     ({"message": "Merge branch main"}, "not the squash merge of a PR"),
-    ({"head": "release/0.9.56"}, "release PR"),
+    ({"head": "release/0.9.56"}, "a release PR (release/0.9.56)"),
+    # L4 (0.9.59): the integration PR #1009 was reverted after a flaky main job
+    ({"head": "integrate/0.9.59"}, "an integration PR (integrate/0.9.59)"),
+    ({"message": "feat: integrate Heinzel 0.9.59 (#801)"}, "release, integration or revert commit"),
+    ({"message": "chore(release): v0.9.59 (#801)"}, "release, integration or revert commit"),
 ])
 def test_what_the_tool_never_reverts_raises_only_the_alarm(world, change, why):
     commit = world.answers[f"repos/{CORE}/commits/{RED}"]["commit"]
@@ -132,6 +136,8 @@ def test_what_the_tool_never_reverts_raises_only_the_alarm(world, change, why):
         world.answers["pr view 801"]["headRefName"] = change["head"]
     text = auto_revert.check(Queue())
     assert "no auto-revert" in text and why in text and not world.gits and world.alarms
+    assert "(Test)" in text and world.alarms[0][1] == "ALERT" and "(Test)" in world.alarms[0][2]  # names the failing job
+    assert not [c for c in world.calls if c.startswith("pr create")]
 
 
 def test_an_existing_revert_branch_pr_is_not_opened_again(world):
