@@ -286,3 +286,16 @@ def test_reads_and_other_commands_run_during_a_switch(command):
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.write_text(f"{os.getpid()}\n")
     assert guard_floor.refusal(command) is None
+
+
+@pytest.mark.parametrize(("command", "blocked"), [
+    ("gh pr update-branch 12", True),
+    ("gh api -X PUT repos/o/r/pulls/12/update-branch", True),
+    ("cd x && gh pr update-branch 12 --rebase", True),
+    ("gh pr view 12", False),
+    ("gh api repos/o/r/pulls/12", False),
+    ("git merge origin/main", False),
+    ("echo gh pr update-branch", False),
+])
+def test_github_update_branch_is_refused_only_for_gh(command, blocked):
+    assert (guard_floor.update_branch_refusal(command) is not None) is blocked

@@ -62,6 +62,7 @@ def test_a_conflict_aborts_the_merge_names_the_files_and_pushes_nothing(rt, git)
     ("status --porcelain", " M x.py\n", "uncommitted changes"),
     ("pr view 109", {**OPEN, "state": "MERGED"}, "is merged"),
     ("pr view 109", {**OPEN, "isCrossRepository": True}, "fork"),
+    ("rev-parse --abbrev-ref HEAD", Result(128, "", "fatal: not a git repository"), "is not a git worktree"),
 ])
 def test_it_refuses_what_it_must_not_touch(rt, git, needle, answer, message):  # noqa: F811
     git.on(needle, answer)

@@ -57,6 +57,11 @@ def test_a_malformed_or_overlapping_field_refuses(value, message):
         parsed(nonblocking_jobs=value)
 
 
+def test_the_overlap_error_names_the_job():
+    with pytest.raises(CandidateError, match=r"quarantine section only\): \['Quarantine plan'\]"):
+        parsed(nonblocking_jobs=["Quarantine plan"])
+
+
 def test_a_rerun_nonblocking_job_refuses():
     with pytest.raises(CandidateError, match="non-blocking job macOS e2e changed or reran"):
         rc.nonblocking_lane([job("macOS e2e", run_attempt=2)], 7, HEAD, {"macOS e2e"})

@@ -240,7 +240,11 @@ def parse(raw: bytes, commit: str) -> Policy:
     if "nonblocking_jobs" in data:
         nonblocking = frozenset(_names(data["nonblocking_jobs"], "non-blocking jobs", empty=True))
     require(not nonblocking & {name for job in jobs.values() for name in job}, "release policy non-blocking job in inventory")
-    require(not nonblocking & lane_names, "release policy non-blocking job is a quarantine lane job")
+    overlap = sorted(nonblocking & lane_names)
+    require(
+        not overlap,
+        f"release policy non-blocking job is a quarantine lane job (list it in the quarantine section only): {overlap}",
+    )
     require(not nonblocking & contexts, "release policy non-blocking job is a required context")
     return Policy(commit, repository, workflow, recorder, judge, aggregate, jobs, quarantine, test_jobs, lanes, contexts,
                   focused, dict(gates), not_ci, ci_except, nonblocking)
