@@ -101,6 +101,7 @@ def _through_tail(rel, monkeypatch, good: bool):
     monkeypatch.setattr(rel, "step", fake_step)
     for name in ("compose_beside_pypi", "pypi_step", "compose_step"):
         monkeypatch.setattr(rel, name, lambda *a: None)
+    monkeypatch.setattr(rel, "hosted_tail_owns", lambda tag: False)  # the driver's own tail (a Core before release-tail.yml)
     monkeypatch.setattr(rel, "acceptance_step", lambda *a: 7)
     monkeypatch.setattr(rel, "verdict", lambda run: (good, []))
     monkeypatch.setattr(rel, "publish_acceptance", lambda v, run, ok: names.append(f"marker {v} {run} {ok}"))

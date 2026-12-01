@@ -249,7 +249,7 @@ def test_a_base_that_is_not_an_ancestor_of_the_head_fails_closed(core):
 
 
 # ----------------------------------------------------------------------------- a policy without the focused-plan and merge-gate parts
-OPTIONAL = ("lanes", "focused_job", "gate_checks", "judge_workflow")
+OPTIONAL = ("lanes", "focused_job", "gate_checks", "judge_workflow", "nonblocking_jobs")
 
 
 def _slim(**override) -> bytes:

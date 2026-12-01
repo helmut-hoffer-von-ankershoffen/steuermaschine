@@ -192,3 +192,21 @@ def test_open_preserves_a_finished_receipt_of_another_version(rel):
     before = rel.state()
     assert rel.main(["0.9.41", "--open-pr", "--reviewed-head", HEAD]) == 0
     assert rel.state() == before
+
+
+def test_notes_over_githubs_body_limit_open_the_pr_with_a_summary(rel, monkeypatch):
+    rel.remember(version="0.9.41")
+    entries = "".join(f"- change {i} " + "x" * 400 + "\n  continued\n" for i in range(200))
+    rel.world["notes"] = f"Intro of {TAG}.\n\n### Features\n\n{entries}\n### Bug fixes\n\n- one fix\n"
+    assert len(rel.world["notes"]) > 65536
+    bodies, run = [], rel.subprocess.run
+
+    def capture(command, **kwargs):
+        if command[:3] == ["gh", "pr", "create"]:
+            bodies.append(Path(command[command.index("--body-file") + 1]).read_text(encoding="utf-8"))
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(rel.subprocess, "run", capture)
+    assert rel.main(["0.9.41", "--open-pr", "--reviewed-head", HEAD]) == 0
+    url = f"https://github.com/{rel.CORE}/blob/release/{TAG}/CHANGELOG.md"
+    assert bodies[0].startswith(f"Intro of {TAG}.\n\n### Features (200)\n### Bug fixes (1)\n\n") and url in bodies[0]

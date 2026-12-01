@@ -90,6 +90,7 @@ from . import (
     edge,  # moved: siblings are imported relatively, no sys.path entry
 )
 from . import notes_audit as release_notes_audit  # noqa: E402
+from . import pr_body as release_pr_body  # noqa: E402
 from . import rejection as release_rejection
 from . import snapshot as release_snapshot  # noqa: E402
 
@@ -1060,7 +1061,7 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
         raise Stop("release notes are empty; branch preserved without push")
     with tempfile.TemporaryDirectory(prefix="sm-release-pr-") as directory:
         body = Path(directory) / "notes.md"
-        body.write_text(notes.stdout, encoding="utf-8")
+        body.write_text(release_pr_body.release_pr_body(notes.stdout, CORE, tag), encoding="utf-8")
         _verify_checked_release_head(work, branch, checked_head)
         destination = f"refs/heads/{branch}"
         existing = edge.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
@@ -1334,6 +1335,61 @@ def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
         args += ["-f", f"{name}={value}"]
     if hzlib.gh(*args)[0] != 0:
         raise Stop(f"dispatching {workflow} failed")
+
+
+HOSTED_TAIL = "release-tail.yml"
+"""Core's hosted release tail (ADR 0172): started by Release tag after Publish, it runs PyPI, compose and acceptance."""
+
+
+def hosted_tail_owns(tag: str) -> bool:
+    """True when Core at `tag` has its hosted release tail: then that tail, never this driver, dispatches PyPI, compose
+    and acceptance (two PyPI publishers for one version, 0.9.59). Fails closed: an unreadable answer stops."""
+    code, out = hzlib.gh("api", f"repos/{CORE}/contents/.github/workflows/{HOSTED_TAIL}?ref={tag}", "--jq", ".type")
+    if code == 0 and out.strip() == "file":
+        return True
+    if code != 0 and re.search(r'"status"\s*:\s*"404"|Not Found', out or ""):
+        return False
+    raise Stop(f"cannot tell whether Core's hosted release tail owns {tag} (contents API exit {code}); nothing dispatched")
+
+
+def hosted_tail_run(version: str) -> dict[str, Any] | None:
+    """The newest run of Core's hosted tail for exactly `version` (its run name: "Release tail vX.Y.Z")."""
+    rows = [row for row in runs(CORE, HOSTED_TAIL) if row.get("displayTitle") == f"Release tail v{version}"]
+    return max(rows, key=lambda row: str(row.get("createdAt") or "")) if rows else None
+
+
+def hosted_marker(tag: str) -> dict[str, Any] | None:
+    """The acceptance.json the hosted tail wrote on the release, else None."""
+    code, out = hzlib.gh("release", "download", tag, "-R", CORE, "-p", ACCEPTANCE_ASSET, "-O", "-")
+    try:
+        marker = json.loads(out) if code == 0 else None
+    except ValueError:
+        return None
+    return marker if isinstance(marker, dict) and marker.get("version") == tag.removeprefix("v") else None
+
+
+def follow_hosted_tail(version: str, tag: str, timeout: float, release_hold: Callable[[], None] = lambda: None) -> int:
+    """Past the handoff with a hosted tail: read its run and verdict and wait; dispatch nothing (no PyPI, compose or
+    acceptance run of this driver). A tail that failed without a verdict stops: dispatch Release tail again after the fix."""
+    hzlib.say(f"ok   Core's hosted release tail owns PyPI, compose and acceptance of {tag}; the driver only waits for it")
+    if not state().get("hosted_tail"):
+        remember(hosted_tail=True)
+
+    def finished() -> bool:
+        run = hosted_tail_run(version)
+        return bool(run and run.get("status") == "completed")
+
+    wait(f"hosted release tail of {tag}", finished, timeout)
+    run = hosted_tail_run(version) or {}
+    marker = hosted_marker(tag)
+    if marker is None or type(marker.get("accepted")) is not bool:
+        raise Stop(f"the hosted release tail run {run.get('databaseId')} of {tag} ended {run.get('conclusion')} without a verdict on the "
+                   f"release; nothing was dispatched here: fix the cause, then dispatch Release tail again (sm why {version})")
+    release_hold()
+    good = marker["accepted"] is True
+    remember(finished=True, accepted=good, hosted_tail_run=run.get("databaseId"), acceptance_run=marker.get("acceptance_run"))
+    hzlib.say(f"{'ACCEPTED' if good else 'NOT ACCEPTED'} {version} (hosted tail run {run.get('databaseId')})")
+    return 0 if good else 1
 
 
 def pypi_dispatch(name: str, version: str, tag: str, timeout: float) -> None:
@@ -2288,6 +2344,104 @@ def drop_candidate(version: str, reason: str, close_pr: bool, *, adopt_pr: int |
     return report_dropped(version, stamp, record, reviewed)
 
 
+def candidate_first_attempt_failed(head: str) -> int:
+    """The one candidate CI run of `head`, when its first attempt completed as a failure; anything else refuses."""
+    from ..queue_lib import core_policy, release_candidate
+
+    get = release_candidate_policy._api
+    try:
+        policy = core_policy.at_commit_api(get, head)
+        data = get(f"{policy.workflow_runs}?head_sha={head}&per_page=100")
+        rows = [row for row in data.get("workflow_runs", []) if row.get("head_sha") == head]
+        if len(rows) != 1 or type(rows[0].get("id")) is not int:
+            raise Stop(f"recut refused: {len(rows)} candidate runs on {head[:12]}, not exactly one")
+        first = get(f"actions/runs/{rows[0]['id']}/attempts/1")
+    except release_candidate.CandidateError as exc:
+        raise Stop(f"recut refused: the candidate run of {head[:12]} is unreadable: {exc}") from exc
+    if first.get("status") != "completed" or first.get("conclusion") != "failure":
+        raise Stop(f"recut refused: the first attempt of candidate run {rows[0]['id']} is {first.get('status')}/"
+                   f"{first.get('conclusion')}, not a failure; nothing to recut")
+    return int(rows[0]["id"])
+
+
+def git_run(work: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """One git command in the canonical release clone."""
+    done: subprocess.CompletedProcess[str] = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+    return done
+
+
+def git_ref(work: str, *args: str) -> str:
+    done = git_run(work, *args)
+    if done.returncode not in (0, 1, 2):
+        raise Stop(f"recut refused: git {args[0]} failed in the canonical release clone")
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def recut_candidate(version: str, reason: str, intro: str, timeout: float, snapshot_acceptance: bool, reviewed_queue: bool,
+                    candidate_gate: bool) -> int:
+    """`sm release drive V --recut --reason R`: drop an unpublished, untagged candidate whose first attempt failed and
+    cut again from main's gated tip.
+
+    Checked before any change: no tag, GitHub release or PyPI release; the receipt is this unfinished release and pins
+    its PR and head; the PR is open at that head; the remote and the local branch of the canonical clone are at that
+    head; the candidate's first attempt failed. Then: the reason as a PR comment, the PR closed, the drop (only the
+    owned hold, the remote branch at its exact head, the receipt archived), the local branch deleted at its exact head,
+    and a fresh cut (main gate, release PR) at the same version."""
+    reason = (reason or "").strip()
+    if not EXACT_VERSION.fullmatch(version or "") or len(reason) < 10:
+        raise Stop("recut refused: it needs an exact version X.Y.Z and --reason with at least 10 characters")
+    refuse_tag_on_main(version, "--recut")
+    tag, branch = f"v{version}", f"release/v{version}"
+    if RECEIPT_OVERRIDE is not None or tail_receipt(version).exists() or has_tag(CORE, tag):
+        raise Stop(f"recut refused: {tag} is tagged or past its tag; a published candidate is never recut")
+    if hzlib.ghj("api", f"repos/{CORE}/releases/tags/{tag}", default=None) is not None:
+        raise Stop(f"recut refused: a GitHub release {tag} exists")
+    if pypi_has("heinzel", version):
+        raise Stop(f"recut refused: heinzel {version} is on PyPI")
+    data = state()
+    if data.get("version") != version or data.get("finished"):
+        raise Stop(f"recut refused: the release receipt is for {data.get('version') or 'no release'}"
+                   f"{' (finished)' if data.get('finished') else ''}, not the unfinished {version}")
+    number = recorded_release_pr(data)
+    if number is None:
+        raise Stop("recut refused: the receipt pins no release PR and head (release_pr_opened)")
+    head = data["release_pr_opened"]["head"]
+    pr = hzlib.ghj("pr", "view", str(number), "-R", CORE, "--json", "number,state,headRefOid,headRefName,isCrossRepository,body", default=None)
+    if (not isinstance(pr, dict) or pr.get("state") != "OPEN" or pr.get("headRefOid") != head or pr.get("headRefName") != branch
+            or pr.get("isCrossRepository") is not False):
+        raise Stop(f"recut refused: release PR #{number} is not open at the recorded candidate head {head[:12]}")
+    work = edge.release_dir()
+    remote = git_ref(work, "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+    local = git_ref(work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+    if remote != f"{head}\trefs/heads/{branch}" or local != head:
+        raise Stop(f"recut refused: the remote ({remote.split()[0][:12] if remote else 'absent'}) and local "
+                   f"({local[:12] or 'absent'}) {branch} must both be at the recorded candidate head {head[:12]}")
+    if git_ref(work, "status", "--porcelain"):
+        raise Stop("recut refused: the canonical release clone is dirty")
+    run_id = candidate_first_attempt_failed(head)
+    intro = intro.strip() or str(pr.get("body") or "").split("\n### ", 1)[0].strip()
+    if not intro or intro.startswith("### "):
+        raise Stop("recut refused: the old release PR has no intro to reuse; pass --intro")
+    comment = f"Recut of {tag}: candidate run {run_id} failed on its first attempt at {head}. {reason}"
+    if hzlib.gh("pr", "comment", str(number), "-R", CORE, "--body", comment)[0] != 0:
+        raise Stop(f"recut refused: commenting the reason on release PR #{number} failed; nothing changed")
+    if hzlib.gh("pr", "close", str(number), "-R", CORE)[0] != 0:
+        raise Stop(f"recut: closing release PR #{number} failed after its reason comment; run the same command again")
+    drop_candidate(version, f"recut: {reason}", True)
+    on_branch = git_ref(work, "rev-parse", "--abbrev-ref", "HEAD") == branch
+    if on_branch and git_run(work, "switch", "-q", "main").returncode:
+        raise Stop(f"recut: dropped, but the canonical clone cannot leave {branch}; switch it to main, delete {branch}, "
+                   f"then sm release {version} --intro ...")
+    deleted = git_run(work, "update-ref", "-d", f"refs/heads/{branch}", head)
+    if deleted.returncode:
+        raise Stop(f"recut: dropped, but the local {branch} moved off {head[:12]}; it is preserved for review")
+    hzlib.say(f"ok   recut {tag}: PR #{number} closed, remote and local {branch} deleted at {head[:12]}; cutting again from main")
+    try:
+        return release_core(version, intro, timeout, snapshot_acceptance, candidate_gate=candidate_gate, reviewed_queue=reviewed_queue)
+    except Stop as stop:
+        raise Stop(f"{stop} (the old candidate is dropped; continue with `sm release {version}` and the same --intro)") from None
+
+
 def bind_unpinned_drop(version: str, data: dict, binding: str, hold_pin: tuple[int, tuple[int, int]] | None,
                        reviewed_identity: tuple[int, str] | None) -> tuple[int, str]:
     """Bind the legacy automatic-open receipt before the normal guarded drop can delete anything."""
@@ -2635,6 +2789,13 @@ def release_core(
     lift_freeze_at_tag(owned_hold, freeze)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
     step("release published", lambda: release_published(tag), None, timeout)
+    if hosted_tail_owns(tag):
+        def release_hold() -> None:
+            if owned_hold:
+                release_snapshot_freeze()
+            elif RECEIPT_OVERRIDE is None:
+                freeze.unlink(missing_ok=True)
+        return follow_hosted_tail(version, tag, timeout, release_hold)
     compose_beside_pypi(version, tag, timeout)
     pypi_step("heinzel", version, tag, timeout)
     compose_step(version, timeout)
@@ -2947,6 +3108,8 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout)
+    if hosted_tail_owns(tag):
+        return follow_hosted_tail(version, tag, timeout)
     compose_beside_pypi(version, tag, timeout)
     pypi_step("heinzel", version, tag, timeout)
     compose_step(version, timeout)
@@ -3282,6 +3445,8 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
     parser.add_argument("--owner-quote", help="the owner's own words authorizing --waive-job")
     parser.add_argument("--refresh", action="store_true", help="tag-on-green-main only: after a refused candidate and its fix "
                         "forward, cut `chore(release): vX (refresh)` at the same version; its main run is the next candidate")
+    parser.add_argument("--recut", action="store_true", help="drop the unpublished candidate whose first attempt failed "
+                        "(its heads verified first) and cut again from main's gated tip; needs --reason")
     parser.add_argument("--open-pr", action="store_true", help="push the reviewed prepared release branch and open its PR; never merges")
     parser.add_argument("--reviewed-head", help="with --open-pr: the full SHA of the reviewed release commit")
     parser.add_argument("--dry-run", action="store_true", help="with --open-pr: check everything, push nothing")
@@ -3332,7 +3497,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                 or "--timeout" in argv or any(item.startswith("--timeout=") for item in argv)):
             parser.error("--reject-release requires exact identities and no other release action options")
     elif (any(field is not None for field in rejection_fields) and not args.candidate_capacity and not args.absorb
-          and not args.drop_candidate):
+          and not args.drop_candidate and not args.recut):
         parser.error("rejection identity options require --reject-release")
     if args.drop_candidate:
         allowed = {"--drop-candidate", "--reason", "--close-pr", "--adopt-pr", "--adopt-head", "--bind-owned-candidate"}
@@ -3341,6 +3506,11 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
             parser.error("--drop-candidate needs an exact core version X.Y.Z and --reason")
     elif args.close_pr or args.adopt_pr is not None or args.adopt_head is not None or args.bind_owned_candidate is not None:
         parser.error("--close-pr and candidate adoption require --drop-candidate")
+    if args.recut:
+        allowed = {"--recut", "--reason", "--intro", "--timeout", "--snapshot-acceptance", "--reviewed-queue", "--candidate-gate"}
+        if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
+                or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason or args.drop_candidate):
+            parser.error("--recut needs an exact core version X.Y.Z and --reason, and no other release action")
     if args.candidate_capacity:
         allowed = {"--candidate-capacity", "--candidate-run", "--expected-receipt-sha256", "--expected-freeze-token", "--expected-audit-sha256"}
         if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
@@ -3400,6 +3570,10 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                 dropping = current.get("version")
                 raise Stop(f"a drop of {dropping} is recorded but unfinished; finish it first with "
                            f"`sm release drop {dropping} --reason ...`")
+            if args.recut:
+                rejection_guard(args.version)
+                return recut_candidate(args.version, args.reason, args.intro, args.timeout * 60, args.snapshot_acceptance,
+                                       args.reviewed_queue, args.candidate_gate)
             if args.open_pr:  # a rejected release is never re-opened as a PR: the rejection history refuses first
                 rejection_guard(args.version)
                 return open_reviewed_release_pr(args.version, args.reviewed_head, args.dry_run)
