@@ -252,7 +252,9 @@ def test_native_does_what_the_old_step_runner_did(name, tmp_path, monkeypatch):
         assert not (cache / "release-dropped").exists()
         return
     assert out.exit_code == old["exit"] == doc["exit"], out
-    assert [call[1:] for call in gh.calls] == old["gh_calls"] and all(call[0] == "gh" for call in gh.calls)  # the same reads and writes, in the same order
+    # The price read before a first cut is newer than the old step runner (test_native_release_auto_retry.py).
+    calls = [call for call in gh.calls if not any("_priced_model.py" in part for part in call)]
+    assert [call[1:] for call in calls] == old["gh_calls"] and all(call[0] == "gh" for call in calls)  # the same reads and writes, in the same order
     was_stopped = next((line.removeprefix("STOPPED: ") for line in old["stderr"] if line.startswith("STOPPED: ")), "")
     assert timeless(doc["lines"]) == timeless([translate(line) for line in old["stdout"] + [e for e in old["stderr"] if not e.startswith("STOPPED: ")]])
     assert doc["stopped"] == translate(was_stopped)

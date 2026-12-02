@@ -344,14 +344,30 @@ def gh_api_method(args: tuple[str, ...]) -> str:
     return "POST" if args[:1] == ("api",) and body else "GET"
 
 
+GH_RETRY_PAUSES = (5, 20, 60)  # seconds between tries of a read the forge answered with a server error
+GH_TRANSIENT = re.compile(r"HTTP 50[0234]\b|Server Error|connection reset|i/o timeout|TLS handshake timeout", re.IGNORECASE)
+
+
+def gh_is_read(args: tuple[str, ...]) -> bool:
+    """A call that changes nothing, so it may be repeated."""
+    if args[:1] == ("api",):
+        return gh_api_method(args).upper() == "GET"
+    return tuple(args[:2]) in {("pr", "view"), ("pr", "list"), ("pr", "checks"), ("run", "view"), ("run", "list"), ("release", "view")}
+
+
 def gh(*args: str) -> tuple[int, str]:
-    """One bounded gh call: (exit code, stdout). A call past its bound is refused as exit 124 with a line on stderr."""
+    """One bounded gh call: (exit code, stdout). A call past its bound is refused as exit 124 with a line on stderr.
+    A read answered with a server error is tried again (GH_RETRY_PAUSES); a write is never repeated."""
     limit = gh_timeout(args)
-    try:
-        done = _gh_process(*args, timeout=limit)
-    except subprocess.TimeoutExpired:
-        print(f"refused: gh {' '.join(args[:3])} timed out after {limit}s; nothing is assumed from it", file=sys.stderr, flush=True)
-        return GH_TIMED_OUT, ""
+    for pause in (*GH_RETRY_PAUSES, None):
+        try:
+            done = _gh_process(*args, timeout=limit)
+        except subprocess.TimeoutExpired:
+            print(f"refused: gh {' '.join(args[:3])} timed out after {limit}s; nothing is assumed from it", file=sys.stderr, flush=True)
+            return GH_TIMED_OUT, ""
+        if done.returncode == 0 or pause is None or not gh_is_read(args) or not GH_TRANSIENT.search(str(getattr(done, "stderr", "") or "")):
+            break
+        sleep(pause)
     return done.returncode, done.stdout
 
 

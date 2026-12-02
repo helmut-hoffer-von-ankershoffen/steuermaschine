@@ -207,13 +207,12 @@ def test_candidate_gate_refuses_when_exact_candidate_is_unverifiable(rel, monkey
         rel.main_candidate_gate("0.9.29")
 
 
-def test_default_release_path_still_requires_first_attempt_green_tip(rel, monkeypatch):
+def test_default_release_path_requires_a_finished_green_tip_of_any_attempt(rel, monkeypatch):
     monkeypatch.setattr(rel.hzlib, "resolve_main_runs", lambda rows: rows)
     monkeypatch.setattr(rel, "runs", lambda *a, **kw: [run(1, TIP, status="queued")])
     assert rel.main_tip_green() is False
     monkeypatch.setattr(rel, "runs", lambda *a, **kw: [run(1, TIP, conclusion="success", attempt=2)])
-    with pytest.raises(rel.Stop, match="first-attempt"):
-        rel.main_tip_green()
+    assert rel.main_tip_green() is True  # owner 12-02: a rerun counts
 
 
 def lane(rid, sha=TIP, conclusion="success"):

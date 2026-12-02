@@ -12,6 +12,7 @@ ARMED = {"mergeMethod": "SQUASH"}
 def scripted(rel, monkeypatch, order):
     monkeypatch.setattr(rel, "next_version", lambda request: ("0.9.16", "patch"))
     monkeypatch.setattr(rel, "has_tag", lambda repo, tag: False)
+    monkeypatch.setattr(rel, "require_fresh_prices", lambda: None)  # its own tests: test_native_release_auto_retry.py
     real_step = rel.step
 
     def step(name, *a, **kw):

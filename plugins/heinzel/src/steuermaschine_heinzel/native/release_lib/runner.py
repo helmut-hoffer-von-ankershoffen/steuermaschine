@@ -1283,11 +1283,67 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
                 hzlib.say(f"owner waiver applied: {w['job']}=KNOWN({w['bead']}), attempt-2 rerun green (run {w['run_id']})")
         return True
 
-    merged, detail = hzlib.load("merge_train").train(
-        CORE, str(pr["number"]), ignore_freeze=True, pre_merge_guard=full_candidate_guard,
-    )
-    if not merged and (release_pr(tag) or {}).get("state") != "MERGED":
-        raise Stop(f"release PR #{pr['number']} not merged: {detail}")
+    while True:
+        merged, detail = hzlib.load("merge_train").train(
+            CORE, str(pr["number"]), ignore_freeze=True, pre_merge_guard=full_candidate_guard,
+        )
+        if merged or (release_pr(tag) or {}).get("state") == "MERGED":
+            return
+        if composite_run or not rerun_failed_candidate(tag, pr["number"]):
+            raise Stop(f"release PR #{pr['number']} not merged: {detail}")
+
+
+CANDIDATE_ATTEMPTS = 3  # the attempts Core's publisher accepts (scripts/release_candidate.py MAX_ATTEMPTS)
+RERUN_STARTS = 20  # polls to see a requested rerun leave `completed`
+
+
+def rerun_failed_candidate(tag: str, number: int) -> bool:
+    """Rerun the failed jobs of the release PR's one candidate run while an attempt is left (owner 12-02: a rerun counts
+    and sm does not stand in the way). False: no single completed failed run, nothing blocking failed, or no attempt left."""
+    pr = hzlib.ghj("pr", "view", str(number), "-R", CORE, "--json", "headRefOid", default={})
+    head = pr.get("headRefOid") if isinstance(pr, dict) else None
+    if not head:
+        return False
+    found = (hzlib.ghj("api", f"repos/{CORE}/actions/workflows/{core_facts.ci_file()}/runs?head_sha={head}&event=pull_request",
+                       default={}) or {}).get("workflow_runs") or []
+    if len(found) != 1:
+        return False
+    run = found[0]
+    attempt = run.get("run_attempt")
+    if run.get("status") != "completed" or run.get("conclusion") not in {"failure", "cancelled"}:
+        return False
+    if type(attempt) is not int or attempt >= CANDIDATE_ATTEMPTS:
+        return False
+    jobs = (hzlib.ghj("api", f"repos/{CORE}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100", default={}) or {}).get("jobs") or []
+    ignored = {core_facts.aggregate(), release_candidate_policy.release_candidate.BROWSER_JOURNEY}  # neither blocks by itself
+    failed = sorted(str(job.get("name")) for job in jobs
+                    if job.get("conclusion") in {"failure", "cancelled", "timed_out"} and job.get("name") not in ignored)
+    if not failed:
+        return False
+    hzlib.say(f"candidate attempt {attempt} of {CANDIDATE_ATTEMPTS} failed ({', '.join(failed)}): rerunning the failed jobs")
+    hzlib.gh("api", "--method", "POST", f"repos/{CORE}/actions/runs/{run['id']}/rerun-failed-jobs")
+    for _ in range(RERUN_STARTS):  # a refused request (Core's own rerun came first) shows up here as a newer attempt too
+        now = hzlib.ghj("api", f"repos/{CORE}/actions/runs/{run['id']}", default={}) or {}
+        if now.get("status") != "completed" or (now.get("run_attempt") or 0) > attempt:
+            return True
+        hzlib.sleep(POLL)
+    return False
+
+
+PRICE_SOURCE = "src/heinzel/modules/heinzel/_priced_model.py"
+PRICE_UNTIL = re.compile(r"^FRESH_UNTIL = datetime\((\d{4}), (\d{1,2}), (\d{1,2}), (\d{1,2}), (\d{1,2}), tzinfo=UTC\)", re.MULTILINE)
+
+
+def require_fresh_prices() -> None:
+    """Stop before the freeze when Core's price review window on main is over. An unreadable table passes here:
+    scripts/release.sh stays the gate."""
+    code, text = hzlib.gh("api", f"repos/{CORE}/contents/{PRICE_SOURCE}?ref=main", "-H", "Accept: application/vnd.github.raw+json")
+    found = PRICE_UNTIL.search(text) if code == 0 else None
+    if not found:
+        return
+    until = datetime(*map(int, found.groups()), tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) >= until:
+        raise Stop(f"Core's AI price review window ended {until:%Y-%m-%d %H:%M} UTC: refresh {PRICE_SOURCE} on main first")
 
 
 def main_tip_green() -> bool:
@@ -1304,10 +1360,6 @@ def main_tip_green() -> bool:
         if hzlib.only_never_started_macos_jobs_failed(CORE, latest[0]["databaseId"]):
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
         raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); fix main first")
-    if latest and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success" and latest[0].get("attempt") != 1:
-        # hz-queue's restored-by-rerun lets merges proceed after a KNOWN flake rerun; a release never counts it (2026-11-07).
-        raise Stop(f"main tip {tip[:8]} is green only on rerun attempt {latest[0].get('attempt')} (run {latest[0]['databaseId']}); "
-                   "a release needs a first-attempt full green main run")
     return bool(latest) and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success"
 
 
@@ -2167,7 +2219,7 @@ DELETE_DROP_REF = """mutation($repository:ID!,$ref:GitRefname!,$before:GitObject
 
 def drop_active_runs(head: str) -> list[int]:
     """Workflow runs on the release branch that have not completed. A candidate that still runs is never dropped:
-    its remaining jobs can still fail (first-attempt rule) and its runs would outlive the hold. Unknown refuses."""
+    its remaining jobs can still fail and its runs would outlive the hold. Unknown refuses."""
     found = []
     for status in ("queued", "in_progress", "waiting", "requested", "pending"):
         code, output = hzlib.gh("api", f"repos/{CORE}/actions/runs?branch={head}&status={status}&per_page=100")
@@ -2786,6 +2838,8 @@ def release_core(
     if has_tag(CORE, tag):
         hzlib.say("ok   freeze (not needed: tag exists, main stays open)")
     else:
+        if not freeze.exists() and not state().get("freeze_token"):
+            require_fresh_prices()  # a first cut: an expired table stops it with main still open
         if owned_hold:
             acquire_snapshot_freeze(version)
             hzlib.say("ok   freeze (release-owned)")
@@ -3468,7 +3522,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                         "its bound attempt (that attempt is archived, later attempts are never credited)")
     parser.add_argument("--candidate-gate", action="store_true", help="train path only (sm release train): replace the main-tip-green precondition by "
                         "hzlib.main_release_gate: main's newest completed run may be unfinished or red by KNOWN failures, never UNKNOWN; "
-                        "the candidate's first-attempt full CI and acceptance stay the gate")
+                        "the candidate's full CI and acceptance stay the gate")
     parser.add_argument("--waive-job", help='owner waiver: "JOB NAME=bead" for one in-date KNOWN flaky candidate job that '
                         "passed on the attempt-2 rerun of only failed jobs; needs --owner-quote; refused otherwise")
     parser.add_argument("--owner-quote", help="the owner's own words authorizing --waive-job")
