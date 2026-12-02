@@ -45,16 +45,16 @@ def without_api_check_runs(get, names: frozenset[str]):
 
     The raw pages go through the reviewed reader's job_inventory first (totals, pagination, unique IDs), so the
     filtered view is one complete page. Every other job, missing name, extra name or short matrix still refuses."""
-    pattern = re.compile(r"actions/runs/([1-9][0-9]*)/attempts/1/jobs\?per_page=100&page=([1-9][0-9]*)")
+    pattern = re.compile(r"actions/runs/([1-9][0-9]*)/attempts/([1-9][0-9]*)/jobs\?per_page=100&page=([1-9][0-9]*)")
 
     def reader(path: str):
         found = pattern.fullmatch(path)
         if not found:
             return get(path)
-        if found.group(2) != "1":
+        if found.group(3) != "1":
             raise release_candidate.CandidateError("candidate job pagination after the filtered inventory")
         run_id = int(found.group(1))
-        jobs = [job_proof.log_proven(job, run_id, job_log) for job in release_candidate.job_inventory(get, run_id) if not _is_api_check_run(job, run_id, names)]
+        jobs = [job_proof.log_proven(job, run_id, job_log) for job in release_candidate.job_inventory(get, run_id, int(found.group(2))) if not _is_api_check_run(job, run_id, names)]
         if not jobs:
             raise release_candidate.CandidateError("candidate job inventory is only API check runs")
         return {"total_count": len(jobs), "jobs": jobs}
@@ -81,7 +81,8 @@ def verify_pr(number: int, waiver: dict | None = None) -> dict:
     """Read genuine first-attempt source/job evidence; this neither dispatches CI nor changes a check.
 
     With an owner `waiver` ({"job", "bead", "owner_quote"}), the single waived job (and the aggregate it failed)
-    may have failed on attempt 1 when the run is exactly at attempt 2 and that job passed there; see waived_view."""
+    may have failed on attempt 1 when the run is exactly at attempt 2 and that job passed there; see waived_view.
+    A rerun needs no waiver: the run's latest attempt is the evidence (owner 2026-12-02)."""
     get = _api
 
     def download(artifact_id: int) -> bytes:

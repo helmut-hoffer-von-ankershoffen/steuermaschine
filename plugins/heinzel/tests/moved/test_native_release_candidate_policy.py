@@ -198,9 +198,8 @@ def test_several_job_waiver_refuses_a_partial_match(waiver, classify, match):
         policy.waived_view(_world(**TWO), HEAD, waiver, classify, aggregate="CI OK", runs=RUNS)
 
 
-def test_without_a_waiver_a_rerun_candidate_is_still_refused():
-    with pytest.raises(release_candidate.CandidateError, match="rerun candidate"):
-        release_candidate.discover(_world(), HEAD, kit.policy())
+def test_a_rerun_candidate_is_found_without_a_waiver():
+    assert release_candidate.discover(_world(), HEAD, kit.policy()) == 99
 
 
 # merge-gate.yml POSTs merge-gate/coverage-floor check runs; GitHub may list them as jobs of the CI run (v0.9.32).

@@ -121,7 +121,7 @@ def test_discover():
         rc.discover(lambda p: {}, "x", POLICY)
     for data, msg in (([], "malformed"), ({"total_count": 0, "workflow_runs": []}, "changed or is empty"),
                       ({"total_count": 1, "workflow_runs": [run, run]}, "extra candidate"),
-                      ({"total_count": 1, "workflow_runs": [dict(run, run_attempt=2)]}, "ambiguous"),
+                      ({"total_count": 1, "workflow_runs": [dict(run, run_attempt=0)]}, "ambiguous"),
                       ({"total_count": 2, "workflow_runs": []}, "truncated")):
         with pytest.raises(rc.CandidateError, match=msg):
             rc.discover(lambda p, d=data: d, H, POLICY)
@@ -183,7 +183,7 @@ def test_validate_refusals():
     broken(lambda d: None, "invalid expected head", expected=rc.ExpectedCandidate(9, 5, "x", T))
     broken(lambda d: None, "wrong candidate repository", policy=kit.policy(
         commit=H, workflow=".github/workflows/other.yml"))
-    broken(lambda d: d["run"].update(run_attempt=2), "original attempt")
+    broken(lambda d: d["run"].update(run_attempt=0), "run identity differs")
     broken(lambda d: d["run"].update(path="x"), "wrong candidate repository")
     broken(lambda d: d["run"].update(conclusion="failure"), "not completed successfully")
     broken(lambda d: d["run"].update(event="push"), "event is not")

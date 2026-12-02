@@ -559,12 +559,8 @@ def test_main_release_gate_verdicts(monkeypatch):
     gate(monkeypatch, [run(1, "success")])
     out = hzlib.main_release_gate("abcdefghijk")
     assert out["verdict"] == "ok" and out["kind"] == "green" and out["tip_finished"]
-    gate(monkeypatch, [run(1, "success", attempt=2)], {(1, 1): ("known", "t")})
-    assert hzlib.main_release_gate()["kind"] == "restored"
-    gate(monkeypatch, [run(1, "success", attempt=2)], {(1, 1): ("none", "t")})
-    assert "no failed job" in hzlib.main_release_gate()["why"]
-    gate(monkeypatch, [run(1, "success", attempt=2)], {(1, 1): ("unknown", "t")})
-    assert hzlib.main_release_gate()["verdict"] == "refuse"
+    gate(monkeypatch, [run(1, "success", attempt=2)])
+    assert hzlib.main_release_gate()["kind"] == "green"
     gate(monkeypatch, [run(1), run(2)], {(1, 1): ("none", ""), (2, 1): ("known", "k")})
     out = hzlib.main_release_gate()
     assert out["kind"] == "known" and "skipped 1" in out["why"]

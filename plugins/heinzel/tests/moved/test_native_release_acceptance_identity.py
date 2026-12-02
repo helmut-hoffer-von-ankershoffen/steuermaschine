@@ -210,7 +210,7 @@ def test_dispatch_uses_supported_ref_with_resolved_sha_and_both_hashes(
     assert rel.acceptance_step("0.9.16", 1) == 7
 
 
-def test_same_run_rerun_cannot_replace_original_rejection(tool, home, monkeypatch):
+def test_a_rerun_of_the_acceptance_run_is_adopted(tool, home, monkeypatch):
     rel = tool("hz-release")
     bound(rel)
     rel.remember(acceptance_run_id=7)
@@ -223,18 +223,21 @@ def test_same_run_rerun_cannot_replace_original_rejection(tool, home, monkeypatc
             "head_sha": "d" * 40,
             "display_title": row()["displayTitle"],
             "run_attempt": 2,
+            "status": "completed",
+            "created_at": row()["createdAt"],
         },
     )
-    with pytest.raises(rel.Stop, match="attempt changed"):
-        rel.ours(rel.CORE, "acceptance.yml", "acceptance")
+    rel.remember(acceptance_run_attempt=1)
+    assert rel.ours(rel.CORE, "acceptance.yml", "acceptance")["attempt"] == 2
+    assert rel.state()["acceptance_run_attempt"] == 2
 
 
-def test_discovery_cannot_adopt_already_rerun_success(tool, home, monkeypatch):
+def test_discovery_adopts_a_rerun_success(tool, home, monkeypatch):
     rel = tool("hz-release")
     bound(rel)
     monkeypatch.setattr(rel, "runs", lambda *a: [row(attempt=2)])
-    with pytest.raises(rel.Stop, match="original run attempt"):
-        rel.ours(rel.CORE, "acceptance.yml", "acceptance")
+    assert rel.ours(rel.CORE, "acceptance.yml", "acceptance")["attempt"] == 2
+    assert rel.state()["acceptance_run_attempt"] == 2
 
 
 def test_corrected_ref_must_be_protected_main(tool, home):

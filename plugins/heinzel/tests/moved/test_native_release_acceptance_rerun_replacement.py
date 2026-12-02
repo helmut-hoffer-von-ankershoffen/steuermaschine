@@ -98,21 +98,16 @@ def stop_without_mutation(rel, match, **kw):
     assert rel.state() == before
 
 
-def test_non_replace_invocation_still_stops(rel, monkeypatch):
+def test_non_replace_invocation_adopts_the_rerun(rel, monkeypatch):
     fake(monkeypatch, rel, run_json(2, conclusion="success"), run_json(1))
-    with pytest.raises(rel.Stop, match="attempt changed"):
-        rel.ours(rel.CORE, "acceptance.yml", "acceptance")
-    before = rel.state()
-    monkeypatch.setattr(rel, "step", lambda label, done, act, timeout: done())
-    with pytest.raises(rel.Stop, match="attempt changed"):
-        rel.acceptance_step("0.9.16", 0)
-    assert rel.state() == before
+    assert rel.ours(rel.CORE, "acceptance.yml", "acceptance")["attempt"] == 2
+    assert rel.state()["acceptance_run_attempt"] == 2
 
 
 def test_lower_attempt_still_stops(rel, monkeypatch):
     rel.remember(acceptance_run_attempt=2)
     fake(monkeypatch, rel, run_json(1), run_json(1))
-    stop_without_mutation(rel, "attempt changed", replace_reason="x")
+    stop_without_mutation(rel, "went back", replace_reason="x")
 
 
 @pytest.mark.parametrize("field", [{"head_sha": "f" * 40}, {"display_title": "Acceptance 0.9.16 release-other"},
@@ -167,9 +162,9 @@ def test_other_run_id_is_not_treated_as_rerun(rel, monkeypatch):
     calls = []
     fake(monkeypatch, rel, run_json(2), run_json(1), calls=calls)
     before = rel.state()
-    with pytest.raises(rel.Stop, match="attempt changed"):
+    with pytest.raises(rel.Stop, match="exact completed original run"):
         rel.acceptance_step("0.9.16", 0, harness_ref="main", replace_run=9, replace_reason="x")
-    assert rel.state() == before
+    assert rel.state() == before | {"acceptance_run_attempt": 2}  # the rerun is adopted, nothing is archived
     assert not any("attempts" in str(call) for call in calls)
 
 

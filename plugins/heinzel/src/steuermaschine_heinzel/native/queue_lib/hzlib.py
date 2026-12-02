@@ -745,15 +745,8 @@ def main_release_gate(tip: str = "") -> dict:
         where = f"run {rid} at {sha[:9]}"
         base = result | {"run": rid, "sha": sha}
         tail = f" (skipped {len(skipped)} run(s) where nothing failed)" if skipped else ""
-        if conclusion == "success" and attempt == 1:
-            return base | {"verdict": "ok", "kind": "green", "why": f"{where} first-attempt green{tail}"}
-        if conclusion == "success":
-            kind, text = classify_attempt(rid, 1)
-            if kind == "known":
-                return base | {"verdict": "ok", "kind": "restored", "why": f"{where} restored-by-rerun (attempt {attempt} green; attempt 1: {text}){tail}"}
-            if kind == "none":
-                return base | {"verdict": "ok", "kind": "restored", "why": f"{where} green on attempt {attempt}; attempt 1 had no failed job{tail}"}
-            return base | {"why": f"{where} green only on rerun of an UNKNOWN failure ({text}): a regression candidate{tail}"}
+        if conclusion == "success":  # a rerun counts (owner 2026-12-02)
+            return base | {"verdict": "ok", "kind": "green", "why": f"{where} green on attempt {attempt}{tail}"}
         kind, text = classify_attempt(rid, attempt)
         if kind == "none":
             skipped.append(rid)

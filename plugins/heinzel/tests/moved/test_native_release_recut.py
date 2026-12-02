@@ -120,10 +120,10 @@ def test_recut_needs_a_reason_and_no_other_action(rel):
     assert rel.main(["1.2.4", "--recut", "--reason", "short"]) == 1
 
 
-def test_the_first_attempt_must_have_failed(tool, home, monkeypatch):
+def test_the_latest_attempt_must_have_failed(tool, home, monkeypatch):
     rel = tool("hz-release")
     answers = {"runs?head_sha": {"workflow_runs": [{"id": 77, "head_sha": HEAD}]},
-               "attempts/1": {"status": "completed", "conclusion": "failure"}}
+               "actions/runs/77": {"status": "completed", "conclusion": "failure"}}
 
     def api(path):
         return next(value for key, value in answers.items() if key in path)
@@ -131,7 +131,7 @@ def test_the_first_attempt_must_have_failed(tool, home, monkeypatch):
     monkeypatch.setattr(rel.release_candidate_policy.core_policy, "at_commit_api",
                         lambda get, head: SimpleNamespace(workflow_runs="actions/workflows/ci.yml/runs"))
     assert rel.candidate_first_attempt_failed(HEAD) == 77
-    answers["attempts/1"] = {"status": "completed", "conclusion": "success"}
+    answers["actions/runs/77"] = {"status": "completed", "conclusion": "success"}
     with pytest.raises(rel.Stop, match="not a failure"):
         rel.candidate_first_attempt_failed(HEAD)
     answers["runs?head_sha"] = {"workflow_runs": [{"id": 77, "head_sha": HEAD}, {"id": 78, "head_sha": HEAD}]}
