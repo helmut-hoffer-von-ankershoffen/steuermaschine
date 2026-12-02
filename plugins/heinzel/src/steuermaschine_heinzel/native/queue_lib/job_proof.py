@@ -28,7 +28,7 @@ def needs_log(job: object, run_id: int) -> bool:
         and type(job.get("id")) is int
         and job["id"] > 0
         and job.get("run_id") == run_id
-        and job.get("run_attempt") == 1
+        and type(job.get("run_attempt")) is int
         and job.get("status") == "completed"
         and job.get("conclusion") == "success"
         and type(job.get("runner_id")) is int

@@ -202,7 +202,7 @@ def official_release(m, fault=""):
     }
     acceptance_faults = {
         "run-id": {"id": 18},
-        "run-retried": {"run_attempt": 2},
+        "run-retried": {"run_attempt": 0},
         "run-workflow": {"path": ".github/workflows/ci.yml"},
         "run-event": {"event": "push"},
         "run-tag": {"head_branch": "main"},
@@ -279,7 +279,7 @@ def test_replacement_refuses_before_asc_when_official_acceptance_is_unbound(tmp_
     if fault.endswith(("-missing-files", "-other-file", "-producer-mismatch")):
         assert "producer manifest does not bind the published release wheel" in m.receipt()["reason"]
     if fault.startswith("run-"):
-        expected = "cannot authenticate" if fault == "run-unavailable" else "acceptance run is not a successful first attempt"
+        expected = "cannot authenticate" if fault == "run-unavailable" else "acceptance run is not a successful run"
         assert expected in m.receipt()["reason"]
     assert not any(apple_command(cmd) or "add" in cmd for cmd in m.commands.calls)
     assert not (m.state / "ios/submissions").exists() and not m.notes

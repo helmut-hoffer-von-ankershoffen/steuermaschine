@@ -153,18 +153,10 @@ def test_incomplete_job_list_refuses(world):
     assert gate["verdict"] == "refuse" and "unreadable or incomplete" in gate["why"]
 
 
-def test_restored_by_rerun_of_known_is_ok(world):
+def test_a_green_rerun_is_green(world):
     world["rows"] = [run(1, conclusion="success", attempt=2)]
-    world["jobs"][(1, 1)] = jobs(failed=(MAC,))
     gate = world["gate"]()
-    assert gate["verdict"] == "ok" and gate["kind"] == "restored" and "restored-by-rerun" in gate["why"]
-
-
-def test_green_rerun_of_an_unknown_failure_refuses(world):
-    world["rows"] = [run(1, conclusion="success", attempt=2)]
-    world["jobs"][(1, 1)] = jobs(failed=("Lint",))
-    gate = world["gate"]()
-    assert gate["verdict"] == "refuse" and "green only on rerun of an UNKNOWN failure" in gate["why"]
+    assert gate["verdict"] == "ok" and gate["kind"] == "green" and "green on attempt 2" in gate["why"]
 
 
 # ---- hz-release: --candidate-gate only on the train path; the default step is unchanged

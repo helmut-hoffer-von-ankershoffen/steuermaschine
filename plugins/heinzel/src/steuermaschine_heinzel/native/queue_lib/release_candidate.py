@@ -168,8 +168,8 @@ def browser_journey_lane(jobs: list[dict[str, Any]], run_id: object, head: str) 
     return nonblocking_lane(jobs, run_id, head, (BROWSER_JOURNEY,))
 
 
-def job_inventory(get: Callable[[str], Any], run_id: int) -> list[dict[str, Any]]:
-    """Exhaust the immutable first-attempt job pages and refuse inconsistent totals or duplicate IDs.
+def job_inventory(get: Callable[[str], Any], run_id: int, attempt: int = 1) -> list[dict[str, Any]]:
+    """Exhaust the job pages of one attempt and refuse inconsistent totals or duplicate IDs.
 
     Raises:
         CandidateError: The complete bounded inventory cannot be collected.
@@ -177,7 +177,7 @@ def job_inventory(get: Callable[[str], Any], run_id: int) -> list[dict[str, Any]
     rows: list[Any] = []
     total = None
     for page in range(1, 11):
-        data = get(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100&page={page}")
+        data = get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page={page}")
         require(
             isinstance(data, dict) and type(data.get("total_count")) is int and isinstance(data.get("jobs"), list),
             "malformed candidate job page",
@@ -197,7 +197,7 @@ def job_inventory(get: Callable[[str], Any], run_id: int) -> list[dict[str, Any]
 
 
 def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Policy) -> dict[str, Any]:
-    """Consume real completed first-attempt evidence only, without aliasing checks or replacing any main gate.
+    """Consume the completed evidence of the run's latest attempt (a rerun counts, owner 2026-12-02), without aliasing checks or replacing any main gate.
 
     Every fact of Core's CI (the workflow, the job inventory) comes from `policy`, the reviewed manifest read at the
     exact release head (core_policy), never from this plugin. The commit and its review verdict bind it, no checksum."""
@@ -217,8 +217,8 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
         and run["id"] == expected.run_id
         and run["id"] > 0
         and type(run.get("run_attempt")) is int
-        and run["run_attempt"] == 1,
-        "candidate must be the original attempt",
+        and run["run_attempt"] >= 1,
+        "candidate run identity differs",
     )
     require(
         run.get("repository", {}).get("full_name") == REPOSITORY
@@ -247,7 +247,8 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
         and proof.get("repository") == REPOSITORY
         and proof.get("event") == event
         and proof.get("run_id") == run["id"]
-        and proof.get("run_attempt") == 1
+        and type(proof.get("run_attempt")) is int
+        and 1 <= proof["run_attempt"] <= run["run_attempt"]
         and proof.get("head") == expected_head
         and proof.get("tree") == expected_tree
         and proof.get("version") == version,
@@ -274,6 +275,8 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
             proof.get("pr") is None and proof.get("source_commit") == expected_head,
             "dispatch source differs from the exact release head",
         )
+    attempt = run["run_attempt"]  # the lanes and the job check below read the latest attempt as "the" attempt
+    jobs = [job | {"run_attempt": 1 if job.get("run_attempt") == attempt else 0} for job in jobs]
     jobs = quarantine_lane(jobs, run["id"], expected_head, policy)
     jobs = nonblocking_lane(jobs, run["id"], expected_head, policy.nonblocking)
     inventory = policy.expected_jobs(event)
@@ -289,7 +292,7 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
             and job.get("head_sha") == expected_head
             and job.get("status") == "completed"
             and job.get("conclusion") == inventory[job["name"]],
-            "candidate job failed, changed, reran or skipped workload",
+            "candidate job failed, changed or skipped workload",
         )
         if inventory[job["name"]] == "success":
             require(
@@ -303,7 +306,7 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
     return {
         "schema": 1,
         "run_id": run["id"],
-        "run_attempt": 1,
+        "run_attempt": attempt,
         "event": event,
         "head": expected_head,
         "tree": expected_tree,
@@ -318,7 +321,7 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
 
 
 def discover(get: Callable[[str], Any], expected_head: str, policy: Policy) -> int:
-    """Require one original CI run on this exact head; never select a later green from competing attempts.
+    """Require one CI run on this exact head, at whatever attempt; never choose between competing runs.
 
     Raises:
         CandidateError: Run identity is ambiguous, incomplete or outside the bounded listing.
@@ -345,8 +348,9 @@ def discover(get: Callable[[str], Any], expected_head: str, policy: Policy) -> i
                 and type(rows[0].get("id")) is int
                 and rows[0]["id"] > 0
                 and rows[0].get("head_sha") == expected_head
-                and rows[0].get("run_attempt") == 1,
-                "ambiguous, changed or rerun candidate; retain all original runs",
+                and type(rows[0].get("run_attempt")) is int
+                and rows[0]["run_attempt"] >= 1,
+                "ambiguous or changed candidate; retain all original runs",
             )
             return int(rows[0]["id"])
         require(data["workflow_runs"], "truncated candidate run listing")
@@ -384,7 +388,7 @@ def verify(
     expected: ExpectedCandidate,
     policy: Policy,
 ) -> dict[str, Any]:
-    """Read every original job and the unique same-run source artifact, then re-fetch the terminal run identity."""
+    """Read every job of the latest attempt and the unique same-run source artifact, then re-fetch the terminal run identity."""
     run_id, pr_number, expected_head = expected.run_id, expected.pr_number, expected.head
     require(
         type(run_id) is int
@@ -397,7 +401,7 @@ def verify(
     )
     run = get(f"actions/runs/{run_id}")
     require(isinstance(run, dict) and run.get("status") == "completed", "candidate run is not terminal")
-    inventory = job_inventory(get, run_id)
+    inventory = job_inventory(get, run_id, run.get("run_attempt", 1))
     data = get(f"actions/runs/{run_id}/artifacts?per_page=100")
     require(
         isinstance(data, dict) and data.get("total_count") == len(data.get("artifacts", [])),

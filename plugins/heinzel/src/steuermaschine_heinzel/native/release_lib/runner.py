@@ -551,8 +551,11 @@ def ours(repo: str, workflow: str, key: str) -> dict | None:
                 or run.get("head_sha") != commit or run.get("display_title", "").split()[-1:] != [marker]):
             raise Stop("persisted workflow run identity changed")
         if key == "acceptance" and data.get("acceptance_identity"):
-            if type(data.get("acceptance_run_attempt")) is not int or run.get("run_attempt") != data["acceptance_run_attempt"]:
-                raise Stop("acceptance run attempt changed; retain original rejection")
+            recorded = data.get("acceptance_run_attempt")
+            if type(recorded) is not int or type(run.get("run_attempt")) is not int or run["run_attempt"] < recorded:
+                raise Stop("acceptance run attempt is unreadable or went back; retain original rejection")
+            if run["run_attempt"] > recorded:  # a rerun counts (owner 2026-12-02)
+                remember(acceptance_run_attempt=run["run_attempt"])
         if key == "acceptance":
             check_capacity_replacement(data, run, run_id)
         return {"databaseId": run["id"], "status": run["status"], "conclusion": run.get("conclusion"),
@@ -571,8 +574,6 @@ def ours(repo: str, workflow: str, key: str) -> dict | None:
         raise Stop("ambiguous marked workflow dispatch; preserve all runs for review")
     selected = max(found, key=lambda r: r["createdAt"]) if found else None
     if marker and selected:
-        if key == "acceptance" and data.get("acceptance_identity") and selected.get("attempt") != 1:
-            raise Stop("acceptance discovery requires the original run attempt")
         if key == "acceptance" and data.get("acceptance_capacity") is not None:
             selected_id = selected.get("databaseId")
             if type(selected_id) is not int or selected_id <= 0:
@@ -1284,7 +1285,7 @@ def main_tip_green() -> bool:
 
 
 def main_candidate_gate(version: str) -> bool:
-    """TRAIN PATH ONLY (`--candidate-gate`, passed by hz-train): the release candidate, a full first-attempt CI run plus
+    """TRAIN PATH ONLY (`--candidate-gate`, passed by hz-train): the release candidate, a full green CI run plus
     acceptance on both OSes, is the gate, so main's tip need not be finished or green. Refuses an UNKNOWN failing job on
     main's newest completed run (hzlib.main_release_gate). A pass is remembered per version, so a resume after hz-train
     cancelled the redundant unstarted main tip run does not re-judge. The memo is a sidecar file, never a receipt field
@@ -1744,7 +1745,8 @@ def acceptance_receipt_matches(result: dict[str, Any], run_id: int, attempt: int
     return (result["verdict"] in ACCEPTED and result.get("public_path_proof") is True
             and ci.get("repository") == CORE and ci.get("sha") == identity["commit"]
             and ci.get("run_id") == str(run_id) and ci.get("runner_os") == os_name
-            and ci.get("run_attempt") == str(attempt) and ci.get("event") == "workflow_dispatch"
+            and str(ci.get("run_attempt")) in {str(n) for n in range(1, (attempt or 0) + 1)}  # a rerun keeps passed receipts
+            and ci.get("event") == "workflow_dispatch"
             and published.get("expect_version") == identity["version"]
             and published.get("expect_app_version") == identity["app_version"]
             and published.get("core_wheel_sha256") == identity["snapshot"]["wheel_sha256"]
@@ -2345,7 +2347,7 @@ def drop_candidate(version: str, reason: str, close_pr: bool, *, adopt_pr: int |
 
 
 def candidate_first_attempt_failed(head: str) -> int:
-    """The one candidate CI run of `head`, when its first attempt completed as a failure; anything else refuses."""
+    """The one candidate CI run of `head`, when its latest attempt completed as a failure; anything else refuses."""
     from ..queue_lib import core_policy, release_candidate
 
     get = release_candidate_policy._api
@@ -2355,12 +2357,12 @@ def candidate_first_attempt_failed(head: str) -> int:
         rows = [row for row in data.get("workflow_runs", []) if row.get("head_sha") == head]
         if len(rows) != 1 or type(rows[0].get("id")) is not int:
             raise Stop(f"recut refused: {len(rows)} candidate runs on {head[:12]}, not exactly one")
-        first = get(f"actions/runs/{rows[0]['id']}/attempts/1")
+        latest = get(f"actions/runs/{rows[0]['id']}")
     except release_candidate.CandidateError as exc:
         raise Stop(f"recut refused: the candidate run of {head[:12]} is unreadable: {exc}") from exc
-    if first.get("status") != "completed" or first.get("conclusion") != "failure":
-        raise Stop(f"recut refused: the first attempt of candidate run {rows[0]['id']} is {first.get('status')}/"
-                   f"{first.get('conclusion')}, not a failure; nothing to recut")
+    if latest.get("status") != "completed" or latest.get("conclusion") != "failure":
+        raise Stop(f"recut refused: the latest attempt of candidate run {rows[0]['id']} is {latest.get('status')}/"
+                   f"{latest.get('conclusion')}, not a failure; nothing to recut")
     return int(rows[0]["id"])
 
 

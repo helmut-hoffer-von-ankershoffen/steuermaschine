@@ -56,14 +56,14 @@ def require_replacement_authority(w: Any, version: str, revision: str, cwd: Path
     repository, head_repository = run.get("repository"), run.get("head_repository")
     if (
         type(run.get("id")) is not int or run["id"] != run_id
-        or type(run.get("run_attempt")) is not int or run["run_attempt"] != 1
+        or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1
         or run.get("path") != ".github/workflows/acceptance.yml" or run.get("event") != "workflow_dispatch"
         or run.get("head_branch") != tag or run.get("head_sha") != revision
         or run.get("status") != "completed" or run.get("conclusion") != "success"
         or not isinstance(repository, dict) or repository.get("full_name") != repo
         or not isinstance(head_repository, dict) or head_repository.get("full_name") != repo
     ):
-        raise ValueError("acceptance run is not a successful first attempt for the requested Core tag and revision")
+        raise ValueError("acceptance run is not a successful run for the requested Core tag and revision")
     manifest = asset("artifact-manifest.json")
     if manifest.get("project") != "heinzel" or manifest.get("version") != version or manifest.get("commit") != revision:
         raise ValueError("published release artifact source differs from the requested tag revision")

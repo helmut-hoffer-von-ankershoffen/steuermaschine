@@ -1,8 +1,6 @@
 """Require the independently reviewed full Core candidate before the existing exact-head merge."""
 
 import re
-from collections.abc import Callable
-from typing import Any
 
 from ..queue_lib import core_policy, hzlib, job_proof, release_candidate
 from . import edge  # moved: records, processes and what used to be separate scripts
@@ -47,16 +45,16 @@ def without_api_check_runs(get, names: frozenset[str]):
 
     The raw pages go through the reviewed reader's job_inventory first (totals, pagination, unique IDs), so the
     filtered view is one complete page. Every other job, missing name, extra name or short matrix still refuses."""
-    pattern = re.compile(r"actions/runs/([1-9][0-9]*)/attempts/1/jobs\?per_page=100&page=([1-9][0-9]*)")
+    pattern = re.compile(r"actions/runs/([1-9][0-9]*)/attempts/([1-9][0-9]*)/jobs\?per_page=100&page=([1-9][0-9]*)")
 
     def reader(path: str):
         found = pattern.fullmatch(path)
         if not found:
             return get(path)
-        if found.group(2) != "1":
+        if found.group(3) != "1":
             raise release_candidate.CandidateError("candidate job pagination after the filtered inventory")
         run_id = int(found.group(1))
-        jobs = [job_proof.log_proven(job, run_id, job_log) for job in release_candidate.job_inventory(get, run_id) if not _is_api_check_run(job, run_id, names)]
+        jobs = [job_proof.log_proven(job, run_id, job_log) for job in release_candidate.job_inventory(get, run_id, int(found.group(2))) if not _is_api_check_run(job, run_id, names)]
         if not jobs:
             raise release_candidate.CandidateError("candidate job inventory is only API check runs")
         return {"total_count": len(jobs), "jobs": jobs}
@@ -84,8 +82,8 @@ def verify_pr(number: int, waiver: dict | None = None) -> dict:
 
     With an owner `waiver` ({"job", "bead", "owner_quote"}), the single waived job (and the aggregate it failed)
     may have failed on attempt 1 when the run is exactly at attempt 2 and that job passed there; see waived_view.
-    Without one, attempt 2 counts only for jobs no runner acquired on attempt 1; see capacity_view."""
-    get: Callable[[str], Any] = _api
+    A rerun needs no waiver: the run's latest attempt is the evidence (owner 2026-12-02)."""
+    get = _api
 
     def download(artifact_id: int) -> bytes:
         done = edge.run(["gh", "api", f"repos/{hzlib.CORE}/actions/artifacts/{artifact_id}/zip"],
@@ -107,18 +105,12 @@ def verify_pr(number: int, waiver: dict | None = None) -> dict:
     if waiver is not None:
         get, record = waived_view(get, head, waiver, hzlib.classify_attempt, aggregate=policy.aggregate,
                                   runs=policy.workflow_runs)
-    rerun = None
-    if waiver is None:
-        get, rerun = capacity_view(get, head, aggregate=policy.aggregate, runs=policy.workflow_runs,
-                                   nonblocking=policy.nonblocking)
     get = without_api_check_runs(get, api_check_runs(policy))
     run_id = release_candidate.discover(get, head, policy)
     expected = release_candidate.ExpectedCandidate(run_id, number, head, tree)
     evidence = release_candidate.verify(get, download, expected, policy)
     if record is not None:
         evidence = evidence | {"owner_waiver": record}
-    if rerun is not None:
-        evidence = evidence | {"capacity_rerun": rerun}
     return evidence
 
 
@@ -127,7 +119,7 @@ def verify_commit(sha: str, waiver: dict | None = None) -> dict:
     reader, same first-attempt and waiver rules as verify_pr; no PR, the commit must be on main."""
     if TAG_ON_MAIN_SOURCES is None or not hasattr(release_candidate, "pushed_release_version"):
         raise release_candidate.CandidateError("no independently reviewed tag-on-green-main CI sources are pinned")
-    get: Callable[[str], Any] = _api
+    get = _api
 
     def download(artifact_id: int) -> bytes:
         done = edge.run(["gh", "api", f"repos/{hzlib.CORE}/actions/artifacts/{artifact_id}/zip"],
@@ -147,85 +139,13 @@ def verify_commit(sha: str, waiver: dict | None = None) -> dict:
     if waiver is not None:
         get, record = waived_view(get, sha, waiver, hzlib.classify_attempt, event="push", aggregate=policy.aggregate,
                                   runs=policy.workflow_runs)
-    rerun = None
-    if waiver is None:
-        get, rerun = capacity_view(get, sha, aggregate=policy.aggregate, runs=policy.workflow_runs,
-                                   nonblocking=policy.nonblocking)
     get = without_api_check_runs(get, api_check_runs(policy))
     run_id = release_candidate.discover(get, sha, policy)
     expected = release_candidate.ExpectedCandidate(run_id, None, sha, tree)
     evidence = release_candidate.verify(get, download, expected, policy)
     if record is not None:
         evidence = evidence | {"owner_waiver": record}
-    if rerun is not None:
-        evidence = evidence | {"capacity_rerun": rerun}
     return evidence
-
-
-def capacity_view(get: Callable[[str], Any], head: str, event: str | None = None, *, aggregate: str, runs: str,
-                  nonblocking: frozenset[str] = frozenset()) -> tuple[Callable[[str], Any], dict[str, Any] | None]:
-    """The one rerun that needs no waiver: attempt 1 jobs that no runner ever acquired (hosted capacity).
-
-    Such a job executed nothing, so its attempt-2 run is its first. Applies only to a single run at exactly attempt 2;
-    anything else returns the reader unchanged and `discover` keeps refusing a rerun. A job that did run and fail
-    never qualifies. Returns the reader and the record for the receipt (None when not applicable).
-
-    Raises:
-        CandidateError: The run is at attempt 2 but attempt 1 lost more than never-acquired jobs.
-    """
-    only = f"&event={event}" if event else ""
-    first_page = f"{runs}?head_sha={head}{only}&per_page=100&page=1"
-    try:
-        listing = get(first_page)
-    except release_candidate.CandidateError:  # unreadable: nothing is patched, and `discover` refuses on its own
-        return get, None
-    rows = listing.get("workflow_runs") if isinstance(listing, dict) else None
-    if not (isinstance(rows, list) and len(rows) == 1 and listing.get("total_count") == 1 and rows[0].get("run_attempt") == 2):
-        return get, None
-    current = rows[0]
-    run_id = current.get("id")
-    _capacity(type(run_id) is int and run_id > 0 and current.get("head_sha") == head, "run identity")
-    _capacity(current.get("status") == "completed" and current.get("conclusion") == "success", "attempt 2 is not green")
-    first = get(f"actions/runs/{run_id}/attempts/1")
-    _capacity(isinstance(first, dict) and first.get("id") == run_id and first.get("run_attempt") == 1
-              and first.get("head_sha") == head and first.get("status") == "completed", "attempt 1 identity")
-    one, two = _jobs(get, run_id, 1), _jobs(get, run_id, 2)
-    bad = {j["name"]: j for j in one
-           if j["name"] not in nonblocking and (j.get("conclusion") in HARD or j.get("conclusion") == "cancelled")}
-    lost = sorted(set(bad) - {aggregate})
-    _capacity(lost, "attempt 1 lost no job to capacity")
-    for name in lost:
-        job = bad[name]
-        _capacity(job.get("conclusion") == "cancelled" and not job.get("runner_id") and job.get("steps") == [],
-                  f"{name} ran on attempt 1; only a job no runner acquired may be rerun")
-    again = {j["name"]: j for j in two}
-    for name in bad:
-        rerun = again.get(name)
-        _capacity(isinstance(rerun, dict) and rerun.get("run_attempt") == 2 and rerun.get("head_sha") == head
-                  and rerun.get("status") == "completed" and rerun.get("conclusion") == "success"
-                  and type(rerun.get("runner_id")) is int and rerun["runner_id"] > 0 and rerun.get("steps"),
-                  f"{name} did not run and pass on attempt 2")
-    run_view = first | {"conclusion": "success", "updated_at": current.get("updated_at")}
-
-    def reader(path: str) -> Any:
-        if path.startswith(f"{runs}?"):
-            return {"total_count": 1, "workflow_runs": [run_view]}
-        if path == f"actions/runs/{run_id}":
-            return run_view
-        if path.startswith(f"actions/runs/{run_id}/attempts/1/jobs?"):
-            data = get(path)
-            return data | {"jobs": [again[j["name"]] | {"run_attempt": 1} if j.get("name") in bad else j
-                                     for j in data.get("jobs", [])]}
-        return get(path)
-
-    record = {"run_id": run_id, "run_attempt": 2, "never_acquired": lost,
-              "rerun_job_ids": [again[name].get("id") for name in lost]}
-    return reader, record
-
-
-def _capacity(condition: object, message: str) -> None:
-    if not condition:
-        raise release_candidate.CandidateError(f"capacity rerun refused: {message}")
 
 
 def _require(condition: object, message: str) -> None:

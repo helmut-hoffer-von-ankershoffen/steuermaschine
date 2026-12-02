@@ -68,7 +68,7 @@ def validate_replacement(data: dict[str, Any], run: dict[str, Any], core: str, r
                    and not any(row.get("acceptance_run_id") == run_id for row in history),
                    "capacity replacement reuses an archived run")
     remote.require(data.get("acceptance_identity") == intent["identity"], "capacity replacement snapshot changed")
-    exact_run(run, core, intent["identity"], intent["marker"], run_id, 1)
+    exact_run(run, core, intent["identity"], intent["marker"], run_id, max(1, run.get("run_attempt") or 1))  # a rerun counts
 
 
 def _receipt_artifact(rows: list[dict[str, Any]], sharded: bool) -> dict[str, Any]:

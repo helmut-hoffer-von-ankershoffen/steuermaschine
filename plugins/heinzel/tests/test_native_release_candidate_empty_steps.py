@@ -40,7 +40,7 @@ def test_recorded_steps_need_no_log():
 @pytest.mark.parametrize("change", [
     {"runner_id": 0}, {"runner_id": None}, {"runner_id": "7"},   # never acquired a runner
     {"conclusion": "failure"}, {"status": "in_progress"},          # not a finished success
-    {"run_attempt": 2}, {"run_id": RUN + 1},                       # another attempt or run
+    {"run_attempt": "2"}, {"run_id": RUN + 1},                       # another attempt or run
     {"id": None}, {"steps": None},                                 # no identity to read, or not the empty-steps shape
 ])
 def test_any_other_shape_is_left_for_the_reader_to_refuse_without_reading_a_log(change):

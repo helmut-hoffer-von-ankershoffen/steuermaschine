@@ -220,28 +220,28 @@ def test_candidate_by_version_shows_failed_and_cancelled_jobs_with_log_tails_and
     assert out.exit_code == 1 and found.run == "77" and found.version == "0.9.40" and found.first_attempt and not found.counts
     assert [j.name for j in found.failed] == ["Test (macos-latest, Python 3.14, integration)", "CI OK"] and [j.name for j in found.cancelled] == ["Coverage"]
     assert found.failed[0].log_tail == ["FAILED tests/x.py::test_y"] and found.failed[0].failed_steps == ["Run tests"]
-    assert found.cancelled[0].log_state.startswith("unknown:") and found.rule.startswith("first-attempt rule:")
+    assert found.cancelled[0].log_state.startswith("unknown:") and found.rule.startswith("rerun rule:")
     text = invoke(rt, ["release", "candidate", "v0.9.40"]).stdout.splitlines()
     assert text[0] == "candidate run 77 v0.9.40 attempt 1: completed failure"
-    assert text[1] == "verdict: RED (failure): 2 failed, 1 cancelled; do not rerun to make it green" and text[2] == area.FIRST_ATTEMPT_RULE
+    assert text[1] == "verdict: RED (failure): 2 failed, 1 cancelled; rerun the failed jobs or fix forward" and text[2] == area.CANDIDATE_RULE
     assert "FAILED Test (macos-latest, Python 3.14, integration) (step: Run tests)" in text and "    FAILED tests/x.py::test_y" in text
     assert gh.writes() == [] and not any("rerun" in line for line in gh.lines())
 
 
-def test_a_green_rerun_does_not_count_and_a_green_first_attempt_does(rt, gh):
+def test_a_green_rerun_counts_like_a_green_first_attempt(rt, gh):
     candidate(gh, attempt=2, conclusion="success")
     out, found = doc(rt, area.ReleaseCandidate, "release", "candidate", "77", "--jobs", "1")
-    assert out.exit_code == 1 and not found.first_attempt and not found.counts and "does NOT count" in found.verdict
+    assert out.exit_code == 0 and not found.first_attempt and found.counts and found.verdict == "GREEN on attempt 2: it counts"
     assert len(found.failed) == 1 and found.omitted == ["CI OK", "Coverage"]
     candidate(gh, attempt=1, conclusion="success")
     out, found = doc(rt, area.ReleaseCandidate, "release", "candidate", "77")
-    assert out.exit_code == 0 and found.counts and found.verdict == "GREEN on its first attempt: it counts"
+    assert out.exit_code == 0 and found.counts and found.verdict == "GREEN on attempt 1: it counts"
 
 
 def test_a_running_candidate_waits_and_an_unknown_target_refuses(rt, gh):
     candidate(gh, status="in_progress", conclusion=None, attempt=2)
     out, found = doc(rt, area.ReleaseCandidate, "release", "candidate", "77")
-    assert out.exit_code == 75 and found.verdict == "running (attempt 2): a rerun, it will not count"
+    assert out.exit_code == 75 and found.verdict == "running (attempt 2)"
     assert invoke(rt, ["release", "candidate", "main"]).exit_code == 2
     gh.on("actions/runs?", {"workflow_runs": []})
     out = invoke(rt, ["release", "candidate", "0.9.41"])

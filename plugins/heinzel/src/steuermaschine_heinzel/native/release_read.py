@@ -34,8 +34,8 @@ from .release_lib.names import translate, translated
 if TYPE_CHECKING:
     from .release_lib.exact_queue import Candidate
 
-FIRST_ATTEMPT_RULE = ("first-attempt rule: only attempt 1 of the full candidate run counts; a rerun never makes a candidate green "
-                      "(a green attempt 2 is evidence for one owner waiver of a KNOWN job, nothing else)")
+CANDIDATE_RULE = ("rerun rule: the latest attempt of the one full candidate run counts; rerun failed jobs "
+                  "(`gh run rerun RUN --failed`) instead of recutting")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 REVIEWED_PHASE = "reviewed queue"
 
@@ -309,9 +309,9 @@ def _reviewed_pr_status(version: str, local: ReleaseStatus, candidate: Candidate
     local.lines.append(f"candidate CI run {run.id} attempt {run.attempt}: {local.candidate_ci}")
     merge = re.fullmatch(r"CI ([a-f0-9]{40})", run.workflow)
     local.lines.append(f"CI checkout (synthetic merge): {merge.group(1) if merge else 'not named by the run'}")
-    if run.status == "completed" and (run.conclusion != "success" or run.attempt != 1):
+    if run.status == "completed" and run.conclusion != "success":
         jobs = hub.jobs(run.id)
-        local.blockers.append(f"candidate CI run {run.id} did not pass on attempt 1")
+        local.blockers.append(f"candidate CI run {run.id} did not pass (attempt {run.attempt})")
         if jobs.failed or jobs.cancelled:
             local.lines.append("candidate jobs failed or cancelled: " + ", ".join([*jobs.failed, *jobs.cancelled]))
         local.next = f"sm release candidate {run.id} to diagnose the exact run"
@@ -344,7 +344,7 @@ class ReleaseCandidate(Model):
     first_attempt: bool = Field(description="True when the run is on attempt 1: only then can it be the release's candidate proof.")
     counts: bool = Field(description="True only for a completed, successful first attempt.")
     verdict: str
-    rule: str = FIRST_ATTEMPT_RULE
+    rule: str = CANDIDATE_RULE
     jobs_state: str = "ok"
     failed: list[CandidateJob] = []
     cancelled: list[CandidateJob] = []
@@ -401,15 +401,13 @@ def release_candidate(target: str = typer.Argument(..., metavar="VERSION|RUN", h
         tail = hub.log_tail(job.id, lines)
         shown[kind].append(CandidateJob(name=job.name, conclusion=job.conclusion, failed_steps=job.failed_steps, url=job.url, log_state=tail.state, log_tail=tail.lines))
     first = run.attempt == 1
-    counts = first and run.status == "completed" and run.conclusion == "success"
+    counts = run.status == "completed" and run.conclusion == "success"
     if run.status != "completed":
-        verdict = f"running (attempt {run.attempt})" + ("" if first else ": a rerun, it will not count")
+        verdict = f"running (attempt {run.attempt})"
     elif counts:
-        verdict = "GREEN on its first attempt: it counts"
-    elif run.conclusion == "success":
-        verdict = f"green only on attempt {run.attempt}: it does NOT count; fix forward, or one owner waiver for a KNOWN job"
+        verdict = f"GREEN on attempt {run.attempt}: it counts"
     else:
-        verdict = f"RED ({run.conclusion}): {len(listing.failed)} failed, {len(listing.cancelled)} cancelled; do not rerun to make it green"
+        verdict = f"RED ({run.conclusion}): {len(listing.failed)} failed, {len(listing.cancelled)} cancelled; rerun the failed jobs or fix forward"
     return ReleaseCandidate(run=run.id, version=version, branch=run.branch, head=run.head, status=run.status, conclusion=run.conclusion, attempt=run.attempt,
                             first_attempt=first, counts=counts, verdict=verdict, jobs_state=listing.state, failed=shown["failed"], cancelled=shown["cancelled"],
                             omitted=[j.name for j, _ in bad[jobs:]], url=run.url)

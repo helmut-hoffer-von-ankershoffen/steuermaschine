@@ -219,8 +219,7 @@ def test_adopt_only_fresh_exact_attempt_and_preserve_normal_verdict(proof, monke
     assert state["acceptance_run_id"] == 112 and state["accepted"] is False
     assert runner.ours(runner.CORE, "acceptance.yml", "acceptance")["conclusion"] == "cancelled"
     run["run_attempt"] = 2
-    with pytest.raises(runner.Stop, match="run attempt changed"):
-        runner.ours(runner.CORE, "acceptance.yml", "acceptance")
+    assert runner.ours(runner.CORE, "acceptance.yml", "acceptance")["attempt"] == 2
 
 
 def test_corrupt_artifact_cannot_pass_authenticated_zip_shape(proof):
