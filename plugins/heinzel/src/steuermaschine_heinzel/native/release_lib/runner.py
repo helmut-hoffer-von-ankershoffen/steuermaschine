@@ -80,6 +80,7 @@ from ..queue_lib import (
     core_facts,
     hzlib,  # noqa: E402
     main_lanes,
+    release_candidate,
     release_flow,
 )
 from . import acceptance_capacity as release_acceptance_capacity
@@ -1315,7 +1316,7 @@ def rerun_failed_candidate(tag: str, number: int) -> bool:
     if type(attempt) is not int or attempt >= CANDIDATE_ATTEMPTS:
         return False
     jobs = (hzlib.ghj("api", f"repos/{CORE}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100", default={}) or {}).get("jobs") or []
-    ignored = {core_facts.aggregate(), release_candidate_policy.release_candidate.BROWSER_JOURNEY}  # neither blocks by itself
+    ignored = {core_facts.aggregate(), release_candidate.BROWSER_JOURNEY}  # neither blocks by itself
     failed = sorted(str(job.get("name")) for job in jobs
                     if job.get("conclusion") in {"failure", "cancelled", "timed_out"} and job.get("name") not in ignored)
     if not failed:
@@ -1341,7 +1342,8 @@ def require_fresh_prices() -> None:
     found = PRICE_UNTIL.search(text) if code == 0 else None
     if not found:
         return
-    until = datetime(*map(int, found.groups()), tzinfo=timezone.utc)
+    year, month, day, hour, minute = (int(part) for part in found.groups())
+    until = datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
     if datetime.now(timezone.utc) >= until:
         raise Stop(f"Core's AI price review window ended {until:%Y-%m-%d %H:%M} UTC: refresh {PRICE_SOURCE} on main first")
 
