@@ -235,14 +235,13 @@ def test_no_restoration_once_the_entry_is_overdue(q):
     assert restored(q) == {}
 
 
-def test_release_never_counts_a_rerun_green(tool, monkeypatch):
+def test_release_counts_a_rerun_green(tool, monkeypatch):
     rel = tool("hz-release")
     hzlib = rel.hzlib
     monkeypatch.setattr(hzlib, "gh", lambda *a: (0, SHA))
     monkeypatch.setattr(hzlib, "resolve_main_runs", lambda rows: rows)
     monkeypatch.setattr(rel, "runs", lambda *a, **kw: [{"databaseId": RID, "headSha": SHA, "status": "completed", "conclusion": "success", "attempt": 2}])
-    with pytest.raises(rel.Stop, match="green only on rerun attempt 2.*first-attempt full green"):
-        rel.main_tip_green()
+    assert rel.main_tip_green() is True  # owner 12-02: a rerun counts
     monkeypatch.setattr(rel, "runs", lambda *a, **kw: [{"databaseId": RID, "headSha": SHA, "status": "completed", "conclusion": "success", "attempt": 1}])
     assert rel.main_tip_green() is True
 
