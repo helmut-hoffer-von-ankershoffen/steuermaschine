@@ -380,8 +380,24 @@ def absorber_version(version: str) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
+def never_published(version: str) -> bool:
+    """True only on GitHub's and PyPI's own "not found": any other answer, an outage included, is not evidence."""
+    code, out = hzlib.gh("api", f"repos/{CORE}/releases/tags/v{version}")
+    if code == 0 or '"Not Found"' not in out:
+        return False
+    try:
+        with urllib.request.urlopen(f"https://pypi.org/pypi/heinzel/{version}/json", timeout=20):
+            return False
+    except urllib.error.HTTPError as error:
+        return error.code == 404
+    except (urllib.error.URLError, OSError):
+        return False
+
+
 def absorb_release(version: str, reason: str) -> int:
-    """Record that the next release absorbs a finished NOT ACCEPTED release (fix forward), so N+1 may merge."""
+    """Record that the next release absorbs a finished NOT ACCEPTED release (fix forward), so N+1 may merge.
+
+    A tagged release that was never published (its Publish refused) has no verdict to wait for and is absorbed too."""
     reason = (reason or "").strip()
     if not EXACT_VERSION.fullmatch(version or ""):
         raise Stop("--absorb requires an exact version X.Y.Z")
@@ -394,7 +410,10 @@ def absorb_release(version: str, reason: str) -> int:
     if data.get("version") != version:
         raise Stop("tail receipt version does not match")
     if not data.get("finished"):
-        raise Stop(f"release {version} is unfinished: wait for its verdict before absorbing it")
+        if not never_published(version):
+            raise Stop(f"release {version} is unfinished: wait for its verdict before absorbing it")
+        remember(finished=True, accepted=False, never_published=True)
+        data = state()
     if data.get("accepted") is True:
         raise Stop(f"release {version} is ACCEPTED: nothing to absorb")
     if data.get("absorbed_by"):
@@ -738,6 +757,12 @@ def has_tag(repo: str, tag: str) -> bool:
     raise Stop(f"cannot tell whether {tag} exists (gh exited {code}); not acting as if there is no tag")
 
 
+def used_through(published: tuple[int, ...]) -> tuple[int, ...]:
+    """The newest version already used up: a tagged, never published and absorbed one is never cut again either."""
+    skipped = [vkey(v) for v, data in tail_receipts() if data.get("never_published") and data.get("absorbed_by")]
+    return max([published, *skipped])
+
+
 def next_version(request: str) -> tuple[str, str]:
     """-> (X.Y.Z, bump kind for release.sh)."""
     code, out = newest_core_tag()
@@ -748,7 +773,9 @@ def next_version(request: str) -> tuple[str, str]:
         pending = state().get("version")
         if pending and not state().get("finished"):
             return pending, "patch"
+        current = used_through(current)
         return ".".join(map(str, (*current[:2], current[2] + 1))), "patch"
+    current = used_through(current)
     wanted = tuple(int(p) for p in request.split("."))
     kinds = {(current[0], current[1], current[2] + 1): "patch", (current[0], current[1] + 1, 0): "minor", (current[0] + 1, 0, 0): "major"}
     if wanted == current:  # resuming after the tag exists

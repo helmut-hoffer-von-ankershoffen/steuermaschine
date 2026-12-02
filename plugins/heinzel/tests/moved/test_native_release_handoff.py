@@ -2,8 +2,10 @@
 receipt is handed off to ~/.cache/hz-release/vN.json and the global lock is freed; N+1 merges (= publishes) only after
 N is ACCEPTED or explicitly absorbed."""
 
+import contextlib
 import fcntl
 import json
+import urllib.error
 
 import pytest
 
@@ -135,6 +137,45 @@ def test_5_absorb_refuses_unfinished_and_accepted_and_records_fields(rel, home, 
     assert rel.main(["--absorb", "1.2.9", "--reason", "fixed in 1.2.5 by #640"]) == 1, "no tail receipt"
     with pytest.raises(SystemExit):
         rel.main(["--absorb", "1.2.4", "--reason", "x by #1", "--intro", "y"])
+
+
+def test_5b_absorb_takes_a_tagged_release_that_was_never_published(rel, home, monkeypatch):
+    monkeypatch.setattr(rel.hzlib, "ghj", lambda *a, **kw: [{"headRefName": "release/v1.2.5"}])
+    monkeypatch.setattr(rel, "rejection_guard", lambda v: None)
+    monkeypatch.setattr(rel, "never_published", lambda v: v == "1.2.4")
+    write_tail(rel, "1.2.4")
+    assert rel.main(["--absorb", "1.2.4", "--reason", "fixed in 1.2.5 by #640"]) == 0
+    tail = json.loads(rel.tail_receipt("1.2.4").read_text())
+    assert tail["never_published"] and tail["finished"] and tail["accepted"] is False and tail["absorbed_by"] == "1.2.5"
+
+
+@pytest.mark.parametrize("gh, pypi, expected", [
+    ((1, '{"message":"Not Found"}'), 404, True),
+    ((0, '{"draft":false}'), 404, False),
+    ((1, ""), 404, False),
+    ((1, '{"message":"Not Found"}'), 500, False),
+    ((1, '{"message":"Not Found"}'), 200, False),
+    ((1, '{"message":"Not Found"}'), None, False),
+])
+def test_5c_never_published_needs_both_not_found_answers(rel, home, monkeypatch, gh, pypi, expected):
+    def open_url(url, timeout):
+        if pypi is None:
+            raise urllib.error.URLError("offline")
+        if pypi != 200:
+            raise urllib.error.HTTPError(url, pypi, "x", {}, None)
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(rel.hzlib, "gh", lambda *a: gh)
+    monkeypatch.setattr(rel.urllib.request, "urlopen", open_url)
+    assert rel.never_published("1.2.4") is expected
+
+
+def test_5d_an_absorbed_never_published_version_is_not_cut_again(rel, home, monkeypatch):
+    monkeypatch.setattr(rel, "newest_core_tag", lambda: (0, "v1.2.3"))
+    write_tail(rel, "1.2.4", finished=True, accepted=False)
+    assert rel.next_version("patch")[0] == "1.2.4"
+    write_tail(rel, "1.2.4", finished=True, accepted=False, never_published=True, absorbed_by="1.2.5")
+    assert rel.next_version("patch")[0] == "1.2.5" and rel.next_version("1.2.5") == ("1.2.5", "patch")
 
 
 def test_6_previous_release_accepted(rel, home):
