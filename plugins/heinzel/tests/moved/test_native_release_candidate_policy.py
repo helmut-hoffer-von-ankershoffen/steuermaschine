@@ -35,6 +35,8 @@ def test_adapter_passes_frozen_head_tree_and_reviewed_pins_to_the_public_reader(
             return {"head": {"sha": HEAD}}
         if args[1].endswith("commits/" + HEAD):
             return {"commit": {"tree": {"sha": TREE}}}
+        if "/runs?head_sha=" + HEAD in args[1]:  # the capacity-rerun look: a first attempt changes nothing
+            return {"total_count": 1, "workflow_runs": [{"id": 99, "head_sha": HEAD, "run_attempt": 1}]}
         raise AssertionError(args)
     monkeypatch.setattr(policy.hzlib, "ghj", ghj)
     monkeypatch.setattr(release_candidate, "discover", lambda get, head, policy: 99 if head == HEAD else pytest.fail("wrong head"))
@@ -44,7 +46,7 @@ def test_adapter_passes_frozen_head_tree_and_reviewed_pins_to_the_public_reader(
         return {"run_id": 99, "run_attempt": 1, "head": HEAD, "tree": TREE}
     monkeypatch.setattr(release_candidate, "verify", verify)
     assert policy.verify_pr(17)["run_id"] == 99
-    assert len(calls) == 2 and reviewed_policy == [HEAD]  # the policy of the exact release head, nothing else
+    assert len(calls) == 3 and reviewed_policy == [HEAD]  # the policy of the exact release head, nothing else
 
 
 def test_verify_pr_refuses_a_release_head_without_a_reviewed_policy(monkeypatch):
@@ -201,6 +203,54 @@ def test_several_job_waiver_refuses_a_partial_match(waiver, classify, match):
 def test_without_a_waiver_a_rerun_candidate_is_still_refused():
     with pytest.raises(release_candidate.CandidateError, match="rerun candidate"):
         release_candidate.discover(_world(), HEAD, kit.policy())
+
+
+# --- capacity rerun: jobs no runner acquired on attempt 1 need no waiver -----------------------------------------------
+def _lost(name, **over):
+    return _job(name, 1, "cancelled", 0) | {"steps": []} | over
+
+
+def _capacity(**kwargs):
+    kwargs.setdefault("one", [_job("Build", 1, "success"), _lost(JOB), _job("CI OK", 1, "failure")])
+    return _world(**kwargs)
+
+
+def _view(get, **over):
+    return policy.capacity_view(get, HEAD, aggregate="CI OK", runs=RUNS, **over)
+
+
+def test_capacity_rerun_reads_as_the_first_attempt_and_is_recorded():
+    reader, record = _view(_capacity())
+    assert release_candidate.discover(reader, HEAD, kit.policy()) == 99
+    jobs = {j["name"]: j for j in reader("actions/runs/99/attempts/1/jobs?per_page=100&page=1")["jobs"]}
+    assert all(j["conclusion"] == "success" and j["run_attempt"] == 1 for j in jobs.values())
+    assert jobs[JOB]["runner_id"] == 7
+    assert record["never_acquired"] == [JOB] and record["run_attempt"] == 2
+
+
+@pytest.mark.parametrize("attempt", [1, 3])
+def test_capacity_view_leaves_other_attempts_to_discover(attempt):
+    get = _capacity(attempt=attempt)
+    assert _view(get) == (get, None)
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    ({"one": [_job(JOB, 1, "failure"), _job("CI OK", 1, "failure")]}, "ran on attempt 1"),
+    ({"one": [_job(JOB, 1, "cancelled"), _job("CI OK", 1, "failure")]}, "ran on attempt 1"),
+    ({"one": [_lost(JOB), _job("Build", 1, "failure"), _job("CI OK", 1, "failure")]}, "Build ran on attempt 1"),
+    ({"one": [_job("CI OK", 1, "failure")]}, "no job to capacity"),
+    ({"current": "failure"}, "attempt 2 is not green"),
+    ({"two": [_job(JOB, 2, "success", 0), _job("CI OK", 2, "success")]}, "did not run and pass"),
+])
+def test_capacity_rerun_refuses_everything_else(kwargs, match):
+    with pytest.raises(release_candidate.CandidateError, match=match):
+        _view(_capacity(**kwargs))
+
+
+def test_capacity_rerun_ignores_a_non_blocking_job():
+    one = [_lost(JOB), _job("Journey", 1, "failure"), _job("CI OK", 1, "failure")]
+    _, record = _view(_capacity(one=one), nonblocking=frozenset({"Journey"}))
+    assert record["never_acquired"] == [JOB]
 
 
 # merge-gate.yml POSTs merge-gate/coverage-floor check runs; GitHub may list them as jobs of the CI run (v0.9.32).
