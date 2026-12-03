@@ -46,6 +46,16 @@ def subject_of(title: str, number: str) -> str:
     return f"revert: {short}{tail}"
 
 
+def clear_recovered(green_run: int) -> None:
+    """Main passed again: the alerts of older red runs say nothing anymore (they stayed for days until acked by hand)."""
+    from . import stall
+
+    for key in list(stall.load()):
+        name, _, run = key.partition(":")
+        if name == "main-red" and run.isdigit() and int(run) < green_run:
+            edge.clear_alarm(key)
+
+
 def turned_red(q: Any) -> dict[str, Any]:
     """{run, sha, attempt} of the newest completed main push run when it failed and the run before it passed, else {}."""
     rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", q.ci_workflow(), "--branch", "main", "-L", "10",
@@ -54,6 +64,8 @@ def turned_red(q: Any) -> dict[str, Any]:
         return {}
     rows, _ = main_lanes.split_runs(rows)
     done = [r for r in rows if r["status"] == "completed"]
+    if done and done[0]["conclusion"] == "success":
+        clear_recovered(done[0]["databaseId"])
     if len(done) < 2 or done[0]["conclusion"] not in RED:
         return {}
     before = next((r for r in done[1:] if r["headSha"] != done[0]["headSha"]), None)

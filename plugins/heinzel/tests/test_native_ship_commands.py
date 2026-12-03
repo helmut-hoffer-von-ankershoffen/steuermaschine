@@ -843,7 +843,8 @@ def test_a_steuermaschine_worktree_opens_its_pr_and_ends_without_a_queue_entry(r
     gh.on("pr list -R " + sm + " --head fix/x", [], [], [opened])
     gh.on("gate run --max-wait", "pushed\n").on("pr create", "https://example.invalid/pull/801\n").on("pr view 801 -R " + sm + " --json number", opened)
     out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
-    assert out.exit_code == 0 and "has no merge queue: PR #801 merges when its required checks are green" in out.stdout, out
+    assert out.exit_code == 0 and "has no merge queue: the queue loop squashes PR #801 when its required checks are green" in out.stdout, out
+    assert f"{sm}#801" in rt.providers.store.load("direct-merge", "pending")
     assert out.stdout.splitlines()[-1] == "801" and not any("pr diff 801" in line for line in gh.lines()) and keys(rt) == []  # no guard, no queue entry
 
 

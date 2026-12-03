@@ -1639,6 +1639,18 @@ def record_stale(now: float) -> None:
         log(f"stale alarm failed: {error!r}")
 
 
+def merge_direct() -> None:
+    """The shipped PRs of repositories without a merge queue (queue_lib/direct.py); a failure never stops merges."""
+    try:
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.direct").tick(runtime(), log)
+    except Exception as error:  # noqa: BLE001 - one repository's merge must not stop the Core queue
+        log(f"direct merge failed: {error!r}")
+
+
 def tick(now: float | None = None) -> None:
     """Run one tick under the runner's queue lock: main's known-flake rerun, the owner asks, then GitHub auto-merge on
     every queued PR and the auto-revert of a red main (auto_arm.py; owner decision 2026-11-22)."""
@@ -1652,6 +1664,7 @@ def tick(now: float | None = None) -> None:
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    merge_direct()
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
 

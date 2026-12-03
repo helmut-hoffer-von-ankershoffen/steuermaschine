@@ -546,3 +546,11 @@ def test_show_and_stats_display_the_worktree(tmp_path):
     assert out[0] == "worktree  mini 1" and out[1].split() == ["bld", "building", "builder-1", TREE]
     data = json.loads(invoke(rt, ["work", "stats", "--json"]).stdout)
     assert data["by"]["worktree"] == {"mini": 1} and data["building"] == []
+
+
+def test_lint_fix_moves_an_open_beads_published_target_to_the_next_patch(tmp_path):
+    missed = good(id=P + "mis", metadata={**good()["metadata"], "target": "0.9.57"})
+    c = world([missed])
+    rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
+    invoke(rt, ["work", "lint", "--fix"])
+    assert any(call[2] == P + "mis" and "target=0.9.59" in call for call in bd(c, "update"))
