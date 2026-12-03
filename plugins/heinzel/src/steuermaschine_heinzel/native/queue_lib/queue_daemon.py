@@ -2010,7 +2010,7 @@ def authorization_current(item: dict) -> bool:
     if not auth.get("base") or guard_base(repo, pr) != auth["base"] or pr_head(repo, pr) != auth["head"]:
         return False
     found, _ = guard_findings(repo, pr)
-    return bool(found and findings_digest(found) == auth["digest"]
+    return bool(found is not None and findings_digest(found) == auth["digest"]
                 and guard_base(repo, pr) == auth["base"] and pr_head(repo, pr) == auth["head"])
 
 
@@ -2116,8 +2116,8 @@ def add(args) -> int:
         guarded_head = pr_head(repo, number)  # the guard's verdict is bound to this head: the merge refuses any other
         operator_base = guard_base(repo, number) if authorization else ""
         found, shown = guard_findings(repo, number)
-        if authorization and (not operator_base or guard_base(repo, number) != operator_base or not found):
-            print(f"refused {key}: operator authorization requires readable findings and an unchanged base", file=sys.stderr)
+        if authorization and (not operator_base or guard_base(repo, number) != operator_base or found is None):
+            print(f"refused {key}: operator authorization requires a readable diff and an unchanged base", file=sys.stderr)
             refused += 1
             continue
         if not guarded_head or pr_head(repo, number) != guarded_head or (checked_head and checked_head != guarded_head):
@@ -2163,10 +2163,10 @@ def add(args) -> int:
                        "guard_digest": "" if found is None else findings_digest(found)})
         if checked_head:
             queued[-1]["expected_head"] = checked_head
-        if authorization and found:
+        if authorization and found is not None:  # clean too: the merge rule's protected paths need this pin
             findings = sorted({f[2] for f in found})
             queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings}
-            hzlib.note(f"sm queue: {key} at {checked_head}; operator authorized diff guard findings {', '.join(findings)}: {authorization.strip()}")
+            hzlib.note(f"sm queue: {key} at {checked_head}; operator authorized (diff guard findings: {', '.join(findings) or 'none'}): {authorization.strip()}")
         print(f"queued {key}" + (f" after {', '.join(after)}" if after else ""))
     if queued:
         with state_lock():

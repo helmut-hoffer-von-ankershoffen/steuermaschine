@@ -245,6 +245,18 @@ def test_flagged_core_ship_requires_explicit_exact_operator_authorization(rt, gh
     assert item["guarded_head"] == HEAD and not item["reviewed_head"]
 
 
+def test_operator_authorization_pins_a_clean_core_pr_and_still_refuses_an_unreadable_diff(rt, gh):
+    # A protected path with no diff guard finding had no way past the merge rule (Core #1040).
+    gh.on("--json baseRefOid", {"baseRefOid": "b" * 40})
+    authorized = invoke(rt, ["queue", "add", "801", "--authorize-guard", "protected path", "--expected-head", HEAD])
+    assert authorized.exit_code == 0, authorized.stderr
+    auth = json.loads(rt.state_file.read_text())["items"][-1]["guard_authorization"]
+    assert (auth["base"], auth["head"], auth["findings"]) == ("b" * 40, HEAD, [])
+    gh.on("pr diff 802", Result(1, "", "unavailable"))
+    unreadable = invoke(rt, ["queue", "add", "802", "--authorize-guard", "protected path", "--expected-head", HEAD])
+    assert unreadable.exit_code == 1 and "802" not in str(keys(rt))
+
+
 def test_policy_pin_refuses_a_moved_head_and_an_unreadable_guard(rt, gh):
     gh.on("pr diff 801", WEAKER)
     moved = invoke(rt, ["queue", "add", "801", "--expected-head", "b" * 40])
