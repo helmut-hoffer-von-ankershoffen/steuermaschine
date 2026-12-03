@@ -93,6 +93,7 @@ from . import (
 from . import notes_audit as release_notes_audit  # noqa: E402
 from . import pr_body as release_pr_body  # noqa: E402
 from . import rejection as release_rejection
+from . import signing as release_signing
 from . import snapshot as release_snapshot  # noqa: E402
 
 CORE, PLUGINS = hzlib.CORE, hzlib.PLUGINS
@@ -668,6 +669,14 @@ def step(name: str, done, act, timeout: float, check=None) -> None:
         act()
     wait(name, done, timeout, check)
     hzlib.say(f"ok   {name}")
+
+
+SIGNING_TOLD: set[str] = set()
+
+
+def approve_signing(tag: str) -> None:
+    """While the release waits to be published: approve its signing run when the owner's conditions all hold."""
+    release_signing.approve_waiting(tag, CORE, hzlib.gh, hzlib.ghj, hzlib.say, SIGNING_TOLD)
 
 
 def release_published(tag: str) -> bool:
@@ -2873,7 +2882,7 @@ def release_core(
         step("tag", lambda: has_tag(CORE, tag), None, timeout)
     lift_freeze_at_tag(owned_hold, freeze)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
-    step("release published", lambda: release_published(tag), None, timeout)
+    step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
     if hosted_tail_owns(tag):
         def release_hold() -> None:
             if owned_hold:
@@ -3192,7 +3201,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
          timeout if wait_previous is None else wait_previous)
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     hand_off_tail()
-    step("release published", lambda: release_published(tag), None, timeout)
+    step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
     if hosted_tail_owns(tag):
         return follow_hosted_tail(version, tag, timeout)
     compose_beside_pypi(version, tag, timeout)
