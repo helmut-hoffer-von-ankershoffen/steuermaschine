@@ -49,17 +49,18 @@ def approve_waiting(tag: str, repo: str, gh: Callable[..., tuple[int, str]], ghj
             continue
         found = ghj("pr", "list", "-R", repo, "--head", f"release/{tag}", "--state", "merged", "--json",
                     "state,baseRefName,headRefName,headRefOid,mergeCommit,isCrossRepository", default=[]) or []
-        pr = next((p for p in found if not p.get("isCrossRepository")), {})
+        pr: dict[str, Any] = next((p for p in found if not p.get("isCrossRepository")), {})
         merge, head = (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("headRefOid") or ""
         tagged = gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".sha")
-        trees = tuple(gh("api", f"repos/{repo}/git/commits/{sha}", "--jq", ".tree.sha") for sha in (merge, head))
+        answers = [gh("api", f"repos/{repo}/git/commits/{sha}", "--jq", ".tree.sha") for sha in (merge, head)]
+        merged_tree, head_tree = (out.strip() if code == 0 else "" for code, out in answers)
         listed = ghj("api", f"repos/{repo}/actions/workflows/{ci_file()}/runs?head_sha={head}&event=pull_request",
                      default=None) if head else None
         candidates = listed.get("workflow_runs", []) if isinstance(listed, dict) else []
         candidate = max(candidates, key=lambda r: r.get("run_number", 0), default=None)
-        why = mismatch(tag, run, pending, pr, tagged[1].strip() if tagged[0] == 0 else "",
-                       tuple(out.strip() if code == 0 else "" for code, out in trees), candidate, repo)
-        if why:
+        why = mismatch(tag, run, pending, pr, tagged[1].strip() if tagged[0] == 0 else "", (merged_tree, head_tree),
+                       candidate, repo)
+        if why or not candidate:
             if f"{number}:{why}" not in told:
                 told.add(f"{number}:{why}")
                 say(f"signing run {number} waits for a person: {why}")
