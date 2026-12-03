@@ -676,7 +676,7 @@ SIGNING_TOLD: set[str] = set()
 
 def approve_signing(tag: str) -> None:
     """While the release waits to be published: approve its signing run when the owner's conditions all hold."""
-    release_signing.approve_waiting(tag, CORE, hzlib.gh, hzlib.ghj, hzlib.say, SIGNING_TOLD)
+    release_signing.approve_waiting(tag, CORE, hzlib.gh, hzlib.ghj, hzlib.say, SIGNING_TOLD, core_facts.ci_file)
 
 
 def release_published(tag: str) -> bool:

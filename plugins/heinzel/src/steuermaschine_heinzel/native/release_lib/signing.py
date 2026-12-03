@@ -10,7 +10,6 @@ from typing import Any
 
 ENVIRONMENT = "macos-developer-id"
 WORKFLOW = ".github/workflows/release-tag.yml"
-CANDIDATE = "ci.yml"
 
 
 def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], pr: dict[str, Any], tagged: str,
@@ -38,7 +37,7 @@ def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], pr: d
 
 
 def approve_waiting(tag: str, repo: str, gh: Callable[..., tuple[int, str]], ghj: Callable[..., Any],
-                    say: Callable[[str], None], told: set[str]) -> None:
+                    say: Callable[[str], None], told: set[str], ci_file: Callable[[], str]) -> None:
     """Approve the release's waiting signing run when it matches; never raises and never stops the wait."""
     waiting = ghj("api", f"repos/{repo}/actions/runs?status=waiting&per_page=20", default=None)
     for run in (waiting or {}).get("workflow_runs", []) if isinstance(waiting, dict) else []:
@@ -54,7 +53,7 @@ def approve_waiting(tag: str, repo: str, gh: Callable[..., tuple[int, str]], ghj
         merge, head = (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("headRefOid") or ""
         tagged = gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".sha")
         trees = tuple(gh("api", f"repos/{repo}/git/commits/{sha}", "--jq", ".tree.sha") for sha in (merge, head))
-        listed = ghj("api", f"repos/{repo}/actions/workflows/{CANDIDATE}/runs?head_sha={head}&event=pull_request",
+        listed = ghj("api", f"repos/{repo}/actions/workflows/{ci_file()}/runs?head_sha={head}&event=pull_request",
                      default=None) if head else None
         candidates = listed.get("workflow_runs", []) if isinstance(listed, dict) else []
         candidate = max(candidates, key=lambda r: r.get("run_number", 0), default=None)

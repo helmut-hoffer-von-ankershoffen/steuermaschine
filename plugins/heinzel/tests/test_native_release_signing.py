@@ -76,7 +76,7 @@ def drive(change=lambda v: None):
         return 0, value["trees"][0 if args[1].endswith(MERGE) else 1] + "\n"
 
     for _ in range(2):
-        signing.approve_waiting(TAG, REPO, gh, ghj, said.append, told)
+        signing.approve_waiting(TAG, REPO, gh, ghj, said.append, told, lambda: "candidate.yml")
         if posts:
             break
     return posts, said
