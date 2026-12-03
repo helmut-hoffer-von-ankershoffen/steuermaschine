@@ -201,6 +201,30 @@ def test_check_adopts_a_green_receipt_and_refuses_a_red_run(tmp_path):
         assert head_admit.check(ctx) == f"READY at {HEAD[:12]}"
 
 
+def test_a_spent_local_budget_runs_the_check_again_with_the_extended_one(tmp_path):
+    rt = runtime(tmp_path)
+    ctx = context(rt, tmp_path / "wt")
+    asked = []
+
+    def check(**options):
+        asked.append(options.get("extended", False))
+        if not options.get("extended"):
+            raise Wait("sm check ran out of its local budget with nothing failed: tests", "again")
+        return HeadResult(action="check", target="wt", verdict="ok", exit=0)
+
+    common.OVERRIDE["check"] = check
+    with native(rt):
+        assert head_admit.check(ctx) == f"READY at {HEAD[:12]}"
+    assert asked == [False, True]
+
+    def busy(**options):
+        raise Wait("sm check ran nothing: no free slot", "later")
+
+    common.OVERRIDE["check"] = busy
+    with native(rt), pytest.raises(Wait, match="ran nothing"):
+        head_admit.check(ctx)
+
+
 def test_ship_prints_what_a_check_deferred_to_ci(tmp_path):
     from types import SimpleNamespace
 

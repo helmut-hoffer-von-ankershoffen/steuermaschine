@@ -75,6 +75,7 @@ class Mini:
         c = self.commands = FakeCommands()
         c.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: self.fail.get("tag") or Result(0, SHA + "\n"))
         c.on(["git", "-C", str(tmp_path / "core"), "worktree"], self.worktree)
+        c.on(["git", "-C", str(tmp_path / "core"), "fetch"], self.fetch)
         self.on_testflight(self.testflight)
         c.on([*ASC_CALL, "inventory"], lambda argv: Result(0, json.dumps({"app": "test-app", "builds": {
             r["id"]: dict(r, short=None if r["short"] == "None" else r["short"]) for r in ios.parse_status("\n".join(self.asc))}})))
@@ -92,6 +93,12 @@ class Mini:
             (src / "apple/distribution").mkdir(parents=True)
             (src / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{self.pyproject}"\n')
             (src / ios.EXPORT_OPTIONS).write_bytes(plistlib.dumps(OPTIONS))
+        return Result(0)
+
+    def fetch(self, argv):
+        assert argv[-1] == f"refs/tags/v{self.version}:refs/tags/v{self.version}"
+        if self.fail.pop("tag_until_fetched", None):
+            self.fail.pop("tag")
         return Result(0)
 
     def on_testflight(self, callback):
@@ -469,6 +476,13 @@ def test_known_assignment_refusal_requires_positive_membership_before_success(tm
 ])
 def test_other_assignment_errors_are_never_treated_as_propagation(other):
     assert not ios.internal_group_refusal(other)
+
+
+def test_a_tag_this_checkout_has_not_fetched_yet_is_fetched(tmp_path):
+    m = Mini(tmp_path)
+    m.fail.update(tag=Result(128, "", "unknown revision"), tag_until_fetched=Result(0))
+    out = m.run()
+    assert out.exit_code == 0, out
 
 
 @pytest.mark.parametrize(("change", "reason"), [

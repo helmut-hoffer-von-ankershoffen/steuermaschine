@@ -524,10 +524,14 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
 
 
 def commit_of(w: Any, core_repo: Path, version: str) -> str:
-    res = w.commands.run(["git", "-C", str(core_repo), "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"], timeout=30)
+    verify = ["git", "-C", str(core_repo), "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"]
+    res = w.commands.run(verify, timeout=30)
+    if res.rc:  # the release tagged on GitHub: this checkout has not fetched it yet
+        w.commands.run(["git", "-C", str(core_repo), "fetch", "--no-tags", "origin", f"refs/tags/v{version}:refs/tags/v{version}"], timeout=300)
+        res = w.commands.run(verify, timeout=30)
     sha = (res.out or "").strip()
     if res.rc or not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise IosFailed(f"tag v{version} is not in {core_repo} (git fetch --tags)")
+        raise IosFailed(f"tag v{version} is not in {core_repo}, and fetching it from origin did not bring it")
     return sha
 
 

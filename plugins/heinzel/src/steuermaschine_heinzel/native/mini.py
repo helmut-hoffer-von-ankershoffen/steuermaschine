@@ -164,6 +164,23 @@ def latest_acceptance(tail_dir: Path, legacy_receipt: dict[str, Any]) -> str:
     raise Unverified("no finished accepted Core release receipt")
 
 
+def published_acceptance(w: probes.World, version: str, tail: dict[str, Any] | None) -> int | None:
+    """The run named by the release's own positive acceptance marker, for a release whose local receipt was never closed
+    (the hosted tail was dispatched again after the release runner stopped). None for anything less than that."""
+    if tail is not None and tail.get("absorbed_by") is not None:
+        return None
+    try:
+        asset = w.gh.run(["release", "download", f"v{version}", "-R", release_stages.CORE, "-p", "acceptance.json", "-O", "-"], retry=False)
+        marker = object_data(asset.out, "public acceptance marker") if asset.rc == 0 else {}
+    except (RuntimeError, Unverified):
+        return None
+    run = marker.get("acceptance_run")
+    if (marker.get("schema") != 1 or marker.get("project") != "heinzel" or marker.get("version") != version
+            or marker.get("accepted") is not True or type(run) is not int or run <= 0):
+        return None
+    return run
+
+
 def doctor_ok(report: dict[str, Any]) -> bool:
     checks = report.get("checks")
     if not isinstance(checks, dict) or report.get("status") not in ("up", "degraded"):
@@ -241,6 +258,8 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
             raise Unverified(f"installed v{cli} does not satisfy {out.target_kind} v{out.target}")
         run = exact_acceptance(cli, tails, legacy_receipt)
         if run is None:
+            run = published_acceptance(w, cli, receipt(tails / f"v{cli}.json"))
+        if run is None:
             raise Unverified(f"v{cli} has no finished positive acceptance verdict")
 
         web = object_data(command(cli_name, "ui", "status", "--json"), "web status")
@@ -308,7 +327,7 @@ def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
     while not (after := verify(w, minimum)).live and w.now() < deadline:
         clock: Any = w.clock
         clock.sleep(10)
-    if not after.live and after.web_version != after.cli and after.cli:
+    if not after.live and after.web_version and after.web_version != after.cli and after.cli:
         after.reason = f"the version served on port {int(s.get('mini_port') or 8737)} is {after.web_version or '?'}, the installed one {after.cli}"
     return after.model_copy(update={"updated": steps})
 
@@ -346,7 +365,8 @@ def reconcile_update(w: probes.World, proof: MiniVerify) -> None:
     "nothing (read-only; it reads the live service's status and two URLs, never restarts or signals it).",
     "sm mini verify --minimum 0.9.39", "sm beads sweep   (after LIVE-OK)",
     "Without --minimum the installed version must be the latest one with a finished positive acceptance receipt; with it,\n"
-    "that version or a newer accepted one. The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
+    "that version or a newer accepted one. An unclosed receipt is answered by the release's published acceptance marker.\n"
+    "The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
     "Proof: the installed version, its acceptance receipt, web and daemon owned, loaded, ready and on that version with a\n"
     "fresh daemon tick, HTTP 200 locally and at the remote URL, and a healthy doctor."))
 def mini_verify(minimum: str | None = typer.Option(None, "--minimum", metavar="X.Y.Z", help="Accept this version or a newer accepted one.")) -> MiniVerify:

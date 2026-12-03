@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from steuermaschine import USAGE, verdicts
-from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subject, identify_head, need_check
+from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subject, Wait, identify_head, need_check
 from steuermaschine.github import Gh
 from steuermaschine.native import unit
 
@@ -69,7 +69,12 @@ def check_probe(ctx: Ctx) -> str | None:
 
 def check(ctx: Ctx) -> str:
     wt = ctx.subject.facts["worktree"]
-    report = run("check", worktree=Path(wt))
+    try:
+        report = run("check", worktree=Path(wt))
+    except Wait as stop:
+        if "out of its local budget" not in str(stop):  # a busy machine or an unrun selection: the same command again later
+            raise
+        report = run("check", worktree=Path(wt), extended=True)  # the same checks with more time, not another stop
     if getattr(report, "exit_code", 0):
         failed = "; ".join(line.strip() for line in report.render() if line.strip())[:500]
         raise Refuse(f"NOT READY: {failed}", f"fix all of it in one commit, then: sm head admit {wt}")
