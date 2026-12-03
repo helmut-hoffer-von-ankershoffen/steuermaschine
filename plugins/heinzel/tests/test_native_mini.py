@@ -357,3 +357,22 @@ def test_update_reports_the_same_warnings(tmp_path):
     m.ps += "  611     1 05:00 /opt/hz/bin/hz ui serve --port 8800\n"
     out = invoke(m.rt, ["mini", "update"])
     assert "WARN  extra `ui serve` pid 611" in out.stdout and out.stdout.splitlines()[-1] == "LIVE-OK 0.9.39"
+
+
+def marker(version="0.9.39", **over):
+    return json.dumps({"schema": 1, "project": "heinzel", "version": version, "accepted": True, "acceptance_run": 7, **over})
+
+
+@pytest.mark.parametrize("answer, live", [
+    (Result(0, marker()), True),
+    (Result(0, marker(accepted=False)), False),
+    (Result(0, marker(version="0.9.38")), False),
+    (Result(1, ""), False),
+])
+def test_an_unclosed_receipt_is_answered_by_the_published_acceptance_marker(tmp_path, answer, live):
+    m = Mini(tmp_path)
+    m.receipt("0.9.39", None, accepted=False, finished=False)
+    m.commands.on(["gh", "release", "download"], lambda argv: answer)
+    out = m.run("--minimum", "0.9.39")
+    assert (out.exit_code == 0) is live, out
+    assert ("acceptance_run=7" in out.stdout) is live

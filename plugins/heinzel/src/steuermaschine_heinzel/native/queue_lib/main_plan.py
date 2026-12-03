@@ -163,5 +163,6 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
         return f"{PREFIX}: cannot check #{pr}: {error}"
     authorized = authorized_base == main and not hzlib.requires_independent_review(hzlib.CORE)
     if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main))):
-        return f"{PREFIX}: #{pr} ({head[:8]}): {reason}"
+        way = "" if hzlib.requires_independent_review(hzlib.CORE) else f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON"
+        return f"{PREFIX}: #{pr} ({head[:8]}): {reason}{way}"
     return ""
