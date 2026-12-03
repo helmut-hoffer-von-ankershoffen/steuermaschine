@@ -574,6 +574,13 @@ def lint(s: Schema, ids: list[str], rules: list[str], since: str = "", summary: 
             if not patch.empty():
                 s.bd(*patch.args(row)[1:])
                 fixed.append(f"{suffix(str(row['id']), s.t.prefix)} {' '.join(patch.fields())}")
+        releases = s.context(rows).releases
+        for row in chosen:  # an open bead that missed its release aims at the next one, the fix the finding names
+            meta = schema.metadata(row)
+            target = meta.get("target", "")
+            if row.get("status") != "closed" and target and not meta.get("fixed_in") and releases.published(target) and (later := releases.after(None)):
+                s.bd("update", str(row["id"]), "--set-metadata", f"target={later}")
+                fixed.append(f"{suffix(str(row['id']), s.t.prefix)} target={later}")
         if fixed:
             rows = s.rows()
             chosen = [r for r in rows if any(r.get("id") == c.get("id") for c in chosen)]

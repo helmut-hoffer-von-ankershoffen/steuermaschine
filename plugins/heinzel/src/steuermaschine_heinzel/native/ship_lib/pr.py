@@ -46,7 +46,7 @@ from steuermaschine.protocols import Store
 from ... import dropped_release
 from ... import state as statedir
 from .. import pr_owned
-from ..queue_lib import hzlib
+from ..queue_lib import direct, hzlib
 from . import deps, push_gate, repos
 from .deps import Done
 
@@ -318,7 +318,11 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             if not got or len(got) > TITLE_MAX:
                 raise Stop(1, f"PR #{number} opened but title read back as {len(got)} chars (limit {TITLE_MAX}); fix the title, then: sm head ship {number}")
             if not repos.queued(repo):  # no merge queue here: the PR merges when CI and the Gate review are green
-                say(f"{repo} has no merge queue: PR #{number} merges when its required checks are green (sm queue auto --live squashes it)")
+                if queue:
+                    direct.remember(store, repo, number, head)
+                    say(f"{repo} has no merge queue: the queue loop squashes PR #{number} when its required checks are green (by hand: sm queue auto --live)")
+                else:
+                    say(f"{repo} has no merge queue and --no-queue: PR #{number} stays open")
                 lines.append(str(number))
                 pr_owned.save_pending(store, repo, branch, head, pending)
                 return Done(0, "".join(f"{line}\n" for line in lines))

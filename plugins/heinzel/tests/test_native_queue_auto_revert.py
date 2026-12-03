@@ -161,3 +161,13 @@ def test_a_revert_pr_that_touches_guarded_paths_is_not_queued_for_arming(world):
     world.answers["pr list"] = []
     q2.state["auto_reverts"] = {}
     assert "NOT queued" in auto_revert.check(q2) and q2.state["items"] == []
+
+
+def test_a_green_main_clears_the_alerts_of_older_red_runs_only(world, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import stall
+
+    cleared = []
+    monkeypatch.setattr(stall, "load", lambda: {"main-red:2": {}, "main-red:9": {}, "prs:stale": {}})
+    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": cleared.append(key))
+    world.answers["run list"] = [run(GREEN, "success", 5), run(RED, "failure", 2)]
+    assert auto_revert.check(Queue()) == "" and cleared == ["main-red:2"]
