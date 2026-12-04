@@ -83,6 +83,7 @@ from . import core_policy  # noqa: E402
 from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
+from . import red_alarm  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -1660,7 +1661,7 @@ def merge_direct() -> None:
 
 def tick(now: float | None = None) -> None:
     """Run one tick under the runner's queue lock: main's known-flake rerun, the owner asks, then GitHub auto-merge on
-    every queued PR and the auto-revert of a red main (auto_arm.py; owner decision 2026-11-22)."""
+    every queued PR and the auto-revert of a red main (auto_arm.py; owner decision 2026-11-22), then the failed-check alarms."""
     from . import auto_arm
 
     now = time.time() if now is None else now
@@ -1672,6 +1673,7 @@ def tick(now: float | None = None) -> None:
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    red_alarm.tick(SimpleNamespace(**globals()))  # after the arms: what they marked needs work is named in this tick
     merge_direct()
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them

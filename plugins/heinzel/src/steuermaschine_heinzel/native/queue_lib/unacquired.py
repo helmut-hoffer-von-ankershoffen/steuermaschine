@@ -150,10 +150,24 @@ def pr_run(q: Any, item: dict[str, Any]) -> int:
     return run_id if request(q, run_id, head, f"#{item['pr']}", setup=True) else 0
 
 
+def unfinished_run(item: dict[str, Any]) -> int:
+    """The CI run of ITEM's pinned head while it is still running; 0 otherwise. Its job logs, which decide whether a
+    failure is infrastructure, are readable only once it completed."""
+    head = item.get("reviewed_head") or item.get("guarded_head")
+    if item.get("repo") != hzlib.CORE or not isinstance(head, str) or not SHA.fullmatch(head):
+        return 0
+    rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", core_facts.ci_file(), "--commit", head, "-L", "20",
+                     "--json", "databaseId,headSha,event,status,conclusion", default=None)
+    runs = [row for row in rows or [] if row.get("event") == "pull_request" and row.get("headSha") == head]
+    newest = max(runs, key=lambda row: row["databaseId"], default={})
+    return int(newest["databaseId"]) if newest and newest.get("status") != "completed" else 0
+
+
 def holds(q: Any, item: dict[str, Any], bad: list[dict[str, Any]]) -> bool:
-    """ITEM's failed checks BAD all stem from a run that is being rerun: wait instead of `needs work`."""
+    """ITEM's failed checks BAD all stem from a run that is still running or is being rerun: wait instead of
+    `needs work`."""
     try:
-        run_id = pr_run(q, item)
+        run_id = pr_run(q, item) or unfinished_run(item)
         if not run_id:
             return False
         posted = core_facts.api_checks()  # judged again after the rerun

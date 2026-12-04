@@ -262,3 +262,10 @@ def test_setup_reruns_need_every_job_and_never_touch_main_or_a_release_or_focuse
     unacquired.main_runs(q())
     hub.view["headRefName"] = "release/v1.0.0"
     assert unacquired.pr_run(q(), item()) == 0 and hub.sent == []
+
+
+def test_a_failed_check_of_a_still_running_run_waits_for_its_logs(hub):
+    hub.rows[0].update(status="in_progress", conclusion="")
+    own = {"name": "e2e", "detailsUrl": f"https://github.com/{hzlib.CORE}/actions/runs/9/job/1"}
+    assert unacquired.holds(q(), item(), [own])
+    assert not unacquired.holds(q(), item(), [own | {"detailsUrl": "/runs/11/job/1"}]) and hub.sent == []
