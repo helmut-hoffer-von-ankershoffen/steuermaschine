@@ -47,7 +47,7 @@ from ... import dropped_release
 from ... import state as statedir
 from .. import pr_owned
 from ..queue_lib import direct, hzlib
-from . import deps, push_gate, repos
+from . import deps, push_failure, push_gate, repos
 from .deps import Done
 
 TITLE_MAX = 72
@@ -281,7 +281,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 if pushed.rc == GAVE_UP:
                     raise Stop(GAVE_UP, f"the run lock was not free within {max_wait}s (setting head_pr_lock_max_wait_seconds); nothing was pushed. Run this command again later")
                 if pushed.rc:
-                    raise Stop(pushed.rc, f"the push exited {pushed.rc}; no PR was opened")
+                    why = push_failure.digest(f"{pushed.out}\n{pushed.err}")
+                    raise Stop(pushed.rc, f"the push exited {pushed.rc}; no PR was opened" + (f": {why}" if why else ""))
                 if pending:
                     pending = {**pending, "pushed": True}
                     pr_owned.save_pending(store, repo, branch, head, pending)

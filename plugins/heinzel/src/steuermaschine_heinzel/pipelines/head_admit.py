@@ -187,7 +187,7 @@ def pr(ctx: Ctx) -> str:
             pending = pr_owned.pending_pr(ctx.providers.store, _repo(ctx), ctx.subject.facts["branch"], ctx.subject.key)
             waiting_on = "the push lock or GitHub PR head readback" if pending else "the push check (main CI or the run lock)"
             raise Wait(f"sm head pr: {text}", waiting_on)
-        text = "; ".join(done.errors + done.lines)[:500]
+        text = "; ".join(done.errors + done.lines)[:2000]  # the errors come first: a failed push names its hook and tests there
         raise Refuse(f"sm head pr refused: {text}")
     if not done.lines or not done.lines[-1].isdigit():
         raise Refuse("sm head pr did not report the confirmed PR number")

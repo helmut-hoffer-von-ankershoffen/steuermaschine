@@ -23,7 +23,7 @@ from steuermaschine_heinzel.native import preflight as preflight_area
 from steuermaschine_heinzel.native import pr_owned
 from steuermaschine_heinzel.native import queue as queue_area
 from steuermaschine_heinzel.native import ship as area
-from steuermaschine_heinzel.native.ship_lib import deps, push_gate
+from steuermaschine_heinzel.native.ship_lib import deps, push_failure, push_gate
 from steuermaschine_heinzel.pipelines import head_admit
 from steuermaschine_heinzel.plugin import plugin
 
@@ -458,6 +458,22 @@ def test_pr_gives_up_with_75_when_the_run_lock_is_not_free_within_the_setting(rt
     assert out.exit_code == 75 and "not free within 5s" in out.stderr and "nothing was pushed" in out.stderr, out
     assert any(c[-6:-2] == ["--max-wait", "5", "--", "git"] or "--max-wait 5 --" in " ".join(c) for c in gh.calls)
     assert not any(c[:3] == ["gh", "pr", "create"] for c in gh.calls) and keys(rt) == []
+
+
+def test_pr_names_the_failing_hook_and_test_lines_of_a_failed_push(rt, gh, worktree):
+    live_pr(gh)
+    output = "ruff check....Passed\nunit tests....\x1b[41mFailed\x1b[m\n- hook id: unit\n" + "noise\n" * 40 + "FAILED tests/a_test.py::test_a - boom\n"
+    gh.on("gate run --max-wait", Result(1, output, "error: failed to push some refs to 'origin'\n"))
+    out = invoke(rt, ["head", "pr", "abc", "fix: x", "--body-file", str(worktree), "--live"])
+    assert out.exit_code == 1, out
+    assert "the push exited 1; no PR was opened: unit tests....Failed | - hook id: unit | FAILED tests/a_test.py::test_a - boom" in out.stderr, out
+    assert not any(c[:3] == ["gh", "pr", "create"] for c in gh.calls)
+
+
+def test_a_push_failure_without_a_known_line_shows_the_last_lines():
+    assert push_failure.digest("") == ""
+    assert push_failure.digest("a\n\nb\n") == "a | b"
+    assert push_failure.digest("\n".join(f"FAILED t.py::test_{n}" for n in range(11))).endswith("| +3 more lines")
 
 
 @pytest.mark.parametrize(("view", "why"), [
