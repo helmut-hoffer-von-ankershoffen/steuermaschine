@@ -41,6 +41,8 @@ substring; a bare BEAD covers every job) to a flaky/bug/broken-test bead address
 merged PR (the PR or the bead must name the other); at most one fix-forward merge per red main run; no merge freeze
 and no release/* run or unfinished hz-release. The head is pinned (a new push needs requeue). Every use goes to
 hz-note. It does not clear the pinned failure: the next first-attempt full main pass does, as before.
+NEVER ACQUIRED (unacquired.py): each tick also reruns the failed jobs of a red main run, or of a queued PR's CI run, whose
+every non-passing job beside the aggregate was never given a hosted runner and executed no step; at most twice per run.
 Owner-delegated policy 11-07 MAIN-RERUN (research/main-red-policy-2026-11-07.md (iii)+(ii)), MERGES ONLY: `main-rerun
 [--dry-run]` (each tick runs it too) reruns the failed jobs of main's latest run once (`gh run rerun --failed`) when that
 run is attempt 1, completed red, and EVERY failing job except the aggregate matches by job name an entry of
@@ -80,6 +82,7 @@ from . import core_facts  # noqa: E402
 from . import core_policy  # noqa: E402
 from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
+from . import unacquired  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -158,7 +161,8 @@ def load() -> dict:
             **({"main_proof": data["main_proof"]} if data.get("main_proof") else {}),
             **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
-            **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {})}  # the tick's main-proof attempt
+            **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
+            **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {})}
 
 
 def save(data: dict) -> None:
@@ -261,6 +265,9 @@ def assess(item: dict, merge) -> str:
         record_wait(item, "wait", info, rollup, advisory)
         return "wait"
     bad = [c for c in rollup if c.get("conclusion") in merge.FAILED]
+    if bad and unacquired.holds(SimpleNamespace(**globals()), item, bad):
+        record_wait(item, "wait", info, rollup, advisory)
+        return "wait"
     if bad:
         runs = hzlib.failed_runs(rollup)
         tests = list(dict.fromkeys(t for r in runs for t in hzlib.failing_tests(repo, r)))
@@ -1661,6 +1668,7 @@ def tick(now: float | None = None) -> None:
         _main_rerun(auto=True)
     except Exception as error:
         log(f"main-rerun failed: {error!r}")
+    unacquired.tick(SimpleNamespace(**globals()))  # before the arms: a run no runner ever took is not a failure of the code
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
