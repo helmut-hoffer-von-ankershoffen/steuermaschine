@@ -1,10 +1,13 @@
-"""Rerun a Core CI run that is red only because jobs were never given a hosted runner.
+"""Rerun a Core CI run that is red only for infrastructure reasons.
 
-A run qualifies when EVERY job of its latest attempt that did not pass, the aggregate aside, failed or was cancelled
-without executing a step and carries GitHub's not-acquired annotation. Two runs are looked at: main's newest completed
-push and macOS-lane runs, and the CI run of a queued PR's pinned head. At most LIMIT reruns per run id; each is
-recorded in the queue state BEFORE the request is sent, so an attempt is never asked for twice, whatever the outcome.
-Anything else, or anything unreadable, changes nothing. What counts as green is decided elsewhere and is unchanged.
+A run qualifies when EVERY job of its latest attempt that did not pass, the aggregate aside, is one of:
+- never given a hosted runner: it failed or was cancelled without executing a step and carries GitHub's not-acquired
+  annotation (main's newest completed push and macOS-lane runs, and the CI run of a queued PR's pinned head);
+- for a queued PR's run only: its tool download failed in setup, so no test ran, or it only repeats such a job
+  (setup_failure.py). Main and release PRs keep their first attempt.
+At most LIMIT reruns per run id; each is recorded in the queue state BEFORE the request is sent, so an attempt is never
+asked for twice, whatever the outcome. Anything else, or anything unreadable, changes nothing. What counts as green is
+decided elsewhere and is unchanged.
 
 `q` is the queue module (state, log, readers).
 """
@@ -17,7 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..release_lib import candidate_capacity
-from . import core_facts, hzlib, main_lanes
+from . import core_facts, hzlib, main_lanes, setup_failure
 
 LIMIT = 2
 SETTLE_SECONDS = 600  # GitHub may still show the old failed checks this long after a request
@@ -25,6 +28,7 @@ STATE = "unacquired_reruns"
 RED = ("failure", "cancelled", "timed_out", "startup_failure")
 PASSED = ("success", "skipped", "neutral")
 SHA = re.compile(r"[0-9a-f]{40}")
+FOCUSED = "Focused"  # Core's focused jobs accept run attempt 1 only
 
 
 def _read(path: str) -> Any:
@@ -42,17 +46,44 @@ def _not_acquired(job: dict[str, Any]) -> bool:
     return bool(failures) and all(message == candidate_capacity.NOT_ACQUIRED for message in failures)
 
 
-def never_acquired_jobs(q: Any, run_id: int, attempt: int, sha: str) -> list[str]:
-    """The names of the jobs that did not pass, when every one of them was never acquired; [] otherwise."""
+def _log(job: dict[str, Any]) -> str:
+    if type(job.get("id")) is not int:
+        return ""
+    code, log = hzlib.gh("api", "--allow-escape-sequences", f"repos/{hzlib.CORE}/actions/jobs/{job['id']}/logs")
+    return log if code == 0 else ""
+
+
+def _infra(job: dict[str, Any], setup: bool) -> str:
+    """Why JOB, which did not pass, says nothing about the code: "never acquired", "download failed in setup" (only
+    with SETUP), "derived" (the coverage floor repeating its Coverage job), or "" for anything else or unreadable."""
+    if _not_acquired(job):
+        return "never acquired"
+    if not setup or job.get("conclusion") != "failure" or str(job.get("name")).startswith(FOCUSED):
+        return ""
+    log = _log(job)
+    if setup_failure.download(log):
+        return "download failed in setup"
+    return "derived" if setup_failure.derived(log) else ""
+
+
+def infra_jobs(q: Any, run_id: int, attempt: int, sha: str, setup: bool) -> dict[str, str]:
+    """{name: why} of the jobs that did not pass, when EVERY one of them is infrastructure; {} otherwise."""
     jobs = q.attempt_jobs(run_id, attempt)
     if not jobs or any(job.get("status") != "completed" or job.get("head_sha") != sha for job in jobs):
-        return []
+        return {}
     aggregate = core_facts.aggregate()
-    failed = [job for job in jobs if job["name"] != aggregate and job.get("conclusion") not in PASSED]
-    return [str(job["name"]) for job in failed] if failed and all(_not_acquired(job) for job in failed) else []
+    found: dict[str, str] = {}
+    for job in jobs:
+        if job["name"] == aggregate or job.get("conclusion") in PASSED:
+            continue
+        why = _infra(job, setup)
+        if not why:
+            return {}
+        found[str(job["name"])] = why
+    return found if set(found.values()) - {"derived"} else {}
 
 
-def request(q: Any, run_id: int, sha: str, what: str, guard: Callable[[], str] = lambda: "") -> bool:
+def request(q: Any, run_id: int, sha: str, what: str, guard: Callable[[], str] = lambda: "", setup: bool = False) -> bool:
     """Send one rerun of RUN_ID when it qualifies. True while a rerun of this run is sent and its result is not in."""
     records = q.load().get(STATE, {})
     record = records.get(str(run_id), {"attempts": [], "at": 0})
@@ -68,14 +99,14 @@ def request(q: Any, run_id: int, sha: str, what: str, guard: Callable[[], str] =
         return recent
     if len(attempts) >= LIMIT or run.get("conclusion") not in RED:
         return False
-    names = never_acquired_jobs(q, run_id, attempt, sha)
-    if not names or guard():
+    jobs = infra_jobs(q, run_id, attempt, sha, setup)
+    if not jobs or guard():
         return False
     q.update(**{STATE: {**records, str(run_id): {"attempts": [*attempts, attempt], "sha": sha, "at": int(time.time())}}})
     code, _ = hzlib.gh("run", "rerun", str(run_id), "--failed", "-R", hzlib.CORE)
     outcome = "requested" if code == 0 else f"request outcome uncertain (exit {code}), not sent again"
-    line = (f"unacquired-rerun {len(attempts) + 1}/{LIMIT}: {what} run {run_id} at {sha[:8]}, never acquired: "
-            f"{', '.join(names)}; {outcome}")
+    reasons = "; ".join(f"{why}: {', '.join(name for name, other in jobs.items() if other == why)}" for why in dict.fromkeys(jobs.values()))
+    line = f"infra-rerun {len(attempts) + 1}/{LIMIT}: {what} run {run_id} at {sha[:8]}, {reasons}; {outcome}"
     q.log(line)
     hzlib.note(f"sm queue: {line}")
     return True
@@ -116,7 +147,7 @@ def pr_run(q: Any, item: dict[str, Any]) -> int:
     branch = view.get("headRefName")
     if not isinstance(branch, str) or branch.startswith("release/"):
         return 0
-    return run_id if request(q, run_id, head, f"#{item['pr']}") else 0
+    return run_id if request(q, run_id, head, f"#{item['pr']}", setup=True) else 0
 
 
 def holds(q: Any, item: dict[str, Any], bad: list[dict[str, Any]]) -> bool:
