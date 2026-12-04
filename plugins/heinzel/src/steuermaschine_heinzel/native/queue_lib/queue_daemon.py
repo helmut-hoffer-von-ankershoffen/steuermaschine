@@ -84,6 +84,7 @@ from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
 from . import red_alarm  # noqa: E402
+from . import closed_rows  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -1673,6 +1674,10 @@ def tick(now: float | None = None) -> None:
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    try:
+        closed_rows.tick(SimpleNamespace(**globals()))
+    except Exception as error:  # noqa: BLE001 - housekeeping must not stop merges
+        log(f"dropping closed rows failed: {error!r}")
     red_alarm.tick(SimpleNamespace(**globals()))  # after the arms: what they marked needs work is named in this tick
     merge_direct()
     record_flaky_main(now)
