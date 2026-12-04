@@ -24,7 +24,7 @@ class Hub:
     """One Core run with an aggregate, a passed job and a never-acquired job."""
 
     def __init__(self, monkeypatch):
-        self.sent, self.notes, self.code = [], [], 0
+        self.sent, self.notes, self.code, self.logs = [], [], 0, {}
         self.run = {"id": 9, "head_sha": SHA, "status": "completed", "conclusion": "failure", "run_attempt": 1}
         self.jobs = [self.job(1, "lost", "cancelled", []), self.job(2, core_facts.aggregate(), "failure", [{"name": "x"}]),
                      self.job(3, "fine", "success", [{"name": "x"}])]
@@ -53,6 +53,9 @@ class Hub:
         return default if self.run is None else self.run
 
     def gh(self, *args):
+        if args[0] == "api":
+            number = int(args[2].split("/")[-2])
+            return (0, self.logs[number]) if number in self.logs else (1, "")
         assert args[:2] == ("run", "rerun")
         recorded = json.loads(qd.state_path().read_text())[unacquired.STATE][args[2]]["attempts"]
         assert self.run["run_attempt"] in recorded  # recorded before the request is sent
@@ -76,7 +79,7 @@ def item(**kw):
 def test_main_run_is_rerun_once_per_attempt_and_twice_per_run(hub):
     unacquired.tick(q())
     assert hub.sent == [("run", "rerun", "9", "--failed", "-R", hzlib.CORE)]
-    assert len(hub.notes) == 1 and "1/2" in hub.notes[0] and "lost" in hub.notes[0]
+    assert len(hub.notes) == 1 and "1/2" in hub.notes[0] and "never acquired: lost" in hub.notes[0]
     unacquired.tick(q())
     assert len(hub.sent) == 1
     for attempt in (2, 3, 4):
@@ -204,3 +207,65 @@ def test_assess_waits_instead_of_needs_work_while_the_rerun_is_under_way(hub, mo
     merge = SimpleNamespace(settled=lambda rollup: True, FAILED={"FAILURE"})
     assert qd.assess(item(), merge) == "wait" and len(hub.sent) == 1
     assert qd.load()["items"][0]["status"] == "queued"
+
+
+def stamped(*lines):
+    return "\n".join(f"2026-01-01T00:00:00.0000000Z {line}" for line in lines)
+
+
+EXIT = "##[error]Process completed with exit code 2."
+DOWNLOAD = "✗ pnpm 12.15.0: download failed (HTTP Error 403; last HTTP endpoint=example.org/pnpm.tar.gz; attempts=6)"
+FETCH = stamped("##[group]Run make test-browser-deps", DOWNLOAD, "make: *** [deps] Error 1", EXIT)
+FLOOR = stamped("##[error]Coverage floor FAILED (not met): the Coverage job ended with failure before it measured a total",
+                "##[error]Process completed with exit code 1.")
+
+
+def setup_run(hub, **logs):
+    hub.jobs = [hub.job(1, "e2e", "failure", [{"name": "deps"}]), hub.job(2, core_facts.aggregate(), "failure", [{"name": "x"}]),
+                hub.job(3, "floor", "failure", [{"name": "judge"}])]
+    hub.annotations = [{"annotation_level": "failure", "message": "Process completed with exit code 2."}]
+    hub.logs = {1: FETCH, 3: FLOOR} | {int(key[1:]): value for key, value in logs.items()}
+    hub.rows[0]["displayTitle"] = "fix: x"
+
+
+def test_a_download_failure_in_setup_reruns_a_queued_prs_run_twice_at_most(hub):
+    setup_run(hub)
+    for attempt in (1, 2, 3):
+        hub.run["run_attempt"] = attempt
+        unacquired.pr_run(q(), item())
+    assert len(hub.sent) == 2 and "download failed in setup: e2e; derived: floor" in hub.notes[0]
+
+
+@pytest.mark.parametrize("log", [
+    stamped("FAILED tests/a_test.py::test_a - AssertionError", EXIT),
+    stamped("===== test session starts =====", DOWNLOAD, EXIT),
+    stamped(DOWNLOAD.replace("403", "404"), EXIT),
+    stamped(DOWNLOAD, "1", "2", "3", "4", "5", EXIT),
+    stamped(DOWNLOAD, "##[error]something else", EXIT),
+    stamped(DOWNLOAD, "##[error]The operation was canceled."),
+    "",
+])
+def test_anything_but_a_bare_setup_download_failure_is_not_rerun(hub, log):
+    setup_run(hub, j1=log)
+    assert unacquired.pr_run(q(), item()) == 0 and hub.sent == []
+
+
+def test_setup_reruns_need_every_job_and_never_touch_main_or_a_release_or_focused_job(hub):
+    setup_run(hub, j3=stamped("FAILED tests/a_test.py::test_a", EXIT))  # a real failure beside the download
+    assert unacquired.pr_run(q(), item()) == 0
+    setup_run(hub, j1=FLOOR)  # only derived verdicts: nothing infrastructural is shown
+    assert unacquired.pr_run(q(), item()) == 0
+    setup_run(hub)
+    hub.jobs[0]["name"] = "Focused tests (python)"
+    assert unacquired.pr_run(q(), item()) == 0
+    setup_run(hub)
+    unacquired.main_runs(q())
+    hub.view["headRefName"] = "release/v1.0.0"
+    assert unacquired.pr_run(q(), item()) == 0 and hub.sent == []
+
+
+def test_a_failed_check_of_a_still_running_run_waits_for_its_logs(hub):
+    hub.rows[0].update(status="in_progress", conclusion="")
+    own = {"name": "e2e", "detailsUrl": f"https://github.com/{hzlib.CORE}/actions/runs/9/job/1"}
+    assert unacquired.holds(q(), item(), [own])
+    assert not unacquired.holds(q(), item(), [own | {"detailsUrl": "/runs/11/job/1"}]) and hub.sent == []
