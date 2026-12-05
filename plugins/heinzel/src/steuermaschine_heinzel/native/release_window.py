@@ -4,17 +4,20 @@ uncovered Actions run is active).
 
 One record in the store (kind `heinzel.release-window`): which step took it, for which packet, by which process, and
 until when. Prepare takes it and leaves it in place for the review that follows (`release_window_minutes`, default 60);
-apply takes it again for its own run and gives it back when the registry write succeeded. A record past its time is
+apply takes it again for its own run and gives it back when the registry write succeeded; `sm release drop` gives back
+the hold a prepare of the dropped version left. A record past its time is
 no lock. `sm head validate` reads it (exit 75 while it holds); nothing else here writes outside this machine.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from steuermaschine.models import Model
@@ -67,6 +70,26 @@ def give_back(rt: Any, hold: ReleaseWindowHold, before: ReleaseWindowHold | None
         return
     other = before is not None and before.packet != hold.packet and before.until > rt.providers.clock.now()
     rt.providers.store.save(KIND, KEY, before.model_dump() if other and before is not None else {})
+
+
+def packet_version(packet: str) -> str:
+    """The version a release-main packet admits; "" when the file is not a readable release packet."""
+    try:
+        doc = json.loads(Path(packet).read_text())
+    except (OSError, ValueError):
+        return ""
+    release = doc.get("release") if isinstance(doc, dict) else None
+    return str(release.get("version") or "") if isinstance(release, dict) else ""
+
+
+def give_back_dropped(rt: Any, version: str) -> bool:
+    """Give back the window a prepare of VERSION left (the release was dropped, so no apply will). Another version's hold,
+    an apply's hold and a packet that cannot be read stay: they end by their minutes."""
+    hold = holder(rt)
+    if hold is None or hold.step != "prepare" or packet_version(hold.packet) != version:
+        return False
+    give_back(rt, hold)
+    return True
 
 
 @contextmanager
