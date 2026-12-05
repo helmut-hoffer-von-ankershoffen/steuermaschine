@@ -172,3 +172,24 @@ def test_no_queue_refuses_a_pr_number_and_a_wait(tmp_path, monkeypatch, options)
     with pytest.raises(Refuse, match="--no-queue opens a PR from a worktree") as no:
         drive(tmp_path, monkeypatch, live=True, no_queue=True, **options)
     assert no.value.code == 2
+
+
+@pytest.mark.parametrize(("changed", "required", "shown"), [(["tests/conftest.py"], False, True), ([], False, False), (["tests/conftest.py"], True, False)])
+def test_a_head_that_changes_protected_paths_ends_with_the_authorization_command(tmp_path, monkeypatch, changed, required, shown):
+    monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
+    monkeypatch.setattr(ship_driver, "protected_changes", lambda ctx: changed)
+    monkeypatch.setattr(ship_driver, "repository_review_required", lambda ctx: required)
+    _, result = drive(tmp_path, monkeypatch, live=True)
+    text = "\n".join(result.render())
+    assert ("GUARD" in text) is shown and result.exit_code == 0
+    assert ('sm queue add 812 --expected-head ' in text and '--authorize-guard "REASON"' in text and "tests/conftest.py" in text) is shown
+
+
+def test_unreadable_changed_paths_are_said_not_hidden(tmp_path, monkeypatch):
+    def unreadable(ctx):
+        raise Refuse("cannot read the changed paths")
+
+    monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
+    monkeypatch.setattr(ship_driver, "protected_changes", unreadable)
+    _, result = drive(tmp_path, monkeypatch, live=True)
+    assert "not checked whether PR #812 changes protected paths" in "\n".join(result.render())

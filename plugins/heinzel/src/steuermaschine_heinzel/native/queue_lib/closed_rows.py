@@ -29,4 +29,5 @@ def tick(q: Any) -> None:
         q.save(data)
     for key in sorted(gone):
         q.edge.clear_alarm(f"queue-red:{key}")
+        q.edge.clear_alarm(f"queue-green:{key}")
     q.log(f"dropped needs-work rows of PRs that are not open: {', '.join(sorted(gone))}")

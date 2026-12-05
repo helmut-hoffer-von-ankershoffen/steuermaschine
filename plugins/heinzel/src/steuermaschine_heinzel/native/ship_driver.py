@@ -8,6 +8,7 @@ diff guard flags waits for its review.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from typing import Any
 
 import typer
@@ -20,7 +21,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime, switch_pending
 
 from ..pipelines.common import run
-from ..pipelines.head_admit import identify, pipeline
+from ..pipelines.head_admit import identify, pipeline, protected_changes, repository_review_required
 from .release_lib.binding import core_repo
 from .ship_lib import prepare
 
@@ -121,6 +122,23 @@ def _pr(store: Any, pl: Any, key: str) -> int | None:
     return int(str(value)) if str(value or "").isdigit() else None
 
 
+def guard_note(rt: Any, subject: Any, number: int | None) -> list[str]:
+    """What the merge rule will still ask for when the head of PR NUMBER changes protected paths; [] when nothing. It
+    only says so: the authorization is an operator's decision and is never given here."""
+    if number is None:
+        return []
+    ctx: Any = SimpleNamespace(providers=rt.providers, settings=rt.settings, subject=subject)
+    try:
+        changed = protected_changes(ctx)
+        if not changed or repository_review_required(ctx):
+            return []  # nothing protected, or the pipeline's own review stop holds it
+    except Refuse as exc:
+        return [f"GUARD    not checked whether PR #{number} changes protected paths: {exc.message}"]
+    return [f"GUARD    PR #{number} changes protected paths ({', '.join(changed[:6])}): CI green is not enough, the merge needs a guard "
+            "authorization (an operator decision; again after main moves). Read the diff of these paths, then:",
+            f'         sm queue add {number} --expected-head {subject.key} --authorize-guard "REASON"']
+
+
 def _summary(worktree: str, report: Report, derived: list[str], pr: int | None, merged: bool) -> ShipResult:
     lines = [*report.lines(), *([f"DERIVED  {', '.join(derived)}"] if derived else []), *([f"MERGED   PR #{pr}"] if merged else [])]
     return ShipResult(worktree=worktree, status=report.status, phase=report.phase, next=report.next, waiting_on=report.waiting_on, trap=report.trap,
@@ -211,6 +229,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "The diff guard stays too: a flagged PR is queued only with --set reviewed=\"review: FILE\".\n"
     "--no-queue: everything up to the open PR (check, push, PR, diff guard), then stop before the queue with exit 0: the PR is\n"
     "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
+    "A Core head that changes protected paths ends with a GUARD line naming the paths and the authorization command; ship never gives it.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"
     "exit 75 when the ceiling is reached (run it again to keep waiting)."))
 def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean worktree of the head, on its own work branch; or an open PR number."),
@@ -241,12 +260,15 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     number = _pr(store, pl, subject.key)
     if no_queue and report.status == "refused" and not report.exit_code and number is not None:  # the planned stop before the queue
         result = _summary(worktree, report, plan.derived, number, False)
-        return result.model_copy(update={"status": "open", "phase": f"PR #{number} is open and not queued (--no-queue)", "next": f"sm ship {worktree} --live"})
+        return result.model_copy(update={"status": "open", "phase": f"PR #{number} is open and not queued (--no-queue)", "next": f"sm ship {worktree} --live",
+                                         "lines": [*result.lines, *guard_note(rt, subject, number)]})
+    guard = guard_note(rt, subject, number) if report.status == "finished" and not report.exit_code else []
     if wait is None or report.status != "finished" or report.exit_code:
-        return _summary(worktree, report, plan.derived, number, False)
+        result = _summary(worktree, report, plan.derived, number, False)
+        return result.model_copy(update={"lines": [*result.lines, *guard]})
     if number is None:
         raise Refuse("the run finished but no PR is recorded for this head: nothing to wait for", "sm queue list")
-    for line in report.lines():
+    for line in [*report.lines(), *guard]:  # said before the wait: it will not end well without the authorization
         rt.say(line)
     wait_for_merge(number, wait)
     return _summary(worktree, report, plan.derived, number, True)
