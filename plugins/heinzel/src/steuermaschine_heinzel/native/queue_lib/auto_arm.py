@@ -32,8 +32,9 @@ hold is the only freeze, its receipt shows no candidate yet (no release PR, cand
 release/* PR is open and main is red, a PR that fixes main (the same set the red-main hold admits) is armed.
 Every other PR stays held.
 
-A queued PR whose checks are all green and that is still not merged after GREEN_WAIT_SECONDS raises an ALERT
-`queue-green:KEY` naming what holds it and the route (`sm queue why`); it clears when the PR merges or leaves the queue.
+A queued PR (or one the merge rule took out) whose checks are all green and that is still not merged after
+GREEN_WAIT_SECONDS raises an ALERT `queue-green:KEY` naming what holds it and the command that clears it; it clears when
+the PR merges or closes, or its checks run again or turn red.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ from typing import Any
 from steuermaschine.engine import Refuse
 
 from ..release_lib import exact_queue
-from . import hzlib
+from . import held_main, hzlib, main_plan
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -107,18 +108,52 @@ def hold_reason(q: Any, item: dict[str, Any]) -> str:
     return ""
 
 
-def green_checks(info: dict[str, Any]) -> bool:
-    """Every latest check of the PR completed green (and there is one)."""
-    rollup = hzlib.latest_checks(info.get("statusCheckRollup") or [])
+def green_checks(info: dict[str, Any], repo: str) -> bool:
+    """Every latest check of the PR that gates a merge completed green (and there is one)."""
+    advisory = hzlib.advisory_checks(repo)
+    rollup = [c for c in hzlib.latest_checks(info.get("statusCheckRollup") or []) if not hzlib.non_blocking(c.get("name"), advisory)]
     return bool(rollup) and all((c.get("conclusion") or c.get("state") or "").upper() in GREEN
                                 and (c.get("status") or "COMPLETED").upper() == "COMPLETED" for c in rollup)
 
 
+def clearing_command(q: Any, item: dict[str, Any]) -> str:
+    """The one command that clears what holds the green ITEM, from the reason the queue recorded."""
+    detail, number = str(item.get("detail") or ""), item["pr"]
+    behind = str(item.get("wait_reason") or "")
+    if "changed protected paths" in detail:
+        head = item.get("reviewed_head") or item.get("guarded_head")
+        return (f'sm queue add {number} --expected-head {head} --authorize-guard "REASON" '
+                "(an operator decision: read the protected diff first)")
+    if "against main" in detail:
+        return f"sm pr update {number}, then sm ship {number} --live"
+    if detail == HELD:
+        return "sm queue why"
+    if detail.startswith(held_main.HELD):
+        runs = held_main.red_runs(q)
+        if not runs:
+            return "sm why main (no newest main run is red: an older recorded failure holds)"
+        return (f"gh run rerun {runs[0]['databaseId']} --failed -R {hzlib.CORE} when the failure is flaky; "
+                "a real one needs a fix queued with sm queue add PR --fixes-main")
+    if armed := re.match(r"not armed: #(\d+) is armed", detail):
+        return f"sm why {armed.group(1)}"
+    if "sm pr update" in behind:
+        return behind[behind.index("sm pr update"):].split("`")[0]
+    return f"sm why {number}" if item["repo"].lower() == hzlib.CORE.lower() else "sm queue why"
+
+
+def watched(item: dict[str, Any]) -> bool:
+    """Queued, or taken out of the queue by the merge rule: both are a PR somebody expects to merge."""
+    return item.get("status") == "queued" or (item.get("status") == "needs work" and str(item.get("detail") or "").startswith(main_plan.PREFIX))
+
+
 def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: float) -> None:
-    """Raise `queue-green:KEY` when a queued PR has been green and unmerged longer than GREEN_WAIT_SECONDS (L1)."""
+    """Raise `queue-green:KEY` when a queued PR has been green and unmerged longer than GREEN_WAIT_SECONDS (L1), naming
+    why and the command that clears it. It stays until the PR is merged, closed, running or red again."""
     key = f"queue-green:{item['key']}"
     row = next((i for i in q.load()["items"] if i["key"] == item["key"]), None)
-    if row is None or row.get("status") != "queued" or not isinstance(info, dict) or info.get("state") != "OPEN" or not green_checks(info):
+    pinned = (row or {}).get("reviewed_head") or (row or {}).get("guarded_head")
+    if (row is None or not watched(row) or not isinstance(info, dict) or info.get("state") != "OPEN"
+            or (row["status"] != "queued" and info.get("headRefOid") != pinned) or not green_checks(info, row["repo"])):
         if row is not None and row.get("green_waiting_since"):
             q.update(item["key"], green_waiting_since=None)
         q.edge.clear_alarm(key)
@@ -132,9 +167,7 @@ def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: 
         return
     detail = str(row.get("detail") or "no reason recorded")
     holder = f" [{q.freeze_holder()}]" if detail == HELD else ""
-    number = item["pr"] if item["repo"].lower() == hzlib.CORE.lower() else item["key"].replace("#", "")
-    text = (f"queued PR {item['key']} has green checks and is not merged after {minutes} min: {detail}{holder}; "
-            f"see sm queue why and sm why {number}")
+    text = f"queued PR {item['key']} has green checks and is not merged after {minutes} min: {detail}{holder}; clear it: {clearing_command(q, row)}"
     q.edge.raise_alarm(key, "ALERT", text)
 
 
@@ -222,8 +255,6 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
     """(refusal, wait) of the merge rule for a Core PR at PINNED; ('', False) when it holds. WAIT: pending or unreadable."""
     if item["repo"] != hzlib.CORE:
         return "", False
-    from . import main_plan
-
     if item.get("guard_authorization"):
         refusal: list[str] = []
         if q.plan_guard(item, lambda: q.authorization_current(item), refusal)():
@@ -442,6 +473,13 @@ def tick(q: Any) -> None:
             q.log(f"{item['key']}: arm failed: {error!r}")
         try:
             watch_green(q, item, seen.get("info"), time.time())
+        except Exception as error:  # noqa: BLE001 - the alarm is extra; it never stops the arms
+            q.log(f"{item['key']}: green-wait alarm failed: {error!r}")
+    for item in [i for i in q.load()["items"] if i["status"] != "queued" and watched(i)]:
+        try:
+            info = hzlib.ghj("pr", "view", item["pr"], "-R", item["repo"], "--json", "state,headRefOid,statusCheckRollup", default=None)
+            if info is not None:
+                watch_green(q, item, info, time.time())
         except Exception as error:  # noqa: BLE001 - the alarm is extra; it never stops the arms
             q.log(f"{item['key']}: green-wait alarm failed: {error!r}")
     from . import auto_revert

@@ -85,6 +85,7 @@ from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
 from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
+from . import held_main  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -164,7 +165,8 @@ def load() -> dict:
             **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
             **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
-            **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {})}
+            **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
+            **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {})}
 
 
 def save(data: dict) -> None:
@@ -1674,6 +1676,10 @@ def tick(now: float | None = None) -> None:
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    try:  # after the arms: they recorded which queued PRs a red main holds
+        held_main.tick(SimpleNamespace(**globals()))
+    except Exception as error:  # noqa: BLE001 - a rerun is extra; it never stops merges
+        log(f"held-main-rerun failed: {error!r}")
     try:
         closed_rows.tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - housekeeping must not stop merges
