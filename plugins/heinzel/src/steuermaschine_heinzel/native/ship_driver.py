@@ -23,7 +23,7 @@ from steuermaschine.native import native, runtime, switch_pending
 from ..pipelines.common import run
 from ..pipelines.head_admit import identify, pipeline, protected_changes, repository_review_required
 from .release_lib.binding import core_repo
-from .ship_lib import prepare
+from .ship_lib import early, prepare
 
 POLL_SECONDS = 60  # between two reads of the PR and the queue while waiting for the merge
 
@@ -191,6 +191,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     title, bead = plan.inputs.get("title", ""), plan.inputs.get("bead", "none")
     if not title:
         raise Refuse("no title: the commit subjects of the branch could not be read", f"sm ship {worktree} --set title=\"type(scope): title\"", code=2)
+    early.report(rt, worktree, meta=False, reviewed=bool(given.get("reviewed")))  # head pr checks the commits itself, before its push
     gallery += mark_bead(rt, bead, worktree, live)
     if plugins:
         gallery += gallery_sync.into_head(rt, where)  # a fresh gallery in the shipped commit, or a refusal naming the command
@@ -229,6 +230,8 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "The diff guard stays too: a flagged PR is queued only with --set reviewed=\"review: FILE\".\n"
     "--no-queue: everything up to the open PR (check, push, PR, diff guard), then stop before the queue with exit 0: the PR is\n"
     "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
+    "Also before the first check: the commits are read as the push step will read them (a subject over the limit refuses here), and\n"
+    "what the diff guard will flag is named (GUARD lines; reported, never authorized).\n"
     "A Core head that changes protected paths ends with a GUARD line naming the paths and the authorization command; ship never gives it.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"
     "exit 75 when the ceiling is reached (run it again to keep waiting)."))
@@ -250,12 +253,13 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     pl = pipeline()
     _given(rt.providers.store, pl, "", set_)  # refuses a --set of a name the pipeline does not take, before anything is touched
     plan = prepare.prepare(rt.providers.commands, worktree, given, configured=core_repo(), live=live)  # main merged when behind; repository, bead, title found; ONE refusal, before the check
-    for line in mark_bead(rt, str(plan.inputs.get("bead", "none")), worktree, live):
-        rt.say(line)
     subject = identify(rt.providers, rt.settings, worktree)  # after the merge: the head of this run
     store = rt.providers.store
     kept = _given(store, pl, subject.key, set_)
     inputs = {**plan.inputs, **kept, "no_queue": "yes" if no_queue else ""}  # --set wins, then what this head remembers, then what was derived; --no-queue holds for this run only
+    early.report(rt, worktree, meta=True, reviewed=bool(inputs.get("reviewed")))  # before the check: what the push or queue step would stop on
+    for line in mark_bead(rt, str(plan.inputs.get("bead", "none")), worktree, live):
+        rt.say(line)
     report = engine().advance(pl, worktree, Options(live=live, approved=approved, author=author or config.environment().steuermaschine_agent or "coordinator", inputs=inputs))
     number = _pr(store, pl, subject.key)
     if no_queue and report.status == "refused" and not report.exit_code and number is not None:  # the planned stop before the queue

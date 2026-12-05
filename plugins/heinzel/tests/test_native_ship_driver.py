@@ -14,6 +14,7 @@ from steuermaschine.github.testing import FakeGh
 from steuermaschine.helpdoc import disorder, missing
 from steuermaschine_heinzel.native import ship_driver
 from steuermaschine_heinzel.native.queue import QueueEntry, QueueList
+from steuermaschine_heinzel.native.ship_lib import early
 from steuermaschine_heinzel.pipelines import common
 
 
@@ -120,6 +121,50 @@ def test_a_repository_is_required_for_the_wait(tmp_path):
     rt.settings["repo"] = ""
     with native(rt), pytest.raises(Refuse, match="no repository"):
         ship_driver.outcome(7)
+
+
+# ----------------------------------------------------------------------------- before the first check
+def flagged_worktree(tmp_path, monkeypatch, problems):
+    said: list[str] = []
+    rt = runtime(tmp_path, gh=FakeGh().on("rev-parse --abbrev-ref HEAD", "fix/x\n").on(
+        "--find-renames origin/main...HEAD", "diff --git a/ci.yml b/ci.yml\n--- a/ci.yml\n+++ b/ci.yml\n@@ -1,1 +1,2 @@\n steps:\n+  continue-on-error: true\n"))
+    rt.say = said.append  # type: ignore[attr-defined]
+    monkeypatch.setattr(early.deps, "commit_meta", lambda wt, ref="": (problems, 1))
+    return rt, said
+
+
+def test_a_long_commit_subject_and_a_guard_flag_are_refused_together_before_any_check(tmp_path, monkeypatch):
+    rt, _ = flagged_worktree(tmp_path, monkeypatch, ["commit 1 subject: 80 chars > 72"])
+    with native(rt), pytest.raises(Refuse, match="stopped before any check") as no:
+        early.report(rt, worktree(tmp_path), meta=True, reviewed=False)
+    assert "80 chars > 72" in no.value.message and "ci.yml:2  coe" in no.value.message and no.value.code == 2
+
+
+def test_a_guard_flag_alone_is_said_and_never_authorized(tmp_path, monkeypatch):
+    rt, _ = flagged_worktree(tmp_path, monkeypatch, [])
+    said: list[str] = []
+    monkeypatch.setattr(rt, "say", said.append, raising=False)
+    with native(rt):
+        early.report(rt, worktree(tmp_path), meta=True, reviewed=False)
+    assert "ship never authorizes" in said[-1] and not any("queue add" in " ".join(c) for c in rt.providers.commands.calls)
+    said.clear()
+    with native(rt):
+        early.report(rt, worktree(tmp_path), meta=True, reviewed=True)
+    assert said == []
+
+
+def test_a_preflight_that_cannot_run_yet_is_said_and_left_to_the_push_step(tmp_path, monkeypatch):
+    rt, _ = flagged_worktree(tmp_path, monkeypatch, [])
+    said: list[str] = []
+    monkeypatch.setattr(rt, "say", said.append, raising=False)
+
+    def unreadable(wt, ref=""):
+        raise Refuse("terms unreadable")
+
+    monkeypatch.setattr(early.deps, "commit_meta", unreadable)
+    with native(rt):
+        assert early.meta_problems(rt, worktree(tmp_path)) == []
+    assert "not checked yet" in said[0]
 
 
 # ----------------------------------------------------------------------------- help
