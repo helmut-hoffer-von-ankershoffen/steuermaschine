@@ -230,13 +230,14 @@ class Follow(Model):
         return self.exit
 
 
-def accepted_latest(gh: Gh) -> tuple[str | None, str]:
+def accepted_latest(gh: Gh, repo: str | None = None) -> tuple[str | None, str]:
     """(the version of the Latest Core release when its acceptance.json says accepted, why not)."""
-    tag, why = gh.try_json(["api", f"repos/{core_repo()}/releases/latest"])
+    repo = repo or core_repo()
+    tag, why = gh.try_json(["api", f"repos/{repo}/releases/latest"])
     name = tag.get("tag_name", "") if isinstance(tag, dict) else ""
     if not name.startswith("v") or not EXACT.fullmatch(name[1:]):
         return None, f"no readable Latest release ({why or name})"
-    done = gh.run(["release", "download", name, "-R", core_repo(), "-p", "acceptance.json", "-O", "-"])
+    done = gh.run(["release", "download", name, "-R", repo, "-p", "acceptance.json", "-O", "-"])
     try:
         marker = json.loads(done.out) if not done.rc else {}
     except ValueError:
