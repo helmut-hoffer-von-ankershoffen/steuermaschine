@@ -165,6 +165,23 @@ def test_a_missing_or_failing_command_is_named_and_a_bad_minimum_is_usage(tmp_pa
     assert out.exit_code == 2 and "--minimum requires an exact X.Y.Z" in out.stderr + out.stdout
 
 
+def test_the_doctor_gets_its_own_timeout_and_a_timeout_is_named(tmp_path, monkeypatch):
+    """heinzel-management-ixtt7: a doctor of 24 s was cut off at 12 s and called unavailable."""
+    m = Mini(tmp_path)
+    bounds: dict[str, float] = {}
+    real = m.commands.run
+
+    def run(argv, **options):
+        bounds[" ".join(argv[:3])] = options.get("timeout")
+        return real(argv, **options)
+
+    monkeypatch.setattr(m.commands, "run", run)
+    assert m.run().exit_code == 0
+    assert bounds["hz system doctor"] == 90 and bounds["hz ui status"] == 12
+    m.commands.on(["hz", "system", "doctor"], Result(124, "", "timed out after 90s: hz"))
+    assert not_live(m)[-1] == "NOT-LIVE: hz system doctor --json timed out after 90 s"
+
+
 def test_go_live_carries_the_proof_into_the_decision(tmp_path):
     from test_native_go import MAIN, run_row
 
