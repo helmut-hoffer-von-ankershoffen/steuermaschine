@@ -44,6 +44,7 @@ from xml.etree import ElementTree
 
 from steuermaschine.preflight import FAIL, SKIP, Preflight, Step
 
+from ..lock_lib import refuse
 from ..preflight_lib import head
 from .budget import MAX_TEST_FILES, OverBudget, too_many
 
@@ -306,6 +307,18 @@ def selected_tests(c: Ctx) -> list[str]:
     return [t for t in files if (t not in hook_words or (t in c.plan.extra and t not in verified_hook_files)) and (c.wt / t).exists()]
 
 
+def defer_locked(c: Ctx, s: Step, files: list[str]) -> list[str]:
+    """FILES without the test files the run lock refuses on this machine (`refuse.desktop_refusal`, asked per file, so
+    nothing else is ever left out here): each is named as deferred to CI instead of failing the run."""
+    locked = [name for name in files if (c.wt / name).is_file() and refuse.desktop_refusal(["pytest", name], c.wt)]
+    for name in locked:
+        c.ci.append(f"{name} (the run lock refuses it on this machine)")
+        s.warn(f"{name} is not run here, the run lock refuses it on this machine: left to PR CI")
+    if locked:
+        c.plan.python_deferred = True
+    return [name for name in files if name not in locked]
+
+
 # ---- steps ---------------------------------------------------------------------------------------------------------
 
 def step_tree(c: Ctx) -> Step:
@@ -551,6 +564,7 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
     if c.plan.python_deferred:
         c.ci.append("automatic Python test selection")
         s.warn("the complete automatic Python test selection requires full hosted PR CI")
+    selected, files = files, defer_locked(c, s, files)
     verified: list[str] = []
     with tempfile.TemporaryDirectory(prefix="sm-pytest-") as directory:
         batches = (len(files) + EXACT_PYTEST_BATCH_FILES - 1) // EXACT_PYTEST_BATCH_FILES
@@ -579,7 +593,9 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
                 c.budget.ensure()
     if c.plan.lanes:
         s.warn(f"e2e lanes the selector names are not run here: {', '.join(c.plan.lanes)}")
-    s.data.update(tests=files, verified_files=verified, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=False)
+    s.data.update(tests=selected, verified_files=verified, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=False)
+    if len(files) != len(selected):
+        s.data.update(tests_ran=len(files), tests_selected=len(selected))
     if s.status != FAIL:
         s.detail = f"{len(c.plan.guards)} early guard command(s), {len(files)} exact Python test file(s)"
     return s
@@ -642,6 +658,8 @@ def step_tests(c: Ctx) -> Step:
             rest = [f for f in files if f not in files_run]
             c.ci.append(f"{len(rest)} of {len(files)} selected test files")
             s.warn(f"{why}: {len(files_run)} owning, changed or explicitly named tests run here, {len(rest)} are left to PR CI")
+    wide = len(files) - len(files_run)  # left to PR CI because the selection is too wide
+    files_run = defer_locked(c, s, files_run)
     explicit = set(c.plan.extra)
     named = [file for file in files_run if file in explicit]
     remaining = [file for file in files_run if file not in explicit]
@@ -657,8 +675,9 @@ def step_tests(c: Ctx) -> Step:
         s.data.update(tests_ran=len(files_run), tests_selected=len(files))
     where = f"{len(files)} selected test file(s)"
     if len(files_run) != len(files):
+        why_left = [*([f"over {MAX_TEST_FILES}"] if wide else []), *(["refused by the run lock"] if len(files) - len(files_run) > wide else [])]
         where = (f"{len(files_run)} of {len(files)} selected test file(s) ran, "
-                 f"{len(files) - len(files_run)} deferred to PR CI (over {MAX_TEST_FILES})")
+                 f"{len(files) - len(files_run)} deferred to PR CI ({', '.join(why_left)})")
     suite = "the whole unit suite, " if whole and c.full else "the whole unit suite left to PR CI, " if whole else ""
     s.detail = f"{len(c.plan.guards)} early guard command(s), {suite}{where}" if s.status != FAIL else ""
     return s

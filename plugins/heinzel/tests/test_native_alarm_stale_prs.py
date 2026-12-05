@@ -51,6 +51,7 @@ def test_the_rule_takes_old_prs_without_green_ci_and_keeps_young_or_green_ones()
 def rt(tmp_path, monkeypatch):
     rt, _ = runtime(tmp_path, [])
     monkeypatch.setenv("SM_HEINZEL__ALARM_STATE_FILE", str(tmp_path / "state" / "alarm.json"))  # the alarm file outside a command
+    monkeypatch.setenv("HZ_ALARM_NOTIFY", "off")  # not a test of delivery: no "alarms are not delivered" row beside the one under test
     return rt
 
 

@@ -1130,3 +1130,25 @@ def test_pytest_exact_needs_a_python_list(core, rt, tmp_path, selection, why):  
     sel.write_text(json.dumps(selection))
     done = invoke(rt(checkout(core)), ["check", str(core), "--sel", str(sel), "--pytest-exact"])
     assert done.exit_code == 2 and why in done.stderr
+
+
+# ----------------------------------------------------------------------------- test files the run lock refuses here
+@pytest.mark.parametrize("exact", [False, True])
+def test_a_test_file_the_run_lock_refuses_is_left_to_ci_by_name_and_never_run(core, rt, tmp_path, exact):  # noqa: F811
+    locked, other = "tests/unit/heads/desktop_installation_test.py", "tests/unit/x_test.py"
+    machine = checkout(core).on("git diff --name-only", f"src/heinzel/x.py\n{locked}")
+    for path in (locked, other):
+        (core / path).parent.mkdir(parents=True, exist_ok=True)
+        (core / path).write_text("")
+    argv = ["--format", "json", "check", str(core)]
+    if exact:
+        sel = tmp_path / "sel.json"
+        sel.write_text(json.dumps({"python": [locked]}))
+        argv += ["--sel", str(sel), "--pytest-exact"]
+    runtime = rt(machine)
+    found = report(invoke(runtime, argv))
+    assert found.ready and f"{locked} (the run lock refuses it on this machine)" in found.ci_must_run, found
+    assert not [call for call in machine.ran("pytest") if locked in call[0]]
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    assert receipt["deferred"] and receipt["requires_full_pr"] and any(locked in item for item in receipt["ci_must_run"])
+    assert not any(other in item for item in found.ci_must_run)

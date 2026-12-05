@@ -178,7 +178,7 @@ def _desktop_test_in(path):
     return ", ".join(sorted(found)) or None
 
 
-def desktop_refusal(argv, cwd):
+def desktop_refusal(argv: list[str], cwd: str | os.PathLike[str] | None) -> str | None:
     """The reason text when a pytest run in the command selects a desktop test: a named file, a folder (expanded)
     that holds one, or no path at all (the whole suite below `cwd`). Else None."""
     from pathlib import Path

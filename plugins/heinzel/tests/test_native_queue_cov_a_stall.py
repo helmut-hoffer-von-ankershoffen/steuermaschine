@@ -180,6 +180,40 @@ def test_push_paths(monkeypatch):
     assert stall.push("hello") is False
 
 
+def test_a_failed_push_is_logged_shown_locally_and_recorded_until_one_arrives(state, monkeypatch):
+    monkeypatch.setattr(stall, "quiet_hours", lambda now: False)
+    monkeypatch.setattr(stall, "OSASCRIPT", "/bin/sh")  # exists; the runner below is fake
+    monkeypatch.setenv("HZ_ALARM_NOTIFY", "/bin/send.sh")
+    calls, remote = [], [3]
+
+    def run(argv, **kw):
+        calls.append(argv)
+        if argv[0] == "/bin/sh":
+            return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=remote[0], stderr="config not found: https://x/bot123456789:" + "A" * 35 + "\nmore")
+
+    monkeypatch.setattr(stall.edge, "run", run)
+    out = stall.process([{"cls": "ALERT", "key": "a", "text": 'boom "quoted"'}], "queue", NOW)
+    assert out[0]["pushed"] and calls[1][-1] == 'ALERT boom "quoted"' and "boom" not in " ".join(calls[1][:-1])
+    unsent = stall.undelivered()
+    assert unsent.startswith("alarms are not delivered: send.sh exited 3: config not found: [redacted]")
+    assert "shown only as a notification" in unsent and "A" * 35 not in unsent
+    assert "alarm not delivered" in state.with_name("alarm-delivery.log").read_text()
+    assert stall.load()["alarm-delivery"]["cls"] == "ALERT"
+    remote[0] = 0
+    stall.process([{"cls": "ALERT", "key": "b", "text": "again"}], "queue", NOW + 1, complete=False)
+    assert stall.undelivered() == ""
+
+
+def test_without_a_notifier_and_without_a_local_route_the_alarm_stays_due(state, monkeypatch):
+    monkeypatch.setattr(stall, "quiet_hours", lambda now: False)
+    monkeypatch.setattr(stall, "notifier", lambda: "")
+    monkeypatch.delenv("HZ_ALARM_NOTIFY", raising=False)
+    out = stall.process([{"cls": "ALERT", "key": "a", "text": "boom"}], "queue", NOW)
+    assert not out[0]["pushed"] and not stall.load()["a"]["notified"]
+    assert stall.undelivered() == "alarms are not delivered: no notifier is configured (set alarm_notify)"
+
+
 def test_renotify_seconds(monkeypatch):
     monkeypatch.delenv("HZ_ALARM_RENOTIFY_MIN", raising=False)
     assert stall.renotify_seconds() == 7200

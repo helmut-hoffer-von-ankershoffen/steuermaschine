@@ -248,6 +248,10 @@ def queue_why() -> QueueWhy:
     if hold:
         lines = [f"queue HOLD: {hold.describe()} (sm queue unhold)", *lines]
         verdict = f"held: {hold.reason}"
+    from .queue_lib import stall
+
+    if unsent := stall.undelivered():
+        lines = [*lines, unsent]
     return QueueWhy(queued=queued, merge_freeze=frozen, freeze_holder=holder, held=hold.reason if hold else "", blocked=data.get("blocked") or "",
                     stalls=stalls, stalled_with_green_checks=green, red_main=_red_main(data), verdict=verdict, lines=_translate(lines))
 
