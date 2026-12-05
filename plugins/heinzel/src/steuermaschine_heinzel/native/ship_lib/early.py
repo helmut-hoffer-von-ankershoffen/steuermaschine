@@ -25,7 +25,7 @@ def meta_problems(rt: Any, worktree: str) -> list[str]:
         return []
     try:
         return deps.commit_meta(worktree, ref=str(branch.out).strip())[0]
-    except Exception as error:  # noqa: BLE001 - early information only; see above
+    except Exception as error:  # early information only; see above
         rt.say(f"META     not checked yet ({type(error).__name__}); the push step checks again")
         return []
 
@@ -39,7 +39,7 @@ def guard_findings(rt: Any, worktree: str) -> list[str]:
     deps.configure()
     try:
         found = diff_guard.scan(str(done.out))
-    except Exception as error:  # noqa: BLE001 - the guard of the open PR decides; this only warns early
+    except Exception as error:  # the guard of the open PR decides; this only warns early
         rt.say(f"GUARD    not read before the push ({type(error).__name__}); the guard of the PR decides")
         return []
     if not found:

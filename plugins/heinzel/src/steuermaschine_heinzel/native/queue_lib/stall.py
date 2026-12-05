@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 from . import edge  # moved: records, processes and what used to be separate scripts
 from ... import state as statedir  # the plugin's state paths
 from . import core_facts  # noqa: E402
@@ -244,7 +245,7 @@ def undelivered() -> str:
     return str((load().get(DELIVERY) or {}).get("text") or "")
 
 
-def record_delivery(data: dict, now: float) -> None:
+def record_delivery(data: dict[str, Any], now: float) -> None:
     """Move the outcome of the push() just made into the alarm state (nothing when another notify function ran)."""
     if not _outcome:
         return

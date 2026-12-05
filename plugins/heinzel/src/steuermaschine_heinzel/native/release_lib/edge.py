@@ -81,7 +81,7 @@ def draft_intro(repo: str) -> str:
         compared = hzlib.ghj("api", f"repos/{repo}/compare/{tag}...main", default=None) if tag else None
         commits = (compared or {}).get("commits") or []
         subjects = [s for c in commits for s in train.commit_subjects(c["commit"]["message"])]
-    except Exception:  # noqa: BLE001 - no draft: the caller refuses and names --intro
+    except Exception:  # no draft: the caller refuses and names --intro
         return ""
     releasable = [s for s in subjects if not train.NOT_RELEASABLE.match(s)]
     if not releasable or len(commits) < int((compared or {}).get("total_commits") or 0):  # a cut-off list is no basis for the notes
