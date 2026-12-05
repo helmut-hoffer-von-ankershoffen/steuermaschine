@@ -476,6 +476,21 @@ def test_a_push_failure_without_a_known_line_shows_the_last_lines():
     assert push_failure.digest("\n".join(f"FAILED t.py::test_{n}" for n in range(11))).endswith("| +3 more lines")
 
 
+def test_a_failed_hook_shows_its_own_error_lines_even_after_much_noise():
+    out = "\n".join(["ruff.....................................................................Passed",
+                     "main schedule policy.....................................................Failed",
+                     "- hook id: main-schedule-policy", "- exit code: 1", "",
+                     ".github/main-schedule.json is stale: run uv run python scripts/main_schedule_policy.py",
+                     "lock check...............................................................Failed",
+                     "- hook id: lock", "- exit code: 1", "the lock file does not match the manifest",
+                     "types....................................................................Failed",
+                     "- hook id: types", *[f"src/a.py:{n}: error: bad" for n in range(12)],
+                     "error: failed to push some refs to 'origin'"])
+    shown = push_failure.digest(out)
+    assert ".github/main-schedule.json is stale: run uv run python scripts/main_schedule_policy.py" in shown
+    assert "the lock file does not match the manifest" in shown and "more lines" in shown and "failed to push" not in shown
+
+
 @pytest.mark.parametrize(("view", "why"), [
     ({"isCrossRepository": True, "headRepositoryOwner": {"login": "someone-else"}}, "from another repository (a fork)"),
     ({"headRefOid": "f" * 40}, "not at the pushed head"),
