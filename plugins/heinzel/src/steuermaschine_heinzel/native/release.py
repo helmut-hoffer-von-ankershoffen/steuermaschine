@@ -203,7 +203,7 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "version changed since is on PyPI; the receipt keeps the failed run under compose_replaced. Otherwise it stops."))
 def release_resume(
     version: str = typer.Argument(..., metavar="VERSION", help="X.Y.Z, `patch`, or `migrate-legacy`."),
-    intro: str = typer.Option("", "--intro", help="What changed for users; needed only to open the release PR."),
+    intro: str = typer.Option("", "--intro", help="What changed for users, for the release PR; default: drafted from the commit subjects since the latest release."),
     snapshot_acceptance: bool = typer.Option(False, "--snapshot-acceptance", help="Pin acceptance to the tag-pinned public snapshot; the release owns its hold."),
     reviewed_queue: bool = typer.Option(False, "--reviewed-queue", help="Queue the independently reviewed exact candidate; requires --snapshot-acceptance."),
     timeout: int | None = typer.Option(None, "--timeout", metavar="MINUTES", help="Minutes per step (default 120)."),

@@ -7,7 +7,7 @@
 
 The release steps of AGENTS.md section 6 as one resumable command. Every step is checked against GitHub or PyPI first,
 so running it again continues where it stopped: freeze merges, wait for a green main tip, open and merge the release
-PR (`--intro` is needed only to open it), wait for the tag, unfreeze (the freeze covers cut -> tag only), PyPI, wait
+PR (its intro: `--intro`, else drafted from the commit subjects), wait for the tag, unfreeze (the freeze covers cut -> tag only), PyPI, wait
 until no compose runs, compose, acceptance, then print the verdict with the failing cases. `patch` reuses the version
 of an unfinished release.
 Dispatch times are kept in ~/.cache/hz-release.json to tell our workflow runs from other people's. Exit 0 accepted.
@@ -811,6 +811,7 @@ def release_pr(tag: str) -> dict | None:
 def open_release_pr(tag: str, bump: str, intro: str) -> None:
     if release_pr(tag):
         return
+    intro = intro or edge.draft_intro(CORE)  # as the release train and the hosted chain draft it
     if not intro:
         raise Stop(f"no release PR for {tag} yet: pass --intro \"what changed for users\"")
     work = edge.release_dir()  # moved: the release checkout comes from the settings of the native command

@@ -197,6 +197,7 @@ def test_existing_pr_and_missing_intro_do_not_acquire_gate(tool, monkeypatch, tm
     monkeypatch.setattr(release, "release_pr", lambda _: {"number": 701})
     release.open_release_pr("v0.9.17", "patch", "")
     monkeypatch.setattr(release, "release_pr", lambda _: None)
+    monkeypatch.setattr(release.edge, "draft_intro", lambda _repo: "")  # nothing to draft from: still no gate
     with pytest.raises(release.Stop, match="pass --intro"):
         release.open_release_pr("v0.9.17", "patch", "")
 

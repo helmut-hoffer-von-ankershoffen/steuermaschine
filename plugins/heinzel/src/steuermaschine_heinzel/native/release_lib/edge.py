@@ -68,3 +68,24 @@ def ship(pr: int | str) -> list[str]:
 
 def run(argv, *args, **kwargs):
     return _run(argv, *args, **kwargs)
+
+
+def draft_intro(repo: str) -> str:
+    """The release intro from the user-facing commit subjects of main since the latest release, by the release train's
+    own rule; "" when GitHub cannot be read or nothing is releasable (the caller then asks for --intro)."""
+    from ..queue_lib import hzlib
+    from ..train_lib import train
+
+    try:
+        tag = str((hzlib.ghj("api", f"repos/{repo}/releases/latest", default=None) or {}).get("tag_name") or "")
+        compared = hzlib.ghj("api", f"repos/{repo}/compare/{tag}...main", default=None) if tag else None
+        commits = (compared or {}).get("commits") or []
+        subjects = [s for c in commits for s in train.commit_subjects(c["commit"]["message"])]
+    except Exception:  # noqa: BLE001 - no draft: the caller refuses and names --intro
+        return ""
+    releasable = [s for s in subjects if not train.NOT_RELEASABLE.match(s)]
+    if not releasable or len(commits) < int((compared or {}).get("total_commits") or 0):  # a cut-off list is no basis for the notes
+        return ""
+    intro = train.intro_from(releasable)
+    hzlib.say(f"ok   intro drafted from {len(releasable)} commit subjects since {tag}: {intro}")
+    return intro
