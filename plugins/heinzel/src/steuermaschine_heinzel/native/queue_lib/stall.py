@@ -7,7 +7,9 @@ import fcntl
 import glob
 import json
 import os
+import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 from . import edge  # moved: records, processes and what used to be separate scripts
@@ -172,14 +174,86 @@ def notifier() -> str:
         Path.home() / ".claude/plugins/synced/*/telegram-bridge/skills/telegram-notify/scripts/send.sh")))), "")
 
 
-def push(text: str) -> bool:
-    command = notifier()
+DELIVERY = "alarm-delivery"  # the alarm that says alarms reach nobody; it is recorded and shown, never pushed
+OSASCRIPT = "/usr/bin/osascript"  # the local fallback: a notification on this Mac; absent (or '' in tests): none
+SHOWN, LOG_LINES = 200, 200
+SECRET = re.compile(r"https?://\S+|\b(?:bot)?\d{6,}:[\w-]{20,}|\b[A-Za-z0-9_-]{32,}\b")
+_outcome: list[str] = []  # why the last push() did not reach the owner ('' when it did); process() records it
+
+
+def redacted(text: str) -> str:
+    """At most SHOWN characters on one line, without addresses and anything that looks like a token."""
+    return SECRET.sub("[redacted]", " ".join(str(text).split()))[:SHOWN]
+
+
+def send(command: str, text: str) -> str:
+    """Run the push command; '' when it delivered, else why not (never the text, no secrets)."""
     if not command:
-        return False
+        return "no notifier is configured (set alarm_notify)"
+    name = Path(command).name
     try:
-        return edge.run([command, text], capture_output=True, check=False, timeout=30).returncode == 0
+        done = edge.run([command, text], capture_output=True, text=True, check=False, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"{name}: {type(error).__name__}"
+    if done.returncode == 0:
+        return ""
+    said = next((line for line in str(getattr(done, "stderr", "") or "").splitlines() if line.strip()), "")
+    return redacted(f"{name} exited {done.returncode}" + (f": {said}" if said else ""))
+
+
+def local_notification(text: str) -> bool:
+    """A macOS notification on this machine. The text is an argument of the script, never part of its source."""
+    if not OSASCRIPT or not os.path.exists(OSASCRIPT):
+        return False
+    script = ["on run argv", 'display notification (item 1 of argv) with title "Heinzel alarm"', "end run"]
+    try:
+        argv = [OSASCRIPT, *(part for line in script for part in ("-e", line)), "--", redacted(text)]
+        return edge.run(argv, capture_output=True, text=True, check=False, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def log_failure(reason: str) -> None:
+    line = f"{datetime.datetime.now().astimezone().isoformat(timespec='seconds')} alarm not delivered: {reason}"
+    print(line, file=sys.stderr)
+    path = state_path().with_name(f"{DELIVERY}.log")
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = path.read_text().splitlines() if path.exists() else []
+        path.write_text("\n".join([*old[-(LOG_LINES - 1):], line]) + "\n")
+
+
+def push(text: str) -> bool:
+    """Push TEXT to the owner; when that fails, log why and show it on this Mac instead. True when either showed it."""
+    _outcome.clear()
+    if edge.setting("alarm_notify") == "off":
+        return False
+    reason = send(notifier(), text)
+    if not reason:
+        _outcome.append("")
+        return True
+    shown = local_notification(text)
+    reason += " (shown only as a notification on this Mac)" if shown else ""
+    log_failure(reason)
+    _outcome.append(reason)
+    return shown
+
+
+def undelivered() -> str:
+    """The recorded line 'alarms are not delivered: ...', or '' when the last push reached the owner."""
+    return str((load().get(DELIVERY) or {}).get("text") or "")
+
+
+def record_delivery(data: dict, now: float) -> None:
+    """Move the outcome of the push() just made into the alarm state (nothing when another notify function ran)."""
+    if not _outcome:
+        return
+    reason = _outcome.pop()
+    if not reason:
+        data.pop(DELIVERY, None)
+        return
+    entry = data.get(DELIVERY) or {"first": now, "sources": ["delivery"], "notified": 0, "acked": False}
+    data[DELIVERY] = {**entry, "cls": "ALERT", "text": f"alarms are not delivered: {reason}", "last": now}
 
 
 def renotify_seconds() -> float:
@@ -196,6 +270,7 @@ def process(alarms: list[dict], source: str, now: float | None = None, notify=pu
 
 def _process(alarms: list[dict], source: str, now: float, notify, complete: bool) -> list[dict]:
     data = load()
+    _outcome.clear()
     seen = set()
     out = []
     for item in alarms:
@@ -207,6 +282,7 @@ def _process(alarms: list[dict], source: str, now: float, notify, complete: bool
         due = not entry.get("notified") or now - entry["notified"] >= renotify_seconds()
         if item["cls"] == "ALERT" and not entry.get("acked") and due and not quiet_hours(now):
             pushed = bool(notify(f"ALERT {item['text']}"))
+            record_delivery(data, now)
             if pushed:
                 entry["notified"] = now
         data[key] = entry

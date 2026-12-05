@@ -38,6 +38,14 @@ def _install_records_default():
 _install_records_default()
 
 
+@pytest.fixture(autouse=True)
+def _no_local_notification(monkeypatch):
+    """No test shows a notification on this machine; the test of the fallback names its own path."""
+    from steuermaschine_heinzel.native.queue_lib import stall
+
+    monkeypatch.setattr(stall, "OSASCRIPT", "")
+
+
 @pytest.fixture
 def real_main_plan():
     """Opt out of the rule-holds default: the test drives main_plan itself."""
