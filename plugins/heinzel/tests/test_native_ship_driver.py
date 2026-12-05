@@ -126,8 +126,9 @@ def test_a_repository_is_required_for_the_wait(tmp_path):
 # ----------------------------------------------------------------------------- before the first check
 def flagged_worktree(tmp_path, monkeypatch, problems):
     said: list[str] = []
-    rt = runtime(tmp_path, gh=FakeGh().on("rev-parse --abbrev-ref HEAD", "fix/x\n").on(
-        "--find-renames origin/main...HEAD", "diff --git a/ci.yml b/ci.yml\n--- a/ci.yml\n+++ b/ci.yml\n@@ -1,1 +1,2 @@\n steps:\n+  continue-on-error: true\n"))
+    rt = runtime(tmp_path, gh=FakeGh().on("rev-parse --abbrev-ref HEAD", "fix/x\n").on("--find-renames origin/main...HEAD", "the branch diff\n"))
+    # the guard's own rules have their own tests: here it answers with one finding for the branch's diff
+    monkeypatch.setattr(early.diff_guard, "scan", lambda diff: [("ci.yml", 2, "coe", "a weakened line")] if "branch diff" in diff else [])
     rt.say = said.append  # type: ignore[attr-defined]
     monkeypatch.setattr(early.deps, "commit_meta", lambda wt, ref="": (problems, 1))
     return rt, said
