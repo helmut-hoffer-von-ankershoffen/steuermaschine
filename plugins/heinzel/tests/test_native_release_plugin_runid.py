@@ -236,3 +236,47 @@ def test_a_dispatch_reply_without_a_run_id_adopts_no_run(rel):
     rel.hzlib.gh = rel.fake
     finish_after(rel, GOOGLE, "success", "heinzel-google/v0.9.4")
     assert rel.release_plugin("google", 3600, redispatch=True) == 0
+
+
+def published_under_another_tag(rel):
+    """heinzel-management-46tk: on PyPI, and the recorded run released something else."""
+    finish_after(rel, GOOGLE, "success", "heinzel-tailscale/v0.9.7")
+
+
+def test_a_recent_run_that_released_the_tag_replaces_the_recorded_one(rel):
+    published_under_another_tag(rel)
+    rel.fake.tags[AGAIN] = "heinzel-google/v0.9.4"
+    rel.fake.listed = [{"databaseId": AGAIN, "status": "completed"}, *rel.fake.listed]
+    assert rel.release_plugin("google", 3600, redispatch=True) == 0
+    data = receipt(rel)
+    assert data["plugin-heinzel-google-0.9.4_run_id"] == AGAIN and data["plugin-heinzel-google-0.9.4_adopted"]["was"] == GOOGLE
+    assert rel.said[-1] == f"RELEASED heinzel-google 0.9.4, verified on PyPI (run {AGAIN}, heinzel-google/v0.9.4)"
+    assert len(rel.fake.dispatched()) == 1
+    assert rel.release_plugin("google", 3600) == 0  # and it stays recorded
+
+
+def test_without_such_a_run_the_stop_names_the_way_on_and_forget_run_takes_it(rel):
+    published_under_another_tag(rel)
+    with pytest.raises(rel.Stop, match=r"sm release verify --package heinzel-google 0\.9\.4 --surface pypi.*sm release plugin google --forget-run"):
+        rel.release_plugin("google", 3600, redispatch=True)
+    assert receipt(rel)["plugin-heinzel-google-0.9.4_run_id"] == GOOGLE
+    assert rel.main(["--plugin", "google", "--forget-run"]) == 0
+    data = receipt(rel)
+    assert data["plugin-heinzel-google-0.9.4_run_id"] is None and data["plugin-heinzel-google-0.9.4_forgotten"]["run"] == GOOGLE
+    assert rel.release_plugin("google", 3600) == 0 and rel.said[-1] == "RELEASED heinzel-google 0.9.4, verified on PyPI"
+    assert len(rel.fake.dispatched()) == 1
+
+
+def test_forget_run_refuses_a_version_that_is_not_on_pypi_or_has_no_run(rel):
+    finish_after(rel, GOOGLE, "failure", None)
+    with pytest.raises(rel.Stop):
+        rel.release_plugin("google", 3600, redispatch=True)
+    with pytest.raises(rel.Stop, match=r"--forget-run refused: .* not on PyPI"):
+        rel.release_plugin("google", 3600, forget_run=True)
+    assert receipt(rel)["plugin-heinzel-google-0.9.4_run_id"] == GOOGLE
+    rel.plugin_receipt().unlink()
+    rel.pypi[0] = True
+    with pytest.raises(rel.Stop, match=r"no run is recorded"):
+        rel.release_plugin("google", 3600, forget_run=True)
+    with pytest.raises(SystemExit):
+        rel.main(["--plugin", "google", "--forget-run", "--redispatch"])

@@ -402,7 +402,9 @@ change to that command voids that command's verdict, not the pipeline's. Tests r
 
 `sm release plugin NAME` reports a plugin release (read-only without `--redispatch`: exit 0 and a `NOT RELEASED` line while the version is not on PyPI; the plugins CI publishes on merge) and follows only the run of its own recorded dispatch. A failed run is
 never dispatched again by itself; after the fix `--redispatch` dispatches once more, and refuses while the recorded
-run has not completed.
+run has not completed. When the version is on PyPI and the recorded run released another tag, a recent
+release run that released this one is recorded instead; when none shows it, `--forget-run` clears the recorded run
+(only for a version on PyPI) after `sm release verify --surface pypi`.
 
 ### The review gate
 

@@ -31,7 +31,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Busy
 
-from . import mini, release_ios, release_stages
+from . import mini, release_ios, release_stages, release_window
 from .go import world
 from .queue_lib import edge, hzlib
 from .release_lib.binding import moved
@@ -395,11 +395,14 @@ def release_replace_compose(
 @native("release plugin", writes=True, replaces=("hz-release",), help=H(
     "Status of a plugin release: is the version on the plugins repository's main on PyPI; --redispatch re-runs its release.",
     "Use after a plugin PR with a version bump merged: the plugins CI publishes it by itself; this reads and, if asked, re-runs.",
-    "nothing without --redispatch (a dispatch recorded earlier is followed). With --redispatch: one dispatch of the plugins\n"
+    "nothing without --redispatch (a dispatch recorded earlier is followed) but a corrected run ID in the receipt; --forget-run\n"
+    "clears it. With --redispatch: one dispatch of the plugins\n"
     "repository's release workflow, recorded with its run ID in the plugin release receipt.",
     "sm release plugin audio", "sm release verify --package heinzel-audio VERSION --surface pypi",
     "A rerun follows only the run of its own dispatch (by its recorded ID), never the newest release run of another plugin.\n"
     "Success needs the version on PyPI AND that run's RELEASE_TAG equal to heinzel-NAME/vVERSION.\n"
+    "On PyPI but the recorded run released another tag: a recent release run that released this one is recorded instead;\n"
+    "when none shows it, check with sm release verify --surface pypi, then --forget-run clears the recorded run.\n"
     "A failed run is never dispatched again by itself (a failure can repeat; a second dispatch costs a CI run): after the fix,\n"
     "--redispatch dispatches once more; it refuses while the recorded run has not completed. Without a recorded dispatch, --redispatch\n"
     "is the first dispatch. Exit 0: released, or (without --redispatch) the read-only status line \"NOT RELEASED: ... not on PyPI yet\"; 1: stopped."))
@@ -407,6 +410,8 @@ def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plu
                    timeout: int | None = typer.Option(None, "--timeout", metavar="MINUTES", help="Minutes to wait for PyPI (default 120)."),
                    redispatch: bool = typer.Option(False, "--redispatch", help="Dispatch the release (CI did not publish it), or again after the recorded run completed without it "
                                                    "(or an older sm left only a dispatch time)."),
+                   forget_run: bool = typer.Option(False, "--forget-run", help="Clear the recorded run of a version that is on PyPI, when no release run shows its tag; "
+                                                   "dispatches nothing."),
                    live: bool = typer.Option(False, "--live", help="A plugin released by tag (setting release_repos): dispatch its release.yml, or follow the "
                                              "recorded run, check its release PR and, after the merge, the tag and the GitHub release."),
                    new: bool = typer.Option(False, "--new", help="A plugin released by tag: start the next release after the recorded one was released.")) -> ReleaseRun | TagRelease:
@@ -415,6 +420,8 @@ def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plu
 
     rt = runtime()
     if (tagged := tag_plugin.entry(rt.settings, name)) is not None:
+        if forget_run:
+            raise Refuse(f"{name} is released by tag ({tagged.repo}): --forget-run is for plugins of the plugins repository", f"sm release plugin {name} --live", code=2)
         if redispatch:
             raise Refuse(f"{name} is released by tag ({tagged.repo}): --redispatch is for plugins of the plugins repository", f"sm release plugin {name} --live", code=2)
         try:
@@ -423,8 +430,10 @@ def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plu
             raise Refuse(f"{name}: {stop}", f"sm release plugin {name} --live") from None
     if live or new:
         raise Refuse(f"{name} is released through the plugins repository: --live and --new are for plugins released by tag", f"sm release plugin {name}", code=2)
+    if forget_run and redispatch:
+        raise Refuse("--forget-run and --redispatch are two steps: clear the recorded run first", f"sm release plugin {name} --forget-run", code=2)
     module = runner()
-    code, lines, errors = run(module, ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else []), *(["--redispatch"] if redispatch else [])])
+    code, lines, errors = run(module, ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else []), *(["--redispatch"] if redispatch else []), *(["--forget-run"] if forget_run else [])])
     return outcome(module, "plugin", "", code, lines, errors)
 
 
@@ -550,7 +559,7 @@ class ReleaseDrop(Model):
 @native("release drop", writes=True, replaces=("hz-release",), help=H(
     "Drop a candidate that is provably before publication, so that a fresh cut of the same version starts clean.",
     "Use when a candidate failed and will be cut again (first-attempt rule: a failed candidate is never rerun green).",
-    "removes ONLY the hold this release owns and archives its receipt; with --close-pr it conditionally deletes the exact release branch and verifies PR closure.",
+    "removes ONLY the hold this release owns (and the release window its admit prepare left) and archives its receipt; with --close-pr it conditionally deletes the exact release branch and verifies PR closure.",
     "sm release drop 0.9.40 --reason \"candidate red: Coverage, fix in #812\" --close-pr",
     "sm release resume VERSION --intro ...   (the fresh cut)",
     "Proves first, from typed replies: no tag, no GitHub release, PyPI answers 404, no merged release PR, the release PR\n"
@@ -609,6 +618,8 @@ def _drop(version: str, reason: str, close_pr: bool, adopt_pr: int | None = None
             lines = [*lines, f"note: the drop is done, but the state of `sm release cut {version}` could not be archived ({exc}); delete it before a new cut"]
     if archived_cut:
         lines = [*lines, f"note: the state of `sm release cut {version}` was archived at {archived_cut}; a later cut starts fresh"]
+    if done and release_window.give_back_dropped(runtime(), version):
+        lines = [*lines, f"note: the release window the admit prepare of {version} held was given back"]
     return ReleaseDrop(version=version, dropped=bool(done), exit=code, stopped=stopped, archive=archive, hold=str(record.get("hold") or ""),
                        closed_pull_requests=list(evidence.get("closed_by_drop") or []), branch_deleted=bool(evidence.get("branch_deleted_by_drop")),
                        cut_state_archived=archived_cut, other_holds_remain=any(line.startswith("note: other merge holds remain") for line in lines),
