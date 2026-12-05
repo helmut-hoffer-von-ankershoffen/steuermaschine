@@ -33,6 +33,8 @@ from .mini_lib import serve
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 PLUGINS_SHOWN = ("heinzel-google", "heinzel-github", "heinzel-slack")
+READ_SECONDS = 12  # one status read or URL
+DOCTOR_SECONDS = 90  # the whole doctor runs every check: about 24 s on a Mini at load 20
 
 
 class MiniSettings(BaseModel):
@@ -230,9 +232,11 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
     out = MiniVerify(target_kind="minimum" if minimum else "latest")
     commands = cast(Commands, w.commands)
 
-    def command(*argv: str) -> str:
-        res = commands.run(list(argv), timeout=12, env=env)
-        if res.rc in (124, 127):
+    def command(*argv: str, timeout: float = READ_SECONDS) -> str:
+        res = commands.run(list(argv), timeout=timeout, env=env)
+        if res.rc == 124:
+            raise Unverified(f"{' '.join(argv)} timed out after {timeout:g} s")
+        if res.rc == 127:
             raise Unverified(f"{' '.join(argv)} unavailable")
         if res.rc:
             raise Unverified(f"{' '.join(argv)} exited {res.rc}")
@@ -278,7 +282,7 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
             raise Unverified("web or daemon ownership, readiness, or running version is unverified")
         local = http_code(f"http://127.0.0.1:{port}/")
         tail = http_code(str(remote)) if remote else ""
-        healthy = doctor_ok(object_data(command(cli_name, "system", "doctor", "--json"), "doctor"))
+        healthy = doctor_ok(object_data(command(cli_name, "system", "doctor", "--json", timeout=DOCTOR_SECONDS), "doctor"))
         out.local, out.remote, out.doctor = ("200" if local == "200" else "unverified"), ("200" if tail == "200" else "unverified"), ("healthy" if healthy else "unverified")
         if not remote:
             raise Unverified("the remote URL is not configured (setting mini_remote_url), so reachability for users is unverified")
