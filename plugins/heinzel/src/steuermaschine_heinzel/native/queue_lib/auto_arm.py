@@ -56,6 +56,7 @@ GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
 PRE_CANDIDATE_KEYS = {"version", "freeze_token", "finished", "hold_events", "merge_route"}
 PLUGIN_KEY = re.compile(r"plugin-heinzel-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+\.[0-9]+\.[0-9]+")
 HELD = "merge freeze: auto-merge off until it lifts"
+REFUSED_PROOF = "full PR evidence unavailable"  # merge_train's refusal of the protected full PR proof
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -120,6 +121,9 @@ def clearing_command(q: Any, item: dict[str, Any]) -> str:
     """The one command that clears what holds the green ITEM, from the reason the queue recorded."""
     detail, number = str(item.get("detail") or ""), item["pr"]
     behind = str(item.get("wait_reason") or "")
+    if main_plan.FULL_PR_MARK in detail:
+        return (f"drop the full PR execution input change from #{number}, then sm ship {number} --live "
+                "(a reviewed full-PR record is the maintainer's decision)")
     if "changed protected paths" in detail:
         head = item.get("reviewed_head") or item.get("guarded_head")
         return (f'sm queue add {number} --expected-head {head} --authorize-guard "REASON" '
@@ -161,14 +165,23 @@ def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: 
     since = row.get("green_waiting_since")
     if not since:
         q.update(item["key"], green_waiting_since=int(now))
+        since = now
+    detail = str(row.get("detail") or "no reason recorded")
+    if refused(row):  # a refusal does not pass with time: say it at once, not after the green wait
+        q.edge.raise_alarm(key, "ALERT", f"queued PR {item['key']} has green checks and is refused: {detail}; clear it: {clearing_command(q, row)}")
         return
     minutes = int((now - since) / 60)
     if now - since <= GREEN_WAIT_SECONDS:
         return
-    detail = str(row.get("detail") or "no reason recorded")
     holder = f" [{q.freeze_holder()}]" if detail == HELD else ""
     text = f"queued PR {item['key']} has green checks and is not merged after {minutes} min: {detail}{holder}; clear it: {clearing_command(q, row)}"
     q.edge.raise_alarm(key, "ALERT", text)
+
+
+def refused(row: dict[str, Any]) -> bool:
+    """The merge rule took the green ROW out, or the merge-time proof of its full PR evidence refused it."""
+    detail = str(row.get("detail") or "")
+    return (row.get("status") == "needs work" and detail.startswith(main_plan.PREFIX)) or REFUSED_PROOF in detail
 
 
 def arm(repo: str, number: str, head: str) -> tuple[bool, str]:

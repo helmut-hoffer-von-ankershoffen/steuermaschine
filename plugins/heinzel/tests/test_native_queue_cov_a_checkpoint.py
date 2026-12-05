@@ -315,3 +315,13 @@ def test_permits_paths(tmp_path, monkeypatch, capsys):
     mc.config_path(state).unlink()
     mc.config_path(state).symlink_to(tmp_path / "missing")
     assert mc.permits(state, {}) is False and "refused" in capsys.readouterr().err
+
+
+def test_a_reader_refusal_is_one_line_without_the_traceback():
+    from steuermaschine_heinzel.native.queue_lib import main_checkpoint as mc
+
+    trace = (b"Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    main()\n"
+             b"scripts.release_candidate.CandidateError: full PR execution inputs differ from protected main\n\n")
+    assert mc.refusal_line(trace) == "full PR execution inputs differ from protected main"
+    assert mc.refusal_line(b"") == "no reason given"
+    assert mc.refusal_line(b"plain words\n") == "plain words"

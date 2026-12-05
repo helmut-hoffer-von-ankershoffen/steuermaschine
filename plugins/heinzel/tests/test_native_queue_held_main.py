@@ -111,3 +111,43 @@ def test_a_pr_the_merge_rule_took_out_is_watched_until_its_head_moves(hub):
     q = SimpleNamespace(**vars(qd) | {"edge": SimpleNamespace(clear_alarm=cleared.append)})
     auto_arm.watch_green(q, row, hub.view | {"headRefOid": "b" * 40}, 100 * 60)
     assert cleared == ["queue-green:5"]
+
+
+@pytest.mark.parametrize(("row", "command"), [
+    (item(status="needs work", detail="merge rule: #5 (aaaaaaaa) changes Makefile: " + auto_arm.main_plan.FULL_PR_MARK), "drop the full PR execution input change"),
+    (item(detail="not merged: full PR evidence unavailable: protected focused reader refused: inputs differ"), "sm why 5"),
+])
+def test_a_green_pr_that_is_refused_alarms_at_once_in_one_line(hub, row, command):
+    """1061: a refusal does not pass with time; the first tick that sees it green raises the alarm, without a traceback."""
+    qd.save({"items": [row]})
+    raised = {}
+    edge = SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text), clear_alarm=raised.pop)
+    q = SimpleNamespace(**vars(qd) | {"edge": edge, "freeze_holder": lambda: "x"})
+    auto_arm.watch_green(q, row, hub.view, 100 * 60)
+    text = raised["queue-green:5"]
+    assert "is refused: " + row["detail"] in text and command in text and "\n" not in text
+    assert qd.load()["items"][0]["green_waiting_since"] == 100 * 60
+
+
+def test_a_green_pr_that_only_waits_still_gets_the_green_wait(hub):
+    row = item(detail=auto_arm.ARMED)
+    qd.save({"items": [row]})
+    raised = {}
+    q = SimpleNamespace(**vars(qd) | {"edge": SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text))})
+    auto_arm.watch_green(q, row, hub.view, 100 * 60)
+    assert raised == {}
+
+
+@pytest.mark.parametrize(("auth", "current", "expected"), [
+    ({"head": SHA, "base": "b" * 40}, True, "b" * 40),
+    ({"head": SHA, "base": "b" * 40}, False, ""),
+    ({"head": "c" * 40, "base": "b" * 40}, True, ""),
+    (None, True, ""),
+])
+def test_why_applies_the_merge_rule_as_the_tick_does(monkeypatch, auth, current, expected):
+    """1061: `sm why` asked for an --authorize-guard the operator had already given; it reads the rule with it."""
+    calls = []
+    monkeypatch.setattr(qd, "authorization_current", lambda _item: current)
+    monkeypatch.setattr(qd.main_plan, "gap", lambda pr, head, **kw: calls.append((pr, head, kw.get("authorized_base", ""))) or "")
+    row = item(**({"guard_authorization": auth} if auth else {}))
+    assert qd.merge_rule_now(row) == "" and calls == [("5", SHA, expected)]

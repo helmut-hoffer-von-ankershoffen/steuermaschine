@@ -357,3 +357,58 @@ def test_inventory_movement_during_file_collection_refuses(gap, field):
         return rc, data
 
     assert "changed during" in gap(moving)
+
+
+# Core's scripts/focused_gate.py at main (the part that names its full PR execution inputs)
+CORE_GATE = 'from scripts.focused_plan import PROTECTED_FILES\nFULL_EXECUTION_INPUTS = (*PROTECTED_FILES, "Makefile", "pyproject.toml")\n'
+
+
+def obligate(rt, head=HEAD):
+    """The exact-head local check receipt that left the whole suite to PR CI (full_pr.required)."""
+    rt.providers.store.put_receipt("checks", head, {"head": head, "green": True, "requires_full_pr": True})
+
+
+def test_an_obligated_head_that_changes_a_full_pr_input_is_refused_even_with_operator_authorization(gap):
+    """1061: Core rejects the full PR run of a head that changes its execution inputs (only a reviewed full-PR record in
+    its registry admits a Makefile change, and sm writes none), so --authorize-guard must not look like it covers it."""
+    texts = {("scripts/focused_plan.py", MAIN): CORE_PLAN, ("scripts/focused_gate.py", MAIN): CORE_GATE}
+    world = World(files=["Makefile", "src/heinzel/a.py"], texts=texts)
+    assert gap(world, authorized_base=MAIN) == ""  # no obligation: the operator authorization covers the Makefile
+    obligate(gap.rt)
+    refusal = gap(world, authorized_base=MAIN)
+    assert refusal.startswith("merge rule: #803 (aaaaaaaa) changes Makefile, ") and main_plan.FULL_PR_MARK in refusal
+    assert "cannot" not in refusal and "required checks not green" not in refusal  # a refusal, not a wait
+    assert gap(World(files=["src/heinzel/a.py"], texts=texts)) == ""  # obligated, but no execution input changed
+    assert "uv.lock" in gap(World(files=["uv.lock"], texts=texts), authorized_base=MAIN)  # Core's own PROTECTED_FILES
+    no_gate = World(files=["Makefile"], texts={("scripts/focused_plan.py", MAIN): CORE_PLAN})
+    assert gap(no_gate, authorized_base=MAIN) == ""  # Core without the gate file has no full PR check to refuse it
+
+
+def test_queue_gap_names_the_unmergeable_head_before_it_is_queued(gap, monkeypatch):
+    texts = {("scripts/focused_plan.py", MAIN): CORE_PLAN, ("scripts/focused_gate.py", MAIN): CORE_GATE}
+    monkeypatch.setattr(hzlib, "gh", World(files=["Makefile"], texts=texts))
+    with native(gap.rt):
+        assert main_plan.queue_gap("803", HEAD) == ""  # no obligation: nothing read
+        obligate(gap.rt)
+        assert "changes Makefile" in main_plan.queue_gap("803", HEAD)
+        monkeypatch.setattr(hzlib, "gh", World(files=["Makefile"], texts={("scripts/focused_plan.py", MAIN): CORE_PLAN,
+                                                                          ("scripts/focused_gate.py", MAIN): "FULL_EXECUTION_INPUTS = f()\n"}))
+        assert "is unknown: " in main_plan.queue_gap("803", HEAD)  # an unreadable list never reads as clear
+        monkeypatch.setattr(hzlib, "gh", lambda *_args: (1, "boom"))
+        assert "is unknown: " in main_plan.queue_gap("803", HEAD)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (None, set()),
+    ('FULL_EXECUTION_INPUTS = (*PROTECTED_FILES, "Makefile")\n', {"a", "Makefile"}),
+    ('FULL_EXECUTION_INPUTS = ["Makefile"]\n', {"Makefile"}),
+])
+def test_core_full_pr_inputs_are_read_from_its_gate(text, expected):
+    assert protected.full_execution_inputs(text, {"a"}) == expected
+
+
+@pytest.mark.parametrize("text", ["X = 1\n", "FULL_EXECUTION_INPUTS = f()\n", "FULL_EXECUTION_INPUTS = (*OTHER,)\n",
+                                  "FULL_EXECUTION_INPUTS = (1,)\n", "FULL_EXECUTION_INPUTS = (\n"])
+def test_an_unreadable_full_pr_input_list_refuses(text):
+    with pytest.raises(ValueError, match="FULL_EXECUTION_INPUTS"):
+        protected.full_execution_inputs(text, {"a"})
