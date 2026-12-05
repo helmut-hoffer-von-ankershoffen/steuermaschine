@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,22 @@ from . import snapshot
 def accepted_marker(marker: Any, version: str) -> bool:
     """The public acceptance marker consumed by the release follower."""
     return isinstance(marker, dict) and marker.get("project") == "heinzel" and marker.get("version") == version and marker.get("accepted") is True
+
+
+def accepted_latest(gh: Any, repo: str) -> tuple[str | None, str]:
+    """(the version of REPO's Latest release when its acceptance.json says accepted, why not)."""
+    tag, why = gh.try_json(["api", f"repos/{repo}/releases/latest"])
+    name = tag.get("tag_name", "") if isinstance(tag, dict) else ""
+    if not name.startswith("v") or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name[1:]):
+        return None, f"no readable Latest release ({why or name})"
+    done = gh.run(["release", "download", name, "-R", repo, "-p", "acceptance.json", "-O", "-"])
+    try:
+        marker = json.loads(done.out) if not done.rc else {}
+    except ValueError:
+        marker = {}
+    if not accepted_marker(marker, name[1:]):
+        return None, f"{name} has no accepted acceptance.json"
+    return name[1:], ""
 
 
 def require_replacement_authority(w: Any, version: str, revision: str, cwd: Path) -> None:

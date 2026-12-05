@@ -7,6 +7,7 @@ from ..go_lib import legacy
 from ..go_lib.probes import World
 from ..queue_lib import core_facts
 from ..release_lib import ios
+from ..release_lib.ios_acceptance import accepted_latest
 from . import rules
 
 
@@ -114,9 +115,7 @@ def collect(w: World, now: float) -> list[dict]:
         return [rules.release_alarm(data, legacy.release_receipt_changed(w.state_dir), active, now)]
 
     def testflight_missing() -> list[dict[str, str] | None]:
-        from ..release_ci import accepted_latest  # the same fact the release follower acts on
-
-        version, why = accepted_latest(w.gh, repo)
+        version, why = accepted_latest(w.gh, repo)  # the same fact the release follower acts on
         if version is None:
             if why.startswith("no readable"):
                 raise RuntimeError(why)

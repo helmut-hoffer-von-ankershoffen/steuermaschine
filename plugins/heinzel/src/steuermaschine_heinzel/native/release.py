@@ -433,7 +433,9 @@ def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plu
     if forget_run and redispatch:
         raise Refuse("--forget-run and --redispatch are two steps: clear the recorded run first", f"sm release plugin {name} --forget-run", code=2)
     module = runner()
-    code, lines, errors = run(module, ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else []), *(["--redispatch"] if redispatch else []), *(["--forget-run"] if forget_run else [])])
+    argv = ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else [])]
+    argv += [flag for flag, on in (("--redispatch", redispatch), ("--forget-run", forget_run)) if on]
+    code, lines, errors = run(module, argv)
     return outcome(module, "plugin", "", code, lines, errors)
 
 
@@ -559,7 +561,8 @@ class ReleaseDrop(Model):
 @native("release drop", writes=True, replaces=("hz-release",), help=H(
     "Drop a candidate that is provably before publication, so that a fresh cut of the same version starts clean.",
     "Use when a candidate failed and will be cut again (first-attempt rule: a failed candidate is never rerun green).",
-    "removes ONLY the hold this release owns (and the release window its admit prepare left) and archives its receipt; with --close-pr it conditionally deletes the exact release branch and verifies PR closure.",
+    "removes ONLY the hold this release owns (and the release window its admit prepare left) and archives its receipt; with "
+    "--close-pr it conditionally deletes the exact release branch and verifies PR closure.",
     "sm release drop 0.9.40 --reason \"candidate red: Coverage, fix in #812\" --close-pr",
     "sm release resume VERSION --intro ...   (the fresh cut)",
     "Proves first, from typed replies: no tag, no GitHub release, PyPI answers 404, no merged release PR, the release PR\n"
