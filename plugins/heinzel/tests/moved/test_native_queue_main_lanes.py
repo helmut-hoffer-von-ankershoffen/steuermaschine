@@ -290,12 +290,12 @@ def test_docs_push_preserves_full_recovery_only_on_proven_parent(q, monkeypatch,
                     return {"id": rid, "head_sha": row["headSha"], "run_attempt": row["attempt"], "status": row["status"],
                             "conclusion": row["conclusion"], "event": row.get("event"), "head_branch": "main",
                             "path": kit.WORKFLOW, "repository": {"full_name": q.hzlib.CORE}, "head_repository": {"full_name": q.hzlib.CORE}}
-                if f"/runs/{rid}/attempts/1/jobs" in args[1] and rid in jobs:
+                if f"/runs/{rid}/attempts/{row['attempt']}/jobs" in args[1] and rid in jobs:
                     data = jobs[rid]
-                    return {**data, "jobs": [{**j, "run_id": rid, "run_attempt": 1, "head_sha": row["headSha"]} for j in data["jobs"]]}
+                    return {**data, "jobs": [{**j, "run_id": rid, "run_attempt": row["attempt"], "head_sha": row["headSha"]} for j in data["jobs"]]}
         return original(*args, default=default)
 
     q.world = world
     monkeypatch.setattr(q.hzlib, "ghj", read)
-    assert q.later_main_passes() is (case in {"green", "two_docs"})
+    assert q.later_main_passes() is (case in {"green", "two_docs", "second_attempt"})  # a rerun docs push counts
     assert q.load()["main_failure"] == pin

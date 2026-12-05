@@ -221,6 +221,7 @@ def test_a_red_main_arms_nothing_except_the_pr_that_fixes_it(rt, gh):  # noqa: F
     assert merges(gh) == [ARM.replace("801", "802")]
     held = items(rt)[-2]
     assert held["key"] == "801" and held["detail"].startswith("not armed: main's latest run is not green")
+    assert "[pinned failure: run " in held["detail"]
 
 
 def test_a_red_main_switches_off_an_armed_pr_that_does_not_fix_it(rt, gh):  # noqa: F811
