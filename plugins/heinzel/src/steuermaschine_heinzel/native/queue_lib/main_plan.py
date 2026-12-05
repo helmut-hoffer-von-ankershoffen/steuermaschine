@@ -7,9 +7,11 @@ A Core PR merges only when all of these hold for the exact PINNED head:
 3. when the head changes a protected path against main (`native/protected.py`: `.github/`, the release, publish, PyPI and
    acceptance scripts, the gate scripts, Makefile, uv.lock, the coverage and pytest config, quarantine.toml, conftest.py,
    Core's own execution inputs), a protected-review verdict exists, recorded by a different agent
-   of exactly those files' content (the digest `sm head admit` stops at, `sm review verdict --head`), at exactly the pinned head: a new head needs a new verdict.
+   of exactly those files' content (the digest `sm head admit` stops at, `sm review verdict --head`), at exactly the pinned head: a new head needs a new verdict;
+4. when the head's local check left the whole suite to PR CI, it changes none of Core's full PR execution inputs: Core
+   rejects such a run as evidence without a reviewed full-PR record, which sm does not write (`unprovable_inputs`).
 
-`queue add` does not evaluate the rule: it queues, and the merge-time guard decides. Fail closed: any unreadable fact is a
+`queue add` evaluates only rule 4 (`queue_gap`), so it never reports "queued" for a head that cannot merge; the merge-time guard decides the rest. Fail closed: any unreadable fact is a
 refusal that names it.
 """
 # mypy: disable-error-code="no-untyped-call"
@@ -23,6 +25,7 @@ from . import hzlib
 
 SETTING = "queue_core_repo"  # kept: the setting still exists, nothing reads a Core checkout for this rule any more
 PREFIX = "merge rule"
+FULL_PR_MARK = "Core accepts that PR run as evidence only with a reviewed full-PR record, which sm does not write"
 _core: list[Path] = []
 
 
@@ -119,18 +122,72 @@ def release_scope(pr: str, base: str) -> str:
 
 
 def protected_blobs(pr: str, head: str, main: str) -> dict[str, str]:
+    return _protected(pr, head, main)[0]
+
+
+def _protected(pr: str, head: str, main: str) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """(protected blobs, every changed file, Core's execution inputs) of the PR at HEAD against MAIN."""
     count = _snapshot(pr, head, main)
     changed = _changed(pr, count)
     protected = importlib.import_module("steuermaschine_heinzel.native.protected")
     plan, absent = _raw("scripts/focused_plan.py", main)
     if plan is None and not absent:
         raise ValueError(f"cannot read Core's scripts/focused_plan.py at main {main[:8]}: its protected files are unknown")
-    found = protected.matches(list(changed), protected.execution_inputs(plan))
+    inputs = protected.execution_inputs(plan)
+    found = protected.matches(list(changed), inputs)
     if "pyproject.toml" in changed and protected.pyproject_weakens(_raw("pyproject.toml", main)[0], _raw("pyproject.toml", head)[0]):
         found.add("pyproject.toml")
     if _snapshot(pr, head, main) != count:
         raise ValueError("PR file inventory changed during collection")
-    return {name: changed[name] for name in found}
+    return {name: changed[name] for name in found}, changed, inputs
+
+
+def obligated(head: str) -> bool:
+    """HEAD's local check left the whole suite to PR CI (full_pr.required). An unreadable receipt reads as False here
+    only: the arm and the merge train read it again and refuse on it, so nothing merges on this answer."""
+    from . import full_pr
+
+    try:
+        return bool(full_pr.required(head))
+    except Exception:  # noqa: BLE001 - see the docstring: the merge paths fail closed on the same read
+        return False
+
+
+def unprovable_inputs(head: str, changed: dict[str, str], main: str, plan_inputs: set[str]) -> list[str]:
+    """The files of Core's full PR execution inputs that HEAD changes, when its local check left the whole suite to PR
+    CI (full_pr.required). Core then accepts the PR run as evidence only with a reviewed full-PR record in its focused
+    registry, which sm does not write, so no operator authorization makes such a head mergeable. [] otherwise."""
+    if not obligated(head):
+        return []
+    gate, absent = _raw("scripts/focused_gate.py", main)
+    if gate is None and not absent:
+        raise ValueError(f"Core's scripts/focused_gate.py at main {main[:8]} is unreadable: its full PR execution inputs are unknown")
+    protected = importlib.import_module("steuermaschine_heinzel.native.protected")
+    return sorted(set(changed) & protected.full_execution_inputs(gate, plan_inputs))
+
+
+def unprovable_text(pr: str, head: str, paths: list[str]) -> str:
+    """One line: why the queue refuses a head whose full PR evidence Core rejects, and what clears it."""
+    return (f"#{pr} ({head[:8]}) changes {', '.join(paths)}, an execution input of Core's full PR check, and its local "
+            f"check left the whole suite to PR CI: {FULL_PR_MARK} (--authorize-guard does not cover it); "
+            "drop that change from the PR, or the maintainer decides on a reviewed full-PR record")
+
+
+def queue_gap(pr: str, head: str) -> str:
+    """At `queue add`: '' unless HEAD is known never to merge because Core rejects its full PR evidence
+    (`unprovable_inputs`); unreadable facts of an obligated head are named, never read as clear."""
+    if not obligated(head):
+        return ""
+    try:
+        pull = hzlib.ghj("api", f"repos/{hzlib.CORE}/pulls/{pr}", default={}) or {}
+        base = ((pull.get("base") or {}).get("sha") or "") if isinstance(pull, dict) else ""
+        if len(base) != 40:
+            raise ValueError("the PR base is unreadable")
+        _blobs, changed, inputs = _protected(pr, head, base)
+        paths = unprovable_inputs(head, changed, base, inputs)
+    except Exception as error:  # noqa: BLE001 - fail closed: an obligated head with unreadable facts is not queued
+        return f"#{pr} ({head[:8]}) left the whole suite to PR CI, and whether Core accepts that evidence is unknown: {error}"
+    return unprovable_text(pr, head, paths) if paths else ""
 
 
 def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
@@ -158,7 +215,9 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
         if compare.get("status") not in ("ahead", "identical"):
             return (f"{PREFIX}: #{pr} ({head[:8]}) is {compare.get('status') or 'unreadable'} against main {main[:8]}: "
                     "update the branch and let CI test it again")
-        blobs = protected_blobs(pr, head, main)
+        blobs, changed, inputs = _protected(pr, head, main)
+        if paths := unprovable_inputs(head, changed, main, inputs):
+            return f"{PREFIX}: {unprovable_text(pr, head, paths)}"
     except Exception as error:  # noqa: BLE001 - fail closed: every error is a named refusal
         return f"{PREFIX}: cannot check #{pr}: {error}"
     authorized = authorized_base == main and not hzlib.requires_independent_review(hzlib.CORE)

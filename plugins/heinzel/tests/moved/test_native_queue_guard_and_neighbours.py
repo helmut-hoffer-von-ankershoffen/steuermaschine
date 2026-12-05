@@ -404,3 +404,16 @@ def test_group_fetches_logs_only_for_failed_jobs_and_caches_by_run_id(tool, monk
     assert flakes.read_attempt("o/r", 6, 1) == {"jobs": ["a"], "tests": ["tests/a.py::test_x"]}
     monkeypatch.setattr(flakes, "gh", lambda *a: pytest.fail("a cached attempt must not call gh"))
     assert flakes.read_attempt("o/r", 6, 1)["jobs"] == ["a"]
+
+
+def test_queue_add_refuses_a_core_head_whose_full_pr_evidence_core_rejects(queue, monkeypatch, capsys):
+    """1061: `queue add --authorize-guard` printed "queued" for a head the merge could never take; it refuses up front."""
+    monkeypatch.setattr(queue, "guard_findings", lambda repo, number: ([], "PASS"))
+    monkeypatch.setattr(queue, "guard_base", lambda repo, number: "b" * 40)
+    seen = []
+    monkeypatch.setattr(queue.main_plan, "queue_gap", lambda pr, head: seen.append((pr, head)) or "#393 changes Makefile: drop it")
+    assert queue.main(["add", "--expected-head", "a" * 40, "--authorize-guard", "reviewed", "393"]) == 1
+    assert "refused 393: #393 changes Makefile: drop it; nothing queued" in capsys.readouterr().err
+    assert queue.load()["items"] == [] and seen == [("393", "a" * 40)]
+    monkeypatch.setattr(queue.main_plan, "queue_gap", lambda pr, head: "")
+    assert queue.main(["add", "--expected-head", "a" * 40, "--authorize-guard", "reviewed", "393"]) == 0

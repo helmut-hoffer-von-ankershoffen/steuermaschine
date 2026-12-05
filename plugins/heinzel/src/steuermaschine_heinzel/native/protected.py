@@ -20,6 +20,7 @@ PROTECTED = (".github/*", "release.sh", "*/release.sh", "scripts/*release*", "sc
              "Makefile", "uv.lock", ".pre-commit-config.yaml", "sonar-project.properties")
 TOOL_TABLES = ("coverage", "pytest")  # the coverage config and the pytest options: they lower a floor, deselect tests or raise a timeout
 EXECUTION_INPUTS = "PROTECTED_FILES"  # Core's own list of the files whose change alters what CI runs (scripts/focused_plan.py)
+FULL_INPUTS = "FULL_EXECUTION_INPUTS"  # what a full PR run must share with main to count as evidence (scripts/focused_gate.py)
 
 
 def matches(names: list[str], extra: set[str] | frozenset[str] = frozenset()) -> set[str]:
@@ -43,6 +44,33 @@ def execution_inputs(plan_text: str | None) -> set[str]:
     except (SyntaxError, ValueError, TypeError):
         pass
     raise ValueError(f"scripts/focused_plan.py is there but its {EXECUTION_INPUTS} is missing or not a literal list of paths")
+
+
+def full_execution_inputs(gate_text: str | None, plan_inputs: set[str]) -> set[str]:
+    """Core's `FULL_EXECUTION_INPUTS` (scripts/focused_gate.py at main): the files a full PR CI run must share with main
+    before Core accepts it as evidence. Its `*PROTECTED_FILES` element is PLAN_INPUTS. No file: empty. A list that is
+    missing or holds anything but path literals and that one name: ValueError, so the caller refuses."""
+    if gate_text is None:
+        return set()
+    try:
+        for node in ast.parse(gate_text).body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == FULL_INPUTS for t in node.targets):
+                if not isinstance(node.value, (ast.Tuple, ast.List)):
+                    break
+                found: set[str] = set()
+                for element in node.value.elts:
+                    if isinstance(element, ast.Starred) and isinstance(element.value, ast.Name) and element.value.id == EXECUTION_INPUTS:
+                        found |= plan_inputs
+                    elif isinstance(element, ast.Constant) and isinstance(element.value, str):
+                        found.add(element.value)
+                    else:
+                        break
+                else:
+                    return found
+                break
+    except SyntaxError:
+        pass
+    raise ValueError(f"scripts/focused_gate.py is there but its {FULL_INPUTS} is missing or not a list of paths")
 
 
 def tool_tables(text: str) -> dict[str, Any]:

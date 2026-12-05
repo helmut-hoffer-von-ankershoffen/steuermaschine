@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -551,6 +552,14 @@ def verify_progress(
     }
 
 
+def refusal_line(stderr: bytes) -> str:
+    """The reader's own refusal in one line: the last line of its stderr (the exception, never the traceback above
+    it), without the exception's module path, at most 300 characters."""
+    lines = [line.strip() for line in stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+    last = re.sub(r"^[A-Za-z_][\w.]*(?:Error|Exception): ", "", lines[-1]) if lines else "no reason given"
+    return last[-300:]
+
+
 def isolated_reader(request):
     result = edge.run(
         [
@@ -571,8 +580,7 @@ def isolated_reader(request):
     )
     require(
         result.returncode == 0 and len(result.stdout) <= 5 * 1024 * 1024,
-        "protected focused reader refused: "
-        + result.stderr.decode("utf-8", "replace")[-1500:],
+        "protected focused reader refused: " + refusal_line(result.stderr),
     )
     return json.loads(result.stdout, object_pairs_hook=rc.unique_object)
 

@@ -1578,6 +1578,16 @@ def plan_guard(item: dict, earlier, refusal: list[str]):
     return guard
 
 
+def merge_rule_now(item: dict) -> str:
+    """The merge rule as the tick applies it to ITEM (`plan_guard`): its pinned head, and the operator authorization
+    when it still holds for that head and base, so `sm why` never asks for an authorization that is already given."""
+    head = item.get("reviewed_head") or item.get("guarded_head") or ""
+    authorization = item.get("guard_authorization") or {}
+    if head and authorization.get("head") == head and authorization_current(item):
+        return main_plan.gap(item["pr"], head, authorized_base=authorization.get("base", ""))
+    return main_plan.gap(item["pr"], head)
+
+
 ASKS_EVERY = 300  # seconds between two reads of the tracker for the ask alarm
 _asks_read = 0.0
 
@@ -2169,6 +2179,10 @@ def add(args) -> int:
                 print(f"refused {key}: fix the change, or review it and add --reviewed \"reason\"", file=sys.stderr)
                 refused += 1
                 continue
+        if repo == hzlib.CORE and (why := main_plan.queue_gap(number, guarded_head)):
+            print(f"refused {key}: {why}; nothing queued", file=sys.stderr)
+            refused += 1
+            continue
         if repo in (hzlib.CORE, hzlib.PLUGINS):
             meta = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "title,body", default={}) or {}
             notes = hz_combine_notes.problems(meta.get("title", ""), meta.get("body", ""))
@@ -2363,7 +2377,7 @@ def why() -> int:
              if i.get("status") == "needs work" and str(i.get("detail", "")).startswith(main_plan.PREFIX)]
     for item in data["items"]:  # bead q9kh: a queued core PR whose merge would land a tree without a plan
         if item.get("status") == "queued" and item.get("repo") == hzlib.CORE:
-            if reason := main_plan.gap(item["pr"], item.get("reviewed_head", "")):
+            if reason := merge_rule_now(item):
                 stale.append((item["key"], reason))
     for key, reason in stale:
         print(f"item {key}: {reason}")
