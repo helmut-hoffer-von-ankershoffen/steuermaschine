@@ -254,11 +254,11 @@ def main_hold(q: Any, item: dict[str, Any]) -> str:
         return ""
     state = q.main_state()
     if state == "red" and q.strict_red_recovery():
-        return "" if q.reviewed_red_recovery(item) else "main is red; only a reviewed fix or measured mitigation is armed"
+        return "" if q.reviewed_red_recovery(item) else f"main is red; only a reviewed fix or measured mitigation is armed{q.pin_text()}"
     if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
         if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
             return ""
-        return "main's latest run is not green; only a PR that fixes it is armed"
+        return f"main's latest run is not green; only a PR that fixes it is armed{q.pin_text()}"
     if state not in ("green", "red"):
         return "main CI evidence is unknown"
     return ""

@@ -894,6 +894,36 @@ def test_later_main_first_attempt_descendant(tool, lib, monkeypatch, conclusion,
     assert q.later_main_passes() is expected
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("push_rerun", True), ("push_third_attempt", True),
+    ("scheduled_rerun", False), ("dispatch_rerun", False), ("no_event", False), ("list_behind_run", False),
+    ("rerun_failed_job", False), ("rerun_partial", False), ("rerun_diverged", False), ("rerun_of_pinned_commit", False),
+    ("newer_push_red", False),
+])
+def test_a_rerun_push_pass_on_a_descendant_lifts_the_pin_and_a_red_main_stays_held(tool, lib, monkeypatch, case, expected):
+    q, e = tool("hz-queue"), recovery_evidence()
+    attempt = 3 if case == "push_third_attempt" else 2
+    e["runs"][0].update(attempt=attempt, event="push")
+    e["run"]["run_attempt"] = attempt
+    if case == "scheduled_rerun": e["runs"][0]["event"] = "schedule"
+    if case == "dispatch_rerun": e["runs"][0]["event"] = "workflow_dispatch"
+    if case == "no_event": del e["runs"][0]["event"]
+    if case == "list_behind_run": e["runs"][0]["attempt"] = 1
+    if case == "rerun_failed_job": e["jobs"]["jobs"][-1]["conclusion"] = "failure"
+    if case == "rerun_partial":
+        e["jobs"]["jobs"].pop()
+        e["jobs"]["total_count"] -= 1
+    if case == "rerun_diverged": e["compare"] = {"status": "diverged"}
+    if case == "rerun_of_pinned_commit": e["pin"]["headSha"] = e["runs"][0]["headSha"]
+    if case == "newer_push_red":
+        e["runs"].insert(0, {"status": "completed", "conclusion": "failure", "databaseId": 124, "headSha": "c" * 40,
+                             "displayTitle": "Legacy full CI", "attempt": 1, "event": "push"})
+    install_recovery_evidence(q, lib, monkeypatch, e)
+    assert q.later_main_passes() is expected
+    named = f" [pinned failure: run 100 at {e['pin']['headSha'][:8]}]"
+    assert q.pin_text() == named and q.block_detail("main's latest run is not green") == named
+
+
 @pytest.fixture(autouse=True)
 def main_policy(monkeypatch):
     """Core's release policy at main: its Test cells are those recovery_evidence runs (read by full_pass)."""
