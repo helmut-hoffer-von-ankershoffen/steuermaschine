@@ -189,8 +189,8 @@ def test_push_names_where_a_term_is_and_never_prints_it(rt, gh, tmp_path, monkey
     (head / "scripts").mkdir(parents=True)
     (head / "scripts" / "check_confidentiality.py").write_text("# stand-in: the runner is scripted\n")
     monkeypatch.chdir(head)
-    gh.on("pr view 801 --repo", {"title": f"fix: {TERM} launch", "headRefName": f"feat/{TERM.upper()}", "baseRefName": "main",
-                                 "commits": [{"messageHeadline": "fix: clean one"}, {"messageHeadline": f"Add {TERM} export"}]})
+    gh.on("pr view 801 --repo", {"title": f"fix: {TERM} launch", "headRefName": f"feat/{TERM.upper()}", "baseRefName": "main"})
+    gh.on("pulls/801/commits", [[{"commit": {"message": "fix: clean one"}}, {"commit": {"message": f"Add {TERM} export\n\nbody"}}]])
     gh.on("--commit-msg", term_checker)
     out = invoke(rt, ["head", "push", "801"])
     assert out.exit_code == 1, out

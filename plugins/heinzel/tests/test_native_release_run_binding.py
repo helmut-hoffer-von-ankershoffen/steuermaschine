@@ -111,3 +111,45 @@ def test_a_marked_dispatch_keeps_its_marker_binding(rel):
     rel.remember(acceptance_marker="m1", acceptance_commit=SHA)
     rel.dispatch(rel.CORE, "acceptance.yml", "main", "acceptance")
     assert "acceptance_dispatch" not in rel.state() and not any(c[0] == "api" for c in rel.world["calls"])
+
+
+def moving_head(rel, monkeypatch, *heads):
+    """main's head as successive reads give it; the last one stays."""
+    left, plain = list(heads), rel.hzlib.gh
+
+    def gh(*args):
+        if args[0] == "api" and "/commits/" in args[1]:
+            rel.world["head"] = left.pop(0) if len(left) > 1 else left[0]
+        return plain(*args)
+
+    monkeypatch.setattr(rel.hzlib, "gh", gh)
+
+
+def test_a_main_that_moved_before_the_dispatch_is_read_again(rel, monkeypatch):
+    moving_head(rel, monkeypatch, SHA, OTHER)
+    rel.dispatch(rel.PLUGINS, "compose.yml", "main", "compose")
+    assert rel.state()["compose_dispatch"]["sha"] == OTHER and "sha_after" not in rel.state()["compose_dispatch"]
+
+
+def test_a_main_that_keeps_moving_is_read_a_bounded_number_of_times_and_dispatched_once(rel, monkeypatch):
+    moving_head(rel, monkeypatch, *(c * 40 for c in "cdefa"))
+    rel.dispatch(rel.PLUGINS, "compose.yml", "main", "compose")
+    calls = rel.world["calls"]
+    assert [c[:2] for c in calls].count(("workflow", "run")) == 1
+    assert len([c for c in calls if c[0] == "api"]) == 4  # three before the dispatch, one after
+
+
+def test_a_main_that_moves_around_the_dispatch_binds_the_one_run_at_either_head(rel, monkeypatch):
+    moving_head(rel, monkeypatch, SHA, SHA, OTHER)
+    rel.dispatch(rel.PLUGINS, "compose.yml", "main", "compose")
+    rel.world["listed"] = [row(3, sha="c" * 40), row(4, sha=OTHER)]
+    assert rel.ours(rel.PLUGINS, "compose.yml", "compose")["databaseId"] == 4
+    assert rel.state()["compose_dispatch"]["sha"] == OTHER
+
+
+def test_runs_at_both_heads_around_the_dispatch_are_refused(rel, monkeypatch):
+    moving_head(rel, monkeypatch, SHA, SHA, OTHER)
+    rel.dispatch(rel.PLUGINS, "compose.yml", "main", "compose")
+    rel.world["listed"] = [row(3), row(4, sha=OTHER)]
+    with pytest.raises(rel.Stop, match=r"ambiguous compose\.yml runs 3, 4"):
+        rel.ours(rel.PLUGINS, "compose.yml", "compose")

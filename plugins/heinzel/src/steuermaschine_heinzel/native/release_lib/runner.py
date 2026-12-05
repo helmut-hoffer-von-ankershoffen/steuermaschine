@@ -632,7 +632,8 @@ def bound_run(repo: str, workflow: str, key: str, since: str | None, asked: dict
         if not since or r.get("createdAt", "") < since:
             continue  # before this dispatch: never a candidate, not worth a record
         why = ("not a workflow_dispatch run" if r.get("event") != "workflow_dispatch"
-               else f"head {str(r.get('headSha'))[:12]} is not the dispatched {asked.get('sha', '')[:12]}" if r.get("headSha") != asked.get("sha") else "")
+               else f"head {str(r.get('headSha'))[:12]} is not the dispatched {asked.get('sha', '')[:12]}"
+               if r.get("headSha") not in {asked.get("sha"), asked.get("sha_after", asked.get("sha"))} else "")
         if why:
             rejected[str(r.get("databaseId"))] = why
         else:
@@ -645,6 +646,8 @@ def bound_run(repo: str, workflow: str, key: str, since: str | None, asked: dict
     if not found:
         return None
     selected = found[0]
+    if selected.get("headSha") != asked.get("sha"):
+        remember(**{f"{key}_dispatch": asked | {"sha": selected.get("headSha")}})  # the head it really took
     remember(**{f"{key}_run_id": selected["databaseId"], f"{key}_run_attempt": selected.get("attempt"),
                 f"{key}_adopted": {"run": selected["databaseId"], "sha": selected.get("headSha"), "created": selected.get("createdAt"), "at": now_iso()}})
     return selected
@@ -1408,6 +1411,24 @@ def main_candidate_gate(version: str) -> bool:
     return True
 
 
+def settled_head(read: Callable[[], str]) -> str:
+    """The head READ twice in a row gives, so a main that is moving right now is not dispatched on its old head. Bounded:
+    after three reads that all differ the last one stands, and the read after the dispatch covers the rest."""
+    sha = read()
+    for _ in range(2):
+        again = read()
+        if again == sha:
+            break
+        sha = again
+    return sha
+
+
+def ref_head(repo: str, ref: str) -> str:
+    code, sha = hzlib.gh("api", f"repos/{repo}/commits/{ref}", "--jq", ".sha")
+    sha = sha.strip()
+    return sha if code == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
 def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
     if state().get(f"{key}_marker"):  # a marked dispatch (acceptance) is bound by its marker and commit
         remember(**{key: now_iso(-5)})
@@ -1415,9 +1436,8 @@ def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
         # An unmarked dispatch is bound to exactly what was asked: the head SHA of the ref, the workflow, the event and
         # the inputs (as data: the run list cannot show them, so two runs that could be this one are refused, never
         # guessed). The adopted run's ID is kept; a new dispatch drops the previous adoption.
-        code, sha = hzlib.gh("api", f"repos/{repo}/commits/{ref}", "--jq", ".sha")
-        sha = sha.strip()
-        if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        sha = settled_head(lambda: ref_head(repo, ref))
+        if not sha:
             raise Stop(f"cannot resolve {ref} of {workflow} to an exact commit before dispatching it")
         remember(**{key: now_iso(-5), f"{key}_run_id": None, f"{key}_run_attempt": None,
                     f"{key}_dispatch": {"repo": repo, "workflow": workflow, "ref": ref, "sha": sha, "event": "workflow_dispatch",
@@ -1427,6 +1447,11 @@ def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
         args += ["-f", f"{name}={value}"]
     if hzlib.gh(*args)[0] != 0:
         raise Stop(f"dispatching {workflow} failed")
+    if not state().get(f"{key}_marker"):
+        asked = state()[f"{key}_dispatch"]
+        after = ref_head(repo, ref)
+        if after and after != asked["sha"]:  # the ref moved around the dispatch: GitHub took one of these two heads
+            remember(**{f"{key}_dispatch": asked | {"sha_after": after}})
 
 
 HOSTED_TAIL = "release-tail.yml"
