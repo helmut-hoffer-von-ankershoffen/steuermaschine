@@ -941,7 +941,7 @@ def main_rerun_plan() -> tuple[str, str, dict]:
 
 
 FOCUSED_JOB = "Focused tests"  # Core's focused jobs (`Focused tests (python)`, ...) accept run attempt 1 only (CandidateError)
-FOCUSED_NEEDS = "Changed paths"  # the job Core's focused jobs need (ci.yml `needs: changes`)
+FOCUSED_NEEDS = "Changed paths"  # the job Core's focused jobs need; the release policy does not name it
 
 
 FLAKY_ROUTE = ("a rerun restores merges only, never the first attempt a release needs; route: a fix PR for the flake "
