@@ -87,9 +87,11 @@ def gather(core: Path, commands: Any, gh: Any, repo: str, ref: str = "", pr: str
     through the GitHub client (`gh`); else the commits of `ref` (default: the worktree's branch) since the base."""
     title = None
     if pr:
-        d = gh.json(["pr", "view", pr, "--repo", repo, "--json", "title,headRefName,baseRefName,commits"])
+        d = gh.json(["pr", "view", pr, "--repo", repo, "--json", "title,headRefName,baseRefName"])
         title, branch = d["title"], d["headRefName"]
-        subjects = [c["messageHeadline"] for c in d["commits"]]
+        # not `pr view --json commits`: that resolves each author's GitHub profile and fails for one without it (0kzf)
+        pages = gh.json(["api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/commits?per_page=100"])
+        subjects = [str(row["commit"]["message"]).split("\n", 1)[0] for page in pages for row in page]
     else:
         branch = ref or run(commands, ["git", "rev-parse", "--abbrev-ref", "HEAD"], core)
         if branch == "HEAD":  # detached: the commit stands for the branch, as the head preflight passes it

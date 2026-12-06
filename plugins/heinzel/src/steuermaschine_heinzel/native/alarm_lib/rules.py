@@ -12,6 +12,7 @@ GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
 STALL_MIN = 15
 ADMISSION_MIN = 20
 RELEASE_MIN = 30
+IOS_MISSING_MIN = 30
 SLOT_FREE_MIN = 4000
 SLOT_NAMES = ("FOCUSED_CI_PLANS", *(f"FOCUSED_CI_PLANS_V2_{i}" for i in range(4)))
 SLOT_LIMITS = {"FOCUSED_CI_PLANS": 48 * 1024, **{f"FOCUSED_CI_PLANS_V2_{i}": 40000 for i in range(4)}}
@@ -234,6 +235,16 @@ def ios_alarm(receipt: dict | None, now: float, stuck: int = 3600) -> dict | Non
             return None
         return alarm("ALERT", f"ios:{version}:stuck", f"IOS v{version} TestFlight step running for {minutes(started, now)} min; sm release ios {version}")
     return alarm("ALERT", f"ios:{version}", f"IOS v{version} NOT-CLEAN on TestFlight: {str(receipt.get('reason') or '?')[:100]}; sm release ios {version}")
+
+
+def ios_missing_alarm(version: str, accepted_at: float, now: float, limit: int = IOS_MISSING_MIN) -> dict[str, str] | None:
+    """The accepted release without a clean or running TestFlight step (the caller read that): an ALERT `limit` minutes
+    after its acceptance, so a step that never started does not go unnoticed."""
+    age = minutes(accepted_at, now)
+    if age < limit:
+        return None
+    found: dict[str, str] = alarm("ALERT", f"ios:{version}:missing", f"IOS v{version} accepted {age} min ago with no clean or running TestFlight step; sm release ios {version}")
+    return found
 
 
 def required_contexts(rules) -> list[str]:

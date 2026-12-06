@@ -49,7 +49,7 @@ def release_admit_prepare(
     try:
         # Order: the release-window lock first (the whole prepare-to-apply stretch: a validation run waits while it holds), the
         # admission hold inside it (atomic in the validation line: a validation that passed the lock check a moment ago still cannot start).
-        with release_window.held(rt, "prepare", str(packet), give_back_on_success=False), admission_hold(rt, f"release admit prepare {packet}"):
+        with release_window.held(rt, "prepare", str(packet.resolve()), give_back_on_success=False), admission_hold(rt, f"release admit prepare {packet}"):
             def once() -> release_ops.ReleasePrepareResult:
                 prepared = release_ops.prepare(packet, core_repo, review_root, nonconsumers=nonconsumers)
                 _admission.register_prepared(prepared.sha256, "release admit prepare")  # every path that stores a prepare.out registers it
@@ -80,7 +80,7 @@ def release_admit_apply(
         _admission.require_verdict(approved)  # before the window lock and the hold: a missing verdict never holds either
         # Order: the release-window lock first (the whole prepare-to-apply stretch: a validation run waits while it holds), the
         # admission hold inside it (atomic in the validation line: a validation that passed the lock check a moment ago still cannot start).
-        with release_window.held(rt, "apply", str(packet), give_back_on_success=True), admission_hold(rt, f"release admit apply {packet}"):
+        with release_window.held(rt, "apply", str(packet.resolve()), give_back_on_success=True), admission_hold(rt, f"release admit apply {packet}"):
             def once() -> admission.ApplyResult:
                 return release_ops.apply(packet, approved)
 

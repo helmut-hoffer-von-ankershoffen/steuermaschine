@@ -53,7 +53,7 @@ def rerun(q: Any, run: dict[str, Any], held: str) -> bool:
         return False
     aggregate = core_facts.aggregate()
     failed = [job for job in jobs if job["name"] != aggregate and job.get("conclusion") not in PASSED]
-    if not failed or q.rerun_refusing_jobs(failed, {}):
+    if not failed or q.rerun_refusing_jobs(jobs, {}):
         return False
     named = "; ".join(f"{job['name']} [{', '.join(q.failed_tests(job)[:SHOWN]) or 'no failing test in the log'}]" for job in failed)
     q.update(**{STATE: {**records, key: {"sha": run["headSha"], "at": int(time.time()), "jobs": named}}})

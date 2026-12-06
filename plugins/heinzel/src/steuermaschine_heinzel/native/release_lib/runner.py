@@ -632,7 +632,8 @@ def bound_run(repo: str, workflow: str, key: str, since: str | None, asked: dict
         if not since or r.get("createdAt", "") < since:
             continue  # before this dispatch: never a candidate, not worth a record
         why = ("not a workflow_dispatch run" if r.get("event") != "workflow_dispatch"
-               else f"head {str(r.get('headSha'))[:12]} is not the dispatched {asked.get('sha', '')[:12]}" if r.get("headSha") != asked.get("sha") else "")
+               else f"head {str(r.get('headSha'))[:12]} is not the dispatched {asked.get('sha', '')[:12]}"
+               if r.get("headSha") not in {asked.get("sha"), asked.get("sha_after", asked.get("sha"))} else "")
         if why:
             rejected[str(r.get("databaseId"))] = why
         else:
@@ -645,6 +646,8 @@ def bound_run(repo: str, workflow: str, key: str, since: str | None, asked: dict
     if not found:
         return None
     selected = found[0]
+    if selected.get("headSha") != asked.get("sha"):
+        remember(**{f"{key}_dispatch": asked | {"sha": selected.get("headSha")}})  # the head it really took
     remember(**{f"{key}_run_id": selected["databaseId"], f"{key}_run_attempt": selected.get("attempt"),
                 f"{key}_adopted": {"run": selected["databaseId"], "sha": selected.get("headSha"), "created": selected.get("createdAt"), "at": now_iso()}})
     return selected
@@ -1408,6 +1411,24 @@ def main_candidate_gate(version: str) -> bool:
     return True
 
 
+def settled_head(read: Callable[[], str]) -> str:
+    """The head READ twice in a row gives, so a main that is moving right now is not dispatched on its old head. Bounded:
+    after three reads that all differ the last one stands, and the read after the dispatch covers the rest."""
+    sha = read()
+    for _ in range(2):
+        again = read()
+        if again == sha:
+            break
+        sha = again
+    return sha
+
+
+def ref_head(repo: str, ref: str) -> str:
+    code, sha = hzlib.gh("api", f"repos/{repo}/commits/{ref}", "--jq", ".sha")
+    sha = sha.strip()
+    return sha if code == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
 def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
     if state().get(f"{key}_marker"):  # a marked dispatch (acceptance) is bound by its marker and commit
         remember(**{key: now_iso(-5)})
@@ -1415,9 +1436,8 @@ def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
         # An unmarked dispatch is bound to exactly what was asked: the head SHA of the ref, the workflow, the event and
         # the inputs (as data: the run list cannot show them, so two runs that could be this one are refused, never
         # guessed). The adopted run's ID is kept; a new dispatch drops the previous adoption.
-        code, sha = hzlib.gh("api", f"repos/{repo}/commits/{ref}", "--jq", ".sha")
-        sha = sha.strip()
-        if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        sha = settled_head(lambda: ref_head(repo, ref))
+        if not sha:
             raise Stop(f"cannot resolve {ref} of {workflow} to an exact commit before dispatching it")
         remember(**{key: now_iso(-5), f"{key}_run_id": None, f"{key}_run_attempt": None,
                     f"{key}_dispatch": {"repo": repo, "workflow": workflow, "ref": ref, "sha": sha, "event": "workflow_dispatch",
@@ -1427,6 +1447,11 @@ def dispatch(repo: str, workflow: str, ref: str, key: str, **inputs) -> None:
         args += ["-f", f"{name}={value}"]
     if hzlib.gh(*args)[0] != 0:
         raise Stop(f"dispatching {workflow} failed")
+    if not state().get(f"{key}_marker"):
+        asked = state()[f"{key}_dispatch"]
+        after = ref_head(repo, ref)
+        if after and after != asked["sha"]:  # the ref moved around the dispatch: GitHub took one of these two heads
+            remember(**{f"{key}_dispatch": asked | {"sha_after": after}})
 
 
 HOSTED_TAIL = "release-tail.yml"
@@ -3402,11 +3427,35 @@ def plugin_run_tag(run_id: int) -> str | None:
     return tags.pop() if len(tags) == 1 else None
 
 
+def tagged_release_run(tag: str) -> int | None:
+    """A recent completed release.yml run whose publish job released exactly TAG, newest first; None when none shows it."""
+    runs = hzlib.ghj("run", "list", "-R", PLUGINS, "--workflow", "release.yml", "--limit", "30", "--json", "databaseId,status", default=None)
+    for run in runs if isinstance(runs, list) else []:
+        run_id = run.get("databaseId") if isinstance(run, dict) else None
+        if type(run_id) is int and run_id > 0 and run.get("status") == "completed" and plugin_run_tag(run_id) == tag:
+            return run_id
+    return None
+
+
+def forget_plugin_run(key: str, dist: str, version: str) -> int:
+    """Clear the recorded run of a release that is on PyPI: the way on when no run proves it released this version.
+    Refused while PyPI does not have the version, so it never opens the way to a second upload."""
+    if not pypi_has(dist, version):
+        raise Stop(f"--forget-run refused: {dist} {version} is not on PyPI; the recorded run stays")
+    data = state()
+    run_id = data.get(f"{key}_run_id")
+    if run_id is None and not data.get(f"{key}_dispatch"):
+        raise Stop(f"--forget-run refused: no run is recorded for {dist} {version}")
+    remember(**{f"{key}_run_id": None, f"{key}_dispatch": None, f"{key}_forgotten": {"run": run_id, "at": now_iso()}})
+    hzlib.say(f"FORGOT the recorded release run {run_id} of {dist} {version}; nothing was dispatched")
+    return 0
+
+
 class StatusOnly(Exception):
     """The plugin is not on PyPI and nothing may be dispatched: the message is the status, printed with exit 0."""
 
 
-def release_plugin(name: str, timeout: float, redispatch: bool = False) -> int:
+def release_plugin(name: str, timeout: float, redispatch: bool = False, forget_run: bool = False) -> int:
     """Plugin stamps live in their own receipt: the core receipt (and its handoff, verify and the next cut) never sees them.
     The receipt binds the release to its dispatched run's ID; `--redispatch` is the only way to a second dispatch."""
     global RECEIPT_OVERRIDE
@@ -3421,6 +3470,8 @@ def release_plugin(name: str, timeout: float, redispatch: bool = False) -> int:
     # The dispatch key names the version: a receipt of an earlier release of this plugin must not count as this one.
     key, tag = f"plugin-{dist}-{version}", f"{dist}/v{version}"
     again = f"sm release plugin {name} --redispatch"
+    if forget_run:
+        return forget_plugin_run(key, dist, version)
 
     def act() -> None:
         data = state()
@@ -3467,8 +3518,13 @@ def release_plugin(name: str, timeout: float, redispatch: bool = False) -> int:
     if run_id is not None:  # the version is on PyPI; success names this run only when it released exactly this tag
         released = plugin_run_tag(run_id) if type(run_id) is int and run_id > 0 else None
         if released != tag:
-            raise Stop(f"{dist} {version} is on PyPI but the recorded release run {run_id} released {released or 'no readable RELEASE_TAG'}, "
-                       f"not {tag}: sm ci watch {run_id} -R {PLUGINS}")
+            if (found := tagged_release_run(tag)) is None:
+                raise Stop(f"{dist} {version} is on PyPI but the recorded release run {run_id} released {released or 'no readable RELEASE_TAG'}, "
+                           f"not {tag}, and no recent release run shows {tag}: check what is published (sm release verify --package {dist} {version} "
+                           f"--surface pypi), then clear the recorded run: sm release plugin {name} --forget-run")
+            remember(**{f"{key}_run_id": found, f"{key}_adopted": {"was": run_id, "at": now_iso()}})
+            hzlib.say(f"the recorded run {run_id} did not release {tag}; recorded run {found}, which did")
+            run_id = found
     hzlib.say(f"RELEASED {dist} {version}, verified on PyPI" + (f" (run {run_id}, {tag})" if run_id is not None else ""))
     return 0
 
@@ -3499,6 +3555,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
     parser.add_argument("version", nargs="?", help="X.Y.Z or patch")
     parser.add_argument("--plugin")
     parser.add_argument("--redispatch", action="store_true", help="with --plugin: dispatch again after the recorded run completed without the release")
+    parser.add_argument("--forget-run", action="store_true", help="with --plugin: clear the recorded run of a release that is on PyPI")
     parser.add_argument("--repair-receipt", action="store_true", help="move plugin stamps out of the core release receipt (dry run unless --apply)")
     parser.add_argument("--apply", action="store_true", help="with --repair-receipt: write the repair (a backup copy first)")
     parser.add_argument("--candidate-capacity", choices=("prepare", "request"), help="explicit infrastructure-only candidate audit/request; no release actions")
@@ -3570,6 +3627,8 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
         parser.error("give a version or --plugin NAME")
     if args.redispatch and not args.plugin:
         parser.error("--redispatch goes with --plugin")
+    if args.forget_run and (not args.plugin or args.redispatch):
+        parser.error("--forget-run goes with --plugin, without --redispatch")
     if args.plugin and args.snapshot_acceptance:
         parser.error("--snapshot-acceptance is only for core releases")
     if args.pause and (args.plugin or args.snapshot_acceptance or args.intro or args.version == "patch"):
@@ -3687,7 +3746,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
             if args.pause:
                 return pause_release(args.version)
             if args.plugin:
-                return release_plugin(args.plugin, args.timeout * 60, args.redispatch)
+                return release_plugin(args.plugin, args.timeout * 60, args.redispatch, args.forget_run)
             if args.waive_job or args.owner_quote:
                 if not (args.waive_job and args.owner_quote) or args.version in (None, "patch") or args.use_candidate_composite:
                     raise Stop("--waive-job and --owner-quote go together, with an exact version and no candidate composite")

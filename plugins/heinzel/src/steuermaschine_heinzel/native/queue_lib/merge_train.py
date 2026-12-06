@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import edge  # moved: siblings are imported relatively, no sys.path entry
 from ... import environment  # moved: the process context is a typed model
-from . import hzlib  # noqa: E402
+from . import hzlib, main_plan  # noqa: E402
 from steuermaschine.config import child_environment
 from ... import state as statedir  # the plugin's state paths
 
@@ -188,6 +188,8 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
         print(f"#{pr} skip: {state}", flush=True)
         return False, f"skip: {state}"
     queue_core = queue_core and repo == CORE
+    if repo == CORE:
+        main_plan.forget(pr)  # only a pass of the merge rule during this call counts
     if immutable_recovery and not (queue_core and expected_head and pre_merge_guard and immediate_merge):
         return False, "immutable recovery requires a guarded, immediate, head-pinned Core merge"
     if not queue_core:
@@ -276,6 +278,9 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
                             return False, "main changed during full PR verification; reassessment required"
                 except Exception as error:  # noqa: BLE001 - missing proof must not merge
                     return False, f"full PR evidence unavailable: {error}"
+            if repo == CORE and (why := main_plan.moved(pr)):
+                print(f"#{pr} NOT merged, {why}", flush=True)
+                return False, why
             if obligation or immediate_merge:
                 # REST merges now or refuses; gh pr merge may silently enqueue for later.
                 code, output = gh("api", "--method", "PUT", f"repos/{repo}/pulls/{pr}/merge",

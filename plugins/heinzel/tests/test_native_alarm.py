@@ -91,6 +91,8 @@ def scripted(runs=(), main_runs=(), variables=()):
     c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/variables?per_page=100"], Result(0, json.dumps({"variables": list(variables)})))
     c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/5/jobs?per_page=100"], Result(0, json.dumps({"jobs": alarm_cases.JOBS["5"]})))
     c.on(["ps"], Result(0, "  1 01:00 /sbin/launchd\n"))
+    c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/releases/latest"], Result(0, json.dumps({"tag_name": "v0.9.40"})))
+    c.on(["gh", "release", "download", "v0.9.40"], Result(1, "", "no assets match the file pattern"))  # not accepted: nothing expected on TestFlight
     return c
 
 
@@ -99,7 +101,8 @@ def test_check_with_nothing_wrong_prints_ok_and_reads_only(tmp_path):
     state, rt = world_for(tmp_path, commands)
     out = invoke(rt, ["alarm", "check"])
     assert out.exit_code == 0 and out.stdout.strip() == "OK", out
-    assert {argv[0] for argv in commands.calls} <= {"gh", "ps"} and not [a for a in commands.calls if a[0] == "gh" and a[1] not in ("run", "api", "pr")]
+    assert {argv[0] for argv in commands.calls} <= {"gh", "ps"}
+    assert not [a for a in commands.calls if a[0] == "gh" and a[1] not in ("run", "api", "pr") and a[1:3] != ["release", "download"]]  # reads only
     assert list(state.iterdir()) == []  # nothing was written
 
 

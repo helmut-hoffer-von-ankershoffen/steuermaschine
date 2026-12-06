@@ -450,3 +450,15 @@ def test_reviewed_progress_needs_its_main_observation_unchanged_at_the_arm(rt, g
     monkeypatch.setattr("steuermaschine_heinzel.native.queue_lib.queue_daemon.progress_anchor_unchanged", lambda anchor: False)
     assert tick(rt).exit_code == 0
     assert not merges(gh) and items(rt)[-1]["status"] == "needs work" and "observation changed" in items(rt)[-1]["detail"]
+
+
+def test_a_merge_freeze_that_outlives_the_immediate_merge_keeps_the_row_queued(rt, gh, monkeypatch):  # noqa: F811
+    """p1mu: only the retired serial train marked such a row `needs work`; the live tick keeps it and tries again."""
+    from steuermaschine_heinzel.native.queue_lib import auto_arm
+
+    queue_one(rt)
+    gh.on("pr list", []).on("pr merge", "")
+    monkeypatch.setattr(auto_arm, "freeze_without_candidate", lambda _: "release freeze")
+    assert tick(rt).exit_code == 0
+    row = items(rt)[-1]
+    assert row["status"] == "queued" and row["detail"] == auto_arm.HELD and not merges(gh)

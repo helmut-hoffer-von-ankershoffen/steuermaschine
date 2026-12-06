@@ -1,6 +1,7 @@
 """alarm_lib.watch.collect: every check's reading, blind-check warnings and the slot sizes, on a scripted world.
 The pure rules are replaced by markers, so these tests pin what watch feeds them and how it survives a failing read."""
 
+import datetime
 import json
 from types import SimpleNamespace
 
@@ -24,6 +25,8 @@ class Gh:
         return None, "no answer"
 
     def run(self, args, timeout=0, retry=True):
+        if args[:2] == ["release", "download"]:
+            return SimpleNamespace(rc=0, out=json.dumps(self.answers.get("__marker", {})), err="")
         self.runs.append(args)
         return self.answers["__ref"]
 
@@ -49,6 +52,7 @@ def markers(monkeypatch):
 
 
 QUIET = {
+    "api repos/o/r/releases/latest": {"tag_name": "v0.9.40"},  # no accepted marker: nothing to expect on TestFlight
     "run list -R o/r --workflow": [],
     "run list -R o/r -L 100": [],
     "api repos/o/r/actions/variables": {"variables": [{"name": "FOCUSED_CI_PLANS", "value": "xx"}]},
@@ -215,3 +219,47 @@ def test_recorded_rows():
     rows = watch.recorded_rows({"b": {"cls": "ALERT", "text": "t", "first": 1, "acked": 1}, "a": {}, "c": "x"})
     assert rows == [{"cls": "WARN", "key": "a", "text": "", "first": None, "acked": False, "new": False},
                     {"cls": "ALERT", "key": "b", "text": "t", "first": 1, "acked": True, "new": False}]
+
+
+def accepted(minutes_ago):
+    """A world whose Latest release is accepted, its acceptance.json uploaded MINUTES_AGO before NOW."""
+    at = datetime.datetime.fromtimestamp(NOW - minutes_ago * 60, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {**QUIET, "__marker": {"schema": 1, "project": "heinzel", "version": "0.9.40", "accepted": True, "acceptance_run": 7},
+            "api repos/o/r/releases/tags/v0.9.40": {"assets": [{"name": "other", "updated_at": "2020-01-01T00:00:00Z"},
+                                                               {"name": "acceptance.json", "updated_at": at}]}}
+
+
+def ios_receipt(tmp_path, version, **fields):
+    (tmp_path / "ios").mkdir(exist_ok=True)
+    (tmp_path / "ios" / f"v{version}.json").write_text(json.dumps({"version": version, **fields}))
+
+
+@pytest.mark.parametrize(("age", "raised"), [(29, False), (31, True)])
+def test_an_accepted_release_whose_testflight_never_started_alarms_after_30_minutes(tmp_path, age, raised):
+    ios_receipt(tmp_path, "0.9.39", clean=True)  # the older release's receipt says nothing about this one
+    found = keys(watch.collect(world(tmp_path, accepted(age)), NOW))
+    assert ("ios:0.9.40:missing" in found) is raised and "blind:ios-missing" not in found
+    if raised:
+        assert found["ios:0.9.40:missing"]["cls"] == "ALERT" and found["ios:0.9.40:missing"]["text"].endswith("sm release ios 0.9.40")
+
+
+@pytest.mark.parametrize("fields", [{"clean": True}, {"clean": False, "running": True, "at": "2099-01-01T00:00:00+00:00"}])
+def test_a_clean_or_running_testflight_step_is_not_missing(tmp_path, fields):
+    ios_receipt(tmp_path, "0.9.40", **fields)
+    assert not [k for k in keys(watch.collect(world(tmp_path, accepted(90)), NOW)) if k.startswith("ios")]
+
+
+def test_a_not_clean_step_alarms_once_even_below_a_newer_receipt(tmp_path):
+    ios_receipt(tmp_path, "0.9.40", clean=False, reason="x")
+    found = keys(watch.collect(world(tmp_path, accepted(90)), NOW))
+    assert [k for k in found if k.startswith("ios")] == ["ios:0.9.40"]
+    ios_receipt(tmp_path, "0.9.41", clean=True)
+    found = keys(watch.collect(world(tmp_path, accepted(90)), NOW))
+    assert [k for k in found if k.startswith("ios")] == ["ios:0.9.40:missing"]
+
+
+def test_an_unaccepted_latest_is_quiet_and_an_unreadable_one_is_a_blind_check(tmp_path):
+    assert "blind:ios-missing" not in keys(watch.collect(world(tmp_path, dict(QUIET)), NOW))
+    assert "blind:ios-missing" in keys(watch.collect(world(tmp_path, {**QUIET, "api repos/o/r/releases/latest": "boom"}), NOW))
+    no_time = {**accepted(90), "api repos/o/r/releases/tags/v0.9.40": {"assets": []}}
+    assert "blind:ios-missing" in keys(watch.collect(world(tmp_path, no_time), NOW))

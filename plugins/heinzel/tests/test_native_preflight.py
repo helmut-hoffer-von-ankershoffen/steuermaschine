@@ -262,13 +262,16 @@ def test_meta_fails_with_the_exact_fix_per_problem_and_never_shows_a_term(core, 
 
 def test_meta_of_a_pull_request_checks_its_title_and_names_the_reopen(core, rt):
     long = "feat(web): " + "y" * 70
-    machine = Machine(**{"gh pr view 628": json.dumps({"title": long, "headRefName": "feat/x", "baseRefName": "main", "commits": [{"messageHeadline": "fix(web): short"}]})})
+    machine = Machine(**{"gh pr view 628": json.dumps({"title": long, "headRefName": "feat/x", "baseRefName": "main"}),
+                         "pulls/628/commits": json.dumps([[{"commit": {"message": "fix(web): short\n\nbody"}, "author": None}]])})
+    # an author without a GitHub profile makes `pr view --json commits` fail (0kzf): it is never asked for
+    machine.on("title,headRefName,baseRefName,commits", Result(1, "", "GraphQL: Could not resolve to a User"))
     done = invoke(rt(machine), ["--format", "json", "head", "meta", str(core), "--pr", "628"])
     meta = preflight.CommitMeta.model_validate(json.loads(done.stdout))
     assert done.exit_code == 1 and meta.pull_request == 628 and meta.title == long and meta.branch == "feat/x" and meta.commits == 1
     assert meta.problems == [f"PR title: 81 chars > 72: '{long}' -> shorten the summary to <= 65 chars (a squash adds ' (#N)') -> edit with `gh pr edit 628 --title ...`, "
                              f"THEN `gh pr close 628 --repo {REPO} && gh pr reopen 628 --repo {REPO}` (reruns use the old event payload)"]
-    assert machine.ran("gh pr view")[0][0] == ["gh", "pr", "view", "628", "--repo", REPO, "--json", "title,headRefName,baseRefName,commits"] and not machine.ran("git log")
+    assert machine.ran("gh pr view")[0][0] == ["gh", "pr", "view", "628", "--repo", REPO, "--json", "title,headRefName,baseRefName"] and not machine.ran("git log")
     gone = invoke(rt(Machine(**{"gh pr view 9": Result(1, "", "gh: Not Found (HTTP 404)")})), ["head", "meta", str(core), "--pr", "9"])
     assert gone.exit_code == 1 and "could not read pull request 9: Not Found (HTTP 404)" in gone.stderr
 
