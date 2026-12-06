@@ -941,6 +941,7 @@ def main_rerun_plan() -> tuple[str, str, dict]:
 
 
 FOCUSED_JOB = "Focused tests"  # Core's focused jobs (`Focused tests (python)`, ...) accept run attempt 1 only (CandidateError)
+FOCUSED_NEEDS = "Changed paths"  # the job Core's focused jobs need; the release policy does not name it
 
 
 FLAKY_ROUTE = ("a rerun restores merges only, never the first attempt a release needs; route: a fix PR for the flake "
@@ -994,9 +995,12 @@ def record_flaky_main(now: float) -> None:
 
 
 def rerun_refusing_jobs(jobs: list[dict], beads: dict) -> list[str]:
-    """The focused jobs a `rerun --failed` of this attempt would start again: every focused job that did not pass. Core refuses
-    them on attempt 2, so the rerun cannot pass (bead 4yen)."""
-    return [j["name"] for j in jobs if str(j.get("name", "")).startswith(FOCUSED_JOB) and j.get("conclusion") not in GREEN_JOB]
+    """The focused jobs a `rerun --failed` of this attempt would start again: every focused job that did not pass, and every
+    skipped one whose needed job did not succeed (GitHub reruns the dependents too). Core refuses them on attempt 2, so
+    the rerun cannot pass (bead 4yen)."""
+    blocked = any(j.get("name") == FOCUSED_NEEDS and j.get("conclusion") != "success" for j in jobs)
+    return [j["name"] for j in jobs if str(j.get("name", "")).startswith(FOCUSED_JOB)
+            and (j.get("conclusion") not in GREEN_JOB or (blocked and j.get("conclusion") == "skipped"))]
 
 
 def main_rerun(dry_run: bool = False) -> int:

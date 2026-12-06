@@ -170,3 +170,32 @@ def test_a_given_run_is_verified_without_a_dispatch_and_a_bad_run_id_is_a_usage_
 
 def test_an_unparsable_creation_time_is_never_ours():
     assert tools._epoch("not a time") == 0.0
+
+
+def moving_main(*heads):
+    """main's head as successive reads give it; the last one stays."""
+    left = list(heads)
+    return lambda argv: ok({"sha": left.pop(0) if len(left) > 1 else left[0]})
+
+
+def test_a_main_that_moved_before_the_dispatch_is_read_again_and_its_new_head_dispatched():
+    c = world(run_sha=OTHER, tag_sha=OTHER, runs=[{"databaseId": 77, "headSha": OTHER, "createdAt": stamp(START + 3), "status": "queued", "conclusion": ""}])
+    c.on(["gh", "api", f"repos/{REPO}/commits/main"], moving_main(SHA, OTHER))
+    done = _live(c)
+    assert done.exit_code == 0, done
+    assert len(gh_calls(c, "gh", "workflow", "run")) == 1 and OTHER[:12] in done.stdout
+
+
+def test_a_main_that_moves_around_the_dispatch_still_finds_its_one_run():
+    c = world(run_sha=OTHER, tag_sha=OTHER, runs=[{"databaseId": 77, "headSha": OTHER, "createdAt": stamp(START + 3), "status": "queued", "conclusion": ""}])
+    c.on(["gh", "api", f"repos/{REPO}/commits/main"], moving_main(SHA, SHA, OTHER))
+    done = _live(c)
+    assert done.exit_code == 0, done
+    assert len(gh_calls(c, "gh", "workflow", "run")) == 1 and OTHER[:12] in done.stdout
+
+
+def test_runs_at_both_heads_around_the_dispatch_refuse_instead_of_guessing():
+    c = world(runs=[{"databaseId": n, "headSha": sha, "createdAt": stamp(START + 3), "status": "queued", "conclusion": ""} for n, sha in ((77, SHA), (78, OTHER))])
+    c.on(["gh", "api", f"repos/{REPO}/commits/main"], moving_main(SHA, SHA, OTHER))
+    done = _live(c)
+    assert done.exit_code != 0 and "which is ours is not known" in done.stderr
