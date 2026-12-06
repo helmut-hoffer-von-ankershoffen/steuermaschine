@@ -5,7 +5,8 @@
 # ///
 """hz-diff-guard <pr> | plugins <pr> | acme <pr> | sf <pr>: PASS or FLAG for a PR's diff, with file:line.
 
-Reads `gh pr diff`, or a verified Git diff when GitHub refuses to render a large Core PR, and flags the changes that make a red check go away instead of fixing it:
+Reads `gh pr diff`, or a verified Git diff of the exact base and head commits when GitHub refuses to render a large PR
+(too many lines or files), and flags the changes that make a red check go away instead of fixing it:
   timeout    a raised numeric timeout or deadline (timeout-minutes, --session-timeout, STEP_TIMEOUT, any *_timeout / *_deadline)
   threshold  a lowered coverage floor or threshold (fail_under, --cov-fail-under, *_threshold, coverage floors)
   skip       a new skip, skipif, xfail, `.only`, `xit`, `fit`
@@ -18,12 +19,13 @@ Reads `gh pr diff`, or a verified Git diff when GitHub refuses to render a large
   quarantine any change to core's quarantine lane (tests/quarantine.toml, scripts/quarantine.py, tests/_quarantine.py):
              an added or extended entry takes a test out of the required jobs, so it always needs an independent review;
              also any +/- line mentioning quarantine in Makefile, the CI workflow or tests/conftest.py
-Markdown, rst and txt files are not scanned. Exit 1 on FLAG, 2 when the diff can't be read (a diff too large for gh is
-unreadable too). `hz-queue add` runs this and refuses a flagged PR unless given `--reviewed "reason"`."""
+Markdown, rst and txt files are not scanned. Exit 1 on FLAG, 2 when the diff can't be read (a large diff whose commits
+cannot be fetched, or whose PR moves while it is read, is unreadable too). `hz-queue add` runs this and refuses a flagged PR unless given `--reviewed "reason"`."""
 
 import re
 import stat
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,7 +53,8 @@ QUARANTINE_FILES = ("tests/quarantine.toml", "scripts/quarantine.py", "tests/_qu
 QUARANTINE_WIRING = core_facts.Names(lambda: ("Makefile", core_facts.ci_path(), "tests/conftest.py"))
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)|^\s*(?:it|test)(?:\.each\([^)]*\))?\(\s*[\"'`]([^\"'`]+)[\"'`]|^\s*func\s+(Test\w+)\(")
 SHA = re.compile(r"[0-9a-f]{40}")
-DIFF_LIMIT_ERROR = "HTTP 406: Sorry, the diff exceeded the maximum number of files"
+DIFF_LIMIT_ERROR = "HTTP 406: Sorry, the diff exceeded the maximum number of "  # "files (300)" or "lines (20000)"
+FETCH_TIMEOUT = 300
 
 
 @dataclass(frozen=True)
@@ -92,20 +95,46 @@ def empty_local_attributes(path: Path) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_size == 0
 
 
-def large_core_diff(repo: str, number: str) -> str | None:
-    """Recreate a refused patch by exact Git objects, never from the incomplete REST `patch` fields."""
-    if repo != hzlib.CORE or not re.fullmatch(r"[1-9][0-9]*", number):
+def large_diff(repo: str, number: str) -> str | None:
+    """Recreate a refused patch by exact Git objects, never from the incomplete REST `patch` fields. Core is read in its
+    configured clone; any other repository in a bare repository that lives only for this read."""
+    if not re.fullmatch(r"[1-9][0-9]*", number):
         return None
-    clone = edge.setting("core_repo_dir")
+    if repo == hzlib.CORE:
+        clone = edge.setting("core_repo_dir")
+        return clone_diff(repo, number, Path(clone).expanduser()) if clone else None
+    with tempfile.TemporaryDirectory(prefix="sm-pr-diff-") as scratch:
+        for args in (("init", "--quiet", "--bare", "--template=", scratch),
+                     ("-C", scratch, "remote", "add", "origin", f"https://github.com/{repo}.git")):
+            if edge.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
+                return None
+        return clone_diff(repo, number, Path(scratch))
+
+
+def object_environment() -> dict[str, str]:
+    """The environment that reads Git objects: no user or system configuration can change the patch."""
+    return child_environment(drop_prefixes=("GIT_",), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", GIT_ATTR_NOSYSTEM="1")
+
+
+def fetch_commits(clone: Path, shas: list[str]) -> None:
+    """Fetch exact commits from origin; no ref moves. This one call keeps the user's Git configuration, which holds the
+    credentials of a private repository. A failure is not read here: the caller verifies the commits are present."""
+    argv = ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", str(clone), "fetch", "--quiet", "--no-tags",
+            "--no-write-fetch-head", "--no-recurse-submodules", "origin", *shas]
+    env = child_environment(drop_prefixes=("GIT_",), GIT_TERMINAL_PROMPT="0")
+    edge.run(argv, capture_output=True, text=True, timeout=FETCH_TIMEOUT, env=env, check=False)
+
+
+def clone_diff(repo: str, number: str, clone: Path) -> str | None:
     source = pull_source(repo, number)
-    if not clone or source is None:
+    if source is None:
         return None
-    env = child_environment(drop_prefixes=("GIT_",), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", GIT_ATTR_NOSYSTEM="1")
+    env = object_environment()
 
     def git(*args: str) -> str | None:
         argv = ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", f"--attr-source={source.head}",
                 "-c", "core.quotePath=false", "-c", "core.attributesFile=/dev/null",
-                "-C", str(Path(clone).expanduser()), *args]
+                "-C", str(clone), *args]
         done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=30, env=env, check=False)
         return done.stdout if done.returncode == 0 else None
 
@@ -118,6 +147,9 @@ def large_core_diff(repo: str, number: str) -> str | None:
         return None
     if git("rev-parse", "--is-shallow-repository") != "false\n":
         return None
+    missing = [sha for sha in (source.base, source.head) if git("cat-file", "-e", f"{sha}^{{commit}}") is None]
+    if missing:
+        fetch_commits(clone, missing)
     for sha in (source.base, source.head):
         if git("rev-parse", "--verify", f"{sha}^{{commit}}") != f"{sha}\n":
             return None
@@ -151,7 +183,7 @@ def diff_text(repo: str, number: str) -> str | None:
         if diff.returncode == 0:
             return diff.stdout if diff.stdout.strip() else None
         if DIFF_LIMIT_ERROR in diff.stderr and "PullRequest.diff too_large" in diff.stderr.splitlines():
-            return large_core_diff(repo, number)
+            return large_diff(repo, number)
     except (OSError, ValueError, edge.ProcessTimeout):
         return None
     return None

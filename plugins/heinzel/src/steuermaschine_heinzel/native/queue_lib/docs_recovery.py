@@ -5,9 +5,10 @@ from ..affected_lib.select import DOCS, FULL
 from . import core_policy, main_lanes
 
 
-def first_push(row: dict) -> bool:
+def green_push(row: dict) -> bool:
+    """A successful, unbatched push run; its latest attempt counts."""
     return (row.get("event") == "push" and not row.get("batch") and row["conclusion"] == "success"
-            and type(row.get("attempt")) is int and row["attempt"] == 1)
+            and type(row.get("attempt")) is int and row["attempt"] >= 1)
 
 
 def green_docs_jobs(jobs: list[dict] | None, policy: core_policy.Policy) -> bool:

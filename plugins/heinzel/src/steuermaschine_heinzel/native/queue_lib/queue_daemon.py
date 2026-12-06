@@ -40,7 +40,7 @@ fix|test|ci (no feat, no "!"); every failing job of the red main run is mapped b
 substring; a bare BEAD covers every job) to a flaky/bug/broken-test bead addressed by this PR or by @PR, an earlier
 merged PR (the PR or the bead must name the other); at most one fix-forward merge per red main run; no merge freeze
 and no release/* run or unfinished hz-release. The head is pinned (a new push needs requeue). Every use goes to
-hz-note. It does not clear the pinned failure: the next first-attempt full main pass does, as before.
+hz-note. It does not clear the pinned failure: the next full main pass on a descendant lifts the hold, as before.
 NEVER ACQUIRED (unacquired.py): each tick also reruns the failed jobs of a red main run, or of a queued PR's CI run, whose
 every non-passing job beside the aggregate was never given a hosted runner and executed no step; at most twice per run.
 Owner-delegated policy 11-07 MAIN-RERUN (research/main-red-policy-2026-11-07.md (iii)+(ii)), MERGES ONLY: `main-rerun
@@ -708,7 +708,8 @@ def full_pass(jobs: list[dict] | None, sha: str) -> bool:
 
 
 def later_main_passes() -> bool:
-    """Permit progress after a first-attempt full CI pass on a descendant commit; retain incident evidence."""
+    """Permit progress after a full CI pass of a push run on a descendant commit, on any attempt (a rerun counts); retain
+    incident evidence. The latest completed run must be green, so a red main stays held."""
     pinned = load().get("main_failure", {})
     if not pinned:
         return False
@@ -748,12 +749,16 @@ def later_main_passes() -> bool:
 
 
 def first_full_recovery(pinned: dict, row: dict, lane_runs: list[dict]) -> bool:
+    """ROW is a full green main run strictly ahead of the pin: its first attempt, or the latest attempt of a push run."""
     if row["conclusion"] != "success" or row["headSha"] == pinned.get("headSha"):
         return False
     run = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{row['databaseId']}", default={}) or {}
-    if not isinstance(run, dict) or type(run.get("run_attempt")) is not int or run.get("run_attempt") != 1 or run.get("status") != "completed" or run.get("head_sha") != row["headSha"] or run.get("conclusion") != "success":
+    if not isinstance(run, dict) or type(run.get("run_attempt")) is not int or run.get("status") != "completed" or run.get("head_sha") != row["headSha"] or run.get("conclusion") != "success":
         return False
-    jobs = attempt_jobs(row["databaseId"], 1)
+    attempt = run["run_attempt"]
+    if attempt != 1 and not (attempt > 1 and row.get("event") == "push" and row.get("attempt") == attempt):
+        return False  # a rerun counts only as the push run's latest attempt, the one the run list names
+    jobs = attempt_jobs(row["databaseId"], attempt)
     if not full_pass(jobs, row["headSha"]):
         return False
     if main_lanes.is_split_push(jobs) and not main_lanes.macos_proof(row["headSha"], lane_runs, compare_status):
@@ -764,7 +769,7 @@ def first_full_recovery(pinned: dict, row: dict, lane_runs: list[dict]) -> bool:
 def docs_recovery_edge(child: dict, parent: dict) -> bool:
     from . import docs_recovery
 
-    if not docs_recovery.first_push(child) or not docs_recovery.first_push(parent) or child["databaseId"] <= parent["databaseId"]:
+    if not docs_recovery.green_push(child) or not docs_recovery.green_push(parent) or child["databaseId"] <= parent["databaseId"]:
         return False
     sha = child["headSha"]
     policy = reviewed_policy(sha)
@@ -1113,7 +1118,17 @@ def freeze_holder() -> str:
     return "; ".join(parts) or "no freeze file found (fails closed on unreadable state)"
 
 
+def pin_text() -> str:
+    """Which pinned failure holds main, for hold messages; '' without a pin."""
+    pinned = load().get("main_failure") or {}
+    if not pinned.get("databaseId"):
+        return ""
+    return f" [pinned failure: run {pinned['databaseId']} at {str(pinned.get('headSha'))[:8]}]"
+
+
 def block_detail(blocked: str) -> str:
+    if blocked == "main's latest run is not green":
+        return pin_text()
     if blocked == "merge freeze is on":
         return f" [{freeze_holder()}]" if hzlib.merge_frozen() else " [stale: the freeze is lifted now; the next tick re-gates]"
     return ""
@@ -1822,7 +1837,7 @@ def train_tick(now: float | None = None) -> None:
                 update(fix_forward_runs={**runs, str(item["fix_forward_run"]): item["key"]})
                 hzlib.note(f"sm queue: fix-forward #{item['key']} merged at {item['reviewed_head'][:8]} while main run {item['fix_forward_run']} is red; "
                            + "mapping " + ", ".join(f"{m['job']}={m['bead']}@#{m['pr']}" for m in item.get("fix_forward_map", []))
-                           + "; pin clears only on the next first-attempt full main pass")
+                           + "; pin clears only at this fix's green main run; a full main pass on a descendant lifts the hold")
             if item["repo"] == hzlib.CORE:
                 if kind := reviewed_exception(item):
                     hzlib.note(f"sm queue: {kind} #{item['key']} merged (not a main fix); failed batch and release holds retained")
@@ -2360,7 +2375,7 @@ def why() -> int:
         print(f"main run {r.get('databaseId')} {str(r.get('headSha'))[:8]} attempt {r.get('attempt')} {r.get('status')} {r.get('conclusion') or ''}")
     if pinned := data.get("main_failure"):
         print(f"pinned failure: run {pinned.get('databaseId')} at {str(pinned.get('headSha'))[:8]}; "
-              f"later first-attempt full main pass restores progress: {'yes' if later_main_passes() else 'no'}")
+              f"later full main pass on a descendant restores progress: {'yes' if later_main_passes() else 'no'}")
     restored = rerun_restoration()
     print("restored-by-rerun (merges only): " + (f"yes, run {restored['run']} attempt 2 green, KNOWN: {', '.join(restored['beads'])}" if restored else "no"))
     kind, text, _ = main_rerun_plan()
