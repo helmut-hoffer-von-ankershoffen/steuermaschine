@@ -299,7 +299,7 @@ def queue_add(
     reviewed: str | None = typer.Option(None, "--reviewed", metavar="REASON", help="Queue a PR the diff guard flagged; the reason of the independent review."),
     reviewed_head: str | None = typer.Option(None, "--reviewed-head", metavar="SHA", help="Pin one PR (any repository) to its reviewed full SHA; needs --reviewed."),
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
-                                               help="Operator disposition of one PR (guard findings, or a Core protected path); needs a pinned head: --expected-head or the lane's head. Does not waive CI."),
+                                               help="Operator disposition of one PR (guard findings, Core protected paths); needs --expected-head or a lane's head. Does not waive CI."),
     expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one normal PR to the checked SHA; with --fixes-main or a lane only as the pin of --authorize-guard."),
     fixes_main: bool = typer.Option(False, "--fixes-main", help="The PR that makes a red main green; use --reviewed-head for a reviewed recovery."),
     diagnostics_main: str | None = typer.Option(None, "--diagnostics-main", metavar="REASON", help="One reviewed core diagnostic, not a fix; needs --reviewed and --diagnostic-head."),

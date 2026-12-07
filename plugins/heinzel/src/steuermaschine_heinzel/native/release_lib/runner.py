@@ -1485,9 +1485,21 @@ def hosted_marker(tag: str) -> dict[str, Any] | None:
     return marker if isinstance(marker, dict) and marker.get("version") == tag.removeprefix("v") else None
 
 
-def follow_hosted_tail(version: str, tag: str, timeout: float, release_hold: Callable[[], None] = lambda: None) -> int:
+def tail_again(version: str) -> str:
+    """How a hosted tail that ended without acceptance is run again: whole, by hand. Core's tail dispatches itself again
+    after a failure only until a version has 3 tail runs; a hand dispatch has no such cap."""
+    return (f"gh workflow run {HOSTED_TAIL} -R {CORE} --ref main -f version={version}, then sm release resume {version} "
+            "(the tail starts itself again only up to 3 runs per version; this hand dispatch is not capped)")
+
+
+def follow_hosted_tail(version: str, tag: str, timeout: float, release_hold: Callable[[], None] = lambda: None,
+                       replace_run: int | None = None) -> int:
     """Past the handoff with a hosted tail: read its run and verdict and wait; dispatch nothing (no PyPI, compose or
-    acceptance run of this driver). A tail that failed without a verdict stops: dispatch Release tail again after the fix."""
+    acceptance run of this driver). A tail that failed without a verdict stops: dispatch Release tail again after the fix.
+    --replace-acceptance-run names an acceptance run of this driver, and there is none here: it is refused, never ignored."""
+    if replace_run is not None:
+        raise Stop(f"--replace-acceptance-run {replace_run} does not apply to {tag}: Core's hosted release tail owns its acceptance, so this "
+                   f"driver has no acceptance run to replace and dispatched nothing. Run the whole tail again: {tail_again(version)}")
     hzlib.say(f"ok   Core's hosted release tail owns PyPI, compose and acceptance of {tag}; the driver only waits for it")
     if not state().get("hosted_tail"):
         remember(hosted_tail=True)
@@ -1501,7 +1513,7 @@ def follow_hosted_tail(version: str, tag: str, timeout: float, release_hold: Cal
     marker = hosted_marker(tag)
     if marker is None or type(marker.get("accepted")) is not bool:
         raise Stop(f"the hosted release tail run {run.get('databaseId')} of {tag} ended {run.get('conclusion')} without a verdict on the "
-                   f"release; nothing was dispatched here: fix the cause, then dispatch Release tail again (sm why {version})")
+                   f"release; nothing was dispatched here: fix the cause, then dispatch Release tail again (sm why {version}): {tail_again(version)}")
     release_hold()
     good = marker["accepted"] is True
     remember(finished=True, accepted=good, hosted_tail_run=run.get("databaseId"), acceptance_run=marker.get("acceptance_run"))
@@ -2915,7 +2927,7 @@ def release_core(
                 release_snapshot_freeze()
             elif RECEIPT_OVERRIDE is None:
                 freeze.unlink(missing_ok=True)
-        return follow_hosted_tail(version, tag, timeout, release_hold)
+        return follow_hosted_tail(version, tag, timeout, release_hold, replace_run)
     compose_beside_pypi(version, tag, timeout)
     pypi_step("heinzel", version, tag, timeout)
     compose_step(version, timeout)
@@ -3229,7 +3241,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
     if hosted_tail_owns(tag):
-        return follow_hosted_tail(version, tag, timeout)
+        return follow_hosted_tail(version, tag, timeout, replace_run=replace_run)
     compose_beside_pypi(version, tag, timeout)
     pypi_step("heinzel", version, tag, timeout)
     compose_step(version, timeout)
