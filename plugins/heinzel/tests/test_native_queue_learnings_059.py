@@ -152,7 +152,7 @@ FLAKY_JOBS = {"total_count": 2, "jobs": [{"name": "Known flaky web", "status": "
 
 @pytest.fixture
 def flaky(rt, gh):  # noqa: F811
-    (rt.notes.parent / "research" / "known-failures.toml").write_text('[[known]]\nmatch = "known flaky"\nbead = "9kk"\nuntil = 2099-11-11\nnote = "x"\n')
+    (rt.records / "research" / "known-failures.toml").write_text('[[known]]\nmatch = "known flaky"\nbead = "9kk"\nuntil = 2099-11-11\nnote = "x"\n')
     gh.on("run list", RED_MAIN).on("runs/501/attempts/1/jobs", FLAKY_JOBS).on("show 9kk", {"id": "9kk", "status": "open", "labels": ["flaky"]})
     return gh
 

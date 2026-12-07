@@ -92,7 +92,7 @@ def test_clear_marks_the_blocked_train_cleared_and_writes_a_note(rt, gh):
     assert out.exit_code == 0 and cleared.cleared and cleared.version == "0.9.36" and cleared.lines[0].startswith("train state cleared (was blocked v0.9.36:")
     after = json.loads((rt.home / "train" / "v0.9.36.json").read_text())
     assert after["phase"] == "cleared" and {k: v for k, v in after.items() if k not in ("phase", "cleared_at")} == {k: v for k, v in blocked.items() if k not in ("phase", "cleared_at")}
-    note = (rt.home / "records/AGENTS.md").read_text().splitlines()[-1]
+    note = next((rt.home / "records/research/log").glob("*.md")).read_text().splitlines()[-1]
     assert " release train: train state cleared (was blocked v0.9.36:" in note and "sm release train" not in note.split("see ")[0]
     assert gh.writes() == [] and {" ".join(c[1:3]) for c in gh.calls} == {"pr list", "run list"}
     out = invoke(rt, ["release", "train", "clear", "0.9.99"])
@@ -190,7 +190,7 @@ def test_clear_of_the_blocked_train_leaves_the_waiting_candidate_alone(rt, gh):
     after = files(rt)
     assert after["v0.9.40.json"] == before["v0.9.40.json"] and json.loads(after["v0.9.39.json"])["phase"] == "cleared"
     assert (statedir.root() / "release.json").read_bytes() == receipt and gh.writes() == []
-    note = (rt.home / "records/AGENTS.md").read_text().splitlines()[-1]
+    note = next((rt.home / "records/research/log").glob("*.md")).read_text().splitlines()[-1]
     assert "train state cleared (was blocked v0.9.39:" in note
 
 
@@ -524,7 +524,7 @@ def test_unblock_resets_a_blocked_after_tag_train_and_writes_a_note(rt, gh, monk
     after = json.loads((rt.home / "train" / "v0.9.36.json").read_text())
     assert after["phase"] == "mini" and after["attempts"] == 0 and after["unblocked"][0]["was"] == "compose failed 3 times"
     assert json.loads(next((rt.home / "train").glob("v0.9.36.json.bak-*")).read_text()) == blocked
-    assert " release train: train v0.9.36 unblocked to phase mini" in (rt.home / "records/AGENTS.md").read_text().splitlines()[-1]
+    assert " release train: train v0.9.36 unblocked to phase mini" in next((rt.home / "records/research/log").glob("*.md")).read_text().splitlines()[-1]
     assert gh.writes() == []
 
 

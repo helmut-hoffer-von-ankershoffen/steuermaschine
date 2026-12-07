@@ -7,6 +7,7 @@ loop wrote it, copied 2026-11-12 22:41 CET with `python3 -c 'json.load(...)'` (r
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,8 @@ def rt(tmp_path, gh):
     settings, _ = stack.validate({"heinzel": {"queue_state_file": str(state), "queue_records_dir": str(records)}}, Path("."))
     runtime = Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings,
                       _providers=fake_providers(commands=gh))
-    runtime.state_file, runtime.notes = state, records / "AGENTS.md"
+    runtime.state_file, runtime.notes = state, records / "research" / "log" / f"{time.strftime('%Y-%m-%d')}.md"
+    runtime.records = records
     return runtime
 
 
@@ -160,7 +162,7 @@ def test_add_queues_a_pr_whose_diff_passes_the_guard(rt, gh):
     assert row["guarded_head"] == HEAD
     view = f"pr view 801 -R {CORE} --json headRefOid"
     assert gh.lines() == [f"pr view 801 -R {CORE} --json state", view, f"pr diff 801 -R {CORE}", view, f"pr view 801 -R {CORE} --json title,body"] and not gh.writes()
-    assert rt.notes.read_text() == "## 9. Log\n"
+    assert not rt.notes.exists() and (rt.records / "AGENTS.md").read_text() == "## 9. Log\n"  # a clean add notes nothing
 
 
 def test_add_refuses_when_the_head_moves_while_the_guard_reads_the_diff(rt, gh):

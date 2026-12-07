@@ -393,6 +393,11 @@ def write_document(live: bool, found: Status | None = None) -> list[str]:
                 handle.write(f"\n## Moved from {path.name} by sm status --write\n\n{moved}\n")
 
     text, capped = core_journal.rewrite(path, change, keep, [journal_lock(s)])
+    # Everything this command writes into the project's state is written: the hourly facts below only read GitHub (for
+    # minutes under load) and write the handoff into the records checkout. A promote no longer waits for them.
+    from steuermaschine.native import writers_done
+
+    writers_done()
     out.append(f"{path.name}: state section written; {len(text.encode())} -> {len(capped.encode())} bytes" +
                (f"; older checkpoints and log lines moved to {archive}" if len(capped) < len(place(text, block)) else ""))
     if (size := len(capped.encode())) > limits.limit:
