@@ -134,7 +134,16 @@ def blockers(state: str, merge_state: str, checks: list[CheckState], item: dict[
         found.append(f"merge hold: {'freeze file' if frozen else ''} {' '.join(holds)}".strip())
     if not main_ok:
         found.append("main's latest run is not green for the queue")
+    elif waits := queue_wait(item):
+        found.append(waits)
     return found
+
+
+def queue_wait(item: dict[str, Any] | None) -> str:
+    """What the queue loop itself recorded on a queued entry it did not arm or merge ('' when nothing): the loop judges
+    main by the pinned failure and the merge rule, which the latest run alone does not show."""
+    detail = str((item or {}).get("detail") or "")
+    return f"queue says {detail}" if (item or {}).get("status") == "queued" and detail.startswith(("not armed:", "not merged:")) else ""
 
 
 def verdict(number: int | str, state: str, merge_state: str, checks: list[CheckState], item: dict[str, Any] | None, frozen: bool, holds: list[Any], main_ok: bool,
@@ -161,6 +170,8 @@ def verdict(number: int | str, state: str, merge_state: str, checks: list[CheckS
         return f"merge hold: {'freeze file' if frozen else ''} {' '.join(holds)}".strip()
     if not main_ok:
         return "main's latest run is not green for the queue"
+    if waits := queue_wait(item):
+        return f"{waits}; sm queue why"
     return "ready: waits for the next 5 minute batch"
 
 

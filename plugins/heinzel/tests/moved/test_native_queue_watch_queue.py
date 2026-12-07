@@ -896,7 +896,9 @@ def test_later_main_first_attempt_descendant(tool, lib, monkeypatch, conclusion,
 
 @pytest.mark.parametrize("case,expected", [
     ("push_rerun", True), ("push_third_attempt", True),
-    ("scheduled_rerun", False), ("dispatch_rerun", False), ("no_event", False), ("list_behind_run", False),
+    # a dispatched full run (lane all) is judged by its latest attempt like a push run; the macOS lane never is one
+    ("scheduled_rerun", False), ("dispatch_rerun", True), ("dispatch_lane_rerun", False), ("dispatch_then_red_lane", False),
+    ("no_event", False), ("list_behind_run", False),
     ("rerun_failed_job", False), ("rerun_partial", False), ("rerun_diverged", False), ("rerun_of_pinned_commit", False),
     ("newer_push_red", False),
 ])
@@ -906,7 +908,11 @@ def test_a_rerun_push_pass_on_a_descendant_lifts_the_pin_and_a_red_main_stays_he
     e["runs"][0].update(attempt=attempt, event="push")
     e["run"]["run_attempt"] = attempt
     if case == "scheduled_rerun": e["runs"][0]["event"] = "schedule"
-    if case == "dispatch_rerun": e["runs"][0]["event"] = "workflow_dispatch"
+    if case.startswith("dispatch_"): e["runs"][0]["event"] = "workflow_dispatch"
+    if case == "dispatch_lane_rerun": e["runs"][0]["displayTitle"] = "CI macOS main " + "b" * 40
+    if case == "dispatch_then_red_lane":
+        e["runs"].insert(0, {"status": "completed", "conclusion": "failure", "databaseId": 124, "headSha": "b" * 40,
+                             "displayTitle": "CI macOS main " + "b" * 40, "attempt": 1, "event": "workflow_dispatch"})
     if case == "no_event": del e["runs"][0]["event"]
     if case == "list_behind_run": e["runs"][0]["attempt"] = 1
     if case == "rerun_failed_job": e["jobs"]["jobs"][-1]["conclusion"] = "failure"
@@ -920,6 +926,12 @@ def test_a_rerun_push_pass_on_a_descendant_lifts_the_pin_and_a_red_main_stays_he
                              "displayTitle": "Legacy full CI", "attempt": 1, "event": "push"})
     install_recovery_evidence(q, lib, monkeypatch, e)
     assert q.later_main_passes() is expected
+    missing = {"scheduled_rerun": "rerun scheduled run without the capacity-rerun proof", "dispatch_lane_rerun": "no completed main CI run",
+               "dispatch_then_red_lane": "run 123 at bbbbbbbb is followed by a newer macOS-lane run that is not green",
+               "no_event": "passed on attempt 2 of a run of unknown event", "list_behind_run": "only the latest attempt of a push or dispatched full run counts",
+               "rerun_failed_job": "is not a full pass", "rerun_partial": "is not a full pass", "rerun_diverged": "is not a descendant of the pinned commit aaaaaaaa",
+               "rerun_of_pinned_commit": "is on the pinned commit, not a descendant", "newer_push_red": "run 124 at cccccccc is failure, not success"}
+    assert (missing[case] in q.later_main_gap()) if not expected else q.later_main_gap() == ""  # the hold says what is missing
     named = f" [pinned failure: run 100 at {e['pin']['headSha'][:8]}]"
     assert q.pin_text() == named and q.block_detail("main's latest run is not green") == named
 
@@ -1392,3 +1404,88 @@ def test_operator_guard_is_rechecked_in_the_final_immediate_merge(queue, lib, mo
     monkeypatch.setattr(lib.load("hz-merge-train"), "train", merge)
     queue.train_tick(now=10_000)
     assert seen == [not moved_base]
+
+
+# --- 0.9.76: a guard authorization and --fixes-main or a main-failure lane excluded each other (PR 1097, 1102)
+LANE_ARGS = {
+    "progress": ["--reviewed-progress-main", "owner approved", "--progress-head", DIAGNOSTIC_HEAD, "--reviewed", "independent review"],
+    "diagnostic": ["--diagnostics-main", "metrics", "--diagnostic-head", DIAGNOSTIC_HEAD, "--reviewed", "independent review"],
+    "fix": ["--fixes-main", "--reviewed", "independent review", "--reviewed-head", DIAGNOSTIC_HEAD],
+    "fix_unreviewed": ["--fixes-main", "--expected-head", DIAGNOSTIC_HEAD],
+}
+FINDING = [("ci.yml", 4, "coe", "continue-on-error: true")]
+
+
+def lane_world(queue, lib, monkeypatch):
+    monkeypatch.setattr(queue, "completed_main_anchor", lambda: PROGRESS_ANCHOR.copy())
+    monkeypatch.setattr(lib, "ghj", lambda *a, default=None: {"headRefOid": DIAGNOSTIC_HEAD, "baseRefOid": "b" * 40})
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: (FINDING, "FLAG"))
+
+
+@pytest.mark.parametrize("lane", sorted(LANE_ARGS))
+@pytest.mark.parametrize("expected", [[], ["--expected-head", DIAGNOSTIC_HEAD]])
+def test_a_guard_authorization_is_kept_with_fixes_main_and_the_main_failure_lanes(queue, lib, monkeypatch, lane, expected):
+    from steuermaschine_heinzel.native.queue_lib import auto_arm
+
+    lane_world(queue, lib, monkeypatch)
+    extra = [] if "--expected-head" in LANE_ARGS[lane] else expected
+    assert queue.main(["add", *LANE_ARGS[lane], *extra, "--authorize-guard", "protected diff read", "490"]) == 0
+    item = queue.load()["items"][0]
+    assert item["guard_authorization"] == {"head": DIAGNOSTIC_HEAD, "base": "b" * 40, "digest": queue.findings_digest(FINDING),
+                                           "reason": "protected diff read", "findings": ["coe"]}
+    assert item["expected_head"] == DIAGNOSTIC_HEAD and item["guarded_head"] == DIAGNOSTIC_HEAD
+    assert item["fixes_main"] is lane.startswith("fix") and bool(item["reviewed_progress_main"]) is (lane == "progress")
+    assert item["reviewed_head"] == ("" if lane == "fix_unreviewed" else DIAGNOSTIC_HEAD)
+    assert any("operator authorized" in n and "protected diff read" in n for n in queue.notes)
+    again = auto_arm.authorize_command(item)  # the command the alarm names keeps the lane: a later add replaces the entry
+    assert again.endswith('--authorize-guard "REASON"') and DIAGNOSTIC_HEAD in again
+    assert ("--fixes-main" in again) is lane.startswith("fix") and ("--reviewed-progress-main" in again) is (lane == "progress")
+    assert auto_arm.authorize_command({"pr": "7", "guarded_head": "c" * 40}) == f'sm queue add 7 --expected-head {"c" * 40} --authorize-guard "REASON"'
+
+
+@pytest.mark.parametrize("args,text", [
+    ([*LANE_ARGS["progress"], "--expected-head", "c" * 40, "--authorize-guard", "read"], "must name the same full SHA as the lane's head"),
+    ([*LANE_ARGS["progress"], "--expected-head", DIAGNOSTIC_HEAD], "is only the pin of --authorize-guard REASON"),
+    (["--fixes-main", "--expected-head", DIAGNOSTIC_HEAD], "is only the pin of --authorize-guard REASON"),
+    (["--fixes-main", "--authorize-guard", "read"], "--authorize-guard requires an operator reason and a pinned head"),
+    (["--fixes-main", "--reviewed", "r", "--expected-head", DIAGNOSTIC_HEAD, "--authorize-guard", "read"], "with --reviewed needs --reviewed-head"),
+    ([*LANE_ARGS["progress"], "--authorize-guard", " "], "--authorize-guard requires an operator reason"),
+    (["--fix-forward", "--for", "Job=abc", "--expected-head", DIAGNOSTIC_HEAD, "--authorize-guard", "read"], "not with --fix-forward"),
+    (["--authorize-guard", "read"], "--authorize-guard requires an operator reason and a pinned head"),
+])
+def test_a_guard_authorization_with_a_lane_still_needs_one_pinned_head(queue, lib, monkeypatch, capsys, args, text):
+    lane_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *args, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"]
+
+
+def test_a_lane_authorization_is_refused_when_the_head_moved_or_review_is_required(queue, lib, monkeypatch, capsys):
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(lib, "ghj", lambda *a, default=None: {"headRefOid": "c" * 40, "baseRefOid": "b" * 40})
+    assert queue.main(["add", *LANE_ARGS["progress"], "--authorize-guard", "read", "490"]) == 1
+    assert "moved while the diff guard read it" in capsys.readouterr().err
+    monkeypatch.setattr(lib, "requires_independent_review", lambda repo: True)
+    assert queue.main(["add", *LANE_ARGS["progress"], "--authorize-guard", "read", "490"]) == 1
+    assert "requires independent review" in capsys.readouterr().err and not queue.load()["items"]
+
+
+def test_the_progress_lane_keeps_its_anchor_check_beside_the_authorization_guard(queue, lib, monkeypatch):
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "progress_anchor_unchanged", lambda expected: expected == queue.completed_main_anchor())
+    assert queue.main(["add", *LANE_ARGS["progress"], "--authorize-guard", "protected diff read", "490"]) == 0
+    setup(monkeypatch, lib, queue, [{**view(), "headRefOid": DIAGNOSTIC_HEAD}], main_green=False)
+    monkeypatch.setattr(queue, "gate", lambda *a: "")
+    current, seen = {"value": False}, []
+    monkeypatch.setattr(queue, "authorization_current", lambda item: current["value"])
+
+    def merge(repo, pr, *, immediate_merge, expected_head, pre_merge_guard, queue_core):
+        seen.append(pre_merge_guard())
+        return seen[-1], "merged" if seen[-1] else "authorization changed"
+
+    monkeypatch.setattr(lib.load("hz-merge-train"), "train", merge)
+    monkeypatch.setattr(queue.main_plan, "gap", lambda *a, **k: "")
+    queue.train_tick(now=10_000)
+    current["value"] = True
+    queue.update("490", status="queued")
+    queue.train_tick(now=20_000)
+    assert seen[0] is False and seen[-1] is True  # the anchor holds both times; only a current authorization merges

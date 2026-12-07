@@ -708,62 +708,92 @@ def full_pass(jobs: list[dict] | None, sha: str) -> bool:
 
 
 def later_main_passes() -> bool:
-    """Permit progress after a full CI pass of a push run on a descendant commit, on any attempt (a rerun counts); retain
-    incident evidence. The latest completed run must be green, so a red main stays held."""
+    """Permit progress after a full CI pass on a descendant commit, on any attempt of a push run or of a dispatched full
+    run (a rerun counts); retain incident evidence. The latest completed run must be green, so a red main stays held."""
+    return not later_main_gap()
+
+
+def later_main_gap() -> str:
+    """'' when `later_main_passes` holds, else what is missing for the pinned failure to stop holding merges."""
     pinned = load().get("main_failure", {})
     if not pinned:
-        return False
+        return "no main failure is pinned"
     runs = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", ci_workflow(), "--branch", "main", "-L", "10", "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event")
     runs = hzlib.resolve_main_runs(runs, restoration_read=True)
     if not isinstance(runs, list) or not runs:
-        return False
+        return "main's CI runs cannot be read"
     observations = runs
     runs, lane_runs = main_lanes.split_runs(runs)
     if any(r.get("batch_unknown") for r in runs) or not all(valid_main_run(r) for r in [*runs, *lane_runs]):
-        return False
+        return "a main CI run is malformed or its batch is unknown"
     if main_lanes.is_macos_lane(pinned):  # a macOS-lane incident: only a first-attempt full lane pass at a descendant repairs it
-        return lane_repairs(pinned, [r for r in lane_runs if r["status"] == "completed"])
+        return "" if lane_repairs(pinned, [r for r in lane_runs if r["status"] == "completed"]) else (
+            "the pinned failure is a macOS-lane run: its newest completed lane run is not a first-attempt, all-green pass on a descendant")
     done = [r for r in runs if r["status"] == "completed"]
-    if not done or not runs or done[0]["conclusion"] != "success" or done[0]["headSha"] == pinned.get("headSha"):
-        return False
+    if not done or not runs:
+        return "no completed main CI run"
+    latest = f"main's latest completed CI run {done[0]['databaseId']} at {done[0]['headSha'][:8]}"
+    if done[0]["conclusion"] != "success":
+        return f"{latest} is {done[0]['conclusion']}, not success"
+    if done[0]["headSha"] == pinned.get("headSha"):
+        return f"{latest} is on the pinned commit, not a descendant"
     if done[0].get("event") == "schedule" and done[0].get("attempt") != 1:
         from . import main_restoration
 
-        return main_restoration.after_capacity_rerun(pinned, done[0], observations, attempt_jobs, compare_status)
-    if first_full_recovery(pinned, done[0], lane_runs):
-        return True
+        return "" if main_restoration.after_capacity_rerun(pinned, done[0], observations, attempt_jobs, compare_status) else (
+            f"{latest} is a rerun scheduled run without the capacity-rerun proof")
+    missing = full_recovery_gap(pinned, done[0], lane_runs)
+    if not missing:
+        return ""
     # CI intentionally skips the product matrix on documentation-only main pushes. The immediately
     # preceding commit still has to prove recovery; a different or unreadable history cannot cover it.
     for child, parent in zip(done, done[1:]):
         if not docs_recovery_edge(child, parent):
-            return False
+            break
         if first_full_recovery(pinned, parent, lane_runs):
             tip = done[0]["headSha"]
             ref = hzlib.ghj("api", f"repos/{hzlib.CORE}/git/ref/heads/main", default=None)
             if not isinstance(ref, dict) or ref.get("ref") != "refs/heads/main" or not isinstance(ref.get("object"), dict):
-                return False
+                break
             if ref["object"].get("type") != "commit" or ref["object"].get("sha") != tip:
-                return False
-            return docs_lane_proof(parent, done[0], lane_runs)
-    return False
+                break
+            if docs_lane_proof(parent, done[0], lane_runs):
+                return ""
+            break
+    return f"{latest} {missing}"
+
+
+FULL_EVENTS = ("push", "workflow_dispatch")  # a rerun counts for these: the run list names the attempt that is judged
 
 
 def first_full_recovery(pinned: dict, row: dict, lane_runs: list[dict]) -> bool:
-    """ROW is a full green main run strictly ahead of the pin: its first attempt, or the latest attempt of a push run."""
+    """ROW is a full green main run strictly ahead of the pin: its first attempt, or the latest attempt of a push run
+    or of a dispatched full run (never the macOS lane, which `split_runs` keeps apart)."""
+    return not full_recovery_gap(pinned, row, lane_runs)
+
+
+def full_recovery_gap(pinned: dict, row: dict, lane_runs: list[dict]) -> str:
+    """'' when `first_full_recovery` holds for ROW, else the one thing that is missing (it continues "run N at SHA ...")."""
     if row["conclusion"] != "success" or row["headSha"] == pinned.get("headSha"):
-        return False
+        return "is not a green run on another commit than the pin"
     run = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{row['databaseId']}", default={}) or {}
     if not isinstance(run, dict) or type(run.get("run_attempt")) is not int or run.get("status") != "completed" or run.get("head_sha") != row["headSha"] or run.get("conclusion") != "success":
-        return False
+        return "cannot be read as a completed green run of that commit"
     attempt = run["run_attempt"]
-    if attempt != 1 and not (attempt > 1 and row.get("event") == "push" and row.get("attempt") == attempt):
-        return False  # a rerun counts only as the push run's latest attempt, the one the run list names
+    if attempt != 1 and not (attempt > 1 and row.get("event") in FULL_EVENTS and row.get("attempt") == attempt):
+        # a rerun counts only as the latest attempt of a push or dispatched run, the one the run list names
+        return f"passed on attempt {attempt} of a {row.get('event') or 'run of unknown event'}: only the latest attempt of a push or dispatched full run counts"
     jobs = attempt_jobs(row["databaseId"], attempt)
     if not full_pass(jobs, row["headSha"]):
-        return False
-    if main_lanes.is_split_push(jobs) and not main_lanes.macos_proof(row["headSha"], lane_runs, compare_status):
-        return False
-    return compare_status(pinned.get("headSha"), row["headSha"]) == "ahead"
+        return "is not a full pass: a job is not green, or the aggregate or a Test cell of Core's release policy at that commit is missing"
+    if main_lanes.is_split_push(jobs):
+        if not main_lanes.macos_proof(row["headSha"], lane_runs, compare_status):
+            return "proves Linux only: no green macOS-lane run at that commit or a descendant"
+    elif any(r["status"] == "completed" and r["databaseId"] > row["databaseId"] and r.get("conclusion") != "success" for r in lane_runs):
+        return "is followed by a newer macOS-lane run that is not green"
+    if compare_status(pinned.get("headSha"), row["headSha"]) != "ahead":
+        return f"is not a descendant of the pinned commit {str(pinned.get('headSha'))[:8]}"
+    return ""
 
 
 def docs_recovery_edge(child: dict, parent: dict) -> bool:
@@ -1799,7 +1829,9 @@ def train_tick(now: float | None = None) -> None:
             head_guard["immediate_merge"] = True
             head_guard["pre_merge_guard"] = lambda item=item: authorization_current(item)
         if item.get("reviewed_progress_main"):
-            head_guard["pre_merge_guard"] = lambda item=item: progress_anchor_unchanged(item.get("progress_anchor"))
+            authorized = head_guard.get("pre_merge_guard")  # an operator guard authorization on the lane's head holds too
+            head_guard["pre_merge_guard"] = lambda item=item, authorized=authorized: (
+                progress_anchor_unchanged(item.get("progress_anchor")) and (authorized is None or authorized()))
         plan_refusal: list[str] = []
         if item["repo"] == hzlib.CORE:  # the merge rule: checks green on the pinned head, main an ancestor of it, a verdict for protected paths
             head_guard["pre_merge_guard"] = plan_guard(item, head_guard.get("pre_merge_guard"), plan_refusal)
@@ -2084,15 +2116,24 @@ def pr_head(repo: str, number: str) -> str:
     return head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else ""
 
 
-def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool) -> str:
+def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool,
+                          lane_head: str = "", authorized: bool = False) -> str:
     """Why `--expected-head` cannot be used here, one cause per answer ("" when it can). With --reviewed it needs
-    --reviewed-head naming the same SHA: the review and the operator pin then bind one head."""
+    --reviewed-head naming the same SHA: the review and the operator pin then bind one head. With --fixes-main or a
+    main-failure lane it is only the pin of an operator guard authorization, and names the lane's own head (LANE_HEAD)."""
     if not re.fullmatch(r"[0-9a-f]{40}", checked_head):
         return "needs the full 40-character head SHA"
     if len(args.pr) != 1:
         return "takes exactly one PR"
     if other_lane or getattr(args, "fixes_main", False):
-        return "is for a normal PR, not with --fix-forward, --fixes-main or a main-failure lane"
+        if getattr(args, "fix_forward", False) or getattr(args, "fix_for", None) or getattr(args, "dry_run", False):
+            return "is for a normal PR, not with --fix-forward"
+        if not authorized:
+            return ("with --fixes-main or a main-failure lane is only the pin of --authorize-guard REASON: add it, or drop "
+                    "--expected-head (the lane's own head option pins the PR)")
+        if lane_head and lane_head != checked_head:
+            return "with a main-failure lane or --reviewed-head must name the same full SHA as the lane's head"
+        normal_head = normal_head or lane_head or None
     if (reviewed or normal_head) and normal_head != checked_head:
         return "with --reviewed needs --reviewed-head naming the same full SHA"
     repo = hzlib.split_key(args.pr[0])[0]
@@ -2140,10 +2181,18 @@ def add(args) -> int:
     fix_forward = getattr(args, "fix_forward", False) or getattr(args, "fix_for", None) or getattr(args, "dry_run", False)
     checked_head = getattr(args, "expected_head", None)
     authorization = getattr(args, "authorize_guard", None)
-    if authorization is not None and (not authorization.strip() or not checked_head):
-        print("refused: --authorize-guard requires an operator reason and --expected-head", file=sys.stderr)
+    # A main-failure lane and --fixes-main --reviewed-head pin the PR themselves: an operator guard authorization binds that same head.
+    lane_head = next(((getattr(args, head_option.replace("-", "_"), None) or "").strip() for _, head_option, purpose in purposes if purpose), "")
+    lane_pin = lane_head or ((normal_head or "") if getattr(args, "fixes_main", False) else "")
+    if authorization is not None and not fix_forward and not checked_head and re.fullmatch(r"[0-9a-f]{40}", lane_pin):
+        checked_head = lane_pin
+    if authorization is not None and (not authorization.strip() or not checked_head or fix_forward):
+        print("refused: --authorize-guard requires an operator reason and a pinned head: --expected-head SHA, or the head of a "
+              "main-failure lane (--progress-head, --diagnostic-head, --safety-head, --mitigation-head) or of --fixes-main "
+              "--reviewed-head; not with --fix-forward", file=sys.stderr)
         return 1
-    if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes))):
+    if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes),
+                                                                  lane_pin, authorization is not None)):
         print(f"refused: --expected-head {why}", file=sys.stderr)
         return 1
     if normal_head is not None and (
@@ -2379,7 +2428,7 @@ def why() -> int:
         print(f"main run {r.get('databaseId')} {str(r.get('headSha'))[:8]} attempt {r.get('attempt')} {r.get('status')} {r.get('conclusion') or ''}")
     if pinned := data.get("main_failure"):
         print(f"pinned failure: run {pinned.get('databaseId')} at {str(pinned.get('headSha'))[:8]}; "
-              f"later full main pass on a descendant restores progress: {'yes' if later_main_passes() else 'no'}")
+              f"later full main pass on a descendant restores progress: {'no: ' + missing if (missing := later_main_gap()) else 'yes'}")
     restored = rerun_restoration()
     print("restored-by-rerun (merges only): " + (f"yes, run {restored['run']} attempt 2 green, KNOWN: {', '.join(restored['beads'])}" if restored else "no"))
     kind, text, _ = main_rerun_plan()
@@ -2441,7 +2490,7 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--after", action="append", default=[])
     p.add_argument("--bead", default="", help="the bead this PR closes; on merge the queue records pr + merge_sha and runs sm beads stamp")
     p.add_argument("--reviewed", metavar="REASON", help="queue a PR the diff guard flagged; the reason goes to sm note")
-    p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the expected head; does not waive CI")
+    p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the pinned head (--expected-head or a lane's head); does not waive CI")
     p.add_argument("--expected-head", metavar="SHA", help="pin one normal PR at its checked head")
     p.add_argument("--reviewed-head", metavar="SHA", help="pin one normal PR (any repository) to its reviewed full SHA; requires --reviewed")
     kind = p.add_mutually_exclusive_group()
