@@ -454,6 +454,7 @@ def daemon_queue(
         held = module.acquire_lock(block=False)
         if held is None:
             raise Wait(f"another queue loop holds {module.lock_path()}", "that loop to exit (the service manager starts this one again)")
+        module.announce_loop(held)  # this loop takes the tick lock around every tick: `sm queue checkpoint` may wait for an idle window
         _LOOP.update(module=module, lock=held, started=module.tools_changed_at(), due=None, stamp=None, frozen=False)
     module = _LOOP["module"]
     if module.tools_changed_at() != _LOOP["started"]:  # as before: stale code in a running loop broke a batch once
@@ -493,7 +494,7 @@ def daemon_queue(
         module.log("tick started")
         try:
             try:
-                module.tick()
+                module.locked_tick()
             except Exception as error:  # noqa: BLE001 - as before: a bad tick must not end the loop
                 module.log(f"tick failed: {error!r}")
             _main_proof(module)

@@ -213,6 +213,74 @@ def acquire_lock(block: bool = True):
     return handle
 
 
+TICK_LOCK = "tick-lock"  # second word of the lock file: the loop that holds it takes the tick lock around every tick
+
+
+def tick_lock_path() -> Path:
+    return statedir.path("queue.tick.lock")
+
+
+def announce_loop(handle) -> None:
+    """Write this loop's pid into the lock file it holds. The loop keeps that lock for its whole life, so a command that
+    must not overlap a tick (`checkpoint`) could never run beside it; such a command takes the tick lock instead, and
+    only when the pid named here is alive: a loop of an older release wrote nothing and takes no tick lock."""
+    handle.seek(0)
+    handle.truncate()
+    handle.write(f"{os.getpid()} {TICK_LOCK}\n")
+    handle.flush()
+
+
+def loop_takes_tick_lock() -> bool:
+    try:
+        words = lock_path().read_text().split()
+        if len(words) != 2 or words[1] != TICK_LOCK or int(words[0]) <= 1:
+            return False
+        os.kill(int(words[0]), 0)  # signal 0: only asks whether the process exists
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def tick_lock():
+    """Held by the loop around one tick, and by a command that needs the loop idle for as long as it works."""
+    tick_lock_path().parent.mkdir(parents=True, exist_ok=True)
+    with tick_lock_path().open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def locked_tick() -> None:
+    """One tick of the loop, under the tick lock: it waits while a command holds the loop idle."""
+    with tick_lock():
+        tick()
+
+
+def acquire_idle(wait: float):
+    """(handle, "") of a lock under which no tick runs, or (None, why). No loop: the loop lock itself, as ever. A running
+    loop that announced the tick lock: that lock, taken in the loop's next idle window, at most WAIT seconds from now."""
+    if (held := acquire_lock(block=False)) is not None:
+        return held, ""
+    if not loop_takes_tick_lock():
+        return None, ("the running loop takes no tick lock (an sm release before this command could wait, or a hand-run tick): "
+                      "let it finish, or run this again once the loop runs the installed release (sm mini loops)")
+    tick_lock_path().parent.mkdir(parents=True, exist_ok=True)
+    handle = tick_lock_path().open("a+")
+    deadline = time.monotonic() + max(0.0, wait)
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle, ""
+        except OSError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                return None, f"a tick of the loop ran for the whole {int(wait)} seconds; run it again, or raise --wait"
+            hzlib.sleep(1.0)
+
+
 def stuck_or_merged(item: dict, status: str, detail: str) -> None:
     update(item["key"], status=status, detail=detail)
     try:  # the item left the queue: its stall alarm no longer holds
@@ -2515,6 +2583,7 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--run", type=int, required=True)
     p.add_argument("--core-repo", type=Path, required=True)
     p.add_argument("--apply", action="store_true", help="record evidence identities after verification; each gate revalidates them")
+    p.add_argument("--wait", type=float, default=480.0, help="seconds to wait for the loop's next idle window")
     p = sub.add_parser("list")
     p.add_argument("--active", action="store_true", help="hide merged and needs-work rows (stale history); prints how many were hidden")
     sub.add_parser("why", help="read-only one-call diagnosis of why the queue is not merging")
@@ -2532,9 +2601,9 @@ def _main(argv: list[str]) -> int:
     elif args.cmd == "main-rerun":
         return main_rerun(dry_run=args.dry_run)
     elif args.cmd == "checkpoint":
-        held = acquire_lock(block=False)
+        held, busy = acquire_idle(args.wait)
         if held is None:
-            print("sm queue: checkpoint requires the idle queue lock", file=sys.stderr)
+            print(f"sm queue: checkpoint requires the idle queue lock: {busy}", file=sys.stderr)
             return 1
         try:
             proof = main_checkpoint.establish(state_path(), load().get("main_failure", {}),
@@ -2560,6 +2629,7 @@ def _main(argv: list[str]) -> int:
         if held is None:
             print("sm queue: cannot acquire queue lock", file=sys.stderr)
             return 1
+        announce_loop(held)
         log(f"sm daemon queue started, pid {os.getpid()}")
         started = tools_changed_at()
         while True:
@@ -2568,7 +2638,7 @@ def _main(argv: list[str]) -> int:
             tick_started = time.monotonic()
             log("tick started")
             try:
-                tick()
+                locked_tick()
             except Exception as error:  # a bad tick must not end the loop
                 log(f"tick failed: {error!r}")
             finally:

@@ -80,15 +80,18 @@ def queue_main_rerun(dry_run: bool = typer.Option(False, "--dry-run", help="Prin
     "Use when main's failure is pinned and a merged release plus focused main proofs cover everything since.",
     "nothing without --apply (it downloads evidence into temporary files). With --apply: the checkpoint file beside the queue state.",
     "sm queue checkpoint --pr 795 --run 43195668437 --core-repo ~/Code/heinzel", "sm queue why",
-    "Needs the idle queue lock: stop the loop first (exit 1 otherwise). Merges only; pins are unchanged, and every gate of\n"
+    "Runs while no tick does: beside a running loop it waits for the next idle window (--wait seconds, then exit 1) and\n"
+    "holds the loop's next tick until it is done; the loop is never stopped for it. Merges only; pins are unchanged, and every gate of\n"
     "the loop revalidates the recorded identities. A refusal names the evidence it could not accept."))
 def queue_checkpoint(
     pr: int = typer.Option(..., "--pr", metavar="PR", help="The merged release PR."),
     run: int = typer.Option(..., "--run", metavar="RUN", help="The CI run that proved it."),
     core_repo: Path = typer.Option(..., "--core-repo", metavar="DIR", help="A checkout of the core repository to read commits from."),
     apply: bool = typer.Option(False, "--apply", help="Record the evidence identities after verification."),
+    wait: float = typer.Option(480.0, "--wait", metavar="SECONDS", min=0.0, help="How long to wait for the loop's next idle window (a tick takes 1 to 5 minutes)."),
 ) -> QueueMain:
-    return _call("checkpoint", ["checkpoint", "--pr", str(pr), "--run", str(run), "--core-repo", str(core_repo), *(["--apply"] if apply else [])])
+    return _call("checkpoint", ["checkpoint", "--pr", str(pr), "--run", str(run), "--core-repo", str(core_repo), "--wait", str(wait),
+                                *(["--apply"] if apply else [])])
 
 @native("queue main-capacity", writes=True, help=H(
     "Verify a macOS runner capacity failure and optionally dispatch fresh main CI.",
