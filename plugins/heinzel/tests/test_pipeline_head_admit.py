@@ -168,6 +168,26 @@ def test_the_queue_step_needs_a_pr_and_a_review_of_a_flagged_one(tmp_path):
     assert added == [{"pr": ["812"], "bead": "hz-412", "reviewed": "review: /r/REVIEW.md", "reviewed_head": HEAD}]
 
 
+def test_an_operator_authorization_reaches_head_pr_and_the_queue_step_pinned_to_the_head(tmp_path):
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    seen: dict[str, Any] = {}
+    added: list[dict[str, Any]] = []
+    common.OVERRIDE["head pr"] = lambda **kw: seen.update(kw) or HeadResult(action="pr", target=kw["bead"], verdict="done", lines=["812"])
+    common.OVERRIDE["queue add"] = lambda **kw: added.append(kw) or HeadResult(action="add", target="812", verdict="done")
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all", "authorize_guard": "weakened check triaged"})
+    with native(rt):
+        head_admit.pr(ctx)
+        ctx.data["guard"] = "needs_review"  # a repository that needs a review: the authorization still pins the head
+        assert head_admit.queue(ctx) == f"PR #812 queued at {HEAD[:12]}"
+    assert seen["authorize_guard"] == "weakened check triaged"
+    assert added == [{"pr": ["812"], "bead": "hz-412", "reviewed": None, "reviewed_head": None, "expected_head": HEAD,
+                      "authorize_guard": "weakened check triaged"}]
+    reviewed = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "t", "reviewed": "review: R", "authorize_guard": "x"})
+    with native(rt):
+        head_admit.pr(reviewed)
+    assert seen["authorize_guard"] is None  # a review reason wins; the two never travel together
+
+
 def test_the_queue_probe_adopts_a_pr_already_in_the_queue(tmp_path):
     rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
     entry = QueueEntry(key="812", repo="o/core", pr="812", status="merging", guarded_head=HEAD)

@@ -48,7 +48,7 @@ def guard_findings(rt: Any, worktree: str) -> list[str]:
     return [f"GUARD    the diff guard will FLAG this head ({len(found)} finding(s), read before the push):",
             *(f"GUARD      {path}:{line}  {rule}  {text}" for path, line, rule, text in found[:SHOWN]), *more,
             "GUARD    the PR will not merge on green alone: an independent review (--set reviewed=\"review: FILE\") or an operator's "
-            "`sm queue add PR --expected-head SHA --authorize-guard \"REASON\"`; ship never authorizes"]
+            "`sm ship WORKTREE --live --authorize-guard \"REASON\"` (passed to the queue with the pushed head)"]
 
 
 def report(rt: Any, worktree: str, *, meta: bool, reviewed: bool) -> None:

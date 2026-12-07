@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime
 
 from ..queue_lib import core_facts
+from ..release_lib import ios
 
 REQUIRED = core_facts.CONTEXTS  # contexts main requires (Core's release policy); the caller drops what the rules do not demand
 GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
@@ -234,7 +235,7 @@ def ios_alarm(receipt: dict | None, now: float, stuck: int = 3600) -> dict | Non
         if started is None or now - started < stuck:
             return None
         return alarm("ALERT", f"ios:{version}:stuck", f"IOS v{version} TestFlight step running for {minutes(started, now)} min; sm release ios {version}")
-    return alarm("ALERT", f"ios:{version}", f"IOS v{version} NOT-CLEAN on TestFlight: {str(receipt.get('reason') or '?')[:100]}; sm release ios {version}")
+    return alarm("ALERT", f"ios:{version}", f"IOS v{version} NOT-CLEAN on TestFlight: {str(receipt.get('reason') or '?')[:ios.REASON_SHOWN]}; {ios.retry(receipt)}")
 
 
 def ios_missing_alarm(version: str, accepted_at: float, now: float, limit: int = IOS_MISSING_MIN) -> dict[str, str] | None:

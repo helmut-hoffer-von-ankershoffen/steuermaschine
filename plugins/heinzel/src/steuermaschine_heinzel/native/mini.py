@@ -35,6 +35,7 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 PLUGINS_SHOWN = ("heinzel-google", "heinzel-github", "heinzel-slack")
 READ_SECONDS = 12  # one status read or URL
 DOCTOR_SECONDS = 90  # the whole doctor runs every check: about 24 s on a Mini at load 20
+PROBLEM_SHOWN = 300  # the status problem line in the proof
 
 
 class MiniSettings(BaseModel):
@@ -69,6 +70,8 @@ class MiniVerify(Model):
     doctor: str = ""  # healthy | unverified
     plugins: str = ""
     held: str = ""  # the version the Mini's updater holds back for want of an acceptance marker
+    problem: str = ""  # the problem the web or daemon status names itself (`hz ui status --json` .problem)
+    next: str = ""  # the supported command that problem names
     updated: list[str] = []  # what `sm mini update` did before the proof (empty: nothing was changed)
     warnings: list[str] = []  # extra or stale `ui serve` processes beyond the owned backend; they never change `live`
 
@@ -84,6 +87,10 @@ class MiniVerify(Model):
             out.append(f"plugins: {self.plugins}")
         out += [f"WARN  {line}" for line in self.warnings]
         out.append(f"LIVE-OK {self.version}" if self.live else f"NOT-LIVE: {self.reason}")
+        if not self.live and self.problem:
+            out.append(f"PROBLEM  {self.problem}")
+        if not self.live and self.next:
+            out.append(f"NEXT     {self.next}")
         return out
 
     @property
@@ -211,6 +218,20 @@ def fresh_tick(value: object, interval: object, now: float) -> bool:
         return False
 
 
+def status_problem(status: dict[str, Any]) -> str:
+    """The problem a status names itself, on one line, without a home path; empty when it names none."""
+    problem = status.get("problem")
+    if not isinstance(problem, str):
+        return ""
+    return re.sub(r"(?:/Users|/home)/[^/\s`'\"]+", "~", " ".join(problem.split()))[:PROBLEM_SHOWN]
+
+
+def problem_command(problem: str, cli: str) -> str:
+    """The product command a problem names in backticks (`hz ui install`), else empty: only that one is supported."""
+    found = re.search(rf"`({re.escape(cli)} [a-z][a-z -]*[a-z])`", problem)
+    return found.group(1) if found else ""
+
+
 def observed_version(status: dict[str, Any]) -> str:
     version = status.get("version")
     return version if isinstance(version, str) and re.fullmatch(VERSION, version) else "?"
@@ -279,7 +300,12 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
         # Only validated versions are shown, never raw status output.
         out.web_version, out.daemon_version, out.acceptance_run = observed_version(web), observed_version(dae), run
         if not out.web_ok or not out.daemon_ok:
-            raise Unverified("web or daemon ownership, readiness, or running version is unverified")
+            named = [(what, said) for what, ok, data in (("web", out.web_ok, web), ("daemon", out.daemon_ok, dae))
+                     if not ok and (said := status_problem(data))]
+            out.problem = "; ".join(f"{what}: {said}" for what, said in named)
+            out.next = next((found for _, said in named if (found := problem_command(said, cli_name))), "")
+            raise Unverified("web or daemon ownership, readiness, or running version is unverified"
+                             + (f": {out.problem}" if out.problem else ""))
         local = http_code(f"http://127.0.0.1:{port}/")
         tail = http_code(str(remote)) if remote else ""
         healthy = doctor_ok(object_data(command(cli_name, "system", "doctor", "--json", timeout=DOCTOR_SECONDS), "doctor"))

@@ -512,6 +512,48 @@ def test_a_failure_is_not_clean_with_its_reason_and_an_alarm(tmp_path, change, r
     assert not (m.state / "ios" / "work" / "v0.9.53" / "src").exists()
 
 
+XCODE_OUTPUT = "\n".join([
+    "/tmp/src/apple/Heinzel/HeinzelApp.swift:4861:17: error: cannot find type 'LocalService' in scope",
+    "/tmp/src/apple/Heinzel/HeinzelApp.swift:4861:17: error: cannot find type 'LocalService' in scope",  # repeated per arch
+    "/tmp/src/apple/Heinzel/Chat.swift:12: error: missing return",
+    "warning: something harmless",
+    "** ARCHIVE FAILED **",
+])
+
+
+def test_a_compile_error_keeps_the_log_names_the_errors_and_says_fix_forward(tmp_path):
+    m = Mini(tmp_path)
+    m.fail.update(archive=Result(65, XCODE_OUTPUT, "note: stderr part\n"))
+    out = m.run()
+    assert out.exit_code == 1, out
+    reason = m.receipt()["reason"]
+    assert reason.startswith("code error, fix forward, do not rerun: HeinzelApp.swift:4861: cannot find type 'LocalService' in scope; "
+                             "Chat.swift:12: missing return; xcodebuild archive exited 65; log: ios/work/v0.9.53/work/xcodebuild-archive.log")
+    assert reason.count("LocalService") == 1 and "/tmp/src" not in reason
+    log = (m.state / "ios" / "work" / "v0.9.53" / "work" / ios.ARCHIVE_LOG).read_text()
+    assert "** ARCHIVE FAILED **" in log and "note: stderr part" in log
+    line = ios.summary(ios.latest_receipt(m.state))
+    assert "HeinzelApp.swift:4861: cannot find type 'LocalService'" in line and line.endswith("do not rerun sm release ios 0.9.53")
+    alarm = rules.ios_alarm(ios.latest_receipt(m.state), m.rt.providers.clock.now())
+    assert alarm and "Chat.swift:12: missing return" in alarm["text"] and alarm["text"].endswith("do not rerun sm release ios 0.9.53")
+
+
+def test_compile_errors_are_distinct_and_at_most_five():
+    text = "\n".join(f"/x/F{n % 7}.swift:{n % 7}:1: error: e{n % 7}" for n in range(30))
+    assert ios.compile_errors(text) == [f"F{n}.swift:{n}: e{n}" for n in range(5)]
+    assert ios.compile_errors("error: No signing certificate\n** ARCHIVE FAILED **") == []
+
+
+def test_an_archive_failure_without_a_compile_error_keeps_the_log_and_invites_a_retry(tmp_path):
+    m = Mini(tmp_path)
+    m.fail.update(archive=Result(65, "", "error: No signing certificate\n** ARCHIVE FAILED **\n"))
+    m.run()
+    reason = m.receipt()["reason"]
+    assert reason.startswith("xcodebuild archive exited 65: ** ARCHIVE FAILED **; log: ") and "code error" not in reason
+    assert ios.summary(m.receipt()).endswith("; sm release ios 0.9.53")
+    assert (m.state / "ios" / "work" / "v0.9.53" / "work" / ios.ARCHIVE_LOG).read_text().startswith("error: No signing certificate")
+
+
 def test_processing_that_ends_badly_stops_at_once(tmp_path):
     m = Mini(tmp_path)
     real = m.testflight

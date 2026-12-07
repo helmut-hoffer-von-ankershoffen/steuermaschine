@@ -52,14 +52,34 @@ def drive(tmp_path, monkeypatch, set_=None, fake=None, **options):
     monkeypatch.setattr(ship_driver, "engine", lambda: fake)
     with native(rt):
         return fake, ship_driver.ship(options.pop("target", None) or worktree(tmp_path), live=options.pop("live", False), approved="", author="", set_=set_,
-                                      wait=options.pop("wait", None), no_queue=options.pop("no_queue", False))
+                                      wait=options.pop("wait", None), no_queue=options.pop("no_queue", False),
+                                      authorize_guard=options.pop("authorize_guard", None))
 
 
 def test_the_driver_hands_the_given_inputs_to_the_pipeline_unchanged(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
     (pl, arg, opts), = fake.calls
     assert pl.id == "head.admit" and arg == worktree(tmp_path) and opts.live
-    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": ""} and result.exit_code == 0 and not result.merged
+    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "authorize_guard": ""} and result.exit_code == 0 and not result.merged
+
+
+def test_authorize_guard_is_handed_to_the_pipeline_for_this_run_only(tmp_path, monkeypatch):
+    fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True, authorize_guard=" weakened check triaged ")
+    (_, _, opts), = fake.calls
+    assert opts.inputs["authorize_guard"] == "weakened check triaged"
+
+
+@pytest.mark.parametrize(("options", "set_"), [
+    ({"authorize_guard": "  "}, None),
+    ({"authorize_guard": "x", "target": "812"}, None),
+    ({"authorize_guard": "x", "no_queue": True}, None),
+    ({"authorize_guard": "x"}, ["reviewed=review: R"]),
+    ({"authorize_guard": "x"}, ["authorize_guard=y"]),
+])
+def test_authorize_guard_is_refused_where_no_pushed_head_carries_it(tmp_path, monkeypatch, options, set_):
+    with pytest.raises(Refuse, match="--authorize-guard needs a written reason") as stop:
+        drive(tmp_path, monkeypatch, set_=set_, live=True, **options)
+    assert stop.value.code == 2
 
 
 def test_an_unknown_input_name_is_refused(tmp_path, monkeypatch):
@@ -147,7 +167,7 @@ def test_a_guard_flag_alone_is_said_and_never_authorized(tmp_path, monkeypatch):
     monkeypatch.setattr(rt, "say", said.append, raising=False)
     with native(rt):
         early.report(rt, worktree(tmp_path), meta=True, reviewed=False)
-    assert "ship never authorizes" in said[-1] and not any("queue add" in " ".join(c) for c in rt.providers.commands.calls)
+    assert "--authorize-guard" in said[-1] and not any("queue add" in " ".join(c) for c in rt.providers.commands.calls)
     said.clear()
     with native(rt):
         early.report(rt, worktree(tmp_path), meta=True, reviewed=True)

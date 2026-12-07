@@ -149,7 +149,7 @@ def guard_only(key: str, lines: list[str], say: Callable[[str], None], record: C
 
 
 def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reason: str | None, *, commands, forge, live: bool, store: Store,
-            max_wait: int = 1800, critical: bool = False, queue: bool = True) -> Done:
+            max_wait: int = 1800, critical: bool = False, queue: bool = True, authorize: str | None = None) -> Done:
     """Run the route. `commands` is the core's process runner, `forge` the GitHub provider (`create_pr`, `.gh`).
 
     No text the user gave (title, body, branch name, commit subjects) and no text of an adopted PR is printed before
@@ -266,7 +266,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 say("dry run; with --live it would run, in this order:")
                 say("  " + " ".join(["sm", *push[3:]]) + f"   (in {worktree})")
                 say("  " + (planned.would_run if planned.state == "dry_run" else f"adopt the open PR #{planned.pr.number if planned.pr else '?'} of the branch, if it is this repository's at {head[:8]}"))
-                say("  the ship step: guard, then queue" + (f" as reviewed, pinned to {head[:8]}" if reason else ""))
+                say("  the ship step: guard, then queue" + (f" as reviewed, pinned to {head[:8]}" if reason else "")
+                    + (f" with the operator's guard authorization, pinned to {head[:8]}" if authorize else ""))
                 return Done(0, "".join(f"{line}\n" for line in lines))
             how = "; release: a full run, exclusive, on an idle machine" if release else "; critical path: ahead of the other pushes" if critical else ""
             if planned.pr is not None and not pending:
@@ -330,7 +331,7 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             if not queue:
                 return guard_only(repos.pr_key(repo, number), lines, say, lambda guard: pr_owned.save_pending(store, repo, branch, head, {**pending, "guard": guard}))
             say(f"ship {number}")
-            shipped = deps.ship(repos.pr_key(repo, number), reason or "", head)
+            shipped = deps.ship(repos.pr_key(repo, number), reason or "", head, authorize)
             lines.extend(shipped.stdout.splitlines())
             lines.append(str(number))
             if shipped.returncode == 0 or "NEEDS_REVIEW" in shipped.stdout:

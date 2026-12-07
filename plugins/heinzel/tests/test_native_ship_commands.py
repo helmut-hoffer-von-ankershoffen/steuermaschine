@@ -387,6 +387,29 @@ def test_pr_no_queue_pushes_opens_and_guards_the_pr_but_queues_nothing(rt, gh, w
     assert not any(c[:3] == ["gh", "pr", "merge"] or "--auto" in c for c in gh.calls)
 
 
+def test_pr_with_an_operator_authorization_queues_a_flagged_diff_pinned_to_the_pushed_head(rt, gh, worktree):
+    """One command after the push: the operator's --authorize-guard reaches the queue with the pushed head."""
+    live_pr(gh)
+    gh.on("pr diff 801", WEAKER).on("--json baseRefOid", {"baseRefOid": "b" * 40})
+    refused = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
+    assert refused.exit_code == 2 and "--authorize-guard" in refused.stderr + refused.stdout and keys(rt) == [], refused
+    live_pr(gh, adopted=OPENED)  # the same command again: the PR is open and the branch holds the pushed head
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{HEAD}\t{BRANCH_REF}\n")
+    out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live", "--authorize-guard", "specific triage"])
+    assert out.exit_code == 0, out
+    item = json.loads(rt.state_file.read_text())["items"][-1]
+    auth = item["guard_authorization"]
+    assert (item["key"], item["expected_head"], auth["head"], auth["reason"], auth["findings"]) == ("801", HEAD, HEAD, "specific triage", ["coe"])
+    assert len([c for c in gh.calls if "gate run --max-wait" in " ".join(c)]) == 1  # one push in all
+
+
+def test_the_ship_step_refuses_an_authorization_without_the_checked_head_or_with_a_review_reason():
+    from steuermaschine_heinzel.native.ship_lib import ship as step
+
+    assert step.ship("801", authorize="x").returncode == 2
+    assert step.ship("801", "review r", expected_head=HEAD, authorize="x").returncode == 2
+
+
 def test_pr_no_queue_of_a_flagged_diff_is_needs_review_and_queues_nothing(rt, gh, worktree):
     live_pr(gh)
     gh.on("pr diff 801", WEAKER)
@@ -676,7 +699,7 @@ def test_pr_refuses_when_the_head_has_commits_the_preflight_did_not_check(rt, gh
 def test_pr_with_a_reason_pins_the_ship_step_to_the_pushed_sha(rt, gh, worktree, monkeypatch):
     live_pr(gh)
     seen = []
-    monkeypatch.setattr(deps, "ship", lambda number, reason="", reviewed_head=None: seen.append((number, reason, reviewed_head)) or deps.Done(0, "queued 801\n"))
+    monkeypatch.setattr(deps, "ship", lambda number, reason="", reviewed_head=None, authorize=None: seen.append((number, reason, reviewed_head)) or deps.Done(0, "queued 801\n"))
     out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--reason", "independent review r", "--live"])
     assert out.exit_code == 0 and seen == [("801", "independent review r", HEAD)], out
 
