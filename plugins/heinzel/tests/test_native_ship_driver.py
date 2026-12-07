@@ -161,7 +161,7 @@ def test_a_long_commit_subject_and_a_guard_flag_are_refused_together_before_any_
     assert "80 chars > 72" in no.value.message and "ci.yml:2  coe" in no.value.message and no.value.code == 2
 
 
-def test_a_guard_flag_alone_is_said_and_not_authorized_without_the_flag(tmp_path, monkeypatch):
+def test_a_guard_flag_alone_is_said_and_never_authorized(tmp_path, monkeypatch):
     rt, _ = flagged_worktree(tmp_path, monkeypatch, [])
     said: list[str] = []
     monkeypatch.setattr(rt, "say", said.append, raising=False)
