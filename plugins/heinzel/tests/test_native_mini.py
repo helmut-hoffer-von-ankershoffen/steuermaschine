@@ -143,6 +143,22 @@ def test_web_and_daemon_must_be_owned_ready_on_the_version_with_a_fresh_tick(tmp
     assert "web_ok=False" in not_live(m)[1]
 
 
+def test_a_problem_the_web_status_names_is_printed_with_its_command(tmp_path):
+    m = Mini(tmp_path)
+    m.web.update(ready=False, version=None, problem="The owned web launcher needs migration.\n Run `hz ui install` with its recorded port.")
+    lines = not_live(m)
+    assert lines[1].startswith("web=? web_ok=False")
+    assert lines[-3:] == ["NOT-LIVE: web or daemon ownership, readiness, or running version is unverified: web: The owned web launcher needs "
+                          "migration. Run `hz ui install` with its recorded port.",
+                          "PROBLEM  web: The owned web launcher needs migration. Run `hz ui install` with its recorded port.",
+                          "NEXT     hz ui install"]
+    m.web["problem"] = "Launcher at /Users/someone/Library/x is not owned."  # no command named, no home path shown
+    lines = not_live(m)
+    assert lines[-1] == "PROBLEM  web: Launcher at ~/Library/x is not owned." and "someone" not in "".join(lines)
+    m.web["problem"] = 7  # not text: nothing shown
+    assert not_live(m)[-1] == "NOT-LIVE: web or daemon ownership, readiness, or running version is unverified"
+
+
 def test_reachability_and_doctor(tmp_path):
     m = Mini(tmp_path)
     m.codes[REMOTE] = "502"
