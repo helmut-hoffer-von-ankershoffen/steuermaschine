@@ -29,7 +29,7 @@ ROWS = [
     ToolMapRow(tool="hz-scoped-cov", path="head coverage", owner="heinzel-native-ops", note="also run inside head preflight"),
     ToolMapRow(tool="hz-floor-check", kind="retired", note="deleted with the head admission: Core's CI runs the full matrix on every PR"),
     ToolMapRow(tool="hz-merge-ready", path="head merge-ready", owner="heinzel-native-status", note="go or no-go while the queue is pinned; the read is native, merging the checked head stays with the queue"),
-    ToolMapRow(tool="hz-combine", path="head combine status", owner="heinzel-native-ops", note="off the release path; status and plan are native (read); build, publish, ship, rebase-next and bisect are writes, to be built on sm head ship and sm head pr", also=["head combine plan"]),
+    ToolMapRow(tool="hz-combine", path="head combine status", owner="heinzel-native-ops", note="off the release path; status and plan read, build makes the local branch (one squash commit per member); check and ship it with sm check and sm ship; rebase-next and bisect are not ported", also=["head combine plan", "head combine build"]),
     ToolMapRow(tool="hz-merged-via", path="head combine-close", owner="heinzel-native-coord", note="close members of a merged combine PR; dry run unless --apply"),
     ToolMapRow(tool="hz-focused-manifest", path="head manifest", owner="heinzel-native-admission", note="packet of the release commit; also the engine of hz-admit-wave"),
     ToolMapRow(tool="hz-diff-guard", path="head guard", owner="heinzel-native-ops", note="PASS or FLAG for a PR diff; also called by hz-ship and hz-queue"),

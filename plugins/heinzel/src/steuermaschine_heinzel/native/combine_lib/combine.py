@@ -352,6 +352,12 @@ def parse_meta(body: str) -> dict:
     return kv
 
 
+def meta_line(area: str, branch: str, base: str, members: list[tuple[int, str]]) -> str:
+    """The marker parse_meta reads, for the body of a combine PR."""
+    # old name kept: the marker in PR bodies already on GitHub (META)
+    return f"<!-- hz-combine area={area} branch={branch} base={base} after=- members={','.join(f'{n}:{sha}' for n, sha in members)} -->"
+
+
 def cap_line(inflight: int) -> str:
     state = "HARD CAP" if inflight >= HARD_CAP else ("FULL" if inflight >= SOFT_CAP else "ok")
     return f"combines in flight {inflight}/{SOFT_CAP} (hard cap {HARD_CAP}): {state}"

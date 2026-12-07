@@ -1,4 +1,4 @@
-"""head combine status | plan, native. The pure tests moved with the code from the old combine tool's tests
+"""head combine status | plan | build, native. The pure tests moved with the code from the old combine tool's tests
 (test_areas_and_solo_classes, test_member_subject_fits_72_and_keeps_type, test_plan_selection_rules: assertions kept,
 imports renamed); the command tests run the command tree on a scripted `gh pr list`. No process, no network."""
 
@@ -127,7 +127,7 @@ def test_plan_in_text_and_json():
     assert lines[0] == "area web: 1 member(s), 6 lines, 1 files; combines in flight 0/4 (hard cap 8): ok"
     assert lines[1].startswith("  + #1 feat(web): m1 (#1)")
     assert "  - #3 feat(web): m3: conflicts with main: merge origin/main into it" in lines and "  - not drafts (own CI, ship alone): #2" in lines
-    assert lines[-1].startswith("next: build the combine (not ported yet") and "hz-" not in out.stdout
+    assert lines[-1] == "next: sm head combine build --area web" and "hz-" not in out.stdout
     out = invoke(runtime_for(listing(prs)), ["--format", "json", "head", "combine", "plan", "--without", "3"])
     doc = combine_mod.CombinePlan.model_validate_json(out.stdout)
     assert [m.number for m in doc.members] == [1] and [r.number for r in doc.refused] == [2] and doc.notes
@@ -149,3 +149,94 @@ def test_refusals_name_the_setting_or_the_read():
     assert out.exit_code == 1 and "no ready plugin members" in out.stdout + out.stderr
     out = invoke(runtime_for(listing([])), ["head", "combine", "plan", "--area", "nope"])
     assert out.exit_code == 2
+
+
+# ------------------------------------------------------------- build
+CLONE, WT, BASE = "/code/core", "/code/core-combine-web-1108-0810", "f" * 40
+
+
+def building(prs, **answers) -> FakeCommands:
+    """A scripted repository: every git call succeeds unless ANSWERS (number or word -> Result) says otherwise."""
+    c = listing(prs)
+    state = {"n": 0}
+
+    def git(argv):
+        words = argv[3:]
+        if words == ["rev-parse", "origin/main"]:
+            return Result(0, BASE + "\n")
+        if words[:2] == ["fetch", "--quiet"] and words[-1].startswith("refs/pull/"):
+            state["n"] = int(words[-1].split("/")[2])
+            return answers.get(f"fetch{state['n']}", Result(0, ""))
+        if words == ["rev-parse", "FETCH_HEAD"]:
+            return answers.get(f"head{state['n']}", Result(0, f"{state['n']:040d}\n"))
+        if words[:2] == ["merge", "--squash"]:
+            return answers.get(f"merge{state['n']}", Result(0, ""))
+        if words == ["diff", "--name-only", "--diff-filter=U"]:
+            return Result(0, "web/a.ts\n")
+        if words == ["diff", "--cached", "--quiet"]:
+            return answers.get(f"staged{state['n']}", Result(1, ""))
+        if words[:1] == ["commit"]:
+            return answers.get(f"commit{state['n']}", Result(0, ""))
+        if words == ["rev-parse", "HEAD"]:
+            return Result(0, "e" * 40 + "\n")
+        return answers.get(words[0], Result(0, ""))
+
+    c.on(["git", "-C"], git)
+    return c
+
+
+def build_rt(commands):
+    return runtime_for(commands, brief_code_dir="/code", brief_clones={"core": "core"})
+
+
+def test_build_makes_one_squash_commit_per_member_on_a_new_branch_and_pushes_nothing():
+    commands = building([pr(1, ["web/a.ts"]), pr(2, ["web/b.ts"], baseRefName="feat/m1"), pr(3, ["web/c.ts"], mergeable="CONFLICTING")])
+    out = invoke(build_rt(commands), ["head", "combine", "build"])
+    assert out.exit_code == 0, out
+    calls = [" ".join(c) for c in commands.calls]
+    assert f"git -C {CLONE} worktree add -b combine/web-1108-0810 {WT} origin/main" in calls
+    assert [c for c in calls if " merge " in c] == [f"git -C {WT} merge --squash FETCH_HEAD"] * 2
+    commits = [c for c in commands.calls if "commit" in c]
+    assert [c[6] for c in commits] == ["feat(web): m1 (#1)", "feat(web): m2 (#2)"] and commits[0][8].startswith("Combines #1 feat(web): m1")
+    assert not any(w in c for c in calls for w in (" push", "--no-verify", "--force", "gh pr edit", "gh pr create", "gh pr close"))
+    text = out.stdout
+    assert "2 member(s) on origin/main ffffffff, head eeeeeeee; nothing pushed" in text and "- #3: conflicts with main" in text
+    assert "  Combines #1 feat(web): m1" in text and "members=1:" + f"{1:040d},2:{2:040d} -->" in text
+    assert f'sm ship {WT} --live --set title="feat(web): combine of 2: #1, #2"' in text and "hz-combine area=web" in text
+
+
+def test_build_of_named_ready_prs_keeps_every_rule_but_draft_and_label():
+    prs = [pr(1, ["src/a.py"], isDraft=False, labels=[]), pr(2, [kit.WORKFLOW], isDraft=False), pr(4, ["src/b.py"], baseRefName="feat/m9"),
+           pr(5, ["src/c.py"]), {**pr(6, ["src/d.py"]), "headRefName": "combine/system-1", "body": "<!-- hz-combine area=system members=5:aa -->"}]
+    commands = building(prs)
+    out = invoke(build_rt(commands), ["--format", "json", "head", "combine", "build", "1", "2", "4", "5", "8", "--area", "system", "--worktree", "/w/x"])
+    assert out.exit_code == 0, out
+    doc = combine_mod.CombineBuilt.model_validate_json(out.stdout)
+    why = {s.number: s.reason for s in doc.skipped}
+    assert [b.number for b in doc.built] == [1] and doc.worktree == "/w/x" and doc.title == "feat(system): combine of 1: #1"
+    assert "pinned" in why[2] and "stacked on feat/m9" in why[4] and why[5] == "already in combine #6" and "not an open PR" in why[8]
+
+
+def test_build_skips_a_member_that_conflicts_moved_adds_nothing_or_fails_its_hook():
+    prs = [pr(n, [f"web/f{n}.ts"]) for n in range(1, 7)]
+    commands = building(prs, merge1=Result(1, "", "CONFLICT"), head2=Result(0, "9" * 40), staged3=Result(0, ""),
+                        commit4=Result(1, "", "hook: subject too long"), fetch5=Result(1, "", "no such ref"))
+    out = invoke(build_rt(commands), ["--format", "json", "head", "combine", "build"])
+    assert out.exit_code == 0, out
+    doc = combine_mod.CombineBuilt.model_validate_json(out.stdout)
+    why = {s.number: s.reason for s in doc.skipped}
+    assert [b.number for b in doc.built] == [6]
+    assert "conflicts with main or an earlier member in web/a.ts" in why[1] and "head moved" in why[2] and "nothing to add" in why[3]
+    assert "hook: subject too long" in why[4] and "cannot be fetched" in why[5]
+    assert sum(c[3:] == ["reset", "--hard", "--quiet", "HEAD"] for c in commands.calls) == 5
+
+
+def test_build_refuses_without_a_member_a_worktree_or_a_known_area():
+    out = invoke(build_rt(building([pr(3, ["web/c.ts"], mergeable="CONFLICTING")])), ["head", "combine", "build"])
+    assert out.exit_code == 1 and "no member to build" in out.stdout + out.stderr
+    commands = building([pr(1, ["web/a.ts"])], worktree=Result(128, "", "already exists"))
+    out = invoke(build_rt(commands), ["head", "combine", "build"])
+    assert out.exit_code == 1 and "cannot add the worktree" in out.stdout + out.stderr and not any("merge" in c for c in commands.calls)
+    out = invoke(build_rt(building([pr(1, ["web/a.ts"])], merge1=Result(1, "", "boom"))), ["head", "combine", "build"])
+    assert out.exit_code == 1 and "no member went in" in out.stdout + out.stderr
+    assert invoke(build_rt(building([])), ["head", "combine", "build", "--area", "nope"]).exit_code == 2
