@@ -217,7 +217,7 @@ def release_resume(
     absorb: bool = typer.Option(False, "--absorb", help="Record that the next release absorbs this finished NOT ACCEPTED release; needs --reason."),
     reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release or --recut: the written reason."),
     acceptance_ref: str | None = typer.Option(None, "--acceptance-ref", metavar="REF", help="An explicit corrected acceptance harness ref (main)."),
-    replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Replace this exact rejected acceptance attempt (driver's own tail; refused under Core's hosted tail)."),
+    replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Replace this exact rejected acceptance attempt (not under Core's hosted tail)."),
     replace_reason: str | None = typer.Option(None, "--replace-reason", help="Written infra-only reason; needed when the rejected run was rerun after its bound attempt."),
     waive_job: str | None = typer.Option(None, "--waive-job", metavar="JOB=BEAD", help="Owner waiver for one in-date KNOWN flaky candidate job; needs --owner-quote."),
     owner_quote: str | None = typer.Option(None, "--owner-quote", help="The owner's own words that authorize --waive-job."),

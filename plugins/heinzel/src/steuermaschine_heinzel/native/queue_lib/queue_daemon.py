@@ -220,7 +220,7 @@ def tick_lock_path() -> Path:
     return statedir.path("queue.tick.lock")
 
 
-def announce_loop(handle) -> None:
+def announce_loop(handle: Any) -> None:
     """Write this loop's pid into the lock file it holds. The loop keeps that lock for its whole life, so a command that
     must not overlap a tick (`checkpoint`) could never run beside it; such a command takes the tick lock instead, and
     only when the pid named here is alive: a loop of an older release wrote nothing and takes no tick lock."""
@@ -242,7 +242,7 @@ def loop_takes_tick_lock() -> bool:
 
 
 @contextlib.contextmanager
-def tick_lock():
+def tick_lock() -> Any:
     """Held by the loop around one tick, and by a command that needs the loop idle for as long as it works."""
     tick_lock_path().parent.mkdir(parents=True, exist_ok=True)
     with tick_lock_path().open("a+") as handle:
@@ -259,7 +259,7 @@ def locked_tick() -> None:
         tick()
 
 
-def acquire_idle(wait: float):
+def acquire_idle(wait: float) -> tuple[Any, str]:
     """(handle, "") of a lock under which no tick runs, or (None, why). No loop: the loop lock itself, as ever. A running
     loop that announced the tick lock: that lock, taken in the loop's next idle window, at most WAIT seconds from now."""
     if (held := acquire_lock(block=False)) is not None:
@@ -840,7 +840,7 @@ def first_full_recovery(pinned: dict, row: dict, lane_runs: list[dict]) -> bool:
     return not full_recovery_gap(pinned, row, lane_runs)
 
 
-def full_recovery_gap(pinned: dict, row: dict, lane_runs: list[dict]) -> str:
+def full_recovery_gap(pinned: dict[str, Any], row: dict[str, Any], lane_runs: list[dict[str, Any]]) -> str:
     """'' when `first_full_recovery` holds for ROW, else the one thing that is missing (it continues "run N at SHA ...")."""
     if row["conclusion"] != "success" or row["headSha"] == pinned.get("headSha"):
         return "is not a green run on another commit than the pin"
