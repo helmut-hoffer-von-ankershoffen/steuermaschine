@@ -49,6 +49,9 @@ GROUP_PROPAGATION_SECONDS = 120  # observed window between VALID and automatic g
 BETA_OK = "IN_BETA_TESTING"
 BETA_BAD = ("MISSING_EXPORT_COMPLIANCE", "PROCESSING_EXCEPTION", "EXPIRED", "INVALID")
 STUCK_SECONDS = 3600  # a receipt still `running` this long after its start: the step died or hangs
+ARCHIVE_LOG = "xcodebuild-archive.log"  # the whole archive output, kept in the work directory of the version
+COMPILE_ERROR = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>[0-9]+)(?::[0-9]+)?: (?:fatal )?error: (?P<message>.+)$")
+ERRORS_SHOWN = 5
 
 
 class IosFailed(Exception):
@@ -155,7 +158,17 @@ def summary(data: dict[str, Any] | None) -> str:
         return f"ios: v{data.get('version')} TestFlight step running since {data.get('at')}"
     if data.get("clean"):
         return f"ios: v{data.get('version')} TestFlight build {data.get('build')} {data.get('beta') or data.get('state')}, in the internal group"
-    return f"ios: v{data.get('version')} NOT-CLEAN: {str(data.get('reason') or '?')[:140]}; sm release ios {data.get('version')}"
+    return f"ios: v{data.get('version')} NOT-CLEAN: {str(data.get('reason') or '?')[:REASON_SHOWN]}; {retry(data)}"
+
+
+REASON_SHOWN = 600  # room for the compile errors of a failed archive
+
+
+def retry(data: dict[str, Any]) -> str:
+    """The next command for a NOT-CLEAN receipt: a code error is fixed forward in a new release, never run again."""
+    if str(data.get("reason") or "").startswith("code error"):
+        return f"fix forward in Core and release again; do not rerun sm release ios {data.get('version')}"
+    return f"sm release ios {data.get('version')}"
 
 
 def write_receipt(state_dir: Path, result: IosResult, started: float, running: bool = False) -> None:
@@ -301,6 +314,35 @@ def verified_digests(artifacts: Any) -> bool:
                for entry in artifacts.values())
 
 
+def compile_errors(text: str, limit: int = ERRORS_SHOWN) -> list[str]:
+    """The first distinct compiler errors of an xcodebuild output as `File.swift:LINE: message` (base name only)."""
+    found: list[str] = []
+    for raw in text.splitlines():
+        if (m := COMPILE_ERROR.match(raw.strip())) and (line := f"{Path(m['file']).name}:{m['line']}: {m['message'].strip()}") not in found:
+            found.append(line)
+            if len(found) == limit:
+                break
+    return found
+
+
+def archive_app(ctx: Context, argv: list[str]) -> None:
+    """xcodebuild archive with its whole output kept in the work directory. A compile error is deterministic: the
+    reason names the errors and says to fix forward, never to run it again."""
+    res = ctx.w.commands.run(argv, cwd=str(ctx.checkout), timeout=3600, env=ctx.env)
+    text = "\n".join(part for part in (res.out or "", res.err or "") if part)
+    log = ctx.work / ARCHIVE_LOG
+    log.write_text(text)
+    if not res.rc:
+        return
+    where = f"log: ios/work/v{ctx.version}/work/{ARCHIVE_LOG} in the state directory"
+    if errors := compile_errors(text):
+        more = len({line for line in text.splitlines() if COMPILE_ERROR.match(line.strip())}) > len(errors)
+        raise IosFailed(f"code error, fix forward, do not rerun: {'; '.join(errors)}{' (more in the log)' if more else ''}; "
+                        f"xcodebuild archive exited {res.rc}; {where}")
+    lines = [line for line in text.splitlines() if line.strip()]
+    raise IosFailed(f"xcodebuild archive exited {res.rc}: {lines[-1][:200] if lines else ''}; {where}")
+
+
 def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], build: str, path: Path, record: dict[str, Any]) -> None:
     r = ctx.result
     archive = ctx.work / f"Heinzel-{ctx.version}-{build}.xcarchive"
@@ -308,9 +350,9 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
         archive = Path(tempfile.mkdtemp(prefix="retry-", dir=ctx.work)) / archive.name
     config = ctx.work / "signing.xcconfig"
     config.write_text(signing_xcconfig(options, marketing, build, r.revision))
-    ctx.run(["xcodebuild", "archive", "-project", str(ctx.checkout / PROJECT), "-scheme", "Heinzel", "-configuration", "Release",
-             "-destination", "generic/platform=iOS", "-archivePath", str(archive), "-derivedDataPath", str(ctx.work / "derived"),
-             "-xcconfig", str(config), "-quiet"], 3600, "xcodebuild archive")
+    archive_app(ctx, ["xcodebuild", "archive", "-project", str(ctx.checkout / PROJECT), "-scheme", "Heinzel", "-configuration", "Release",
+                      "-destination", "generic/platform=iOS", "-archivePath", str(archive), "-derivedDataPath", str(ctx.work / "derived"),
+                      "-xcconfig", str(config), "-quiet"])
     r.steps.append(f"archived {marketing} ({build}) at {r.revision[:12]}")
     info = plistlib.loads((archive / "Products/Applications/Heinzel.app/Info.plist").read_bytes())
     if info.get("CFBundleShortVersionString") != marketing:
