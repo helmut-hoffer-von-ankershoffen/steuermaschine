@@ -37,6 +37,7 @@ INPUTS = {
     "body_file": "a file with the PR body (default: `Bead BEAD.`)",
     "reviewed": "the written reason of an independent review, when the diff guard flagged the PR",
     "no_queue": "non-empty: open the PR and stop before the queue (`sm ship --no-queue`); empty again queues it",
+    "authorize_guard": "the operator's reason for `sm queue add --authorize-guard`, pinned to the pushed head (`sm ship --authorize-guard`)",
 }
 TRAPS = {
     "check": "Fix ALL findings in ONE commit: every correction is a new head and a new run of CI.",
@@ -178,7 +179,8 @@ def pr(ctx: Ctx) -> str:
     title = need(ctx, "title", "the PR title")
     body = ctx.inputs.get("body_file")
     done = run("head pr", bead=bead, title=title, body_file=Path(str(body)).expanduser() if body else None, reason=ctx.inputs.get("reviewed") or None,
-               worktree=Path(ctx.subject.facts["worktree"]), live=True, no_queue=bool(ctx.inputs.get("no_queue")))
+               worktree=Path(ctx.subject.facts["worktree"]), live=True, no_queue=bool(ctx.inputs.get("no_queue")),
+               authorize_guard=None if ctx.inputs.get("reviewed") else ctx.inputs.get("authorize_guard") or None)
     if done.verdict not in ("done", "needs_review"):
         if done.exit_code == 75:
             from steuermaschine.engine import Wait
@@ -220,10 +222,12 @@ def queue(ctx: Ctx) -> str:
         raise Refuse(f"PR #{number} is missing exact identity or diff guard evidence for this head", f"sm head admit {ctx.subject.facts['worktree']}")
     reviewed = ctx.inputs.get("reviewed")
     expected_pin = not reviewed and not repository_review_required(ctx)
+    authorize = None if reviewed else ctx.inputs.get("authorize_guard") or None
+    expected_pin = expected_pin or authorize is not None
     if ctx.data.get("guard") == "needs_review" and not reviewed and not expected_pin:
         raise Refuse(f"the diff guard flagged PR #{number}: an independent review first, then --set reviewed=\"review: FILE\"", f"sm head guard {number}")
     ok("queue add", pr=[str(number)], bead=ctx.inputs.get("bead") or None, reviewed=reviewed or None, reviewed_head=ctx.subject.key if reviewed else None,
-       **({"expected_head": ctx.subject.key} if expected_pin else {}))
+       **({"expected_head": ctx.subject.key} if expected_pin else {}), **({"authorize_guard": authorize} if authorize else {}))
     return f"PR #{number} queued at {ctx.subject.key[:12]}"
 
 

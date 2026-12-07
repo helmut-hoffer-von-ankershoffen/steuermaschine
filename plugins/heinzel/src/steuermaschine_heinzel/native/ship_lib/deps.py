@@ -60,10 +60,13 @@ def captured(fn, *args, **kwargs) -> Done:
     return Done(int(code or 0), out.getvalue(), err.getvalue())
 
 
-def ship(number: str, reason: str = "", reviewed_head: str | None = None) -> Done:
-    """The ship step of the PR route: guard, then queue (with a reason: queue as reviewed, pinned to `reviewed_head`)."""
+def ship(number: str, reason: str = "", reviewed_head: str | None = None, authorize: str | None = None) -> Done:
+    """The ship step of the PR route: guard, then queue (with a reason: queue as reviewed, pinned to `reviewed_head`;
+    with `authorize`: the operator's guard authorization, pinned to `reviewed_head`, the pushed head)."""
     from . import ship as shipping
 
+    if authorize is not None:
+        return shipping.ship(str(number), reason or None, None, expected_head=reviewed_head, authorize=authorize)
     repo, _, _ = hzlib.split_key(str(number))
     if not reason and reviewed_head and not hzlib.requires_independent_review(repo):
         return shipping.ship(str(number), expected_head=reviewed_head)

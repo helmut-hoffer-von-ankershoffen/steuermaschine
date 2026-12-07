@@ -171,6 +171,8 @@ def head_pr(
     worktree: Path = typer.Option(Path("."), "--worktree", metavar="DIR", help="The worktree of the head (default: here)."),
     live: bool = typer.Option(False, "--live", help="Push, open the PR and queue it. Without it: checks and the plan only."),
     no_queue: bool = typer.Option(False, "--no-queue", help="Push and open the PR (and run the diff guard), but do not queue it."),
+    authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
+                                               help="The operator's guard authorization, passed to `sm queue add` with the pushed head."),
 ) -> HeadResult:
     from steuermaschine.github import GitHub
 
@@ -183,7 +185,7 @@ def head_pr(
     forge = GitHub(commands, repo=repos.repo_of_checkout(commands, str(Path(worktree).expanduser().resolve()), ship=True) or str(conf.get("repo") or hzlib.CORE))
     done = pr.open_pr(worktree, bead, title, body_file, reason, commands=commands, forge=forge, live=live, store=runtime().providers.store,
                       max_wait=int(conf.get("head_pr_lock_max_wait_seconds") or ShipSettings.model_fields["head_pr_lock_max_wait_seconds"].default),
-                      critical=is_focus(worktree), queue=not no_queue)
+                      critical=is_focus(worktree), queue=not no_queue, authorize=authorize_guard)
     verdict = "done" if live and done.returncode == 0 else {0: "dry_run", 2: "needs_review" if "NEEDS_REVIEW" in done.stdout else "refused", 75: "wait"}.get(done.returncode, "refused")
     return _result("pr", bead, done, {}, default=verdict)
 
