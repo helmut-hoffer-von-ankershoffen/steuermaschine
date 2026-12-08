@@ -902,6 +902,18 @@ def test_a_steuermaschine_worktree_opens_its_pr_and_ends_without_a_queue_entry(r
     assert out.stdout.splitlines()[-1] == "801" and not any("pr diff 801" in line for line in gh.lines()) and keys(rt) == []  # no guard, no queue entry
 
 
+def test_a_guard_authorization_for_a_repository_without_a_queue_is_refused_before_anything_is_published(rt, gh, worktree, monkeypatch):
+    """steuermaschine #138 (2026-12-08): the authorization was dropped without a word and the flagged PR waited."""
+    sm = "helmut-hoffer-von-ankershoffen/steuermaschine"
+    configure = deps.configure
+    monkeypatch.setattr(deps, "configure", lambda: {**configure(), "repo": sm})
+    gh.on("remote get-url origin", f"git@github.com:{sm}.git\n")
+    for live in ([], ["--live"]):
+        out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--authorize-guard", "fixture text", *live])
+        assert out.exit_code == 2 and "--authorize-guard does not reach the merge" in out.stderr and f"sm review dispatch N -R {sm} --live" in out.stderr, out
+    assert not any("pr create" in line or "push" in line for line in gh.lines()) and not rt.providers.store.load("direct-merge", "pending")
+
+
 def test_head_pr_refuses_another_agents_branch_naming_the_owner_and_nothing_is_published(rt, gh, worktree, monkeypatch, tmp_path):
     """nn5m: one writer per branch, enforced by the tool."""
     from steuermaschine_heinzel import state as statedir
