@@ -240,6 +240,10 @@ def review_dispatch(number: int = typer.Argument(..., metavar="PR", help="The pu
     out = Dispatched(number=number, repo=full, head=head, needed=bool(reasons), reasons=reasons)
     if not reasons:
         return out
+    if not hzlib.requires_independent_review(full) and full.lower() == hzlib.SM.lower():
+        # No review rule and no shipped-review route there: the merge never reads this verdict, so no agent is started for it.
+        raise Refuse(f"{full} has no review rule: a review verdict does not clear the diff guard flag of PR #{number} ({'; '.join(reasons)})",
+                     f'the operator clears it: sm queue add sm {number} --expected-head {head} --authorize-guard "REASON"', code=1)
     messages = [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in data.get("commits") or []]
     authors = author_families(messages)
     out.author_model = ",".join(sorted(authors))

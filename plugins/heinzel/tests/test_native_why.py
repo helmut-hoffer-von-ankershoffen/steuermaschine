@@ -170,5 +170,8 @@ def test_a_repository_word_and_a_number_name_a_pr_of_that_repository_from_anywhe
     commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
     out = invoke(rt, ["why", "plugins", "#141"])
     assert out.exit_code == 0 and set(_repos_read(commands)) == {PLUGINS}, out
+    commands.calls.clear()
+    out = invoke(rt, ["why", "sm", "141"])  # the tool's own repository has a word too (sm #139 could not be asked about)
+    assert out.exit_code == 0 and set(_repos_read(commands)) == {PLUGINS.replace("heinzel-plugins", "steuermaschine")}, out
     bad = invoke(rt, ["why", "nope", "141"])
     assert bad.exit_code == 2 and "two words name a PR of another repository" in bad.stderr
