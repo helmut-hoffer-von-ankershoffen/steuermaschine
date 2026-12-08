@@ -251,3 +251,30 @@ def test_candidate_capacity_guidance_says_when_the_release_owns_no_hold_or_is_an
     with pytest.raises(SystemExit):
         runner.main(["patch", "--candidate-capacity", "prepare"])
     assert "takes an exact version X.Y.Z and only:" in capsys.readouterr().err
+
+
+def test_the_merge_guard_records_the_waiver_override_before_the_merge(monkeypatch, receipts):
+    waiver = {"job": "Job", "bead": "0bb", "owner_quote": "Release it, the flake is known."}
+    seen = []
+
+    def verify(number, given=None, **kw):
+        seen.append(kw)
+        record = {"job": "Job", "bead": "0bb", "run_id": 7, "run_attempt": 3 if kw.get("any_attempt") else 2}
+        return {"run_id": 7, "head": "a" * 40, "owner_waiver": record}
+
+    monkeypatch.setattr(runner, "release_pr", lambda tag: {"number": 5, "state": "OPEN"})
+    monkeypatch.setattr(runner, "disarm_core_auto_merge", lambda: None)
+    monkeypatch.setattr(runner, "pending_waiver", lambda version: waiver)
+    monkeypatch.setattr(runner, "main_moved_refusal", lambda number, tag: None)
+    monkeypatch.setattr(runner.release_candidate_policy, "verify_pr", verify)
+    monkeypatch.setattr(hzlib, "load", lambda name: SimpleNamespace(train=lambda *a, pre_merge_guard, **k: (pre_merge_guard(), "abc12345")))
+    (receipts / "release.json").write_text(json.dumps({"version": "1.2.3"}))
+    runner.merge_release_pr("v1.2.3")
+    assert seen == [{}] and not (receipts / "overrides.jsonl").exists(), "a plain resume keeps the attempt-2 rule and records nothing"
+    monkeypatch.setattr(runner, "OVERRIDE", {"gate": "waiver-attempt", "reason": "attempt 2 was starved of macOS runners"})
+    runner.merge_release_pr("v1.2.3")
+    line = json.loads((receipts / "overrides.jsonl").read_text())
+    assert seen[-1] == {"any_attempt": True} and line["gate"] == "waiver-attempt"
+    assert line["identities"] == {"version": "1.2.3", "pr": 5, "head": "a" * 40, "run": 7, "attempt": 3}
+    receipt = json.loads((receipts / "release.json").read_text())
+    assert receipt["overrides"] == [line] and receipt["candidate_ci"]["owner_waiver"]["run_attempt"] == 3

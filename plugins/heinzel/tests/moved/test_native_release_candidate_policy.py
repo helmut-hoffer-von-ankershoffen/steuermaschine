@@ -363,3 +363,34 @@ def test_a_waiver_bead_must_be_a_member_of_the_known_tag_never_a_prefix():
     _, record = policy.waived_view(_world(), HEAD, WAIVER | {"bead": "wz"}, several, aggregate="CI OK", runs=RUNS)
     assert record["bead"] == "wz"
     assert policy.known_beads(f"{E2E}=KNOWN(a), {JOB}=KNOWN(b,c)", JOB) == {"b", "c"} and policy.known_beads("x", JOB) == set()
+
+
+# --- the operator's recorded override of the waiver's attempt count (0.9.77) ------------------------------------------
+def _third_attempt_world(current="success", job_attempt=2, job_conclusion="success"):
+    """Attempt 2 reran the failed jobs (the waived one passed), attempt 3 reran what attempt 2 still failed."""
+    world = _world(attempt=3, current=current)
+    three = [_job("Build", 1, "success"), _job(JOB, job_attempt, job_conclusion), _job("CI OK", 3, "success")]
+    pages = {"actions/runs/99/attempts/3/jobs?per_page=100&page=1": {"total_count": len(three), "jobs": three}}
+    return lambda path: pages[path] if path in pages else world(path)
+
+
+def test_the_waiver_override_reads_the_latest_attempt_as_the_rerun_and_records_it():
+    with pytest.raises(release_candidate.CandidateError, match="exactly attempt 2"):
+        policy.waived_view(_third_attempt_world(), HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS)
+    reader, record = policy.waived_view(_third_attempt_world(), HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS, any_attempt=True)
+    assert record["run_attempt"] == 3 and record["attempt1_failed"] == ["CI OK", JOB]
+    jobs = {j["name"]: j for j in reader("actions/runs/99/attempts/1/jobs?per_page=100&page=1")["jobs"]}
+    assert all(j["conclusion"] == "success" for j in jobs.values())
+
+
+@pytest.mark.parametrize(("world", "match"), [
+    (_third_attempt_world(current="failure"), "attempt 3 is not green"),
+    (_third_attempt_world(job_conclusion="failure"), "did not pass on attempt 3"),
+    (_third_attempt_world(job_attempt=1), "did not pass on attempt 3"),
+    (_world(attempt=1), "must have been rerun"),
+])
+def test_the_waiver_override_skips_the_attempt_count_and_nothing_else(world, match):
+    with pytest.raises(release_candidate.CandidateError, match=match):
+        policy.waived_view(world, HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS, any_attempt=True)
+    with pytest.raises(release_candidate.CandidateError, match="not an in-date KNOWN failure"):
+        policy.waived_view(_third_attempt_world(), HEAD, WAIVER, lambda run, attempt: ("unknown", ""), aggregate="CI OK", runs=RUNS, any_attempt=True)

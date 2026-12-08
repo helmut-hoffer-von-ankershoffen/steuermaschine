@@ -1324,7 +1324,9 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
             return False
         try:
             evidence = (release_candidate_capacity.consume(ReleaseAdapter(), composite_run, pr["number"])
-                        if composite_run else release_candidate_policy.verify_pr(pr["number"], waiver))
+                        if composite_run else release_candidate_policy.verify_pr(pr["number"], waiver)
+                        if not (waiver and override_on("waiver-attempt")) else
+                        release_candidate_policy.verify_pr(pr["number"], waiver, any_attempt=True))
         except release_candidate_capacity.InvalidCapacity as exc:
             hzlib.say(f"full candidate refused: {release_candidate_capacity.safe_refusal(exc)}")
             return False
@@ -1337,10 +1339,13 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
         if composite_run:
             release_candidate_capacity.persist(ReleaseAdapter(), candidate_composite=evidence)
         else:
+            w = evidence.get("owner_waiver")
+            if w and w.get("run_attempt") != 2:  # only the operator's override reads a later attempt as the rerun: record it first
+                apply_override("waiver-attempt", version=tag.removeprefix("v"), pr=pr["number"], head=evidence.get("head"),
+                               run=w["run_id"], attempt=w["run_attempt"])
             remember(candidate_ci=evidence)
-            if evidence.get("owner_waiver"):
-                w = evidence["owner_waiver"]
-                hzlib.say(f"owner waiver applied: {w['job']}=KNOWN({w['bead']}), attempt-2 rerun green (run {w['run_id']})")
+            if w:
+                hzlib.say(f"owner waiver applied: {w['job']}=KNOWN({w['bead']}), attempt-{w.get('run_attempt', 2)} rerun green (run {w['run_id']})")
         return True
 
     deadline = time.time() + OVERRIDE_SETTLE

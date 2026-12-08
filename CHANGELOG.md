@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The operator's recorded override: `sm release resume VERSION --override GATE --reason TEXT` (first-attempt,
+  waiver-attempt, settle-timeout) and `sm queue add PR --expected-head SHA --override merge-freeze --reason TEXT`. Each
+  skips one named gate, once, and is written to the receipt or the queue entry and to the append-only audit log
+  `overrides.jsonl` with the reason, the time and the exact identities. Tag and tree binding, signing, PyPI hash
+  verification and acceptance have no gate in the table.
 - The visible surface: twelve verbs (`sm`, check, ship, review, release, why, status, work, mini, alarm, note, self);
   everything else is hidden and keeps its path for jobs and hooks. Old visible names are stubs (`Renamed: sm NEW`):
   read-only ones run the new command, writing ones exit 2. `sm -h` is one page in the order of a working day.
@@ -40,6 +45,14 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- A failed candidate is rerun by sm once, at attempt 1; a resume never reruns again (two resumes took a candidate to
+  attempt 3). A resume whose release PR checks are still running only waits: nothing is rerun and the stop says so.
+- A Core merge freeze no longer holds the tools' own pull requests (steuermaschine, the management repository): a fix
+  of the release tool can land during the release that needs it. The follower still swaps only outside a release window.
+- `sm ship` shows a failed check in full (the refusal was cut at 500 characters and hid the finding), and a branch whose
+  PR is open ships under that PR's title, not the subject of its newest commit.
+- `sm work add --owner` prints the new bead's id when the tracking document has no asks table (it refused after
+  creating the bead). `--candidate-capacity` without its identities prints each one with its current value.
 - `sm release resume VERSION --withdraw --reason TEXT` takes back an unpublished, untagged release after its release
   PR opened, also while the candidate runs: it comments the reason, cancels the candidate's runs, closes the PR,
   deletes the remote and local branch at the recorded head, lifts the freeze, archives the receipt and closes the

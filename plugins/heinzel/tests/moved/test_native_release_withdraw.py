@@ -145,6 +145,12 @@ def test_a_release_owned_hold_is_removed_and_an_incident_sentinel_stays(rel, cap
     assert "other merge holds remain" in capsys.readouterr().out
 
 
+def test_a_receipt_that_records_an_operator_override_is_still_before_the_tag(rel):
+    rel.remember(overrides=[{"gate": "settle-timeout", "reason": "the macOS queue is slow today", "identities": {"version": VERSION, "pr": 1116}}])
+    assert rel.main(WITHDRAW) == 0 and rel.state() == {}
+    assert json.loads(archives(rel)[0].read_text())["overrides"][0]["gate"] == "settle-timeout", "the archive keeps the record"
+
+
 def test_an_incident_freeze_of_the_default_path_is_kept(rel, capsys):
     rel.paths()[0].write_text("incident: main is broken")
     assert rel.main(WITHDRAW) == 0
