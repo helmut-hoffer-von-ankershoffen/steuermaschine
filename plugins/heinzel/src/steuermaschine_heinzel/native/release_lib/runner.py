@@ -17,6 +17,8 @@ The tagged workflow must support expected artifact digests and a run marker; old
 A release owns its freeze, one core coordinator runs at a time, and a changed resume identity stops for review.
 `--pause` releases only an unfinished, pre-tag release-owned hold after fail-closed remote checks; normal resume
 reacquires that same hold before contacting GitHub. Incident holds are never removed.
+Without a hold identity (default path, stopped before the release PR) `--pause` removes only the freeze sentinel that
+driver provably set: empty, made after the receipt, with no release PR, branch, tag or PyPI version.
 `--prepare-only` resumes the exact paused hold and original PR readiness, audits the preparation and exits before
 main validation, merge, dispatch or publication. Refresh the release branch only after this preparation succeeds.
 `X.Y.Z --drop-candidate --reason TEXT [--close-pr]` drops a candidate that is provably before publication (a red
@@ -2174,6 +2176,8 @@ def pause_release(version: str) -> int:
     if data.get("finished") or not has_only_pretag_core_state(data):
         raise Stop("pause is restricted to a pre-publication release receipt")
     events = hold_events(data)
+    if "freeze_token" not in data and not events:
+        return pause_sentinel_freeze(version)
     exists = owned_hold_exists(version)
     if not exists and (not events or events[-1]["action"] != "pause"):
         raise Stop("owned release hold is missing without a recorded pause")
@@ -2184,6 +2188,48 @@ def pause_release(version: str) -> int:
         finally:
             os.close(directory)
     return complete_pause(version, data, events, exists)
+
+
+def pause_sentinel_freeze(version: str) -> int:
+    """A default-path driver that stopped before its release PR leaves only the freeze sentinel it touched: no hold
+    identity, no pull request, no branch. Remove that sentinel alone, and only when it is provably this release's: an
+    empty regular file made after the receipt (the driver writes the receipt, then touches the sentinel; it never
+    touches one that already exists, so an incident freeze is older, or carries text). The receipt stays as it is: the
+    original release command touches the sentinel again."""
+    sentinel, receipt = paths()
+    try:
+        held = sentinel.lstat()
+    except FileNotFoundError:
+        held = None
+    except OSError as exc:
+        raise Stop("cannot read the merge freeze; nothing was changed") from exc
+    if held is not None:
+        try:
+            started = receipt.lstat()
+        except OSError as exc:
+            raise Stop("cannot read the release receipt; the merge freeze stays") from exc
+        if not stat.S_ISREG(held.st_mode) or held.st_size != 0 or held.st_mtime_ns < started.st_mtime_ns:
+            raise Stop(f"the merge freeze is not provably the one {version}'s driver set (an incident freeze is "
+                       "older than the receipt, or is not an empty file); it stays")
+    if pretag_identity(version, allow_missing_pr=True)["pr"] is not None:
+        raise Stop(f"release {version} has a release PR and no hold of its own; --pause cannot hold it. Drop it: "
+                   f"sm release drop {version} --reason TEXT --close-pr")
+    if held is None:
+        hzlib.say(f"PAUSED {version} (already); no release PR, branch or tag exists and no merge freeze of it remains")
+        return 0
+    try:
+        current = sentinel.lstat()
+        if (current.st_ino, current.st_dev, current.st_mtime_ns, current.st_size) != (held.st_ino, held.st_dev, held.st_mtime_ns, held.st_size):
+            raise Stop("the merge freeze changed while pausing; it stays")
+        sentinel.unlink()
+        fsync_dir(sentinel.parent)
+    except OSError as exc:
+        raise Stop("cannot remove the merge freeze; retry the same command") from exc
+    hzlib.say(f"PAUSED {version}; no release PR, branch or tag exists and only the merge freeze its driver set was "
+              "removed. Resume with the original release command.")
+    if hzlib.merge_frozen():
+        hzlib.say("note: other merge holds remain; they were not touched")
+    return 0
 
 
 def complete_pause(version: str, data: dict, events: list[dict], exists: bool,

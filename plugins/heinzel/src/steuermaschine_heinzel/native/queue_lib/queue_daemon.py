@@ -1216,7 +1216,8 @@ def freeze_holder() -> str:
     if rel.get("version") and not rel.get("finished"):
         stage = ("acceptance run " + str(rel["acceptance_run_id"]) if rel.get("acceptance_run_id")
                  else "compose done" if rel.get("compose") else "PyPI done" if rel.get("pypi") else "before PyPI")
-        parts.append(f"sm release resume {rel['version']} unfinished ({stage}); it lifts the freeze itself when acceptance completes")
+        parts.append(f"sm release resume {rel['version']} unfinished ({stage}); it lifts the freeze itself when acceptance completes"
+                     + (f" (stopped before its release PR? sm release resume {rel['version']} --pause lifts it)" if stage == "before PyPI" else ""))
     return "; ".join(parts) or "no freeze file found (fails closed on unreadable state)"
 
 

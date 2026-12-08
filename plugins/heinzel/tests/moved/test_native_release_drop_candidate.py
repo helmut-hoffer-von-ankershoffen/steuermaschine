@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import os
 import urllib.error
 
 import pytest
@@ -699,3 +700,74 @@ def test_adoption_records_confirmed_branch_deletion_and_pr_closure(unrecorded):
     assert rel.main(ADOPT) == 0
     record = json.loads(archives(rel)[0].read_text())["drop"]["evidence"]
     assert record["branch_deleted_by_drop"] and record["closed_by_drop"] == [794]
+
+
+@pytest.fixture
+def stopped_driver(tool, home, monkeypatch):
+    """A default-path driver killed after its freeze and before its release PR: a bare receipt and the sentinel."""
+    rel = tool("hz-release")
+    rel.remember(version=VERSION)
+    sentinel = rel.paths()[0]
+    sentinel.touch()
+    remote = Remote()
+    remote.prs = []
+    monkeypatch.setattr(rel.hzlib, "gh", remote.gh)
+    monkeypatch.setattr(rel.urllib.request, "urlopen", remote.urlopen)
+    return rel, remote, sentinel
+
+
+def test_pause_lifts_the_freeze_of_a_driver_stopped_before_its_release_pr(stopped_driver, capsys):
+    rel, remote, sentinel = stopped_driver
+    receipt = rel.paths()[1].read_text()
+    assert rel.main([VERSION, "--pause"]) == 0
+    assert not sentinel.exists() and rel.paths()[1].read_text() == receipt and remote.writes == []
+    assert "only the merge freeze its driver set was removed" in capsys.readouterr().out
+    assert rel.main([VERSION, "--pause"]) == 0 and "(already)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("case, unmet", [
+    ("incident-older", "not provably the one 1.2.3's driver set"),
+    ("incident-text", "not provably the one 1.2.3's driver set"),
+    ("symlink", "not provably the one 1.2.3's driver set"),
+    ("pr", "has a release PR and no hold of its own"),
+    ("branch", "release branch exists or is unknown"),
+    ("tag", "absent release tag and GitHub release"),
+    ("pypi", "absent from PyPI"),
+    ("offline", "cannot prove the version is absent from PyPI"),
+])
+def test_pause_keeps_a_freeze_that_is_not_provably_the_stopped_drivers(stopped_driver, capsys, tmp_path, case, unmet):
+    rel, remote, sentinel = stopped_driver
+    if case == "incident-older":
+        old = rel.paths()[1].stat().st_mtime_ns - 10**9
+        os.utime(sentinel, ns=(old, old))
+    elif case == "incident-text":
+        sentinel.write_text("incident: main is broken")
+    elif case == "symlink":
+        sentinel.unlink()
+        (tmp_path / "elsewhere").touch()
+        sentinel.symlink_to(tmp_path / "elsewhere")
+    elif case == "pr":
+        remote.prs = [{"number": 794, "state": "OPEN", "headRefName": f"release/v{VERSION}", "isDraft": False}]
+    elif case == "branch":
+        remote.branch = {"name": f"release/v{VERSION}"}
+    elif case == "tag":
+        remote.tag = {"name": f"v{VERSION}"}
+    elif case == "pypi":
+        remote.pypi = 200
+    else:
+        remote.pypi = urllib.error.URLError("offline")
+    assert rel.main([VERSION, "--pause"]) == 1
+    assert unmet in capsys.readouterr().err and (sentinel.exists() or sentinel.is_symlink()) and remote.writes == []
+
+
+def test_pause_of_a_stopped_driver_never_removes_a_sentinel_swapped_during_the_proof(stopped_driver, monkeypatch, capsys):
+    rel, remote, sentinel = stopped_driver
+
+    def raced(*args):
+        sentinel.unlink()
+        sentinel.write_text("incident")
+        return remote.gh(*args)
+
+    monkeypatch.setattr(rel.hzlib, "gh", raced)
+    assert rel.main([VERSION, "--pause"]) == 1
+    assert sentinel.read_text() == "incident" and "changed while pausing" in capsys.readouterr().err
