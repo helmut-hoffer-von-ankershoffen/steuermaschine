@@ -69,8 +69,18 @@ def release_pr_open() -> str:
     return f"release PR #{hit.get('number')} is open" if hit else ""
 
 
+def tooling(repo: str) -> bool:
+    """The repositories of the tools themselves: nothing in them reaches Core's main or a Core release."""
+    return repo.lower() in {hzlib.SM.lower(), f"{hzlib.OWNER}/heinzel-management".lower()}
+
+
 def freeze_without_candidate(repo: str) -> str:
-    """One hold policy for queued arms and direct merges outside the queue."""
+    """One hold policy for queued arms and direct merges outside the queue. A Core merge freeze (a release's hold or
+    the incident sentinel) protects Core's main and what a release is built from: Core and its plugins. The tools'
+    own repositories merge through it (owner 2026-12-08: a fix of the release tool could not land during the release
+    it was needed for); the follower still swaps the installed tool only outside a Core release window."""
+    if tooling(repo):
+        return ""
     if hzlib.merge_frozen():
         return "merge freeze is on"
     return release_pr_open() if repo.lower() == hzlib.CORE.lower() else ""
