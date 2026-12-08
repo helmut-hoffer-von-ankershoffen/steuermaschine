@@ -68,6 +68,17 @@ def check_probe(ctx: Ctx) -> str | None:
     return f"`sm check` is green for {ctx.subject.key[:12]}" + (f"; {note}" if note else "")
 
 
+def not_ready(lines: list[str]) -> str:
+    """The refusal of a failed `sm check`, in full: the first line names the checks that failed (it becomes the phase),
+    the lines below are every failure with its fix, as the check printed them. The passed checks are left out; nothing
+    is cut (a cut text hid the one finding behind the passes, and the check had to run again to read it)."""
+    shown = [line.rstrip() for line in lines if line.strip()]
+    names = [line.strip().removeprefix("[FAIL] ").split(":")[0] for line in shown if line.strip().startswith("[FAIL]")]
+    verdict = next((i for i, line in enumerate(shown) if line.startswith("NOT READY")), None)
+    detail = shown[verdict + 1:] if verdict is not None and shown[verdict + 1:] else [line for line in shown if "[PASS]" not in line]
+    return "\n".join([f"NOT READY: {', '.join(names) or 'the check'} failed", *detail])
+
+
 def check(ctx: Ctx) -> str:
     wt = ctx.subject.facts["worktree"]
     try:
@@ -77,8 +88,7 @@ def check(ctx: Ctx) -> str:
             raise
         report = run("check", worktree=Path(wt), extended=True)  # the same checks with more time, not another stop
     if getattr(report, "exit_code", 0):
-        failed = "; ".join(line.strip() for line in report.render() if line.strip())[:500]
-        raise Refuse(f"NOT READY: {failed}", f"fix all of it in one commit, then: sm head admit {wt}")
+        raise Refuse(not_ready(report.render()), f"fix all of it in one commit, then: sm head admit {wt}")
     later = getattr(report, "ci_must_run", None)
     return f"READY at {ctx.subject.key[:12]}" + (f"; deferred to CI: {', '.join(later)}" if later else "")
 
