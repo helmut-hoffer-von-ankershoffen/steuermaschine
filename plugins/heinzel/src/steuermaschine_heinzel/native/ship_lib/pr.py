@@ -141,10 +141,10 @@ def unqueued_authorization(repo: str, head: str) -> str:
     merge, which reads only an independent review of the head. Silently dropping the authorization left a flagged PR
     waiting with no word (steuermaschine #138, 2026-12-08)."""
     word = next((w for w, r in hzlib.QUEUE_ONLY.items() if r.lower() == repo.lower()), "")
-    by_hand = f', or the operator queues it by hand: sm queue add {word} N --expected-head {head} --authorize-guard "REASON"' if word else ""
-    return (f"{repo} has no merge queue: `sm ship` cannot pass --authorize-guard to the merge of its PR; nothing was pushed or opened. "
-            f"Ship without --authorize-guard; a PR the diff guard flags then needs an independent review "
-            f"(sm review dispatch N -R {repo} --live){by_hand}")
+    start = f"{repo} has no merge queue: `sm ship` cannot pass --authorize-guard to the merge of its PR; nothing was pushed or opened. Ship without --authorize-guard; "
+    if word and not hzlib.requires_independent_review(repo):  # no review rule here: only the operator's queue entry clears a flag
+        return start + f'for a PR the diff guard flags the operator then queues it by hand: sm queue add {word} N --expected-head {head} --authorize-guard "REASON"'
+    return start + f"a PR the diff guard flags then needs an independent review (sm review dispatch N -R {repo} --live)"
 
 
 def guard_only(key: str, lines: list[str], say: Callable[[str], None], record: Callable[[str], None]) -> Done:
