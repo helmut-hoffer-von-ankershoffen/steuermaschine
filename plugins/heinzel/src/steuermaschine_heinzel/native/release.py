@@ -276,6 +276,8 @@ def release_resume(
     done = outcome(module, action, version, code, lines, errors)
     if exact and done.finished and not done.accepted:
         release_stages.close_window(version)
+    if action == "pause" and code == 0:  # paused: nothing is in flight, and only a newer sm may be able to resume it
+        release_stages.close_window(version)
     if live and done.exit == 0 and done.finished and done.accepted:
         proof = mini.update(world(), done.version)
         done.live, done.exit = proof.render(), proof.exit_code

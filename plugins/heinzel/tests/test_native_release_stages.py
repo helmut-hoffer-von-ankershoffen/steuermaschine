@@ -124,6 +124,16 @@ def test_the_driver_holds_the_window_from_an_unfinished_resume_to_live_ok(monkey
     done.accepted = False
     release.release_resume("0.9.56", **options, live=False)
     assert seen == ["close 0.9.56"]  # finished without an acceptance: no LIVE-OK will come
+    seen.clear()
+    receipts["finished"], done.finished = False, False
+    paused = {"pause": True}
+    monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: before_actions() or (0 if paused["pause"] else 1, [], []))
+    release.release_resume("0.9.56", **(options | paused), live=False)
+    assert seen == ["close 0.9.56"]  # paused: the follower may swap the tool, a resume opens the window again
+    seen.clear()
+    paused["pause"] = False
+    release.release_resume("0.9.56", **(options | {"pause": True}), live=False)
+    assert seen == []  # a refused pause keeps the window
 
 
 def test_a_corrupt_window_file_is_rewritten_and_never_stops_a_resume(tmp_path):
