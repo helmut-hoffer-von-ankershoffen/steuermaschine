@@ -1395,7 +1395,7 @@ def rerun_failed_candidate(tag: str, number: int) -> bool:
     again = attempt > 1 or before is not None
     if again and not override_on("first-attempt"):
         hzlib.say(f"candidate run {run['id']} failed at attempt {attempt} and a rerun already happened"
-                  + (f" (sm asked for it at {before.get('at')})" if before else "") + ": sm does not rerun it again. Read every failure; "
+                  + (f" (requested at {before.get('at')})" if before else "") + ": it is not rerun again. Read every failure; "
                   f"then fix forward and `sm release resume {tag.removeprefix('v')} --recut --reason TEXT`, or, for an "
                   "infrastructure-only failure, one more rerun: --override first-attempt --reason TEXT")
         return False
@@ -3822,13 +3822,13 @@ def capacity_guidance(version: str, mode: str, args: Any) -> str:
     found = ""
     if not run:
         try:
-            pr = release_pr(f"v{version}")
-            head = (hzlib.ghj("pr", "view", str(pr["number"]), "-R", CORE, "--json", "headRefOid", default={}) or {}).get("headRefOid") if pr else None
+            number = (release_pr(f"v{version}") or {}).get("number")
+            head = (hzlib.ghj("pr", "view", str(number), "-R", CORE, "--json", "headRefOid", default={}) or {}).get("headRefOid") if number else None
             rows = ((hzlib.ghj("api", f"repos/{CORE}/actions/workflows/{core_facts.ci_file()}/runs?head_sha={head}&event=pull_request",
                                default={}) or {}).get("workflow_runs") or []) if head else []
             if len(rows) == 1 and type(rows[0].get("id")) is int:
                 run = rows[0]["id"]
-                found = f"release PR #{pr['number']} at {head[:12]}, attempt {rows[0].get('run_attempt')}, {rows[0].get('status')}/{rows[0].get('conclusion')}"
+                found = f"release PR #{number} at {str(head)[:12]}, attempt {rows[0].get('run_attempt')}, {rows[0].get('status')}/{rows[0].get('conclusion')}"
         except Exception:  # noqa: BLE001 - guidance only: an unreadable run is named as unknown
             run = None
     lines = [f"candidate capacity {mode} needs these exact identities; for {version} they are now:",

@@ -19,8 +19,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field
-
 from steuermaschine import USAGE
 from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
@@ -181,7 +179,7 @@ class Added(Model):
     command: list[str] = []
     comment: str = ""
     ask_row: str = ""
-    note: str = Field("", description="What --owner could not do beside the bead (the bead itself exists).")
+    note: str = ""  # what --owner could not do beside the bead (the bead itself exists)
 
     def render(self) -> list[str]:
         if self.dry_run:
