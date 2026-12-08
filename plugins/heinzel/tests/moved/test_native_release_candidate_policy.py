@@ -198,6 +198,48 @@ def test_several_job_waiver_refuses_a_partial_match(waiver, classify, match):
         policy.waived_view(_world(**TWO), HEAD, waiver, classify, aggregate="CI OK", runs=RUNS)
 
 
+def _pr_world(monkeypatch, verify):
+    def ghj(*args, **kwargs):
+        if args[1].endswith("pulls/17"):
+            return {"head": {"sha": HEAD}}
+        if args[1].endswith("commits/" + HEAD):
+            return {"commit": {"tree": {"sha": TREE}}}
+        raise AssertionError(args)
+    monkeypatch.setattr(policy.hzlib, "ghj", ghj)
+    monkeypatch.setattr(release_candidate, "discover", lambda get, head, policy: 99)
+    monkeypatch.setattr(release_candidate, "verify", verify)
+
+
+def test_a_recorded_waiver_is_not_read_when_the_latest_attempt_is_green_by_itself(monkeypatch):
+    """0.9.77: the waiver was recorded at attempt 2, the run went green at attempt 3 and every resume refused it."""
+    _pr_world(monkeypatch, lambda get, download, expected, pins: {"run_id": 99, "run_attempt": 3, "head": HEAD})
+    monkeypatch.setattr(policy, "waived_view", lambda *a, **kw: pytest.fail("the waiver was read for a green candidate"))
+    assert policy.verify_pr(17, WAIVER) == {"run_id": 99, "run_attempt": 3, "head": HEAD}  # no owner_waiver record
+
+
+def test_a_recorded_waiver_still_decides_a_candidate_that_is_not_green_by_itself(monkeypatch):
+    seen = []
+
+    def verify(get, download, expected, pins):
+        seen.append(get)
+        if len(seen) == 1:
+            raise release_candidate.CandidateError("attempt 1 failed")
+        return {"run_id": 99, "run_attempt": 1, "head": HEAD}
+    _pr_world(monkeypatch, verify)
+    record = {"job": JOB, "bead": "0bb", "run_id": 99}
+    monkeypatch.setattr(policy, "waived_view", lambda get, head, waiver, classify, **kw: (get, record))
+    assert policy.verify_pr(17, WAIVER)["owner_waiver"] == record and len(seen) == 2
+
+
+def test_a_waiver_the_live_evidence_refuses_still_refuses(monkeypatch):
+    def verify(get, download, expected, pins):
+        raise release_candidate.CandidateError("attempt 1 failed")
+    _pr_world(monkeypatch, verify)
+    monkeypatch.setattr(policy, "waived_view", lambda *a, **kw: policy._require(False, "the run must be at exactly attempt 2"))
+    with pytest.raises(release_candidate.CandidateError, match="owner waiver refused: the run must be at exactly attempt 2"):
+        policy.verify_pr(17, WAIVER)
+
+
 def test_a_rerun_candidate_is_found_without_a_waiver():
     assert release_candidate.discover(_world(), HEAD, kit.policy()) == 99
 
