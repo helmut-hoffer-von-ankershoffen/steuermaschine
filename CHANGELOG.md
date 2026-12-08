@@ -40,6 +40,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- A successful `sm release resume VERSION --pause` closes the Core release window, so the follower can swap to a newer
+  sm while a release is paused (the swap waited on a release that only the newer sm could pause).
 - `sm release resume VERSION --pause` lifts the merge freeze of a default-path driver that stopped before its release
   PR: it had no hold identity, so the pause refused and nothing else could lift the freeze. Only an empty sentinel
   newer than the receipt is removed, after the tag, branch, PR and PyPI are proven absent; `sm queue why` names it.
