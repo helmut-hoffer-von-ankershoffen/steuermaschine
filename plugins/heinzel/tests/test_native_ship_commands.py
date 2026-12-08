@@ -910,8 +910,14 @@ def test_a_guard_authorization_for_a_repository_without_a_queue_is_refused_befor
     gh.on("remote get-url origin", f"git@github.com:{sm}.git\n")
     for live in ([], ["--live"]):
         out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--authorize-guard", "fixture text", *live])
-        assert out.exit_code == 2 and "--authorize-guard does not reach the merge" in out.stderr and f"sm review dispatch N -R {sm} --live" in out.stderr, out
+        assert out.exit_code == 2 and "cannot pass --authorize-guard" in out.stderr and "sm review dispatch" not in out.stderr, out
+        assert f"sm queue add sm N --expected-head {HEAD} --authorize-guard" in out.stderr
     assert not any("pr create" in line or "push" in line for line in gh.lines()) and not rt.providers.store.load("direct-merge", "pending")
+    from steuermaschine_heinzel.native.ship_lib import pr as ship_pr
+    from steuermaschine_heinzel.native.ship_lib import repos
+
+    records = repos.UNQUEUED[1]  # a review rule, no queue word: the review is the route
+    assert f"sm review dispatch N -R {records} --live" in ship_pr.unqueued_authorization(records, HEAD) and "queue add" not in ship_pr.unqueued_authorization(records, HEAD)
 
 
 def test_head_pr_refuses_another_agents_branch_naming_the_owner_and_nothing_is_published(rt, gh, worktree, monkeypatch, tmp_path):
