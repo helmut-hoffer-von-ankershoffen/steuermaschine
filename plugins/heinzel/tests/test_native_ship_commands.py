@@ -910,7 +910,8 @@ def test_a_guard_authorization_for_a_repository_without_a_queue_is_refused_befor
     gh.on("remote get-url origin", f"git@github.com:{sm}.git\n")
     for live in ([], ["--live"]):
         out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--authorize-guard", "fixture text", *live])
-        assert out.exit_code == 2 and "--authorize-guard does not reach the merge" in out.stderr and f"sm review dispatch N -R {sm} --live" in out.stderr, out
+        assert out.exit_code == 2 and "cannot pass --authorize-guard" in out.stderr and f"sm review dispatch N -R {sm} --live" in out.stderr, out
+        assert f"sm queue add sm N --expected-head {HEAD} --authorize-guard" in out.stderr
     assert not any("pr create" in line or "push" in line for line in gh.lines()) and not rt.providers.store.load("direct-merge", "pending")
 
 

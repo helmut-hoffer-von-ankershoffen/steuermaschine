@@ -136,13 +136,15 @@ def resume_existing_pr(forge: Any, repo: str, branch: str, pending: dict[str, An
     return PullRequestDraft(state="exists", pr=PullRequest(state="open", number=number, url=str(pending.get("url") or "")))
 
 
-def unqueued_authorization(repo: str) -> str:
+def unqueued_authorization(repo: str, head: str) -> str:
     """Why --authorize-guard is refused for a repository without a merge queue: its PR is merged by the tick's direct
     merge, which reads only an independent review of the head. Silently dropping the authorization left a flagged PR
     waiting with no word (steuermaschine #138, 2026-12-08)."""
-    return (f"{repo} has no merge queue: --authorize-guard does not reach the merge of its PR; nothing was pushed or opened. "
+    word = next((w for w, r in hzlib.QUEUE_ONLY.items() if r.lower() == repo.lower()), "")
+    by_hand = f', or the operator queues it by hand: sm queue add {word} N --expected-head {head} --authorize-guard "REASON"' if word else ""
+    return (f"{repo} has no merge queue: `sm ship` cannot pass --authorize-guard to the merge of its PR; nothing was pushed or opened. "
             f"Ship without --authorize-guard; a PR the diff guard flags then needs an independent review "
-            f"(sm review dispatch N -R {repo} --live); the operator's authorization is for Core's queue only")
+            f"(sm review dispatch N -R {repo} --live){by_hand}")
 
 
 def guard_only(key: str, lines: list[str], say: Callable[[str], None], record: Callable[[str], None]) -> Done:
@@ -211,7 +213,7 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 except ValueError as error:
                     raise Stop(2, f"{error}; nothing was pushed or opened") from None
             elif authorize is not None:
-                raise Stop(2, unqueued_authorization(repo))
+                raise Stop(2, unqueued_authorization(repo, head))
             if body_file is None:
                 body = f"Bead {bead}.\n"
             else:
