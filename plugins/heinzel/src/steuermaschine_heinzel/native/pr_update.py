@@ -22,6 +22,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
+from steuermaschine.protocols import Result
 
 from .queue_lib import hzlib
 
@@ -46,7 +47,7 @@ class PrUpdated(Model):
         head = f"{self.repo}#{self.number} {self.branch} in {self.worktree}"
         if not self.merged:
             return [f"{head}: {self.note or 'already contains origin/main; nothing to do'}"]
-        return [f"{head}: merged origin/main as {self.after[:8]} ({SUBJECT}) on {self.before[:8]}",
+        return [f"{head}: merged origin/main as {self.after[:8]} ({SUBJECT}) on {self.before[:8]}" + (f" ({self.note})" if self.pushed and self.note else ""),
                 f"pushed {self.after[:8]} to origin/{self.branch}" if self.pushed else (self.note or "not pushed")]
 
 
@@ -134,16 +135,20 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
         raise Refuse(f"{where} has uncommitted changes; commit them on {branch} first", f"git -C {where} status", code=1)
     need(git("fetch", "--quiet", "origin", "main", branch, timeout=300), "cannot fetch origin")
     local = need(git("rev-parse", "HEAD"), "cannot read the local head")
+    resumed = False
     if local != head:
         if not git("merge-base", "--is-ancestor", local, head).rc:
             need(git("merge", "--ff-only", "--quiet", head), f"cannot fast-forward to the PR head {head[:8]}")
+        elif own_merges(git, head, local):
+            resumed = True  # an earlier run merged and was stopped before or during the push: nothing is merged twice
         else:
             raise Refuse(f"the local {branch} ({local[:8]}) has commits the PR head {head[:8]} does not; push or drop them first",
                          f"git -C {where} log {head[:8]}..HEAD", code=1)
-    if not git("merge-base", "--is-ancestor", "origin/main", "HEAD").rc:
+    current = not git("merge-base", "--is-ancestor", "origin/main", "HEAD").rc
+    if current and not resumed:
         out.after, out.note = head, "already contains origin/main; nothing to do"
         return out
-    merged = git("merge", "--no-ff", "-m", SUBJECT, "origin/main", timeout=300)
+    merged = Result(0, "", "") if current else git("merge", "--no-ff", "-m", SUBJECT, "origin/main", timeout=300)
     if merged.rc:
         conflicts = git("diff", "--name-only", "--diff-filter=U").out.split()
         git("merge", "--abort")
@@ -153,6 +158,8 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
                      + "; nothing was pushed and the worktree is back at the PR head",
                      f"resolve it in {where}: git merge origin/main, commit as `{SUBJECT}`, then git push", code=1)
     out.merged, out.after = True, need(git("rev-parse", "HEAD"), "cannot read the merge commit")
+    if resumed:
+        out.note = "resumed: the merge commit of an interrupted run"
     if not push:
         out.note = f"not pushed (--no-push); push it with: git -C {where} push origin HEAD:refs/heads/{branch}"
         return out
@@ -160,10 +167,26 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
 
     pushed = run([*deps.gate(), "git", "-C", str(where), "push", "origin", f"HEAD:refs/heads/{branch}"], timeout=3600)
     if pushed.rc:
-        raise Refuse(f"the push of {out.after[:8]} to origin/{branch} was refused: {(pushed.err or pushed.out).strip()[-300:]}; "
-                     "the merge commit stays in the worktree", f"fix the cause, then: git -C {where} push origin HEAD:refs/heads/{branch}", code=1)
+        raise Refuse(f"the push of {out.after[:8]} to origin/{branch} was refused or timed out: {(pushed.err or pushed.out).strip()[-300:]}; "
+                     "the merge commit stays in the worktree",
+                     f"fix the cause, then run sm pr update {number} again: it pushes this merge commit and merges nothing twice", code=1)
     out.pushed = True
     return out
+
+
+def own_merges(git: Any, head: str, local: str) -> bool:
+    """LOCAL is the PR head plus nothing but merges of origin/main this command made (subject SUBJECT, the second parent on
+    origin/main): what an interrupted run leaves behind. A commit of any other kind is never pushed from here."""
+    listed = git("log", "--first-parent", "--format=%P%x09%s", f"{head}..{local}")
+    rows = [line.split("\t", 1) for line in str(listed.out).splitlines() if line.strip()]
+    if listed.rc or not rows or git("merge-base", "--is-ancestor", head, local).rc:
+        return False
+    for parents, subject in ([*row, ""][:2] for row in rows):
+        other = parents.split()
+        if len(other) != 2 or subject != SUBJECT or git("merge-base", "--is-ancestor", other[1], "origin/main").rc:
+            return False
+    own = git("rev-list", "--count", f"{head}..{local}", "^origin/main")  # every commit beyond the head that main does not have
+    return not own.rc and str(own.out).strip() == str(len(rows))
 
 
 @native("pr update", writes=True, help=H(
@@ -173,7 +196,8 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     "push hooks; with --no-push only the local commit. A new worktree beside the main clone when none has the branch.",
     "sm pr update 109 --repo sm", "sm queue add (the head moved: queue the new head), or sm why 109",
     "--repo: a short word (core, plugins, acme, sf, sm) or OWNER/NAME; default Core. Never forces, rebases or skips a hook;\n"
-    "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone."))
+    "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone. Stopped after\n"
+    "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds."))
 def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pull request number."),
               repo: str | None = typer.Option(None, "--repo", metavar="REPO", help="The repository: core, plugins, acme, sf, sm or OWNER/NAME (default: Core)."),
               worktree: str | None = typer.Option(None, "--worktree", metavar="PATH", help="The worktree with the PR's branch checked out; default: found or added beside the main clone."),

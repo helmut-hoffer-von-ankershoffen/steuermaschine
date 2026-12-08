@@ -97,6 +97,21 @@ def test_a_hosted_tail_that_failed_without_a_verdict_stops_and_dispatches_nothin
     assert "finished" not in json.loads(rel.tail_receipt("1.2.4").read_text())
 
 
+def test_replacing_an_acceptance_run_is_refused_with_the_way_to_run_the_tail_again(rel, home, monkeypatch):
+    """0.9.75: `sm release resume X --replace-acceptance-run RUN --replace-reason R` had no visible effect: with the hosted
+    tail the driver has no acceptance run, so the option was dropped without a word."""
+    tail = Tail(conclusion="failure", marker={})
+    drive(rel, monkeypatch, tail)
+    again = "gh workflow run release-tail.yml -R helmut-hoffer-von-ankershoffen/heinzel --ref main -f version=1.2.4, then sm release resume 1.2.4"
+    with pytest.raises(rel.Stop) as stopped:
+        rel.release_core("1.2.4", "", 1, False, candidate_gate=True, replace_run=47844955408, replace_reason="infra only")
+    assert "--replace-acceptance-run 47844955408 does not apply to v1.2.4" in str(stopped.value) and again in str(stopped.value)
+    assert "up to 3 runs per version" in str(stopped.value) and not any(call[:2] == ("workflow", "run") for call in tail.calls)
+    with pytest.raises(rel.Stop) as stopped:  # the tail that ended without a verdict names the same command
+        rel.release_core("1.2.4", "", 1, False, candidate_gate=True)
+    assert "without a verdict" in str(stopped.value) and again in str(stopped.value)
+
+
 def test_an_unreadable_answer_stops_before_any_dispatch(rel, home, monkeypatch):
     tail = Tail()
     drive(rel, monkeypatch, tail)

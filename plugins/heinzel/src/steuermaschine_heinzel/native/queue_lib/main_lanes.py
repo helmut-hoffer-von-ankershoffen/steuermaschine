@@ -30,8 +30,10 @@ def split_runs(rows: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 def is_split_push(jobs: list[dict] | None) -> bool:
-    """True when a push run's jobs include the lane dispatcher: its macOS cells run in the lane, not in this run."""
-    return any(isinstance(j, dict) and j.get("name") == DISPATCH_JOB for j in jobs or [])
+    """True when a push run's lane dispatcher ran: its macOS cells run in the lane, not in this run. A dispatched full
+    run (lane all) lists the dispatcher too, skipped, and runs its macOS cells itself: it is no split run, so a full
+    pass of it needs every macOS cell and no lane run beside it."""
+    return any(isinstance(j, dict) and j.get("name") == DISPATCH_JOB and j.get("conclusion") != "skipped" for j in jobs or [])
 
 
 def is_macos_cell(name: str) -> bool:

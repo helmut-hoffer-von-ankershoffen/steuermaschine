@@ -77,6 +77,37 @@ def test_local_commits_the_pr_lacks_are_refused(rt, git):  # noqa: F811
     assert out.exit_code == 1 and "has commits the PR head" in out.stderr and not any("push" in c for c in git.calls)
 
 
+@pytest.mark.parametrize("main_moved", [False, True])
+def test_a_run_stopped_before_the_push_is_resumed_and_merges_nothing_twice(rt, git, main_moved):  # noqa: F811
+    """0.9.76 (PR 1097, 1090): the command timed out under load after the local merge; the next run refused the local
+    commit and the merge had to be pushed by hand."""
+    main = "d" * 40
+    git.on("rev-parse HEAD", MERGE + "\n").on(f"merge-base --is-ancestor {MERGE} {HEAD}", Result(1, "", ""))
+    git.on(f"log --first-parent --format=%P%x09%s {HEAD}..{MERGE}", f"{HEAD} {main}\tchore: merge origin/main\n")
+    git.on(f"rev-list --count {HEAD}..{MERGE} ^origin/main", "1\n")
+    git.on(f"merge-base --is-ancestor {HEAD} {MERGE}", "").on(f"merge-base --is-ancestor {main} origin/main", "")
+    git.on("merge-base --is-ancestor origin/main HEAD", Result(1, "", "") if main_moved else "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0, out
+    assert any("merge" in c and "--no-ff" in c for c in git.calls) is main_moved  # only a main that moved since is merged again
+    assert any(c[-3:] == ["push", "origin", "HEAD:refs/heads/fix/x"] for c in git.calls) and "pushed" in out.stdout and "resumed" in out.stdout
+
+
+@pytest.mark.parametrize(("log", "count", "second_on_main"), [
+    (f"{HEAD} {'d' * 40}\tfeat: my own work\n", "1\n", True),  # not this command's subject
+    (f"{HEAD}\tchore: merge origin/main\n", "1\n", True),  # not a merge
+    (f"{HEAD} {'d' * 40}\tchore: merge origin/main\n", "2\n", True),  # a commit of its own came in through the merge
+    (f"{HEAD} {'d' * 40}\tchore: merge origin/main\n", "1\n", False),  # merged something that is not on main
+])
+def test_only_its_own_merge_of_main_is_resumed(rt, git, log, count, second_on_main):  # noqa: F811
+    git.on("rev-parse HEAD", MERGE + "\n").on(f"merge-base --is-ancestor {MERGE} {HEAD}", Result(1, "", ""))
+    git.on(f"log --first-parent --format=%P%x09%s {HEAD}..{MERGE}", log).on(f"rev-list --count {HEAD}..{MERGE} ^origin/main", count)
+    git.on(f"merge-base --is-ancestor {'d' * 40} origin/main", "" if second_on_main else Result(1, "", ""))
+    git.on(f"merge-base --is-ancestor {HEAD} {MERGE}", "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "has commits the PR head" in out.stderr and not any("push" in c for c in git.calls)
+
+
 def test_an_unknown_repository_word_is_a_usage_error(rt):  # noqa: F811
     assert invoke(rt, ["pr", "update", "109", "--repo", "nope"]).exit_code == 2
 
@@ -154,6 +185,7 @@ def test_a_refused_push_keeps_the_commit_and_says_so(rt, git):  # noqa: F811
     git.on("push origin HEAD:refs/heads/fix/x", Result(1, "", "pre-push: private term"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 1 and "was refused" in out.stderr and "private term" in out.stderr
+    assert "sm pr update 109 again" in out.stderr  # the next run pushes this merge commit
 
 
 def test_a_merge_a_hook_refuses_without_conflicts_is_aborted(rt, git):  # noqa: F811

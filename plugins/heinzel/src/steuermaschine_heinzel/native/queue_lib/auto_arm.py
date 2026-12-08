@@ -117,6 +117,27 @@ def green_checks(info: dict[str, Any], repo: str) -> bool:
                                 and (c.get("status") or "COMPLETED").upper() == "COMPLETED" for c in rollup)
 
 
+LANES = (("reviewed_progress_main", "--reviewed-progress-main", "--progress-head"), ("diagnostics_main", "--diagnostics-main", "--diagnostic-head"),
+         ("safety_fix_main", "--safety-fix-main", "--safety-head"), ("mitigation_main", "--mitigation-main", "--mitigation-head"))
+
+
+def authorize_command(item: dict[str, Any]) -> str:
+    """The `sm queue add` that authorizes ITEM's guard and keeps how it was queued: a later add replaces the entry, so
+    the bare --expected-head form would drop --fixes-main or the main-failure lane (and its hold on a red main)."""
+    head, number = item.get("reviewed_head") or item.get("guarded_head"), item["pr"]
+    words = [f"sm queue add {number}"]
+    lane = next(((flag, option) for field, flag, option in LANES if item.get(field)), None)
+    if lane:
+        words += [f'{lane[0]} "PURPOSE"', f"{lane[1]} {head}", '--reviewed "REVIEW"']
+        if item.get("mitigation_main"):
+            words.append('--mitigation-evidence "EVIDENCE"')
+    elif item.get("fixes_main"):
+        words += ["--fixes-main"] + (['--reviewed "REVIEW"', f"--reviewed-head {head}"] if item.get("reviewed_head") else [f"--expected-head {head}"])
+    else:
+        words.append(f"--expected-head {head}")
+    return " ".join([*words, '--authorize-guard "REASON"'])
+
+
 def clearing_command(q: Any, item: dict[str, Any]) -> str:
     """The one command that clears what holds the green ITEM, from the reason the queue recorded."""
     detail, number = str(item.get("detail") or ""), item["pr"]
@@ -125,9 +146,7 @@ def clearing_command(q: Any, item: dict[str, Any]) -> str:
         return (f"drop the full PR execution input change from #{number}, then sm ship {number} --live "
                 "(a reviewed full-PR record is the maintainer's decision)")
     if "changed protected paths" in detail:
-        head = item.get("reviewed_head") or item.get("guarded_head")
-        return (f'sm queue add {number} --expected-head {head} --authorize-guard "REASON" '
-                "(an operator decision: read the protected diff first)")
+        return f'{authorize_command(item)} (an operator decision: read the protected diff first)'
     if "against main" in detail:
         return f"sm pr update {number}, then sm ship {number} --live"
     if detail == HELD:
@@ -369,6 +388,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                 q.update(item["key"], detail=f"not armed: {reason}")
                 q.log(f"{item['key']}: not armed: {reason}")
         else:
+            main_plan.register_review(item["pr"])  # a missing protected verdict becomes recordable: `sm review verdict` knows the digest
             q.stuck_or_merged(item, "needs work", reason)
         return
     if item["repo"] == hzlib.CORE:

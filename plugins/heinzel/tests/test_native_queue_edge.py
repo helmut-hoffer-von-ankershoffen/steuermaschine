@@ -57,17 +57,24 @@ def test_a_cross_tool_load_returns_a_fresh_moved_module_and_an_unmoved_tool_rais
 
 
 def test_note_appends_the_line_the_note_tool_wrote(tmp_path):
+    """0.9.76: one line per queue event went into the tracking document until the doc lint's size limit turned red.
+    The line goes to the log file of the day, where `sm note` writes; the tracking document is never touched."""
+    log = tmp_path / "records" / "research" / "log" / f"{time.strftime('%Y-%m-%d')}.md"
+    assert edge.notes_file() == log and not log.parent.exists()
     assert edge.note("  queue:   batch:\n 801  ") is True and edge.note("") is False
-    lines = (tmp_path / "records" / "AGENTS.md").read_text().splitlines()
-    assert lines[0] == "## 9. Log" and len(lines) == 2
-    assert re.fullmatch(r"- \d\d-\d\d \d\d:\d\d queue: batch: 801", lines[1]) and lines[1][2:13] == time.strftime("%m-%d %H:%M")
+    lines = log.read_text().splitlines()
+    assert len(lines) == 1
+    assert re.fullmatch(r"- \d\d-\d\d \d\d:\d\d queue: batch: 801", lines[0]) and lines[0][2:13] == time.strftime("%m-%d %H:%M")
     assert (statedir.root() / "note.lock").exists()
+    log.write_text(log.read_text() + "a line without its newline")
     hzlib.note("second")
-    assert (tmp_path / "records" / "AGENTS.md").read_text().endswith(" second\n")
+    assert log.read_text().endswith("a line without its newline\n" + log.read_text().splitlines()[-1] + "\n") and log.read_text().endswith(" second\n")
+    assert (tmp_path / "records" / "AGENTS.md").read_text() == "## 9. Log\n"
 
 
 def test_a_note_that_cannot_be_written_never_fails_the_caller(tmp_path):
-    edge.configure(tmp_path / "missing" / "deeper")
+    (tmp_path / "a-file").write_text("not a directory")
+    edge.configure(tmp_path / "a-file" / "deeper")  # the log folder cannot be made under a file
     assert edge.note("x") is False
 
 

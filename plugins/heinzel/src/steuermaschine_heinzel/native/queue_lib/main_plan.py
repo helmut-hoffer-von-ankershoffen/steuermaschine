@@ -118,7 +118,23 @@ def required_checks() -> set[str] | None:
     return found or None
 
 
-def _verdict(head: str, blobs: dict[str, str], scope: str) -> str:
+_unreviewed: dict[str, str] = {}  # PR -> the protected digest its last `gap` refused for lack of any verdict
+RECORD = "sm review verdict {digest} --approve --reviewer NAME --model M --head {head}"
+
+
+def register_review(pr: str) -> str:
+    """Make the protected digest the last `gap` of PR asked a verdict for reviewable, and return it ('' when none).
+    Without this `sm review verdict` answers that no run waits for the digest: with review optional, no ship step
+    registers it. The queue calls this when it records the refusal; the read-only `sm why` never does."""
+    digest = _unreviewed.get(str(pr), "")
+    if digest:
+        native = importlib.import_module("steuermaschine.native")
+        verdicts = importlib.import_module("steuermaschine.verdicts")
+        verdicts.register(native.runtime().providers.store, digest, "queue merge rule")
+    return digest
+
+
+def _verdict(head: str, blobs: dict[str, str], scope: str, pr: str = "") -> str:
     """'' when a different agent approved exactly the content of these protected files, else the refusal text."""
     from steuermaschine.engine import Refuse
 
@@ -130,9 +146,15 @@ def _verdict(head: str, blobs: dict[str, str], scope: str) -> str:
         verdicts = importlib.import_module("steuermaschine.verdicts")
         go = importlib.import_module("steuermaschine.go")
         store = native.runtime().providers.store
-        verdicts.require_independent(store, digest, go.run_states(store), f"sm review verdict {digest} --approve --reviewer NAME --model M --head {head}", head=head, scope=scope)
+        _unreviewed.pop(str(pr), None)
+        verdicts.require_independent(store, digest, go.run_states(store), RECORD.format(digest=digest, head=head), head=head, scope=scope)
     except Refuse as refused:
-        return f"{refused.message}: changed protected paths {', '.join(paths[:6])}"
+        way = ""
+        if refused.message.startswith("no verdict is recorded") and pr:
+            _unreviewed[str(pr)] = digest
+            way = (f"; a reviewer who is not the queue's agent records one with {RECORD.format(digest=digest, head=head)} "
+                   "(in the reviewer's own session, STEUERMASCHINE_AGENT=NAME; the queue registers the digest when it records this refusal)")
+        return f"{refused.message}: changed protected paths {', '.join(paths[:6])}{way}"
     except Exception as error:  # noqa: BLE001 - fail closed: no readable store, no verdict
         return f"cannot read the protected-review verdicts ({error}): changed protected paths {', '.join(paths[:6])}"
     return ""
@@ -243,8 +265,10 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
     except Exception as error:  # noqa: BLE001 - fail closed: every error is a named refusal
         return f"{PREFIX}: cannot check #{pr}: {error}"
     authorized = authorized_base == main and not hzlib.requires_independent_review(hzlib.CORE)
-    if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main))):
-        way = "" if hzlib.requires_independent_review(hzlib.CORE) else f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON"
+    if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main), str(pr))):
+        way = "" if hzlib.requires_independent_review(hzlib.CORE) else (
+            f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON "
+            "(a PR queued with --fixes-main or a main-failure lane keeps those options and adds --authorize-guard REASON: its lane head is the pin)")
         return f"{PREFIX}: #{pr} ({head[:8]}): {reason}{way}"
     _checked[str(pr)] = main
     return ""

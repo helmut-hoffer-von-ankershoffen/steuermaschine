@@ -443,3 +443,27 @@ def test_the_train_reads_main_again_right_before_the_merge(monkeypatch, tmp_path
     assert done is merges and bool(merged) is merges and not tips
     if not merges:
         assert detail.startswith(f"merge rule: main moved from {MAIN[:8]}")
+
+
+def test_the_queue_makes_the_digest_it_asks_a_verdict_for_reviewable(gap, monkeypatch):
+    """0.9.76: the queue demanded a verdict for a digest that `sm review verdict` refused ("no run is waiting ... no command
+    registered it"): with review optional no ship step registers it. The queue registers it when it records the refusal."""
+    from steuermaschine.testing import invoke
+
+    world = World(files=[".github/workflows/ci.yml"])
+    digest, _ = protected.record({".github/workflows/ci.yml": blob(".github/workflows/ci.yml")})
+    record = ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1", "--model", "m", "--head", HEAD]
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    reason = gap(world)
+    assert f"sm review verdict {digest} --approve --reviewer NAME --model M --head {HEAD}" in reason and "keeps those options" in reason
+    assert "cannot" not in reason and "required checks not green" not in reason  # a refusal, not a wait
+    refused = invoke(gap.rt, record)
+    assert refused.exit_code == 2 and "no run is waiting" in refused.stderr  # the read-only rule alone registers nothing (`sm why`)
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "coordinator")
+    with native(gap.rt):
+        assert main_plan.register_review("803") == digest and main_plan.register_review("804") == ""
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    assert invoke(gap.rt, record).exit_code == 0
+    assert gap(world) == ""
+    with native(gap.rt):
+        assert main_plan.register_review("803") == ""  # a rule that holds leaves nothing to register

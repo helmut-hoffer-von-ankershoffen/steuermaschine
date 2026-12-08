@@ -253,6 +253,22 @@ def probe_read() -> Held:
     return _writers_lock_held()
 
 
+@native("probe done", writes=True, help=H("Report the writers' lock.", "Use when testing.", "writes nothing really.", "sm probe done", "sm go"))
+def probe_done() -> Held:
+    from steuermaschine.native import writers_done
+
+    before = _writers_lock_held().held
+    assert before and writers_done() and not writers_done()  # the second call has nothing left to release
+    return _writers_lock_held()
+
+
+@native("probe idle", writes=False, help=H("Report the writers' lock.", "Use when testing.", "nothing (read-only).", "sm probe idle", "sm go"))
+def probe_idle() -> Held:
+    from steuermaschine.native import writers_done
+
+    return Held(held=writers_done())  # a reader holds no lock: nothing to release
+
+
 class Probes:
     name = "probes"
 
@@ -262,7 +278,7 @@ class Probes:
 
     @hookimpl
     def sm_native(self):
-        return [probe_write.__sm_native__, probe_read.__sm_native__]
+        return [probe_write.__sm_native__, probe_read.__sm_native__, probe_done.__sm_native__, probe_idle.__sm_native__]
 
 
 def test_a_native_write_command_holds_the_writers_lock_and_a_read_command_does_not():
@@ -271,3 +287,14 @@ def test_a_native_write_command_holds_the_writers_lock_and_a_read_command_does_n
     read = invoke(rt, ["--format", "json", "probe", "read"])
     assert wrote.exit_code == 0 and json.loads(wrote.stdout) == {"held": True}, wrote.stderr
     assert read.exit_code == 0 and json.loads(read.stdout) == {"held": False}, read.stderr
+
+
+def test_a_write_command_can_end_its_hold_on_the_writers_lock_before_it_only_reads():
+    """`sm status --write` held the lock for about 12 minutes of GitHub reads after its last write, and a promote waited."""
+    rt = stacked(Probes())
+    done = invoke(rt, ["--format", "json", "probe", "done"])
+    assert done.exit_code == 0 and json.loads(done.stdout) == {"held": False}, done.stderr
+    idle = invoke(rt, ["--format", "json", "probe", "idle"])
+    assert idle.exit_code == 0 and json.loads(idle.stdout) == {"held": False}, idle.stderr
+    again = invoke(rt, ["--format", "json", "probe", "write"])  # the next write run takes the lock as ever
+    assert again.exit_code == 0 and json.loads(again.stdout) == {"held": True}, again.stderr

@@ -135,11 +135,16 @@ def test_status_write_renders_the_state_section_and_caps_the_document(tmp_path, 
     doc.write_text("# Doc\n## 5. State\n" + "".join(f"### c{n}\n" + "x" * 200 + "\n" for n in range(5)) + "## 6. Work\nrules\n## 8. Log\n- 11-21 10:00 one\n")
     monkeypatch.setattr(alarm, "alarm_list", lambda check=False: alarm.Alarms(checked=False))
     monkeypatch.setattr(alarm, "owner_asks", lambda: ["one message"])
-    monkeypatch.setattr(hour, "build", lambda *a, **k: SimpleNamespace(render=lambda: ["facts"]))
+    import steuermaschine.native as core_native
+
+    order = []  # 0.9.76: the hourly facts read GitHub for 12 minutes under the writers' lock, after the last state write
+    monkeypatch.setattr(core_native, "writers_done", lambda: order.append("lock released: " + ("written" if status_mod.BEGIN in doc.read_text() else "unwritten")))
+    monkeypatch.setattr(hour, "build", lambda *a, **k: order.append("hourly facts") or SimpleNamespace(render=lambda: ["facts"]))
     rt = app_runtime(tmp_path, coord_document=str(doc), status_doc_cap_bytes=1400, coord_log_dir=str(tmp_path / "log"))
     with using(NativeRuntime(rt.providers, rt.settings, rt.project, commands=lambda: [])):
         lines = status_mod.write_document(False, status_mod.Status())
         again = status_mod.write_document(False, status_mod.Status())
+    assert order == ["lock released: written", "hourly facts"] * 2
     text = doc.read_text()
     assert text.count(status_mod.BEGIN) == 1 and text.index(status_mod.BEGIN) < text.index("## 6. Work") and "- one message" in text
     assert "### c2" in text and "### c3" not in text and lines[-1] == "facts" and again[-1] == "facts"
