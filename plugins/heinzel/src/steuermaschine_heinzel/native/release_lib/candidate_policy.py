@@ -82,7 +82,14 @@ def verify_pr(number: int, waiver: dict | None = None) -> dict:
 
     With an owner `waiver` ({"job", "bead", "owner_quote"}), the single waived job (and the aggregate it failed)
     may have failed on attempt 1 when the run is exactly at attempt 2 and that job passed there; see waived_view.
-    A rerun needs no waiver: the run's latest attempt is the evidence (owner 2026-12-02)."""
+    A rerun needs no waiver: the run's latest attempt is the evidence (owner 2026-12-02). So a recorded waiver is
+    read only when the candidate does not pass without it: a waiver widens the gate, it never narrows it (0.9.77: a
+    waiver recorded at attempt 2 refused the run that was green at attempt 3)."""
+    if waiver is not None:
+        try:
+            return verify_pr(number)
+        except release_candidate.CandidateError:
+            pass  # not green by itself: the waiver decides below, against live evidence
     get = _api
 
     def download(artifact_id: int) -> bytes:
