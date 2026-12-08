@@ -21,6 +21,7 @@ after this one check the same things and say so.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -103,6 +104,21 @@ def bead_of(rows: list[tuple[str, str]], branch: str) -> tuple[str, str]:
     return "", ""
 
 
+def open_pr(commands: Any, worktree: str, branch: str) -> tuple[int, str]:
+    """(number, title) of the one open pull request of BRANCH in the worktree's repository; (0, "") when there is none
+    or it cannot be read (the PR step reads it again and decides)."""
+    if not branch or branch in NOT_WORK:
+        return 0, ""
+    done = commands.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,title", "-L", "2"], cwd=worktree, timeout=30)
+    try:
+        rows = json.loads(str(done.out)) if int(done.rc) == 0 else []
+    except ValueError:
+        return 0, ""
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or type(rows[0].get("number")) is not int:
+        return 0, ""
+    return rows[0]["number"], str(rows[0].get("title") or "")
+
+
 def title_of(rows: list[tuple[str, str]]) -> str:
     return next((subject for subject, _ in rows if CONVENTIONAL.fullmatch(subject) and len(subject) <= TITLE_MAX), "")
 
@@ -142,6 +158,11 @@ def prepare(commands: Any, worktree: str, given: dict[str, str], *, known: dict[
         bead, where = bead_of(rows, plan.branch)
         plan.inputs["bead"] = bead or "none"
         plan.derived.append(f"bead={bead} (from {where})" if bead else "bead=none (no Bead: trailer, no bead id in the branch name; --set bead=ID names one)")
+    # An open PR of the branch keeps its title (the PR step never edits it): a new head's newest subject is not its title.
+    number, kept = open_pr(commands, worktree, plan.branch) if "title" not in given or not given["title"] else (0, "")
+    if kept:
+        plan.inputs["title"] = kept
+        plan.derived.append(f"title={kept!r} (PR #{number} is open and keeps its title; change it with gh pr edit {number} --title ...)")
     if "title" not in plan.inputs and rows:
         if title := title_of(rows):
             plan.inputs["title"] = title

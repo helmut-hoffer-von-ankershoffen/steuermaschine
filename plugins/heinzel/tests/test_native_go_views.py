@@ -239,7 +239,7 @@ def test_wait_reports_the_same_hold_scope_as_the_merge_gate(tmp_path, monkeypatc
     if scope == "incident":
         (state / "merge-freeze").touch()
     monkeypatch.setattr(hzlib.statedir, "path", lambda name: state / name)
-    assert auto_arm.freeze_without_candidate(f"{hzlib.OWNER}/steuermaschine")
+    assert auto_arm.freeze_without_candidate(f"{hzlib.OWNER}/heinzel-plugins")
     assert probes.FREEZE_STATUS[scope] in view(tmp_path, scripted(), "wait").stdout.splitlines()[0]
 
 

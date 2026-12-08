@@ -70,11 +70,8 @@ def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="One 
     bead = schema.NewBead(title=title.strip(), kind=kind, priority=priority, size=size, repo=split(repo), area=split(area), tags=split(tag), description=description,
                           severity=sev, repro=list(repro or []), expected=expected, actual=actual, options=options, goal=goal, due=due, accept=list(accept or []),
                           by=by, via=via, source=source, found_in=found_in, target=target)
-    try:
-        return fields.add(fields.Schema(runtime(), by, as_agent), bead, assignee=agent, parent=parent, blocked_by=blocked_by, from_bead=from_bead, owner=owner,
-                          force_new=new, dry_run=dry_run, body_file=body_file)
-    except LookupError as exc:
-        raise Refuse(f"the bead exists, but the tracking document has no asks table (no line starts with '{exc.args[0]}'): add the row by hand", "sm doc ask TEXT") from None
+    return fields.add(fields.Schema(runtime(), by, as_agent), bead, assignee=agent, parent=parent, blocked_by=blocked_by, from_bead=from_bead, owner=owner,
+                      force_new=new, dry_run=dry_run, body_file=body_file)
 
 
 @native("beads tasks note", writes=True, replaces=("hz-tasks",), help=H(

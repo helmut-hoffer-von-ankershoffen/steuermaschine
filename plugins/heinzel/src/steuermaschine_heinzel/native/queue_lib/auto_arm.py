@@ -21,7 +21,8 @@ protected paths. An operator-authorized PR uses an immediate merge and revalidat
 boundary. The rule is read again every tick on an armed PR: one that no longer meets it is switched off. The red-main hold is the old `gate()`: main's latest run not green or unknown holds all
 Core arming except a PR that fixes main (fixes_main, fix-forward, or a reviewed safety fix, mitigation, diagnostic).
 
-An incident, verified release hold, or uncertain hold state freezes every repository.
+An incident, verified release hold, or uncertain hold state freezes Core and its plugins; the tools' own repositories
+merge through it, and one PR the operator queued with `--override merge-freeze --reason R` at its exact head does too.
 An open release/* PR also holds Core. The reviewed release's exact candidate
 uses an immediate protected squash after rechecking its evidence.
 
@@ -69,8 +70,18 @@ def release_pr_open() -> str:
     return f"release PR #{hit.get('number')} is open" if hit else ""
 
 
+def tooling(repo: str) -> bool:
+    """The repositories of the tools themselves: nothing in them reaches Core's main or a Core release."""
+    return repo.lower() in {hzlib.SM.lower(), f"{hzlib.OWNER}/heinzel-management".lower()}
+
+
 def freeze_without_candidate(repo: str) -> str:
-    """One hold policy for queued arms and direct merges outside the queue."""
+    """One hold policy for queued arms and direct merges outside the queue. A Core merge freeze (a release's hold or
+    the incident sentinel) protects Core's main and what a release is built from: Core and its plugins. The tools'
+    own repositories merge through it (owner 2026-12-08: a fix of the release tool could not land during the release
+    it was needed for); the follower still swaps the installed tool only outside a Core release window."""
+    if tooling(repo):
+        return ""
     if hzlib.merge_frozen():
         return "merge freeze is on"
     return release_pr_open() if repo.lower() == hzlib.CORE.lower() else ""
@@ -102,11 +113,27 @@ def hold_reason(q: Any, item: dict[str, Any]) -> str:
     """`freeze_without_candidate`, except the pre-candidate fix lane (module doc): a Core PR that fixes a red main is
     not held by a release hold whose candidate has not started."""
     why = freeze_without_candidate(item["repo"])
+    if why and freeze_overridden(item):
+        return ""
     if why != "merge freeze is on" or item["repo"].lower() != hzlib.CORE.lower():
         return why
     if not pre_candidate_release() or release_pr_open() or q.main_state() != "red" or not fixes_main(q, item):
         return why
     return ""
+
+
+def freeze_overridden(item: dict[str, Any]) -> bool:
+    """The operator's recorded `sm queue add --override merge-freeze` of exactly this PR at exactly its pinned head.
+    It lifts the freeze (and the open release PR's hold) for this entry only; a moved head, the red-main hold, the
+    checks and the merge rule are judged as for every other entry."""
+    record = item.get("override")
+    if not isinstance(record, dict) or record.get("gate") != "merge-freeze":
+        return False
+    identities = record.get("identities")
+    pinned = item.get("reviewed_head") or item.get("guarded_head") or ""
+    return (isinstance(identities, dict) and bool(SHA.fullmatch(pinned)) and identities.get("head") == pinned
+            and identities.get("repo") == item.get("repo") and str(identities.get("pr")) == str(item.get("pr"))
+            and len(str(record.get("reason") or "").strip()) >= 10)
 
 
 def green_checks(info: dict[str, Any], repo: str) -> bool:
@@ -427,10 +454,11 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                 hold = queue_hold.current()
                 if hold and not hold.lets([queue_hold.queued_key(row) for row in q.load()["items"] if row["status"] == "queued"]):
                     return False
-                return not (freeze_without_candidate(item["repo"]) or main_hold(q, item)
+                return not (hold_reason(q, item) or main_hold(q, item)
                             or merge_rule(q, item, pinned)[0] or armed_on_github(hzlib.CORE) != [])
 
             done, detail = hzlib.load("merge_train").train(item["repo"], item["pr"], queue_core=True,
+                                                             ignore_freeze=freeze_overridden(item),
                                                              expected_head=pinned, pre_merge_guard=guard,
                                                              immediate_merge=operator_authorized)
             q.update(item["key"], detail=f"{'merged' if done else 'not merged'}: {detail}")

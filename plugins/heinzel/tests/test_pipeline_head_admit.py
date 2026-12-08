@@ -214,7 +214,7 @@ def test_check_adopts_a_green_receipt_and_refuses_a_red_run(tmp_path):
     ctx = context(rt, tmp_path / "wt")
     assert head_admit.check_probe(ctx) is None
     common.OVERRIDE["check"] = lambda **kw: HeadResult(action="check", target="wt", verdict="failed", lines=["ruff: E501"], exit=1)
-    with native(rt), pytest.raises(Refuse, match="NOT READY: ruff: E501"):
+    with native(rt), pytest.raises(Refuse, match="NOT READY: the check failed\nruff: E501"):
         head_admit.check(ctx)
     common.OVERRIDE["check"] = lambda **kw: HeadResult(action="check", target="wt", verdict="ok", exit=0)
     with native(rt):
@@ -452,3 +452,15 @@ def test_a_head_of_a_dropped_release_is_never_shipped(tmp_path, monkeypatch):
     (tmp_path / "wt").mkdir()
     with pytest.raises(Refuse, match=r"Dropped release v0\.9\.40"):
         head_admit.identify(fake_providers(vcs=FakeVcs(head=HEAD, branch=BRANCH, base=MAIN)), {}, str(tmp_path / "wt"))
+
+
+def test_a_failed_check_is_refused_with_every_failure_in_full_and_the_failed_checks_named_first():
+    """The refusal was cut at 500 characters: eight passes filled it and the one finding was unreadable."""
+    guard = "the hook's early guard failed (exit 2): `uv run --quiet --script scripts/steps.py " + "x" * 600 + "`; log /tmp/sm-check-failure.log"
+    lines = ["sm check ec8c9412b (fix/job) vs origin/main 2eb6dc5bd", *[f"  [PASS] check{i}: fine and long enough to fill a line of the report" for i in range(8)],
+             f"  [FAIL] tests: {guard}", "  [FAIL] ruff: 1 file", "  [PASS] bound: HEAD is still ec8c9412b, the tree is clean", "NOT READY: 2 failure(s)",
+             f"  1. tests: {guard}", "     fix: fix the code, never the test", "  2. ruff: 1 file", "     fix: uv run ruff format", "receipt: none"]
+    text = head_admit.not_ready(lines)
+    assert text.splitlines()[0] == "NOT READY: tests, ruff failed"  # the phase line of `sm ship`
+    assert f"  1. tests: {guard}" in text and "fix: fix the code, never the test" in text and "fix: uv run ruff format" in text
+    assert "[PASS]" not in text and "/tmp/sm-check-failure.log" in text

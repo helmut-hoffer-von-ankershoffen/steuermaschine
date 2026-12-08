@@ -108,7 +108,7 @@ def test_live_selection_can_act_only_on_the_named_repository_and_pr(world_of_prs
 
 
 @pytest.mark.parametrize("hold_kind", ["owned", "incident", "missing receipt", "wrong token", "wrong version", "extra hold", "symlink", "duplicate keys", "missing file", "missing directory"])
-def test_release_and_incident_holds_block_direct_tooling_merges(world_of_prs, tmp_path, monkeypatch, hold_kind):
+def test_release_and_incident_holds_of_core_let_direct_tooling_merges_through(world_of_prs, tmp_path, monkeypatch, hold_kind):
     gh = FakeGh().on("pr merge", "")
     comment = said(auto_review.comment_body(HEAD, "opus", "sonnet", "ok", "APPROVE"))
     rt = world_of_prs([row(repo="steuermaschine", number=9)], gh, reasons=["workflow"], comments=[comment])
@@ -140,11 +140,13 @@ def test_release_and_incident_holds_block_direct_tooling_merges(world_of_prs, tm
             directory.rmdir()
     elif hold_kind == "duplicate keys":
         receipt.write_text(f'{{"version":"0.9.56","version":"{version}","freeze_token":"{token}"}}')
+    assert auto_arm.freeze_without_candidate(hzlib.CORE) and auto_arm.freeze_without_candidate(hzlib.PLUGINS)  # the hold holds
     out = invoke(rt, ["queue", "auto", "--repo", f"{OWNER}/steuermaschine", "--pr", "9", "--live"])
-    assert "waiting (merge freeze is on)" in out.stdout and not gh.writes()
+    assert "steuermaschine #9: merged" in out.stdout  # owner 2026-12-08: a tool fix lands during the release that needs it
+    assert merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD}"]
 
 
-def test_direct_merge_observes_an_incident_started_during_verification(world_of_prs, tmp_path, monkeypatch):
+def test_a_freeze_started_during_verification_does_not_hold_a_tooling_merge(world_of_prs, tmp_path, monkeypatch):
     gh = FakeGh().on("pr merge", "")
     rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
     original = area.required_gap
@@ -156,11 +158,11 @@ def test_direct_merge_observes_an_incident_started_during_verification(world_of_
         return result
 
     monkeypatch.setattr(area, "required_gap", new_incident)
-    assert "waiting (merge freeze is on)" in invoke(rt, ["queue", "auto", "--live"]).stdout
-    assert not gh.writes()
+    assert "steuermaschine #9: merged" in invoke(rt, ["queue", "auto", "--live"]).stdout
+    assert auto_arm.freeze_without_candidate(hzlib.CORE) == "merge freeze is on"
 
 
-def test_shared_arm_policy_holds_core_dependencies_and_tooling(tmp_path, monkeypatch):
+def test_shared_arm_policy_holds_core_and_its_plugins_and_lets_the_tools_through(tmp_path, monkeypatch):
     monkeypatch.setattr(hzlib.statedir, "path", lambda name: tmp_path / name)
     token, version = "a" * 32, "0.9.55"
     receipt = {"version": version, "freeze_token": token, "merge_route": "reviewed-release-queue"}
@@ -171,22 +173,22 @@ def test_shared_arm_policy_holds_core_dependencies_and_tooling(tmp_path, monkeyp
     assert hzlib.freeze_scope(tmp_path) == "release"
     assert auto_arm.freeze_without_candidate(hzlib.CORE)
     assert auto_arm.freeze_without_candidate(hzlib.PLUGINS)
-    assert auto_arm.freeze_without_candidate(f"{OWNER}/steuermaschine")
-    assert auto_arm.freeze_without_candidate(f"{OWNER}/heinzel-management")
+    assert not auto_arm.freeze_without_candidate(f"{OWNER}/steuermaschine")  # the tools merge through a Core freeze
+    assert not auto_arm.freeze_without_candidate(f"{OWNER}/heinzel-management")
 
     (directory / token).unlink()
     assert hzlib.freeze_scope(tmp_path) == "uncertain"
     assert auto_arm.freeze_without_candidate(hzlib.CORE)
     assert auto_arm.freeze_without_candidate(hzlib.PLUGINS)
-    assert auto_arm.freeze_without_candidate(f"{OWNER}/steuermaschine")
-    assert auto_arm.freeze_without_candidate(f"{OWNER}/heinzel-management")
+    assert not auto_arm.freeze_without_candidate(f"{OWNER}/steuermaschine")  # the tools merge through a Core freeze
+    assert not auto_arm.freeze_without_candidate(f"{OWNER}/heinzel-management")
 
 
 def test_an_incident_starting_during_owned_hold_verification_wins(monkeypatch):
     incident = iter((False, True))
     monkeypatch.setattr(hzlib, "incident_frozen", lambda *_: next(incident))
     monkeypatch.setattr(hzlib, "release_freeze_scope", lambda *_: "release")
-    assert auto_arm.freeze_without_candidate(f"{OWNER}/steuermaschine") == "merge freeze is on"
+    assert auto_arm.freeze_without_candidate(hzlib.PLUGINS) == "merge freeze is on"
 
 
 @pytest.mark.parametrize("remove_directory", [False, True])
@@ -496,14 +498,13 @@ def test_targeted_pass_refuses_unavailable_or_absent_pr(world_of_prs, monkeypatc
     assert reason in out.stdout and not gh.writes()
 
 
-@pytest.mark.parametrize("gate", ["freeze", "action hold", "unreadable PR"])
+@pytest.mark.parametrize("gate", ["action hold", "unreadable PR"])
 def test_direct_merge_stops_on_local_hold_or_unknown_head(world_of_prs, monkeypatch, gate):
     gh = FakeGh().on("pr merge", "")
     rt = world_of_prs([row(repo="steuermaschine")], gh)
-    reason = {"freeze": "merge freeze is on", "action hold": "action table holds this PR", "unreadable PR": "head unreadable"}[gate]
-    if gate == "freeze":
-        monkeypatch.setattr(area.hzlib, "incident_frozen", lambda *_: True)
-    elif gate == "action hold":
+    reason = {"action hold": "action table holds this PR", "unreadable PR": "head unreadable"}[gate]
+    monkeypatch.setattr(area.hzlib, "incident_frozen", lambda *_: True)  # a Core freeze is no reason of its own for a tool PR
+    if gate == "action hold":
         monkeypatch.setattr(area, "hold_reason", lambda *_: reason)
     else:
         gh.on("pr view", 403)

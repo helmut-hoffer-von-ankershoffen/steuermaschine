@@ -7,7 +7,8 @@ missing verdict stops the PR with its reason. Nothing weakens a rule: the queue 
 merge freeze and the queue hold, and the repository's ruleset still decides at the merge.
 
 A repository the queue knows (Core, plugins, acme) gets a queue entry; another one (this tool's own) is squash-merged by
-`gh pr merge --match-head-commit`, unless a freeze or hold is on. The direct request pins the head only. Branch rules,
+`gh pr merge --match-head-commit`, unless a queue hold is on (a Core merge freeze does not hold the tools' own
+repositories, owner 2026-12-08). The direct request pins the head only. Branch rules,
 base, optional checks and holds are observed locally and can change before the request. GitHub enforces its rules
 when merging. For queued PRs, GitHub can merge after a later auto-merge arm under its own required checks.
 """

@@ -30,7 +30,7 @@ from steuermaschine.plugins import old_variable
 from .. import environment
 from . import queue_hold
 from .journal_view import mirrored
-from .queue_lib import auto_arm, edge, main_plan
+from .queue_lib import auto_arm, edge, main_plan, overrides
 
 GROUP = Group("queue", H(
     "queue: the merge queue; what is in it, why it does not merge, add and drop.",
@@ -290,7 +290,12 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
     "Use after the diff guard passed or an independent review gave a written reason (`sm head ship` does both).",
     "adds entries to the queue's state file; with --reviewed it also writes a note. No merge happens here.",
     "sm queue add --reviewed \"review: research/review-pr801.md\" --reviewed-head e9c943810ea75cfad155a431a2f168b2a9559828 801",
-    "sm queue list"))
+    "sm queue list",
+    "--override GATE --reason R (operator): one PR at --expected-head SHA skips the named gate; written to the queue entry\n"
+    "and to the audit log overrides.jsonl of the state directory with the reason, the time, the repository, the PR and the\n"
+    "head. The gates:\n" + overrides.help_lines(overrides.QUEUE) + "\n"
+    "A moved head ends it. During a release freeze a Core merge moves main under the candidate: its release PR then needs a\n"
+    "recut. It never skips CI, the merge rule or publication integrity."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_add(
     pr: list[str] = typer.Argument(..., metavar="PR...", help="PR numbers; `plugins 38` names a PR of another repository."),
@@ -301,6 +306,9 @@ def queue_add(
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
                                                help="Operator disposition of one PR (guard findings, Core protected paths); needs --expected-head or a lane's head. Does not waive CI."),
     expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one normal PR to the checked SHA; with --fixes-main or a lane only as the pin of --authorize-guard."),
+    override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: this one PR skips the named gate (merge-freeze) at --expected-head; needs --reason. "
+                                        "Written to the queue entry and the audit log; CI and the merge rule still hold."),
+    reason: str | None = typer.Option(None, "--reason", metavar="TEXT", help="The written reason of --override (at least 10 characters)."),
     fixes_main: bool = typer.Option(False, "--fixes-main", help="The PR that makes a red main green; use --reviewed-head for a reviewed recovery."),
     diagnostics_main: str | None = typer.Option(None, "--diagnostics-main", metavar="REASON", help="One reviewed core diagnostic, not a fix; needs --reviewed and --diagnostic-head."),
     safety_fix_main: str | None = typer.Option(None, "--safety-fix-main", metavar="REASON", help="One reviewed core safety fix, not a main CI fix; needs --reviewed and --safety-head."),
@@ -323,6 +331,7 @@ def queue_add(
     for value in after:
         argv += ["--after", value]
     for flag, value in (("--bead", bead), ("--reviewed", reviewed), ("--reviewed-head", reviewed_head), ("--expected-head", expected_head), ("--authorize-guard", authorize_guard),
+                        ("--override", override), ("--reason", reason),
                         ("--diagnostics-main", diagnostics_main),
                         ("--safety-fix-main", safety_fix_main), ("--mitigation-main", mitigation_main), ("--reviewed-progress-main", reviewed_progress_main),
                         ("--progress-head", progress_head), ("--mitigation-head", mitigation_head), ("--mitigation-evidence", mitigation_evidence),
