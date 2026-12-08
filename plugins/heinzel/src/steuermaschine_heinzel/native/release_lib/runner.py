@@ -3799,6 +3799,44 @@ class ReleaseAdapter:
         return globals()[name]
 
 
+def capacity_guidance(version: str, mode: str, args: Any) -> str:
+    """What `--candidate-capacity` still needs, each identity with its value as it stands now (read only), and the whole
+    command. The digest and the token stay arguments: they bind the request to the receipt the operator read."""
+    receipt = global_receipt()
+    try:
+        raw = receipt.read_bytes()
+        data = json.loads(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+    except (OSError, ValueError):
+        data, digest = {}, ""
+    if not isinstance(data, dict) or data.get("version") != version:
+        return (f"candidate capacity needs the unfinished release receipt of {version}; the receipt is for "
+                f"{data.get('version') if isinstance(data, dict) and data.get('version') else 'no release'}")
+    token = data.get("freeze_token") if isinstance(data.get("freeze_token"), str) else ""
+    run = args.candidate_run
+    found = ""
+    if not run:
+        try:
+            pr = release_pr(f"v{version}")
+            head = (hzlib.ghj("pr", "view", str(pr["number"]), "-R", CORE, "--json", "headRefOid", default={}) or {}).get("headRefOid") if pr else None
+            rows = ((hzlib.ghj("api", f"repos/{CORE}/actions/workflows/{core_facts.ci_file()}/runs?head_sha={head}&event=pull_request",
+                               default={}) or {}).get("workflow_runs") or []) if head else []
+            if len(rows) == 1 and type(rows[0].get("id")) is int:
+                run = rows[0]["id"]
+                found = f"release PR #{pr['number']} at {head[:12]}, attempt {rows[0].get('run_attempt')}, {rows[0].get('status')}/{rows[0].get('conclusion')}"
+        except Exception:  # noqa: BLE001 - guidance only: an unreadable run is named as unknown
+            run = None
+    lines = [f"candidate capacity {mode} needs these exact identities; for {version} they are now:",
+             f"  --candidate-run {run or 'RUN'}" + (f"   ({found})" if found else "" if args.candidate_run else "   (not found: the one CI run of the release PR's head; gh run list --branch release/v" + version + ")"),
+             f"  --expected-receipt-sha256 {digest}   (the receipt as it is now; it changes with every step)",
+             f"  --expected-freeze-token {token or 'TOKEN'}" + ("" if token else "   (none: this release owns no hold; candidate capacity needs a release started with --snapshot-acceptance)")]
+    if mode == "request":
+        lines.append(f"  --expected-audit-sha256 {args.expected_audit_sha256 or 'SHA'}   (the digest `--candidate-capacity prepare` printed; review that audit first)")
+    command = (f"sm release resume {version} --candidate-capacity {mode} --candidate-run {run or 'RUN'} --expected-receipt-sha256 {digest} "
+               f"--expected-freeze-token {token or 'TOKEN'}" + (f" --expected-audit-sha256 {args.expected_audit_sha256 or 'SHA'}" if mode == "request" else ""))
+    return "\n".join([*lines, f"then: {command}"])
+
+
 def rejection_guard(version: str | None) -> None:
     try:
         release_rejection.guard(version)
@@ -3945,11 +3983,11 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
             parser.error(why)
     if args.candidate_capacity:
         allowed = {"--candidate-capacity", "--candidate-run", "--expected-receipt-sha256", "--expected-freeze-token", "--expected-audit-sha256"}
-        if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
-                or args.plugin or args.version == "patch" or not args.candidate_run
-                or not args.expected_receipt_sha256 or not args.expected_freeze_token
+        if any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv) or args.plugin or args.version in (None, "patch"):
+            parser.error("candidate capacity takes an exact version X.Y.Z and only: " + ", ".join(sorted(allowed)))
+        if (not args.candidate_run or not args.expected_receipt_sha256 or not args.expected_freeze_token
                 or (args.candidate_capacity == "request" and not args.expected_audit_sha256)):
-            parser.error("candidate capacity requires exact version/run/receipt/hold identities and no release action flags")
+            parser.error(capacity_guidance(args.version, args.candidate_capacity, args))
     elif args.candidate_run is not None or args.expected_audit_sha256 is not None:
         parser.error("candidate audit identity requires --candidate-capacity")
     if args.reviewed_queue and (args.plugin or args.pause or args.prepare_only or args.reject_release or args.drop_candidate

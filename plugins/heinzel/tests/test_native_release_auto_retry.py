@@ -215,3 +215,39 @@ def test_an_expired_price_window_stops_before_the_freeze(monkeypatch, until, sto
 def test_an_unreadable_price_table_is_left_to_the_release_script(monkeypatch):
     monkeypatch.setattr(hzlib, "gh", lambda *args: (1, json.dumps({"message": "Not Found"})))
     runner.require_fresh_prices()
+
+
+def test_candidate_capacity_without_its_identities_prints_each_one_and_the_whole_command(monkeypatch, receipts, capsys):
+    """It answered "requires exact version/run/receipt/hold identities" and named none of them."""
+    import hashlib
+
+    raw = json.dumps({"version": "1.2.3", "freeze_token": "a" * 32})
+    (receipts / "release.json").write_text(raw)
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    candidate(monkeypatch, attempt=1)
+    monkeypatch.setattr(runner, "release_pr", lambda tag: {"number": 5, "state": "OPEN"})
+    with pytest.raises(SystemExit):
+        runner.main(["1.2.3", "--candidate-capacity", "prepare"])
+    err = capsys.readouterr().err
+    assert f"--candidate-run 7   (release PR #5 at {'a' * 12}, attempt 1, completed/failure)" in err
+    assert f"--expected-receipt-sha256 {digest}" in err and f"--expected-freeze-token {'a' * 32}" in err
+    assert f"then: sm release resume 1.2.3 --candidate-capacity prepare --candidate-run 7 --expected-receipt-sha256 {digest} --expected-freeze-token {'a' * 32}" in err
+    with pytest.raises(SystemExit):
+        runner.main(["1.2.3", "--candidate-capacity", "request", "--candidate-run", "9"])
+    err = capsys.readouterr().err
+    assert "--candidate-run 9\n" in err and "--expected-audit-sha256 SHA   (the digest `--candidate-capacity prepare` printed" in err
+
+
+def test_candidate_capacity_guidance_says_when_the_release_owns_no_hold_or_is_another(monkeypatch, receipts, capsys):
+    (receipts / "release.json").write_text(json.dumps({"version": "1.2.3"}))
+    monkeypatch.setattr(runner, "release_pr", lambda tag: None)
+    with pytest.raises(SystemExit):
+        runner.main(["1.2.3", "--candidate-capacity", "prepare"])
+    err = capsys.readouterr().err
+    assert "this release owns no hold" in err and "--candidate-run RUN   (not found" in err
+    with pytest.raises(SystemExit):
+        runner.main(["1.2.4", "--candidate-capacity", "prepare"])
+    assert "the receipt is for 1.2.3" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        runner.main(["patch", "--candidate-capacity", "prepare"])
+    assert "takes an exact version X.Y.Z and only:" in capsys.readouterr().err

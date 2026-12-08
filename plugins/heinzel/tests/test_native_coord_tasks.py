@@ -48,7 +48,7 @@ def test_add_creates_one_complete_bead_and_prints_the_short_id(tmp_path):
     assert invoke(app_runtime(tmp_path, c), ["work", "add", " "]).exit_code == 2
 
 
-def test_add_with_owner_writes_the_ask_row_the_confirmation_and_says_so_when_the_table_is_missing(tmp_path):
+def test_add_with_owner_writes_the_ask_row_and_the_confirmation_and_still_prints_the_bead_without_a_table(tmp_path):
     (tmp_path / "AGENTS.md").write_text(TABLE)
     c = world()
     doc = json.loads(invoke(app_runtime(tmp_path, c), ["--format", "json", "work", "add", "Make the logo bigger please", *FULL, "--owner"]).stdout)
@@ -58,7 +58,9 @@ def test_add_with_owner_writes_the_ask_row_the_confirmation_and_says_so_when_the
     assert any(call[1:3] == ["comments", "add"] and "confirmed in 0.9.58 by owner" in call[4] for call in bd(c))
     (tmp_path / "AGENTS.md").write_text("no table\n")
     done = invoke(app_runtime(tmp_path, world()), ["work", "add", "Make the logo bigger please", *FULL, "--ask"])
-    assert done.exit_code == 1 and "the bead exists, but the tracking document has no asks table" in done.stderr
+    # the tracking document keeps no asks table any more: the bead is the ask, and its id is printed (it was lost in a refusal)
+    assert done.exit_code == 0 and done.stdout.splitlines()[0] == "xy9" and "no ask row was added" in done.stdout
+    assert (tmp_path / "AGENTS.md").read_text() == "no table\n"
 
 
 def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_full_id(tmp_path):
