@@ -40,6 +40,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm release resume VERSION --pause` lifts the merge freeze of a default-path driver that stopped before its release
+  PR: it had no hold identity, so the pause refused and nothing else could lift the freeze. Only an empty sentinel
+  newer than the receipt is removed, after the tag, branch, PR and PyPI are proven absent; `sm queue why` names it.
 - CI: every curl is HTTPS-only, and the deny-list script runs with `--no-build`.
 - Regex alternatives grouped explicitly in the CI cause and preflight readers (no behavior change).
 - The standard-library-only test of the guard hook ignores `sitecustomize`, which some Python builds load at start.

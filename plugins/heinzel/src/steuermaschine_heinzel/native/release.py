@@ -212,7 +212,7 @@ def release_resume(
     refresh: bool = typer.Option(False, "--refresh", help="Tag-on-green-main only: after a refused candidate and its fix, cut the refresh commit at the same version."),
     recut: bool = typer.Option(False, "--recut", help="Drop the unpublished, untagged candidate whose first attempt failed (PR, remote and local branch verified at "
                                "its recorded head), then cut again from main's gated tip; needs --reason."),
-    pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns."),
+    pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns, or the freeze a driver set before it stopped ahead of its release PR."),
     prepare_only: bool = typer.Option(False, "--prepare-only", help="Resume the paused hold and PR readiness only, then exit."),
     absorb: bool = typer.Option(False, "--absorb", help="Record that the next release absorbs this finished NOT ACCEPTED release; needs --reason."),
     reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release or --recut: the written reason."),

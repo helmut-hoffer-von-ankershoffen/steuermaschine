@@ -169,6 +169,7 @@ def test_freeze_holder_and_block_detail(tmp_path, monkeypatch):
     for body, stage in (({"compose": "x"}, "compose done"), ({"pypi": "x"}, "PyPI done"), ({}, "before PyPI")):
         receipt.write_text(json.dumps({"version": "1.0.0"} | body))
         assert stage in qd.freeze_holder()
+        assert ("--pause lifts it" in qd.freeze_holder()) is (stage == "before PyPI")
     monkeypatch.setattr(hzlib, "merge_frozen", lambda: True)
     assert qd.block_detail("merge freeze is on").startswith(" [")
     monkeypatch.setattr(hzlib, "merge_frozen", lambda: False)
