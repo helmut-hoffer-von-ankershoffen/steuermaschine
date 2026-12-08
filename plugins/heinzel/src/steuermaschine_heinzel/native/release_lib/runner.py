@@ -19,6 +19,9 @@ A release owns its freeze, one core coordinator runs at a time, and a changed re
 reacquires that same hold before contacting GitHub. Incident holds are never removed.
 Without a hold identity (default path, stopped before the release PR) `--pause` removes only the freeze sentinel that
 driver provably set: empty, made after the receipt, with no release PR, branch, tag or PyPI version.
+A pause before the release PR also deletes the local-only release branch of the release checkout at its exact head.
+`X.Y.Z --withdraw --reason TEXT` takes back an unpublished, untagged release, also after its PR opened: the PR closed,
+its runs cancelled, both branches deleted at the recorded head, its freeze lifted and the receipt archived.
 `--prepare-only` resumes the exact paused hold and original PR readiness, audits the preparation and exits before
 main validation, merge, dispatch or publication. Refresh the release branch only after this preparation succeeds.
 `X.Y.Z --drop-candidate --reason TEXT [--close-pr]` drops a candidate that is provably before publication (a red
@@ -2174,7 +2177,10 @@ def pause_release(version: str) -> int:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or data.get("version") != version:
         raise Stop("pause requires the exact unfinished receipt version X.Y.Z")
     if data.get("finished") or not has_only_pretag_core_state(data):
-        raise Stop("pause is restricted to a pre-publication release receipt")
+        raise Stop("pause is restricted to a pre-publication release receipt"
+                   + ("" if data.get("finished") or not isinstance(data.get("release_pr_opened"), dict) else
+                      f"; this release has its release PR open. To hold it, withdraw it: sm release resume {version} "
+                      "--withdraw --reason TEXT (closes the PR, deletes its branch, lifts the freeze; a later resume cuts again)"))
     events = hold_events(data)
     if "freeze_token" not in data and not events:
         return pause_sentinel_freeze(version)
@@ -2212,10 +2218,11 @@ def pause_sentinel_freeze(version: str) -> int:
             raise Stop(f"the merge freeze is not provably the one {version}'s driver set (an incident freeze is "
                        "older than the receipt, or is not an empty file); it stays")
     if pretag_identity(version, allow_missing_pr=True)["pr"] is not None:
-        raise Stop(f"release {version} has a release PR and no hold of its own; --pause cannot hold it. Drop it: "
-                   f"sm release drop {version} --reason TEXT --close-pr")
+        raise Stop(f"release {version} has a release PR and no hold of its own; --pause cannot hold it. Withdraw it: "
+                   f"sm release resume {version} --withdraw --reason TEXT")
     if held is None:
         hzlib.say(f"PAUSED {version} (already); no release PR, branch or tag exists and no merge freeze of it remains")
+        say_local_branch_removed(version)
         return 0
     try:
         current = sentinel.lstat()
@@ -2227,6 +2234,7 @@ def pause_sentinel_freeze(version: str) -> int:
         raise Stop("cannot remove the merge freeze; retry the same command") from exc
     hzlib.say(f"PAUSED {version}; no release PR, branch or tag exists and only the merge freeze its driver set was "
               "removed. Resume with the original release command.")
+    say_local_branch_removed(version)
     if hzlib.merge_frozen():
         hzlib.say("note: other merge holds remain; they were not touched")
     return 0
@@ -2246,6 +2254,8 @@ def complete_pause(version: str, data: dict, events: list[dict], exists: bool,
         if not identity["draft"]:
             raise Stop("paused release PR is no longer draft; coordinator ownership was violated")
         hzlib.say(f"PAUSED {version} (already); owned hold remains removed")
+        if identity["pr"] is None:
+            say_local_branch_removed(version)
         return 0
     if not identity["draft"]:
         if hzlib.gh("pr", "ready", str(identity["pr"]), "-R", CORE, "--undo")[0] != 0:
@@ -2261,6 +2271,8 @@ def complete_pause(version: str, data: dict, events: list[dict], exists: bool,
     unlink_pinned_hold(directory, held_identity)
     detail = "release branch and PR are absent" if verified["pr"] is None else "release PR is draft"
     hzlib.say(f"PAUSED {version}; {detail} and only its owned hold was removed. Resume with the original release command.")
+    if verified["pr"] is None:
+        say_local_branch_removed(version)
     return 0
 
 
@@ -2551,6 +2563,131 @@ def git_ref(work: str, *args: str) -> str:
     if done.returncode not in (0, 1, 2):
         raise Stop(f"recut refused: git {args[0]} failed in the canonical release clone")
     return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def remove_local_release_branch(version: str, head: str | None = None) -> str:
+    """Delete the canonical clone's local release branch of a cut that is paused or withdrawn, so that the next cut does
+    not stop at "release branch already exists". Only when the remote has no such branch, the clone is clean and the
+    branch is at `head` (None: the head read here); deleted at that exact head, never forced. Returns the sentence for
+    the result; "" when there is no such branch. It never raises: the pause or withdrawal it follows is already done."""
+    branch, work = f"release/v{version}", edge.release_dir()
+    if not Path(work).is_dir():
+        return ""
+    local = git_run(work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+    if local.returncode == 1:
+        return ""
+    sha = local.stdout.strip()
+    kept = f"the local {branch} in the release checkout was kept"
+    if local.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return f"{kept}: its head cannot be read"
+    if head is not None and sha != head:
+        return f"{kept}: it is at {sha[:12]}, not the recorded head {head[:12]}"
+    remote = git_run(work, "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+    if remote.returncode != 0 or remote.stdout.strip():
+        return f"{kept}: the remote branch exists or cannot be checked"
+    status = git_run(work, "status", "--porcelain")
+    if status.returncode != 0 or status.stdout.strip():
+        return f"{kept} at {sha}: the checkout is dirty or unreadable"
+    current = git_run(work, "rev-parse", "--abbrev-ref", "HEAD")
+    if current.returncode != 0:
+        return f"{kept} at {sha}: the checked-out branch cannot be read"
+    if current.stdout.strip() == branch and git_run(work, "switch", "-q", "main").returncode != 0:
+        return f"{kept} at {sha}: the checkout cannot leave it for main"
+    if git_run(work, "update-ref", "-d", f"refs/heads/{branch}", sha).returncode != 0:
+        return f"{kept}: it moved off {sha[:12]} while it was being removed"
+    return f"the local-only {branch} was deleted at {sha} (no remote branch); the next cut starts from main"
+
+
+def say_local_branch_removed(version: str, head: str | None = None) -> None:
+    if detail := remove_local_release_branch(version, head):
+        hzlib.say("  " + detail)  # a detail line of the result above
+
+
+WITHDRAW_SETTLE = 300  # seconds for the cancelled candidate runs to complete
+
+
+def withdraw_candidate(version: str) -> tuple[int | None, str | None, list[dict], dict]:
+    """What a withdrawal acts on, proven before any change: (PR number, candidate head, the release PRs, the receipt).
+    Number and head are None for a cut that never pushed."""
+    tag, branch = f"v{version}", f"release/v{version}"
+    if RECEIPT_OVERRIDE is not None or tail_receipt(version).exists():
+        raise Stop(f"withdraw refused: {tag} is past its tag (it has a tail receipt); reject or absorb it instead")
+    data = state()
+    if data.get("version") != version or data.get("finished"):
+        raise Stop(f"withdraw refused: the release receipt is for {data.get('version') or 'no release'}"
+                   f"{' (finished)' if data.get('finished') else ''}, not the unfinished {version}")
+    reviewed_drop_mode(data)  # a receipt that records a step after the tag refuses
+    number = recorded_release_pr(data)
+    verify_drop_unpublished_on_pypi(version)
+    repo, prs = read_drop_github_state(version, True)  # refuses on a tag, a GitHub release or a merged release PR
+    if number is None:
+        if repo["branch"] is None:
+            if any(pr["state"] == "OPEN" for pr in prs):
+                raise Stop(f"withdraw refused: a release PR of {branch} is open but the branch is absent")
+            return None, None, prs, data
+        number, head = observed_drop_pin(prs, repo["branch"], branch)
+    else:
+        head = data["release_pr_opened"]["head"]
+        require_exact_drop_candidate(prs, repo["branch"], branch, (number, head), recorded=True)
+    return number, head, prs, data
+
+
+def withdraw_release(version: str, reason: str) -> int:
+    """`sm release resume V --withdraw --reason R`: take back an unpublished, untagged release, also after its release PR
+    opened and while its candidate runs, so that a later resume cuts again from main.
+
+    Proven before any change, from typed replies: no tag, no GitHub release, PyPI answers 404, no merged release PR;
+    the receipt is this unfinished release and records no step after the tag; the PR, the remote branch and the local
+    branch of the release checkout are at the recorded candidate head (or already gone, on a retry); the checkout is
+    clean. Then: the reason as a PR comment, the candidate's runs cancelled, the PR closed, the drop (the owned hold, the
+    remote branch at its exact head, the receipt archived with the reason), the release's merge freeze of the default
+    path, and the local branch at its exact head. Every step is checked first: the same command continues."""
+    reason = (reason or "").strip()
+    if not EXACT_VERSION.fullmatch(version or "") or len(reason) < 10:
+        raise Stop("withdraw refused: it needs an exact version X.Y.Z and --reason with at least 10 characters")
+    refuse_tag_on_main(version, "--withdraw")
+    branch = f"release/v{version}"
+    number, head, prs, data = withdraw_candidate(version)
+    work = edge.release_dir()
+    local = git_ref(work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}") if Path(work).is_dir() else ""
+    if head is not None and local not in ("", head):
+        raise Stop(f"withdraw refused: the local {branch} ({local[:12]}) is not at the recorded candidate head {head[:12]}")
+    if local and git_ref(work, "status", "--porcelain"):
+        raise Stop("withdraw refused: the release checkout is dirty")
+    sentinel = paths()[0]
+    shared = "freeze_token" not in data  # the default path: the driver touched the shared sentinel and lifts it itself
+    if number is not None and any(pr["number"] == number and pr["state"] == "OPEN" for pr in prs):
+        comment = f"Withdrawn before publication ({branch} at {head}, no tag, nothing published): {reason}"
+        if hzlib.gh("pr", "comment", str(number), "-R", CORE, "--body", comment)[0] != 0:
+            raise Stop(f"withdraw refused: commenting the reason on release PR #{number} failed; nothing changed")
+        cancelled = drop_active_runs(branch)
+        for run_id in cancelled:
+            hzlib.gh("run", "cancel", str(run_id), "-R", CORE)  # one that just completed refuses: the wait below judges
+        if cancelled:
+            wait(f"candidate runs of {branch} cancelled", lambda: not drop_active_runs(branch), WITHDRAW_SETTLE)
+            hzlib.say(f"ok   cancelled {len(cancelled)} candidate run(s) of {branch}")
+        if hzlib.gh("pr", "close", str(number), "-R", CORE)[0] != 0:
+            raise Stop(f"withdraw: closing release PR #{number} failed after its reason comment; run the same command again")
+    drop_candidate(version, f"withdraw: {reason}", number is not None)
+    if shared:
+        try:
+            held = sentinel.lstat()
+            if stat.S_ISREG(held.st_mode) and held.st_size == 0:
+                sentinel.unlink()
+                fsync_dir(sentinel.parent)
+            else:
+                hzlib.say("note: the merge freeze is not an empty file (an incident freeze); it stays")
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise Stop("withdraw: dropped, but the merge freeze cannot be removed; remove it with the queue's freeze command") from exc
+    hzlib.say(f"WITHDRAWN {version}: " + (f"release PR #{number} closed and {branch} deleted at {head}" if number is not None
+                                         else "it had no release PR or remote branch")
+              + "; nothing was tagged or published. A fresh `sm release resume " + version + "` cuts again from main.")
+    say_local_branch_removed(version, head)
+    if hzlib.merge_frozen():
+        hzlib.say("note: other merge holds remain (incident sentinel or another release's hold); they were not touched")
+    return 0
 
 
 def recut_candidate(version: str, reason: str, intro: str, timeout: float, snapshot_acceptance: bool, reviewed_queue: bool,
@@ -3657,6 +3794,8 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                         "forward, cut `chore(release): vX (refresh)` at the same version; its main run is the next candidate")
     parser.add_argument("--recut", action="store_true", help="drop the unpublished candidate whose first attempt failed "
                         "(its heads verified first) and cut again from main's gated tip; needs --reason")
+    parser.add_argument("--withdraw", action="store_true", help="take back an unpublished, untagged release, also after its "
+                        "release PR opened: PR closed, branches deleted at the recorded head, freeze lifted; needs --reason")
     parser.add_argument("--open-pr", action="store_true", help="push the reviewed prepared release branch and open its PR; never merges")
     parser.add_argument("--reviewed-head", help="with --open-pr: the full SHA of the reviewed release commit")
     parser.add_argument("--dry-run", action="store_true", help="with --open-pr: check everything, push nothing")
@@ -3709,7 +3848,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                 or "--timeout" in argv or any(item.startswith("--timeout=") for item in argv)):
             parser.error("--reject-release requires exact identities and no other release action options")
     elif (any(field is not None for field in rejection_fields) and not args.candidate_capacity and not args.absorb
-          and not args.drop_candidate and not args.recut):
+          and not args.drop_candidate and not args.recut and not args.withdraw):
         parser.error("rejection identity options require --reject-release")
     if args.drop_candidate:
         allowed = {"--drop-candidate", "--reason", "--close-pr", "--adopt-pr", "--adopt-head", "--bind-owned-candidate"}
@@ -3723,6 +3862,9 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
         if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
                 or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason or args.drop_candidate):
             parser.error("--recut needs an exact core version X.Y.Z and --reason, and no other release action")
+    if args.withdraw and (any(item.startswith("--") and item.split("=", 1)[0] not in ("--withdraw", "--reason") for item in argv)
+                          or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason):
+        parser.error("--withdraw needs an exact core version X.Y.Z and --reason, and no other release action")
     if args.candidate_capacity:
         allowed = {"--candidate-capacity", "--candidate-run", "--expected-receipt-sha256", "--expected-freeze-token", "--expected-audit-sha256"}
         if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
@@ -3778,6 +3920,8 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                 if args.adopt_pr is None and args.adopt_head is None:
                     return drop_candidate(args.version, args.reason, args.close_pr)
                 return drop_candidate(args.version, args.reason, args.close_pr, adopt_pr=args.adopt_pr, adopt_head=args.adopt_head)
+            if args.withdraw:  # before the unfinished-drop refusal: a withdrawal that stopped in its drop continues here
+                return withdraw_release(args.version, args.reason)
             if any(current.get(field) is not None for field in ("drop", "drop_attempt", "drop_adoption")):
                 dropping = current.get("version")
                 raise Stop(f"a drop of {dropping} is recorded but unfinished; finish it first with "

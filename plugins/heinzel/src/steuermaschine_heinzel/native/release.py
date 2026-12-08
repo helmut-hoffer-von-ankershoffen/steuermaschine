@@ -193,7 +193,13 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "VERSION is X.Y.Z, `patch` (the unfinished release, else the next patch) or `migrate-legacy`.\n"
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
     "It also runs `sm release ios VERSION`: a TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish.\n"
-    "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut.\n"
+    "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut,\n"
+    "--withdraw.\n"
+    "--pause before the release PR also deletes the local-only release branch of the release checkout at its exact head.\n"
+    "--withdraw --reason R: takes back an unpublished, untagged release, also after its release PR opened and while the\n"
+    "candidate runs: comments R, cancels the candidate's runs, closes the PR, deletes the remote and local branch at the\n"
+    "recorded head, lifts the freeze, archives the receipt with R and closes the release window; a later resume cuts again\n"
+    "from main. Refuses when a tag, a GitHub release, a PyPI release or a merged release PR exists.\n"
     "--recut --reason R: for an unpublished, untagged candidate whose first attempt failed: verifies the PR head and the\n"
     "remote and local release branches equal the recorded head, comments R and closes the PR, deletes both branches at\n"
     "that head and cuts again from main's gated tip (the old PR's intro unless --intro). Refuses when anything differs\n"
@@ -212,10 +218,12 @@ def release_resume(
     refresh: bool = typer.Option(False, "--refresh", help="Tag-on-green-main only: after a refused candidate and its fix, cut the refresh commit at the same version."),
     recut: bool = typer.Option(False, "--recut", help="Drop the unpublished, untagged candidate whose first attempt failed (PR, remote and local branch verified at "
                                "its recorded head), then cut again from main's gated tip; needs --reason."),
+    withdraw: bool = typer.Option(False, "--withdraw", help="Take back an unpublished, untagged release, also after its release PR opened: PR closed, branches deleted at "
+                                  "the recorded head, freeze lifted, window closed; needs --reason."),
     pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns, or the freeze a driver set before it stopped ahead of its release PR."),
     prepare_only: bool = typer.Option(False, "--prepare-only", help="Resume the paused hold and PR readiness only, then exit."),
     absorb: bool = typer.Option(False, "--absorb", help="Record that the next release absorbs this finished NOT ACCEPTED release; needs --reason."),
-    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release or --recut: the written reason."),
+    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release, --recut or --withdraw: the written reason."),
     acceptance_ref: str | None = typer.Option(None, "--acceptance-ref", metavar="REF", help="An explicit corrected acceptance harness ref (main)."),
     replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Replace this exact rejected acceptance attempt (not under Core's hosted tail)."),
     replace_reason: str | None = typer.Option(None, "--replace-reason", help="Written infra-only reason; needed when the rejected run was rerun after its bound attempt."),
@@ -238,11 +246,12 @@ def release_resume(
         argv, action = ["--absorb", version], "absorb"
     else:
         argv = [version]
-        action = next((name for name, on in (("pause", pause), ("prepare-only", prepare_only), ("reject", reject_release), ("candidate-capacity", bool(candidate_capacity)),
+        action = next((name for name, on in (("withdraw", withdraw), ("pause", pause), ("prepare-only", prepare_only), ("reject", reject_release), ("candidate-capacity", bool(candidate_capacity)),
                                              ("migrate-legacy", version == "migrate-legacy")) if on), "resume")
     if reviewed_queue:
         argv.append("--reviewed-queue")
-    argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--recut", recut), ("--pause", pause),
+    argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--recut", recut),
+                                   ("--withdraw", withdraw), ("--pause", pause),
                                    ("--prepare-only", prepare_only), ("--reject-release", reject_release)) if on]
     for flag, value in (("--intro", intro or None), ("--timeout", timeout), ("--wait-previous", wait_previous), ("--reason", reason), ("--acceptance-ref", acceptance_ref),
                         ("--replace-acceptance-run", replace_acceptance_run), ("--replace-reason", replace_reason), ("--waive-job", waive_job), ("--owner-quote", owner_quote),
@@ -265,8 +274,14 @@ def release_resume(
         if exact and not receipt_of(module, version)[1].get("finished"):
             opened = release_stages.open_window(version, world().now())
 
+    # A withdrawal holds the cut's own engine lock like a drop: an advancing cut would bring the withdrawn run back.
+    cut = runtime().providers.store.lock(f"release.cut.{version}") if action == "withdraw" else contextlib.nullcontext()
     try:
-        code, lines, errors = run(module, argv, before_actions=protect_release_window)
+        with cut:
+            code, lines, errors = run(module, argv, before_actions=protect_release_window)
+    except Busy:
+        raise Refuse(f"`sm release cut {version}` is advancing and holds its lock: nothing was withdrawn. Run the same command again when it has stopped",
+                     f"sm release resume {version} --withdraw --reason ...", code=WAITING) from None
     except BaseException:  # a refused combination ran nothing: it leaves no window behind
         if opened:
             release_stages.close_window(version)
@@ -276,8 +291,10 @@ def release_resume(
     done = outcome(module, action, version, code, lines, errors)
     if exact and done.finished and not done.accepted:
         release_stages.close_window(version)
-    if action == "pause" and code == 0:  # paused: nothing is in flight, and only a newer sm may be able to resume it
+    if action in ("pause", "withdraw") and code == 0:  # nothing is in flight, and only a newer sm may be able to resume it
         release_stages.close_window(version)
+    if action == "withdraw" and code == 0:
+        done.lines = after_drop(version, done.lines)
     if live and done.exit == 0 and done.finished and done.accepted:
         proof = mini.update(world(), done.version)
         done.live, done.exit = proof.render(), proof.exit_code
@@ -617,18 +634,25 @@ def _drop(version: str, reason: str, close_pr: bool, adopt_pr: int | None = None
     evidence = record.get("evidence") or {}
     archived_cut = ""
     if done:
-        try:
-            archived_cut = reset_cut_state(version)
-        except OSError as exc:  # the drop itself is done: say so, and that the cut state must be cleared by hand
-            lines = [*lines, f"note: the drop is done, but the state of `sm release cut {version}` could not be archived ({exc}); delete it before a new cut"]
-    if archived_cut:
-        lines = [*lines, f"note: the state of `sm release cut {version}` was archived at {archived_cut}; a later cut starts fresh"]
-    if done and release_window.give_back_dropped(runtime(), version):
-        lines = [*lines, f"note: the release window the admit prepare of {version} held was given back"]
+        lines = after_drop(version, lines)
+        archived_cut = next((found[1] for line in lines if (found := re.search(r"was archived at (\S+); a later cut starts fresh", line))), "")
     return ReleaseDrop(version=version, dropped=bool(done), exit=code, stopped=stopped, archive=archive, hold=str(record.get("hold") or ""),
                        closed_pull_requests=list(evidence.get("closed_by_drop") or []), branch_deleted=bool(evidence.get("branch_deleted_by_drop")),
                        cut_state_archived=archived_cut, other_holds_remain=any(line.startswith("note: other merge holds remain") for line in lines),
                        lines=lines + [e for e in errors if not e.startswith("STOPPED: ")])
+
+
+def after_drop(version: str, lines: list[str]) -> list[str]:
+    """What a finished drop or withdrawal leaves for a fresh cut: the saved state of `sm release cut VERSION` archived and
+    the release window its admit prepare held given back. Returns the lines with one note per thing done."""
+    try:
+        if archived_cut := reset_cut_state(version):
+            lines = [*lines, f"note: the state of `sm release cut {version}` was archived at {archived_cut}; a later cut starts fresh"]
+    except OSError as exc:  # the drop itself is done: say so, and that the cut state must be cleared by hand
+        lines = [*lines, f"note: the drop is done, but the state of `sm release cut {version}` could not be archived ({exc}); delete it before a new cut"]
+    if release_window.give_back_dropped(runtime(), version):
+        lines = [*lines, f"note: the release window the admit prepare of {version} held was given back"]
+    return lines
 
 
 class RecoveryPullRequest(Model):

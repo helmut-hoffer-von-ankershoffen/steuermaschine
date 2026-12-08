@@ -40,6 +40,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm release resume VERSION --withdraw --reason TEXT` takes back an unpublished, untagged release after its release
+  PR opened, also while the candidate runs: it comments the reason, cancels the candidate's runs, closes the PR,
+  deletes the remote and local branch at the recorded head, lifts the freeze, archives the receipt and closes the
+  release window, so a later resume cuts again from main. It refuses once a tag, a GitHub release, a PyPI release or a
+  merged release PR exists. The pause refusal names it.
+- A pause before the release PR deletes the local-only release branch of the release checkout at its exact head (clean
+  checkout, no remote branch), so the next resume no longer stops at "release branch already exists".
 - A successful `sm release resume VERSION --pause` closes the Core release window, so the follower can swap to a newer
   sm while a release is paused (the swap waited on a release that only the newer sm could pause).
 - `sm release resume VERSION --pause` lifts the merge freeze of a default-path driver that stopped before its release
