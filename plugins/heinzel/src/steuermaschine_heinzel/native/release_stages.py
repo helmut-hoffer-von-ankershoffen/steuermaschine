@@ -200,7 +200,7 @@ def write_state(path: Path, data: dict[str, Any]) -> None:
 # ----------------------------------------------------------------------------- the Core release window
 # Between a Core release's cut and its LIVE-OK the sm follower does not swap the live `sm` (bin/release_ci.py
 # core_window reads this file; it ignores one older than six hours). The driver opens it when it resumes an unfinished
-# release and removes it at LIVE-OK, or when the release finished without an acceptance.
+# release and removes it at LIVE-OK, when the release finished without an acceptance, or when a pause succeeded.
 def window_path(home: Path | None = None) -> Path:
     return (home or Path.home()) / ".cache" / "sm-core-release-window"
 
