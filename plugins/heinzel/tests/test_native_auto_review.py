@@ -82,6 +82,15 @@ def test_a_pr_that_touches_no_gate_needs_no_review(monkeypatch, tmp_path):
     assert out.exit_code == 0 and "no independent review needed" in out.stdout
 
 
+def test_dispatch_refuses_where_no_merge_reads_its_verdict(gated, tmp_path):
+    """steuermaschine has no review rule: two reviews were run and posted for #138 and #139 and neither had any effect."""
+    gh = FakeGh().on("pr view", view())
+    for live in ([], ["--live"]):
+        out = invoke(runtime_for(tmp_path, gh), ["review", "dispatch", "5", "-R", OWNER + "/steuermaschine", *live])
+        assert out.exit_code == 1 and "has no review rule" in out.stderr and f"sm queue add sm 5 --expected-head {HEAD} --authorize-guard" in out.stderr, out
+    assert [c for c in gh.calls if c[0] == "claude"] == [] and not gh.writes()
+
+
 def test_dispatch_without_live_names_the_model_and_starts_nothing(gated, tmp_path):
     gh = FakeGh().on("pr view", view())
     out = invoke(runtime_for(tmp_path, gh), ["review", "dispatch", "5"])

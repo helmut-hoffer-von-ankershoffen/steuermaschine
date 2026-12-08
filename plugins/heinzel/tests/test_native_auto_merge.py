@@ -266,7 +266,8 @@ def test_a_gate_touching_pr_waits_for_a_review_of_its_head(world_of_prs):
 def test_policy_disables_dispatch_but_preserves_unreadable_guard_refusal(world_of_prs, monkeypatch):
     gh = FakeGh().on("pr merge", "")
     rt = world_of_prs([row(repo="steuermaschine")], gh, reasons=["diff guard: timeout"])
-    assert "waiting (diff guard: timeout)" in invoke(rt, ["queue", "auto", "--live", "--dispatch"]).stdout
+    said = invoke(rt, ["queue", "auto", "--live", "--dispatch"]).stdout  # the line names the one way out (sm #138, #139)
+    assert "waiting (diff guard: timeout; only the operator clears it: sm queue add sm " in said and "--authorize-guard" in said
     assert not any(call[0] == "claude" for call in gh.calls)
     monkeypatch.setattr(auto_review, "needs_review", lambda *_, **kwargs: ["the diff guard could not read the diff"])
     out = invoke(rt, ["queue", "auto", "--live", "--dispatch"])
