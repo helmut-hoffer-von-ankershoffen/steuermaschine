@@ -346,6 +346,7 @@ def _group_command(run: Callable[..., Any]) -> Callable[..., Any]:
 
 
 WRITERS_LOCK = "writers.lock"  # in the project's state directory
+_WRITERS_HELD: contextvars.ContextVar[Any] = contextvars.ContextVar("steuermaschine_writers_lock", default=None)
 
 
 @contextlib.contextmanager
@@ -363,7 +364,26 @@ def writers_lock(rt: Any, cmd: Any, exclusive: bool = False) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        yield
+        token = _WRITERS_HELD.set(handle)
+        try:
+            yield
+        finally:
+            _WRITERS_HELD.reset(token)
+
+
+def writers_done() -> bool:
+    """End this run's hold on the writers' lock before the command ends; True when it held one. For a write command
+    that has written everything it writes into the project's state and from here on only reads (GitHub, for minutes
+    under load) or writes elsewhere: a promote and `sm self migrate-state` then no longer wait for those reads. The
+    caller's promise, not checked: nothing after this call writes a state file."""
+    import fcntl
+
+    handle = _WRITERS_HELD.get()
+    if handle is None:
+        return False
+    fcntl.flock(handle, fcntl.LOCK_UN)
+    _WRITERS_HELD.set(None)
+    return True
 
 
 @contextlib.contextmanager

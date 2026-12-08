@@ -299,8 +299,8 @@ def queue_add(
     reviewed: str | None = typer.Option(None, "--reviewed", metavar="REASON", help="Queue a PR the diff guard flagged; the reason of the independent review."),
     reviewed_head: str | None = typer.Option(None, "--reviewed-head", metavar="SHA", help="Pin one PR (any repository) to its reviewed full SHA; needs --reviewed."),
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
-                                               help="Operator disposition of one normal PR: its diff guard findings, or a Core protected path without one; requires --expected-head and does not waive CI."),
-    expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one normal PR to the checked SHA."),
+                                               help="Operator disposition of one PR (guard findings, Core protected paths); needs --expected-head or a lane's head. Does not waive CI."),
+    expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one normal PR to the checked SHA; with --fixes-main or a lane only as the pin of --authorize-guard."),
     fixes_main: bool = typer.Option(False, "--fixes-main", help="The PR that makes a red main green; use --reviewed-head for a reviewed recovery."),
     diagnostics_main: str | None = typer.Option(None, "--diagnostics-main", metavar="REASON", help="One reviewed core diagnostic, not a fix; needs --reviewed and --diagnostic-head."),
     safety_fix_main: str | None = typer.Option(None, "--safety-fix-main", metavar="REASON", help="One reviewed core safety fix, not a main CI fix; needs --reviewed and --safety-head."),
@@ -454,6 +454,7 @@ def daemon_queue(
         held = module.acquire_lock(block=False)
         if held is None:
             raise Wait(f"another queue loop holds {module.lock_path()}", "that loop to exit (the service manager starts this one again)")
+        module.announce_loop(held)  # this loop takes the tick lock around every tick: `sm queue checkpoint` may wait for an idle window
         _LOOP.update(module=module, lock=held, started=module.tools_changed_at(), due=None, stamp=None, frozen=False)
     module = _LOOP["module"]
     if module.tools_changed_at() != _LOOP["started"]:  # as before: stale code in a running loop broke a batch once
@@ -493,7 +494,7 @@ def daemon_queue(
         module.log("tick started")
         try:
             try:
-                module.tick()
+                module.locked_tick()
             except Exception as error:  # noqa: BLE001 - as before: a bad tick must not end the loop
                 module.log(f"tick failed: {error!r}")
             _main_proof(module)

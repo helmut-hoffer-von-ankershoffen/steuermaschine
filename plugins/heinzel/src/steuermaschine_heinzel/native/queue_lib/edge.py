@@ -177,12 +177,16 @@ def run(argv, *args, **kwargs) -> subprocess.CompletedProcess:
 
 # ----------------------------------------------------------------------------- what used to be scripts of their own
 def notes_file() -> Path:
-    return records_dir() / "AGENTS.md"
+    """The log file of the day, where `sm note` writes too (setting coord_log_dir, else research/log of the records
+    checkout). Never the tracking document: the queue, the checkpoint and the train wrote a line per event into it
+    until the doc lint's size limit turned red (0.9.76)."""
+    folder = setting("coord_log_dir")
+    return (Path(str(folder)).expanduser() if folder else records_dir() / "research" / "log") / f"{time.strftime('%Y-%m-%d')}.md"
 
 
 def note(text: str) -> bool:
-    """Append one dated line to the notes document, one writer at a time: `- MM-DD HH:MM text`, whitespace collapsed.
-    The same line, lock and document as the note tool wrote. The ops slice replaces this with its journal."""
+    """Append one dated line to the log file of the day, one writer at a time: `- MM-DD HH:MM text`, whitespace
+    collapsed: the line `sm note` writes, in the same file."""
     text = " ".join(str(text).split())
     if not text:
         return False
@@ -191,8 +195,11 @@ def note(text: str) -> bool:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with lock_path.open("a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            with notes_file().open("a") as handle:
-                handle.write(f"- {time.strftime('%m-%d %H:%M')} {text}\n")
+            target = notes_file()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            lead = "" if not target.is_file() or not target.stat().st_size or target.read_bytes().endswith(b"\n") else "\n"
+            with target.open("a") as handle:
+                handle.write(f"{lead}- {time.strftime('%m-%d %H:%M')} {text}\n")
     except OSError:  # the queue never failed on a note it could not write
         return False
     return True
