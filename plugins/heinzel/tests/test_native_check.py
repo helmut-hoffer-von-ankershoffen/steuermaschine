@@ -549,9 +549,9 @@ def test_extended_budget_runs_selected_guards_without_the_whole_suite(core, rt, 
     calls = []
     original = check._preflight.gated
 
-    def observe(allow_full, full, timeout, force_rerun=""):
+    def observe(allow_full, full, timeout, force_rerun="", **more):
         calls.append((allow_full, full, timeout))
-        return original(allow_full, full, timeout, force_rerun)
+        return original(allow_full, full, timeout, force_rerun, **more)
 
     monkeypatch.setattr(check._preflight, "gated", observe)
     machine.on("uv run typos", slow_docs)
@@ -1083,8 +1083,8 @@ def test_the_whole_vitest_suite_runs_in_the_heavy_lane_never_in_a_fast_slot(core
     lanes: list[tuple[bool, str]] = []
     original = check._preflight.gated
 
-    def observe(allow_full, full, timeout, force_rerun=""):
-        gate = original(allow_full, full, timeout, force_rerun)
+    def observe(allow_full, full, timeout, force_rerun="", **more):
+        gate = original(allow_full, full, timeout, force_rerun, **more)
 
         def run(cmd, cwd=None, env=None):
             lanes.append((full, " ".join(str(word) for word in cmd)))
@@ -1152,3 +1152,23 @@ def test_a_test_file_the_run_lock_refuses_is_left_to_ci_by_name_and_never_run(co
     receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
     assert receipt["deferred"] and receipt["requires_full_pr"] and any(locked in item for item in receipt["ci_must_run"])
     assert not any(other in item for item in found.ci_must_run)
+
+
+# ----------------------------------------------------------------------------- a test command a loaded machine failed
+def test_a_repeat_names_rerun_flaky_and_that_flag_runs_the_failed_tests_once_more_with_the_reason_in_the_receipt(core, rt):  # noqa: F811
+    """Builders were stuck: load 45 failed a selected test at its five-second timeout, the run lock then refused the same
+    tree and named --force-rerun, which `sm check` and `sm ship` do not have."""
+    answers = [Result(3, "worker 'gw1' crashed", "")]
+    machine = src_change(core, **{"tests/unit/x_test.py": lambda argv: answers.pop() if answers else "1 passed"})
+    runtime, args = rt(machine), ["--format", "json", "check", str(core)]
+    first = invoke(runtime, args)
+    assert first.exit_code == 1 and not report(first).ready
+    again = invoke(runtime, args)
+    text = json.dumps(report(again).model_dump(mode="json"))
+    assert again.exit_code == 1 and f"sm check {core} --rerun-flaky" in text and "--force-rerun" not in text
+    bad = invoke(runtime, [*args, "--rerun-flaky", "short"])
+    assert bad.exit_code == 2 and "--rerun-flaky needs a reason" in bad.stdout and "before the `--`" not in bad.stdout
+    why = "load 45: a worker crashed at the test timeout"
+    found = report(invoke(runtime, [*args, "--rerun-flaky", why]))
+    assert found.ready and found.receipt
+    assert verdicts.check_receipt(runtime.providers.store, HEAD)[0]["rerun_flaky"] == why
