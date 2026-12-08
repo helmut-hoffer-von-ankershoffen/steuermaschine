@@ -86,6 +86,7 @@ from . import unacquired  # noqa: E402
 from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
 from . import held_main  # noqa: E402
+from . import overrides  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -2260,6 +2261,14 @@ def add(args) -> int:
               "main-failure lane (--progress-head, --diagnostic-head, --safety-head, --mitigation-head) or of --fixes-main "
               "--reviewed-head; not with --fix-forward", file=sys.stderr)
         return 1
+    gate_override = getattr(args, "override", None)
+    if gate_override is not None or getattr(args, "reason", None) is not None:
+        why = overrides.problem(overrides.QUEUE, gate_override, getattr(args, "reason", None))
+        if not why and (len(args.pr) != 1 or fix_forward or not re.fullmatch(r"[0-9a-f]{40}", checked_head or "")):
+            why = "--override needs exactly one PR and its exact head: --expected-head SHA; not with --fix-forward"
+        if why:
+            print(f"refused: {why}", file=sys.stderr)
+            return 1
     if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes),
                                                                   lane_pin, authorization is not None)):
         print(f"refused: --expected-head {why}", file=sys.stderr)
@@ -2352,7 +2361,19 @@ def add(args) -> int:
             findings = sorted({f[2] for f in found})
             queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings}
             hzlib.note(f"sm queue: {key} at {checked_head}; operator authorized (diff guard findings: {', '.join(findings) or 'none'}): {authorization.strip()}")
-        print(f"queued {key}" + (f" after {', '.join(after)}" if after else ""))
+        if gate_override:
+            record = overrides.entry(overrides.QUEUE, gate_override, args.reason, repo=repo, pr=int(number), head=checked_head)
+            try:
+                overrides.audit(record)
+            except OSError:
+                print(f"refused {key}: --override {gate_override}: the audit log cannot be written; nothing queued", file=sys.stderr)
+                queued.pop()
+                refused += 1
+                continue
+            queued[-1]["override"] = record
+            hzlib.note(f"sm queue: {key} at {checked_head}; operator override of {gate_override}: {args.reason.strip()}")
+        print(f"queued {key}" + (f" after {', '.join(after)}" if after else "")
+              + (f"; OVERRIDE {gate_override} by the operator at {checked_head}" if gate_override else ""))
     if queued:
         with state_lock():
             data = load()  # a remote diff/head read may overlap a tick that pins a main failure
@@ -2561,6 +2582,9 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--reviewed", metavar="REASON", help="queue a PR the diff guard flagged; the reason goes to sm note")
     p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the pinned head (--expected-head or a lane's head); does not waive CI")
     p.add_argument("--expected-head", metavar="SHA", help="pin one normal PR at its checked head")
+    p.add_argument("--override", metavar="GATE", help="operator: this one PR skips the named gate (merge-freeze) at --expected-head; needs --reason; "
+                   "recorded in the queue entry and the audit log; CI and the merge rule still hold")
+    p.add_argument("--reason", metavar="TEXT", help="the written reason of --override")
     p.add_argument("--reviewed-head", metavar="SHA", help="pin one normal PR (any repository) to its reviewed full SHA; requires --reviewed")
     kind = p.add_mutually_exclusive_group()
     kind.add_argument("--fixes-main", action="store_true", help="the PR that makes a red main green: it may merge while main is red, alone")

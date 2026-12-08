@@ -23,8 +23,8 @@ QUEUE = "sm queue add"
 
 # gate -> (the command that takes it, what it skips)
 GATES: dict[str, tuple[str, str]] = {
-    "first-attempt": (RELEASE, "rerun the failed candidate jobs once more although a rerun already happened (a first attempt that failed "
-                               "only on infrastructure); the candidate's latest attempt must still be green"),
+    "first-attempt": (RELEASE, ("rerun the failed candidate jobs once more although a rerun already happened (a first attempt that failed "
+                                "only on infrastructure); the candidate's latest attempt must still be green")),
     "waiver-attempt": (RELEASE, "the owner waiver's rule that the run is at exactly attempt 2: the latest attempt is read as the rerun"),
     "settle-timeout": (RELEASE, "the 60 minutes the release PR's checks get to settle: the driver waits for them up to 6 hours"),
     "merge-freeze": (QUEUE, "the merge freeze, for this one PR at its pinned head (--expected-head); CI and the merge rule still hold"),

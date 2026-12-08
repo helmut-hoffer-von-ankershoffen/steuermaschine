@@ -1489,3 +1489,54 @@ def test_the_progress_lane_keeps_its_anchor_check_beside_the_authorization_guard
     queue.update("490", status="queued")
     queue.train_tick(now=20_000)
     assert seen[0] is False and seen[-1] is True  # the anchor holds both times; only a current authorization merges
+
+
+# --- 0.9.77: the operator's recorded override of the merge freeze for one PR
+OVERRIDE = ["--expected-head", DIAGNOSTIC_HEAD, "--override", "merge-freeze", "--reason", "the fix the held release needs"]
+
+
+def test_a_merge_freeze_override_is_recorded_on_the_entry_and_in_the_audit_log_and_lifts_the_freeze_for_it(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import auto_arm, overrides
+
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: ([], "PASS"))
+    assert queue.main(["add", *OVERRIDE, "490"]) == 0
+    item = queue.load()["items"][0]
+    line = json.loads(overrides.log_path().read_text())
+    assert item["override"] == line and line["command"] == "sm queue add" and line["gate"] == "merge-freeze"
+    assert line["identities"] == {"repo": lib.CORE, "pr": 490, "head": DIAGNOSTIC_HEAD} and line["reason"] == "the fix the held release needs"
+    assert f"OVERRIDE merge-freeze by the operator at {DIAGNOSTIC_HEAD}" in capsys.readouterr().out
+    assert any("operator override of merge-freeze" in n for n in queue.notes)
+    monkeypatch.setattr(auto_arm, "freeze_without_candidate", lambda repo: "merge freeze is on")
+    assert auto_arm.hold_reason(queue, item) == "", "this entry is not held"
+    assert auto_arm.hold_reason(queue, item | {"override": None}) == "merge freeze is on", "every other entry is"
+    assert auto_arm.hold_reason(queue, item | {"guarded_head": "c" * 40}) == "merge freeze is on", "a moved head ends it"
+    assert auto_arm.hold_reason(queue, item | {"pr": "491"}) == "merge freeze is on", "it names one PR"
+    assert auto_arm.hold_reason(queue, item | {"override": line | {"gate": "settle-timeout"}}) == "merge freeze is on"
+    assert auto_arm.hold_reason(queue, item | {"override": line | {"reason": "short"}}) == "merge freeze is on"
+
+
+@pytest.mark.parametrize("args,text", [
+    (["--override", "merge-freeze", "--reason", "the fix the held release needs"], "needs exactly one PR and its exact head"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "merge-freeze"], "needs --reason with at least 10 characters"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "merge-freeze", "--reason", "short"], "needs --reason with at least 10 characters"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--reason", "the fix the held release needs"], "--override takes one of: merge-freeze"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "first-attempt", "--reason", "the fix the held release needs"], "--override takes one of: merge-freeze"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "acceptance", "--reason", "the fix the held release needs"], "is never skipped"),
+])
+def test_a_queue_override_needs_its_gate_a_reason_and_one_pinned_pr(queue, lib, monkeypatch, capsys, args, text):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    lane_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *args, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"] and not overrides.log_path().exists()
+
+
+def test_a_queue_override_whose_audit_log_cannot_be_written_queues_nothing(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: ([], "PASS"))
+    monkeypatch.setattr(overrides, "audit", lambda record: (_ for _ in ()).throw(OSError("read-only")))
+    assert queue.main(["add", *OVERRIDE, "490"]) == 1
+    assert "the audit log cannot be written; nothing queued" in capsys.readouterr().err and not queue.load()["items"]
