@@ -85,6 +85,7 @@ from ..queue_lib import (
     core_facts,
     hzlib,  # noqa: E402
     main_lanes,
+    overrides,
     release_candidate,
     release_flow,
 )
@@ -1271,6 +1272,46 @@ def main_moved_refusal(number: int, tag: str) -> str | None:
             "candidate runs on the new base (keep main frozen until the merge)")
 
 
+OVERRIDE: dict[str, str] | None = None  # the operator's --override GATE --reason R of this call (main sets and clears it)
+OVERRIDE_SETTLE = 6 * 3600  # seconds the checks of the release PR may take to settle under --override settle-timeout
+_APPLIED: set[str] = set()
+
+
+def override_on(gate: str) -> bool:
+    return OVERRIDE is not None and OVERRIDE["gate"] == gate
+
+
+def apply_override(gate: str, **identities: Any) -> None:
+    """Record that the operator's override skipped `gate` for exactly these identities: one line in the audit log, the
+    same record in the receipt (`overrides`), and one printed line. Written before the skipped gate's action; an audit
+    log that cannot be written stops (the gate then holds)."""
+    assert OVERRIDE is not None
+    record = overrides.entry(overrides.RELEASE, gate, OVERRIDE["reason"], **identities)
+    mark = json.dumps([gate, identities], sort_keys=True)
+    if mark in _APPLIED:
+        return
+    try:
+        overrides.audit(record)
+    except OSError as exc:
+        raise Stop(f"--override {gate} refused: the audit log cannot be written; the gate holds") from exc
+    remember(overrides=[*state().get("overrides", []), record])
+    _APPLIED.add(mark)
+    hzlib.say(f"OVERRIDE {gate} by the operator ({', '.join(f'{k} {v}' for k, v in identities.items())}): {OVERRIDE['reason']}")
+
+
+def rerun_memo_path() -> Path:
+    """Sidecar, never a receipt field: the one rerun sm asked for, by candidate head (a resume reads it before any rerun)."""
+    return global_receipt().with_name("release-rerun.json")
+
+
+def rerun_requested(head: str) -> dict | None:
+    try:
+        data = json.loads(rerun_memo_path().read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("head") == head else None
+
+
 def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
     pr = release_pr(tag)
     if not pr:
@@ -1302,12 +1343,21 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
                 hzlib.say(f"owner waiver applied: {w['job']}=KNOWN({w['bead']}), attempt-2 rerun green (run {w['run_id']})")
         return True
 
+    deadline = time.time() + OVERRIDE_SETTLE
     while True:
         merged, detail = hzlib.load("merge_train").train(
             CORE, str(pr["number"]), ignore_freeze=True, pre_merge_guard=full_candidate_guard,
         )
         if merged or (release_pr(tag) or {}).get("state") == "MERGED":
             return
+        if detail.startswith("checks did not settle"):
+            # Still running is no failure: nothing is rerun and nothing changed, so the same command only waits on.
+            if override_on("settle-timeout") and time.time() < deadline:
+                apply_override("settle-timeout", version=tag.removeprefix("v"), pr=pr["number"])
+                continue
+            raise Stop(f"release PR #{pr['number']} is not merged yet: its checks are still running ({detail.split(';')[0]}). Nothing "
+                       "was changed and nothing is rerun: the same command waits on (to wait up to 6 hours in one call: --override "
+                       "settle-timeout --reason TEXT)")
         if composite_run or not rerun_failed_candidate(tag, pr["number"]):
             raise Stop(f"release PR #{pr['number']} not merged: {detail}")
 
@@ -1317,8 +1367,11 @@ RERUN_STARTS = 20  # polls to see a requested rerun leave `completed`
 
 
 def rerun_failed_candidate(tag: str, number: int) -> bool:
-    """Rerun the failed jobs of the release PR's one candidate run while an attempt is left (owner 12-02: a rerun counts
-    and sm does not stand in the way). False: no single completed failed run, nothing blocking failed, or no attempt left."""
+    """Rerun the failed jobs of the release PR's one candidate run ONCE: at attempt 1, and only when sm has not asked for a
+    rerun of this candidate head before (the memo is written before the request, so a resume never reruns again; 0.9.77:
+    two resumes took run 48109946724 to attempt 3). A rerun counts as evidence (owner 12-02); a second one is the
+    operator's recorded decision (`--override first-attempt`). False: no single completed failed run, nothing blocking
+    failed, a rerun already happened, or no attempt left."""
     pr = hzlib.ghj("pr", "view", str(number), "-R", CORE, "--json", "headRefOid", default={})
     head = pr.get("headRefOid") if isinstance(pr, dict) else None
     if not head:
@@ -1333,13 +1386,27 @@ def rerun_failed_candidate(tag: str, number: int) -> bool:
         return False
     if type(attempt) is not int or attempt >= CANDIDATE_ATTEMPTS:
         return False
+    before = rerun_requested(head)
+    again = attempt > 1 or before is not None
+    if again and not override_on("first-attempt"):
+        hzlib.say(f"candidate run {run['id']} failed at attempt {attempt} and a rerun already happened"
+                  + (f" (sm asked for it at {before.get('at')})" if before else "") + ": sm does not rerun it again. Read every failure; "
+                  f"then fix forward and `sm release resume {tag.removeprefix('v')} --recut --reason TEXT`, or, for an "
+                  "infrastructure-only failure, one more rerun: --override first-attempt --reason TEXT")
+        return False
     jobs = (hzlib.ghj("api", f"repos/{CORE}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100", default={}) or {}).get("jobs") or []
     ignored = {core_facts.aggregate(), release_candidate.BROWSER_JOURNEY}  # neither blocks by itself
     failed = sorted(str(job.get("name")) for job in jobs
                     if job.get("conclusion") in {"failure", "cancelled", "timed_out"} and job.get("name") not in ignored)
     if not failed:
         return False
-    hzlib.say(f"candidate attempt {attempt} of {CANDIDATE_ATTEMPTS} failed ({', '.join(failed)}): rerunning the failed jobs")
+    if again:
+        apply_override("first-attempt", version=tag.removeprefix("v"), pr=number, head=head, run=run["id"], attempt=attempt)
+    try:  # the durable intent first: a resume that cannot read the run yet still knows a rerun was asked for
+        rerun_memo_path().write_text(json.dumps({"head": head, "run": run["id"], "attempt": attempt, "at": now_iso()}))
+    except OSError as exc:
+        raise Stop("cannot record the candidate rerun; nothing was rerun") from exc
+    hzlib.say(f"candidate attempt {attempt} of {CANDIDATE_ATTEMPTS} failed ({', '.join(failed)}): rerunning the failed jobs once")
     hzlib.gh("api", "--method", "POST", f"repos/{CORE}/actions/runs/{run['id']}/rerun-failed-jobs")
     for _ in range(RERUN_STARTS):  # a refused request (Core's own rerun came first) shows up here as a newer attempt too
         now = hzlib.ghj("api", f"repos/{CORE}/actions/runs/{run['id']}", default={}) or {}
@@ -2157,7 +2224,7 @@ def refuse_tag_on_main(version: str, action: str) -> None:
 
 def has_only_pretag_core_state(data: dict) -> bool:
     """Plugin dispatch timestamps share this receipt without advancing the core release."""
-    for key in data.keys() - {"version", "freeze_token", "finished", "hold_events"}:
+    for key in data.keys() - {"version", "freeze_token", "finished", "hold_events", "overrides"}:
         value = data[key]
         if not re.fullmatch(r"plugin-heinzel-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+\.[0-9]+\.[0-9]+", key):
             return False
@@ -2548,7 +2615,8 @@ def candidate_first_attempt_failed(head: str) -> int:
         raise Stop(f"recut refused: the candidate run of {head[:12]} is unreadable: {exc}") from exc
     if latest.get("status") != "completed" or latest.get("conclusion") != "failure":
         raise Stop(f"recut refused: the latest attempt of candidate run {rows[0]['id']} is {latest.get('status')}/"
-                   f"{latest.get('conclusion')}, not a failure; nothing to recut")
+                   f"{latest.get('conclusion')}, not a failure; nothing to recut (a green candidate publishes with a plain "
+                   "resume; to take it back anyway: --withdraw --reason TEXT, then resume)")
     return int(rows[0]["id"])
 
 
@@ -3796,6 +3864,9 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                         "(its heads verified first) and cut again from main's gated tip; needs --reason")
     parser.add_argument("--withdraw", action="store_true", help="take back an unpublished, untagged release, also after its "
                         "release PR opened: PR closed, branches deleted at the recorded head, freeze lifted; needs --reason")
+    parser.add_argument("--override", metavar="GATE", help="operator: skip one named gate in this call, recorded in the receipt and the "
+                        "audit log with --reason; gates: " + ", ".join(overrides.gates_of(overrides.RELEASE))
+                        + "; never publication integrity")
     parser.add_argument("--open-pr", action="store_true", help="push the reviewed prepared release branch and open its PR; never merges")
     parser.add_argument("--reviewed-head", help="with --open-pr: the full SHA of the reviewed release commit")
     parser.add_argument("--dry-run", action="store_true", help="with --open-pr: check everything, push nothing")
@@ -3848,7 +3919,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                 or "--timeout" in argv or any(item.startswith("--timeout=") for item in argv)):
             parser.error("--reject-release requires exact identities and no other release action options")
     elif (any(field is not None for field in rejection_fields) and not args.candidate_capacity and not args.absorb
-          and not args.drop_candidate and not args.recut and not args.withdraw):
+          and not args.drop_candidate and not args.recut and not args.withdraw and not args.override):
         parser.error("rejection identity options require --reject-release")
     if args.drop_candidate:
         allowed = {"--drop-candidate", "--reason", "--close-pr", "--adopt-pr", "--adopt-head", "--bind-owned-candidate"}
@@ -3865,6 +3936,13 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
     if args.withdraw and (any(item.startswith("--") and item.split("=", 1)[0] not in ("--withdraw", "--reason") for item in argv)
                           or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason):
         parser.error("--withdraw needs an exact core version X.Y.Z and --reason, and no other release action")
+    if args.override is not None:
+        if (args.plugin or args.version in (None, "patch", "migrate-legacy") or args.pause or args.prepare_only or args.reject_release
+                or args.drop_candidate or args.recut or args.withdraw or args.absorb or args.candidate_capacity or args.open_pr
+                or args.repair_receipt or args.refresh):
+            parser.error("--override goes with resuming an exact core version X.Y.Z, and no other release action")
+        if why := overrides.problem(overrides.RELEASE, args.override, args.reason):
+            parser.error(why)
     if args.candidate_capacity:
         allowed = {"--candidate-capacity", "--candidate-run", "--expected-receipt-sha256", "--expected-freeze-token", "--expected-audit-sha256"}
         if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
@@ -3889,7 +3967,9 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
         parser.error("composite evidence requires an exact normal core release resume")
     if before_actions is not None:
         before_actions()
-    global RECEIPT_OVERRIDE
+    global RECEIPT_OVERRIDE, OVERRIDE
+    OVERRIDE = {"gate": args.override, "reason": args.reason.strip()} if args.override is not None else None
+    _APPLIED.clear()
     try:
         # Core and plugin commands share the receipt. They must share the lock before reading or writing any state.
         # A tail command routes BEFORE the global lock: N+1 holds that lock pre-tag (incl. its wait for N's verdict),
@@ -3969,6 +4049,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
             free_global_lock()
             free_tail_lock()
             RECEIPT_OVERRIDE = None
+            OVERRIDE = None
     except Stop as stop:
         if args.reject_release:
             print(f"STOPPED: {stop}. Retry the identical rejection command to reconcile; combined app not accepted.", file=sys.stderr)

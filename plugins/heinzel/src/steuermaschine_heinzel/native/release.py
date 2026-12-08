@@ -33,7 +33,7 @@ from steuermaschine.protocols import Busy
 
 from . import mini, release_ios, release_stages, release_window
 from .go import world
-from .queue_lib import edge, hzlib
+from .queue_lib import edge, hzlib, overrides
 from .release_lib.binding import moved
 from .release_lib.names import translate
 from .release_lib.tag_plugin import TagRelease
@@ -200,6 +200,12 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "candidate runs: comments R, cancels the candidate's runs, closes the PR, deletes the remote and local branch at the\n"
     "recorded head, lifts the freeze, archives the receipt with R and closes the release window; a later resume cuts again\n"
     "from main. Refuses when a tag, a GitHub release, a PyPI release or a merged release PR exists.\n"
+    "--override GATE --reason R (operator): skips one named gate in this call; written to the receipt (overrides) and to the\n"
+    "audit log overrides.jsonl of the state directory with the reason, the time and the exact version, PR, head, run and\n"
+    "attempt it applied to. The gates:\n" + overrides.help_lines(overrides.RELEASE) + "\n"
+    "It never skips publication integrity: tag and tree binding, signing, PyPI hash verification, acceptance.\n"
+    "A failed candidate is rerun by sm once (attempt 1 only); a resume never reruns again, and a resume whose checks are\n"
+    "still running only waits.\n"
     "--recut --reason R: for an unpublished, untagged candidate whose first attempt failed: verifies the PR head and the\n"
     "remote and local release branches equal the recorded head, comments R and closes the PR, deletes both branches at\n"
     "that head and cuts again from main's gated tip (the old PR's intro unless --intro). Refuses when anything differs\n"
@@ -220,10 +226,12 @@ def release_resume(
                                "its recorded head), then cut again from main's gated tip; needs --reason."),
     withdraw: bool = typer.Option(False, "--withdraw", help="Take back an unpublished, untagged release, also after its release PR opened: PR closed, branches deleted at "
                                   "the recorded head, freeze lifted, window closed; needs --reason."),
+    override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: skip one named gate in this call (first-attempt, waiver-attempt, settle-timeout), "
+                                        "recorded with --reason in the receipt and the audit log; never publication integrity."),
     pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns, or the freeze a driver set before it stopped ahead of its release PR."),
     prepare_only: bool = typer.Option(False, "--prepare-only", help="Resume the paused hold and PR readiness only, then exit."),
     absorb: bool = typer.Option(False, "--absorb", help="Record that the next release absorbs this finished NOT ACCEPTED release; needs --reason."),
-    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release, --recut or --withdraw: the written reason."),
+    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release, --recut, --withdraw or --override: the written reason."),
     acceptance_ref: str | None = typer.Option(None, "--acceptance-ref", metavar="REF", help="An explicit corrected acceptance harness ref (main)."),
     replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Replace this exact rejected acceptance attempt (not under Core's hosted tail)."),
     replace_reason: str | None = typer.Option(None, "--replace-reason", help="Written infra-only reason; needed when the rejected run was rerun after its bound attempt."),
@@ -253,7 +261,7 @@ def release_resume(
     argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--recut", recut),
                                    ("--withdraw", withdraw), ("--pause", pause),
                                    ("--prepare-only", prepare_only), ("--reject-release", reject_release)) if on]
-    for flag, value in (("--intro", intro or None), ("--timeout", timeout), ("--wait-previous", wait_previous), ("--reason", reason), ("--acceptance-ref", acceptance_ref),
+    for flag, value in (("--intro", intro or None), ("--timeout", timeout), ("--wait-previous", wait_previous), ("--override", override), ("--reason", reason), ("--acceptance-ref", acceptance_ref),
                         ("--replace-acceptance-run", replace_acceptance_run), ("--replace-reason", replace_reason), ("--waive-job", waive_job), ("--owner-quote", owner_quote),
                         ("--use-candidate-composite", use_candidate_composite), ("--candidate-capacity", candidate_capacity), ("--candidate-run", candidate_run),
                         ("--expected-audit-sha256", expected_audit_sha256), ("--expected-receipt-sha256", expected_receipt_sha256),
