@@ -31,7 +31,9 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
 - no rerun of a failure: a command that failed on this exact tree (`HEAD^{tree}` plus a hash of the dirty state,
   `policy.tree_state`) is refused until the tree changes, or the caller gives `force_rerun` with a reason. Failures
   of class infra-timeout and usage, and pushes, are exempt. The history line records tree, caller (`SM_CALLER`),
-  lane and failure class
+  lane and failure class. `rerun_flaky` with a reason is the narrow form for a caller without `force_rerun`: it lifts
+  the refusal only for a failure of class test, once per command and tree (the history line records the reason as
+  `flaky_rerun`); `rerun_hint` is the caller's own flag, named in the refusal instead of `--force-rerun`
 - a command started under a holder (the environment variable `policy.held_env` names a real ancestor that still
   holds a locked slot) runs at once: a pre-push hook inside a locked push must not wait for its own parent
 - worker caps: the variables in `policy.worker_caps` are exported to the command, lowered to this run's share of
@@ -79,6 +81,7 @@ SCOPE_ENV = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "TEST_FILTER") 
 MIN_REASON = 8
 NO_RERUN_BLOCK = re.compile(r"^(git push|make pr|gh )")
 RERUNNABLE = ("infra-timeout", "usage")  # failures of these classes say nothing about the tree
+FLAKY = ("test",)  # the classes `rerun_flaky` may rerun once: a test stopped by its own timeout or a crashed worker on a loaded machine
 LEARNED_MIN_RUNS = 3
 HISTORY_TAIL = 5000  # rows read for the p50 and the rerun check
 UNTRACKED_HASHED = 200
@@ -87,11 +90,12 @@ UNTRACKED_HASHED = 200
 
 EXCLUSIVE_DEFAULT_WAIT_SECONDS = 1800  # `--exclusive` with no --max-wait gives up after 30 minutes (exit 75, nothing ran)
 
-def bad_reason(reason: str) -> str:
+def bad_reason(reason: str, flag: str = "--force-rerun") -> str:
     """Why `reason` is not a reason to rerun a failed command; empty when it is one. A word that starts with `-` is an option
     that swallowed the command line (`--force-rerun -- pytest`)."""
     if reason.strip().startswith("-") or len(reason.strip()) < MIN_REASON:
-        return f"--force-rerun needs a reason of at least {MIN_REASON} characters that does not start with `-`, put before the `--`."
+        where = ", put before the `--`" if flag == "--force-rerun" else ""  # only that flag stands before a command line
+        return f"{flag} needs a reason of at least {MIN_REASON} characters that does not start with `-`{where}."
     return ""
 
 
@@ -301,6 +305,8 @@ class Request:
     hold_exempt: bool = False
     cwd: str = ""
     force_rerun: str = ""  # the reason to rerun a command that failed on this very tree
+    rerun_flaky: str = ""  # the reason to rerun, once per tree, a command whose last failure on this tree is of class test
+    rerun_hint: str = ""  # the caller's own way to rerun, named in the refusal (a caller that has no --force-rerun)
     exclusive: bool = False  # start only on an idle machine (no heavy slot in use) and admit no other heavy run meanwhile; implies full
     full: bool = False  # the caller asked for a full local run: the heavy lane with its load bar (and the push lane); else the fast lane when the policy has one
     reuse_evidence: bool = False  # bspq: a green run with an equal evidence key is reused instead of run again (opt-in)
@@ -937,18 +943,40 @@ class RunLock:
             return None
         return next((r for r in reversed(self._rows()) if r.get("evidence") == key and r.get("exit") == 0), None)
 
+    def _blocking(self, request: Request, tree: str | None) -> tuple[dict[str, Any] | None, str]:
+        """The failed run that blocks this command on this tree (None: nothing does), and whether this command and tree
+        already had their one `rerun_flaky` (its reason; empty: not yet)."""
+        argv = list(request.argv)
+        if not tree or NO_RERUN_BLOCK.match(" ".join(argv)):
+            return None, ""
+        key = self.history_key(argv, request.cwd, request.environ)
+        here = [r for r in self._rows() if r.get("key") == key and r.get("tree") == tree]
+        last = here[-1] if here else None
+        if last is None or last.get("exit") == 0 or last.get("failure") in RERUNNABLE or not last.get("failure"):
+            return None, ""
+        return last, next((str(r["flaky_rerun"]) for r in here if r.get("flaky_rerun")), "")
+
     def _rerun_refusal(self, request: Request, tree: str | None) -> str:
         """Why this command must not run again on this tree; empty when it may."""
-        argv = list(request.argv)
-        if not tree or request.force_rerun or NO_RERUN_BLOCK.match(" ".join(argv)):
+        if request.force_rerun:
             return ""
-        key = self.history_key(argv, request.cwd, request.environ)
-        last = next((r for r in reversed(self._rows()) if r.get("key") == key and r.get("tree") == tree), None)
-        if last is None or last.get("exit") == 0 or last.get("failure") in RERUNNABLE or not last.get("failure"):
+        last, used = self._blocking(request, tree)
+        if last is None:
             return ""
+        flaky = last.get("failure") in FLAKY
+        if request.rerun_flaky and flaky and not used:
+            return ""
+        if not request.rerun_hint and not request.rerun_flaky:
+            way = "to rerun anyway: --force-rerun REASON."
+        elif not flaky:
+            way = f"no rerun here: only a failure of class {' or '.join(FLAKY)} can be rerun on the same tree."
+        elif used:
+            way = f"no rerun here: this command already had its one rerun on this tree ({used})."
+        else:
+            way = f"when only the machine's load failed it (a test timeout, a crashed worker), rerun it once: {request.rerun_hint or 'rerun_flaky REASON'}."
         return (f"this command failed (exit {last.get('exit')}, class {last.get('failure')}) at {last.get('at')} on this exact tree "
                 f"({tree}); nothing changed since. Fix the cause or change the tree (a change outside Git, such as an ignored file, a sibling "
-                "checkout or a variable, does not count); to rerun anyway: --force-rerun REASON.")
+                f"checkout or a variable, does not count); {way}")
 
     def _log(self, request: Request, lane: str, waited: float, ran: float, code: int, tree: str | None, evidence: str = "") -> None:
         if self.p.history is None:
@@ -959,6 +987,8 @@ class RunLock:
                "lane": lane, "tree": tree or "", "caller": request.environ.get(self.p.caller_env, ""), "failure": failure_class(request.argv, code)}
         if request.force_rerun:
             row["forced"] = request.force_rerun[:200]
+        if request.rerun_flaky:
+            row["flaky_rerun"] = request.rerun_flaky[:200]
         if evidence:
             row["evidence"] = evidence
         try:
@@ -986,9 +1016,13 @@ class RunLock:
         if request.force_rerun and (bad := bad_reason(request.force_rerun)):
             return Outcome("refused", USAGE, reason=bad)
         tree = self.p.tree_state(request.cwd) if self.p.tree_state is not None and argv[0] != "git" else None  # Git's own commands change the tree
+        if request.rerun_flaky and not request.force_rerun and (bad := bad_reason(request.rerun_flaky, "the rerun of a flaky failure")):
+            return Outcome("refused", USAGE, reason=bad)
         why = self._rerun_refusal(request, tree)
         if why:
             return Outcome("refused", USAGE, reason=why)
+        if request.rerun_flaky and (request.force_rerun or self._blocking(request, tree)[0] is None):
+            request = replace(request, rerun_flaky="")  # nothing was lifted for this command: its history line records no rerun
         evidence = self._evidence(request, tree)
         if request.reuse_evidence and (green := self._reusable(evidence)) is not None:
             self.say(f"{self.p.label}: reused the green run of {green.get('at')} (evidence {evidence[:12]}); nothing ran")

@@ -71,9 +71,14 @@ def command_of(worktree: object) -> str:
     return f"sm check {worktree}"
 
 
-def bound(rt: Any, wt: Path, base: str, allow_full: bool = False, full: bool = False) -> cheap.Ctx:
+def rerun_hint(wt: object) -> str:
+    """How a check that the run lock refuses as a repeat is run once more: named in the lock's refusal."""
+    return f'sm check {wt} --rerun-flaky "REASON" (then sm ship again; once per tree, the reason is recorded)'
+
+
+def bound(rt: Any, wt: Path, base: str, allow_full: bool = False, full: bool = False, rerun_flaky: str = "") -> cheap.Ctx:
     """The context of one run: the preflight's edges, with the merge-base as the base (what the head itself changes)."""
-    inner = _preflight.bound(rt, wt, allow_full or full, full, None if full else cheap.FAST_SECONDS)
+    inner = _preflight.bound(rt, wt, allow_full or full, full, None if full else cheap.FAST_SECONDS, rerun_flaky=rerun_flaky, rerun_hint=rerun_hint(wt))
     c = cheap.Ctx(full=full, wt=wt, standards=inner.standards, sh=inner.sh, gate=inner.gate, meta=inner.meta, gh=inner.gh, repo=inner.repo)
     c.sha = c.git("rev-parse", "HEAD")[1].strip()
     rc, merge_base = c.git("merge-base", base, "HEAD")
@@ -190,6 +195,11 @@ def plugins_check(rt: Any, wt: Path) -> HeadCheck:
     "A worktree of the plugins repository: the gallery check only. Every screenshot gallery whose UI inputs changed (the\n"
     "repository's own `screenshots-check --all`) is regenerated with the frozen capture of `sm plugin gallery`;\n"
     "deterministic, no agent. `sm ship` then takes exactly the regenerated files into the head commit.\n"
+    "A command that failed on this exact tree is not run again (the run lock refuses the repeat until the tree changes).\n"
+    "--rerun-flaky REASON is the one exception: when a test command failed only because the machine was loaded (a test stopped\n"
+    "by its own timeout, a crashed test worker), it runs once more on the same tree. Once per command and tree, only after a\n"
+    "failure of class test; the reason (8 characters or more) goes to the gate history and into the receipt. A real failure\n"
+    "fails again and is then fixed in the tree. `sm ship` has no such option: get the receipt here, then ship again.\n"
     "Exit 0 READY, 1 NOT READY, 2 usage, 75 wait."))
 def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help="Core worktree whose HEAD is the head to check (default: the current directory)."),
           base: str | None = typer.Option(None, "--base", metavar="REV", help="The ref the head branched from (default: the setting preflight_base)."),
@@ -199,6 +209,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
           skip: list[str] | None = typer.Option(None, "--skip", metavar="NAME", help="Leave one check out (repeatable); named in the verdict, and no receipt is written."),
           extended: bool = typer.Option(False, "--extended", help="Give the focused checks up to 600 seconds in total, with their usual command limits."),
           allow_full: bool = typer.Option(False, "--allow-full", help="Let the run lock run the whole unit suite when nothing narrows the change (the coordinator's call; logged)."),
+          rerun_flaky: str = typer.Option("", "--rerun-flaky", metavar="REASON", help="Run once more, on the same tree, the test commands whose last run there failed "
+                                          "only because the machine was loaded; the reason goes to the gate history and the receipt."),
           full: bool = typer.Option(False, "--full", hidden=True, help="A full local run: the whole unit suite when nothing narrows the change, "
                                                                       "through the heavy lane (load bar, exclusive push lane); logged.")) -> HeadCheck:
     rt, usage = runtime(), "sm check --help"
@@ -207,6 +219,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Refuse("--extended applies to focused checks; use it separately from --allow-full or --full", usage, code=USAGE)
     if pytest_exact and (allow_full or full):
         raise Refuse("--pytest-exact cannot be combined with --allow-full or --full", usage, code=USAGE)
+    reason = lock.force_reason(rerun_flaky, usage, "--rerun-flaky")
     wt = _preflight.core_worktree(worktree or Path.cwd(), usage)
     skipped = list(skip or [])
     registry = cheap.checks()
@@ -228,7 +241,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Refuse("--vitest-exact requires --sel with a nonempty vitest list", usage, code=USAGE)
     if pytest_exact and not extra:
         raise Refuse("--pytest-exact requires --sel with a nonempty python list", usage, code=USAGE)
-    c = bound(rt, wt, ref, allow_full, full or allow_full)
+    c = bound(rt, wt, ref, allow_full, full or allow_full, reason)
+    hint = rerun_hint(wt)
     clock = providers.clock
     with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
                     load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands)) as grant:
@@ -236,8 +250,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
                 seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS
                 c.budget = budget.Budget(clock.now, seconds=seconds)
-                c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds), cheap.FAST_SECONDS)
-                c.heavy = budget.gated(c.budget, lambda seconds: _preflight.gated(False, True, seconds), cheap.HEAVY_SECONDS)
+                c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds, rerun_flaky=reason, rerun_hint=hint), cheap.FAST_SECONDS)
+                c.heavy = budget.gated(c.budget, lambda seconds: _preflight.gated(False, True, seconds, rerun_flaky=reason, rerun_hint=hint), cheap.HEAVY_SECONDS)
             try:
                 selection = affected.selection(select.Repo(wt), c.changed())
             except select.RepoError as why:
@@ -282,7 +296,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         report.receipt_note = f"none: measured from --base {ref}, not from {default} (the setting preflight_base); run sm check without --base for the receipt"
     else:
         state = verdicts.record_check(providers.store, c.sha, {"worktree": str(wt), "branch": c.branch, "base": c.base_sha, "at": providers.clock.now(), "command": report.command,
-                                                               "deferred": bool(c.ci), "ci_must_run": list(c.ci),
+                                                               "deferred": bool(c.ci), "ci_must_run": list(c.ci), **({"rerun_flaky": reason} if reason else {}),
                                                                "requires_full_pr": c.plan.web_deferred or c.plan.python_deferred, **tests_counts(steps),
                                                                "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
