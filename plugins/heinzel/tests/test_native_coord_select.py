@@ -53,7 +53,8 @@ def test_web_only_skips_python_matrix(tmp_path, monkeypatch):
     assert data["full"] is False
     assert "test-linux" not in data["jobs"] and "coverage" not in data["jobs"] and "e2e-cli" not in data["jobs"]
     assert "web/src/layout/TopBar.test.tsx" in data["vitest"]
-    assert data["e2e_lanes"] == ["web-1", "web-2"]
+    # The lanes are the Core worktree's own (it gained web-3): only web lanes, and at least the two this rule names.
+    assert {"web-1", "web-2"} <= set(data["e2e_lanes"]) and all(lane.startswith("web-") for lane in data["e2e_lanes"])
 
 
 @needs_core

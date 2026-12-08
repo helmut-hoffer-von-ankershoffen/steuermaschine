@@ -159,7 +159,7 @@ def now() -> WhyNow:
     "sm why 795        (sm why 0.9.54, sm why 44934734258, sm why main, sm why fix/topic, sm why lb7p, sm why)",
     "the command on the WHY or NEXT line it prints",
     "SUBJECT: a number under 100000 is a pull request of the repository of the current checkout (plugins, acme, sf), else of\n"
-    "the core repository; `plugins 141` names that repository's PR from anywhere; a larger number is a run id; X.Y.Z a version;\n"
+    "the core repository; `plugins 141` (or `sm 139`) names that repository's PR from anywhere; a larger number is a run id; X.Y.Z a version;\n"
     "`main` the main branch; a full GitHub PR URL that pull request in the repository it names; a word with a slash a branch\n"
     "(its pull request); any other word a bead. Without SUBJECT: why the merge queue does not merge, and the release in\n"
     "flight. A pull request with a red required check also shows the CI cause; a red merge gate of a core PR also shows\n"
@@ -168,7 +168,9 @@ def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A 
         number: str | None = typer.Argument(None, metavar="[N]", help="With a repository word as SUBJECT (plugins, acme, sf): that repository's PR N.")
         ) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
     if isinstance(number, str):  # a direct call passes no second word
-        repo = SHORT.get(str(subject or "")) if subject else None
+        from .queue_lib import hzlib
+
+        repo = (SHORT.get(str(subject)) or hzlib.queue_repos().get(str(subject).lower())) if subject else None  # `sm 139` too
         if not repo or not number.lstrip("#").isdigit():
             raise Refuse(f"`sm why {subject} {number}`: two words name a PR of another repository, as `plugins 141`", "sm why --help", code=2)
         return pull_request(int(number.lstrip("#")), f"https://github.com/{repo}/pull/{number.lstrip('#')}")
