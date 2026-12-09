@@ -151,7 +151,7 @@ def is_focus(worktree: Path) -> bool:
     "From a clean worktree to a queued PR: checks, one pinned push under the run lock, the PR, then ship.",
     "Use when the head is committed on a work branch. Without --live it checks and prints what it would run.",
     "nothing without --live. With --live: pushes the branch, opens the PR, queues it. It never switches auto-merge on.",
-    "sm head pr abc \"fix(web): keep the draft when the tab reloads\" --body-file pr-body.md --live", "sm go",
+    "sm head pr abc \"fix(web): keep the draft when the tab reloads\" --body-file pr-body.md --live", "sm",
     "Refuses on main, with uncommitted changes, for a title over 72 characters, behind origin/main, and when the remote\n"
     "branch has commits this head lacks (it never rebases or forces). The title and the body are checked against the\n"
     "commit-message rule and the confidential terms before anything is pushed or opened; nothing you wrote is printed\n"
@@ -172,7 +172,7 @@ def head_pr(
     live: bool = typer.Option(False, "--live", help="Push, open the PR and queue it. Without it: checks and the plan only."),
     no_queue: bool = typer.Option(False, "--no-queue", help="Push and open the PR (and run the diff guard), but do not queue it."),
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
-                                               help="The operator's guard authorization, passed to `sm queue add` with the pushed head."),
+                                               help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI. An open PR: `sm queue add [REPO] N --expected-head SHA --authorize-guard R`."),
 ) -> HeadResult:
     from steuermaschine.github import GitHub
 

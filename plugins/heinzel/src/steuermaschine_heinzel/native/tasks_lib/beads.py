@@ -111,7 +111,7 @@ class Tracker:
         text = str(done.out + done.err).strip()
         if done.rc != 0:
             said = " / ".join(text.splitlines()[-3:]) or "no output"
-            raise Refuse(f"the tracker refused ({' '.join(args[:2])}, exit {done.rc}): {said}", "sm beads tasks show ID")
+            raise Refuse(f"the tracker refused ({' '.join(args[:2])}, exit {done.rc}): {said}", "sm work show ID")
         return text
 
     def last(self, *args: str) -> str:
@@ -121,7 +121,7 @@ class Tracker:
         """The full id of a short or full bead id; refuses anything that is not of the project's form."""
         suffix = x[len(self.prefix):] if x.startswith(self.prefix) else x
         if not SUFFIX.fullmatch(suffix):
-            raise Refuse(f"not a bead id: {x!r}", "sm beads tasks ls all", code=USAGE)
+            raise Refuse(f"not a bead id: {x!r}", "sm work list all", code=USAGE)
         return self.prefix + suffix
 
     def stamp(self) -> str:
@@ -134,7 +134,7 @@ class Tracker:
             return d if isinstance(d, list) else d.get("issues", [])
         except Exception:
             if strict:
-                raise Refuse("the tracker's bead list is not JSON: the old due labels cannot be found, nothing changed", "sm beads tasks show ID") from None
+                raise Refuse("the tracker's bead list is not JSON: the old due labels cannot be found, nothing changed", "sm work show ID") from None
             return []
 
     def row(self, i: dict[str, Any], now: float | None = None) -> TaskRow:
@@ -194,12 +194,12 @@ class Tracker:
         try:
             found = json.loads(out)
         except ValueError:
-            raise Refuse(f"the tracker's answer for {full} is not JSON: nothing changed", "sm beads tasks show ID") from None
+            raise Refuse(f"the tracker's answer for {full} is not JSON: nothing changed", "sm work show ID") from None
         rows = found if isinstance(found, list) else [found]
         ids = [str(r.get("id", "")) for r in rows if isinstance(r, dict)]
         if ids != [full]:
             raise Refuse(f"{bead!r} is not the exact id of one bead (the tracker resolves {full} to {', '.join(ids) or 'nothing'}): "
-                         "nothing changed; give the whole id", "sm beads tasks ls all", code=USAGE)
+                         "nothing changed; give the whole id", "sm work list all", code=USAGE)
         return full
 
     def done(self, bead: str, evidence: str) -> TaskDone:

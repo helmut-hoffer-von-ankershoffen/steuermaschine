@@ -1,4 +1,4 @@
-"""CI write operations: `sm ci defer`, `sm ci deferred`, `sm ci rerun`, `sm ci quarantine ...`, `sm ci sonar-close`.
+"""CI write operations: `sm ci defer`, `sm ci deferred`, `sm ci rerun`, `sm ci quarantine ...`, `sm review sonar`.
 
 The logic is in `ci_ops_lib/` (moved from the former tools, one module each). This module is the edge: typed options,
 the result models, and the binding of the library to the providers and settings of one call.
@@ -44,7 +44,7 @@ class CiOpsSettings(BaseModel):
     ci_ops_queue_state_file: Path | None = Field(None, description="The merge queue's state file. Read-only: PRs queued for merge get their CI re-run first; none: no "
                                                                   "PR counts as queued.")
     ci_ops_sonar_closures_file: Path | None = Field(None, description="The reviewed manifest of Sonar closures: project, and one [[closure]] row per reviewed finding; "
-                                                                     "none: `sm ci sonar-close` needs --config.")
+                                                                     "none: `sm review sonar` needs --config.")
     ci_ops_beads_dir: Path | None = Field(None, description="The directory the `bd` CLI runs in when a bead gets a note; none: `sm ci quarantine flag` needs a tracker provider.")
     ci_ops_bead_prefix: str = Field("", description="Prefix that turns the short bead id of a quarantine entry into the full id; an id that carries it already is kept.")
     ci_ops_rejudge_after_close: bool = Field(True, description="`ci sonar-close --pull-request N --apply` ends with `ci merge-gate rejudge N` once something was closed.")
@@ -554,7 +554,7 @@ class Closure(Model):
 
 
 class SonarClose(Model):
-    """What `sm ci sonar-close` closed in Sonar, or would close."""
+    """What `sm review sonar` closed in Sonar, or would close."""
 
     live: bool
     project: str
@@ -609,8 +609,8 @@ def rejudge_after(rt: NativeRuntime, pr: int, project: str) -> tuple[list[str], 
     "Close reviewed Sonar findings with their written reason: main's file/rule rows, or exact reviewed issues of one PR.",
     "Use after a finding was reviewed as a false positive or accepted and its row is in the reviewed manifest.",
     "nothing without --apply (a preview); with --apply it comments the reason on each planned issue and transitions it in Sonar.",
-    "sm ci sonar-close --pull-request 485 --issue AZexample1",
-    "sm ci sonar-close --pull-request 485 --issue AZexample1 --apply   (after reading the preview)",
+    "sm review sonar --pull-request 485 --issue AZexample1",
+    "sm review sonar --pull-request 485 --issue AZexample1 --apply   (after reading the preview)",
     "Only bugs and vulnerabilities; a code smell needs a new head. The manifest (setting ci_ops_sonar_closures_file, or --config)\n"
     "names the project and one [[closure]] row per finding: file, rule, reason, and for a PR issue also pull_request, issue,\n"
     "the full rule (python:S5332) and transition (falsepositive or accept). The whole plan is checked before the first write:\n"
@@ -627,13 +627,13 @@ def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar=
     sonar_close.bind(edge)
     manifest = config or path_of(rt, "ci_ops_sonar_closures_file")
     if manifest is None:
-        raise Refuse("no reviewed manifest: set ci_ops_sonar_closures_file or pass --config", "sm ci sonar-close --help", code=2)
+        raise Refuse("no reviewed manifest: set ci_ops_sonar_closures_file or pass --config", "sm review sonar --help", code=2)
     args = SimpleNamespace(config=manifest, apply=apply, pull_request=pull_request, issue=list(issue or []))
     try:
         sonar_close.close_reviewed(args)
     except sonar_close.REFUSALS as exc:
         done = f" (already written to Sonar, in this order: {', '.join(f'{step} on {key}' for key, step in edge.written)})" if edge.written else ""
-        raise Refuse(f"{exc}{done}", "sm ci sonar-close --help") from None
+        raise Refuse(f"{exc}{done}", "sm review sonar --help") from None
     rows, calls = closures_of(edge, apply)
     closed = any(row.state == "closed" for row in rows)
     judged, failed = rejudge_after(rt, pull_request, edge.project) if apply and closed and pull_request else ([], False)

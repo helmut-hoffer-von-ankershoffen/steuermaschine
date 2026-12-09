@@ -1,4 +1,4 @@
-"""`sm doc section` (the core's docsection) and `sm beads agents add|list`. The agent test's assertions are the former
+"""`sm doc section` (the core's docsection) and `sm work agents add|list`. The agent test's assertions are the former
 tool's; the section reader had no test before."""
 
 import json

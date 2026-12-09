@@ -202,9 +202,9 @@ sys.path.insert(0, HERE)
         NEXT,
         """    nudge = nudges(sh("hz-refill"))
 """,
-        """    nudge = nudges(sh("sm beads refill"))  # moved: the refill view
+        """    nudge = nudges(sh("sm work refill"))  # moved: the refill view
 """,
-        "builders to nudge come from `sm beads refill`",
+        "builders to nudge come from `sm work refill`",
     ),
     (
         NEXT,

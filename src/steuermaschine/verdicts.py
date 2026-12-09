@@ -104,14 +104,14 @@ def supersede(store: Any, digest: str, head: str, reviewer: str, reason: str, at
         receipt = store.get_receipt("verdicts", digest)
         if receipt and superseded(store, digest, receipt):
             raise Refuse(f"the verdict for {digest[:12]} was superseded once already: a renewed verdict stands, only a reject can be "
-                         "withdrawn and only once", "sm review list")
+                         "withdrawn and only once", "sm review next")
         prior = receipt
     if not prior:
-        raise Refuse(f"no verdict for {digest[:12]}" + (f" at {head[:12]}" if head else "") + " to supersede", "sm review list")
+        raise Refuse(f"no verdict for {digest[:12]}" + (f" at {head[:12]}" if head else "") + " to supersede", "sm review next")
     if prior.get("reviewer") != reviewer:
-        raise Refuse(f"only {prior.get('reviewer')}, who recorded it, may supersede this verdict", "sm review list")
+        raise Refuse(f"only {prior.get('reviewer')}, who recorded it, may supersede this verdict", "sm review next")
     if prior.get("verdict") != "reject":
-        raise Refuse("only a reject can be superseded; an approve never is", "sm review list")
+        raise Refuse("only a reject can be superseded; an approve never is", "sm review next")
     data = {"digest": digest, "head": head, "reviewer": reviewer, "reason": reason, "at": at,
             "prior_sha256": verdict_sha256(prior), "prior": prior}
     store.put_receipt(SUPERSEDED, f"{digest}.{data['prior_sha256']}", data)

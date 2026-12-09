@@ -17,7 +17,7 @@ from .merges_lib import combine_close
     "Use after a combine merged whose members were not closed by the merge queue, or after one member was moved out.",
     "with --apply: closes each open member pull request on GitHub with a comment, and adds one note per bead (bd). Without: nothing.",
     "sm head combine-close 717 --apply",
-    "sm beads sweep --prs 717   (the beads stay open until released and verified)",
+    "sm work sweep --prs 717   (the beads stay open until released and verified)",
     "Members are the `Combines #N` lines of the combine's body. The comment is `merged via #X at <sha>`; the bead note\n"
     "adds `merged via, not yet released`. Refuses (exit 1, nothing written) when the combine is not merged. It never\n"
     "closes a bead. Dry run unless --apply."))

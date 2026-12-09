@@ -135,7 +135,7 @@ def probe_releases(w: World) -> dict[str, Any]:
 
 
 def probe_builders(w: World) -> dict[str, Any]:
-    """The builders working now against the cap (setting brief_max_agents): `sm beads brief` refuses a new builder at the cap."""
+    """The builders working now against the cap (setting brief_max_agents): `sm work brief` refuses a new builder at the cap."""
     from ..briefs_lib import builder
 
     try:

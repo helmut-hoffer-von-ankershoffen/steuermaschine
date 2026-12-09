@@ -1,4 +1,4 @@
-"""`sm note`, `sm beads stamp`, `sm beads stamp-released` and the two functions other areas import. The assertions of
+"""`sm note`, `sm work stamp`, `sm work stamp-released` and the two functions other areas import. The assertions of
 the former note and stamp tests moved here; processes are the fakes' (no bd, no gh, no git, no network)."""
 
 import json

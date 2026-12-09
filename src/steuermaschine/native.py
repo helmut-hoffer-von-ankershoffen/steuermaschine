@@ -292,7 +292,7 @@ def build(commands: list[Any], rt: Any, emit: Callable[..., Any], fail: Callable
             path = " ".join(words)
             first = next(c.path for c in natives if tuple(c.path.split()[:len(words)]) == words)
             text = (own.get(words) if words in both else None) or helps.get(path) or H(f"{words[-1]}: {len([c for c in natives if tuple(c.path.split()[:len(words)]) == words])} command(s).",
-                                        "Use when one of the commands below is what you need.", "nothing by itself; see each command.", f"sm {first}", "sm go")
+                                        "Use when one of the commands below is what you need.", "nothing by itself; see each command.", f"sm {first}", "sm")
             sub = typer.Typer(help=text, short_help=text.replace("\b", "").strip().splitlines()[0], no_args_is_help=words not in both,
                               context_settings=ctx_settings, rich_markup_mode=None, add_completion=False)
             group_for(words[:-1]).add_typer(sub, name=words[-1])

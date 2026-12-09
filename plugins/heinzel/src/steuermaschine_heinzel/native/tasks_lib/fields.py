@@ -371,7 +371,7 @@ def _phase(s: Schema, row: dict[str, Any], to: str, patch: repair.Patch, verdict
     now = schema.phase_of(row) or ""
     back = bool(now) and now in ORDER and ORDER.index(to) < ORDER.index(now)
     if to in ("building", "review", "shipped") and not allow_late and not back:
-        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm beads tasks claim | sm beads tasks pr", code=USAGE)
+        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm work tasks claim | sm work tasks pr", code=USAGE)
     if to == "clarified" and not back and not allow_late:
         raise Refuse("phase clarified comes with a Triage verdict", "sm work triage ID valid --evidence E", code=USAGE)
     if to == "ready":

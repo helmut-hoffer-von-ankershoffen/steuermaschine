@@ -220,7 +220,7 @@ def audit(transcript: Path | None = None, hours: float | None = None, rt: Any = 
         raise FileNotFoundError(str(transcript or directory or "setting asks_transcripts_dir is not set"))
     mark = read_mark(rt)
     fresh = [m for m in owner_messages(transcript) if m[0] > mark]
-    messages = [OwnerMessage(at=stamp, text=text, title=title(text), command=f"sm beads tasks add {shlex.quote(title(text))} --ask") for stamp, text in fresh]
+    messages = [OwnerMessage(at=stamp, text=text, title=title(text), command=f"sm work add {shlex.quote(title(text))} --ask") for stamp, text in fresh]
     hours = float(get(s, "asks_open_hours")) if hours is None else hours
     target = optional_path(s, "coord_document")
     rows = open_asks(target.read_text(), hours, rt.providers.clock.now()) if target and target.is_file() else []
