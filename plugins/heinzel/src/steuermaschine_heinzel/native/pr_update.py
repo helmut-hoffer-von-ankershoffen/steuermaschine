@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import typer
-
 from pydantic import Field
 
 from steuermaschine.engine import Refuse
@@ -44,8 +43,8 @@ class PrUpdated(Model):
     merged: bool = False  # a merge commit was made
     pushed: bool = False
     note: str = ""
-    requeued: str = Field("", description="What happened to the PR's queue entry after the push: the queue's own lines.")
-    requeue_refused: str = Field("", description="Why the entry was not carried to the new head, and the command that queues it.")
+    requeued: str = Field(default="", description="What happened to the PR's queue entry after the push: the queue's own lines.")
+    requeue_refused: str = Field(default="", description="Why the entry was not carried to the new head, and the command that queues it.")
 
     def render(self) -> list[str]:
         head = f"{self.repo}#{self.number} {self.branch} in {self.worktree}"
@@ -205,7 +204,8 @@ def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, autho
         return [], "its independent review or main-failure lane is bound to the old head; review the new head and queue it with the lane's options"
     auth = entry.get("guard_authorization") or {}
     if auth and not authorization_holds:
-        return [], "the diff guard reads other findings at the new head than the operator authorized; read them, then: " +             f'sm queue add {" ".join(words)} --expected-head {head} --authorize-guard "REASON"'
+        return [], ("the diff guard reads other findings at the new head than the operator authorized; read them, then: "
+                    f'sm queue add {" ".join(words)} --expected-head {head} --authorize-guard "REASON"')
     override = entry.get("override") or {}
     argv = ["--expected-head", head] if auth or override or not entry.get("fixes_main") else []
     if entry.get("fixes_main"):

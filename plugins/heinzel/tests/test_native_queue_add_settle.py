@@ -66,4 +66,4 @@ def test_a_short_sha_of_the_head_is_resolved(world):
 def test_a_short_sha_that_is_ambiguous_or_not_the_head_is_refused(world, capsys, commits, prefix, said):
     world["heads"], world["commits"] = [NEW], commits
     assert add("--expected-head", prefix) == 1
-    assert said in capsys.readouterr().err and "items" not in qd.load() or not qd.load()["items"]
+    assert said in capsys.readouterr().err and ("items" not in qd.load() or not qd.load()["items"])

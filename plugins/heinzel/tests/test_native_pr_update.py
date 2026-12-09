@@ -213,7 +213,7 @@ def queued(rt, **fields):  # noqa: F811
     rt.state_file.write_text(json.dumps(data))
 
 
-def rows(rt):
+def rows(rt):  # noqa: F811
     return json.loads(rt.state_file.read_text())["items"]
 
 
