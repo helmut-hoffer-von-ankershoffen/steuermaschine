@@ -294,7 +294,9 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
     "--override GATE --reason R (operator): one PR at --expected-head SHA skips the named gate; written to the queue entry\n"
     "and to the audit log overrides.jsonl of the state directory with the reason, the time, the repository, the PR and the\n"
     "head. The gates:\n" + overrides.help_lines(overrides.QUEUE) + "\n"
-    "A moved head ends it. During a release freeze a Core merge moves main under the candidate: its release PR then needs a\n"
+    "A moved head ends it. main-red is Core only and also records main's failing run id and failed jobs and the advice\n"
+    "`sm queue why` prints for a PR only a red main holds (it recommends; the coordinator runs the command it names).\n"
+    "During a release freeze a Core merge moves main under the candidate: its release PR then needs a\n"
     "recut. It never skips CI, the merge rule or publication integrity."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_add(
@@ -306,7 +308,7 @@ def queue_add(
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
                                                help="Operator disposition of one PR (guard findings, Core protected paths); needs --expected-head or a lane's head. Does not waive CI."),
     expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one normal PR to the checked SHA; with --fixes-main or a lane only as the pin of --authorize-guard."),
-    override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: this one PR skips the named gate (merge-freeze) at --expected-head; needs --reason. "
+    override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: this one PR skips the named gate (merge-freeze, main-red) at --expected-head; needs --reason. "
                                         "Written to the queue entry and the audit log; CI and the merge rule still hold."),
     reason: str | None = typer.Option(None, "--reason", metavar="TEXT", help="The written reason of --override (at least 10 characters)."),
     fixes_main: bool = typer.Option(False, "--fixes-main", help="The PR that makes a red main green; use --reviewed-head for a reviewed recovery."),

@@ -176,8 +176,8 @@ def test_an_override_names_one_skippable_gate_a_reason_and_an_exact_resume(argv,
 
 
 def test_the_override_table_holds_no_gate_of_publication_integrity():
-    assert set(runner.overrides.GATES) == {"first-attempt", "waiver-attempt", "settle-timeout", "merge-freeze"}
-    assert runner.overrides.gates_of(runner.overrides.QUEUE) == ["merge-freeze"]
+    assert set(runner.overrides.GATES) == {"first-attempt", "waiver-attempt", "settle-timeout", "merge-freeze", "main-red"}
+    assert runner.overrides.gates_of(runner.overrides.QUEUE) == ["merge-freeze", "main-red"]
     for word in ("tag", "sign", "pypi", "hash", "accept", "tree"):
         assert not any(word in gate for gate in runner.overrides.GATES)
 
