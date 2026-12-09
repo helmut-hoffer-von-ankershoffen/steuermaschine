@@ -155,7 +155,7 @@ def test_push_hook_replays_uncommitted_changes_on_the_host(core, rt, wheels):  #
     script = machine.streamed[0][0][-1]
     assert f"git read-tree -u --reset {SNAP}\ngit reset -q {HEAD}" in script and f'[ "$there" = {TREE} ]' in script
     (commit, _, _), = machine.ran("commit-tree")
-    assert commit[-1] == "sm validate: the worktree as it is" and HEAD in commit
+    assert commit[-1] == "validation: the worktree as it is" and HEAD in commit
     assert all(call[2]["GIT_INDEX_FILE"].endswith("index") for call in machine.ran("add -A"))
 
 

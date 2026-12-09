@@ -40,7 +40,7 @@ NO_TREE = 70  # exit code of the host script when the tree there is not the tree
 # owner's interactive work, still on all cores. Each: the wrapper, and how a receipt names it.
 PRIORITIES = {"utility": ("taskpolicy -c utility nice -n 10", "taskpolicy -c utility, nice 10"),
               "background": ("taskpolicy -b nice -n 10", "taskpolicy -b, nice 10")}
-IDENTITY = ("-c", "user.name=sm validate", "-c", "user.email=sm-validate@localhost")
+IDENTITY = ("-c", "user.name=sm-validate", "-c", "user.email=sm-validate@localhost")
 SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
 
@@ -127,7 +127,7 @@ def snapshot(commands: Any, wt: Path, base_ref: str) -> Tree:
         git("read-tree", "HEAD", env=env)
         git("add", "-A", env=env)
         tree = git("write-tree", env=env)
-    commit = head if tree == git("rev-parse", "HEAD^{tree}") else git(*IDENTITY, "commit-tree", tree, "-p", head, "-m", "sm validate: the worktree as it is")
+    commit = head if tree == git("rev-parse", "HEAD^{tree}") else git(*IDENTITY, "commit-tree", tree, "-p", head, "-m", "validation: the worktree as it is")
     return Tree(head=head, base=base, tree=tree, commit=commit)
 
 
@@ -172,7 +172,7 @@ def script(host: Host, tree: Tree, branch: str, command: str, *, setup: str, fil
 exec 1>&2
 export PATH="{SEARCH}"
 cd
-fail() {{ echo "sm validate on $(hostname -s): $1"; echo "error=$1" >> {status}; exit {NO_TREE}; }}
+fail() {{ echo "validation on $(hostname -s): $1"; echo "error=$1" >> {status}; exit {NO_TREE}; }}
 mkdir -p {quote(host.base_dir)} || fail "no folder"
 : > {status}
 waited=0
@@ -193,7 +193,7 @@ there=$(GIT_INDEX_FILE="$idx" git read-tree {tree.head} && GIT_INDEX_FILE="$idx"
 rm -f "$idx"
 [ "$there" = {tree.tree} ] || fail "tree $there is not the tree {tree.tree} of the worktree here"
 echo "tree={tree.tree}" >> {status}
-echo "sm validate on $(hostname -s): tree {tree.tree[:12]} ({'HEAD ' + tree.head[:12] + ' plus uncommitted changes' if tree.dirty else 'HEAD ' + tree.head[:12]}) in ~/{d}"
+echo "validation on $(hostname -s): tree {tree.tree[:12]} ({'HEAD ' + tree.head[:12] + ' plus uncommitted changes' if tree.dirty else 'HEAD ' + tree.head[:12]}) in ~/{d}"
 workers={workers if workers else '$(( $(sysctl -n hw.ncpu) / 2 ))'}
 [ "$workers" -ge 1 ] 2>/dev/null || workers=1
 export PYTEST_XDIST_AUTO_NUM_WORKERS="$workers"
@@ -201,7 +201,7 @@ echo "workers=$workers" >> {status}
 echo "priority={named}" >> {status}
 stamp=$(git ls-files -co --exclude-standard -- {inputs} | LC_ALL=C sort | while read -r f; do shasum "$f"; done | shasum | cut -c1-40)
 if [ "$(cat "$HOME/{d}.setup" 2>/dev/null)" != "$stamp" ]; then
-  echo "sm validate: setup ({setup}): its inputs changed"
+  echo "validation setup ({setup}): its inputs changed"
   {polite} /bin/bash -c {quote(setup)} || fail "setup failed: {setup}"
   echo "$stamp" > "$HOME/{d}.setup"
 fi
@@ -235,7 +235,7 @@ def install_sm(host: Host, wheels: list[Path], config: bytes) -> str:
     folder = f"{ROOT}/.sm/{wheels_digest(wheels, config)}"
     if host.ssh(f"cd; test -x {quote(folder)}/venv/bin/steuermaschine", timeout=30).rc == 0:
         return folder
-    host.say(f"sm validate: installing this sm on {host.name} ({', '.join(w.name for w in wheels)})")
+    host.say(f"validation: installing this sm on {host.name} ({', '.join(w.name for w in wheels)})")
     setup = (f"set -e; export PATH=\"{SEARCH}\"; cd; rm -rf {quote(folder)}; mkdir -p {quote(folder)}/wheels; "
              f"tar -xf - -C {quote(folder)}/wheels; "
              f"printf %s {quote(base64.b64encode(config).decode())} | base64 -d > {quote(folder)}/user-config.toml; "
