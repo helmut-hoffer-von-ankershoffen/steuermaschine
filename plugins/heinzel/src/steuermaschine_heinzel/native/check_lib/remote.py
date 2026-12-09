@@ -35,6 +35,8 @@ DELEGATED = "HZ_DEV_VALIDATE_DELEGATED"  # set for the command the hook handed o
 SETUP_INPUTS = ("uv.lock", "pyproject.toml", "Makefile", "scripts/tools.toml", "*pnpm-lock.yaml", "*package.json", ".python-version")
 LOCK_SECONDS = 900  # how long a run waits for another run in the same folder
 NO_TREE = 70  # exit code of the host script when the tree there is not the tree here (or the folder cannot be prepared)
+PRIORITY = "taskpolicy -b, nice 10"  # a polite guest: background QoS and a lower priority for everything a run starts there
+POLITE = "taskpolicy -b nice -n 10"
 IDENTITY = ("-c", "user.name=sm validate", "-c", "user.email=sm-validate@localhost")
 SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
@@ -147,8 +149,11 @@ def send(host: Host, wt: Path, tree: Tree, base_ref: str) -> None:
         raise Unreachable(f"sending the tree to {host.name} failed: {(res.err or res.out).strip()[-300:]}")
 
 
-def script(host: Host, tree: Tree, branch: str, command: str, *, setup: str, files: dict[str, bytes] | None = None) -> str:
+def script(host: Host, tree: Tree, branch: str, command: str, *, setup: str, files: dict[str, bytes] | None = None, workers: int | None = None) -> str:
     """The host's side of one run: the lock, the exact tree, the setup when its inputs changed, then `command` in the folder.
+
+    The setup and the command run as a polite guest (`taskpolicy -b`, `nice -n 10`: the host's own apps come first), and
+    pytest-xdist's `-n auto` starts at most `workers` workers (default: half the host's cores). The status file records both.
 
     `files` are written next to the folder before the command runs (a selection, a config), by their name under the
     folder's parent; `command` finds them as "$HOME/<base_dir>/<name>"."""
@@ -184,13 +189,18 @@ rm -f "$idx"
 [ "$there" = {tree.tree} ] || fail "tree $there is not the tree {tree.tree} of the worktree here"
 echo "tree={tree.tree}" >> {status}
 echo "sm validate on $(hostname -s): tree {tree.tree[:12]} ({'HEAD ' + tree.head[:12] + ' plus uncommitted changes' if tree.dirty else 'HEAD ' + tree.head[:12]}) in ~/{d}"
+workers={workers if workers else '$(( $(sysctl -n hw.ncpu) / 2 ))'}
+[ "$workers" -ge 1 ] 2>/dev/null || workers=1
+export PYTEST_XDIST_AUTO_NUM_WORKERS="$workers"
+echo "workers=$workers" >> {status}
+echo "priority={PRIORITY}" >> {status}
 stamp=$(git ls-files -co --exclude-standard -- {inputs} | LC_ALL=C sort | while read -r f; do shasum "$f"; done | shasum | cut -c1-40)
 if [ "$(cat "$HOME/{d}.setup" 2>/dev/null)" != "$stamp" ]; then
   echo "sm validate: setup ({setup}): its inputs changed"
-  {setup} || fail "setup failed: {setup}"
+  {POLITE} /bin/bash -c {quote(setup)} || fail "setup failed: {setup}"
   echo "$stamp" > "$HOME/{d}.setup"
 fi
-( {command} )
+{POLITE} /bin/bash -c {quote(command)}
 rc=$?
 echo "rc=$rc" >> {status}
 exit $rc
@@ -215,19 +225,17 @@ def wheels_digest(wheels: list[Path], config: bytes) -> str:
 
 
 def install_sm(host: Host, wheels: list[Path], config: bytes) -> str:
-    """The same sm as here on the host (built from the same wheels, with the same user config); returns its folder."""
+    """The same sm as here on the host (built from the same wheels, all in one folder, with the same user config); returns
+    its folder."""
     folder = f"{ROOT}/.sm/{wheels_digest(wheels, config)}"
     if host.ssh(f"cd; test -x {quote(folder)}/venv/bin/steuermaschine", timeout=30).rc == 0:
         return folder
     host.say(f"sm validate: installing this sm on {host.name} ({', '.join(w.name for w in wheels)})")
-    folders = {w.parent for w in wheels}
-    if len(folders) != 1:
-        raise Unreachable("the wheels of this sm are not in one folder")
     setup = (f"set -e; export PATH=\"{SEARCH}\"; cd; rm -rf {quote(folder)}; mkdir -p {quote(folder)}/wheels; "
              f"tar -xf - -C {quote(folder)}/wheels; "
              f"printf %s {quote(base64.b64encode(config).decode())} | base64 -d > {quote(folder)}/user-config.toml; "
              f"uv venv -q --python 3.15 {quote(folder)}/venv; uv pip install -q --python {quote(folder)}/venv/bin/python {quote(folder)}/wheels/*.whl")
-    tar = host.commands.run(["/bin/sh", "-c", f"tar -cf - -C {quote(str(folders.pop()))} {join(sorted(w.name for w in wheels))} | "
+    tar = host.commands.run(["/bin/sh", "-c", f"tar -cf - -C {quote(str(wheels[0].parent))} {join(sorted(w.name for w in wheels))} | "
                                               f"{join([*SSH, host.name])} {quote('/bin/bash -c ' + quote(setup))}"], timeout=900)
     if tar.rc != 0:
         raise Unreachable(f"installing sm on {host.name} failed: {(tar.err or tar.out).strip()[-300:]}")

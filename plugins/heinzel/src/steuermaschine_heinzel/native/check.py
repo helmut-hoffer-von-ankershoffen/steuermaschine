@@ -48,6 +48,8 @@ class CheckSettings(BaseModel):
                                                          "An unreachable host runs the checks here and says so; --local always runs here.")
     validate_setup: str = Field("make install", description="The command that installs a worktree's dependencies on the validation host, run there "
                                                             "when a lock or build file changed.")
+    validate_workers: int | None = Field(None, ge=1, description="At most this many pytest-xdist workers (`-n auto`) on the validation host; "
+                                                                 "none: half the host's cores. Everything there runs at background priority.")
     validate_wheels: Path | None = Field(None, description="The folder of the sm wheels installed on the validation host to run `sm check` there; "
                                                            "none: the wheels of the stable release this sm runs from.")
 
@@ -76,11 +78,14 @@ class HeadCheck(PreflightReport):
     requires_full_pr: bool = False  # an exact selection left tests out: the receipt says PR CI must run them all
     host: str = ""  # the validation host the checks ran on ("": this machine)
     tree: str = ""  # the tree object of the worktree the host checked (validated there; "": checked here)
+    host_priority: str = ""  # how the run was scheduled there
+    host_workers: int = 0  # the cap of pytest-xdist's workers there
 
     def render(self) -> list[str]:
         out = [*super().render()]
         if self.host:
-            out.append(f"ran on {self.host}: tree {self.tree} of this worktree")
+            out.append(f"ran on {self.host} ({self.host_priority}, at most {self.host_workers} test workers): tree {self.tree} of this worktree "
+                       f"(log paths above are on {self.host})")
         if self.deferred or self.ci_must_run:
             out.append(f"deferred to CI: {self.deferred or 'part of the run'}; CI must run: {', '.join(self.ci_must_run) or 'nothing more'}")
         return [*out, f"receipt: {self.receipt_note}"]
@@ -167,6 +172,8 @@ class PushCheck(Model):
     worktree: str
     host: str = ""  # "": this machine
     tree: str = ""
+    priority: str = ""
+    workers: int = 0
     code: int = 0
     note: str = ""
 
@@ -175,7 +182,7 @@ class PushCheck(Model):
         return self.code
 
     def render(self) -> list[str]:
-        where = f"on {self.host}, tree {self.tree}" if self.host else "on this machine"
+        where = f"on {self.host} ({self.priority}, at most {self.workers} test workers), tree {self.tree}" if self.host else "on this machine"
         return [f"pre-push check {'passed' if self.code == 0 else f'failed (exit {self.code})'} {where}" + (f": {self.note}" if self.note else "")]
 
 
@@ -192,6 +199,11 @@ def validation_host(rt: Any, wt: Path) -> remote.Host | None:
         rt.say(f"sm check runs on this machine: the validation host {name} is unreachable: {why}")
         return None
     return host
+
+
+def workers_of(status: dict[str, str]) -> int:
+    value = status.get("workers", "")
+    return int(value) if value.isdigit() else 0
 
 
 def sm_wheels(rt: Any) -> list[Path]:
@@ -231,7 +243,8 @@ def remote_check(rt: Any, wt: Path, host: remote.Host, ref: str, forwarded: list
     command = (f'STEUERMASCHINE_HOME="$HOME/{remote.ROOT}/.state" STEUERMASCHINE_USER_CONFIG="$HOME/{folder}/user-config.toml" '
                f'"$HOME/{folder}/venv/bin/steuermaschine" check "$PWD" --local --format json {quoted} > "$HOME/{host.dir}.report"')
     rt.say(f"sm check runs on {host.name}: tree {tree.tree[:12]} of {wt}")
-    rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install"), files=files))
+    rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install"), files=files,
+                                     workers=rt.settings.get("validate_workers")))
     status, (text,) = remote.outcome(host, f"{host.dir}.report")
     if "error" in status:
         raise Refuse(f"sm check on {host.name} did not run: {status['error']}", f"sm check {wt} --local", code=INTERNAL)
@@ -245,6 +258,7 @@ def remote_check(rt: Any, wt: Path, host: remote.Host, ref: str, forwarded: list
     if rc in (0, 1) and "steps" in data:
         report = HeadCheck.model_validate(data)
         report.worktree, report.host, report.tree, report.receipt, report.receipt_note = str(wt), host.name, tree.tree, False, ""
+        report.host_priority, report.host_workers = status.get("priority", ""), workers_of(status)
         return report
     message = f"on {host.name}: {data.get('error') or 'exit ' + str(rc)}"
     if rc == 75:
@@ -273,12 +287,14 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
             extra = [f"{key}={quote(env[key])}" for key in FORWARDED if key in env]
             command = f"env {remote.DELEGATED}=1 {' '.join(extra)} {join(argv)}"
             rt.say(f"the pre-push check runs on {host.name}: tree {tree.tree[:12]} of {wt}")
-            rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install")))
+            rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install"),
+                                         workers=rt.settings.get("validate_workers")))
             status, _ = remote.outcome(host)
             if "error" in status:
                 raise Refuse(f"the pre-push check on {host.name} did not run: {status['error']}", "sm check --push-hook --local", code=INTERNAL)
             if status.get("tree") == tree.tree and "rc" in status:
-                return PushCheck(worktree=str(wt), host=host.name, tree=tree.tree, code=int(status["rc"]))
+                return PushCheck(worktree=str(wt), host=host.name, tree=tree.tree, priority=status.get("priority", ""), workers=workers_of(status),
+                                 code=int(status["rc"]))
             rt.say(f"the pre-push check runs on this machine: {host.name} lost the run (exit {rc})")
     rc = rt.providers.commands.passthrough(argv, cwd=str(wt), env={**env, remote.DELEGATED: "1"})
     return PushCheck(worktree=str(wt), code=int(rc))
@@ -450,6 +466,11 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     return settle(rt, report, ref, default, reason)
 
 
+def hosted(report: HeadCheck) -> dict[str, Any]:
+    """What a receipt records of the validation host: which, the tree it checked, and how it ran there."""
+    return {"host": report.host, "tree": report.tree, "host_priority": report.host_priority, "host_workers": report.host_workers}
+
+
 def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> HeadCheck:
     """The receipt of a report, wherever its checks ran: written on this machine for a green, complete run from the default base."""
     providers: Any = rt.providers
@@ -463,7 +484,7 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
         state = verdicts.record_check(providers.store, report.head, {"worktree": report.worktree, "branch": report.branch, "base": report.base, "at": providers.clock.now(),
                                                                      "command": report.command, "deferred": bool(report.ci_must_run), "ci_must_run": list(report.ci_must_run),
                                                                      **({"rerun_flaky": reason} if reason else {}), "requires_full_pr": report.requires_full_pr,
-                                                                     **({"host": report.host, "tree": report.tree} if report.host else {}), **tests_counts(report.steps),
+                                                                     **(hosted(report) if report.host else {}), **tests_counts(report.steps),
                                                                      "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
         kept_base = str((verdicts.check_receipt(providers.store, report.head)[0] or {}).get("base") or "") if state == "kept" else report.base
