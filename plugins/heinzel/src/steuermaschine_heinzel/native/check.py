@@ -15,31 +15,46 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from shlex import join
+from shlex import join, quote
 from typing import Any
 
 import typer
+from pydantic import BaseModel, Field
 
-from steuermaschine import USAGE, verdicts
-from steuermaschine.config import child_environment
+from steuermaschine import INTERNAL, USAGE, verdicts
+from steuermaschine.config import child_environment, environment, user_config
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
+from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.preflight import SKIP, PreflightReport, Step
 
 from . import affected, gallery_sync, lock
 from . import preflight as _preflight
 from .affected_lib import select
-from .check_lib import budget, cheap, slots
+from .check_lib import budget, cheap, remote, slots
 from .preflight_lib import head
 from .startload import start_load
 
 SUMMARY_KIND = "heinzel.check.summary"  # state store: the last report per head, green or not, keyed by the commit
+HOOK_SCRIPT = "scripts/scoped_checks.py"  # Core's pre-push check, which `--push-hook` runs here or on the validation host
+
+
+class CheckSettings(BaseModel):
+    """Where `sm check` and Core's pre-push checks run, a mixin of the plugin's table."""
+
+    validate_host: str | None = Field(None, description="The ssh host (an alias with key login) that `sm check` and Core's pre-push checks run on: "
+                                                         "the exact tree of the worktree goes there and the output streams back. None: this machine. "
+                                                         "An unreachable host runs the checks here and says so; --local always runs here.")
+    validate_setup: str = Field("make install", description="The command that installs a worktree's dependencies on the validation host, run there "
+                                                            "when a lock or build file changed.")
+    validate_wheels: Path | None = Field(None, description="The folder of the sm wheels installed on the validation host to run `sm check` there; "
+                                                           "none: the wheels of the stable release this sm runs from.")
 
 
 def tests_counts(steps: list[Any]) -> dict[str, int]:
     """How many of the selected test files ran here (the receipt says it, `sm review verdict --approve` prints it)."""
-    data = next((s.data for s in steps if s.name == "tests" and "tests_selected" in s.data), {})
+    data: dict[str, Any] = next((s.data for s in steps if s.name == "tests" and "tests_selected" in s.data), {})
     return {"tests_ran": int(data["tests_ran"]), "tests_selected": int(data["tests_selected"])} if data else {}
 
 
@@ -58,9 +73,14 @@ class HeadCheck(PreflightReport):
     receipt_note: str = ""
     deferred: str = ""  # why part of the run, or all of it, is left to CI ("": nothing is)
     ci_must_run: list[str] = []  # what PR CI must run because it did not run here
+    requires_full_pr: bool = False  # an exact selection left tests out: the receipt says PR CI must run them all
+    host: str = ""  # the validation host the checks ran on ("": this machine)
+    tree: str = ""  # the tree object of the worktree the host checked (validated there; "": checked here)
 
     def render(self) -> list[str]:
         out = [*super().render()]
+        if self.host:
+            out.append(f"ran on {self.host}: tree {self.tree} of this worktree")
         if self.deferred or self.ci_must_run:
             out.append(f"deferred to CI: {self.deferred or 'part of the run'}; CI must run: {', '.join(self.ci_must_run) or 'nothing more'}")
         return [*out, f"receipt: {self.receipt_note}"]
@@ -141,6 +161,129 @@ def plugins_check(rt: Any, wt: Path) -> HeadCheck:
     return report
 
 
+class PushCheck(Model):
+    """Core's pre-push check of one worktree, and where it ran."""
+
+    worktree: str
+    host: str = ""  # "": this machine
+    tree: str = ""
+    code: int = 0
+    note: str = ""
+
+    @property
+    def exit_code(self) -> int:
+        return self.code
+
+    def render(self) -> list[str]:
+        where = f"on {self.host}, tree {self.tree}" if self.host else "on this machine"
+        return [f"pre-push check {'passed' if self.code == 0 else f'failed (exit {self.code})'} {where}" + (f": {self.note}" if self.note else "")]
+
+
+def validation_host(rt: Any, wt: Path) -> remote.Host | None:
+    """The configured validation host for `wt`, reachable; None (and a line saying why) runs here."""
+    name = rt.settings.get("validate_host") if rt.settings else None
+    if not name:
+        return None
+    repo, folder = remote.names(rt.providers.commands, wt)
+    host = remote.Host(str(name), rt.providers.commands, repo, folder, say=rt.say)
+    try:
+        host.reachable()
+    except remote.Unreachable as why:
+        rt.say(f"sm check runs on this machine: the validation host {name} is unreachable: {why}")
+        return None
+    return host
+
+
+def sm_wheels(rt: Any) -> list[Path]:
+    folder = rt.settings.get("validate_wheels") if rt.settings else None
+    if not folder:
+        pinned = environment().steuermaschine_pinned
+        folder = Path(pinned) / "wheels" if pinned else None
+    wheels = sorted(Path(folder).expanduser().glob("*.whl")) if folder else []
+    if not wheels:
+        raise remote.Unreachable("no wheels of this sm to install there (a stable install has them; else set validate_wheels)")
+    return wheels
+
+
+def _sent(rt: Any, host: remote.Host, wt: Path, base_ref: str) -> remote.Tree:
+    tree = remote.snapshot(rt.providers.commands, wt, base_ref)
+    remote.send(host, wt, tree, base_ref)
+    return tree
+
+
+def _branch(rt: Any, wt: Path) -> str:
+    out = str(rt.providers.commands.run(["git", "-C", str(wt), "rev-parse", "--abbrev-ref", "HEAD"], timeout=30).out).strip()
+    return out if out and out != "HEAD" else "sm-validate"
+
+
+def remote_check(rt: Any, wt: Path, host: remote.Host, ref: str, forwarded: list[str], sel: Path | None) -> HeadCheck | None:
+    """`sm check` of the exact tree of `wt` on `host`, by the same sm; its report, or None when it has to run here."""
+    try:
+        config = user_config()
+        folder = remote.install_sm(host, sm_wheels(rt), config.read_bytes() if config.is_file() else b"")
+        tree = _sent(rt, host, wt, ref)
+    except remote.Unreachable as why:
+        rt.say(f"sm check runs on this machine: {why}")
+        return None
+    files = {f"{host.worktree}.sel.json": sel.expanduser().read_bytes()} if sel else {}
+    args = [*forwarded, *(["--sel", f"$HOME/{host.base_dir}/{host.worktree}.sel.json"] if sel else [])]
+    quoted = " ".join(f'"{a}"' if a.startswith("$HOME/") else quote(a) for a in args)
+    command = (f'STEUERMASCHINE_HOME="$HOME/{remote.ROOT}/.state" STEUERMASCHINE_USER_CONFIG="$HOME/{folder}/user-config.toml" '
+               f'"$HOME/{folder}/venv/bin/steuermaschine" check "$PWD" --local --format json {quoted} > "$HOME/{host.dir}.report"')
+    rt.say(f"sm check runs on {host.name}: tree {tree.tree[:12]} of {wt}")
+    rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install"), files=files))
+    status, (text,) = remote.outcome(host, f"{host.dir}.report")
+    if "error" in status:
+        raise Refuse(f"sm check on {host.name} did not run: {status['error']}", f"sm check {wt} --local", code=INTERNAL)
+    if status.get("tree") != tree.tree:
+        rt.say(f"sm check runs on this machine: {host.name} lost the run (exit {rc}) before it checked the tree")
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise Refuse(f"sm check on {host.name} exited {rc} without a report (its output is above)", f"sm check {wt} --local", code=rc or INTERNAL) from None
+    if rc in (0, 1) and "steps" in data:
+        report = HeadCheck.model_validate(data)
+        report.worktree, report.host, report.tree, report.receipt, report.receipt_note = str(wt), host.name, tree.tree, False, ""
+        return report
+    message = f"on {host.name}: {data.get('error') or 'exit ' + str(rc)}"
+    if rc == 75:
+        raise Wait(message, f"the same run on {host.name}", next_cmd=str(data.get("hint") or ""))
+    raise Refuse(message, str(data.get("hint") or ""), code=rc or INTERNAL)
+
+
+SCOPE_KEYS = ("HZ_LOCAL_TEST_SCOPE", "HZ_LOCAL_TEST_SCOPE_SHA256", "HZ_LOCAL_MIXED_SCOPE", "HZ_LOCAL_MIXED_SCOPE_SHA256")
+FORWARDED = ("WEB_TEST_FILES", "HZ_GATE_MAX_WAIT")
+
+
+def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
+    """Core's pre-push script for `wt`: on the validation host when there is one, else here; the same script, the same exit code."""
+    env = child_environment()
+    argv = ["uv", "run", "--no-project", "--script", HOOK_SCRIPT, "push", "--base", base]
+    scoped = [key for key in SCOPE_KEYS if key in env]
+    host = None if local or scoped else validation_host(rt, wt)
+    if scoped and not local:
+        rt.say(f"the pre-push check runs on this machine: {', '.join(scoped)} name files here")
+    if host is not None:
+        try:
+            tree = _sent(rt, host, wt, base)
+        except remote.Unreachable as why:
+            rt.say(f"the pre-push check runs on this machine: {why}")
+        else:
+            extra = [f"{key}={quote(env[key])}" for key in FORWARDED if key in env]
+            command = f"env {remote.DELEGATED}=1 {' '.join(extra)} {join(argv)}"
+            rt.say(f"the pre-push check runs on {host.name}: tree {tree.tree[:12]} of {wt}")
+            rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install")))
+            status, _ = remote.outcome(host)
+            if "error" in status:
+                raise Refuse(f"the pre-push check on {host.name} did not run: {status['error']}", "sm check --push-hook --local", code=INTERNAL)
+            if status.get("tree") == tree.tree and "rc" in status:
+                return PushCheck(worktree=str(wt), host=host.name, tree=tree.tree, code=int(status["rc"]))
+            rt.say(f"the pre-push check runs on this machine: {host.name} lost the run (exit {rc})")
+    rc = rt.providers.commands.passthrough(argv, cwd=str(wt), env={**env, remote.DELEGATED: "1"})
+    return PushCheck(worktree=str(wt), code=int(rc))
+
+
 @native("check", writes=True, help=H(
     "The fast checks of exactly what a Core head changes, in one pass: READY and a receipt for the commit, or every failure with its fix.",
     "Use before you ask for a review and before any push, on your committed head; again after every new commit.",
@@ -211,8 +354,11 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
           allow_full: bool = typer.Option(False, "--allow-full", help="Let the run lock run the whole unit suite when nothing narrows the change (the coordinator's call; logged)."),
           rerun_flaky: str = typer.Option("", "--rerun-flaky", metavar="REASON", help="Run once more, on the same tree, the test commands whose last run there failed "
                                           "only because the machine was loaded; the reason goes to the gate history and the receipt."),
+          local: bool = typer.Option(False, "--local", help="Run on this machine, not on the validation host (the setting validate_host)."),
+          push_hook: bool = typer.Option(False, "--push-hook", help="Run Core's pre-push check (scripts/scoped_checks.py push) of the current worktree, "
+                                                                     "on the validation host when there is one; what Core's pre-push hook calls."),
           full: bool = typer.Option(False, "--full", hidden=True, help="A full local run: the whole unit suite when nothing narrows the change, "
-                                                                      "through the heavy lane (load bar, exclusive push lane); logged.")) -> HeadCheck:
+                                                                      "through the heavy lane (load bar, exclusive push lane); logged.")) -> HeadCheck | PushCheck:
     rt, usage = runtime(), "sm check --help"
     providers: Any = rt.providers
     if extended and (allow_full or full):
@@ -221,6 +367,10 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Refuse("--pytest-exact cannot be combined with --allow-full or --full", usage, code=USAGE)
     reason = lock.force_reason(rerun_flaky, usage, "--rerun-flaky")
     wt = _preflight.core_worktree(worktree or Path.cwd(), usage)
+    if push_hook:
+        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
+            raise Refuse("--push-hook takes only --base and --local: the hook's own script decides what runs", usage, code=USAGE)
+        return push_check(rt, wt, base or str(_preflight.setting(rt, "preflight_base")), local)
     skipped = list(skip or [])
     registry = cheap.checks()
     if unknown := registry.unknown(skipped):
@@ -241,6 +391,14 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Refuse("--vitest-exact requires --sel with a nonempty vitest list", usage, code=USAGE)
     if pytest_exact and not extra:
         raise Refuse("--pytest-exact requires --sel with a nonempty python list", usage, code=USAGE)
+    host = None if local else validation_host(rt, wt)
+    if host is not None:
+        forwarded = [*(["--base", base] if base else []), *(["--vitest-exact"] if vitest_exact else []), *(["--pytest-exact"] if pytest_exact else []),
+                     *(arg for name in skipped for arg in ("--skip", name)), *(["--extended"] if extended else []), *(["--allow-full"] if allow_full else []),
+                     *(["--full"] if full else []), *(["--rerun-flaky", rerun_flaky] if rerun_flaky else [])]
+        done = remote_check(rt, wt, host, ref, forwarded, sel)
+        if done is not None:
+            return settle(rt, done, ref, default, reason)
     c = bound(rt, wt, ref, allow_full, full or allow_full, reason)
     hint = rerun_hint(wt)
     clock = providers.clock
@@ -287,25 +445,34 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Wait(f"sm check ran no test: {c.unrun}", "run the owning tests by name (sm check --sel FILE), or sm check --full when the coordinator allows it")
     report = HeadCheck.of(f"sm check {c.sha[:9]} ({c.branch or 'detached'}) vs {ref} {c.base_sha[:9]}", steps, left_out, not_run, worktree=str(wt), head=c.sha,
                           branch=c.branch, base=c.base_sha, selector=c.plan.selector, changed=len(c.plan.changed), deferred=c.deferred, ci_must_run=c.ci,
+                          requires_full_pr=c.plan.web_deferred or c.plan.python_deferred,
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
+    return settle(rt, report, ref, default, reason)
+
+
+def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> HeadCheck:
+    """The receipt of a report, wherever its checks ran: written on this machine for a green, complete run from the default base."""
+    providers: Any = rt.providers
     if not report.ready:
         report.receipt_note = "none: fix every numbered failure in one commit, then run sm check again"
-    elif left_out:
-        report.receipt_note = f"none: {', '.join(left_out)} left out by --skip; a receipt needs every check"
+    elif report.skipped:
+        report.receipt_note = f"none: {', '.join(report.skipped)} left out by --skip; a receipt needs every check"
     elif ref != default:  # checks measured from another base cover a part of the head: no proof of the head
         report.receipt_note = f"none: measured from --base {ref}, not from {default} (the setting preflight_base); run sm check without --base for the receipt"
     else:
-        state = verdicts.record_check(providers.store, c.sha, {"worktree": str(wt), "branch": c.branch, "base": c.base_sha, "at": providers.clock.now(), "command": report.command,
-                                                               "deferred": bool(c.ci), "ci_must_run": list(c.ci), **({"rerun_flaky": reason} if reason else {}),
-                                                               "requires_full_pr": c.plan.web_deferred or c.plan.python_deferred, **tests_counts(steps),
-                                                               "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
+        state = verdicts.record_check(providers.store, report.head, {"worktree": report.worktree, "branch": report.branch, "base": report.base, "at": providers.clock.now(),
+                                                                     "command": report.command, "deferred": bool(report.ci_must_run), "ci_must_run": list(report.ci_must_run),
+                                                                     **({"rerun_flaky": reason} if reason else {}), "requires_full_pr": report.requires_full_pr,
+                                                                     **({"host": report.host, "tree": report.tree} if report.host else {}), **tests_counts(report.steps),
+                                                                     "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
-        kept_base = str((verdicts.check_receipt(providers.store, c.sha)[0] or {}).get("base") or "") if state == "kept" else c.base_sha
-        measured = (f"measured from {kept_base[:12]}" if kept_base == c.base_sha else
-                    f"measured from {kept_base[:12] or 'an unrecorded base'}, not from this run's {c.base_sha[:12]}")
-        report.receipt_note = (f"{verdicts.CHECKS} {c.sha} ({'written' if state == 'written' else 'this commit already had one'}), {measured}: "
+        kept_base = str((verdicts.check_receipt(providers.store, report.head)[0] or {}).get("base") or "") if state == "kept" else report.base
+        measured = (f"measured from {kept_base[:12]}" if kept_base == report.base else
+                    f"measured from {kept_base[:12] or 'an unrecorded base'}, not from this run's {report.base[:12]}")
+        report.receipt_note = (f"{verdicts.CHECKS} {report.head} ({'written' if state == 'written' else 'this commit already had one'}), {measured}: "
                                "an approval of this exact commit on that base can be recorded. Steps run: " + ", ".join(s.name for s in report.steps if s.status != SKIP)
                                + "; coverage and whole-project types did not run here: PR CI enforces them"
-                               + (f"; deferred to CI: {', '.join(c.ci)}" if c.ci else "") if report.receipt else f"none that counts: {state}")
-    providers.store.save(SUMMARY_KIND, c.sha, report.model_dump(mode="json"))
+                               + (f"; checked on {report.host}" if report.host else "")
+                               + (f"; deferred to CI: {', '.join(report.ci_must_run)}" if report.ci_must_run else "") if report.receipt else f"none that counts: {state}")
+    providers.store.save(SUMMARY_KIND, report.head, report.model_dump(mode="json"))
     return report
