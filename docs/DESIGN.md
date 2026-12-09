@@ -406,6 +406,19 @@ run has not completed. When the version is on PyPI and the recorded run released
 release run that released this one is recorded instead; when none shows it, `--forget-run` clears the recorded run
 (only for a version on PyPI) after `sm release verify --surface pypi`.
 
+The operator's recorded override (`native/queue_lib/overrides.py`) skips one named gate for exact identities and is
+written to the queue entry or release receipt and to the append-only audit log `overrides.jsonl`. `sm queue add PR
+--expected-head SHA --override GATE --reason R` takes `merge-freeze` (the merge freeze, for this one PR) and `main-red`
+(the rule that arms a Core PR only while main's latest run is green). `main-red` (`queue_lib/main_red.py`) keeps the
+PR's own required checks and the merge rule, ends when the head moves, lets a queued `--fixes-main` PR with green checks
+go first, is refused for a release PR and for changes to the publication path, and records main's failing run id and
+failed jobs and the advice. `sm queue why` prints, for a PR only a red main holds, `advice: main-red override fits: ...`
+with the exact command, or `advice: no override: ...`; it fits when the PR is green, no failing main test belongs to the
+PR's diff (Core's related-tests selection where configured, else the changed files), every failing main job is
+infrastructure (not acquired, cancelled, runner lost, package mirror), a test with an open `flaky` bead or a test that
+passed on main's previous green run that the PR includes, and no main fix is ready. The advisor never arms or merges.
+The release candidate gate and acceptance do not read the queue's arming rule: no override reaches them.
+
 ### The review gate
 
 One independent verdict per promoted commit. `bin/promote` refuses unless `$SM_STABLE/verdicts/<commit>` (written

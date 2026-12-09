@@ -1540,3 +1540,68 @@ def test_a_queue_override_whose_audit_log_cannot_be_written_queues_nothing(queue
     monkeypatch.setattr(overrides, "audit", lambda record: (_ for _ in ()).throw(OSError("read-only")))
     assert queue.main(["add", *OVERRIDE, "490"]) == 1
     assert "the audit log cannot be written; nothing queued" in capsys.readouterr().err and not queue.load()["items"]
+
+
+# --- 0.9.78: the operator's main-red override (owner 2026-12-09)
+MAIN_RED = ["--expected-head", DIAGNOSTIC_HEAD, "--override", "main-red", "--reason", "main red by a flaky e2e test, unrelated"]
+
+
+def main_red_world(queue, lib, monkeypatch, branch="fix/x", files=("src/heinzel/x.py",), red=None):
+    from steuermaschine_heinzel.native.queue_lib import main_red
+
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: ([], "PASS"))
+    view = {"headRefOid": DIAGNOSTIC_HEAD, "baseRefOid": "b" * 40, "headRefName": branch, "files": [{"path": f} for f in files]}
+    monkeypatch.setattr(lib, "ghj", lambda *a, default=None: view)
+    monkeypatch.setattr(queue, "main_red_jobs", lambda: {"run": 501, "sha": "2" * 40, "jobs": ["E2E web", "macOS"]} if red is None else red)
+    advice = main_red.Advice(True, ["fits"], "sm queue add ...", {"run": 501, "jobs": {"E2E web": "flaky bead ab12c"}})
+    monkeypatch.setattr(main_red, "advise", lambda q, item: advice)
+    return advice
+
+
+def test_a_main_red_override_records_main_failing_run_jobs_and_the_advice(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    main_red_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *MAIN_RED, "490"]) == 0
+    item = queue.load()["items"][0]
+    line = json.loads(overrides.log_path().read_text())
+    assert item["override"] == line and line["gate"] == "main-red" and line["reason"] == "main red by a flaky e2e test, unrelated"
+    assert line["identities"] == {"repo": lib.CORE, "pr": 490, "head": DIAGNOSTIC_HEAD, "main_run": 501, "main_sha": "2" * 40,
+                                  "main_failed_jobs": ["E2E web", "macOS"]}
+    assert line["advice"] == {"fits": True, "line": "advice: main-red override fits: fits", "run": 501, "jobs": {"E2E web": "flaky bead ab12c"}}
+    out = capsys.readouterr()
+    assert f"OVERRIDE main-red by the operator at {DIAGNOSTIC_HEAD}" in out.out and "against the advice" not in out.err
+
+
+def test_a_main_red_override_against_the_advice_is_recorded_and_warned(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import main_red, overrides
+
+    main_red_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(main_red, "advise", lambda q, item: main_red.Advice(False, ["the main fix 1150 goes first"]))
+    assert queue.main(["add", *MAIN_RED, "490"]) == 0
+    assert json.loads(overrides.log_path().read_text())["advice"] == {"fits": False, "line": "advice: no override: the main fix 1150 goes first"}
+    assert "against the advice: advice: no override: the main fix 1150 goes first" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("world,text", [
+    ({"branch": "release/v0.9.78"}, "a release PR never takes it"),
+    ({"files": (".github/workflows/release.yml",)}, "publication path"),
+    ({"red": {}}, "main has no proven red run"),
+])
+def test_a_main_red_override_is_refused_for_release_publication_or_a_main_that_is_not_red(queue, lib, monkeypatch, capsys, world, text):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    main_red_world(queue, lib, monkeypatch, **world)
+    assert queue.main(["add", *MAIN_RED, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"] and not overrides.log_path().exists()
+
+
+@pytest.mark.parametrize("args,text", [
+    (["--override", "main-red", "--reason", "main red by a flaky e2e test"], "needs exactly one PR and its exact head"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "main-red", "--reason", "flaky"], "needs --reason with at least 10 characters"),
+])
+def test_a_main_red_override_needs_the_pinned_head_and_a_reason(queue, lib, monkeypatch, capsys, args, text):
+    main_red_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *args, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"]

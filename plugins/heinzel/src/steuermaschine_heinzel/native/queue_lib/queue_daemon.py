@@ -86,7 +86,7 @@ from . import unacquired  # noqa: E402
 from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
 from . import held_main  # noqa: E402
-from . import overrides  # noqa: E402
+from . import main_red, overrides  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -2361,8 +2361,29 @@ def add(args) -> int:
             findings = sorted({f[2] for f in found})
             queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings}
             hzlib.note(f"sm queue: {key} at {checked_head}; operator authorized (diff guard findings: {', '.join(findings) or 'none'}): {authorization.strip()}")
+        main_facts: dict[str, Any] = {}
+        advice = None
+        if gate_override == main_red.GATE:
+            if why := main_red.publication_problem(repo, number):
+                print(f"refused {key}: --override {gate_override}: {why}; nothing queued", file=sys.stderr)
+                queued.pop()
+                refused += 1
+                continue
+            red = main_red_jobs()
+            if not red or not red.get("jobs"):
+                print(f"refused {key}: --override {gate_override}: main has no proven red run with failed jobs to override; nothing queued", file=sys.stderr)
+                queued.pop()
+                refused += 1
+                continue
+            main_facts = {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"])}
+            try:
+                advice = main_red.advise(SimpleNamespace(**globals()), queued[-1])
+            except Exception as error:  # noqa: BLE001 - the advice is evidence; an unreadable one is recorded as such
+                advice = main_red.Advice(False, [f"advice unreadable: {error!r}"])
         if gate_override:
-            record = overrides.entry(overrides.QUEUE, gate_override, args.reason, repo=repo, pr=int(number), head=checked_head)
+            record = overrides.entry(overrides.QUEUE, gate_override, args.reason, repo=repo, pr=int(number), head=checked_head, **main_facts)
+            if advice is not None:
+                record["advice"] = {"fits": advice.fits, "line": advice.line(), **advice.evidence}
             try:
                 overrides.audit(record)
             except OSError:
@@ -2372,6 +2393,8 @@ def add(args) -> int:
                 continue
             queued[-1]["override"] = record
             hzlib.note(f"sm queue: {key} at {checked_head}; operator override of {gate_override}: {args.reason.strip()}")
+            if advice is not None and not advice.fits:
+                print(f"warning {key}: --override {gate_override} against the advice: {advice.line()}", file=sys.stderr)
         print(f"queued {key}" + (f" after {', '.join(after)}" if after else "")
               + (f"; OVERRIDE {gate_override} by the operator at {checked_head}" if gate_override else ""))
     if queued:
@@ -2531,6 +2554,14 @@ def why() -> int:
     stalls = item_waits(data["items"], time.time())
     for line in stalls:
         print(line)
+    for item in data["items"]:  # the operator's recorded overrides, and the main-red advice of a PR only a red main holds
+        if item.get("status") == "queued":
+            try:
+                lines = main_red.why_lines(SimpleNamespace(**globals()), item)
+            except Exception as error:  # noqa: BLE001 - the diagnosis goes on without the advice
+                lines = [f"item {item['key']}: advice: no override: evidence unreadable ({error!r})"]
+            for line in lines:
+                print(line)
     stale = [(i["key"], i["detail"]) for i in data["items"]
              if i.get("status") == "needs work" and str(i.get("detail", "")).startswith(main_plan.PREFIX)]
     for item in data["items"]:  # bead q9kh: a queued core PR whose merge would land a tree without a plan
@@ -2582,7 +2613,7 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--reviewed", metavar="REASON", help="queue a PR the diff guard flagged; the reason goes to sm note")
     p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the pinned head (--expected-head or a lane's head); does not waive CI")
     p.add_argument("--expected-head", metavar="SHA", help="pin one normal PR at its checked head")
-    p.add_argument("--override", metavar="GATE", help="operator: this one PR skips the named gate (merge-freeze) at --expected-head; needs --reason; "
+    p.add_argument("--override", metavar="GATE", help="operator: this one PR skips the named gate (merge-freeze, main-red) at --expected-head; needs --reason; "
                    "recorded in the queue entry and the audit log; CI and the merge rule still hold")
     p.add_argument("--reason", metavar="TEXT", help="the written reason of --override")
     p.add_argument("--reviewed-head", metavar="SHA", help="pin one normal PR (any repository) to its reviewed full SHA; requires --reviewed")

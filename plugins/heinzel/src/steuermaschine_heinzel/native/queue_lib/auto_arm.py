@@ -23,6 +23,8 @@ Core arming except a PR that fixes main (fixes_main, fix-forward, or a reviewed 
 
 An incident, verified release hold, or uncertain hold state freezes Core and its plugins; the tools' own repositories
 merge through it, and one PR the operator queued with `--override merge-freeze --reason R` at its exact head does too.
+One Core PR the operator queued with `--override main-red --reason R` at its exact head is armed while main is red
+(main_red.py): only that hold is skipped; a ready main fix goes first, and a release PR never takes it.
 An open release/* PR also holds Core. The reviewed release's exact candidate
 uses an immediate protected squash after rechecking its evidence.
 
@@ -49,7 +51,7 @@ from typing import Any
 from steuermaschine.engine import Refuse
 
 from ..release_lib import exact_queue
-from . import held_main, hzlib, main_plan
+from . import held_main, hzlib, main_plan, main_red
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -304,6 +306,9 @@ def main_hold(q: Any, item: dict[str, Any]) -> str:
     if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
         if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
             return ""
+        if main_red.applies(item):  # the operator's recorded main-red override: this rule only (main_red.py)
+            fix = main_red.ready_main_fix(q, item)
+            return f"main's latest run is not green; the main-red override waits for the ready main fix {fix}" if fix else ""
         return f"main's latest run is not green; only a PR that fixes it is armed{q.pin_text()}"
     if state not in ("green", "red"):
         return "main CI evidence is unknown"

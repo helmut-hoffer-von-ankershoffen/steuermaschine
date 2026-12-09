@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm queue add PR --expected-head SHA --override main-red --reason TEXT`: one green Core PR at its pinned head is armed
+  while main's latest run is red for an unrelated reason. Its own required checks and the merge rule still hold, a ready
+  `--fixes-main` PR goes first, release PRs and the publication path are refused, and the audit entry records main's
+  failing run id and failed jobs and the advice. `sm queue why` shows the override on the item and, for a PR only a red
+  main holds, advises (`advice: main-red override fits: ...` with the exact command, or `advice: no override: ...`).
 - The operator's recorded override: `sm release resume VERSION --override GATE --reason TEXT` (first-attempt,
   waiver-attempt, settle-timeout) and `sm queue add PR --expected-head SHA --override merge-freeze --reason TEXT`. Each
   skips one named gate, once, and is written to the receipt or the queue entry and to the append-only audit log

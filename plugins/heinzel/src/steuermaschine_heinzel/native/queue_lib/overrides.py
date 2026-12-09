@@ -28,6 +28,9 @@ GATES: dict[str, tuple[str, str]] = {
     "waiver-attempt": (RELEASE, "the owner waiver's rule that the run is at exactly attempt 2: the latest attempt is read as the rerun"),
     "settle-timeout": (RELEASE, "the 60 minutes the release PR's checks get to settle: the driver waits for them up to 6 hours"),
     "merge-freeze": (QUEUE, "the merge freeze, for this one PR at its pinned head (--expected-head); CI and the merge rule still hold"),
+    "main-red": (QUEUE, ("the rule that arms a Core PR only while main's latest run is green, for this one PR at its pinned head "
+                         "(--expected-head); its own required checks and the merge rule still hold, a ready --fixes-main PR goes "
+                         "first, and never a release PR or the publication path; records main's failing run and jobs")),
 }
 MIN_REASON = 10
 
