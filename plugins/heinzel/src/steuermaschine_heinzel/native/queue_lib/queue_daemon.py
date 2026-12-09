@@ -2266,8 +2266,9 @@ def settled_guard(repo: str, number: str, checked_head: str | None, authorizatio
         head = pr_head(repo, number)
         base = guard_base(repo, number) if authorization else ""
         found, shown = guard_findings(repo, number)
-        if (head and pr_head(repo, number) == head and (not checked_head or checked_head == head)) or time.time() >= deadline:
-            return head, base, found, shown
+        steady = bool(head) and pr_head(repo, number) == head
+        if (steady and (not checked_head or checked_head == head)) or time.time() >= deadline:
+            return head if steady else "", base, found, shown
         hzlib.sleep(HEAD_SETTLE_STEP)
 
 
@@ -2368,7 +2369,7 @@ def add(args) -> int:
             print(f"refused {key}: operator authorization requires a readable diff and an unchanged base", file=sys.stderr)
             refused += 1
             continue
-        if not guarded_head or pr_head(repo, number) != guarded_head or (checked_head and checked_head != guarded_head):
+        if not guarded_head or (checked_head and checked_head != guarded_head):  # settled_guard read it twice: unmoved
             print(f"refused {key}: the PR head is unreadable or moved while the diff guard read it (read again for "
                   f"{hzlib.HEAD_SETTLE_SECONDS} s); ship it again", file=sys.stderr)
             refused += 1

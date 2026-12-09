@@ -970,7 +970,7 @@ def test_an_operator_authorization_combines_with_a_review_pinned_to_the_same_hea
                         "--reviewed-head", "f" * 40])
     assert mixed.exit_code == 1 and "--expected-head with --reviewed needs --reviewed-head naming the same full SHA" in mixed.stderr
     short = invoke(rt, ["queue", "add", "plugins", "801", "--authorize-guard", "triage", "--expected-head", "abc"])
-    assert short.exit_code == 1 and "needs the full 40-character head SHA" in short.stderr
+    assert short.exit_code == 1 and "needs the head SHA: the full 40 characters, or at least 7" in short.stderr
     both = invoke(rt, ["queue", "add", "plugins", "801", "--authorize-guard", "triage", "--expected-head", HEAD, "--reviewed", "review: R.md",
                        "--reviewed-head", HEAD])
     assert both.exit_code == 0, both
