@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,17 +27,26 @@ class UpdaterHoldSettings(BaseModel):
         None, description="The installed product's updater state file (it records core_held); read only. Unset: no hold is reported.")
 
 
-def held_version(settings: dict[str, Any] | None) -> str | None:
-    """The exact version the updater holds back, or None (setting unset, file missing, unreadable or no hold)."""
+def held_version(settings: dict[str, Any] | None, read: Callable[[str], str | None] | None = None) -> str | None:
+    """The exact version the updater holds back, or None (setting unset, file missing, unreadable or no hold). `read`
+    returns the file's text for its path (None: unreadable); default: this machine's file."""
     path = (settings or {}).get("mini_update_state")
     if not path:
         return None
+    text = (read or local_text)(str(path))
     try:
-        data = json.loads(Path(str(path)).expanduser().read_text())
-    except (OSError, ValueError):
+        data = json.loads(text) if text is not None else None
+    except ValueError:
         return None
     held = data.get("core_held") if isinstance(data, dict) else None
     return held if isinstance(held, str) and VERSION.fullmatch(held) else None
+
+
+def local_text(path: str) -> str | None:
+    try:
+        return Path(path).expanduser().read_text()
+    except OSError:
+        return None
 
 
 def rejection(tail: dict[str, Any] | None) -> tuple[int | None, str] | None:
