@@ -367,24 +367,30 @@ def assess(item: dict, merge) -> str:
     return verdict
 
 
-def recheck_needs_work(items: list[dict], merge) -> None:
-    """A needs-work row whose pinned (guarded) head is unchanged goes back to queued once its checks are green: a gate
-    judged again at the same head (`sm ci merge-gate rejudge` after a reviewed Sonar closure; RCA 2026-11-13, #803) needs
-    no new review. Only rows marked for failing checks; a closed, draft, moved or still red PR stays as it is."""
+def recheck_needs_work(items: list[dict], merge, rerun: bool = False) -> None:
+    """A needs-work row whose pinned head is unchanged goes back to queued once its checks are green: a gate judged again
+    at the same head (`sm ci merge-gate rejudge` after a reviewed Sonar closure; RCA 2026-11-13, #803) needs no new review.
+    With RERUN (the live tick) also while the failed checks run again at that head and none is red: a rerun keeps the
+    entry with its flags (#1149, 2026-12-09, `--fixes-main`, had to be queued again after its CI was rerun). The train
+    reads only reviewed pins. Only rows marked for failing checks; a closed, draft, moved or still red PR stays as it is."""
     for item in items:
-        if item.get("status") != "needs work" or not item.get("reviewed_head") or not str(item.get("detail") or "").startswith("checks "):
+        pin = item.get("reviewed_head") or (item.get("guarded_head") if rerun else "")
+        if item.get("status") != "needs work" or not pin or not str(item.get("detail") or "").startswith("checks "):
             continue
         info = hzlib.ghj("pr", "view", item["pr"], "-R", item["repo"], "--json", "state,isDraft,headRefOid,statusCheckRollup", default={}) or {}
-        if info.get("state") != "OPEN" or info.get("isDraft") or info.get("headRefOid") != item["reviewed_head"]:
+        if info.get("state") != "OPEN" or info.get("isDraft") or info.get("headRefOid") != pin:
             continue
         advisory = hzlib.advisory_checks(item["repo"])
         rollup = [c for c in hzlib.latest_checks(info.get("statusCheckRollup", [])) if not hzlib.non_blocking(c.get("name"), advisory)]
-        if not rollup or not merge.settled(rollup) or any(c.get("conclusion") in merge.FAILED for c in rollup):
+        if not rollup or any(c.get("conclusion") in merge.FAILED for c in rollup):
+            continue
+        green = merge.settled(rollup)
+        if not green and not rerun:
             continue
         fields = {"status": "queued", "detail": "", "noted": None}
         update(item["key"], **fields)
         item.update(fields)
-        log(f"{item['key']}: requeued: checks green again at the pinned head {item['reviewed_head'][:8]}")
+        log(f"{item['key']}: requeued: checks " + ("green again" if green else "run again") + f" at the pinned head {pin[:8]}")
 
 
 def record_wait(item: dict, verdict: str, info: dict, rollup: list, advisory: object, now: float | None = None) -> None:
@@ -1804,6 +1810,10 @@ def tick(now: float | None = None) -> None:
     except Exception as error:
         log(f"main-rerun failed: {error!r}")
     unacquired.tick(SimpleNamespace(**globals()))  # before the arms: a run no runner ever took is not a failure of the code
+    try:  # a needs-work row whose checks run again (or are green) at its unchanged pinned head is queued again, flags kept
+        recheck_needs_work(load()["items"], hzlib.load("merge_train"), rerun=True)
+    except Exception as error:  # noqa: BLE001 - a re-check must not stop merges
+        log(f"needs-work re-check failed: {error!r}")
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
