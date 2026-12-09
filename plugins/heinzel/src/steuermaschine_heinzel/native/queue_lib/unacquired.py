@@ -39,7 +39,6 @@ PASSED = ("success", "skipped", "neutral")
 SHA = re.compile(r"[0-9a-f]{40}")
 FOCUSED = "Focused"  # Core's focused jobs accept run attempt 1 only
 QUEUED_MINUTES = 45.0  # the default of the setting queue_infra_queued_minutes
-SM_CI = "ci.yml"  # steuermaschine's CI workflow
 SHOWN_SECONDS = 86400  # `sm queue why` lists the records of the last day
 
 
@@ -48,8 +47,18 @@ def repos() -> tuple[str, ...]:
     return (hzlib.CORE, hzlib.SM)
 
 
-def workflow(repo: str) -> str:
-    return core_facts.ci_file() if repo == hzlib.CORE else SM_CI
+def workflow(repo: str) -> list[str]:
+    """`gh run list` words naming the CI workflow: Core's from its policy; any other repository: every workflow, one
+    stream per workflow name (no fact of its CI is typed in here)."""
+    return ["--workflow", core_facts.ci_file()] if repo == hzlib.CORE else []
+
+
+def streams(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Runs grouped by workflow name, each newest first as given."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(str(row.get("workflowName") or ""), []).append(row)
+    return list(grouped.values())
 
 
 def queued_limit() -> float:
@@ -251,12 +260,12 @@ def why_lines(q: Any, now: float | None = None) -> list[str]:
 def main_runs(q: Any, repo: str = hzlib.CORE) -> None:
     """Main's newest push run and macOS-lane run, when red and no newer run of the same kind is unfinished (a rerun would
     compete with it), or when unfinished with a job queued past the limit."""
-    rows = hzlib.ghj("run", "list", "-R", repo, "--workflow", workflow(repo), "--branch", "main", "-L", "10",
-                     "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event", default=None)
+    rows = hzlib.ghj("run", "list", "-R", repo, *workflow(repo), "--branch", "main", "-L", "10",
+                     "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event,workflowName", default=None)
     if not isinstance(rows, list) or not rows or not all(q.valid_main_run(row) for row in rows):
         return
-    streams = main_lanes.split_runs(rows) if repo == hzlib.CORE else ([row for row in rows if row.get("event") == "push"],)
-    for stream in streams:
+    kinds = main_lanes.split_runs(rows) if repo == hzlib.CORE else streams([row for row in rows if row.get("event") == "push"])
+    for stream in kinds:
         if not stream:
             continue
         newest = stream[0]
@@ -265,8 +274,8 @@ def main_runs(q: Any, repo: str = hzlib.CORE) -> None:
 
 
 def _pr_runs(repo: str, head: str) -> list[dict[str, Any]] | None:
-    rows = hzlib.ghj("run", "list", "-R", repo, "--workflow", workflow(repo), "--commit", head, "-L", "20",
-                     "--json", "databaseId,headSha,event,status,conclusion,createdAt", default=None)
+    rows = hzlib.ghj("run", "list", "-R", repo, *workflow(repo), "--commit", head, "-L", "20",
+                     "--json", "databaseId,headSha,event,status,conclusion,createdAt,workflowName", default=None)
     if not isinstance(rows, list):
         return None
     return [row for row in rows if row.get("event") == "pull_request" and row.get("headSha") == head]
@@ -282,21 +291,26 @@ def pr_run(q: Any, item: dict[str, Any]) -> int:
     runs = _pr_runs(repo, head)
     if not runs:
         return 0
-    newest = max(runs, key=lambda row: row["databaseId"])
-    run_id = int(newest["databaseId"])
-    known = str(run_id) in q.load().get(STATE, {})
-    if newest.get("status") == "completed" and newest.get("conclusion") not in RED and not known:
-        return 0
-    created = _stamp(newest.get("createdAt"))
-    if newest.get("status") != "completed" and not known and (not created or time.time() - created <= queued_limit()):
-        return 0  # too young (or of unknown age) for a queue wait to count: no further reads
-    view = hzlib.ghj("pr", "view", item["pr"], "-R", repo, "--json", "state,headRefOid,headRefName", default=None)
-    if not isinstance(view, dict) or view.get("state") != "OPEN" or view.get("headRefOid") != head:
-        return 0
-    branch = view.get("headRefName")
-    if not isinstance(branch, str) or branch.startswith("release/"):
-        return 0
-    return run_id if request(q, run_id, head, f"#{item['pr']}", setup=True, repo=repo) else 0
+    view: Any = None
+    for stream in [runs] if repo == hzlib.CORE else streams(runs):
+        newest = max(stream, key=lambda row: row["databaseId"])
+        run_id = int(newest["databaseId"])
+        known = str(run_id) in q.load().get(STATE, {})
+        if newest.get("status") == "completed" and newest.get("conclusion") not in RED and not known:
+            continue
+        created = _stamp(newest.get("createdAt"))
+        if newest.get("status") != "completed" and not known and (not created or time.time() - created <= queued_limit()):
+            continue  # too young (or of unknown age) for a queue wait to count: no further reads
+        if view is None:
+            view = hzlib.ghj("pr", "view", item["pr"], "-R", repo, "--json", "state,headRefOid,headRefName", default=None)
+        if not isinstance(view, dict) or view.get("state") != "OPEN" or view.get("headRefOid") != head:
+            return 0
+        branch = view.get("headRefName")
+        if not isinstance(branch, str) or branch.startswith("release/"):
+            return 0
+        if request(q, run_id, head, f"#{item['pr']}", setup=True, repo=repo):
+            return run_id
+    return 0
 
 
 def unfinished_run(item: dict[str, Any]) -> int:
