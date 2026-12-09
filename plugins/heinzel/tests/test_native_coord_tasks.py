@@ -1,4 +1,4 @@
-"""`sm beads tasks ...`, `sm beads refill` and `sm doc checkpoint`. The refill helpers' assertions are the former
+"""`sm work tasks ...`, `sm work refill` and `sm doc checkpoint`. The refill helpers' assertions are the former
 tests'; the tracker (bd) and GitHub are the fake process runner's: no bead is created, changed or closed."""
 
 import json

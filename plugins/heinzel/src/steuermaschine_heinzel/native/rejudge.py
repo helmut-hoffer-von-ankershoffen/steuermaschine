@@ -5,7 +5,7 @@ the workflow "Merge gate", which runs (workflow_run) after the head's CI has com
 that Merge gate run. Nothing judges the gate again by itself: after a reviewed Sonar closure the Merge gate run of the
 head is re-run, never another suite (a re-run of the Claude review suite only copies the old verdicts).
 
-`trace(...)` and `GATE_CHECKS` are for other areas (`sm ci why`, `sm ci sonar-close --apply`), and so is `rejudge(...)`.
+`trace(...)` and `GATE_CHECKS` are for other areas (`sm ci why`, `sm review sonar --apply`), and so is `rejudge(...)`.
 """
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ class SonarHead(Model):
         if self.unknown:
             return f"sm head sonar {self.pr}   (again, once Sonar answers)"
         if self.issues:
-            return f"sm ci sonar-close --pull-request {self.pr} --issue KEY   (a reviewed false positive), else fix it on a new head"
+            return f"sm review sonar --pull-request {self.pr} --issue KEY   (a reviewed false positive), else fix it on a new head"
         return "a new head: smells, duplication and the maintainability rating clear only with new code"
 
     def render(self) -> list[str]:
@@ -386,7 +386,7 @@ CI_MERGE_GATE = Group("ci merge-gate", H(
 
 @native("ci merge-gate rejudge", writes=True, help=H(
     "Judge the merge gate of a pull request's current head again: re-run its Merge gate run and print the new verdicts.",
-    "Use after a reviewed Sonar closure (sm ci sonar-close --apply runs it), when merge-gate stays red at an unchanged head.",
+    "Use after a reviewed Sonar closure (sm review sonar --apply runs it), when merge-gate stays red at an unchanged head.",
     "starts a new attempt of the head's Merge gate run on GitHub; --dry-run changes nothing.",
     "sm ci merge-gate rejudge 803 --dry-run",
     "sm queue why 803   (a needs-work queue entry at a pinned head is requeued by the queue once its checks are green)",
@@ -410,7 +410,7 @@ def ci_merge_gate_rejudge(pr: int = typer.Argument(..., metavar="PR", help="The 
     "sm head sonar 803   (sm head sonar 141 --repo OWNER/heinzel-plugins: a repository of the setting sonar_projects)",
     "the NEXT line: a re-judge when clean, a reviewed closure for a false positive, else a new head",
     "Ratings are A to E (A is 1). A smell, duplication or the maintainability rating clears only with a new head; a bug or\n"
-    "vulnerability that was reviewed as a false positive is closed with sm ci sonar-close."))
+    "vulnerability that was reviewed as a false positive is closed with sm review sonar."))
 def head_sonar(pr: int = typer.Argument(..., metavar="PR", help="The pull request number (of the Core repository unless --repo)."),
                repo: str = typer.Option("", "--repo", metavar="OWNER/NAME", help="Another repository; its Sonar key is in the setting sonar_projects.")) -> SonarHead:
     return sonar_head(pr, repo)

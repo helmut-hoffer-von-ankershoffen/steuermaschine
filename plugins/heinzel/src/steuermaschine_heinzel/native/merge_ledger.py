@@ -172,7 +172,7 @@ def _ledger_text(rt: Any, gh: Gh, run: int, name: str) -> str:
     "Use at every tick (or as a daemon with --loop): a pass after a rerun is a flake, never hidden.",
     "creates or notes beads labelled flaky (bd create, bd update --append-notes); remembers each ledger it read.",
     "sm ci flake-ledger",
-    "sm beads tasks ls all",
+    "sm work list all",
     "Reads the newest merge gate runs and their artifacts flake-ledger-RUN-ATTEMPT (one line per job: passed on rerun:\n"
     "JOB (attempt N failure, run R, head H)). Acts only when the Core at main has the merge tier (merge_tier_mode)."))
 def ci_flake_ledger(runs: int = typer.Option(20, "--runs", min=1, max=100, help="How many of the newest merge gate runs to read.")) -> Harvest:
@@ -275,7 +275,7 @@ def _judge(rt: Any, gh: Gh, core: str, sha: str, run: int, base: str) -> dict[st
     "Use at every tick (or as a daemon with --loop): until a main commit carries the status, every main push runs the full set.",
     "posts one commit status (hz/main-proof, success) on the main commit the judge accepted; files flaky beads for its reruns.",
     "sm queue main-proof",
-    "sm go",
+    "sm",
     "The base is the last main commit that carries the status and whose push run passed the aggregate (none yet: the commit's parent, and\n"
     "the judge requires the full set). A main run that is not finished or not green waits; a cancelled run replaced by a newer\n"
     "push is not red, the newer one is judged. Needs the setting core_repo_dir (a clone of the Core, the objects the judge reads).\n"

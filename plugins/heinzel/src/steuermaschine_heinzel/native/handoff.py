@@ -30,7 +30,7 @@ MORE = ("It never stashes, rebases, merges or stages anything else: uncommitted 
     "Use at a handoff, before a context reset, and after a checkpoint was written to the tracking document.",
     PUBLISHES,
     "sm doc handoff --dry-run",
-    "sm go",
+    "sm",
     "The snapshot lists the open pull requests, the last CI runs on main, the latest releases and local work that is on\n"
     "no remote (worktrees changed in the last days with unpushed commits or uncommitted files).\n" + MORE + "\n"
     "--dry-run prints the snapshot and the paths it would commit; it writes and fetches nothing."))

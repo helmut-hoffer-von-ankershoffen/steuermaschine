@@ -1,7 +1,7 @@
-"""`sm ci sonar-close`. Mock the CLI boundary: these tests never read or mutate real Sonar issues.
+"""`sm review sonar`. Mock the CLI boundary: these tests never read or mutate real Sonar issues.
 
 The first part is the former closing tool's test file, moved: every test body and assertion is unchanged. Only the
-fixture `setup` changed (the edge): `close.main(argv)` now runs `sm ci sonar-close ARGV` through the whole command
+fixture `setup` changed (the edge): `close.main(argv)` now runs `sm review sonar ARGV` through the whole command
 tree and returns its exit code (a usage error, exit 2, is raised as SystemExit(2) as argparse did), and
 `close.subprocess.run` is what the `Commands` provider of the runtime calls for every `sonar` process.
 The second part adds what every write command has: text, json, the review gate, the exact calls in order.

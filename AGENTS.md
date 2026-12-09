@@ -28,8 +28,8 @@ Native commands live in `native/<area>.py` with their logic in `native/<area>_li
 
 ## Workflow
 
-1. Branch from the current integration branch (ask the coordinator which; `main` may be behind it) in your own worktree: `git worktree add ../sm-<topic> -b <branch> origin/<integration-branch>`.
-2. Small commits, focused tests green, rebased on the integration branch.
+1. Branch from `origin/main` in your own worktree: `git worktree add ../sm-<topic> -b <branch> origin/main`.
+2. Small commits, focused tests green; bring main in with `git merge origin/main`, never a rebase of a pushed branch.
 3. Run `bin/check --fast` while you work, and `bin/check` once before you hand over.
 4. Hand over in your final message: branch, commit range, test count, files outside your area, settings added, what you could not verify. The coordinator merges.
 
@@ -42,17 +42,15 @@ bin/check             # the same plus coverage >= 90 % (core, plugin) and the pl
 make check            # what hosted CI runs: lint, type check, tests with coverage, secret scan
 ```
 
-`bin/check` is stricter than `make check`. Green CI alone is not enough for a promote.
+`bin/check` is stricter than `make check`.
 
 ## How a change goes live
 
-The `sm` on the PATH is a stable install: a commit built with `git archive` into its own directory and environment. Nothing in it points at a checkout.
-
-- `bin/promote --check` tests everything a promote would, without switching.
-- `bin/promote` builds the committed HEAD, runs the smoke list, requires the commit verdict, and switches atomically.
-- `bin/rollback` switches back.
-
-Only the coordinator promotes, and never during a running admission or release.
+Merged is not published is not installed. A merge to `main` whose CI passes starts `.github/workflows/release.yml`: it
+publishes the next version to GitHub and PyPI, verifies the published bytes and marks it Latest. The Mini's follower
+(launchd `sm-follow`, log `~/Library/Logs/sm-follow.log`) installs Latest into its own stable directory after a canary.
+Check the log and the stable pointer before relying on a new command. `bin/promote` and `bin/rollback` remain the
+manual route for a local build; only the coordinator uses them, never during a running admission or release.
 
 ## Review
 

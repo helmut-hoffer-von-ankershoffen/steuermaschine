@@ -22,12 +22,12 @@ DOC = Group("doc", H(
     "Use when an owner ask must be recorded or reviewed, or the tracking document is read or handed over.",
     "nothing by itself; see each command.",
     "sm doc asks",
-    "sm go"))
+    "sm"))
 
 
 @native("doc ask", writes=True, replaces=("hz-ask",), help=H(
     "Record an owner ask: one row with the time in the asks table of the tracking document, before any work on it.",
-    "Use when the owner asks for something, at once; for a new topic prefer `sm beads tasks add TITLE --ask`.",
+    "Use when the owner asks for something, at once; for a new topic prefer `sm work add TITLE --ask`.",
     "adds one table row to the tracking document (setting coord_document); nothing else. Not committed, not pushed.",
     'sm doc ask "Make the logo bigger"',
     "sm doc asks   (rows older than an hour without a pull request)",

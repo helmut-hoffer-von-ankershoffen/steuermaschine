@@ -320,7 +320,7 @@ def test_after_prints_the_checklist_in_sm_commands(rt):
     out, found = doc(rt, area.ReleaseAfter, "release", "after", "0.9.40")
     assert out.exit_code == 0 and len(found.steps) == 5 and found.lines[0] == "Post-publish checklist for v0.9.40 (run in order):"
     assert found.steps[0].startswith("1. sm release train resume-ci --dry-run") and "sm release verify --mini" in found.steps[2]
-    assert "sm beads stamp-released --version" in found.steps[3] and "sm beads sweep" in found.steps[3]
+    assert "sm work stamp-released --version" in found.steps[3] and "sm work sweep" in found.steps[3]
     assert "hz-" not in out.stdout and invoke(rt, ["release", "after", "next"]).exit_code == 2
 
 

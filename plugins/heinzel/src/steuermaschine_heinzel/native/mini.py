@@ -393,7 +393,7 @@ def reconcile_update(w: probes.World, proof: MiniVerify) -> None:
     "Prove the Mini runs a healthy, accepted Core release (LIVE-OK).",
     "Use after a release is published and before telling the owner it is live.",
     "nothing (read-only; it reads the live service's status and two URLs, never restarts or signals it).",
-    "sm mini verify --minimum 0.9.39", "sm beads sweep   (after LIVE-OK)",
+    "sm mini verify --minimum 0.9.39", "sm work sweep   (after LIVE-OK)",
     "Without --minimum the installed version must be the latest one with a finished positive acceptance receipt; with it,\n"
     "that version or a newer accepted one. An unclosed receipt is answered by the release's published acceptance marker.\n"
     "The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
@@ -409,7 +409,7 @@ def mini_verify(minimum: str | None = typer.Option(None, "--minimum", metavar="X
     "Bring the Mini to a healthy, accepted Core release and prove it (LIVE-OK).",
     "Use after a release is accepted, when `sm mini verify` says NOT-LIVE; `sm release resume VERSION --live` runs it itself.",
     "runs `hz system update --channel stable --yes` and restarts web and daemon jobs if needed; records LIVE-OK and closes its matching release window after checking public acceptance.",
-    "sm mini update --minimum 0.9.53", "sm beads sweep   (after LIVE-OK)",
+    "sm mini update --minimum 0.9.53", "sm work sweep   (after LIVE-OK)",
     "The restart happens only when the proof still fails after the update and the installed version is not older than\n"
     "--minimum. Then it waits (setting mini_update_wait_seconds) until the version served on the port equals the\n"
     "installed one and the whole proof of `sm mini verify` holds. The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1)."))

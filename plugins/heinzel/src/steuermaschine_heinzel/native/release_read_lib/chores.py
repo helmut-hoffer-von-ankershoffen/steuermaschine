@@ -38,7 +38,7 @@ def cmd_post(a):
     v = a.version
     print(f"Post-publish checklist for v{v} (run in order):\n  1. sm release train resume-ci --dry-run ; then without --dry-run\n"
           f"  2. when main CI runs: sm ci rerun\n  3. sm release verify --mini   (expect latest={v} cli=daemon=web={v})\n"
-          f"  4. close beads: sm beads stamp-released --version {v} ; then the evidence table: sm beads sweep\n"
+          f"  4. close beads: sm work stamp-released --version {v} ; then the evidence table: sm work sweep\n"
           f"  5. PushNotification: 'Heinzelmaennchen {v} is live on the Mini (cli/web/daemon {v})' after step 3 shows mismatch=false")
 
 

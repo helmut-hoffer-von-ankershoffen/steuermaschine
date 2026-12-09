@@ -48,9 +48,9 @@ def classify(text: str) -> float:
 
 
 def brief_cmd(topic: str, branch: str, task: str, repo: str = "core") -> str:
-    """The exact `sm beads brief` line to run: it takes the task from --task, so every `do:` line carries it."""
+    """The exact `sm work brief` line to run: it takes the task from --task, so every `do:` line carries it."""
     where = f" --repo {repo}" if repo != "core" else ""
-    return f"sm beads brief {topic} {branch}{where} --task {shlex.quote(' '.join(task.split()))}"
+    return f"sm work brief {topic} {branch}{where} --task {shlex.quote(' '.join(task.split()))}"
 
 
 def item(prio: int, key: str, what: str, do: str, rank: float | None = None) -> dict:

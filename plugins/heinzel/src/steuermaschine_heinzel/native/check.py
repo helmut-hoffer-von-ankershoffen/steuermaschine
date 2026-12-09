@@ -147,7 +147,7 @@ def plugins_check(rt: Any, wt: Path) -> HeadCheck:
     "writes the check receipt of the commit on this machine when every check is green (written once per commit; "
     "`sm review verdict --approve` needs it); runs local checks through the run lock.",
     "sm check ~/Code/heinzel-chat-composer",
-    "ask for the review; then sm head preflight WORKTREE --sel SEL.json",
+    "sm ship WORKTREE --live (it runs this check again on the same head and pushes)",
     "Checks, in this order; every one runs, so one pass names every finding:\n"
     "  tree        clean tree, and the head has commits of its own over the base\n"
     "  ruff        format and lint of the changed Python files\n"

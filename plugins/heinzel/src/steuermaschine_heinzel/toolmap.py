@@ -13,7 +13,7 @@ ROWS = [
     ToolMapRow(tool="hz-go", path="go", owner="heinzel-native-readonly", note="also what bare `sm` runs; `sm go focus add|list|done` passes through"),
     ToolMapRow(tool="hz-start", path="doc checkpoint", owner="heinzel-native-coord", note="its checkpoint reader is `doc checkpoint` (anchors are settings); its orientation is bare `sm`; its timer inventory of another agent runtime is retired with it"),
     ToolMapRow(tool="hz-tick", path="go", owner="heinzel-native-readonly", note="`sm go --view tick`: the anomaly digest, read-only (no CI deferral, no announcement, no bead note); --watch is sm alarm check, --pr is sm ci why"),
-    ToolMapRow(tool="hz-next", path="go", owner="heinzel-native-readonly", note="`sm go --view next`: ranked next actions, read-only (claims and the owner-message audit are not written); bead half moves to sm beads refill"),
+    ToolMapRow(tool="hz-next", path="go", owner="heinzel-native-readonly", note="`sm go --view next`: ranked next actions, read-only (claims and the owner-message audit are not written); bead half moves to sm work refill"),
     ToolMapRow(tool="hz-status", path="status", owner="heinzel-native-status", note="hourly view: merge gate, focused slots, PR table; the PR table alone: `sm go --view prs`", also=["go"]),
     ToolMapRow(tool="hz-wait", path="go", owner="heinzel-native-readonly", note="`sm go --view wait`: the biggest wait and what unblocks it; hosted, stages and the velocity log are not ported"),
     ToolMapRow(tool="hz-card", kind="retired", note="replaced by bare `sm` (phase, next command, trap); the file moved to " + RETIRED_TO),

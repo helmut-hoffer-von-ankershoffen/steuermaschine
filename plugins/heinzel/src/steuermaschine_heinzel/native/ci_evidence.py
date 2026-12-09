@@ -123,7 +123,7 @@ def _plain(value: dict[str, Any]) -> dict[str, Any]:
     "Main's CI evidence in one command: the newest run per commit, failing jobs, and the merge queue's verdict on main.",
     "Use when the queue or go says main is unknown or red, before any rerun or fix-forward decision.",
     "nothing (read-only: GitHub reads; the pin the queue's tick would record is shown, not written).",
-    "sm ci main",
+    "sm why main",
     "sm ci why RUN for a red run; sm queue why when main is green and nothing merges.",
     "One line per commit: run, status/conclusion, created, title and FAILED jobs. `note:` lines say what makes main\n"
     "unknown (a cancelled run with no newer green or pending run, a malformed row, an unproven batch) or what is ignored\n"

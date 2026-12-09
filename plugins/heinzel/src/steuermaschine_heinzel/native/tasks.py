@@ -1,4 +1,4 @@
-"""`sm beads tasks ...`: the beads with this project's conventions. The logic is tasks_lib/beads.py."""
+"""`sm work tasks ...`: the beads with this project's conventions. The logic is tasks_lib/beads.py."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ TASKS = Group("beads tasks", H(
     "beads tasks: create, note, claim, schedule, close and list beads with this project's conventions.",
     "Use for every owner message that is an ask (add --ask), and whenever a bead's state, owner or pull request changes.",
     "add, note, claim, due-set, pr and done write to the issue tracker; due, ls and show only read.",
-    'sm beads tasks add "Logo is cut off on phones" --ask -a logo-builder --due 10:30',
-    "sm beads brief TOPIC BRANCH --bead ID"))
+    'sm work add "Logo is cut off on phones" --ask -a logo-builder --due 10:30',
+    "sm work brief TOPIC BRANCH --bead ID"))
 def split(text: str) -> list[str]:
     return [x.strip() for x in text.split(",") if x.strip()]
 
@@ -78,8 +78,8 @@ def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="One 
     "Append a dated note to a bead; history is never replaced.",
     "Use when something about the bead changed: a finding, a repeat of the ask, a decision.",
     "appends one note to the bead (bd update --append-notes).",
-    'sm beads tasks note ligy "root cause: the helper retried without an end-state check"',
-    "sm beads tasks show ID"))
+    'sm work note ligy "root cause: the helper retried without an end-state check"',
+    "sm work show ID"))
 def beads_tasks_note(bead: str = ID, text: str = typer.Argument(..., metavar="TEXT", help="The note, one line.")) -> beads.TaskDone:
     return beads.Tracker(runtime()).note(bead, text)
 
@@ -89,8 +89,8 @@ def beads_tasks_note(bead: str = ID, text: str = typer.Argument(..., metavar="TE
     "Use when an agent starts on a bead.",
     "sets phase building, status and assignee of the bead; with --worktree its metadata worktree (<host>:<path>); with --due its\n"
     "due_at (bd update; old due-* labels are removed).",
-    "sm beads tasks claim ligy details-builder --worktree ~/Code/heinzel-details --due 10:30",
-    "sm beads agents add BEAD PR AGENT_ID MODEL"))
+    "sm work tasks claim ligy details-builder --worktree ~/Code/heinzel-details --due 10:30",
+    "sm work agents add BEAD PR AGENT_ID MODEL"))
 def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="AGENT", help="The agent that works on it."),
                       due: str | None = typer.Option(None, "--due", metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM."),
                       worktree: str = typer.Option("", "--worktree", metavar="PATH", help="The builder's worktree on this machine.")) -> beads.TaskDone:
@@ -101,8 +101,8 @@ def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="
     "Set or replace the deadline of a bead.",
     "Use when a deadline is agreed or moves.",
     "sets the bead's due_at and removes old due-* labels (bd update, bd label).",
-    "sm beads tasks due-set ligy 10:30",
-    "sm beads tasks due"))
+    "sm work tasks due-set ligy 10:30",
+    "sm work tasks due"))
 def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM.")) -> beads.TaskDone:
     return beads.Tracker(runtime()).due_set(bead, when)
 
@@ -112,8 +112,8 @@ def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar=
     "Use when a pull request is opened, merged or closed for a bead.",
     "appends one note `PR #N STATE` to the bead (bd update --append-notes); open: phase review; merged: phase shipped\n"
     "and fixed_in (the target when it is not out yet, else the next release), and the worktree cleared.",
-    "sm beads tasks pr ligy 796 merged",
-    "sm beads stamp ID --merged PR   (after the merge)"))
+    "sm work tasks pr ligy 796 merged",
+    "sm work stamp ID --merged PR   (after the merge)"))
 def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR", help="The pull request number."),
                    state: str = typer.Argument("open", metavar="[STATE]", help="open, merged or closed.")) -> beads.TaskDone:
     return beads.Tracker(runtime()).pr(bead, number, state)
@@ -121,15 +121,15 @@ def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR
 
 @native("beads tasks done", writes=True, replaces=("hz-tasks",), help=H(
     "Close a bead with its evidence.",
-    "Use after the bead's behaviour was verified live, never before; `sm beads sweep` shows the evidence.",
+    "Use after the bead's behaviour was verified live, never before; `sm work sweep` shows the evidence.",
     "removes the phase label and the worktree, and CLOSES the bead with the reason (bd update, bd close --force).",
-    'sm beads tasks done ligy "live in 0.9.40: details open on first tap (screenshot in the bead)"',
-    "sm beads sweep --prs N",
+    'sm work done ligy "live in 0.9.40: details open on first tap (screenshot in the bead)"',
+    "sm work sweep --prs N",
     "The id must name exactly one bead: the tracker matches partial ids, so it is resolved with bd show first and\n"
     "a partial one (abc for abcd) is refused with exit 2 before anything is closed."))
 def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar="EVIDENCE", help="What was verified, and where.")) -> beads.TaskDone:
     if not evidence.strip():
-        raise Refuse("give the evidence", 'sm beads tasks done ID "what was verified"', code=USAGE)
+        raise Refuse("give the evidence", 'sm work done ID "what was verified"', code=USAGE)
     return beads.Tracker(runtime()).done(bead, evidence)
 
 
@@ -137,8 +137,8 @@ def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar
     "Beads in progress that are due soon or overdue.",
     "Use at every tick and before the hourly update.",
     "nothing (read-only).",
-    "sm beads tasks due 120",
-    "message the owner of each OVERDUE bead, or move its deadline with `sm beads tasks due-set`."))
+    "sm work tasks due 120",
+    "message the owner of each OVERDUE bead, or move its deadline with `sm work tasks due-set`."))
 def beads_tasks_due(minutes: int = typer.Argument(60, metavar="[MINUTES]", help="Due within this many minutes.")) -> beads.TaskList:
     return beads.Tracker(runtime()).due(minutes)
 
@@ -147,8 +147,8 @@ def beads_tasks_due(minutes: int = typer.Argument(60, metavar="[MINUTES]", help=
     "A compact list of beads: id, priority, assignee, deadline, title.",
     "Use when you need the beads of one state at a glance.",
     "nothing (read-only).",
-    "sm beads tasks ls ready",
-    "sm beads tasks show ID"))
+    "sm work list ready",
+    "sm work show ID"))
 def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]", help="A tracker status, or ready, or all.")) -> beads.TaskList:
     return beads.Tracker(runtime()).ls(status)
 
@@ -157,7 +157,7 @@ def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]
     "One bead in full (capped at 1800 characters), with its worktree (<host>:<path>) when one is set.",
     "Use before working on, noting or closing a bead.",
     "nothing (read-only: bd show, as text and as JSON).",
-    "sm beads tasks show ligy",
-    "sm beads tasks note ID TEXT"))
+    "sm work show ligy",
+    "sm work note ID TEXT"))
 def beads_tasks_show(bead: str = ID) -> beads.TaskShown:
     return beads.Tracker(runtime()).show(bead)

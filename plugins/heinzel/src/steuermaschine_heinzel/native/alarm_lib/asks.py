@@ -68,7 +68,7 @@ def counts(beads: list[dict[str, Any]], acked_at: float | None, seen: dict[str, 
 def build(labels: list[str], total: int, new: int) -> dict[str, Any] | None:
     if not total:
         return None
-    return alarm("ALERT", KEY, f"{total} open {'/'.join(labels)} beads, {new} new since the last ack; sm beads tasks ls all")
+    return alarm("ALERT", KEY, f"{total} open {'/'.join(labels)} beads, {new} new since the last ack; sm work list all")
 
 
 def record(commands: Any, store: Any, settings: Any, labels: list[str], now: float | None = None) -> dict[str, Any] | None:
