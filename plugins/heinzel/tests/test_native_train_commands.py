@@ -417,7 +417,7 @@ def batch(rt, gh):
     gh.on("pr view", GREEN)
     gh.on("queue list", "7 queued\n12 needs work\n")
     gh.on("go", "MAIN RED after batch\nquiet\n")
-    gh.on("beads refill", "DEAD builder-a idle\n")
+    gh.on("work refill", "DEAD builder-a idle\n")
     gh.on("queue add", "queued 7\n")
 
 
