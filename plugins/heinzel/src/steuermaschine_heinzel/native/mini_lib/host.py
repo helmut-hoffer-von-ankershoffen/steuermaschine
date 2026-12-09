@@ -12,11 +12,16 @@ import json
 from shlex import join, quote
 from typing import Any
 
+from steuermaschine.config import child_environment
+
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=30")
 SEARCH = 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; '  # ssh starts with a bare PATH
 REACH_SECONDS = 20
 VERIFY_SECONDS = 300  # the host's whole proof, its doctor included
 UPDATE_SECONDS = 1800  # the host's update, restart and wait
+ON_HOST = "HZ_SM_MINI_ON_HOST"  # set for the host's sm: it probes its own machine, whatever its settings say (no SM_*
+# name: a host sm older than this setting would refuse an unknown one)
+SAID = 300  # how much of the host's refusal is quoted
 
 
 class HostError(Exception):
@@ -24,6 +29,9 @@ class HostError(Exception):
 
 
 def host_of(settings: dict[str, Any] | None) -> str:
+    """The live service's host, or "" for this machine (always "" for a run the host's sm makes for another machine)."""
+    if child_environment().get(ON_HOST) == "1":
+        return ""
     return str((settings or {}).get("mini_host") or "")
 
 
@@ -49,7 +57,7 @@ def proof(commands: Any, settings: dict[str, Any] | None, action: str, minimum: 
     s = settings or {}
     host = host_of(s)
     sm = str(s.get("mini_host_sm") or "~/.local/bin/sm")
-    words = ["env", "SM_HEINZEL__MINI_HOST=", sm, "mini", action, "--format", "json", *(["--minimum", minimum] if minimum else [])]
+    words = ["env", f"{ON_HOST}=1", sm, "mini", action, "--format", "json", *(["--minimum", minimum] if minimum else [])]
     res = commands.run(argv(host, words), timeout=UPDATE_SECONDS if action == "update" else VERIFY_SECONDS)
     if res.rc == 255:
         said = (res.err or res.out).strip().splitlines()
@@ -60,5 +68,5 @@ def proof(commands: Any, settings: dict[str, Any] | None, action: str, minimum: 
         raise HostError(f"`{join(['sm', 'mini', action])}` on {host} exited {res.rc} without a report") from None
     if not isinstance(data, dict) or "error" in data:
         said = data.get("error") if isinstance(data, dict) else ""
-        raise HostError(f"`{join(['sm', 'mini', action])}` on {host} refused: {said or 'no report'}")
+        raise HostError(f"`{join(['sm', 'mini', action])}` on {host} refused: {str(said or 'no report')[:SAID]}")
     return data

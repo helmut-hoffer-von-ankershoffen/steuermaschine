@@ -43,7 +43,7 @@ def test_verify_prints_the_hosts_own_proof_and_asks_nothing_here(tmp_path):
     assert out.exit_code == 0 and out.stdout.splitlines() == LIVE, out
     (argv,) = proofs
     assert argv[:3] == ["ssh", "-o", "BatchMode=yes"] and HOST in argv
-    assert argv[-1].endswith('env SM_HEINZEL__MINI_HOST= "$HOME"/.local/bin/sm mini verify --format json --minimum 0.9.38')
+    assert argv[-1].endswith('env HZ_SM_MINI_ON_HOST=1 "$HOME"/.local/bin/sm mini verify --format json --minimum 0.9.38')
     assert 'export PATH="$HOME/.local/bin' in argv[-1]
     assert {call[0] for call in m.commands.calls} == {"ssh"}  # no hz, curl, ps or lsof on this machine
 
@@ -80,7 +80,7 @@ def test_update_runs_on_the_host_restarts_nothing_here_and_closes_this_machines_
     monkeypatch.setattr(mini, "reconcile_update", lambda w, proof: closed.append(proof.version))
     out = update_run(m, "--minimum", "0.9.39")
     assert out.exit_code == 0 and out.stdout.splitlines() == ["update: hz system update --channel stable --yes: ok", *LIVE]
-    assert proofs[0][-1].endswith("env SM_HEINZEL__MINI_HOST= /opt/sm/bin/sm mini update --format json --minimum 0.9.39")
+    assert proofs[0][-1].endswith("env HZ_SM_MINI_ON_HOST=1 /opt/sm/bin/sm mini update --format json --minimum 0.9.39")
     assert closed == ["0.9.39"] and not [c for c in m.commands.calls if c[0] in ("hz", "launchctl")]
 
 
@@ -141,3 +141,12 @@ def test_the_sweep_reads_the_inventory_version_on_the_host():
     assert calls[0][0] == "ssh" and calls[0][-1].endswith("hz --version")
     rt.settings = {"coord_document": "/x/AGENTS.md"}
     assert evidence.World(rt).inventory_version() == "0.9.40" and calls[-1] == ["hz", "--version"]
+
+
+def test_the_hosts_own_run_probes_its_machine_and_a_long_refusal_is_cut(tmp_path, monkeypatch):
+    monkeypatch.setenv(host.ON_HOST, "1")
+    assert host.host_of({"mini_host": HOST}) == ""
+    monkeypatch.delenv(host.ON_HOST)
+    m, _ = remote(tmp_path, answer=Result(1, json.dumps({"error": "unknown setting " + "x" * 2000, "code": 1, "hint": ""}), ""))
+    reason = m.run().stdout.splitlines()[-1]
+    assert reason.startswith(f"NOT-LIVE: the live service's host {HOST} gave no proof:") and len(reason) < 450
