@@ -313,7 +313,7 @@ def queue_add(
     reviewed_head: str | None = typer.Option(None, "--reviewed-head", metavar="SHA", help="Pin one PR (any repository) to its reviewed full SHA; needs --reviewed."),
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
                                                help="Operator disposition of one PR (guard findings, Core protected paths); needs --expected-head or a lane's head. Does not waive CI."),
-    expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one normal PR to the checked SHA; with --fixes-main or a lane only as the pin of --authorize-guard."),
+    expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one PR to the checked head: the full SHA or 7+ leading characters of it (refused when ambiguous); with --fixes-main or a lane only as the pin of --authorize-guard."),
     override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: this one PR skips the named gate (merge-freeze, main-red) at --expected-head; needs --reason. "
                                         "Written to the queue entry and the audit log; CI and the merge rule still hold."),
     reason: str | None = typer.Option(None, "--reason", metavar="TEXT", help="The written reason of --override (at least 10 characters)."),

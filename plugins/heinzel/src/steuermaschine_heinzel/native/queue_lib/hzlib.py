@@ -404,6 +404,9 @@ def load(name: str):
     return edge.moved(name)  # moved: a fresh copy of the module the tool moved to; never a script
 
 
+HEAD_SETTLE_SECONDS = 60  # `sm queue add` reads a PR head again this long while GitHub settles after a push
+
+
 def sleep(seconds: float) -> None:
     time.sleep(seconds)
 

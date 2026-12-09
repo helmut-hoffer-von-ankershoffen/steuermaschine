@@ -89,6 +89,21 @@ def _no_armed_prs(request, monkeypatch):
     yield
 
 
+@pytest.fixture
+def real_settle():
+    """Keep `sm queue add`'s wait for a just pushed head (60 s); the test then scripts the clock and the sleep."""
+
+
+@pytest.fixture(autouse=True)
+def _no_settle_wait(request, monkeypatch):
+    """A moved or unreadable PR head is refused at once in tests: no 60 s wait for GitHub to settle."""
+    if "real_settle" not in request.fixturenames:
+        from steuermaschine_heinzel.native.queue_lib import hzlib
+
+        monkeypatch.setattr(hzlib, "HEAD_SETTLE_SECONDS", 0)
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _fresh_rules(monkeypatch):
     """Each test reads the rulesets afresh: the per-tick cache of hzlib.required_checks never carries over."""

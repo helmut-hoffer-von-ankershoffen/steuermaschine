@@ -2204,7 +2204,7 @@ def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_he
     --reviewed-head naming the same SHA: the review and the operator pin then bind one head. With --fixes-main or a
     main-failure lane it is only the pin of an operator guard authorization, and names the lane's own head (LANE_HEAD)."""
     if not re.fullmatch(r"[0-9a-f]{40}", checked_head):
-        return "needs the full 40-character head SHA"
+        return "needs the head SHA: the full 40 characters, or at least 7 of one PR's head"
     if len(args.pr) != 1:
         return "takes exactly one PR"
     if other_lane or getattr(args, "fixes_main", False):
@@ -2231,9 +2231,56 @@ def pr_open_state(repo: str, number: str) -> str:
     return state.upper() if isinstance(state, str) else ""
 
 
+
+HEAD_SETTLE_STEP = 5
+SHORT_SHA = re.compile(r"[0-9a-f]{7,39}")
+
+
+def resolve_short_head(words: Any, prefix: str) -> tuple[str, str]:
+    """(full head, "") when PREFIX is an exact prefix of the PR's current head and of no other commit of the PR, else
+    ("", why). Waits up to HEAD_SETTLE_SECONDS while GitHub has not yet shown a just pushed head."""
+    repo, number, _ = hzlib.split_key(words)
+    deadline = time.time() + hzlib.HEAD_SETTLE_SECONDS
+    while True:
+        info = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "headRefOid,commits", default={}) or {}
+        info = info if isinstance(info, dict) else {}
+        head = str(info.get("headRefOid") or "")
+        oids = {str(c.get("oid") or "") for c in (info.get("commits") or []) if isinstance(c, dict)}
+        matches = {oid for oid in oids | {head} if oid and oid.startswith(prefix)}
+        if len(matches) > 1:
+            return "", f"{prefix} is ambiguous: it starts {len(matches)} commits of the PR; give more characters or the full SHA"
+        if matches == {head} and re.fullmatch(r"[0-9a-f]{40}", head):
+            return head, ""
+        if time.time() >= deadline:
+            shown = f"the PR head is {head[:12]}" if head else "the PR head is unreadable"
+            return "", f"{prefix} is not the head of the PR ({shown}); give the head SHA"
+        hzlib.sleep(HEAD_SETTLE_STEP)
+
+
+def settled_guard(repo: str, number: str, checked_head: str | None, authorization: Any) -> tuple[str, str, Any, str]:
+    """(head, operator base, findings, shown) of one guard read on a head that did not move during the read and, with
+    CHECKED_HEAD, is that head. Right after a push GitHub may report the old head for a while: read again for up to
+    HEAD_SETTLE_SECONDS (bounded), then hand the last read to the caller, which refuses it."""
+    deadline = time.time() + hzlib.HEAD_SETTLE_SECONDS
+    while True:
+        head = pr_head(repo, number)
+        base = guard_base(repo, number) if authorization else ""
+        found, shown = guard_findings(repo, number)
+        if (head and pr_head(repo, number) == head and (not checked_head or checked_head == head)) or time.time() >= deadline:
+            return head, base, found, shown
+        hzlib.sleep(HEAD_SETTLE_STEP)
+
+
 def add(args) -> int:
     """Queue the PRs. A PR whose diff weakens a check (hz-diff-guard) is refused unless `--reviewed "reason"` is given, which
     queues it and notes the reason. Returns 1 when any PR was refused."""
+    short = getattr(args, "expected_head", None)
+    if short and SHORT_SHA.fullmatch(short) and len(args.pr) == 1:
+        full, why = resolve_short_head(args.pr[0], short)
+        if why:
+            print(f"refused: --expected-head {why}", file=sys.stderr)
+            return 1
+        args.expected_head = full
     after = [hzlib.split_key(a)[2] for a in args.after]
     reviewed = (getattr(args, "reviewed", None) or "").strip()
     diagnostics = (getattr(args, "diagnostics_main", None) or "").strip()
@@ -2315,15 +2362,15 @@ def add(args) -> int:
             print(f"refused {key}: the PR is {state.lower()}, nothing queued" + (f"; did you mean {' or '.join(others)}?" if others else ""), file=sys.stderr)
             refused += 1
             continue
-        guarded_head = pr_head(repo, number)  # the guard's verdict is bound to this head: the merge refuses any other
-        operator_base = guard_base(repo, number) if authorization else ""
-        found, shown = guard_findings(repo, number)
+        # the guard's verdict is bound to this head (the merge refuses any other); a just pushed head may need a moment to show
+        guarded_head, operator_base, found, shown = settled_guard(repo, number, checked_head, authorization)
         if authorization and (not operator_base or guard_base(repo, number) != operator_base or found is None):
             print(f"refused {key}: operator authorization requires a readable diff and an unchanged base", file=sys.stderr)
             refused += 1
             continue
         if not guarded_head or pr_head(repo, number) != guarded_head or (checked_head and checked_head != guarded_head):
-            print(f"refused {key}: the PR head is unreadable or moved while the diff guard read it; ship it again", file=sys.stderr)
+            print(f"refused {key}: the PR head is unreadable or moved while the diff guard read it (read again for "
+                  f"{hzlib.HEAD_SETTLE_SECONDS} s); ship it again", file=sys.stderr)
             refused += 1
             continue
         if found is None or found:
@@ -2626,7 +2673,7 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--bead", default="", help="the bead this PR closes; on merge the queue records pr + merge_sha and runs sm beads stamp")
     p.add_argument("--reviewed", metavar="REASON", help="queue a PR the diff guard flagged; the reason goes to sm note")
     p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the pinned head (--expected-head or a lane's head); does not waive CI")
-    p.add_argument("--expected-head", metavar="SHA", help="pin one normal PR at its checked head")
+    p.add_argument("--expected-head", metavar="SHA", help="pin one PR at its checked head (full SHA, or 7+ leading characters of its head)")
     p.add_argument("--override", metavar="GATE", help="operator: this one PR skips the named gate (merge-freeze, main-red) at --expected-head; needs --reason; "
                    "recorded in the queue entry and the audit log; CI and the merge rule still hold")
     p.add_argument("--reason", metavar="TEXT", help="the written reason of --override")
