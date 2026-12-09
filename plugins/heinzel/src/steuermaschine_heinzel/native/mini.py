@@ -48,7 +48,8 @@ class MiniSettings(BaseModel):
     mini_host: str | None = Field(None, description="The ssh host (an alias with key login) the live service runs on when it is not this machine: "
                                                     "`sm mini verify`, `sm mini update` and the other probes of the live service run there, "
                                                     "through the host's own sm. None: this machine.")
-    mini_host_sm: str = Field("~/.local/bin/sm", description="The sm command on mini_host (`~/` is that host's home).")
+    mini_host_sm: str = Field("sm", description="The sm command on mini_host, found on that host's PATH with its ~/.local/bin and "
+                                                "/opt/homebrew/bin first; a path starting with `~/` is in that host's home.")
     mini_update_wait_seconds: int = Field(180, description="How long `sm mini update` waits after the restart for the served version to equal the installed one.")
 
 

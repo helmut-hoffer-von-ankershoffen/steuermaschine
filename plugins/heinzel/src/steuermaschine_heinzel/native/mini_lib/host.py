@@ -56,7 +56,7 @@ def proof(commands: Any, settings: dict[str, Any] | None, action: str, minimum: 
     """The host's own `sm mini ACTION --format json` report. Raises HostError when ssh fails or no report comes back."""
     s = settings or {}
     host = host_of(s)
-    sm = str(s.get("mini_host_sm") or "~/.local/bin/sm")
+    sm = str(s.get("mini_host_sm") or "sm")
     words = ["env", f"{ON_HOST}=1", sm, "mini", action, "--format", "json", *(["--minimum", minimum] if minimum else [])]
     res = commands.run(argv(host, words), timeout=UPDATE_SECONDS if action == "update" else VERIFY_SECONDS)
     if res.rc == 255:

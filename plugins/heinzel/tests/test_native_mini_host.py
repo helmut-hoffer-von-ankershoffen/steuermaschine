@@ -43,7 +43,7 @@ def test_verify_prints_the_hosts_own_proof_and_asks_nothing_here(tmp_path):
     assert out.exit_code == 0 and out.stdout.splitlines() == LIVE, out
     (argv,) = proofs
     assert argv[:3] == ["ssh", "-o", "BatchMode=yes"] and HOST in argv
-    assert argv[-1].endswith('env HZ_SM_MINI_ON_HOST=1 "$HOME"/.local/bin/sm mini verify --format json --minimum 0.9.38')
+    assert argv[-1].endswith('env HZ_SM_MINI_ON_HOST=1 sm mini verify --format json --minimum 0.9.38')
     assert 'export PATH="$HOME/.local/bin' in argv[-1]
     assert {call[0] for call in m.commands.calls} == {"ssh"}  # no hz, curl, ps or lsof on this machine
 
