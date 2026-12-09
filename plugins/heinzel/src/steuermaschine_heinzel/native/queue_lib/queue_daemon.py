@@ -43,6 +43,8 @@ and no release/* run or unfinished hz-release. The head is pinned (a new push ne
 hz-note. It does not clear the pinned failure: the next full main pass on a descendant lifts the hold, as before.
 NEVER ACQUIRED (unacquired.py): each tick also reruns the failed jobs of a red main run, or of a queued PR's CI run, whose
 every non-passing job beside the aggregate was never given a hosted runner and executed no step; at most twice per run.
+A run with a job queued without a runner past queue_infra_queued_minutes (45) is cancelled once first. Core and
+steuermaschine; never a release/* run; each step in the audit log and in `sm queue why`.
 Owner-delegated policy 11-07 MAIN-RERUN (research/main-red-policy-2026-11-07.md (iii)+(ii)), MERGES ONLY: `main-rerun
 [--dry-run]` (each tick runs it too) reruns the failed jobs of main's latest run once (`gh run rerun --failed`) when that
 run is attempt 1, completed red, and EVERY failing job except the aggregate matches by job name an entry of
@@ -2549,6 +2551,8 @@ def why() -> int:
     flaky = flaky_red_main()
     if flaky:
         print(flaky_text(flaky))
+    for line in unacquired.why_lines(SimpleNamespace(**globals())):
+        print(line)
     if data.get("blocked"):
         print(f"last tick waiting: {data['blocked']}")
     stalls = item_waits(data["items"], time.time())

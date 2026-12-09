@@ -56,6 +56,8 @@ class QueueSettings(BaseModel):
                                                                   "Tests set it; a real release never does.", json_schema_extra=old_variable("HZ_RELEASE_FLOW_DIR"))
     queue_release_tag_on_main: bool = Field(False, description="Tag new versions on green main (the coordinator's switch); the flag file in queue_release_flow_dir "
                                                                "turns it on too.", json_schema_extra=old_variable("HZ_RELEASE_TAG_ON_MAIN", on="1"))
+    queue_infra_queued_minutes: float = Field(45.0, gt=0, description="Minutes a CI job of Core's or steuermaschine's main, or of a queued PR, may wait for a runner "
+                                              "before the loop cancels its run once and reruns the cancelled jobs (the run's other jobs must have ended).")
     alarm_state_file: Path | None = Field(None, description="The FILE with the alarm de-duplication state the queue and the watch share. Default: alarm.json in the "
                                                                 "project's state directory (the loops share it).",
                                           json_schema_extra=old_variable("HZ_ALARM_STATE"))
@@ -231,7 +233,11 @@ def queue_list(active: bool = typer.Option(False, "--active", help="Hide merged 
     "One-call diagnosis of why the queue is not merging: freeze, main's runs, pinned failure, stalls, verdict.",
     "Use when a queued PR did not merge within two ticks.",
     "nothing (read-only); it reads main's last five CI runs.",
-    "sm queue why", "the command its verdict names; sm queue list"))
+    "sm queue why", "the command its verdict names; sm queue list",
+    "infra-rerun lines: what the loop did in the last day about CI jobs no runner took (not acquired, abandoned, or queued\n"
+    "past queue_infra_queued_minutes, default 45: the run is cancelled once, then its failed jobs are rerun; at most two\n"
+    "reruns per run; Core and steuermaschine, main and queued PRs; never a release/* run or a real test failure). Each is\n"
+    "also in the audit log overrides.jsonl. Do not rerun such a run by hand while these lines show it."))
 def queue_why() -> QueueWhy:
     module = _queue()
     data = _load(module)
