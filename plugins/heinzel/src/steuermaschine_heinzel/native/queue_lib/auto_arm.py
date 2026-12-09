@@ -306,10 +306,7 @@ def main_hold(q: Any, item: dict[str, Any]) -> str:
     if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
         if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
             return ""
-        if main_red.applies(item):  # the operator's recorded main-red override: this rule only (main_red.py)
-            fix = main_red.ready_main_fix(q, item)
-            return f"main's latest run is not green; the main-red override waits for the ready main fix {fix}" if fix else ""
-        return f"main's latest run is not green; only a PR that fixes it is armed{q.pin_text()}"
+        return main_red.hold(q, item)  # the operator's recorded main-red override lifts this rule only (main_red.py)
     if state not in ("green", "red"):
         return "main CI evidence is unknown"
     return ""

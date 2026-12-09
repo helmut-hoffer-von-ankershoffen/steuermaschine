@@ -31,14 +31,14 @@ from . import core_facts, hzlib, main_lanes, setup_failure, unacquired
 GATE = "main-red"
 SHA = re.compile(r"[0-9a-f]{40}")
 GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
-FAILED = ("failure", "timed_out", "cancelled", "startup_failure")
 # What a release publishes from: a change here is on the publication path and never takes the override.
-PUBLICATION = re.compile(r"^(?:release/|(?:\.github/workflows|scripts|apple/scripts|desktop/ci)/[^/]*(?:release|publish|pypi|sign)[^/]*$)")
+PUBLICATION_DIRS = frozenset({".github/workflows", "scripts", "apple/scripts", "desktop/ci"})
+PUBLICATION_WORDS = ("release", "publish", "pypi", "sign")
 # A runner that went away, or a package mirror that failed: the log of such a job says nothing about the code.
 RUNNER_LOST = re.compile(r"runner has received a shutdown signal|lost communication with the server|The runner has been lost|"
                          r"The hosted runner encountered an error", re.IGNORECASE)
-MIRROR = re.compile(r"^(?=.*(?:pypi\.org|files\.pythonhosted\.org|registry\.npmjs\.org|github\.com/.+/releases/download|objects\.githubusercontent\.com))"
-                    r"(?=.*(?:HTTP(?: Error)? (?:403|429|50[0234])|timed out|Connection reset|ECONNRESET|ETIMEDOUT))", re.IGNORECASE | re.MULTILINE)
+MIRROR_HOSTS = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "objects.githubusercontent.com", "/releases/download/")
+MIRROR_ERROR = re.compile(r"HTTP(?: Error)? (?:403|429|50[0234])\b|timed out|Connection reset|ECONNRESET|ETIMEDOUT", re.IGNORECASE)
 TEST_FILE = re.compile(r"^(tests/[^:\s]+\.py)(?:::|$)")
 
 
@@ -67,9 +67,25 @@ def publication_problem(repo: str, number: str) -> str:
     paths = [str(f.get("path")) for f in info["files"] if isinstance(f, dict)]
     if len(paths) >= 100:
         return "the PR changes 100 files or more: its publication paths cannot be proven untouched"
-    if on := [p for p in paths if PUBLICATION.match(p)]:
+    if on := [p for p in paths if on_publication_path(p)]:
         return f"it changes the publication path ({', '.join(on[:3])})"
     return ""
+
+
+def on_publication_path(path: str) -> bool:
+    if path.startswith("release/"):
+        return True
+    folder, _, name = path.rpartition("/")
+    return folder in PUBLICATION_DIRS and any(word in name.lower() for word in PUBLICATION_WORDS)
+
+
+def hold(q: Any, item: dict[str, Any]) -> str:
+    """The red-main hold of ITEM, which fixes nothing: lifted by its recorded main-red override, unless a main fix is
+    ready (it goes first)."""
+    if not applies(item):
+        return f"main's latest run is not green; only a PR that fixes it is armed{q.pin_text()}"
+    fix = ready_main_fix(q, item)
+    return f"main's latest run is not green; the main-red override waits for the ready main fix {fix}" if fix else ""
 
 
 def record_applies(item: dict[str, Any]) -> bool:
@@ -166,9 +182,14 @@ def infra(job: dict[str, Any]) -> str:
         return ""
     if RUNNER_LOST.search(log):
         return "runner lost"
-    if MIRROR.search(log) or setup_failure.download(log):
+    if mirror_error(log) or setup_failure.download(log):
         return "package mirror error"
     return "repeats a failing job" if setup_failure.derived(log) else ""
+
+
+def mirror_error(log: str) -> bool:
+    """One line names a package mirror and a server-side or network error."""
+    return any(MIRROR_ERROR.search(line) and any(host in line for host in MIRROR_HOSTS) for line in log.splitlines())
 
 
 def related_tests(changed: list[str]) -> set[str] | None:
@@ -214,16 +235,52 @@ def quote(text: str) -> str:
     return text.replace('"', "'").replace("`", "'").replace("$", "")
 
 
+def preconditions(q: Any, item: dict[str, Any], pinned: str) -> str:
+    """The first reason the override cannot fit ITEM before main's jobs are read, or ''."""
+    if item.get("repo") != hzlib.CORE or not SHA.fullmatch(pinned):
+        return "not a pinned Core PR"
+    if not pr_green(item):
+        return f"#{item['pr']}'s own required checks are not all green at {pinned[:8]}"
+    if fix := ready_main_fix(q, item):
+        return f"the main fix {fix} is queued with green checks and goes first"
+    return publication_problem(item["repo"], str(item["pr"]))
+
+
+@dataclass
+class Scope:
+    """What one advice compares main's failing jobs against."""
+
+    pr: str
+    changed: list[str]
+    related: set[str] | None
+    green_sha: str
+    includes_green: bool
+    nodes: dict[str, str] | None = None
+
+
+def job_verdict(q: Any, job: dict[str, Any], scope: Scope) -> tuple[str, str]:
+    """(why the failing JOB is unrelated, '') or ('', why it is not)."""
+    name = str(job.get("name"))
+    tests = q.failed_tests(job) if job.get("conclusion") != "cancelled" else []
+    if hit := [t for t in tests if touches(t, scope.changed, scope.related)]:
+        return "", f"main's failing job {name} touched the diff of #{scope.pr} ({hit[0]})"
+    if not tests:
+        why = infra(job)
+        return (why, "") if why else ("", f"main's failing job {name} names no failing test and is not infrastructure")
+    scope.nodes = hzlib.flaky_node_ids() if scope.nodes is None else scope.nodes
+    beads = [hzlib.flaky_bead(t, scope.nodes) for t in tests]
+    if all(beads):
+        return f"flaky bead {', '.join(dict.fromkeys(str(b) for b in beads))}", ""
+    if scope.includes_green:
+        return f"passed on main's previous green run at {scope.green_sha[:8]}, which #{scope.pr} includes", ""
+    return "", (f"main's failing job {name} is not infrastructure, has no open flaky bead and passed on no "
+                "green main run the PR includes")
+
+
 def advise(q: Any, item: dict[str, Any]) -> Advice:
     """Whether the main-red override fits ITEM now (module doc); read-only, it never arms or merges."""
     pinned = item.get("reviewed_head") or item.get("guarded_head") or ""
-    if item.get("repo") != hzlib.CORE or not SHA.fullmatch(pinned):
-        return Advice(False, ["not a pinned Core PR"])
-    if not pr_green(item):
-        return Advice(False, [f"#{item['pr']}'s own required checks are not all green at {pinned[:8]}"])
-    if fix := ready_main_fix(q, item):
-        return Advice(False, [f"the main fix {fix} is queued with green checks and goes first"])
-    if why := publication_problem(item["repo"], str(item["pr"])):
+    if why := preconditions(q, item, pinned):
         return Advice(False, [why])
     failure = main_failure(q)
     if not failure:
@@ -231,38 +288,23 @@ def advise(q: Any, item: dict[str, Any]) -> Advice:
     changed = changed_files(item)
     if changed is None:
         return Advice(False, [f"the files #{item['pr']} changes cannot be read"])
-    related = related_tests(changed)
     green_sha = previous_green(q, failure["run"])
-    includes_green = bool(green_sha) and q.compare_status(green_sha, pinned) in ("ahead", "identical")
-    nodes: dict[str, str] | None = None
+    scope = Scope(str(item["pr"]), changed, related_tests(changed), green_sha,
+                  bool(green_sha) and q.compare_status(green_sha, pinned) in ("ahead", "identical"))
     verdicts: dict[str, str] = {}
     for job in failure["jobs"]:
-        name = str(job.get("name"))
-        tests = q.failed_tests(job) if job.get("conclusion") != "cancelled" else []
-        if hit := [t for t in tests if touches(t, changed, related)]:
-            return Advice(False, [f"main's failing job {name} touched the diff of #{item['pr']} ({hit[0]})"])
-        if not tests and (why := infra(job)):
-            verdicts[name] = why
-            continue
-        if not tests:
-            return Advice(False, [f"main's failing job {name} names no failing test and is not infrastructure"])
-        nodes = hzlib.flaky_node_ids() if nodes is None else nodes
-        beads = [hzlib.flaky_bead(t, nodes) for t in tests]
-        if all(beads):
-            verdicts[name] = f"flaky bead {', '.join(dict.fromkeys(str(b) for b in beads))}"
-        elif includes_green:
-            verdicts[name] = f"passed on main's previous green run at {green_sha[:8]}, which #{item['pr']} includes"
-        else:
-            return Advice(False, [(f"main's failing job {name} is not infrastructure, has no open flaky bead and passed on no "
-                                   "green main run the PR includes")])
+        fits, refusal = job_verdict(q, job, scope)
+        if refusal:
+            return Advice(False, [refusal])
+        verdicts[str(job.get("name"))] = fits
     jobs = ", ".join(f"{name} ({why})" for name, why in verdicts.items())
+    selection = "related-tests" if scope.related is not None else "changed files"
     reasons = [f"#{item['pr']}'s checks green at {pinned[:8]}", f"main run {failure['run']} failed only by {jobs}",
-               "no failing test touched the diff" + (" (related-tests selection)" if related is not None else " (changed files)"),
+               f"no failing test touched the diff ({'related-tests selection' if scope.related is not None else 'changed files'})",
                "no main fix is ready"]
     reason = quote(f"main run {failure['run']} red, unrelated to #{item['pr']}: {jobs}; PR checks green")
     command = f'sm queue add {item["pr"]} --expected-head {pinned} --override {GATE} --reason "{reason}"'
-    evidence = {"run": failure["run"], "sha": failure["sha"], "jobs": verdicts, "previous_green": green_sha,
-                "selection": "related-tests" if related is not None else "changed files"}
+    evidence = {"run": failure["run"], "sha": failure["sha"], "jobs": verdicts, "previous_green": green_sha, "selection": selection}
     return Advice(True, reasons, command, evidence)
 
 
@@ -272,18 +314,20 @@ def blocked_only_by_main(item: dict[str, Any]) -> bool:
     return item.get("status") == "queued" and str(item.get("detail") or "").startswith(held_main.HELD)
 
 
+def override_line(item: dict[str, Any], record: dict[str, Any]) -> str:
+    found = record.get("identities")
+    ids: dict[str, Any] = found if isinstance(found, dict) else {}
+    main_red = record.get("gate") == GATE
+    state = "ended (the head moved)" if main_red and not record_applies(item) else "applies"
+    main = f"; main run {ids.get('main_run')} failed: {', '.join(ids.get('main_failed_jobs') or []) or '?'}" if main_red else ""
+    return (f"item {item['key']}: OVERRIDE {record['gate']} at {str(ids.get('head'))[:8]} since {record.get('at')}, {state}: "
+            f"{record.get('reason')}{main}")
+
+
 def why_lines(q: Any, item: dict[str, Any]) -> list[str]:
     """`sm queue why`: the recorded override of ITEM and, when only a red main holds it, the advice."""
-    lines = []
     record = item.get("override")
-    if isinstance(record, dict) and record.get("gate"):
-        found = record.get("identities")
-        ids: dict[str, Any] = found if isinstance(found, dict) else {}
-        state = "applies" if (record_applies(item) if record.get("gate") == GATE else True) else "ended (the head moved)"
-        main = (f"; main run {ids.get('main_run')} failed: {', '.join(ids.get('main_failed_jobs') or []) or '?'}"
-                if record.get("gate") == GATE else "")
-        lines.append(f"item {item['key']}: OVERRIDE {record['gate']} at {str(ids.get('head'))[:8]} since {record.get('at')}, {state}: "
-                     f"{record.get('reason')}{main}")
+    lines = [override_line(item, record)] if isinstance(record, dict) and record.get("gate") else []
     if blocked_only_by_main(item) and not record_applies(item):
         advice = advise(q, item)
         lines.append(f"item {item['key']}: {advice.line()}")
