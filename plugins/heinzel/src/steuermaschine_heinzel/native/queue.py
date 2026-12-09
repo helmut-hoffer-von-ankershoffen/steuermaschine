@@ -306,7 +306,7 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
     "recut. It never skips CI, the merge rule or publication integrity."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_add(
-    pr: list[str] = typer.Argument(..., metavar="PR...", help="PR numbers; `plugins 38` names a PR of another repository."),
+    pr: list[str] = typer.Argument(..., metavar="[REPO] PR...", help="PR numbers; `plugins 38` or `steuermaschine 147` names a PR of another repository (no --repo)."),
     after: list[str] = typer.Option([], "--after", metavar="PR[,PR...]", help="Merge only after this PR merged (repeatable)."),
     bead: str | None = typer.Option(None, "--bead", help="The bead this PR closes; recorded at the merge."),
     reviewed: str | None = typer.Option(None, "--reviewed", metavar="REASON", help="Queue a PR the diff guard flagged; the reason of the independent review."),
@@ -330,7 +330,12 @@ def queue_add(
     mitigation_evidence: str | None = typer.Option(None, "--mitigation-evidence", metavar="EVIDENCE", help="Observed improvement supporting the mitigation."),
     safety_head: str | None = typer.Option(None, "--safety-head", metavar="SHA", help="The reviewed safety-fix commit; must match the PR head."),
     diagnostic_head: str | None = typer.Option(None, "--diagnostic-head", metavar="SHA", help="The reviewed diagnostic commit; must match the PR head."),
+    repo: str | None = typer.Option(None, "--repo", metavar="REPO", hidden=True, help="Not an option here: the repository is the word before the PR number."),
 ) -> QueueChanged:
+    if repo is not None:
+        shown = " ".join(pr) or "N"
+        raise Refuse(f"sm queue add takes no --repo: the repository is the word before the PR number (`sm queue add {repo} {shown} ...`)",
+                     f"sm queue add {repo} {shown} --expected-head SHA ...", code=2)
     # "given" is not "non-empty": the moved code refuses an option given with an empty value, so every given value is passed on
     kinds = [fixes_main, diagnostics_main is not None, safety_fix_main is not None, mitigation_main is not None, reviewed_progress_main is not None, fix_forward]
     if sum(kinds) > 1:

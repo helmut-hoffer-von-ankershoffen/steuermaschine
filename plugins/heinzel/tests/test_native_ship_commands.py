@@ -230,6 +230,11 @@ def test_flagged_core_ship_requires_explicit_exact_operator_authorization(rt, gh
     gh.on("pr diff 801", WEAKER)
     out = invoke(rt, ["head", "ship", "801"])
     assert out.exit_code and keys(rt) == [] and "--authorize-guard" in out.stderr
+    assert f'sm queue add 801 --expected-head {HEAD} --authorize-guard "REASON"' in out.stderr  # the command that works, named whole
+    plain = invoke(rt, ["queue", "add", "801"])
+    assert plain.exit_code and f'sm queue add 801 --expected-head {HEAD} --authorize-guard "REASON"' in plain.stderr
+    with_repo = invoke(rt, ["queue", "add", "--repo", "steuermaschine", "147", "--expected-head", HEAD])
+    assert with_repo.exit_code == 2 and "sm queue add steuermaschine 147" in with_repo.stderr and "takes no --repo" in with_repo.stderr
     gh.on("--json baseRefOid", {"baseRefOid": "b" * 40})
     assert invoke(rt, ["queue", "add", "801", "--reviewed", "former receipt", "--reviewed-head", HEAD]).exit_code
     assert invoke(rt, ["queue", "add", "acme", "801", "--authorize-guard", "reason", "--expected-head", HEAD]).exit_code

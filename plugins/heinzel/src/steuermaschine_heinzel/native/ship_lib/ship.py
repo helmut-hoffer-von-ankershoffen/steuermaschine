@@ -82,7 +82,8 @@ def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *
         added = _add(["--expected-head", str(expected_head), "--authorize-guard", authorize, pr])
         return _done(added.returncode, out + added.stdout, added.stderr)
     if verdict.startswith("FLAG ") and not hzlib.requires_independent_review(repo):
-        return _done(2, err=verdict + "\nResolve findings or use sm queue add --expected-head SHA --authorize-guard REASON.\n")
+        head = (expected_head or (module.pr_head(repo, number) if repo else "") or "SHA")
+        return _done(2, err=verdict + f'\nResolve the findings, or the operator authorizes them: sm queue add {pr} --expected-head {head} --authorize-guard "REASON"\n')
     if verdict.startswith("PASS"):  # the queue guards again and binds that verdict to the head it read
         added = _add(["--expected-head", expected_head, pr] if expected_head else [pr])
         return _done(added.returncode, out + added.stdout, added.stderr)

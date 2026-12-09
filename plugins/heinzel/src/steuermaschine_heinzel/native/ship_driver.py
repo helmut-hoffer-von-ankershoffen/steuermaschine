@@ -137,7 +137,7 @@ def guard_note(rt: Any, subject: Any, number: int | None, authorized: bool = Fal
     return [f"GUARD    PR #{number} changes protected paths ({', '.join(changed[:6])}): CI green is not enough, the merge needs a guard "
             "authorization (an operator decision; again after main moves). Read the diff of these paths, then:",
             f'         sm queue add {number} --expected-head {subject.key} --authorize-guard "REASON"',
-            f'         (or this command again with --authorize-guard "REASON")']
+            f'         (or sm ship WORKTREE --live --authorize-guard "REASON" for a head not pushed yet)']
 
 
 def _summary(worktree: str, report: Report, derived: list[str], pr: int | None, merged: bool) -> ShipResult:
@@ -230,8 +230,9 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "release, publish, PyPI or acceptance scripts, quarantine.toml, the coverage config or a conftest.py stops with the digest of exactly\n"
     "those paths; a different agent records `sm review verdict DIGEST --approve`, then run this again with --approved DIGEST.\n"
     "The diff guard stays too: a flagged PR is queued only with --set reviewed=\"review: FILE\" or the operator's\n"
-    "--authorize-guard REASON, which the queue step receives with the pushed head (as `sm queue add N --expected-head SHA\n"
-    "--authorize-guard REASON`); it also covers a Core head that changes protected paths. It does not waive CI.\n"
+    "--authorize-guard REASON, which the queue step receives with the pushed head (as `sm queue add [REPO] N --expected-head SHA\n"
+    "--authorize-guard REASON`); it also covers a Core head that changes protected paths. It does not waive CI. Only with a\n"
+    "WORKTREE: an open PR's operator authorization is `sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\"`.\n"
     "--no-queue: everything up to the open PR (check, push, PR, diff guard), then stop before the queue with exit 0: the PR is\n"
     "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
     "Also before the first check: the commits are read as the push step will read them (a subject over the limit refuses here), and\n"
@@ -256,9 +257,11 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
         raise Refuse("--no-queue opens a PR from a worktree: not with a PR number, --wait or --set no_queue", f"sm ship {worktree} --live --no-queue", code=2)
     authorize = authorize_guard.strip() if isinstance(authorize_guard, str) else None  # a direct call leaves the option unset
     if authorize is not None and (not authorize or worktree.isdigit() or no_queue or given.get("reviewed") or "authorize_guard" in given):
+        fix = (f'sm queue add {worktree} --expected-head SHA --authorize-guard "REASON"   (another repository: sm queue add REPO {worktree} ...)'
+               if worktree.isdigit() else f'sm ship {worktree} --live --authorize-guard "REASON"')
         raise Refuse("--authorize-guard needs a written reason and a worktree whose head this command pushes; not with a PR number, --no-queue, "
-                     "--set reviewed or --set authorize_guard (a PR number: sm queue add N --expected-head SHA --authorize-guard REASON)",
-                     f"sm ship {worktree} --live --authorize-guard \"REASON\"", code=2)
+                     "--set reviewed or --set authorize_guard (an open PR: sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\")",
+                     fix, code=2)
     if worktree.isdigit():
         return queue_pr(worktree, live, given.get("reviewed"))
     if (origin := other_repo(rt, worktree)) is not None:

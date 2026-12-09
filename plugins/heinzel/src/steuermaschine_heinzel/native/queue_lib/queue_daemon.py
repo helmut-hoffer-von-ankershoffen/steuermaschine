@@ -2378,7 +2378,9 @@ def add(args) -> int:
             print(shown, file=sys.stderr)
             reviewed_recovery = reviewed and expected_head and (purpose or getattr(args, "fixes_main", False))
             if not hzlib.requires_independent_review(repo) and (found is None or not (authorization or reviewed_recovery)):
-                print(f"refused {key}: read and resolve the findings or use --authorize-guard REASON with --expected-head SHA for a readable diff", file=sys.stderr)
+                words = number if repo == hzlib.CORE else key.replace("#", "")
+                print(f"refused {key}: read and resolve the findings, or the operator authorizes them (a readable diff): "
+                      f'sm queue add {words} --expected-head {guarded_head} --authorize-guard "REASON"', file=sys.stderr)
                 refused += 1
                 continue
             if not reviewed and not authorization:
