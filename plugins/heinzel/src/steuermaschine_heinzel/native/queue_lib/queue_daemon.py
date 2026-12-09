@@ -354,7 +354,7 @@ def assess(item: dict, merge) -> str:
     status = info.get("mergeStateStatus")
     if status == "BEHIND" and repo != hzlib.CORE:  # never GitHub's update-branch: its merge commit subject is not ours (L3, 0.9.59)
         word = next((w for w, r in hzlib.queue_repos().items() if w and r.lower() == repo.lower()), repo)
-        reason = f"behind main: update it with `sm pr update {number}" + (f" --repo {word}" if word else "") + "`, then ship the new head"
+        reason = f"behind main: update it with `sm pr update {number}" + (f" --repo {word}" if word else "") + "`; it queues the new head again"
         if item.get("wait_reason") != reason:
             log(f"{item['key']}: {reason}")
             update(item["key"], wait_reason=reason, waiting_since=item.get("waiting_since") or int(time.time()))
