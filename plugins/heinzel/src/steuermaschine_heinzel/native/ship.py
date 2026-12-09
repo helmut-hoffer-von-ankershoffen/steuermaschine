@@ -172,7 +172,8 @@ def head_pr(
     live: bool = typer.Option(False, "--live", help="Push, open the PR and queue it. Without it: checks and the plan only."),
     no_queue: bool = typer.Option(False, "--no-queue", help="Push and open the PR (and run the diff guard), but do not queue it."),
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
-                                               help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI. An open PR: `sm queue add [REPO] N --expected-head SHA --authorize-guard R`."),
+                                               help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI. "
+                                                    "An open PR: `sm queue add [REPO] N --expected-head SHA --authorize-guard R`."),
 ) -> HeadResult:
     from steuermaschine.github import GitHub
 
