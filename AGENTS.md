@@ -88,6 +88,14 @@ code first, then the write paths the diff since the live release reaches.
   starts with SIGINT ignored, and tests that stop their children with it hang).
 - **Never `git stash`.** The stash is shared by all worktrees. Commit a WIP instead.
 
+## CI and the queue
+
+- The queue loop merges a shipped, green sm PR. CI jobs no runner took (not acquired, abandoned, queued past 45 min)
+  are rerun by the loop, at most twice per run; `sm queue why` lists them (`infra-rerun`). Do not rerun them by hand.
+- A diff guard flag on an open PR: `sm queue add steuermaschine N --expected-head SHA --authorize-guard "REASON"` (the
+  repository is the word before N; there is no `--repo`). `sm ship N` takes no `--authorize-guard`.
+- Behind main: `sm pr update N --repo sm`; it queues the new head again with its flags.
+
 ## Commits
 
 Conventional Commits, one area per commit, subject at most 72 characters. End the message with the trailer of the model that wrote it.

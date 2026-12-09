@@ -97,3 +97,57 @@ def test_a_failing_recheck_never_stops_the_tick(queue, monkeypatch, home):
     queue.train_tick(now=10_000)
     assert "needs-work re-check failed: RuntimeError('gh down')" in (statedir.root() / "queue.log").read_text()
     assert queue.load()["items"][0]["status"] == "needs work"
+
+
+GUARDED = "f046b580" + "0" * 32
+
+
+def rerun_rollup(monkeypatch, q, head=GUARDED, rerun_status="IN_PROGRESS", rerun_conclusion=""):
+    """#1149 (2026-12-09): End-to-end web-1 failed at 18:40, its rerun started at 19:00 and is running."""
+    failed = check("End-to-end web-1", "FAILURE") | {"startedAt": "2026-12-09T18:30:00Z", "completedAt": "2026-12-09T18:40:00Z"}
+    again = {"name": "End-to-end web-1", "status": rerun_status, "conclusion": rerun_conclusion, "detailsUrl": "",
+             "startedAt": "2026-12-09T19:00:00Z", "completedAt": "0001-01-01T00:00:00Z"}
+    monkeypatch.setattr(q.lib, "ghj", lambda *a, default=None: {"state": "OPEN", "isDraft": False, "headRefOid": head,
+                                                                 "statusCheckRollup": [failed, check("CI OK"), again]})
+
+
+def guarded_row(q, **extra):
+    item = {"key": "1149", "repo": CORE, "pr": "1149", "status": "needs work", "after": [], "guarded_head": GUARDED, "reviewed_head": "",
+            "fixes_main": True, "detail": "checks End-to-end web-1 (ubuntu-24.04), CI OK; tests t.py::test_x", **extra}
+    q.save({"items": [item]})
+
+
+def test_a_rerun_at_the_same_head_keeps_the_entry_and_its_flags(queue, monkeypatch, home):
+    guarded_row(queue)
+    rerun_rollup(monkeypatch, queue)
+    queue.recheck_needs_work(queue.load()["items"], queue.lib.load("merge_train"), rerun=True)
+    item = queue.load()["items"][0]
+    assert item["status"] == "queued" and item["fixes_main"] and item["guarded_head"] == GUARDED
+    assert f"1149: requeued: checks run again at the pinned head {GUARDED[:8]}" in (statedir.root() / "queue.log").read_text()
+
+
+@pytest.mark.parametrize(("rerun", "head", "status", "conclusion"), [
+    (False, GUARDED, "IN_PROGRESS", ""),  # the retired train requeues only green reviewed pins
+    (True, "e" * 40, "IN_PROGRESS", ""),  # a new head is a new diff: ship it again
+    (True, GUARDED, "COMPLETED", "FAILURE"),  # the rerun failed again
+])
+def test_no_requeue_without_a_rerun_at_the_pinned_head(queue, monkeypatch, home, rerun, head, status, conclusion):
+    guarded_row(queue)
+    rerun_rollup(monkeypatch, queue, head, status, conclusion)
+    queue.recheck_needs_work(queue.load()["items"], queue.lib.load("merge_train"), rerun=rerun)
+    assert queue.load()["items"][0]["status"] == "needs work"
+
+
+def test_the_live_tick_requeues_a_rerun_entry(queue, monkeypatch, home):
+    guarded_row(queue)
+    seen = []
+    monkeypatch.setattr(queue, "recheck_needs_work", lambda items, merge, rerun=False: seen.append(rerun))
+    for name in ("_main_rerun", "record_asks", "record_beadlint", "merge_direct", "record_flaky_main", "record_stale"):
+        monkeypatch.setattr(queue, name, lambda *a, **k: None)
+    for module in ("unacquired", "held_main", "closed_rows", "red_alarm"):
+        monkeypatch.setattr(getattr(queue, module), "tick", lambda q: None)
+    from steuermaschine_heinzel.native.queue_lib import auto_arm
+
+    monkeypatch.setattr(auto_arm, "tick", lambda q: None)
+    queue.tick(now=10_000)
+    assert seen == [True]

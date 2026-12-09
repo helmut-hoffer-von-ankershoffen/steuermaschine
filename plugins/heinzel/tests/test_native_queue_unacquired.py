@@ -1,6 +1,7 @@
 """Rerun of runs that are red only because jobs were never given a hosted runner: GitHub is scripted at hzlib."""
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,7 @@ class Hub:
 
     def __init__(self, monkeypatch):
         self.sent, self.notes, self.code, self.logs = [], [], 0, {}
+        self.repo = hzlib.CORE
         self.run = {"id": 9, "head_sha": SHA, "status": "completed", "conclusion": "failure", "run_attempt": 1}
         self.jobs = [self.job(1, "lost", "cancelled", []), self.job(2, core_facts.aggregate(), "failure", [{"name": "x"}]),
                      self.job(3, "fine", "success", [{"name": "x"}])]
@@ -38,11 +40,11 @@ class Hub:
 
     def job(self, number, name, conclusion, steps):
         return {"id": number, "name": name, "status": "completed", "conclusion": conclusion, "steps": steps, "head_sha": SHA,
-                "check_run_url": f"https://api.github.com/repos/{hzlib.CORE}/check-runs/{number}"}
+                "check_run_url": f"https://api.github.com/repos/{self.repo}/check-runs/{number}"}
 
     def ghj(self, *args, default=None):
         if args[:2] == ("run", "list"):
-            return self.rows
+            return self.rows if args[args.index("-R") + 1] == self.repo else []
         if args[:2] == ("pr", "view"):
             return self.view
         path = args[1]
@@ -56,9 +58,12 @@ class Hub:
         if args[0] == "api":
             number = int(args[2].split("/")[-2])
             return (0, self.logs[number]) if number in self.logs else (1, "")
-        assert args[:2] == ("run", "rerun")
-        recorded = json.loads(qd.state_path().read_text())[unacquired.STATE][args[2]]["attempts"]
-        assert self.run["run_attempt"] in recorded  # recorded before the request is sent
+        assert args[:2] in (("run", "rerun"), ("run", "cancel"))
+        recorded = json.loads(qd.state_path().read_text())[unacquired.STATE][args[2]]
+        if args[1] == "rerun":
+            assert self.run["run_attempt"] in recorded["attempts"]  # recorded before the request is sent
+        else:
+            assert recorded["stale"]["jobs"]
         self.sent.append(args)
         return self.code, ""
 
@@ -269,3 +274,92 @@ def test_a_failed_check_of_a_still_running_run_waits_for_its_logs(hub):
     own = {"name": "e2e", "detailsUrl": f"https://github.com/{hzlib.CORE}/actions/runs/9/job/1"}
     assert unacquired.holds(q(), item(), [own])
     assert not unacquired.holds(q(), item(), [own | {"detailsUrl": "/runs/11/job/1"}]) and hub.sent == []
+
+
+# --- a job queued for hours, steuermaschine's own CI, the audit log and `sm queue why` (owner 2026-12-09) -------------
+HOURS_AGO = "2026-12-09T08:00:00Z"
+NOW = datetime.fromisoformat("2026-12-09T11:00:00Z").timestamp()
+
+
+@pytest.fixture
+def audit(tmp_path, monkeypatch):
+    path = tmp_path / "overrides.jsonl"
+    monkeypatch.setattr(unacquired.overrides, "log_path", lambda: path)
+    monkeypatch.setattr(unacquired.time, "time", lambda: NOW)
+    return path
+
+
+def stuck(hub, created=HOURS_AGO, other="completed"):
+    """Run 9 still running: one job waits for a runner since CREATED, the others are in state OTHER."""
+    hub.run.update(status="in_progress", conclusion=None)
+    hub.rows[0].update(status="in_progress", conclusion="", createdAt=created)
+    hub.jobs = [hub.job(1, "macos", None, []) | {"status": "queued", "created_at": created, "runner_name": ""},
+                hub.job(3, "fine", "success", [{"name": "x"}]) | {"status": other}]
+
+
+def test_a_main_job_queued_past_the_limit_is_cancelled_once_then_its_run_is_rerun(hub, audit):
+    stuck(hub)
+    unacquired.tick(q())
+    unacquired.tick(q())
+    assert hub.sent == [("run", "cancel", "9", "-R", hzlib.CORE)]
+    assert "infra-cancel: main run 9" in hub.notes[0] and "macos" in hub.notes[0]
+    hub.run.update(status="completed", conclusion="cancelled")
+    hub.rows[0].update(status="completed", conclusion="cancelled")
+    hub.jobs = [hub.job(1, "macos", "cancelled", []), hub.job(2, core_facts.aggregate(), "failure", [{"name": "x"}]),
+                hub.job(3, "fine", "success", [{"name": "x"}])]
+    hub.annotations = [{"annotation_level": "failure", "message": "The run was canceled by @someone."}]
+    unacquired.tick(q())
+    assert hub.sent[1] == ("run", "rerun", "9", "--failed", "-R", hzlib.CORE)
+    assert "queued past the limit: macos" in hub.notes[1]
+    lines = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert [row["gate"] for row in lines] == ["infra-rerun", "infra-rerun"] and lines[1]["identities"]["run"] == 9
+    shown = unacquired.why_lines(q(), now=NOW)
+    assert len(shown) == 1 and "cancelled after a queue wait (macos); reran attempt 1" in shown[0] and "no rerun by hand" in shown[0]
+    assert unacquired.why_lines(q(), now=NOW + 2 * 86400) == []
+
+
+@pytest.mark.parametrize("created, other", [("2026-12-09T10:30:00Z", "completed"), (HOURS_AGO, "in_progress"), ("", "completed")])
+def test_a_young_queue_wait_or_a_job_still_running_cancels_nothing(hub, audit, created, other):
+    stuck(hub, created, other)
+    unacquired.tick(q())
+    assert hub.sent == [] and not audit.exists()
+
+
+def test_no_cancel_on_main_during_a_release_and_none_of_a_release_pr(hub, audit):
+    stuck(hub)
+    unacquired.main_runs(SimpleNamespace(**vars(qd) | {"release_active": lambda: "merge freeze is on"}))
+    hub.view["headRefName"] = "release/v1.0.0"
+    hub.rows[0]["event"] = "pull_request"
+    assert unacquired.pr_run(q(), item()) == 0 and hub.sent == []
+
+
+def test_a_queued_prs_stuck_run_is_cancelled(hub, audit, monkeypatch):
+    stuck(hub)
+    hub.rows[0]["event"] = "pull_request"
+    monkeypatch.setattr(unacquired, "main_runs", lambda *a: None)
+    qd.save({"items": [item()]})
+    unacquired.tick(q())
+    assert hub.sent == [("run", "cancel", "9", "-R", hzlib.CORE)] and "#5 run 9" in hub.notes[0]
+
+
+def sm_run(hub, monkeypatch, check_started="2026-12-09T09:10:00Z"):
+    """steuermaschine's main run 9: the macOS test never acquired, `check` (required) red only because of it."""
+    hub.repo = hzlib.SM
+    monkeypatch.setattr(hzlib, "required_checks", lambda repo: frozenset({"check"}) if repo == hzlib.SM else None)
+    hub.rows[0]["event"] = "push"
+    hub.jobs = [hub.job(1, "Test (macos-15)", "cancelled", []) | {"completed_at": "2026-12-09T09:07:48Z"},
+                hub.job(2, "check", "failure", [{"name": "x"}]) | {"started_at": check_started},
+                hub.job(3, "Integration checks", "success", [{"name": "x"}])]
+
+
+def test_steuermaschine_main_is_rerun_when_its_check_only_repeats_a_never_acquired_job(hub, audit, monkeypatch):
+    sm_run(hub, monkeypatch)
+    unacquired.tick(q())
+    assert hub.sent == [("run", "rerun", "9", "--failed", "-R", hzlib.SM)]
+    assert "steuermaschine main run 9" in hub.notes[0] and "never acquired: Test (macos-15)" in hub.notes[0]
+
+
+def test_steuermaschine_required_job_that_ran_beside_it_is_a_real_failure(hub, audit, monkeypatch):
+    sm_run(hub, monkeypatch, check_started="2026-12-09T08:50:00Z")  # started before the lost job ended: not the aggregate
+    unacquired.tick(q())
+    assert hub.sent == []

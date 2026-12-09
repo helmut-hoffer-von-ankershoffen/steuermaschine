@@ -80,6 +80,8 @@ def test_authorize_guard_is_refused_where_no_pushed_head_carries_it(tmp_path, mo
     with pytest.raises(Refuse, match="--authorize-guard needs a written reason") as stop:
         drive(tmp_path, monkeypatch, set_=set_, live=True, **options)
     assert stop.value.code == 2
+    if options.get("target") == "812":  # the hint names the command that works for an open PR, never `sm ship N --authorize-guard`
+        assert stop.value.next_cmd.startswith('sm queue add 812 --expected-head SHA --authorize-guard "REASON"') and "sm ship" not in stop.value.next_cmd
 
 
 def test_an_unknown_input_name_is_refused(tmp_path, monkeypatch):

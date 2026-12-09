@@ -1,11 +1,14 @@
 """`sm pr update N` (L3, 0.9.59): origin/main merged locally with a clean subject and pushed through the hooks, never
 GitHub's update-branch, whose merge commit tripped the private-term deny-list on sm #109 and #110."""
 
+import json
+
 import pytest
 from test_native_queue_commands import gh, nothing_real, rt  # noqa: F401 - fixtures
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
+from steuermaschine_heinzel.native import pr_update
 
 SM = "helmut-hoffer-von-ankershoffen/steuermaschine"
 HEAD = "a" * 40
@@ -199,3 +202,61 @@ def test_core_is_the_default_repository(rt, git):  # noqa: F811
     git.on("pr view 109", OPEN)
     assert invoke(rt, ["pr", "update", "109", "--worktree", WT]).exit_code == 0
     assert any("-R helmut-hoffer-von-ankershoffen/heinzel" in " ".join(c) and "pr" in c for c in git.calls)
+
+
+# --- a queued PR is queued again at the pushed head with its flags (owner 2026-12-09) ------------------------------
+def queued(rt, **fields):  # noqa: F811
+    data = json.loads(rt.state_file.read_text())
+    row = {"key": "steuermaschine #109", "repo": SM, "pr": "109", "status": "queued", "detail": "", "after": [], "guarded_head": HEAD,
+           "reviewed_head": "", "fixes_main": False, "bead": "", **fields}
+    data["items"] = [row]
+    rt.state_file.write_text(json.dumps(data))
+
+
+def rows(rt):  # noqa: F811
+    return json.loads(rt.state_file.read_text())["items"]
+
+
+def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypatch):  # noqa: F811
+    queued(rt, bead="abc", guard_authorization={"head": HEAD, "base": "c" * 40, "digest": "d", "reason": "reviewed by hand", "findings": []})
+    sent = []
+    from steuermaschine_heinzel.native import queue as area
+
+    monkeypatch.setattr(area, "_changed", lambda action, argv, prs, after=None: sent.append(argv) or area.QueueChanged(action=action, prs=prs, lines=["queued steuermaschine #109"]))
+    module = area._queue
+    monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "d"))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0, out
+    assert sent[-1] == ["add", "--expected-head", MERGE, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
+    assert "queue: queued steuermaschine #109 at bbbbbbbb, kept: --expected-head, --authorize-guard, --bead" in out.stdout
+
+
+def _with(module, **fields):
+    for name, value in fields.items():
+        setattr(module, name, value)
+    return module
+
+
+@pytest.mark.parametrize(("entry", "holds", "argv", "why"), [
+    ({"fixes_main": True}, True, ["--fixes-main", "109"], ""),
+    ({"fixes_main": True, "override": {"gate": "main-red", "reason": "unrelated red main"}}, True,
+     ["--expected-head", MERGE, "--fixes-main", "--override", "main-red", "--reason", "unrelated red main", "109"], ""),
+    ({"after": ["107"]}, True, ["--expected-head", MERGE, "--after", "107", "109"], ""),
+    ({"reviewed_head": HEAD}, True, [], "independent review"),
+    ({"mitigation_main": "x"}, True, [], "main-failure lane"),
+    ({"guard_authorization": {"reason": "r", "digest": "d"}}, False, [], f"sm queue add 109 --expected-head {MERGE} --authorize-guard"),
+])
+def test_what_is_carried_and_what_is_not(entry, holds, argv, why):
+    got, said = pr_update.requeue_argv({"after": [], **entry}, "core", 109, MERGE, holds)
+    assert got == argv and why in said
+
+
+def test_no_requeue_leaves_the_entry_and_an_unqueued_pr_is_not_queued(rt, git, monkeypatch):  # noqa: F811
+    from steuermaschine_heinzel.native import queue as area
+
+    monkeypatch.setattr(area, "_changed", lambda *a, **k: pytest.fail("queued"))
+    queued(rt)
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--no-requeue"]).exit_code == 0
+    queued(rt, status="needs work", detail="checks x")
+    git.on("rev-parse HEAD", HEAD + "\n", MERGE + "\n")
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT]).exit_code == 0

@@ -177,7 +177,8 @@ def clearing_command(q: Any, item: dict[str, Any]) -> str:
     if "changed protected paths" in detail:
         return f'{authorize_command(item)} (an operator decision: read the protected diff first)'
     if "against main" in detail:
-        return f"sm pr update {number}, then sm ship {number} --live"
+        word = next((w for w, r in hzlib.queue_repos().items() if w and w != "core" and r.lower() == item["repo"].lower()), "")
+        return f"sm pr update {number}" + (f" --repo {word}" if word and item["repo"].lower() != hzlib.CORE.lower() else "") + " (it queues the new head again)"
     if detail == HELD:
         return "sm queue why"
     if detail.startswith(held_main.HELD):
