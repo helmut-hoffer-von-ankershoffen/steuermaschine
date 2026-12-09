@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from shlex import join, quote
-from typing import Any
+from typing import Any, Literal
 
 import typer
 from pydantic import BaseModel, Field
@@ -50,6 +50,9 @@ class CheckSettings(BaseModel):
                                                             "when a lock or build file changed.")
     validate_workers: int | None = Field(None, ge=1, description="At most this many pytest-xdist workers (`-n auto`) on the validation host; "
                                                                  "none: half the host's cores. Everything there runs at background priority.")
+    validate_priority: Literal["utility", "background"] = Field("utility", description="How politely runs on the validation host are scheduled, "
+                                                                "always with nice 10: utility (taskpolicy -c utility: below the host's interactive work, all "
+                                                                "cores) or background (taskpolicy -b: efficiency cores and throttled I/O, much slower).")
     validate_wheels: Path | None = Field(None, description="The folder of the sm wheels installed on the validation host to run `sm check` there; "
                                                            "none: the wheels of the stable release this sm runs from.")
 
@@ -201,6 +204,10 @@ def validation_host(rt: Any, wt: Path) -> remote.Host | None:
     return host
 
 
+def priority_of(rt: Any) -> str:
+    return str(rt.settings.get("validate_priority") or "utility")
+
+
 def workers_of(status: dict[str, str]) -> int:
     value = status.get("workers", "")
     return int(value) if value.isdigit() else 0
@@ -244,7 +251,7 @@ def remote_check(rt: Any, wt: Path, host: remote.Host, ref: str, forwarded: list
                f'"$HOME/{folder}/venv/bin/steuermaschine" check "$PWD" --local --format json {quoted} > "$HOME/{host.dir}.report"')
     rt.say(f"sm check runs on {host.name}: tree {tree.tree[:12]} of {wt}")
     rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install"), files=files,
-                                     workers=rt.settings.get("validate_workers")))
+                                     workers=rt.settings.get("validate_workers"), priority=priority_of(rt)))
     status, (text,) = remote.outcome(host, f"{host.dir}.report")
     if "error" in status:
         raise Refuse(f"sm check on {host.name} did not run: {status['error']}", f"sm check {wt} --local", code=INTERNAL)
@@ -288,7 +295,7 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
             command = f"env {remote.DELEGATED}=1 {' '.join(extra)} {join(argv)}"
             rt.say(f"the pre-push check runs on {host.name}: tree {tree.tree[:12]} of {wt}")
             rc = host.stream(remote.script(host, tree, _branch(rt, wt), command, setup=str(rt.settings.get("validate_setup") or "make install"),
-                                         workers=rt.settings.get("validate_workers")))
+                                         workers=rt.settings.get("validate_workers"), priority=priority_of(rt)))
             status, _ = remote.outcome(host)
             if "error" in status:
                 raise Refuse(f"the pre-push check on {host.name} did not run: {status['error']}", "sm check --push-hook --local", code=INTERNAL)
@@ -304,7 +311,8 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "The fast checks of exactly what a Core head changes, in one pass: READY and a receipt for the commit, or every failure with its fix.",
     "Use before you ask for a review and before any push, on your committed head; again after every new commit.",
     "writes the check receipt of the commit on this machine when every check is green (written once per commit; "
-    "`sm review verdict --approve` needs it); runs local checks through the run lock.",
+    "`sm review verdict --approve` needs it); runs local checks through the run lock; with a validation host, sends the "
+    "worktree's tree to it and writes only under ~/sm-validate there.",
     "sm check ~/Code/heinzel-chat-composer",
     "ask for the review; then sm head preflight WORKTREE --sel SEL.json",
     "Checks, in this order; every one runs, so one pass names every finding:\n"
@@ -359,7 +367,14 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "by its own timeout, a crashed test worker), it runs once more on the same tree. Once per command and tree, only after a\n"
     "failure of class test; the reason (8 characters or more) goes to the gate history and into the receipt. A real failure\n"
     "fails again and is then fixed in the tree. `sm ship` has no such option: get the receipt here, then ship again.\n"
-    "Exit 0 READY, 1 NOT READY, 2 usage, 75 wait."))
+    "Validation host (the setting validate_host, an ssh alias with key login): the run happens there. The worktree as it is\n"
+    "(HEAD plus uncommitted files) goes there as a git pack, its tree hash is checked there before anything runs, the same sm\n"
+    "(the release's wheels) runs the same checks, and the output streams back. The receipt is written here and records the\n"
+    "host, the tree, the priority (validate_priority, with nice 10) and the cap of test workers (validate_workers, default half\n"
+    "the host's cores). An unreachable host runs the checks here and says so; --local always runs here.\n"
+    "--push-hook runs Core's pre-push script (scripts/scoped_checks.py push) the same way, with its exit code; Core's hook\n"
+    "hands over to it when the clone opts in (git config hz.pushCheck sm). Reviewed local scopes always run here.\n"
+    "Exit 0 READY, 1 NOT READY, 2 usage, 70 the host could not prepare the tree, 75 wait."))
 def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help="Core worktree whose HEAD is the head to check (default: the current directory)."),
           base: str | None = typer.Option(None, "--base", metavar="REV", help="The ref the head branched from (default: the setting preflight_base)."),
           sel: Path | None = typer.Option(None, "--sel", metavar="FILE", help='Named local tests: JSON {"python": [files], "vitest": [files]}.'),

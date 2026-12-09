@@ -35,8 +35,11 @@ DELEGATED = "HZ_DEV_VALIDATE_DELEGATED"  # set for the command the hook handed o
 SETUP_INPUTS = ("uv.lock", "pyproject.toml", "Makefile", "scripts/tools.toml", "*pnpm-lock.yaml", "*package.json", ".python-version")
 LOCK_SECONDS = 900  # how long a run waits for another run in the same folder
 NO_TREE = 70  # exit code of the host script when the tree there is not the tree here (or the folder cannot be prepared)
-PRIORITY = "taskpolicy -b, nice 10"  # a polite guest: background QoS and a lower priority for everything a run starts there
-POLITE = "taskpolicy -b nice -n 10"
+# A polite guest: everything a run starts there gets a lower QoS clamp and nice 10, so the host's own apps come first.
+# background: efficiency cores and throttled I/O (Core's unit step then misses its 120 s cap); utility: below the
+# owner's interactive work, still on all cores. Each: the wrapper, and how a receipt names it.
+PRIORITIES = {"utility": ("taskpolicy -c utility nice -n 10", "taskpolicy -c utility, nice 10"),
+              "background": ("taskpolicy -b nice -n 10", "taskpolicy -b, nice 10")}
 IDENTITY = ("-c", "user.name=sm validate", "-c", "user.email=sm-validate@localhost")
 SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
@@ -149,15 +152,17 @@ def send(host: Host, wt: Path, tree: Tree, base_ref: str) -> None:
         raise Unreachable(f"sending the tree to {host.name} failed: {(res.err or res.out).strip()[-300:]}")
 
 
-def script(host: Host, tree: Tree, branch: str, command: str, *, setup: str, files: dict[str, bytes] | None = None, workers: int | None = None) -> str:
+def script(host: Host, tree: Tree, branch: str, command: str, *, setup: str, files: dict[str, bytes] | None = None, workers: int | None = None,
+           priority: str = "utility") -> str:
     """The host's side of one run: the lock, the exact tree, the setup when its inputs changed, then `command` in the folder.
 
-    The setup and the command run as a polite guest (`taskpolicy -b`, `nice -n 10`: the host's own apps come first), and
+    The setup and the command run as a polite guest (`PRIORITIES[priority]`: the host's own apps come first), and
     pytest-xdist's `-n auto` starts at most `workers` workers (default: half the host's cores). The status file records both.
 
     `files` are written next to the folder before the command runs (a selection, a config), by their name under the
     folder's parent; `command` finds them as "$HOME/<base_dir>/<name>"."""
     d, bare, lock = host.dir, host.bare, f"{host.dir}.lock"
+    polite, named = PRIORITIES[priority]
     status = f"$HOME/{host.dir}.status"
     writes = "".join(f"printf %s {quote(base64.b64encode(data).decode())} | base64 -d > {quote(f'{host.base_dir}/{name}')}\n"
                      for name, data in (files or {}).items())
@@ -193,14 +198,14 @@ workers={workers if workers else '$(( $(sysctl -n hw.ncpu) / 2 ))'}
 [ "$workers" -ge 1 ] 2>/dev/null || workers=1
 export PYTEST_XDIST_AUTO_NUM_WORKERS="$workers"
 echo "workers=$workers" >> {status}
-echo "priority={PRIORITY}" >> {status}
+echo "priority={named}" >> {status}
 stamp=$(git ls-files -co --exclude-standard -- {inputs} | LC_ALL=C sort | while read -r f; do shasum "$f"; done | shasum | cut -c1-40)
 if [ "$(cat "$HOME/{d}.setup" 2>/dev/null)" != "$stamp" ]; then
   echo "sm validate: setup ({setup}): its inputs changed"
-  {POLITE} /bin/bash -c {quote(setup)} || fail "setup failed: {setup}"
+  {polite} /bin/bash -c {quote(setup)} || fail "setup failed: {setup}"
   echo "$stamp" > "$HOME/{d}.setup"
 fi
-{POLITE} /bin/bash -c {quote(command)}
+{polite} /bin/bash -c {quote(command)}
 rc=$?
 echo "rc=$rc" >> {status}
 exit $rc
