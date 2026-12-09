@@ -572,3 +572,11 @@ def test_main_release_gate_verdicts(monkeypatch):
     assert "attempt unreadable" in hzlib.main_release_gate()["why"]
     gate(monkeypatch, [dict(run(1), batch_unknown=True), run(2, "success")])
     assert hzlib.main_release_gate()["run"] == 2
+
+
+def test_a_running_rerun_is_newer_than_the_failure_it_repeats():
+    from steuermaschine_heinzel.native.queue_lib import hzlib as lib
+
+    failed = {"name": "e2e", "conclusion": "FAILURE", "startedAt": "2026-12-09T18:30:00Z", "completedAt": "2026-12-09T18:40:00Z"}
+    again = {"name": "e2e", "status": "IN_PROGRESS", "startedAt": "2026-12-09T19:00:00Z", "completedAt": "0001-01-01T00:00:00Z"}
+    assert lib.latest_checks([failed, again]) == [again] and lib.latest_checks([again, failed]) == [again]

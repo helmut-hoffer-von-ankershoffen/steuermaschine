@@ -419,6 +419,19 @@ infrastructure (not acquired, cancelled, runner lost, package mirror), a test wi
 passed on main's previous green run that the PR includes, and no main fix is ready. The advisor never arms or merges.
 The release candidate gate and acceptance do not read the queue's arming rule: no override reaches them.
 
+Infrastructure reruns (`queue_lib/unacquired.py`) need no operator. Each queue tick reruns the failed jobs of Core's or
+steuermaschine's newest main run, or of a queued PR's run, when every job that did not pass never got a runner (GitHub's
+not-acquired annotation; the aggregate, `CI OK` or `check` with `TEST: abandoned`, only repeats it), at most twice per
+run. A job queued without a runner longer than `queue_infra_queued_minutes` (45) while nothing else of its run runs gets
+its run cancelled once, then rerun the same way. Never a release/* run (the candidate's first-attempt rule), never main
+during a release, never a job that ran a step and failed. Each step goes to the queue log, the notes and
+`overrides.jsonl` (gate `infra-rerun`); `sm queue why` lists the last day's. A `needs work` row whose checks run again
+(or are green) at its unchanged pinned head is queued again with its flags. `sm pr update N` queues a queued PR again
+at the pushed merge commit with its flags (`--fixes-main`, `--bead`, `--after`, an override, and the operator's guard
+authorization when the guard reads the same findings); an independent review or a main-failure lane is not carried.
+`sm queue add` reads a just pushed head again for up to 60 s, and `--expected-head` takes 7 or more leading characters
+of the PR's head (refused when they start more than one of its commits).
+
 ### The review gate
 
 One independent verdict per promoted commit. `bin/promote` refuses unless `$SM_STABLE/verdicts/<commit>` (written

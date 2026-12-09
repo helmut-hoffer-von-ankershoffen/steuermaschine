@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from pydantic import Field
 
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
@@ -42,13 +43,16 @@ class PrUpdated(Model):
     merged: bool = False  # a merge commit was made
     pushed: bool = False
     note: str = ""
+    requeued: str = Field(default="", description="What happened to the PR's queue entry after the push: the queue's own lines.")
+    requeue_refused: str = Field(default="", description="Why the entry was not carried to the new head, and the command that queues it.")
 
     def render(self) -> list[str]:
         head = f"{self.repo}#{self.number} {self.branch} in {self.worktree}"
         if not self.merged:
             return [f"{head}: {self.note or 'already contains origin/main; nothing to do'}"]
         return [f"{head}: merged origin/main as {self.after[:8]} ({SUBJECT}) on {self.before[:8]}" + (f" ({self.note})" if self.pushed and self.note else ""),
-                f"pushed {self.after[:8]} to origin/{self.branch}" if self.pushed else (self.note or "not pushed")]
+                f"pushed {self.after[:8]} to origin/{self.branch}" if self.pushed else (self.note or "not pushed"),
+                *([f"queue: {self.requeued}"] if self.requeued else []), *([f"queue: NOT re-queued: {self.requeue_refused}"] if self.requeue_refused else [])]
 
 
 def resolve_repo(repo: str | None) -> tuple[str, str]:
@@ -105,7 +109,7 @@ def find_worktree(rt: Any, clone: Path, branch: str, number: int) -> Path:
     return target
 
 
-def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, push: bool) -> PrUpdated:
+def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, push: bool, requeue_after: bool = True) -> PrUpdated:
     run = rt.providers.commands.run
     info = hzlib.ghj("pr", "view", str(number), "-R", repo, "--json", "state,headRefName,headRefOid,isCrossRepository", default=None)
     if not isinstance(info, dict) or not info.get("state"):
@@ -165,13 +169,77 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
         return out
     from .ship_lib import deps
 
+    entry = queued_entry(repo, number) if requeue_after else None
     pushed = run([*deps.gate(), "git", "-C", str(where), "push", "origin", f"HEAD:refs/heads/{branch}"], timeout=3600)
     if pushed.rc:
         raise Refuse(f"the push of {out.after[:8]} to origin/{branch} was refused or timed out: {(pushed.err or pushed.out).strip()[-300:]}; "
                      "the merge commit stays in the worktree",
                      f"fix the cause, then run sm pr update {number} again: it pushes this merge commit and merges nothing twice", code=1)
     out.pushed = True
+    if entry is not None:
+        requeue(out, entry, word)
     return out
+
+
+LANES = ("diagnostics_main", "safety_fix_main", "mitigation_main", "reviewed_progress_main")
+
+
+def queued_entry(repo: str, number: int) -> dict[str, Any] | None:
+    """The PR's queue entry while it is queued or the merge rule took it out (diverged from main), read before the push
+    (the loop may mark it moved right after)."""
+    from . import queue
+    from .queue_lib import auto_arm
+
+    module = queue._queue()
+    return next((i for i in queue._load(module)["items"] if i.get("repo") == repo and str(i.get("pr")) == str(number) and auto_arm.watched(i)), None)
+
+
+def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool) -> tuple[list[str], str]:
+    """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). HEAD is this command's own
+    merge of origin/main: it adds no change of the PR's own, so the operator's guard authorization moves along when the
+    guard reads the same findings (AUTHORIZATION_HOLDS). An independent review or a main-failure lane is bound to its
+    reviewed head and never moves."""
+    words = [*([word] if word and word != "core" else []), str(number)]
+    if entry.get("reviewed_head") or any(entry.get(lane) for lane in LANES) or entry.get("fix_forward"):
+        return [], "its independent review or main-failure lane is bound to the old head; review the new head and queue it with the lane's options"
+    auth = entry.get("guard_authorization") or {}
+    if auth and not authorization_holds:
+        return [], ("the diff guard reads other findings at the new head than the operator authorized; read them, then: "
+                    f'sm queue add {" ".join(words)} --expected-head {head} --authorize-guard "REASON"')
+    override = entry.get("override") or {}
+    argv = ["--expected-head", head] if auth or override or not entry.get("fixes_main") else []
+    if entry.get("fixes_main"):
+        argv.append("--fixes-main")
+    if auth:
+        argv += ["--authorize-guard", str(auth.get("reason") or "")]
+    if override:
+        argv += ["--override", str(override.get("gate") or ""), "--reason", str(override.get("reason") or "")]
+    if entry.get("bead"):
+        argv += ["--bead", str(entry["bead"])]
+    for after in entry.get("after") or []:
+        argv += ["--after", str(after)]
+    return [*argv, *words], ""
+
+
+def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
+    """Queue ENTRY again at the pushed head with its flags; what the queue said goes into OUT."""
+    from . import queue
+
+    module = queue._queue()
+    holds = True
+    if auth := entry.get("guard_authorization"):
+        found, _ = module.guard_findings(out.repo, str(out.number))
+        holds = found is not None and module.findings_digest(found) == auth.get("digest")
+    argv, why = requeue_argv(entry, word, out.number, out.after, holds)
+    if why:
+        out.requeue_refused = why
+        return
+    flags = [w for w in argv if w.startswith("--")]
+    done = queue._changed("add", ["add", *argv], [*([word] if word and word != "core" else []), str(out.number)])
+    if done.exit:
+        out.requeue_refused = "; ".join(done.errors) or f"sm queue add exit {done.exit}"
+        return
+    out.requeued = "; ".join(done.lines) + (f" at {out.after[:8]}, kept: {', '.join(flags)}" if flags else f" at {out.after[:8]}")
 
 
 def own_merges(git: Any, head: str, local: str) -> bool:
@@ -194,13 +262,18 @@ def own_merges(git: Any, head: str, local: str) -> bool:
     "Use when a PR is behind main (BEHIND), or a check needs main's newest commits; instead of `gh pr update-branch`.",
     "one merge commit `chore: merge origin/main` on the PR's branch (commit hooks run), pushed under the run lock through the "
     "push hooks; with --no-push only the local commit. A new worktree beside the main clone when none has the branch.",
-    "sm pr update 109 --repo sm", "sm queue add (the head moved: queue the new head), or sm why 109",
+    "sm pr update 109 --repo sm", "sm queue why (a queued PR is queued again at the new head), or sm why 109",
     "--repo: a short word (core, plugins, acme, sf, sm) or OWNER/NAME; default Core. Never forces, rebases or skips a hook;\n"
     "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone. Stopped after\n"
-    "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds."))
+    "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds.\n"
+    "A queued PR is queued again at the pushed head with its flags (--fixes-main, --bead, --after, an --override, and the\n"
+    "operator's --authorize-guard when the guard reads the same findings: this merge adds no change of the PR's own); the\n"
+    "queue's gates run again. An independent review or a main-failure lane is bound to its head: it is not carried, and\n"
+    "the output says what to run. --no-requeue leaves the entry at the old head."))
 def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pull request number."),
               repo: str | None = typer.Option(None, "--repo", metavar="REPO", help="The repository: core, plugins, acme, sf, sm or OWNER/NAME (default: Core)."),
               worktree: str | None = typer.Option(None, "--worktree", metavar="PATH", help="The worktree with the PR's branch checked out; default: found or added beside the main clone."),
-              no_push: bool = typer.Option(False, "--no-push", help="Only make the local merge commit; push it yourself.")) -> PrUpdated:
+              no_push: bool = typer.Option(False, "--no-push", help="Only make the local merge commit; push it yourself."),
+              no_requeue: bool = typer.Option(False, "--no-requeue", help="Leave a queued PR's entry at the old head (the loop then reports the moved head).")) -> PrUpdated:
     full, word = resolve_repo(repo)
-    return update(runtime(), full, word, number, worktree, not no_push)
+    return update(runtime(), full, word, number, worktree, not no_push, not no_requeue)
