@@ -148,7 +148,9 @@ def beads_tasks_due(minutes: int = typer.Argument(60, metavar="[MINUTES]", help=
     "Use when you need the beads of one state at a glance.",
     "nothing (read-only).",
     "sm work list ready",
-    "sm work show ID"))
+    "sm work show ID",
+    "The text view shows the first 60. --format json carries every row, each also with kind, status, phase, repo[],\n"
+    "area[], created, updated, description and notes[] ({at, text}; a closed bead's reason is its last note)."))
 def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]", help="A tracker status, or ready, or all.")) -> beads.TaskList:
     return beads.Tracker(runtime()).ls(status)
 

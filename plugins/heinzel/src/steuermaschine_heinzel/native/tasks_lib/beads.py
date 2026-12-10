@@ -40,6 +40,11 @@ class TaskDone(Model):
         return [self.bead if self.action == "add" else self.output or "ok"]
 
 
+class TaskNote(Model):
+    at: str = ""  # the note's own stamp (HH:MM, sometimes with the date), or the close time
+    text: str
+
+
 class TaskRow(Model):
     bead: str
     priority: int | str | None = None
@@ -47,9 +52,21 @@ class TaskRow(Model):
     due: str = ""  # MM-DD HH:MM local, or empty
     title: str
     overdue: bool | None = None
+    kind: str = ""  # bug, feature, ... (the kind label, else the tracker's type)
+    status: str = ""  # the tracker's status: open, in_progress, blocked, deferred, closed
+    phase: str = ""  # the phase label without `phase:`
+    repo: list[str] = []
+    area: list[str] = []
+    created: str = ""  # ISO time, UTC
+    updated: str = ""
+    description: str = ""
+    notes: list[TaskNote] = []
 
     def line(self) -> str:
         return f"{self.bead:<5} P{'?' if self.priority is None else self.priority} {(self.assignee or '-')[:16]:<16} {self.due or '-':<11} {self.title[:70]}"
+
+
+SHOWN_ROWS = 60  # lines of the text view; --format json carries every row
 
 
 class TaskList(Model):
@@ -59,7 +76,25 @@ class TaskList(Model):
     def render(self) -> list[str]:
         if self.view == "due":
             return [("OVERDUE " if r.overdue else "due     ") + r.line() for r in self.rows]
-        return [r.line() for r in self.rows]
+        more = len(self.rows) - SHOWN_ROWS
+        return [r.line() for r in self.rows[:SHOWN_ROWS]] + ([f"... {more} more (sm --format json work list {self.view} has every row)"] if more > 0 else [])
+
+
+NOTE_STAMP = re.compile(r"(\d{2}:\d{2}(?: \d{4}-\d{2}-\d{2})?) (.*)")
+
+
+def notes_of(text: str) -> list[TaskNote]:
+    """The tracker's notes field (one appended note per `HH:MM text` line; other lines continue the note before)."""
+    out: list[TaskNote] = []
+    for line in str(text or "").splitlines():
+        if found := NOTE_STAMP.fullmatch(line.strip()):
+            out.append(TaskNote(at=found.group(1), text=found.group(2)))
+        elif line.strip():
+            if out:
+                out[-1] = TaskNote(at=out[-1].at, text=f"{out[-1].text}\n{line.strip()}")
+            else:
+                out.append(TaskNote(text=line.strip()))
+    return out
 
 
 class TaskShown(Model):
@@ -139,8 +174,21 @@ class Tracker:
 
     def row(self, i: dict[str, Any], now: float | None = None) -> TaskRow:
         t = dts(i)
+        vocab = self.vocab()
+        labs = schema.labels(i)
+        notes = notes_of(str(i.get("notes") or ""))
+        if i.get("status") == "closed" and i.get("close_reason"):
+            notes.append(TaskNote(at=str(i.get("closed_at") or ""), text=f"Closed: {i['close_reason']}"))
         return TaskRow(bead=str(i["id"]).replace(self.prefix, ""), priority=i.get("priority"), assignee=i.get("assignee") or "",
-                       due=time.strftime("%m-%d %H:%M", time.localtime(t)) if t else "", title=str(i.get("title", "")), overdue=None if now is None or not t else t < now)
+                       due=time.strftime("%m-%d %H:%M", time.localtime(t)) if t else "", title=str(i.get("title", "")), overdue=None if now is None or not t else t < now,
+                       kind=schema.kind_of(i, vocab) or str(i.get("issue_type") or ""), status=str(i.get("status") or ""), phase=schema.phase_of(i) or "",
+                       repo=[x for x in labs if vocab.group_of(x) == "repo"], area=[x for x in labs if vocab.group_of(x) == "area"],
+                       created=str(i.get("created_at") or ""), updated=str(i.get("updated_at") or ""), description=str(i.get("description") or ""), notes=notes)
+
+    def vocab(self) -> schema.Vocab:
+        if not hasattr(self, "_vocab"):
+            self._vocab = schema.load()
+        return self._vocab
 
     def setdue(self, id_: str, x: str) -> None:
         for i in self.jl(None, strict=True):
@@ -222,7 +270,7 @@ class Tracker:
 
     def ls(self, status: str = "in_progress") -> TaskList:
         found = self.jl(ready=True) if status == "ready" else self.jl(None if status == "all" else status)
-        return TaskList(rows=[self.row(i) for i in found[:60]], view=status)
+        return TaskList(rows=[self.row(i) for i in found], view=status)
 
     def show(self, bead: str) -> TaskShown:
         """bd's own view; a bead with a metadata `worktree` gets it as the second line (bd show does not print metadata)."""
