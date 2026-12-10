@@ -6,6 +6,7 @@ from datetime import datetime
 
 from test_native_status import FIXTURE, runtime_for
 
+from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native.status_lib import activity
@@ -139,3 +140,29 @@ def test_text_view_and_activity_is_a_view_of_its_own(tmp_path):
     out = run(tmp_path, world())
     assert out.exit_code == 0 and out.stdout.startswith("PRs    today: 1 merged, 1 opened") and "TREND" in out.stdout
     assert run(tmp_path, world(), "--prs").exit_code == 2
+
+
+def test_search_follows_pages_and_says_why_it_stopped():
+    first = {"data": {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": [{"number": 1}, {"x": 1}]}}}
+    fake = FakeGh().on("q=x", first).on("after=c1", search([{"number": 2}]))
+    assert activity.search(Gh(fake), "x") == ([{"number": 1}, {"number": 2}], "")
+    assert activity.search(Gh(FakeGh().on("q=y", {"data": {}})), "y") == ([], "no search results in the answer")
+    nodes, why = activity.search(Gh(FakeGh().on("q=z", first)), "z")
+    assert len(nodes) == activity.MAX_PAGES and why.startswith("more than")
+    assert activity.epoch("not a time") is None and activity.epoch("") is None
+
+
+def test_the_cache_ignores_a_broken_file_and_a_place_it_cannot_write(tmp_path):
+    (tmp_path / "broken.json").write_text("{")
+    found = activity.Activity(read_at="now")
+    assert activity.cached(tmp_path / "broken.json", 60, NOW, lambda: found) is found
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    assert activity.cached(blocked / "sub" / "a.json", 60, NOW, lambda: found) is found  # its folder cannot be made
+
+
+def test_an_unreadable_tracker_is_unknown(tmp_path):
+    fake = world()
+    fake.on("list --status all --json", 1)
+    data = json.loads(run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=0).stdout)
+    assert any(u.startswith("beads: ") for u in data["unknown"]) and data["beads"]["open_by_priority"]["P0"] == 0

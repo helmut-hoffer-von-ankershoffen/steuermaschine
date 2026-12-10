@@ -102,3 +102,35 @@ def test_why_names_the_login_when_gh_is_signed_out(tmp_path, monkeypatch):
     with pytest.raises(KeyError), using(runtime_for(tmp_path, signed_in)):
         why_subject.why("main", None)
     assert isinstance(gh_auth.refusal(CandidateError("x"), "sm why"), Refuse)
+
+
+def test_memo_outside_a_command_is_nothing_and_nested_memos_are_one(tmp_path):
+    with readmemo.memo() as outside:
+        assert outside is None
+    fake = FakeGh().on("pr view 1", {})
+    with using(runtime_for(tmp_path, fake)), readmemo.memo() as outer, readmemo.memo() as inner:
+        assert inner is outer
+        outer.prefetch([["gh", "pr", "view", "1"], ["gh", "pr", "view", "1"]])  # waits; the second is the same read
+        outer.prefetch([["gh", "pr", "view", "1"]])  # answered already: nothing to ask
+        assert fake.lines() == ["pr view 1"] and outer.calls == 1 and outer.rules is fake.rules  # anything else is the runner's own
+
+
+def test_now_reads_queue_and_release_at_once_and_keeps_a_refusal_as_unknown(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from steuermaschine_heinzel.native import queue, release_read
+
+    monkeypatch.setattr(queue, "queue_why", lambda: (_ for _ in ()).throw(Refuse("the queue could not be diagnosed", "sm queue list")))
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: None)
+    with using(runtime_for(tmp_path, FakeGh())):
+        found = why_subject.now()
+    assert found.unknown == ["queue: the queue could not be diagnosed"] and found.queue is None
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: 1 / 0)
+    with pytest.raises(ZeroDivisionError), using(runtime_for(tmp_path, FakeGh())):
+        why_subject.now()
+    asked = []
+    module = SimpleNamespace(hzlib=SimpleNamespace(CORE="o/core", prefetch=lambda *calls, wait=True: asked.append((calls, wait))))
+    queue._prefetch(module, {"items": [{"status": "queued", "pr": "7", "repo": "o/plugins"}, {"status": "merged", "pr": "8"}, {"status": "queued", "pr": "x"}]})
+    (calls, wait), = asked
+    assert not wait and calls[:2] == (("api", "repos/o/core/rules/branches/main"), ("api", "repos/o/core/git/ref/heads/main"))
+    assert len(calls) == 2 + len(queue.PR_READS) and calls[2] == ("pr", "view", "7", "-R", "o/plugins", "--json", "state,headRefOid,statusCheckRollup")

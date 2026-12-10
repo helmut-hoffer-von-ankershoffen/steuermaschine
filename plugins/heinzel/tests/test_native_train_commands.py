@@ -77,6 +77,12 @@ def test_status_names_published_accepted_and_live_and_takes_the_format_after_the
     assert status.tail_rows[0].live_at == "2026-11-12T08:00:00Z" and status.tail_rows[-1].acceptance_run == "43158281029"
     assert status.state == {"phase": "idle", "version": "", "last_version": "0.9.39", "published": "0.9.39", "accepted": "0.9.39", "live": "0.9.38"}
     assert invoke(rt, ["release"]).stdout.splitlines()[-1] == "published 0.9.39, accepted 0.9.39, live 0.9.38"
+    (statedir.root() / "release" / "v0.9.40.json").write_text(json.dumps({"version": "0.9.40", "acceptance_requested": True}))
+    (statedir.root() / "release" / "v0.9.37.json").write_text(json.dumps({"version": "0.9.37"}))  # older and unfinished: history
+    flight = area.TrainStatus.model_validate(json.loads(invoke(rt, ["--format", "json", "release"]).stdout))
+    assert flight.state["phase"] == "in flight" and flight.state["version"] == "0.9.40" and flight.tail_rows[-1].state == "acceptance dispatched"
+    (statedir.root() / "release" / "v0.9.41.json").write_text("{")
+    assert area.TrainStatus.model_validate(json.loads(invoke(rt, ["--format", "json", "release"]).stdout)).tail_rows == []  # unreadable: no rows
     gh.on("release view", 502)
     assert area.TrainStatus.model_validate(json.loads(invoke(rt, ["--format", "json", "release"]).stdout)).published == ""
 

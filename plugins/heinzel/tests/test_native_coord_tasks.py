@@ -316,15 +316,17 @@ def test_work_list_rows_carry_kind_status_phase_repo_area_times_description_and_
              "labels": ["bug", "phase:build", "core", "apple", "widget", "ui", "sev:major", "size:s"], "created_at": "2026-01-09T08:12:00Z",
              "updated_at": "2026-01-15T07:00:00Z", "description": "After the Mac wakes, each widget blinks.",
              "notes": "10:00 Seen on two Macs.\nstill there\n11:30 2026-01-12 PR #5 open"},
+            {"id": "heinzel-management-ab3", "title": "Old note", "status": "deferred", "priority": 3, "labels": [], "notes": "no stamp\n\nsecond line"},
             {"id": "heinzel-management-ab2", "title": "Rename stages", "status": "closed", "priority": 2, "issue_type": "chore", "labels": [],
              "created_at": "2026-01-05T10:00:00Z", "closed_at": "2026-01-10T10:00:00Z", "close_reason": "live in 1.4.2"}]
     rt = app_runtime(tmp_path, world(rows * 40))
     listed = json.loads(invoke(rt, ["--format", "json", "work", "list", "all"]).stdout)
-    assert len(listed["rows"]) == 80  # json: every row; the text view shows 60 and says how many more
-    first, closed = listed["rows"][0], listed["rows"][1]
+    assert listed["rows"][1]["notes"] == [{"at": "", "text": "no stamp\nsecond line"}] and listed["rows"][1]["kind"] == ""
+    assert len(listed["rows"]) == 120  # json: every row; the text view shows 60 and says how many more
+    first, closed = listed["rows"][0], listed["rows"][2]
     assert (first["kind"], first["status"], first["phase"], first["repo"], first["area"]) == ("bug", "open", "build", ["core", "apple"], ["widget", "ui"])
     assert (first["created"], first["updated"], first["description"]) == ("2026-01-09T08:12:00Z", "2026-01-15T07:00:00Z", "After the Mac wakes, each widget blinks.")
     assert first["notes"] == [{"at": "10:00", "text": "Seen on two Macs.\nstill there"}, {"at": "11:30 2026-01-12", "text": "PR #5 open"}]
     assert (closed["kind"], closed["phase"], closed["notes"]) == ("chore", "", [{"at": "2026-01-10T10:00:00Z", "text": "Closed: live in 1.4.2"}])
     text = invoke(rt, ["work", "list", "all"]).stdout.splitlines()
-    assert len(text) == 61 and text[-1] == "... 20 more (sm --format json work list all has every row)"
+    assert len(text) == 61 and text[-1] == "... 60 more (sm --format json work list all has every row)"
