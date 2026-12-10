@@ -211,13 +211,26 @@ class TrainRow(Model):
     reason: str = ""
 
 
+class TailRow(Model):
+    version: str
+    state: str = Field(description="ACCEPTED, NOT ACCEPTED, acceptance dispatched or tail running.")
+    absorbed_by: str = Field("", description="NOT ACCEPTED: the version that took over its changes.")
+    acceptance_run: str = ""
+    live_at: str = Field("", description="When LIVE-OK was first seen on the Mini (UTC), else empty.")
+
+
 class TrainStatus(Model):
     """The active trains, the release tails and the candidate receipt."""
 
     trains: list[TrainRow] = []
     tails: list[str] = Field([], description="One line per release past its tag: its verdict and acceptance run.")
+    tail_rows: list[TailRow] = Field([], description="The same tails as fields, oldest first.")
     candidate: str = Field("", description="The version of an unfinished release receipt before its handoff.")
-    state: dict = Field({}, description="The oldest active train's state file, else the cadence file, as it is on disk.")
+    published: str = Field("", description="Core's Latest GitHub release (one GitHub read), else empty.")
+    accepted: str = Field("", description="The newest version whose tail is ACCEPTED (local receipts).")
+    live: str = Field("", description="The newest version with LIVE-OK on the Mini (local records).")
+    state: dict[str, Any] = Field({}, description="Where the releases stand now: phase (idle, in flight), version in flight, last_version, published, accepted, live.")
+    train_state: dict[str, Any] = Field({}, description="The retired release train's state file as it is on disk (history; not the current release).")
     lines: list[str] = []
 
     def render(self) -> list[str]:

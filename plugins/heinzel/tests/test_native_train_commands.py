@@ -61,8 +61,24 @@ def test_status_reads_the_real_train_files_and_tail_receipts(rt, gh):
     out, status = doc(rt, area.TrainStatus, "release", "train", "status")
     assert out.exit_code == 0 and status.trains == [] and status.candidate == ""  # 0.9.35 is done, 0.9.36 is cleared
     assert len(status.tails) == 2 and status.tails[0].startswith("0.9.38 tail: ") and status.tails[1] == "0.9.39 tail: ACCEPTED, acceptance run 43158281029"
-    assert status.state == json.loads((REAL / "train" / "train.json").read_text()) | {"phase": "idle"}  # no active train: the cadence file
-    assert gh.calls == [] and "hz-" not in out.stdout
+    assert status.train_state == json.loads((REAL / "train" / "train.json").read_text()) | {"phase": "idle"}  # no active train: the cadence file
+    assert gh.lines() == [f"release view -R {rt.settings['repo']} --json tagName"] and "hz-" not in out.stdout  # the one GitHub read
+
+
+def test_status_names_published_accepted_and_live_and_takes_the_format_after_the_command(rt, gh, tmp_path):
+    gh.on("release view", {"tagName": "v0.9.39"})
+    stages = statedir.root() / "stages"
+    stages.mkdir(parents=True, exist_ok=True)
+    (stages / "v0.9.38.json").write_text(json.dumps({"version": "0.9.38", "live_at": "2026-11-12T08:00:00Z"}))
+    out = invoke(rt, ["release", "--format", "json"])
+    status = area.TrainStatus.model_validate(json.loads(out.stdout))
+    assert out.exit_code == 0 and (status.published, status.accepted, status.live) == ("0.9.39", "0.9.39", "0.9.38")
+    assert [(t.version, t.state, t.live_at) for t in status.tail_rows][-1] == ("0.9.39", "ACCEPTED", "")
+    assert status.tail_rows[0].live_at == "2026-11-12T08:00:00Z" and status.tail_rows[-1].acceptance_run == "43158281029"
+    assert status.state == {"phase": "idle", "version": "", "last_version": "0.9.39", "published": "0.9.39", "accepted": "0.9.39", "live": "0.9.38"}
+    assert invoke(rt, ["release"]).stdout.splitlines()[-1] == "published 0.9.39, accepted 0.9.39, live 0.9.38"
+    gh.on("release view", 502)
+    assert area.TrainStatus.model_validate(json.loads(invoke(rt, ["--format", "json", "release"]).stdout)).published == ""
 
 
 def test_status_names_an_active_train_and_a_candidate_receipt(rt):
@@ -71,7 +87,7 @@ def test_status_names_an_active_train_and_a_candidate_receipt(rt):
     (statedir.root() / "release.json").write_text((REAL / "receipt-0.9.40-pretag.json").read_text())
     _out, status = doc(rt, area.TrainStatus, "release", "train", "status")
     assert [(t.version, t.phase, t.running, t.attempts) for t in status.trains] == [("0.9.36", "blocked", False, 2)]
-    assert status.trains[0].reason.startswith("published but NOT ACCEPTED (run 42918110552)") and status.candidate == "0.9.40" and status.state["version"] == "0.9.36"
+    assert status.trains[0].reason.startswith("published but NOT ACCEPTED (run 42918110552)") and status.candidate == "0.9.40" and status.train_state["version"] == "0.9.36"
     text = invoke(rt, ["release", "train", "status"]).stdout
     assert text.splitlines()[0].startswith("train v0.9.36: blocked (idle, attempts 2): published but NOT ACCEPTED (run 42918110552); see the train's v0.9.36.log")
     assert "0.9.40 candidate: release receipt before its handoff" in text and "hz-" not in text
@@ -333,7 +349,7 @@ def test_the_former_deferred_list_is_read_only_and_tolerant(tmp_path):
 def test_status_and_plan_only_read(tmp_path, monkeypatch):
     gh = FakeGh()
     rt = make(tmp_path, monkeypatch, gh, reviewed=False)
-    assert invoke(rt, ["release", "train", "status"]).exit_code == 0 and gh.calls == []
+    assert invoke(rt, ["release", "train", "status"]).exit_code == 0 and not gh.writes() and [c[1:3] for c in gh.calls] == [["release", "view"]]
     assert invoke(rt, ["release", "train", "plan", "1"]).exit_code == 0
 
 
@@ -401,7 +417,7 @@ def test_the_live_state_files_are_read_and_written_in_their_own_format(rt, gh):
     for name in ("train.json", "v0.9.35.json"):
         assert (rt.home / "train" / name).read_bytes() == (REAL / "train" / name).read_bytes()
     _out, status = doc(rt, area.TrainStatus, "release", "train", "status")
-    assert status.trains == [] and status.state == json.loads((REAL / "train" / "train.json").read_text()) | {"phase": "idle"}
+    assert status.trains == [] and status.train_state == json.loads((REAL / "train" / "train.json").read_text()) | {"phase": "idle"}
 
 
 # ----------------------------------------------------------------------------- next and plan
