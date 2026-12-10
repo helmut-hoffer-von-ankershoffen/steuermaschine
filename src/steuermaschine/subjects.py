@@ -194,6 +194,14 @@ class JournalStore(FileStore):
             return super().keys(kind)
         return sorted(k for k, (_, _, state) in self._runs(kind.removeprefix("runs.")).items() if state is not None)
 
+    def states(self, kind: str) -> list[dict[str, Any]]:
+        """Every state of KIND in key order, from one read of the journals: `keys` and `load` per key read every journal
+        once per call (424 reads of 54 MB took `sm status` 90 s)."""
+        if not kind.startswith("runs."):
+            return [found for key in self.keys(kind) if (found := self.load(kind, key)) is not None]
+        runs = self._runs(kind.removeprefix("runs."))
+        return [dict(state) for _, (_, _, state) in sorted(runs.items()) if state is not None]
+
     def delete(self, kind: str, key: str) -> None:
         if not kind.startswith("runs."):
             return super().delete(kind, key)

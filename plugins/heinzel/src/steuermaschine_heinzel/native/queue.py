@@ -229,6 +229,23 @@ def queue_list(active: bool = typer.Option(False, "--active", help="Hide merged 
                      blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines))
 
 
+PR_READS = (("view", "--json", "state,headRefOid,statusCheckRollup"), ("view", "--json", "headRefOid,statusCheckRollup"),
+            ("view", "--json", "headRefName,files"), ("view", "--json", "files"), ("view", "--json", "baseRefOid"),
+            ("view", "--json", "headRefOid"), ("diff",))
+"""The reads the diagnosis asks per queued pull request, one after another; `queue_why` asks them at once first."""
+
+
+def _prefetch(module: Any, data: dict[str, Any]) -> None:
+    """Inside `sm why` (a read memo is active): the reads of every queued PR and of main at the same time. A read the
+    diagnosis then does not ask costs one GitHub call; one it asks is answered at once."""
+    core = module.hzlib.CORE
+    calls = [("api", f"repos/{core}/rules/branches/main"), ("api", f"repos/{core}/git/ref/heads/main")]
+    for item in data.get("items") or []:
+        if item.get("status") == "queued" and str(item.get("pr") or "").isdigit():
+            calls += [("pr", what, str(item["pr"]), "-R", str(item.get("repo") or core), *rest) for what, *rest in PR_READS]
+    module.hzlib.prefetch(*calls, wait=False)
+
+
 @native("queue why", replaces=("hz-queue",), help=H(
     "One-call diagnosis of why the queue is not merging: freeze, main's runs, pinned failure, stalls, verdict.",
     "Use when a queued PR did not merge within two ticks.",
@@ -241,6 +258,7 @@ def queue_list(active: bool = typer.Option(False, "--active", help="Hide merged 
 def queue_why() -> QueueWhy:
     module = _queue()
     data = _load(module)
+    _prefetch(module, data)
     code, lines, errors = _run(module, ["why"])
     if code:
         raise Refuse("; ".join(_translate(errors)) or "the queue could not be diagnosed", "sm queue list", code=code)
