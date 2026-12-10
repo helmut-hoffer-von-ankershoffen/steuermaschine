@@ -40,9 +40,11 @@ fix|test|ci (no feat, no "!"); every failing job of the red main run is mapped b
 substring; a bare BEAD covers every job) to a flaky/bug/broken-test bead addressed by this PR or by @PR, an earlier
 merged PR (the PR or the bead must name the other); at most one fix-forward merge per red main run; no merge freeze
 and no release/* run or unfinished hz-release. The head is pinned (a new push needs requeue). Every use goes to
-hz-note. It does not clear the pinned failure: the next first-attempt full main pass does, as before.
+hz-note. It does not clear the pinned failure: the next full main pass on a descendant lifts the hold, as before.
 NEVER ACQUIRED (unacquired.py): each tick also reruns the failed jobs of a red main run, or of a queued PR's CI run, whose
 every non-passing job beside the aggregate was never given a hosted runner and executed no step; at most twice per run.
+A run with a job queued without a runner past queue_infra_queued_minutes (45) is cancelled once first. Core and
+steuermaschine; never a release/* run; each step in the audit log and in `sm queue why`.
 Owner-delegated policy 11-07 MAIN-RERUN (research/main-red-policy-2026-11-07.md (iii)+(ii)), MERGES ONLY: `main-rerun
 [--dry-run]` (each tick runs it too) reruns the failed jobs of main's latest run once (`gh run rerun --failed`) when that
 run is attempt 1, completed red, and EVERY failing job except the aggregate matches by job name an entry of
@@ -86,6 +88,7 @@ from . import unacquired  # noqa: E402
 from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
 from . import held_main  # noqa: E402
+from . import main_red, overrides  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -213,6 +216,74 @@ def acquire_lock(block: bool = True):
     return handle
 
 
+TICK_LOCK = "tick-lock"  # second word of the lock file: the loop that holds it takes the tick lock around every tick
+
+
+def tick_lock_path() -> Path:
+    return statedir.path("queue.tick.lock")
+
+
+def announce_loop(handle: Any) -> None:
+    """Write this loop's pid into the lock file it holds. The loop keeps that lock for its whole life, so a command that
+    must not overlap a tick (`checkpoint`) could never run beside it; such a command takes the tick lock instead, and
+    only when the pid named here is alive: a loop of an older release wrote nothing and takes no tick lock."""
+    handle.seek(0)
+    handle.truncate()
+    handle.write(f"{os.getpid()} {TICK_LOCK}\n")
+    handle.flush()
+
+
+def loop_takes_tick_lock() -> bool:
+    try:
+        words = lock_path().read_text().split()
+        if len(words) != 2 or words[1] != TICK_LOCK or int(words[0]) <= 1:
+            return False
+        os.kill(int(words[0]), 0)  # signal 0: only asks whether the process exists
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def tick_lock() -> Any:
+    """Held by the loop around one tick, and by a command that needs the loop idle for as long as it works."""
+    tick_lock_path().parent.mkdir(parents=True, exist_ok=True)
+    with tick_lock_path().open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def locked_tick() -> None:
+    """One tick of the loop, under the tick lock: it waits while a command holds the loop idle."""
+    with tick_lock():
+        tick()
+
+
+def acquire_idle(wait: float) -> tuple[Any, str]:
+    """(handle, "") of a lock under which no tick runs, or (None, why). No loop: the loop lock itself, as ever. A running
+    loop that announced the tick lock: that lock, taken in the loop's next idle window, at most WAIT seconds from now."""
+    if (held := acquire_lock(block=False)) is not None:
+        return held, ""
+    if not loop_takes_tick_lock():
+        return None, ("the running loop takes no tick lock (an sm release before this command could wait, or a hand-run tick): "
+                      "let it finish, or run this again once the loop runs the installed release (sm mini loops)")
+    tick_lock_path().parent.mkdir(parents=True, exist_ok=True)
+    handle = tick_lock_path().open("a+")
+    deadline = time.monotonic() + max(0.0, wait)
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle, ""
+        except OSError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                return None, f"a tick of the loop ran for the whole {int(wait)} seconds; run it again, or raise --wait"
+            hzlib.sleep(1.0)
+
+
 def stuck_or_merged(item: dict, status: str, detail: str) -> None:
     update(item["key"], status=status, detail=detail)
     try:  # the item left the queue: its stall alarm no longer holds
@@ -283,7 +354,7 @@ def assess(item: dict, merge) -> str:
     status = info.get("mergeStateStatus")
     if status == "BEHIND" and repo != hzlib.CORE:  # never GitHub's update-branch: its merge commit subject is not ours (L3, 0.9.59)
         word = next((w for w, r in hzlib.queue_repos().items() if w and r.lower() == repo.lower()), repo)
-        reason = f"behind main: update it with `sm pr update {number}" + (f" --repo {word}" if word else "") + "`, then ship the new head"
+        reason = f"behind main: update it with `sm pr update {number}" + (f" --repo {word}" if word else "") + "`; it queues the new head again"
         if item.get("wait_reason") != reason:
             log(f"{item['key']}: {reason}")
             update(item["key"], wait_reason=reason, waiting_since=item.get("waiting_since") or int(time.time()))
@@ -296,24 +367,30 @@ def assess(item: dict, merge) -> str:
     return verdict
 
 
-def recheck_needs_work(items: list[dict], merge) -> None:
-    """A needs-work row whose pinned (guarded) head is unchanged goes back to queued once its checks are green: a gate
-    judged again at the same head (`sm ci merge-gate rejudge` after a reviewed Sonar closure; RCA 2026-11-13, #803) needs
-    no new review. Only rows marked for failing checks; a closed, draft, moved or still red PR stays as it is."""
+def recheck_needs_work(items: list[dict], merge, rerun: bool = False) -> None:
+    """A needs-work row whose pinned head is unchanged goes back to queued once its checks are green: a gate judged again
+    at the same head (`sm ci merge-gate rejudge` after a reviewed Sonar closure; RCA 2026-11-13, #803) needs no new review.
+    With RERUN (the live tick) also while the failed checks run again at that head and none is red: a rerun keeps the
+    entry with its flags (#1149, 2026-12-09, `--fixes-main`, had to be queued again after its CI was rerun). The train
+    reads only reviewed pins. Only rows marked for failing checks; a closed, draft, moved or still red PR stays as it is."""
     for item in items:
-        if item.get("status") != "needs work" or not item.get("reviewed_head") or not str(item.get("detail") or "").startswith("checks "):
+        pin = item.get("reviewed_head") or (item.get("guarded_head") if rerun else "")
+        if item.get("status") != "needs work" or not pin or not str(item.get("detail") or "").startswith("checks "):
             continue
         info = hzlib.ghj("pr", "view", item["pr"], "-R", item["repo"], "--json", "state,isDraft,headRefOid,statusCheckRollup", default={}) or {}
-        if info.get("state") != "OPEN" or info.get("isDraft") or info.get("headRefOid") != item["reviewed_head"]:
+        if info.get("state") != "OPEN" or info.get("isDraft") or info.get("headRefOid") != pin:
             continue
         advisory = hzlib.advisory_checks(item["repo"])
         rollup = [c for c in hzlib.latest_checks(info.get("statusCheckRollup", [])) if not hzlib.non_blocking(c.get("name"), advisory)]
-        if not rollup or not merge.settled(rollup) or any(c.get("conclusion") in merge.FAILED for c in rollup):
+        if not rollup or any(c.get("conclusion") in merge.FAILED for c in rollup):
+            continue
+        green = merge.settled(rollup)
+        if not green and not rerun:
             continue
         fields = {"status": "queued", "detail": "", "noted": None}
         update(item["key"], **fields)
         item.update(fields)
-        log(f"{item['key']}: requeued: checks green again at the pinned head {item['reviewed_head'][:8]}")
+        log(f"{item['key']}: requeued: checks " + ("green again" if green else "run again") + f" at the pinned head {pin[:8]}")
 
 
 def record_wait(item: dict, verdict: str, info: dict, rollup: list, advisory: object, now: float | None = None) -> None:
@@ -708,63 +785,98 @@ def full_pass(jobs: list[dict] | None, sha: str) -> bool:
 
 
 def later_main_passes() -> bool:
-    """Permit progress after a first-attempt full CI pass on a descendant commit; retain incident evidence."""
+    """Permit progress after a full CI pass on a descendant commit, on any attempt of a push run or of a dispatched full
+    run (a rerun counts); retain incident evidence. The latest completed run must be green, so a red main stays held."""
+    return not later_main_gap()
+
+
+def later_main_gap() -> str:
+    """'' when `later_main_passes` holds, else what is missing for the pinned failure to stop holding merges."""
     pinned = load().get("main_failure", {})
     if not pinned:
-        return False
+        return "no main failure is pinned"
     runs = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", ci_workflow(), "--branch", "main", "-L", "10", "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event")
     runs = hzlib.resolve_main_runs(runs, restoration_read=True)
     if not isinstance(runs, list) or not runs:
-        return False
+        return "main's CI runs cannot be read"
     observations = runs
     runs, lane_runs = main_lanes.split_runs(runs)
     if any(r.get("batch_unknown") for r in runs) or not all(valid_main_run(r) for r in [*runs, *lane_runs]):
-        return False
+        return "a main CI run is malformed or its batch is unknown"
     if main_lanes.is_macos_lane(pinned):  # a macOS-lane incident: only a first-attempt full lane pass at a descendant repairs it
-        return lane_repairs(pinned, [r for r in lane_runs if r["status"] == "completed"])
+        return "" if lane_repairs(pinned, [r for r in lane_runs if r["status"] == "completed"]) else (
+            "the pinned failure is a macOS-lane run: its newest completed lane run is not a first-attempt, all-green pass on a descendant")
     done = [r for r in runs if r["status"] == "completed"]
-    if not done or not runs or done[0]["conclusion"] != "success" or done[0]["headSha"] == pinned.get("headSha"):
-        return False
+    if not done or not runs:
+        return "no completed main CI run"
+    latest = f"main's latest completed CI run {done[0]['databaseId']} at {done[0]['headSha'][:8]}"
+    if done[0]["conclusion"] != "success":
+        return f"{latest} is {done[0]['conclusion']}, not success"
+    if done[0]["headSha"] == pinned.get("headSha"):
+        return f"{latest} is on the pinned commit, not a descendant"
     if done[0].get("event") == "schedule" and done[0].get("attempt") != 1:
         from . import main_restoration
 
-        return main_restoration.after_capacity_rerun(pinned, done[0], observations, attempt_jobs, compare_status)
-    if first_full_recovery(pinned, done[0], lane_runs):
-        return True
+        return "" if main_restoration.after_capacity_rerun(pinned, done[0], observations, attempt_jobs, compare_status) else (
+            f"{latest} is a rerun scheduled run without the capacity-rerun proof")
+    missing = full_recovery_gap(pinned, done[0], lane_runs)
+    if not missing:
+        return ""
     # CI intentionally skips the product matrix on documentation-only main pushes. The immediately
     # preceding commit still has to prove recovery; a different or unreadable history cannot cover it.
     for child, parent in zip(done, done[1:]):
         if not docs_recovery_edge(child, parent):
-            return False
+            break
         if first_full_recovery(pinned, parent, lane_runs):
             tip = done[0]["headSha"]
             ref = hzlib.ghj("api", f"repos/{hzlib.CORE}/git/ref/heads/main", default=None)
             if not isinstance(ref, dict) or ref.get("ref") != "refs/heads/main" or not isinstance(ref.get("object"), dict):
-                return False
+                break
             if ref["object"].get("type") != "commit" or ref["object"].get("sha") != tip:
-                return False
-            return docs_lane_proof(parent, done[0], lane_runs)
-    return False
+                break
+            if docs_lane_proof(parent, done[0], lane_runs):
+                return ""
+            break
+    return f"{latest} {missing}"
+
+
+FULL_EVENTS = ("push", "workflow_dispatch")  # a rerun counts for these: the run list names the attempt that is judged
 
 
 def first_full_recovery(pinned: dict, row: dict, lane_runs: list[dict]) -> bool:
+    """ROW is a full green main run strictly ahead of the pin: its first attempt, or the latest attempt of a push run
+    or of a dispatched full run (never the macOS lane, which `split_runs` keeps apart)."""
+    return not full_recovery_gap(pinned, row, lane_runs)
+
+
+def full_recovery_gap(pinned: dict[str, Any], row: dict[str, Any], lane_runs: list[dict[str, Any]]) -> str:
+    """'' when `first_full_recovery` holds for ROW, else the one thing that is missing (it continues "run N at SHA ...")."""
     if row["conclusion"] != "success" or row["headSha"] == pinned.get("headSha"):
-        return False
+        return "is not a green run on another commit than the pin"
     run = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{row['databaseId']}", default={}) or {}
-    if not isinstance(run, dict) or type(run.get("run_attempt")) is not int or run.get("run_attempt") != 1 or run.get("status") != "completed" or run.get("head_sha") != row["headSha"] or run.get("conclusion") != "success":
-        return False
-    jobs = attempt_jobs(row["databaseId"], 1)
+    if not isinstance(run, dict) or type(run.get("run_attempt")) is not int or run.get("status") != "completed" or run.get("head_sha") != row["headSha"] or run.get("conclusion") != "success":
+        return "cannot be read as a completed green run of that commit"
+    attempt = run["run_attempt"]
+    if attempt != 1 and not (attempt > 1 and row.get("event") in FULL_EVENTS and row.get("attempt") == attempt):
+        # a rerun counts only as the latest attempt of a push or dispatched run, the one the run list names
+        return f"passed on attempt {attempt} of a {row.get('event') or 'run of unknown event'}: only the latest attempt of a push or dispatched full run counts"
+    jobs = attempt_jobs(row["databaseId"], attempt)
     if not full_pass(jobs, row["headSha"]):
-        return False
-    if main_lanes.is_split_push(jobs) and not main_lanes.macos_proof(row["headSha"], lane_runs, compare_status):
-        return False
-    return compare_status(pinned.get("headSha"), row["headSha"]) == "ahead"
+        return "is not a full pass: a job is not green, or the aggregate or a Test cell of Core's release policy at that commit is missing"
+    if main_lanes.is_split_push(jobs):
+        if not main_lanes.macos_proof(row["headSha"], lane_runs, compare_status):
+            return "proves Linux only: no green macOS-lane run at that commit or a descendant"
+    elif any(r["status"] == "completed" and r["databaseId"] > row["databaseId"] and r.get("conclusion") != "success" for r in lane_runs):
+        return "is followed by a newer macOS-lane run that is not green"
+    if compare_status(pinned.get("headSha"), row["headSha"]) != "ahead":
+        return f"is not a descendant of the pinned commit {str(pinned.get('headSha'))[:8]}"
+    return ""
 
 
 def docs_recovery_edge(child: dict, parent: dict) -> bool:
     from . import docs_recovery
 
-    if not docs_recovery.first_push(child) or not docs_recovery.first_push(parent) or child["databaseId"] <= parent["databaseId"]:
+    if not docs_recovery.green_push(child) or not docs_recovery.green_push(parent) or child["databaseId"] <= parent["databaseId"]:
         return False
     sha = child["headSha"]
     policy = reviewed_policy(sha)
@@ -936,6 +1048,7 @@ def main_rerun_plan() -> tuple[str, str, dict]:
 
 
 FOCUSED_JOB = "Focused tests"  # Core's focused jobs (`Focused tests (python)`, ...) accept run attempt 1 only (CandidateError)
+FOCUSED_NEEDS = "Changed paths"  # the job Core's focused jobs need; the release policy does not name it
 
 
 FLAKY_ROUTE = ("a rerun restores merges only, never the first attempt a release needs; route: a fix PR for the flake "
@@ -989,9 +1102,12 @@ def record_flaky_main(now: float) -> None:
 
 
 def rerun_refusing_jobs(jobs: list[dict], beads: dict) -> list[str]:
-    """The focused jobs a `rerun --failed` of this attempt would start again: every focused job that did not pass. Core refuses
-    them on attempt 2, so the rerun cannot pass (bead 4yen)."""
-    return [j["name"] for j in jobs if str(j.get("name", "")).startswith(FOCUSED_JOB) and j.get("conclusion") not in GREEN_JOB]
+    """The focused jobs a `rerun --failed` of this attempt would start again: every focused job that did not pass, and every
+    skipped one whose needed job did not succeed (GitHub reruns the dependents too). Core refuses them on attempt 2, so
+    the rerun cannot pass (bead 4yen)."""
+    blocked = any(j.get("name") == FOCUSED_NEEDS and j.get("conclusion") != "success" for j in jobs)
+    return [j["name"] for j in jobs if str(j.get("name", "")).startswith(FOCUSED_JOB)
+            and (j.get("conclusion") not in GREEN_JOB or (blocked and j.get("conclusion") == "skipped"))]
 
 
 def main_rerun(dry_run: bool = False) -> int:
@@ -1109,11 +1225,22 @@ def freeze_holder() -> str:
     if rel.get("version") and not rel.get("finished"):
         stage = ("acceptance run " + str(rel["acceptance_run_id"]) if rel.get("acceptance_run_id")
                  else "compose done" if rel.get("compose") else "PyPI done" if rel.get("pypi") else "before PyPI")
-        parts.append(f"sm release resume {rel['version']} unfinished ({stage}); it lifts the freeze itself when acceptance completes")
+        parts.append(f"sm release resume {rel['version']} unfinished ({stage}); it lifts the freeze itself when acceptance completes"
+                     + (f" (stopped before its release PR? sm release resume {rel['version']} --pause lifts it)" if stage == "before PyPI" else ""))
     return "; ".join(parts) or "no freeze file found (fails closed on unreadable state)"
 
 
+def pin_text() -> str:
+    """Which pinned failure holds main, for hold messages; '' without a pin."""
+    pinned = load().get("main_failure") or {}
+    if not pinned.get("databaseId"):
+        return ""
+    return f" [pinned failure: run {pinned['databaseId']} at {str(pinned.get('headSha'))[:8]}]"
+
+
 def block_detail(blocked: str) -> str:
+    if blocked == "main's latest run is not green":
+        return pin_text()
     if blocked == "merge freeze is on":
         return f" [{freeze_holder()}]" if hzlib.merge_frozen() else " [stale: the freeze is lifted now; the next tick re-gates]"
     return ""
@@ -1337,7 +1464,7 @@ def fix_forward_check(number: str, mapping: list[dict], reviewed: bool, guard_pa
                 continue
             other = (view.get("title") or "") + "\n" + (view.get("body") or "")
         if not (names_bead(other, bead) or re.search(rf"\bPR #{pr}\b", bead_text)):
-            problems.append(("refuse", f"#{pr} does not address {bead}: name the bead in the PR body or `sm beads tasks pr {bead.removeprefix('heinzel-management-')} {pr}`"))
+            problems.append(("refuse", f"#{pr} does not address {bead}: name the bead in the PR body or `sm work tasks pr {bead.removeprefix('heinzel-management-')} {pr}`"))
     if reason := release_active():
         problems.append(("hold", reason))
     return problems, facts
@@ -1683,6 +1810,10 @@ def tick(now: float | None = None) -> None:
     except Exception as error:
         log(f"main-rerun failed: {error!r}")
     unacquired.tick(SimpleNamespace(**globals()))  # before the arms: a run no runner ever took is not a failure of the code
+    try:  # a needs-work row whose checks run again (or are green) at its unchanged pinned head is queued again, flags kept
+        recheck_needs_work(load()["items"], hzlib.load("merge_train"), rerun=True)
+    except Exception as error:  # noqa: BLE001 - a re-check must not stop merges
+        log(f"needs-work re-check failed: {error!r}")
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
@@ -1780,7 +1911,9 @@ def train_tick(now: float | None = None) -> None:
             head_guard["immediate_merge"] = True
             head_guard["pre_merge_guard"] = lambda item=item: authorization_current(item)
         if item.get("reviewed_progress_main"):
-            head_guard["pre_merge_guard"] = lambda item=item: progress_anchor_unchanged(item.get("progress_anchor"))
+            authorized = head_guard.get("pre_merge_guard")  # an operator guard authorization on the lane's head holds too
+            head_guard["pre_merge_guard"] = lambda item=item, authorized=authorized: (
+                progress_anchor_unchanged(item.get("progress_anchor")) and (authorized is None or authorized()))
         plan_refusal: list[str] = []
         if item["repo"] == hzlib.CORE:  # the merge rule: checks green on the pinned head, main an ancestor of it, a verdict for protected paths
             head_guard["pre_merge_guard"] = plan_guard(item, head_guard.get("pre_merge_guard"), plan_refusal)
@@ -1822,7 +1955,7 @@ def train_tick(now: float | None = None) -> None:
                 update(fix_forward_runs={**runs, str(item["fix_forward_run"]): item["key"]})
                 hzlib.note(f"sm queue: fix-forward #{item['key']} merged at {item['reviewed_head'][:8]} while main run {item['fix_forward_run']} is red; "
                            + "mapping " + ", ".join(f"{m['job']}={m['bead']}@#{m['pr']}" for m in item.get("fix_forward_map", []))
-                           + "; pin clears only on the next first-attempt full main pass")
+                           + "; pin clears only at this fix's green main run; a full main pass on a descendant lifts the hold")
             if item["repo"] == hzlib.CORE:
                 if kind := reviewed_exception(item):
                     hzlib.note(f"sm queue: {kind} #{item['key']} merged (not a main fix); failed batch and release holds retained")
@@ -2065,15 +2198,24 @@ def pr_head(repo: str, number: str) -> str:
     return head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else ""
 
 
-def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool) -> str:
+def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool,
+                          lane_head: str = "", authorized: bool = False) -> str:
     """Why `--expected-head` cannot be used here, one cause per answer ("" when it can). With --reviewed it needs
-    --reviewed-head naming the same SHA: the review and the operator pin then bind one head."""
+    --reviewed-head naming the same SHA: the review and the operator pin then bind one head. With --fixes-main or a
+    main-failure lane it is only the pin of an operator guard authorization, and names the lane's own head (LANE_HEAD)."""
     if not re.fullmatch(r"[0-9a-f]{40}", checked_head):
-        return "needs the full 40-character head SHA"
+        return "needs the head SHA: the full 40 characters, or at least 7 of one PR's head"
     if len(args.pr) != 1:
         return "takes exactly one PR"
     if other_lane or getattr(args, "fixes_main", False):
-        return "is for a normal PR, not with --fix-forward, --fixes-main or a main-failure lane"
+        if getattr(args, "fix_forward", False) or getattr(args, "fix_for", None) or getattr(args, "dry_run", False):
+            return "is for a normal PR, not with --fix-forward"
+        if not authorized:
+            return ("with --fixes-main or a main-failure lane is only the pin of --authorize-guard REASON: add it, or drop "
+                    "--expected-head (the lane's own head option pins the PR)")
+        if lane_head and lane_head != checked_head:
+            return "with a main-failure lane or --reviewed-head must name the same full SHA as the lane's head"
+        normal_head = normal_head or lane_head or None
     if (reviewed or normal_head) and normal_head != checked_head:
         return "with --reviewed needs --reviewed-head naming the same full SHA"
     repo = hzlib.split_key(args.pr[0])[0]
@@ -2089,9 +2231,57 @@ def pr_open_state(repo: str, number: str) -> str:
     return state.upper() if isinstance(state, str) else ""
 
 
+
+HEAD_SETTLE_STEP = 5
+SHORT_SHA = re.compile(r"[0-9a-f]{7,39}")
+
+
+def resolve_short_head(words: Any, prefix: str) -> tuple[str, str]:
+    """(full head, "") when PREFIX is an exact prefix of the PR's current head and of no other commit of the PR, else
+    ("", why). Waits up to HEAD_SETTLE_SECONDS while GitHub has not yet shown a just pushed head."""
+    repo, number, _ = hzlib.split_key(words)
+    deadline = time.time() + hzlib.HEAD_SETTLE_SECONDS
+    while True:
+        info = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "headRefOid,commits", default={}) or {}
+        info = info if isinstance(info, dict) else {}
+        head = str(info.get("headRefOid") or "")
+        oids = {str(c.get("oid") or "") for c in (info.get("commits") or []) if isinstance(c, dict)}
+        matches = {oid for oid in oids | {head} if oid and oid.startswith(prefix)}
+        if len(matches) > 1:
+            return "", f"{prefix} is ambiguous: it starts {len(matches)} commits of the PR; give more characters or the full SHA"
+        if matches == {head} and re.fullmatch(r"[0-9a-f]{40}", head):
+            return head, ""
+        if time.time() >= deadline:
+            shown = f"the PR head is {head[:12]}" if head else "the PR head is unreadable"
+            return "", f"{prefix} is not the head of the PR ({shown}); give the head SHA"
+        hzlib.sleep(HEAD_SETTLE_STEP)
+
+
+def settled_guard(repo: str, number: str, checked_head: str | None, authorization: Any) -> tuple[str, str, Any, str]:
+    """(head, operator base, findings, shown) of one guard read on a head that did not move during the read and, with
+    CHECKED_HEAD, is that head. Right after a push GitHub may report the old head for a while: read again for up to
+    HEAD_SETTLE_SECONDS (bounded), then hand the last read to the caller, which refuses it."""
+    deadline = time.time() + hzlib.HEAD_SETTLE_SECONDS
+    while True:
+        head = pr_head(repo, number)
+        base = guard_base(repo, number) if authorization else ""
+        found, shown = guard_findings(repo, number)
+        steady = bool(head) and pr_head(repo, number) == head
+        if (steady and (not checked_head or checked_head == head)) or time.time() >= deadline:
+            return head if steady else "", base, found, shown
+        hzlib.sleep(HEAD_SETTLE_STEP)
+
+
 def add(args) -> int:
     """Queue the PRs. A PR whose diff weakens a check (hz-diff-guard) is refused unless `--reviewed "reason"` is given, which
     queues it and notes the reason. Returns 1 when any PR was refused."""
+    short = getattr(args, "expected_head", None)
+    if short and SHORT_SHA.fullmatch(short) and len(args.pr) == 1:
+        full, why = resolve_short_head(args.pr[0], short)
+        if why:
+            print(f"refused: --expected-head {why}", file=sys.stderr)
+            return 1
+        args.expected_head = full
     after = [hzlib.split_key(a)[2] for a in args.after]
     reviewed = (getattr(args, "reviewed", None) or "").strip()
     diagnostics = (getattr(args, "diagnostics_main", None) or "").strip()
@@ -2121,10 +2311,26 @@ def add(args) -> int:
     fix_forward = getattr(args, "fix_forward", False) or getattr(args, "fix_for", None) or getattr(args, "dry_run", False)
     checked_head = getattr(args, "expected_head", None)
     authorization = getattr(args, "authorize_guard", None)
-    if authorization is not None and (not authorization.strip() or not checked_head):
-        print("refused: --authorize-guard requires an operator reason and --expected-head", file=sys.stderr)
+    # A main-failure lane and --fixes-main --reviewed-head pin the PR themselves: an operator guard authorization binds that same head.
+    lane_head = next(((getattr(args, head_option.replace("-", "_"), None) or "").strip() for _, head_option, purpose in purposes if purpose), "")
+    lane_pin = lane_head or ((normal_head or "") if getattr(args, "fixes_main", False) else "")
+    if authorization is not None and not fix_forward and not checked_head and re.fullmatch(r"[0-9a-f]{40}", lane_pin):
+        checked_head = lane_pin
+    if authorization is not None and (not authorization.strip() or not checked_head or fix_forward):
+        print("refused: --authorize-guard requires an operator reason and a pinned head: --expected-head SHA, or the head of a "
+              "main-failure lane (--progress-head, --diagnostic-head, --safety-head, --mitigation-head) or of --fixes-main "
+              "--reviewed-head; not with --fix-forward", file=sys.stderr)
         return 1
-    if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes))):
+    gate_override = getattr(args, "override", None)
+    if gate_override is not None or getattr(args, "reason", None) is not None:
+        why = overrides.problem(overrides.QUEUE, gate_override, getattr(args, "reason", None))
+        if not why and (len(args.pr) != 1 or fix_forward or not re.fullmatch(r"[0-9a-f]{40}", checked_head or "")):
+            why = "--override needs exactly one PR and its exact head: --expected-head SHA; not with --fix-forward"
+        if why:
+            print(f"refused: {why}", file=sys.stderr)
+            return 1
+    if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes),
+                                                                  lane_pin, authorization is not None)):
         print(f"refused: --expected-head {why}", file=sys.stderr)
         return 1
     if normal_head is not None and (
@@ -2157,22 +2363,24 @@ def add(args) -> int:
             print(f"refused {key}: the PR is {state.lower()}, nothing queued" + (f"; did you mean {' or '.join(others)}?" if others else ""), file=sys.stderr)
             refused += 1
             continue
-        guarded_head = pr_head(repo, number)  # the guard's verdict is bound to this head: the merge refuses any other
-        operator_base = guard_base(repo, number) if authorization else ""
-        found, shown = guard_findings(repo, number)
+        # the guard's verdict is bound to this head (the merge refuses any other); a just pushed head may need a moment to show
+        guarded_head, operator_base, found, shown = settled_guard(repo, number, checked_head, authorization)
         if authorization and (not operator_base or guard_base(repo, number) != operator_base or found is None):
             print(f"refused {key}: operator authorization requires a readable diff and an unchanged base", file=sys.stderr)
             refused += 1
             continue
-        if not guarded_head or pr_head(repo, number) != guarded_head or (checked_head and checked_head != guarded_head):
-            print(f"refused {key}: the PR head is unreadable or moved while the diff guard read it; ship it again", file=sys.stderr)
+        if not guarded_head or (checked_head and checked_head != guarded_head):  # settled_guard read it twice: unmoved
+            print(f"refused {key}: the PR head is unreadable or moved while the diff guard read it (read again for "
+                  f"{hzlib.HEAD_SETTLE_SECONDS} s); ship it again", file=sys.stderr)
             refused += 1
             continue
         if found is None or found:
             print(shown, file=sys.stderr)
             reviewed_recovery = reviewed and expected_head and (purpose or getattr(args, "fixes_main", False))
             if not hzlib.requires_independent_review(repo) and (found is None or not (authorization or reviewed_recovery)):
-                print(f"refused {key}: read and resolve the findings or use --authorize-guard REASON with --expected-head SHA for a readable diff", file=sys.stderr)
+                words = number if repo == hzlib.CORE else key.replace("#", "")
+                print(f"refused {key}: read and resolve the findings, or the operator authorizes them (a readable diff): "
+                      f'sm queue add {words} --expected-head {guarded_head} --authorize-guard "REASON"', file=sys.stderr)
                 refused += 1
                 continue
             if not reviewed and not authorization:
@@ -2215,7 +2423,42 @@ def add(args) -> int:
             findings = sorted({f[2] for f in found})
             queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings}
             hzlib.note(f"sm queue: {key} at {checked_head}; operator authorized (diff guard findings: {', '.join(findings) or 'none'}): {authorization.strip()}")
-        print(f"queued {key}" + (f" after {', '.join(after)}" if after else ""))
+        main_facts: dict[str, Any] = {}
+        advice = None
+        if gate_override == main_red.GATE:
+            if why := main_red.publication_problem(repo, number):
+                print(f"refused {key}: --override {gate_override}: {why}; nothing queued", file=sys.stderr)
+                queued.pop()
+                refused += 1
+                continue
+            red = main_red_jobs()
+            if not red or not red.get("jobs"):
+                print(f"refused {key}: --override {gate_override}: main has no proven red run with failed jobs to override; nothing queued", file=sys.stderr)
+                queued.pop()
+                refused += 1
+                continue
+            main_facts = {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"])}
+            try:
+                advice = main_red.advise(SimpleNamespace(**globals()), queued[-1])
+            except Exception as error:  # noqa: BLE001 - the advice is evidence; an unreadable one is recorded as such
+                advice = main_red.Advice(False, [f"advice unreadable: {error!r}"])
+        if gate_override:
+            record = overrides.entry(overrides.QUEUE, gate_override, args.reason, repo=repo, pr=int(number), head=checked_head, **main_facts)
+            if advice is not None:
+                record["advice"] = {"fits": advice.fits, "line": advice.line(), **advice.evidence}
+            try:
+                overrides.audit(record)
+            except OSError:
+                print(f"refused {key}: --override {gate_override}: the audit log cannot be written; nothing queued", file=sys.stderr)
+                queued.pop()
+                refused += 1
+                continue
+            queued[-1]["override"] = record
+            hzlib.note(f"sm queue: {key} at {checked_head}; operator override of {gate_override}: {args.reason.strip()}")
+            if advice is not None and not advice.fits:
+                print(f"warning {key}: --override {gate_override} against the advice: {advice.line()}", file=sys.stderr)
+        print(f"queued {key}" + (f" after {', '.join(after)}" if after else "")
+              + (f"; OVERRIDE {gate_override} by the operator at {checked_head}" if gate_override else ""))
     if queued:
         with state_lock():
             data = load()  # a remote diff/head read may overlap a tick that pins a main failure
@@ -2360,7 +2603,7 @@ def why() -> int:
         print(f"main run {r.get('databaseId')} {str(r.get('headSha'))[:8]} attempt {r.get('attempt')} {r.get('status')} {r.get('conclusion') or ''}")
     if pinned := data.get("main_failure"):
         print(f"pinned failure: run {pinned.get('databaseId')} at {str(pinned.get('headSha'))[:8]}; "
-              f"later first-attempt full main pass restores progress: {'yes' if later_main_passes() else 'no'}")
+              f"later full main pass on a descendant restores progress: {'no: ' + missing if (missing := later_main_gap()) else 'yes'}")
     restored = rerun_restoration()
     print("restored-by-rerun (merges only): " + (f"yes, run {restored['run']} attempt 2 green, KNOWN: {', '.join(restored['beads'])}" if restored else "no"))
     kind, text, _ = main_rerun_plan()
@@ -2368,11 +2611,21 @@ def why() -> int:
     flaky = flaky_red_main()
     if flaky:
         print(flaky_text(flaky))
+    for line in unacquired.why_lines(SimpleNamespace(**globals())):
+        print(line)
     if data.get("blocked"):
         print(f"last tick waiting: {data['blocked']}")
     stalls = item_waits(data["items"], time.time())
     for line in stalls:
         print(line)
+    for item in data["items"]:  # the operator's recorded overrides, and the main-red advice of a PR only a red main holds
+        if item.get("status") == "queued":
+            try:
+                lines = main_red.why_lines(SimpleNamespace(**globals()), item)
+            except Exception as error:  # noqa: BLE001 - the diagnosis goes on without the advice
+                lines = [f"item {item['key']}: advice: no override: evidence unreadable ({error!r})"]
+            for line in lines:
+                print(line)
     stale = [(i["key"], i["detail"]) for i in data["items"]
              if i.get("status") == "needs work" and str(i.get("detail", "")).startswith(main_plan.PREFIX)]
     for item in data["items"]:  # bead q9kh: a queued core PR whose merge would land a tree without a plan
@@ -2420,10 +2673,13 @@ def _main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("add")
     p.add_argument("--after", action="append", default=[])
-    p.add_argument("--bead", default="", help="the bead this PR closes; on merge the queue records pr + merge_sha and runs sm beads stamp")
+    p.add_argument("--bead", default="", help="the bead this PR closes; on merge the queue records pr + merge_sha and runs sm work stamp")
     p.add_argument("--reviewed", metavar="REASON", help="queue a PR the diff guard flagged; the reason goes to sm note")
-    p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the expected head; does not waive CI")
-    p.add_argument("--expected-head", metavar="SHA", help="pin one normal PR at its checked head")
+    p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the pinned head (--expected-head or a lane's head); does not waive CI")
+    p.add_argument("--expected-head", metavar="SHA", help="pin one PR at its checked head (full SHA, or 7+ leading characters of its head)")
+    p.add_argument("--override", metavar="GATE", help="operator: this one PR skips the named gate (merge-freeze, main-red) at --expected-head; needs --reason; "
+                   "recorded in the queue entry and the audit log; CI and the merge rule still hold")
+    p.add_argument("--reason", metavar="TEXT", help="the written reason of --override")
     p.add_argument("--reviewed-head", metavar="SHA", help="pin one normal PR (any repository) to its reviewed full SHA; requires --reviewed")
     kind = p.add_mutually_exclusive_group()
     kind.add_argument("--fixes-main", action="store_true", help="the PR that makes a red main green: it may merge while main is red, alone")
@@ -2447,6 +2703,7 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--run", type=int, required=True)
     p.add_argument("--core-repo", type=Path, required=True)
     p.add_argument("--apply", action="store_true", help="record evidence identities after verification; each gate revalidates them")
+    p.add_argument("--wait", type=float, default=480.0, help="seconds to wait for the loop's next idle window")
     p = sub.add_parser("list")
     p.add_argument("--active", action="store_true", help="hide merged and needs-work rows (stale history); prints how many were hidden")
     sub.add_parser("why", help="read-only one-call diagnosis of why the queue is not merging")
@@ -2464,9 +2721,9 @@ def _main(argv: list[str]) -> int:
     elif args.cmd == "main-rerun":
         return main_rerun(dry_run=args.dry_run)
     elif args.cmd == "checkpoint":
-        held = acquire_lock(block=False)
+        held, busy = acquire_idle(args.wait)
         if held is None:
-            print("sm queue: checkpoint requires the idle queue lock", file=sys.stderr)
+            print(f"sm queue: checkpoint requires the idle queue lock: {busy}", file=sys.stderr)
             return 1
         try:
             proof = main_checkpoint.establish(state_path(), load().get("main_failure", {}),
@@ -2492,6 +2749,7 @@ def _main(argv: list[str]) -> int:
         if held is None:
             print("sm queue: cannot acquire queue lock", file=sys.stderr)
             return 1
+        announce_loop(held)
         log(f"sm daemon queue started, pid {os.getpid()}")
         started = tools_changed_at()
         while True:
@@ -2500,7 +2758,7 @@ def _main(argv: list[str]) -> int:
             tick_started = time.monotonic()
             log("tick started")
             try:
-                tick()
+                locked_tick()
             except Exception as error:  # a bad tick must not end the loop
                 log(f"tick failed: {error!r}")
             finally:

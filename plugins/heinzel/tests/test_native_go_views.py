@@ -133,8 +133,8 @@ def test_next_ranks_main_red_queue_asks_and_paused_work_and_writes_no_claim(tmp_
     lines = out.stdout.splitlines()
     assert lines[0] == "main CI: newest finished run ffffffff failure; full-candidate evidence: unknown"
     assert lines[2] == "known bugs open: 2 (issues labelled bug), 1 section 4 row(s) naming a bug"
-    assert lines[3] == "1. [main-red-ffffffff] main RED at ffffffff, run 9 (failure); no PR claims it; sm ci main shows the evidence"
-    assert lines[4].startswith("   do: sm beads brief fix-main-ffffffff fix/main-ffffffff --task 'Make main green again.")
+    assert lines[3] == "1. [main-red-ffffffff] main RED at ffffffff, run 9 (failure); no PR claims it; sm why main shows the evidence"
+    assert lines[4].startswith("   do: sm work brief fix-main-ffffffff fix/main-ffffffff --task 'Make main green again.")
     assert any("ask, 40 min, no PR: make the logo bigger" in line for line in lines)
     assert any("paused or waiting for a slot: release notes page" in line for line in lines)
     assert any(line.startswith("1. [queue-812] queue: 812 needs work, no owner: web-2 red") for line in lines) is False  # rank 3, after the asks
@@ -239,7 +239,7 @@ def test_wait_reports_the_same_hold_scope_as_the_merge_gate(tmp_path, monkeypatc
     if scope == "incident":
         (state / "merge-freeze").touch()
     monkeypatch.setattr(hzlib.statedir, "path", lambda name: state / name)
-    assert auto_arm.freeze_without_candidate(f"{hzlib.OWNER}/steuermaschine")
+    assert auto_arm.freeze_without_candidate(f"{hzlib.OWNER}/heinzel-plugins")
     assert probes.FREEZE_STATUS[scope] in view(tmp_path, scripted(), "wait").stdout.splitlines()[0]
 
 
@@ -253,7 +253,7 @@ def test_tick_lists_anomalies_and_never_cancels(tmp_path):
     out = view(tmp_path, commands, "tick")
     lines = out.stdout.splitlines()
     assert lines[0].startswith("RULES: run `sm` first")
-    assert "MAIN RED ffffffff run 9 failure: sm ci main, then sm ci why 9" in lines
+    assert "MAIN RED ffffffff run 9 failure: sm why main, then sm ci why 9" in lines
     assert "#1 FAIL web-2 (t): sm ci why 1" in lines and "DEFERRED CI 1: #5 (cancelled checks; sm ci triage prs)" in lines
     assert "#2 green, not queued (CLEAN): sm head merge-ready 2 or sm queue add 2" in lines
     assert "PR CI runs in flight 5/5: hold new pushes" in lines and any(line.startswith("MAIN CI STARVED: queued 30 min") for line in lines)

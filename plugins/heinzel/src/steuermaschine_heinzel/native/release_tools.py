@@ -70,15 +70,28 @@ def main_sha(gh: Gh, repo: str) -> str:
     return value
 
 
-def find_run(gh: Gh, repo: str, sha: str, since: float, clock: Any, seconds: float = FIND_SECONDS, workflow: str = WORKFLOW) -> str:
-    """The one dispatch run of `workflow` on main for `sha` created at or after `since` (epoch seconds)."""
+def settled_main_sha(gh: Gh, repo: str) -> str:
+    """Main's head as two reads in a row give it (bounded), so a main that is moving is not dispatched on its old head."""
+    sha = main_sha(gh, repo)
+    for _ in range(2):
+        again = main_sha(gh, repo)
+        if again == sha:
+            break
+        sha = again
+    return sha
+
+
+def find_run(gh: Gh, repo: str, sha: str, since: float, clock: Any, seconds: float = FIND_SECONDS, workflow: str = WORKFLOW,
+             also: str = "") -> str:
+    """The one dispatch run of `workflow` on main for `sha` (or `also`, the head main moved to around the dispatch)
+    created at or after `since` (epoch seconds)."""
     waited = 0.0
     while True:
         runs, why = gh.try_json(["run", "list", "-R", repo, "--workflow", workflow, "--branch", "main", "--event", "workflow_dispatch",
                                  "--limit", "20", "--json", "databaseId,headSha,createdAt,status,conclusion"])
         if not isinstance(runs, list):
             raise Stop(f"cannot list the runs of {workflow}: {why}")
-        ours = [r for r in runs if r.get("headSha") == sha and _epoch(str(r.get("createdAt") or "")) >= since - 5]
+        ours = [r for r in runs if r.get("headSha") in (sha, also or sha) and _epoch(str(r.get("createdAt") or "")) >= since - 5]
         if len(ours) > 1:
             raise Stop(f"{len(ours)} runs of {workflow} on {sha[:12]} since the dispatch: which is ours is not known; "
                        f"verify one with --run ID")
@@ -155,12 +168,18 @@ def release(rt: Any, version: str, live: bool, run_id: str, timeout_minutes: flo
     if run_id or receipt.get("run_id"):  # follow the recorded (or given) run; never a second dispatch
         out.run_id = run_id or str(receipt["run_id"])
     else:
-        out.sha = main_sha(gh, repo)
+        out.sha = settled_main_sha(gh, repo)
         since = clock.now()
         done = commands.run(["gh", *out.dispatch], timeout=60)
         if done.rc != 0:
             raise Stop(f"dispatching {WORKFLOW} failed: {done.err.strip()[:200]}")
-        out.run_id = find_run(gh, repo, out.sha, since, clock)
+        after = main_sha(gh, repo)  # main may have moved around the dispatch: GitHub took one of these two heads
+        out.run_id = find_run(gh, repo, out.sha, since, clock, also=after)
+        if after != out.sha:
+            built, why = gh.try_json(["run", "view", out.run_id, "-R", repo, "--json", "headSha"])
+            if not isinstance(built, dict) or built.get("headSha") not in (out.sha, after):
+                raise Stop(f"cannot read which head run {out.run_id} builds ({why or 'no SHA'}): verify it with --run {out.run_id}")
+            out.sha = str(built["headSha"])
         store.save(RECEIPT, version, {"version": version, "sha": out.sha, "run_id": out.run_id, "at": since})
     run = wait_run(gh, repo, out.run_id, clock, timeout_minutes * 60)
     if run.get("headBranch") not in (None, "main") or run.get("event") not in (None, "workflow_dispatch"):

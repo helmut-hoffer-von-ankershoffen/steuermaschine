@@ -7,7 +7,8 @@ missing verdict stops the PR with its reason. Nothing weakens a rule: the queue 
 merge freeze and the queue hold, and the repository's ruleset still decides at the merge.
 
 A repository the queue knows (Core, plugins, acme) gets a queue entry; another one (this tool's own) is squash-merged by
-`gh pr merge --match-head-commit`, unless a freeze or hold is on. The direct request pins the head only. Branch rules,
+`gh pr merge --match-head-commit`, unless a queue hold is on (a Core merge freeze does not hold the tools' own
+repositories, owner 2026-12-08). The direct request pins the head only. Branch rules,
 base, optional checks and holds are observed locally and can change before the request. GitHub enforces its rules
 when merging. For queued PRs, GitHub can merge after a later auto-merge arm under its own required checks.
 """
@@ -190,6 +191,16 @@ def queue_words(repo: str, number: int, owner: str) -> list[str] | None:
     return None
 
 
+def clearing(hzlib: Any, repo: str, number: int, head: str, reasons: list[str]) -> str:
+    """What clears a diff guard flag in a repository without the review rule: the operator's queue entry for exactly this
+    head, nothing else (a review verdict is not read there). Without it the line repeated every tick and named no way
+    out (steuermaschine #138, #139, 2026-12-08)."""
+    word = next((w for w, r in hzlib.queue_repos().items() if r.lower() == repo.lower() and w not in ("", "core")), "")
+    if (not word and repo.lower() != hzlib.CORE.lower()) or not all(reason.startswith("diff guard: ") for reason in reasons):
+        return ""  # an unreadable diff or a CI finding is not a flag an authorization clears
+    return f'; only the operator clears it: sm queue add {(word + " ") if word else ""}{number} --expected-head {head} --authorize-guard "REASON"'
+
+
 def review_gate(verdict: str, reasons: list[str]) -> str:
     """"" when the review rule is met, else why not."""
     if not reasons:
@@ -296,7 +307,7 @@ def handle(rt: Any, w: Any, module: Any, owner: str, pr: prtable.PrRow, mode: tu
     needs_reviewer = hzlib.requires_independent_review(full)
     reasons = auto_review.needs_review(full, pr.number, base, head, list(data.get("files") or []), errors_only=not needs_reviewer)
     if not needs_reviewer and reasons:
-        return row("waiting", "; ".join(reasons))
+        return row("waiting", "; ".join(reasons) + clearing(module.hzlib, full, pr.number, head, reasons))
     verdict = ""
     if needs_reviewer and reasons:
         messages = [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in data.get("commits") or []]

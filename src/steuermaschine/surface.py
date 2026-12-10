@@ -289,6 +289,16 @@ def apply(root: Any, items: Iterable[Any], writes: dict[str, bool], fail: Callab
     install_resolver(root, renames, prog)
 
 
+def leading_format(args: list[str]) -> tuple[list[str], list[str]]:
+    """(the `--format VALUE` / `--format=VALUE` words at the start of ARGS, the rest)."""
+    lead: list[str] = []
+    rest = list(args)
+    while rest and ((rest[0] == "--format" and len(rest) > 1) or rest[0].startswith("--format=")):
+        take = 1 if "=" in rest[0] else 2
+        lead, rest = lead + rest[:take], rest[take:]
+    return lead, rest
+
+
 def route(group: Any, default: Default) -> None:
     parse = group.parse_args
     group.no_args_is_help, group.sm_default = False, default.target
@@ -296,11 +306,12 @@ def route(group: Any, default: Default) -> None:
         group.subcommand_metavar = default.metavar
 
     def parse_args(ctx: Any, args: list[str]) -> list[str]:
+        lead, args = leading_format(args)  # `sm release --format json`: the format goes to the command the words choose
         if not args and default.empty:
             args = default.empty.split()
         elif args and args[0] not in group.commands and not args[0].startswith("-"):
             args = [default.target, *args]
-        return parse(ctx, args)  # type: ignore[no-any-return]
+        return parse(ctx, [*args, *lead] if lead and args else lead + args)  # type: ignore[no-any-return]
 
     group.parse_args = parse_args
 

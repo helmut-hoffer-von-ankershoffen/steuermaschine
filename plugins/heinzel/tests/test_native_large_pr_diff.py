@@ -11,6 +11,9 @@ REPO = guard.hzlib.CORE
 LIMIT = "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300).\nPullRequest.diff too_large\n"
 
 
+remote = []
+
+
 @pytest.fixture
 def exact_diff(tmp_path, monkeypatch):
     def git(*args):
@@ -45,6 +48,7 @@ def exact_diff(tmp_path, monkeypatch):
     replies = [copy.deepcopy(pr), copy.deepcopy(pr)]
     comparison = {"base_commit": {"sha": base}, "merge_base_commit": {"sha": merge_base}}
     calls = []
+    remote.clear()
 
     def api(*args, **kwargs):
         calls.append(args)
@@ -59,6 +63,11 @@ def exact_diff(tmp_path, monkeypatch):
     def process(argv, **kwargs):
         if argv[:3] == ["gh", "pr", "diff"]:
             return subprocess.CompletedProcess(argv, 1, "", LIMIT)
+        if "fetch" in argv:  # no network: "origin" is whatever the test put into `remote`, else unreachable
+            assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+            if not remote:
+                return subprocess.CompletedProcess(argv, 128, "", "fatal: unable to access origin")
+            return run([str(remote[0]) if arg == "origin" else arg for arg in argv], **kwargs)
         assert kwargs["env"]["GIT_ATTR_NOSYSTEM"] == "1"
         return run(argv, **kwargs)
 
@@ -142,7 +151,7 @@ def test_oversize_diff_refuses_missing_or_untrusted_objects(exact_diff, mutation
 ])
 def test_other_gh_responses_do_not_try_the_local_fallback(monkeypatch, code, output, error, expected):
     monkeypatch.setattr(guard.edge, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, code, output, error))
-    monkeypatch.setattr(guard, "large_core_diff", lambda *args: pytest.fail("unexpected object fallback"))
+    monkeypatch.setattr(guard, "large_diff", lambda *args: pytest.fail("unexpected object fallback"))
     assert guard.diff_text(REPO, "997") == expected
 
 
@@ -151,5 +160,75 @@ def test_diff_transport_timeout_refuses_without_using_local_objects(monkeypatch)
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setattr(guard.edge, "run", timeout)
-    monkeypatch.setattr(guard, "large_core_diff", lambda *args: pytest.fail("unexpected object fallback"))
+    monkeypatch.setattr(guard, "large_diff", lambda *args: pytest.fail("unexpected object fallback"))
     assert guard.diff_text(REPO, "997") is None
+
+
+LINES = "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000) (url)\nPullRequest.diff too_large\n"
+
+
+@pytest.mark.parametrize("error", [LIMIT, LINES])
+def test_either_github_size_refusal_reads_the_local_objects(monkeypatch, error):
+    monkeypatch.setattr(guard.edge, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", error))
+    monkeypatch.setattr(guard, "large_diff", lambda repo, number: f"local {repo} {number}")
+    assert guard.diff_text(REPO, "997") == f"local {REPO} 997"
+
+
+def test_a_patch_beyond_the_line_limit_is_scanned_to_its_last_line(exact_diff, tmp_path, monkeypatch):
+    git, _, _, replies, comparison, _ = exact_diff
+    with (tmp_path / "zz_test_last.py").open("w") as file:
+        file.write("value = 1\n" * 25_000 + "@pytest.mark.skip\ndef test_last():\n    pass\n")
+    git("add", ".")
+    git("commit", "-qm", "large")
+    for reply in replies:
+        reply["head"]["sha"], reply["changed_files"] = git("rev-parse", "HEAD").strip(), 303
+
+    def api(*args, **kwargs):
+        return replies.pop(0) if args[1].endswith("/pulls/997") else comparison
+
+    monkeypatch.setattr(guard.hzlib, "ghj", api)
+    patch = guard.diff_text(REPO, "997")
+    assert patch is not None and len(patch.splitlines()) > 25_000
+    assert ("zz_test_last.py", 25_001, "skip") in [found[:3] for found in guard.scan(patch)]
+
+
+@pytest.fixture
+def elsewhere(exact_diff, tmp_path, tmp_path_factory, monkeypatch):
+    """The same PR in a repository without a configured clone: its objects are only on "origin"."""
+    _, base, head, replies, comparison, _ = exact_diff
+    other = guard.hzlib.PLUGINS
+    for reply in replies:
+        reply["base"]["repo"]["full_name"] = reply["head"]["repo"]["full_name"] = other
+
+    def api(*args, **kwargs):
+        if args == ("api", f"repos/{other}/pulls/997"):
+            return replies.pop(0)
+        assert args == ("api", f"repos/{other}/compare/{base}...{head}?per_page=1")
+        return comparison
+
+    monkeypatch.setattr(guard.hzlib, "ghj", api)
+    scratch = tmp_path_factory.mktemp("scratch")
+    monkeypatch.setattr(guard.tempfile, "tempdir", str(scratch))
+    return other, replies, scratch
+
+
+def test_missing_commits_are_fetched_by_their_exact_sha(elsewhere, tmp_path):
+    other, _, scratch = elsewhere
+    remote.append(tmp_path)
+    patch = guard.diff_text(other, "997")
+    assert patch is not None and "base-only.md" not in patch
+    assert [(path, kind) for path, _, kind, _ in guard.scan(patch)] == [("test_gate.py", "skip")]
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("failure", ["unreachable", "absent_sha", "head_moved"])
+def test_unfetchable_or_moved_commits_are_unreadable(elsewhere, tmp_path, failure):
+    other, replies, scratch = elsewhere
+    if failure != "unreachable":
+        remote.append(tmp_path)
+    if failure == "absent_sha":
+        replies[0]["head"]["sha"] = "e" * 40
+    if failure == "head_moved":
+        replies[-1]["head"]["sha"] = "e" * 40
+    assert guard.diff_text(other, "997") is None
+    assert list(scratch.iterdir()) == []

@@ -7,6 +7,7 @@ from ..go_lib import legacy
 from ..go_lib.probes import World
 from ..queue_lib import core_facts
 from ..release_lib import ios
+from ..release_lib.ios_acceptance import accepted_latest
 from . import rules
 
 
@@ -113,6 +114,24 @@ def collect(w: World, now: float) -> list[dict]:
         active = sum(1 for r in runs() if (r.get("headBranch") or "").startswith("release/v") and r.get("status") in rules.ACTIVE)
         return [rules.release_alarm(data, legacy.release_receipt_changed(w.state_dir), active, now)]
 
+    def testflight_missing() -> list[dict[str, str] | None]:
+        version, why = accepted_latest(w.gh, repo)  # the same fact the release follower acts on
+        if version is None:
+            if why.startswith("no readable"):
+                raise RuntimeError(why)
+            return []  # the Latest release is not accepted
+        own = ios.read_receipt(w.state_dir, version)
+        if own and (own.get("clean") is True or own.get("running")):
+            return []
+        if own and (ios.latest_receipt(w.state_dir) or {}).get("version") == version:
+            return []  # NOT-CLEAN: `ios:VERSION` says it already
+        release = gh(["api", f"repos/{repo}/releases/tags/v{version}"])
+        assets = release.get("assets") if isinstance(release, dict) else None
+        accepted_at = next((rules.stamp(a.get("updated_at")) for a in assets or [] if a.get("name") == "acceptance.json"), None)
+        if accepted_at is None:
+            raise RuntimeError(f"when v{version} was accepted is unreadable")
+        return [rules.ios_missing_alarm(version, accepted_at, now)]
+
     guarded("queue-stall", stalls)
     guarded("main-red", main_red)
     guarded("candidate", lambda: rules.candidate_alarms(runs(), jobs_of, now, dropped=dropped))
@@ -120,6 +139,7 @@ def collect(w: World, now: float) -> list[dict]:
     guarded("registry-slots", slots)
     guarded("release", release)
     guarded("ios", lambda: [rules.ios_alarm(ios.latest_receipt(w.state_dir), now, ios.STUCK_SECONDS)])
+    guarded("ios-missing", testflight_missing)
     return out
 
 

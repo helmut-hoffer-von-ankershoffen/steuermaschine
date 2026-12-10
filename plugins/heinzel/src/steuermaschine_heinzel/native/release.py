@@ -31,9 +31,9 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Busy
 
-from . import mini, release_ios, release_stages
+from . import mini, release_ios, release_stages, release_window
 from .go import world
-from .queue_lib import edge, hzlib
+from .queue_lib import edge, hzlib, overrides
 from .release_lib.binding import moved
 from .release_lib.names import translate
 from .release_lib.tag_plugin import TagRelease
@@ -193,7 +193,19 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "VERSION is X.Y.Z, `patch` (the unfinished release, else the next patch) or `migrate-legacy`.\n"
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
     "It also runs `sm release ios VERSION`: a TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish.\n"
-    "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut.\n"
+    "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut,\n"
+    "--withdraw.\n"
+    "--pause before the release PR also deletes the local-only release branch of the release checkout at its exact head.\n"
+    "--withdraw --reason R: takes back an unpublished, untagged release, also after its release PR opened and while the\n"
+    "candidate runs: comments R, cancels the candidate's runs, closes the PR, deletes the remote and local branch at the\n"
+    "recorded head, lifts the freeze, archives the receipt with R and closes the release window; a later resume cuts again\n"
+    "from main. Refuses when a tag, a GitHub release, a PyPI release or a merged release PR exists.\n"
+    "--override GATE --reason R (operator): skips one named gate in this call; written to the receipt (overrides) and to the\n"
+    "audit log overrides.jsonl of the state directory with the reason, the time and the exact version, PR, head, run and\n"
+    "attempt it applied to. The gates:\n" + overrides.help_lines(overrides.RELEASE) + "\n"
+    "It never skips publication integrity: tag and tree binding, signing, PyPI hash verification, acceptance.\n"
+    "A failed candidate is rerun by sm once (attempt 1 only); a resume never reruns again, and a resume whose checks are\n"
+    "still running only waits.\n"
     "--recut --reason R: for an unpublished, untagged candidate whose first attempt failed: verifies the PR head and the\n"
     "remote and local release branches equal the recorded head, comments R and closes the PR, deletes both branches at\n"
     "that head and cuts again from main's gated tip (the old PR's intro unless --intro). Refuses when anything differs\n"
@@ -212,12 +224,16 @@ def release_resume(
     refresh: bool = typer.Option(False, "--refresh", help="Tag-on-green-main only: after a refused candidate and its fix, cut the refresh commit at the same version."),
     recut: bool = typer.Option(False, "--recut", help="Drop the unpublished, untagged candidate whose first attempt failed (PR, remote and local branch verified at "
                                "its recorded head), then cut again from main's gated tip; needs --reason."),
-    pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns."),
+    withdraw: bool = typer.Option(False, "--withdraw", help="Take back an unpublished, untagged release, also after its release PR opened: PR closed, branches deleted at "
+                                  "the recorded head, freeze lifted, window closed; needs --reason."),
+    override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: skip one named gate in this call (first-attempt, waiver-attempt, settle-timeout), "
+                                        "recorded with --reason in the receipt and the audit log; never publication integrity."),
+    pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns, or the freeze a driver set before it stopped ahead of its release PR."),
     prepare_only: bool = typer.Option(False, "--prepare-only", help="Resume the paused hold and PR readiness only, then exit."),
     absorb: bool = typer.Option(False, "--absorb", help="Record that the next release absorbs this finished NOT ACCEPTED release; needs --reason."),
-    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release or --recut: the written reason."),
+    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release, --recut, --withdraw or --override: the written reason."),
     acceptance_ref: str | None = typer.Option(None, "--acceptance-ref", metavar="REF", help="An explicit corrected acceptance harness ref (main)."),
-    replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Preserve and replace this exact completed rejected acceptance attempt."),
+    replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Replace this exact rejected acceptance attempt (not under Core's hosted tail)."),
     replace_reason: str | None = typer.Option(None, "--replace-reason", help="Written infra-only reason; needed when the rejected run was rerun after its bound attempt."),
     waive_job: str | None = typer.Option(None, "--waive-job", metavar="JOB=BEAD", help="Owner waiver for one in-date KNOWN flaky candidate job; needs --owner-quote."),
     owner_quote: str | None = typer.Option(None, "--owner-quote", help="The owner's own words that authorize --waive-job."),
@@ -238,13 +254,14 @@ def release_resume(
         argv, action = ["--absorb", version], "absorb"
     else:
         argv = [version]
-        action = next((name for name, on in (("pause", pause), ("prepare-only", prepare_only), ("reject", reject_release), ("candidate-capacity", bool(candidate_capacity)),
+        action = next((name for name, on in (("withdraw", withdraw), ("pause", pause), ("prepare-only", prepare_only), ("reject", reject_release), ("candidate-capacity", bool(candidate_capacity)),
                                              ("migrate-legacy", version == "migrate-legacy")) if on), "resume")
     if reviewed_queue:
         argv.append("--reviewed-queue")
-    argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--recut", recut), ("--pause", pause),
+    argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--recut", recut),
+                                   ("--withdraw", withdraw), ("--pause", pause),
                                    ("--prepare-only", prepare_only), ("--reject-release", reject_release)) if on]
-    for flag, value in (("--intro", intro or None), ("--timeout", timeout), ("--wait-previous", wait_previous), ("--reason", reason), ("--acceptance-ref", acceptance_ref),
+    for flag, value in (("--intro", intro or None), ("--timeout", timeout), ("--wait-previous", wait_previous), ("--override", override), ("--reason", reason), ("--acceptance-ref", acceptance_ref),
                         ("--replace-acceptance-run", replace_acceptance_run), ("--replace-reason", replace_reason), ("--waive-job", waive_job), ("--owner-quote", owner_quote),
                         ("--use-candidate-composite", use_candidate_composite), ("--candidate-capacity", candidate_capacity), ("--candidate-run", candidate_run),
                         ("--expected-audit-sha256", expected_audit_sha256), ("--expected-receipt-sha256", expected_receipt_sha256),
@@ -265,8 +282,14 @@ def release_resume(
         if exact and not receipt_of(module, version)[1].get("finished"):
             opened = release_stages.open_window(version, world().now())
 
+    # A withdrawal holds the cut's own engine lock like a drop: an advancing cut would bring the withdrawn run back.
+    cut = runtime().providers.store.lock(f"release.cut.{version}") if action == "withdraw" else contextlib.nullcontext()
     try:
-        code, lines, errors = run(module, argv, before_actions=protect_release_window)
+        with cut:
+            code, lines, errors = run(module, argv, before_actions=protect_release_window)
+    except Busy:
+        raise Refuse(f"`sm release cut {version}` is advancing and holds its lock: nothing was withdrawn. Run the same command again when it has stopped",
+                     f"sm release resume {version} --withdraw --reason ...", code=WAITING) from None
     except BaseException:  # a refused combination ran nothing: it leaves no window behind
         if opened:
             release_stages.close_window(version)
@@ -276,6 +299,10 @@ def release_resume(
     done = outcome(module, action, version, code, lines, errors)
     if exact and done.finished and not done.accepted:
         release_stages.close_window(version)
+    if action in ("pause", "withdraw") and code == 0:  # nothing is in flight, and only a newer sm may be able to resume it
+        release_stages.close_window(version)
+    if action == "withdraw" and code == 0:
+        done.lines = after_drop(version, done.lines)
     if live and done.exit == 0 and done.finished and done.accepted:
         proof = mini.update(world(), done.version)
         done.live, done.exit = proof.render(), proof.exit_code
@@ -395,11 +422,14 @@ def release_replace_compose(
 @native("release plugin", writes=True, replaces=("hz-release",), help=H(
     "Status of a plugin release: is the version on the plugins repository's main on PyPI; --redispatch re-runs its release.",
     "Use after a plugin PR with a version bump merged: the plugins CI publishes it by itself; this reads and, if asked, re-runs.",
-    "nothing without --redispatch (a dispatch recorded earlier is followed). With --redispatch: one dispatch of the plugins\n"
+    "nothing without --redispatch (a dispatch recorded earlier is followed) but a corrected run ID in the receipt; --forget-run\n"
+    "clears it. With --redispatch: one dispatch of the plugins\n"
     "repository's release workflow, recorded with its run ID in the plugin release receipt.",
     "sm release plugin audio", "sm release verify --package heinzel-audio VERSION --surface pypi",
     "A rerun follows only the run of its own dispatch (by its recorded ID), never the newest release run of another plugin.\n"
     "Success needs the version on PyPI AND that run's RELEASE_TAG equal to heinzel-NAME/vVERSION.\n"
+    "On PyPI but the recorded run released another tag: a recent release run that released this one is recorded instead;\n"
+    "when none shows it, check with sm release verify --surface pypi, then --forget-run clears the recorded run.\n"
     "A failed run is never dispatched again by itself (a failure can repeat; a second dispatch costs a CI run): after the fix,\n"
     "--redispatch dispatches once more; it refuses while the recorded run has not completed. Without a recorded dispatch, --redispatch\n"
     "is the first dispatch. Exit 0: released, or (without --redispatch) the read-only status line \"NOT RELEASED: ... not on PyPI yet\"; 1: stopped."))
@@ -407,6 +437,8 @@ def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plu
                    timeout: int | None = typer.Option(None, "--timeout", metavar="MINUTES", help="Minutes to wait for PyPI (default 120)."),
                    redispatch: bool = typer.Option(False, "--redispatch", help="Dispatch the release (CI did not publish it), or again after the recorded run completed without it "
                                                    "(or an older sm left only a dispatch time)."),
+                   forget_run: bool = typer.Option(False, "--forget-run", help="Clear the recorded run of a version that is on PyPI, when no release run shows its tag; "
+                                                   "dispatches nothing."),
                    live: bool = typer.Option(False, "--live", help="A plugin released by tag (setting release_repos): dispatch its release.yml, or follow the "
                                              "recorded run, check its release PR and, after the merge, the tag and the GitHub release."),
                    new: bool = typer.Option(False, "--new", help="A plugin released by tag: start the next release after the recorded one was released.")) -> ReleaseRun | TagRelease:
@@ -415,6 +447,8 @@ def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plu
 
     rt = runtime()
     if (tagged := tag_plugin.entry(rt.settings, name)) is not None:
+        if forget_run:
+            raise Refuse(f"{name} is released by tag ({tagged.repo}): --forget-run is for plugins of the plugins repository", f"sm release plugin {name} --live", code=2)
         if redispatch:
             raise Refuse(f"{name} is released by tag ({tagged.repo}): --redispatch is for plugins of the plugins repository", f"sm release plugin {name} --live", code=2)
         try:
@@ -423,8 +457,12 @@ def release_plugin(name: str = typer.Argument(..., metavar="NAME", help="The plu
             raise Refuse(f"{name}: {stop}", f"sm release plugin {name} --live") from None
     if live or new:
         raise Refuse(f"{name} is released through the plugins repository: --live and --new are for plugins released by tag", f"sm release plugin {name}", code=2)
+    if forget_run and redispatch:
+        raise Refuse("--forget-run and --redispatch are two steps: clear the recorded run first", f"sm release plugin {name} --forget-run", code=2)
     module = runner()
-    code, lines, errors = run(module, ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else []), *(["--redispatch"] if redispatch else [])])
+    argv = ["--plugin", name, *(["--timeout", str(timeout)] if timeout is not None else [])]
+    argv += [flag for flag, on in (("--redispatch", redispatch), ("--forget-run", forget_run)) if on]
+    code, lines, errors = run(module, argv)
     return outcome(module, "plugin", "", code, lines, errors)
 
 
@@ -550,7 +588,8 @@ class ReleaseDrop(Model):
 @native("release drop", writes=True, replaces=("hz-release",), help=H(
     "Drop a candidate that is provably before publication, so that a fresh cut of the same version starts clean.",
     "Use when a candidate failed and will be cut again (first-attempt rule: a failed candidate is never rerun green).",
-    "removes ONLY the hold this release owns and archives its receipt; with --close-pr it conditionally deletes the exact release branch and verifies PR closure.",
+    "removes ONLY the hold this release owns (and the release window its admit prepare left) and archives its receipt; with "
+    "--close-pr it conditionally deletes the exact release branch and verifies PR closure.",
     "sm release drop 0.9.40 --reason \"candidate red: Coverage, fix in #812\" --close-pr",
     "sm release resume VERSION --intro ...   (the fresh cut)",
     "Proves first, from typed replies: no tag, no GitHub release, PyPI answers 404, no merged release PR, the release PR\n"
@@ -603,16 +642,25 @@ def _drop(version: str, reason: str, close_pr: bool, adopt_pr: int | None = None
     evidence = record.get("evidence") or {}
     archived_cut = ""
     if done:
-        try:
-            archived_cut = reset_cut_state(version)
-        except OSError as exc:  # the drop itself is done: say so, and that the cut state must be cleared by hand
-            lines = [*lines, f"note: the drop is done, but the state of `sm release cut {version}` could not be archived ({exc}); delete it before a new cut"]
-    if archived_cut:
-        lines = [*lines, f"note: the state of `sm release cut {version}` was archived at {archived_cut}; a later cut starts fresh"]
+        lines = after_drop(version, lines)
+        archived_cut = next((found[1] for line in lines if (found := re.search(r"was archived at (\S+); a later cut starts fresh", line))), "")
     return ReleaseDrop(version=version, dropped=bool(done), exit=code, stopped=stopped, archive=archive, hold=str(record.get("hold") or ""),
                        closed_pull_requests=list(evidence.get("closed_by_drop") or []), branch_deleted=bool(evidence.get("branch_deleted_by_drop")),
                        cut_state_archived=archived_cut, other_holds_remain=any(line.startswith("note: other merge holds remain") for line in lines),
                        lines=lines + [e for e in errors if not e.startswith("STOPPED: ")])
+
+
+def after_drop(version: str, lines: list[str]) -> list[str]:
+    """What a finished drop or withdrawal leaves for a fresh cut: the saved state of `sm release cut VERSION` archived and
+    the release window its admit prepare held given back. Returns the lines with one note per thing done."""
+    try:
+        if archived_cut := reset_cut_state(version):
+            lines = [*lines, f"note: the state of `sm release cut {version}` was archived at {archived_cut}; a later cut starts fresh"]
+    except OSError as exc:  # the drop itself is done: say so, and that the cut state must be cleared by hand
+        lines = [*lines, f"note: the drop is done, but the state of `sm release cut {version}` could not be archived ({exc}); delete it before a new cut"]
+    if release_window.give_back_dropped(runtime(), version):
+        lines = [*lines, f"note: the release window the admit prepare of {version} held was given back"]
+    return lines
 
 
 class RecoveryPullRequest(Model):

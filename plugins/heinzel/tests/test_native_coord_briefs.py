@@ -1,4 +1,4 @@
-"""`sm beads brief` and `sm head review-brief`. The assertions of the former brief tests moved here; git, ps and lsof
+"""`sm work brief` and `sm head review-brief`. The assertions of the former brief tests moved here; git, ps and lsof
 are the fake process runner's."""
 
 import json
@@ -80,7 +80,7 @@ def test_brief_names_the_bead_and_the_other_repository(tmp_path):
     c.on(["bd", "update"], ok("updated\n"))
     done = invoke(app_runtime(tmp_path, **rt_of(tmp_path, c)), ["work", "brief", "sounds", "feat/s", "--repo", "plugins", "--bead", "ab12"])
     assert f"Worktree: {tmp_path}/Code/heinzel-plugins-sounds" in done.stdout
-    assert "Bead: ab12 (note the PR on it; after merge: sm beads stamp ab12 --merged <PR>)" in done.stdout
+    assert "Bead: ab12 (note the PR on it; after merge: sm work stamp ab12 --merged <PR>)" in done.stdout
     update = next(call for call in c.calls if call[:2] == ["bd", "update"])  # the bead schema: phase, status and assignee together
     assert update[3:11] == ["--remove-label", "phase:ready", "--add-label", "phase:building", "--status", "in_progress", "--assignee", "builder-sounds"]
     done = invoke(app_runtime(tmp_path, **rt_of(tmp_path, c)), ["work", "brief", "x", "feat/x", "--repo", "nope"])
@@ -249,7 +249,7 @@ def test_the_builder_cap_is_six_and_bare_sm_shows_the_count_against_it():
     assert decide.facts({**QUIET, "builders": {"working": 4, "cap": 6}}, {"state": "green", "run": None}, None, [])[-1] == "builders: 4 of 6 working"
     assert decide.facts({**QUIET, "builders": {"working": 6, "cap": 6}}, {"state": "green", "run": None}, None, [])[-1] == "builders: 6 of 6 working: at the cap, brief no new builder until one ends"
     assert not [line for line in decide.facts({**QUIET, "builders": {"unknown": "ps failed"}}, {"state": "green", "run": None}, None, []) if line.startswith("builders")]
-    assert SimpleNamespace  # the probe reads the same count `sm beads brief` refuses by
+    assert SimpleNamespace  # the probe reads the same count `sm work brief` refuses by
 
 
 def test_working_count_counts_what_the_brief_refuses_by(tmp_path):

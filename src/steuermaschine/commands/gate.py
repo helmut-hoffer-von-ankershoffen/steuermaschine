@@ -150,7 +150,8 @@ def gate_run(command: list[str] = typer.Argument(..., metavar="COMMAND...", help
              exclusive: bool = typer.Option(False, "--exclusive", help="Wait for an idle machine and keep it: no other heavy command starts meanwhile."),
              full: bool = typer.Option(False, "--full", hidden=True, help="A full local run: the heavy lane with its load bar and the push lane; "
                                                                       "without it the fast lane takes the command at any load."),
-             force_rerun: str = typer.Option("", "--force-rerun", metavar="REASON", help="Rerun a command that already failed on this very tree; the reason goes to the history."),
+             force_rerun: str = typer.Option("", "--force-rerun", metavar="REASON", help="Rerun a command that already failed on this very tree (the run lock refuses it otherwise); "
+                                                                                     "the reason goes to the gate history."),
              reuse_evidence: bool = typer.Option(False, "--reuse-evidence", help="Do not run again what ran green with the same evidence key (clean tree, "
                                                  "argv, directory, scope variables, gate recipe, interpreter, lockfile); never a red or dirty run."),
              bg: bool = typer.Option(False, "--bg", help="Start it in the background and return at once: default signals, a log file, `sm gate wait ID` for the exit code."),

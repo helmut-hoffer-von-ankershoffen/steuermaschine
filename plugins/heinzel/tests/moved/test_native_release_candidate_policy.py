@@ -198,6 +198,48 @@ def test_several_job_waiver_refuses_a_partial_match(waiver, classify, match):
         policy.waived_view(_world(**TWO), HEAD, waiver, classify, aggregate="CI OK", runs=RUNS)
 
 
+def _pr_world(monkeypatch, verify):
+    def ghj(*args, **kwargs):
+        if args[1].endswith("pulls/17"):
+            return {"head": {"sha": HEAD}}
+        if args[1].endswith("commits/" + HEAD):
+            return {"commit": {"tree": {"sha": TREE}}}
+        raise AssertionError(args)
+    monkeypatch.setattr(policy.hzlib, "ghj", ghj)
+    monkeypatch.setattr(release_candidate, "discover", lambda get, head, policy: 99)
+    monkeypatch.setattr(release_candidate, "verify", verify)
+
+
+def test_a_recorded_waiver_is_not_read_when_the_latest_attempt_is_green_by_itself(monkeypatch):
+    """0.9.77: the waiver was recorded at attempt 2, the run went green at attempt 3 and every resume refused it."""
+    _pr_world(monkeypatch, lambda get, download, expected, pins: {"run_id": 99, "run_attempt": 3, "head": HEAD})
+    monkeypatch.setattr(policy, "waived_view", lambda *a, **kw: pytest.fail("the waiver was read for a green candidate"))
+    assert policy.verify_pr(17, WAIVER) == {"run_id": 99, "run_attempt": 3, "head": HEAD}  # no owner_waiver record
+
+
+def test_a_recorded_waiver_still_decides_a_candidate_that_is_not_green_by_itself(monkeypatch):
+    seen = []
+
+    def verify(get, download, expected, pins):
+        seen.append(get)
+        if len(seen) == 1:
+            raise release_candidate.CandidateError("attempt 1 failed")
+        return {"run_id": 99, "run_attempt": 1, "head": HEAD}
+    _pr_world(monkeypatch, verify)
+    record = {"job": JOB, "bead": "0bb", "run_id": 99}
+    monkeypatch.setattr(policy, "waived_view", lambda get, head, waiver, classify, **kw: (get, record))
+    assert policy.verify_pr(17, WAIVER)["owner_waiver"] == record and len(seen) == 2
+
+
+def test_a_waiver_the_live_evidence_refuses_still_refuses(monkeypatch):
+    def verify(get, download, expected, pins):
+        raise release_candidate.CandidateError("attempt 1 failed")
+    _pr_world(monkeypatch, verify)
+    monkeypatch.setattr(policy, "waived_view", lambda *a, **kw: policy._require(False, "the run must be at exactly attempt 2"))
+    with pytest.raises(release_candidate.CandidateError, match="owner waiver refused: the run must be at exactly attempt 2"):
+        policy.verify_pr(17, WAIVER)
+
+
 def test_a_rerun_candidate_is_found_without_a_waiver():
     assert release_candidate.discover(_world(), HEAD, kit.policy()) == 99
 
@@ -321,3 +363,34 @@ def test_a_waiver_bead_must_be_a_member_of_the_known_tag_never_a_prefix():
     _, record = policy.waived_view(_world(), HEAD, WAIVER | {"bead": "wz"}, several, aggregate="CI OK", runs=RUNS)
     assert record["bead"] == "wz"
     assert policy.known_beads(f"{E2E}=KNOWN(a), {JOB}=KNOWN(b,c)", JOB) == {"b", "c"} and policy.known_beads("x", JOB) == set()
+
+
+# --- the operator's recorded override of the waiver's attempt count (0.9.77) ------------------------------------------
+def _third_attempt_world(current="success", job_attempt=2, job_conclusion="success"):
+    """Attempt 2 reran the failed jobs (the waived one passed), attempt 3 reran what attempt 2 still failed."""
+    world = _world(attempt=3, current=current)
+    three = [_job("Build", 1, "success"), _job(JOB, job_attempt, job_conclusion), _job("CI OK", 3, "success")]
+    pages = {"actions/runs/99/attempts/3/jobs?per_page=100&page=1": {"total_count": len(three), "jobs": three}}
+    return lambda path: pages[path] if path in pages else world(path)
+
+
+def test_the_waiver_override_reads_the_latest_attempt_as_the_rerun_and_records_it():
+    with pytest.raises(release_candidate.CandidateError, match="exactly attempt 2"):
+        policy.waived_view(_third_attempt_world(), HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS)
+    reader, record = policy.waived_view(_third_attempt_world(), HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS, any_attempt=True)
+    assert record["run_attempt"] == 3 and record["attempt1_failed"] == ["CI OK", JOB]
+    jobs = {j["name"]: j for j in reader("actions/runs/99/attempts/1/jobs?per_page=100&page=1")["jobs"]}
+    assert all(j["conclusion"] == "success" for j in jobs.values())
+
+
+@pytest.mark.parametrize(("world", "match"), [
+    (_third_attempt_world(current="failure"), "attempt 3 is not green"),
+    (_third_attempt_world(job_conclusion="failure"), "did not pass on attempt 3"),
+    (_third_attempt_world(job_attempt=1), "did not pass on attempt 3"),
+    (_world(attempt=1), "must have been rerun"),
+])
+def test_the_waiver_override_skips_the_attempt_count_and_nothing_else(world, match):
+    with pytest.raises(release_candidate.CandidateError, match=match):
+        policy.waived_view(world, HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS, any_attempt=True)
+    with pytest.raises(release_candidate.CandidateError, match="not an in-date KNOWN failure"):
+        policy.waived_view(_third_attempt_world(), HEAD, WAIVER, lambda run, attempt: ("unknown", ""), aggregate="CI OK", runs=RUNS, any_attempt=True)

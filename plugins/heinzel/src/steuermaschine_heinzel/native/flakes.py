@@ -196,6 +196,6 @@ def ci_flakes(days: int = typer.Option(7, "--days", help="Days of CI runs the da
     if group_:
         found = main_runs(reads, runs)
         if not found:
-            raise Refuse("no finished main runs read; check gh", "sm ci main", code=1)
+            raise Refuse("no finished main runs read; check gh", "sm why main", code=1)
         return grouped(reads, found, bar, short)
     return daily(reads, days, bar, rt.providers.clock.now())

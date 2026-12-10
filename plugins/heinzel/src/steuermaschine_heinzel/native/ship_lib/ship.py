@@ -14,7 +14,7 @@ from ..queue_lib import hzlib
 from . import deps, push_gate
 from .deps import Done
 
-USAGE = "usage: sm head ship PR [reviewed-reason [--reviewed-head SHA]]"
+USAGE = "usage: sm head ship PR [reviewed-reason [--reviewed-head SHA]]; an operator authorization needs the checked head and no reason"
 IN_FLIGHT = '[.[]|select(.status=="queued" or .status=="in_progress")]|length'
 
 
@@ -35,9 +35,11 @@ def _done(code: int, out: str = "", err: str = "") -> Done:
     return Done(code, out, err)
 
 
-def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *, expected_head: str | None = None) -> Done:
-    """Without a reason: the guard decides. With one: queued as reviewed (the queue still refuses a moved head)."""
-    if reason == "--reviewed-head" or (reviewed_head is not None and not reason):
+def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *, expected_head: str | None = None,
+         authorize: str | None = None) -> Done:
+    """Without a reason: the guard decides. With one: queued as reviewed (the queue still refuses a moved head).
+    `authorize`: the operator's --authorize-guard REASON, passed to the queue with the checked head (it needs one)."""
+    if reason == "--reviewed-head" or (reviewed_head is not None and not reason) or (authorize is not None and (reason or not expected_head)):
         return _done(2, err=USAGE + "\n")
     if reason:
         return _add(["--reviewed", reason, *(["--reviewed-head", reviewed_head] if reviewed_head is not None else []), pr])
@@ -76,8 +78,12 @@ def ship(pr: str, reason: str | None = None, reviewed_head: str | None = None, *
         out += f"NOTE: {in_flight} PR CI runs in flight > 5: queue is fine, but push nothing new until it drops\n"
     guard = deps.captured(hzlib.load("diff_guard").main, pr.split())  # `plugins 38` is two words to the guard, never one
     verdict = (guard.stdout + guard.stderr).rstrip("\n")
+    if authorize is not None and (verdict.startswith("FLAG ") or verdict.startswith("PASS")):  # the queue reads the guard again and binds it
+        added = _add(["--expected-head", str(expected_head), "--authorize-guard", authorize, pr])
+        return _done(added.returncode, out + added.stdout, added.stderr)
     if verdict.startswith("FLAG ") and not hzlib.requires_independent_review(repo):
-        return _done(2, err=verdict + "\nResolve findings or use sm queue add --expected-head SHA --authorize-guard REASON.\n")
+        head = (expected_head or (module.pr_head(repo, number) if repo else "") or "SHA")
+        return _done(2, err=verdict + f'\nResolve the findings, or the operator authorizes them: sm queue add {pr} --expected-head {head} --authorize-guard "REASON"\n')
     if verdict.startswith("PASS"):  # the queue guards again and binds that verdict to the head it read
         added = _add(["--expected-head", expected_head, pr] if expected_head else [pr])
         return _done(added.returncode, out + added.stdout, added.stderr)

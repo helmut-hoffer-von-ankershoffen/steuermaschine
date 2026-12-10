@@ -15,7 +15,7 @@ from test_pipeline_head_admit import native, runtime
 
 from steuermaschine import verdicts
 from steuermaschine_heinzel.native import protected
-from steuermaschine_heinzel.native.queue_lib import hzlib, main_plan
+from steuermaschine_heinzel.native.queue_lib import hzlib, main_plan, merge_train
 
 HEAD = "a" * 40
 MAIN = "b" * 40
@@ -412,3 +412,58 @@ def test_core_full_pr_inputs_are_read_from_its_gate(text, expected):
 def test_an_unreadable_full_pr_input_list_refuses(text):
     with pytest.raises(ValueError, match="FULL_EXECUTION_INPUTS"):
         protected.full_execution_inputs(text, {"a"})
+
+
+@pytest.mark.parametrize(("after", "merges"), [(MAIN, True), ("c" * 40, False), ("", False)])
+def test_the_train_reads_main_again_right_before_the_merge(monkeypatch, tmp_path, real_main_plan, after, merges):
+    """heinzel-management-at55: main may move after the rule compared it, and the ruleset does not require an up-to-date branch."""
+    world, tips, merged = World(), [MAIN, after], []
+
+    def gh(*args):
+        if "git/ref/heads/main" in " ".join(args):
+            tip = tips.pop(0)
+            return (0, json.dumps({"object": {"sha": tip}})) if tip else (1, "")
+        return world(*args)
+
+    def train_gh(*args):
+        if args[:2] == ("pr", "view"):
+            return 0, json.dumps({"state": "OPEN", "isDraft": False, "headRefOid": HEAD, "mergeStateStatus": "CLEAN", "statusCheckRollup": GREEN})
+        if args[:2] == ("pr", "merge"):
+            merged.append(args)
+        return 0, ""
+
+    monkeypatch.setattr(hzlib, "gh", gh)
+    monkeypatch.setattr(merge_train, "gh", train_gh)
+    monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: {"review"})
+    monkeypatch.setattr(hzlib, "tool_required_checks", lambda repo: set())
+    monkeypatch.setattr(hzlib, "merge_frozen", lambda legacy=None: False)
+    with native(runtime(tmp_path)):
+        done, detail = merge_train.train(hzlib.CORE, "803", queue_core=True, expected_head=HEAD,
+                                         pre_merge_guard=lambda: main_plan.gap("803", HEAD) == "")
+    assert done is merges and bool(merged) is merges and not tips
+    if not merges:
+        assert detail.startswith(f"merge rule: main moved from {MAIN[:8]}")
+
+
+def test_the_queue_makes_the_digest_it_asks_a_verdict_for_reviewable(gap, monkeypatch):
+    """0.9.76: the queue demanded a verdict for a digest that `sm review verdict` refused ("no run is waiting ... no command
+    registered it"): with review optional no ship step registers it. The queue registers it when it records the refusal."""
+    from steuermaschine.testing import invoke
+
+    world = World(files=[".github/workflows/ci.yml"])
+    digest, _ = protected.record({".github/workflows/ci.yml": blob(".github/workflows/ci.yml")})
+    record = ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1", "--model", "m", "--head", HEAD]
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    reason = gap(world)
+    assert f"sm review verdict {digest} --approve --reviewer NAME --model M --head {HEAD}" in reason and "keeps those options" in reason
+    assert "cannot" not in reason and "required checks not green" not in reason  # a refusal, not a wait
+    refused = invoke(gap.rt, record)
+    assert refused.exit_code == 2 and "no run is waiting" in refused.stderr  # the read-only rule alone registers nothing (`sm why`)
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "coordinator")
+    with native(gap.rt):
+        assert main_plan.register_review("803") == digest and main_plan.register_review("804") == ""
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    assert invoke(gap.rt, record).exit_code == 0
+    assert gap(world) == ""
+    with native(gap.rt):
+        assert main_plan.register_review("803") == ""  # a rule that holds leaves nothing to register

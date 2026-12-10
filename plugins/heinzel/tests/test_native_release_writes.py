@@ -321,6 +321,8 @@ def test_every_typed_option_becomes_the_step_runners_argument(tmp_path, monkeypa
     assert typed(rt, monkeypatch, "resume", "0.9.41", "--refresh")[0] == ["0.9.41", "--refresh"]
     assert typed(rt, monkeypatch, "resume", "0.9.41", "--recut", "--reason", "candidate red, fixed by #1013")[0] == [
         "0.9.41", "--recut", "--reason", "candidate red, fixed by #1013"]
+    assert typed(rt, monkeypatch, "resume", "0.9.41", "--withdraw", "--reason", "the owner holds this release") == (
+        ["0.9.41", "--withdraw", "--reason", "the owner holds this release"], doc | {"action": "withdraw"})
     assert typed(rt, monkeypatch, "resume", "migrate-legacy")[1]["action"] == "migrate-legacy"
     assert typed(rt, monkeypatch, "resume", "0.9.40", "--absorb", "--reason", "review: infra only")[0] == ["--absorb", "0.9.40", "--reason", "review: infra only"]
     assert typed(rt, monkeypatch, "resume", "0.9.41", "--acceptance-ref", "main", "--replace-acceptance-run", "77", "--replace-reason", "runner died")[0] == [

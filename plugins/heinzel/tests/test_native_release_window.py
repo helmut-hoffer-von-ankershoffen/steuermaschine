@@ -1,5 +1,5 @@
-"""The release-window lock `release admit prepare|apply` takes: kept after a prepare, kept after a failed apply, given back only by its
-own apply, ended by its minutes, and the minutes come from the setting."""
+"""The release-window lock `release admit prepare|apply` takes: kept after a prepare, kept after a failed apply, given back by its
+own apply or by a drop of the version a prepare admitted, ended by its minutes, and the minutes come from the setting."""
 
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ from steuermaschine.app import Runtime
 from steuermaschine.config import Project
 from steuermaschine.plugins import stack_of
 from steuermaschine.testing import fake_providers, invoke
-from steuermaschine_heinzel.native import release_admit, release_window
+from steuermaschine_heinzel.native import release, release_admit, release_window
 from steuermaschine_heinzel.native.release_admit_lib import release_ops
 from steuermaschine_heinzel.plugin import plugin
 
@@ -98,3 +98,40 @@ def test_apply_gives_back_only_its_own_hold(rt, monkeypatch, tmp_path):
     mine = release_window.take(runtime, "apply", "c")
     release_window.give_back(runtime, mine, release_window.ReleaseWindowHold(step="prepare", packet="c", pid=1, host="h", since=0, until=1))
     assert release_window.holder(runtime) is None  # the same packet's own earlier hold: given back with it
+
+
+@pytest.mark.parametrize(("step", "admitted", "dropped", "given_back"), [
+    ("prepare", "0.9.40", True, True),
+    ("prepare", "0.9.41", True, False),  # another version's hold stays
+    ("prepare", "0.9.40", False, False),  # a refused drop changes nothing
+])
+def test_a_drop_gives_back_the_window_its_versions_prepare_left(rt, monkeypatch, tmp_path, step, admitted, dropped, given_back):
+    """heinzel-management-5tuk: only apply gave the window back, so head validation waited up to an hour after a drop."""
+    runtime = rt()
+    (tmp_path / "packet.json").write_text(json.dumps({"release": {"version": admitted}}))
+    monkeypatch.chdir(tmp_path)
+
+    def refused(*args, **kwargs):
+        raise release_ops.ERRORS[0]("uncovered active run 7")
+
+    monkeypatch.setattr(release_ops, "prepare", refused)
+    assert invoke(runtime, ["release", "admit", "prepare", "packet.json", "--core-repo", ".", "--review-root", "."]).exit_code == 1
+    assert release_window.holder(runtime).step == step
+    monkeypatch.chdir(tmp_path.parent)  # the drop runs elsewhere: the hold names the packet by its full path
+    said = ["DROPPED 0.9.40: unpublished"] if dropped else []
+    monkeypatch.setattr(release, "runner", lambda: None)
+    monkeypatch.setattr(release, "run", lambda module, argv: (0 if dropped else 1, said, [] if dropped else ["STOPPED: a tag exists"]))
+    out = invoke(runtime, ["release", "drop", "0.9.40", "--reason", "candidate red"])
+    assert out.exit_code == (0 if dropped else 1)
+    assert (release_window.holder(runtime) is None) is given_back
+    assert ("release window" in out.stdout) is given_back
+
+
+def test_a_drop_leaves_an_apply_hold_and_an_unreadable_packet(rt, tmp_path):
+    runtime = rt()
+    packet = tmp_path / "packet.json"
+    packet.write_text(json.dumps({"release": {"version": "0.9.40"}}))
+    release_window.take(runtime, "apply", str(packet))
+    assert not release_window.give_back_dropped(runtime, "0.9.40") and release_window.holder(runtime) is not None
+    release_window.take(runtime, "prepare", str(tmp_path / "gone.json"))
+    assert not release_window.give_back_dropped(runtime, "0.9.40") and release_window.holder(runtime) is not None

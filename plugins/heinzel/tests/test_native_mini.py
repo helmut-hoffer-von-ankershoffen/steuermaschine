@@ -143,6 +143,22 @@ def test_web_and_daemon_must_be_owned_ready_on_the_version_with_a_fresh_tick(tmp
     assert "web_ok=False" in not_live(m)[1]
 
 
+def test_a_problem_the_web_status_names_is_printed_with_its_command(tmp_path):
+    m = Mini(tmp_path)
+    m.web.update(ready=False, version=None, problem="The owned web launcher needs migration.\n Run `hz ui install` with its recorded port.")
+    lines = not_live(m)
+    assert lines[1].startswith("web=? web_ok=False")
+    assert lines[-3:] == ["NOT-LIVE: web or daemon ownership, readiness, or running version is unverified: web: The owned web launcher needs "
+                          "migration. Run `hz ui install` with its recorded port.",
+                          "PROBLEM  web: The owned web launcher needs migration. Run `hz ui install` with its recorded port.",
+                          "NEXT     hz ui install"]
+    m.web["problem"] = "Launcher at /Users/someone/Library/x is not owned."  # no command named, no home path shown
+    lines = not_live(m)
+    assert lines[-1] == "PROBLEM  web: Launcher at ~/Library/x is not owned." and "someone" not in "".join(lines)
+    m.web["problem"] = 7  # not text: nothing shown
+    assert not_live(m)[-1] == "NOT-LIVE: web or daemon ownership, readiness, or running version is unverified"
+
+
 def test_reachability_and_doctor(tmp_path):
     m = Mini(tmp_path)
     m.codes[REMOTE] = "502"
@@ -163,6 +179,23 @@ def test_a_missing_or_failing_command_is_named_and_a_bad_minimum_is_usage(tmp_pa
     assert not_live(m) == ["NOT-LIVE: hz --version unavailable"]
     out = m.run("--minimum", "0.9")
     assert out.exit_code == 2 and "--minimum requires an exact X.Y.Z" in out.stderr + out.stdout
+
+
+def test_the_doctor_gets_its_own_timeout_and_a_timeout_is_named(tmp_path, monkeypatch):
+    """heinzel-management-ixtt7: a doctor of 24 s was cut off at 12 s and called unavailable."""
+    m = Mini(tmp_path)
+    bounds: dict[str, float] = {}
+    real = m.commands.run
+
+    def run(argv, **options):
+        bounds[" ".join(argv[:3])] = options.get("timeout")
+        return real(argv, **options)
+
+    monkeypatch.setattr(m.commands, "run", run)
+    assert m.run().exit_code == 0
+    assert bounds["hz system doctor"] == 90 and bounds["hz ui status"] == 12
+    m.commands.on(["hz", "system", "doctor"], Result(124, "", "timed out after 90s: hz"))
+    assert not_live(m)[-1] == "NOT-LIVE: hz system doctor --json timed out after 90 s"
 
 
 def test_go_live_carries_the_proof_into_the_decision(tmp_path):

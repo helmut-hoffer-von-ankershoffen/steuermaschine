@@ -1,4 +1,4 @@
-"""`sm beads sweep`: the evidence table of a bead sweep. The logic is in sweep_lib/evidence.py. It never closes a bead."""
+"""`sm work sweep`: the evidence table of a bead sweep. The logic is in sweep_lib/evidence.py. It never closes a bead."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .sweep_lib import evidence
     "Evidence table for a bead sweep: per open bead its pull requests, the release that contains each, age, assignee, due.",
     "Use at each learn pass and after every release's LIVE-OK, before any bead is closed.",
     "nothing outside this tool (keeps the pull request list for 10 minutes in its own state); it never closes a bead.",
-    "sm beads sweep --all --propose-close --prs 796,795",
+    "sm work sweep --all --propose-close --prs 796,795",
     "verify each proposed bead's behaviour live, then run the printed `bd close` yourself.",
     "Hints: A? needs live and behaviour verification, B? shipped but not live-verified, C? in flight, D? not started.\n"
     "Evidence per bead: pull request numbers in its notes, pull requests that name the bead id, pull requests that\n"
@@ -35,4 +35,4 @@ def beads_sweep(p0: bool = typer.Option(False, "--p0", help="Only priority 0."),
         only = {int(x) for x in prs.split(",") if x.strip()} if prs else None
         return evidence.sweep(priority, all_, stale_hours, only, propose_close, summary)
     except ValueError:
-        raise Refuse("choose a slice: --p0 --p1 --p2 --p3 --all (and --prs takes numbers: 796,795)", "sm beads sweep --all", code=USAGE) from None
+        raise Refuse("choose a slice: --p0 --p1 --p2 --p3 --all (and --prs takes numbers: 796,795)", "sm work sweep --all", code=USAGE) from None

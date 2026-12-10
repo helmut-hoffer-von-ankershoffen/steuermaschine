@@ -12,7 +12,7 @@ from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, fake_providers, invoke
 from steuermaschine_heinzel.native import why as why_mod
 from steuermaschine_heinzel.native.go_lib import legacy
-from steuermaschine_heinzel.native.why import CheckState, per_name, verdict
+from steuermaschine_heinzel.native.why import CheckState, blockers, per_name, verdict
 from steuermaschine_heinzel.plugin import plugin
 from steuermaschine_heinzel.toolmap import ROWS
 
@@ -109,6 +109,11 @@ def test_the_verdict_in_the_order_a_person_would_test_it():
     assert verdict(7, "OPEN", "CLEAN", GREEN, queued, False, ["v0.9.40"], True) == "merge hold:  v0.9.40"
     assert verdict(7, "OPEN", "CLEAN", GREEN, queued, False, [], False) == "main's latest run is not green for the queue"
     assert verdict(7, "OPEN", "UNSTABLE", GREEN, queued, False, [], True) == "ready: waits for the next 5 minute batch"
+    held = {"status": "queued", "detail": "not armed: main's latest run is not green; only a PR that fixes it is armed [pinned failure: run 1 at aaaaaaaa]"}
+    # 0.9.76: `sm why` said ready while the loop had recorded why it does not arm the PR
+    assert verdict(7, "OPEN", "CLEAN", GREEN, held, False, [], True) == f"queue says {held['detail']}; sm queue why"
+    assert blockers("OPEN", "CLEAN", GREEN, held, False, [], True) == [f"queue says {held['detail']}"]
+    assert blockers("OPEN", "CLEAN", GREEN, queued, False, [], True) == []
 
 
 RED_MAIN = [{"databaseId": 43307443400, "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd", "attempt": 1, "status": "completed", "conclusion": "failure"}]
@@ -165,5 +170,8 @@ def test_a_repository_word_and_a_number_name_a_pr_of_that_repository_from_anywhe
     commands, rt = runtime_for(tmp_path, view, (FIXTURES / "pr-797-check-runs.jsonl").read_text(), queue={"items": []})
     out = invoke(rt, ["why", "plugins", "#141"])
     assert out.exit_code == 0 and set(_repos_read(commands)) == {PLUGINS}, out
+    commands.calls.clear()
+    out = invoke(rt, ["why", "sm", "141"])  # the tool's own repository has a word too (sm #139 could not be asked about)
+    assert out.exit_code == 0 and set(_repos_read(commands)) == {PLUGINS.replace("heinzel-plugins", "steuermaschine")}, out
     bad = invoke(rt, ["why", "nope", "141"])
     assert bad.exit_code == 2 and "two words name a PR of another repository" in bad.stderr

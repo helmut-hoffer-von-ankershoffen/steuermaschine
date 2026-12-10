@@ -322,7 +322,7 @@ def _phase(row: dict[str, Any], m: dict[str, str], phase: str, v: Vocab, say: An
     if phase == "building" and not row.get("assignee"):
         say("phase", "phase building without an assignee", "sm work brief ...")
     if phase == "review" and not re.search(r"PR #\d+ open", str(row.get("notes") or "")):
-        say("phase", "phase review without a `PR #N open` note", "sm beads tasks pr ID N open")
+        say("phase", "phase review without a `PR #N open` note", "sm work tasks pr ID N open")
     if phase == "shipped" and not m.get("fixed_in"):
         say("phase", "phase shipped without fixed_in", f"{set_fix} fixed_in=VERSION")
 

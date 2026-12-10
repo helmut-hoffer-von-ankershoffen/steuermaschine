@@ -27,6 +27,7 @@ SETTING = "queue_core_repo"  # kept: the setting still exists, nothing reads a C
 PREFIX = "merge rule"
 FULL_PR_MARK = "Core accepts that PR run as evidence only with a reviewed full-PR record, which sm does not write"
 _core: list[Path] = []
+_checked: dict[str, str] = {}  # PR -> the main tip `gap` last passed it against
 
 
 def configure(core_repo: Path | str | None) -> None:
@@ -84,6 +85,26 @@ def _changed(pr: str, count: int) -> dict[str, str]:
     return found
 
 
+def main_tip() -> str:
+    """The SHA of refs/heads/main of Core, "" when unreadable."""
+    ref = hzlib.ghj("api", f"repos/{hzlib.CORE}/git/ref/heads/main", default={}) or {}
+    return str((ref.get("object") or {}).get("sha") or "") if isinstance(ref, dict) else ""
+
+
+def forget(pr: str) -> None:
+    _checked.pop(str(pr), None)
+
+
+def moved(pr: str) -> str:
+    """Right before a merge: '' when `gap` did not pass PR since `forget`, or main is still the tip it checked; else the
+    refusal. The ruleset does not require an up-to-date branch, so GitHub would merge onto the new main untested."""
+    seen = _checked.pop(str(pr), "")
+    if not seen or (now := main_tip()) == seen:
+        return ""
+    return (f"{PREFIX}: main moved from {seen[:8]} to {now[:8] or 'unreadable'} after #{pr} was checked: "
+            "nothing merged; the next tick checks again")
+
+
 def required_checks() -> set[str] | None:
     """The status checks main's ruleset requires (what GitHub enforces), or None
     when the ruleset cannot be read or requires none: the rule then refuses."""
@@ -97,7 +118,23 @@ def required_checks() -> set[str] | None:
     return found or None
 
 
-def _verdict(head: str, blobs: dict[str, str], scope: str) -> str:
+_unreviewed: dict[str, str] = {}  # PR -> the protected digest its last `gap` refused for lack of any verdict
+RECORD = "sm review verdict {digest} --approve --reviewer NAME --model M --head {head}"
+
+
+def register_review(pr: str) -> str:
+    """Make the protected digest the last `gap` of PR asked a verdict for reviewable, and return it ('' when none).
+    Without this `sm review verdict` answers that no run waits for the digest: with review optional, no ship step
+    registers it. The queue calls this when it records the refusal; the read-only `sm why` never does."""
+    digest = _unreviewed.get(str(pr), "")
+    if digest:
+        native = importlib.import_module("steuermaschine.native")
+        verdicts = importlib.import_module("steuermaschine.verdicts")
+        verdicts.register(native.runtime().providers.store, digest, "queue merge rule")
+    return digest
+
+
+def _verdict(head: str, blobs: dict[str, str], scope: str, pr: str = "") -> str:
     """'' when a different agent approved exactly the content of these protected files, else the refusal text."""
     from steuermaschine.engine import Refuse
 
@@ -109,9 +146,15 @@ def _verdict(head: str, blobs: dict[str, str], scope: str) -> str:
         verdicts = importlib.import_module("steuermaschine.verdicts")
         go = importlib.import_module("steuermaschine.go")
         store = native.runtime().providers.store
-        verdicts.require_independent(store, digest, go.run_states(store), f"sm review verdict {digest} --approve --reviewer NAME --model M --head {head}", head=head, scope=scope)
+        _unreviewed.pop(str(pr), None)
+        verdicts.require_independent(store, digest, go.run_states(store), RECORD.format(digest=digest, head=head), head=head, scope=scope)
     except Refuse as refused:
-        return f"{refused.message}: changed protected paths {', '.join(paths[:6])}"
+        way = ""
+        if refused.message.startswith("no verdict is recorded") and pr:
+            _unreviewed[str(pr)] = digest
+            way = (f"; a reviewer who is not the queue's agent records one with {RECORD.format(digest=digest, head=head)} "
+                   "(in the reviewer's own session, STEUERMASCHINE_AGENT=NAME; the queue registers the digest when it records this refusal)")
+        return f"{refused.message}: changed protected paths {', '.join(paths[:6])}{way}"
     except Exception as error:  # noqa: BLE001 - fail closed: no readable store, no verdict
         return f"cannot read the protected-review verdicts ({error}): changed protected paths {', '.join(paths[:6])}"
     return ""
@@ -193,13 +236,14 @@ def queue_gap(pr: str, head: str) -> str:
 def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
     """'' when the merge rule holds for the pinned head of PR, else the refusal reason (always starting with PREFIX).
     Protected changes need a verdict or a revalidated operator authorization for this head and base.
-    A PR that edits the workflows can add a job with a required check's name, so green checks alone are insufficient."""
+    A PR that edits the workflows can add a job with a required check's name, so green checks alone are insufficient.
+    A pass remembers the main tip it compared; `moved` reads main again before the merge."""
+    forget(pr)
     try:
         info = hzlib.ghj("pr", "view", pr, "-R", hzlib.CORE, "--json", "headRefOid,statusCheckRollup", default={}) or {}
         current = info.get("headRefOid", "") if isinstance(info, dict) else ""
         head = head or current
-        ref = hzlib.ghj("api", f"repos/{hzlib.CORE}/git/ref/heads/main", default={}) or {}
-        main = (ref.get("object") or {}).get("sha", "") if isinstance(ref, dict) else ""
+        main = main_tip()
         if len(head) != 40 or len(main) != 40:
             return f"{PREFIX}: cannot check #{pr}: its head or main is unreadable"
         if current != head:
@@ -221,7 +265,10 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
     except Exception as error:  # noqa: BLE001 - fail closed: every error is a named refusal
         return f"{PREFIX}: cannot check #{pr}: {error}"
     authorized = authorized_base == main and not hzlib.requires_independent_review(hzlib.CORE)
-    if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main))):
-        way = "" if hzlib.requires_independent_review(hzlib.CORE) else f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON"
+    if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main), str(pr))):
+        way = "" if hzlib.requires_independent_review(hzlib.CORE) else (
+            f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON "
+            "(a PR queued with --fixes-main or a main-failure lane keeps those options and adds --authorize-guard REASON: its lane head is the pin)")
         return f"{PREFIX}: #{pr} ({head[:8]}): {reason}{way}"
+    _checked[str(pr)] = main
     return ""

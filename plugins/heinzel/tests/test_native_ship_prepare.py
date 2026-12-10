@@ -61,6 +61,8 @@ class Git:
             return Result(0, "src/a.py\nsrc/b.py\n", "")
         if " log " in line:
             return Result(0, "".join(f"{s}{SEP}{b}{END}" for s, b in self.log), "")
+        if argv[:3] == ["gh", "pr", "list"] and hasattr(self, "open_pr"):
+            return Result(0, json.dumps(self.open_pr), "")
         return Result(1, "", f"no scripted answer: {line}")
 
     def ran(self, needle):
@@ -99,7 +101,7 @@ def test_the_title_is_the_newest_conventional_subject_and_the_bead_comes_from_a_
     git = Git(log=[("fix(ship): resolve inputs first", "Why.\n\nBead: heinzel-management-ab12c\n"), ("older", "")])
     fake, result = drive(tmp_path, monkeypatch, git)
     (_, _, opts), = fake.calls
-    assert opts.inputs == {"bead": "heinzel-management-ab12c", "title": "fix(ship): resolve inputs first", "no_queue": ""}
+    assert opts.inputs == {"bead": "heinzel-management-ab12c", "title": "fix(ship): resolve inputs first", "no_queue": "", "authorize_guard": ""}
     assert any("bead=heinzel-management-ab12c (from a trailer of the commits)" in d for d in result.derived) and any("title=" in d for d in result.derived)
     assert "DERIVED" in "\n".join(result.render())
 
@@ -112,7 +114,32 @@ def test_the_bead_comes_from_the_branch_name_else_the_plain_default(tmp_path, mo
 
 def test_a_set_input_beats_what_is_derived(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, Git(), set_=["bead=abc", "title=fix: mine"])
-    assert fake.calls[0][2].inputs == {"bead": "abc", "title": "fix: mine", "no_queue": ""} and not any(d.startswith("title=") for d in result.derived)
+    assert fake.calls[0][2].inputs == {"bead": "abc", "title": "fix: mine", "no_queue": "", "authorize_guard": ""} and not any(d.startswith("title=") for d in result.derived)
+
+
+def test_an_open_pr_of_the_branch_keeps_its_title_whatever_the_newest_commit_says(tmp_path, monkeypatch):
+    """A combine PR shipped again took the subject of its newest commit as the title of the run."""
+    git = Git(log=[("ci: refresh the schedule policy", ""), ("fix: 0.9.77 combine of 1108 and 1110", "")])
+    git.open_pr = [{"number": 1115, "title": "fix: 0.9.77 combine of 1108 and 1110"}]
+    fake, result = drive(tmp_path, monkeypatch, git)
+    assert fake.calls[0][2].inputs["title"] == "fix: 0.9.77 combine of 1108 and 1110"
+    assert any("PR #1115 is open and keeps its title" in d for d in result.derived)
+    assert git.ran("gh pr list")[0][3:5] == ["--head", "fix/thing"]
+
+
+@pytest.mark.parametrize("answer", [[], [{"number": 1, "title": "a"}, {"number": 2, "title": "b"}], [{"title": "no number"}], "not a list"])
+def test_without_exactly_one_readable_open_pr_the_title_is_derived_as_before(tmp_path, monkeypatch, answer):
+    git = Git()
+    git.open_pr = answer
+    fake, _ = drive(tmp_path, monkeypatch, git)
+    assert fake.calls[0][2].inputs["title"] == "fix(web): keep the draft"
+
+
+def test_a_set_title_is_passed_on_and_the_open_pr_is_not_asked(tmp_path, monkeypatch):
+    git = Git()
+    git.open_pr = [{"number": 9, "title": "fix: the old title"}]
+    fake, _ = drive(tmp_path, monkeypatch, git, set_=["title=fix: mine"])
+    assert fake.calls[0][2].inputs["title"] == "fix: mine" and not git.ran("gh pr list")
 
 
 def test_a_title_over_72_characters_is_refused_up_front(tmp_path, monkeypatch):

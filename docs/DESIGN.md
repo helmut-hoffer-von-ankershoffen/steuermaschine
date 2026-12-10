@@ -402,7 +402,35 @@ change to that command voids that command's verdict, not the pipeline's. Tests r
 
 `sm release plugin NAME` reports a plugin release (read-only without `--redispatch`: exit 0 and a `NOT RELEASED` line while the version is not on PyPI; the plugins CI publishes on merge) and follows only the run of its own recorded dispatch. A failed run is
 never dispatched again by itself; after the fix `--redispatch` dispatches once more, and refuses while the recorded
-run has not completed.
+run has not completed. When the version is on PyPI and the recorded run released another tag, a recent
+release run that released this one is recorded instead; when none shows it, `--forget-run` clears the recorded run
+(only for a version on PyPI) after `sm release verify --surface pypi`.
+
+The operator's recorded override (`native/queue_lib/overrides.py`) skips one named gate for exact identities and is
+written to the queue entry or release receipt and to the append-only audit log `overrides.jsonl`. `sm queue add PR
+--expected-head SHA --override GATE --reason R` takes `merge-freeze` (the merge freeze, for this one PR) and `main-red`
+(the rule that arms a Core PR only while main's latest run is green). `main-red` (`queue_lib/main_red.py`) keeps the
+PR's own required checks and the merge rule, ends when the head moves, lets a queued `--fixes-main` PR with green checks
+go first, is refused for a release PR and for changes to the publication path, and records main's failing run id and
+failed jobs and the advice. `sm queue why` prints, for a PR only a red main holds, `advice: main-red override fits: ...`
+with the exact command, or `advice: no override: ...`; it fits when the PR is green, no failing main test belongs to the
+PR's diff (Core's related-tests selection where configured, else the changed files), every failing main job is
+infrastructure (not acquired, cancelled, runner lost, package mirror), a test with an open `flaky` bead or a test that
+passed on main's previous green run that the PR includes, and no main fix is ready. The advisor never arms or merges.
+The release candidate gate and acceptance do not read the queue's arming rule: no override reaches them.
+
+Infrastructure reruns (`queue_lib/unacquired.py`) need no operator. Each queue tick reruns the failed jobs of Core's or
+steuermaschine's newest main run, or of a queued PR's run, when every job that did not pass never got a runner (GitHub's
+not-acquired annotation; the aggregate, `CI OK` or `check` with `TEST: abandoned`, only repeats it), at most twice per
+run. A job queued without a runner longer than `queue_infra_queued_minutes` (45) while nothing else of its run runs gets
+its run cancelled once, then rerun the same way. Never a release/* run (the candidate's first-attempt rule), never main
+during a release, never a job that ran a step and failed. Each step goes to the queue log, the notes and
+`overrides.jsonl` (gate `infra-rerun`); `sm queue why` lists the last day's. A `needs work` row whose checks run again
+(or are green) at its unchanged pinned head is queued again with its flags. `sm pr update N` queues a queued PR again
+at the pushed merge commit with its flags (`--fixes-main`, `--bead`, `--after`, an override, and the operator's guard
+authorization when the guard reads the same findings); an independent review or a main-failure lane is not carried.
+`sm queue add` reads a just pushed head again for up to 60 s, and `--expected-head` takes 7 or more leading characters
+of the PR's head (refused when they start more than one of its commits).
 
 ### The review gate
 
@@ -439,6 +467,21 @@ its facts), `work lint` (fourteen rules plus the schema version; exit 1 on an er
 judgment) and `work backfill` (`tasks_lib/repair.py`: dry run by default, fills only what is absent, re-reads each
 bead before writing). The phase label and bd's status are written together by `brief`, `claim`, `pr`, `set` and
 `done`.
+
+### The live service on another Mac
+
+The release test service (the LIVE-OK target) may run on another Mac than the coordinator's sm. The setting
+`mini_host` names it as an ssh alias with key login (unset: this machine, as before). Then `sm mini verify` and `sm
+mini update` (and `go --live`, `release verify --mini`, `release resume --live`, the sweep's live check, which call
+the same functions) run the host's own sm there: `ssh HOST sm mini verify|update --format json` (setting
+`mini_host_sm`, default `sm` on the host's PATH with its `~/.local/bin` first), with `HZ_SM_MINI_ON_HOST=1` so the
+host's sm probes its own machine and never forwards again (no `SM_*` name: a host sm older than the setting would
+refuse an unknown one). The checks, the report and the receipts the host writes are exactly those of a run on that
+host; this machine renders the report and, after `sm mini update`, closes its own matching release window. The plain
+probes of the live service (`hz --version`, the updater's state file) run there as the same read-only commands. An
+unreachable host is a refusal of both commands before anything is checked; inside the other commands it is NOT-LIVE
+with the reason.
+Code: `native/mini_lib/host.py`; tests: `test_native_mini_host.py`.
 
 ## 9. Running it without breaking it (built: `bin/promote`, `bin/rollback`)
 
@@ -494,6 +537,16 @@ core or plugin, calls it and never starts `gh` itself.
 Each call has a timeout (30 s by default). A call that fails with a timeout, an HTTP 5xx or a dropped connection is
 tried exactly once more. The process runner is the injected `Commands` provider; tests use
 `steuermaschine.github.testing.FakeGh`, which answers by what the command line contains and records every call.
+
+**Read-only views wait on GitHub, not on the processor.** `sm why` asked about 50 reads one after another, a third
+of them twice, and took 80 to 100 s with 1 to 3 s of CPU. A read-only command now wraps itself in the plugin's
+`readmemo.memo()`: a process runner in front of `Commands` that answers a repeated gh read (`pr|run|release
+view|list`, a GET or a GraphQL query; exit 0 only) from the first answer, and `prefetch` asks the known reads at once
+(main's run jobs, each queued PR). Never around a write or a wait for GitHub to change: the queue loop has no memo.
+`sm why` takes about 30 s. The run journals had the same shape on disk: `world_of` loaded each of about 400 runs by
+reading every journal again (54 MB); `JournalStore.states(kind)` reads them in one pass (`sm status --prs` 84 s -> 5 s).
+`sm status --activity` (the dashboard counts) uses two searches, the open PRs and one tracker read at once, about
+5 s, and keeps a complete answer for `status_activity_cache_seconds`.
 
 ### `GitHub`: Forge, CI, and the reader Protocols
 

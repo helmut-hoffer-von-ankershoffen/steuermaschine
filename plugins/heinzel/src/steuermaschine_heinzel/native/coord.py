@@ -21,8 +21,8 @@ BEADS = Group("beads", H(
     "beads: the work items of the tracker: stamps, evidence sweep, tasks, refill, briefs.",
     "Use when a bead must be stamped, checked for evidence, listed or handed to a builder.",
     "nothing by itself; see each command.",
-    "sm beads sweep",
-    "sm go"))
+    "sm work sweep",
+    "sm"))
 
 
 @native("note", writes=True, replaces=("hz-note",), help=H(
@@ -43,8 +43,8 @@ def note(text: list[str] = typer.Argument(..., metavar="TEXT", help="What happen
     "Release stamp on one bead: merged_in after its pull request merged, released_in once the release is published.",
     "Use after a pull request merged or a release was published, so the bead can be closed with evidence.",
     "appends a note to the bead and adds the label merged-N or released-vX.Y.Z (bd); GitHub is only read.",
-    "sm beads stamp ligy --merged 796",
-    "sm beads sweep   (the evidence table)",
+    "sm work stamp ligy --merged 796",
+    "sm work sweep   (the evidence table)",
     "Refuses (exit 1) while the pull request is not merged or the release is not published; nothing is written then.\n"
     "Idempotent: a bead that carries the label is left alone. The id may be the short suffix."))
 def beads_stamp(bead: str = typer.Argument(..., metavar="BEAD", help="The bead id, full or the short suffix."),
@@ -53,10 +53,10 @@ def beads_stamp(bead: str = typer.Argument(..., metavar="BEAD", help="The bead i
                 repo: str | None = typer.Option(None, "--repo", metavar="OWNER/NAME", help="Repository of the pull request; default: the core repository."),
                 dry_run: bool = typer.Option(False, "--dry-run", help="Print what would be stamped; write nothing.")) -> journal.Stamped:
     if not merged and not released:
-        raise Refuse("give --merged PR and/or --released VERSION", f"sm beads stamp {bead} --merged PR", code=USAGE)
+        raise Refuse("give --merged PR and/or --released VERSION", f"sm work stamp {bead} --merged PR", code=USAGE)
     result = journal.stamp(bead, merged, released, repo, dry_run)
     if result.refused:
-        raise Refuse(result.refused, "sm go")
+        raise Refuse(result.refused, "sm")
     return result
 
 
@@ -64,8 +64,8 @@ def beads_stamp(bead: str = typer.Argument(..., metavar="BEAD", help="The bead i
     "After a publish: stamp released_in on every open bead whose merged pull request is in a published release.",
     "Use after a release is published, before the bead sweep.",
     "appends a note and the label released-vX.Y.Z to each such bead (bd); GitHub and git tags are only read.",
-    "sm beads stamp-released --version 0.9.40 --dry-run",
-    "sm beads sweep",
+    "sm work stamp-released --version 0.9.40 --dry-run",
+    "sm work sweep",
     "A bead qualifies when it is open, labelled merged-N, not labelled released-*, and the merge commit of N is\n"
     "contained in a release tag vX.Y.Z whose release is published; the earliest such tag is stamped."))
 def beads_stamp_released(version: str | None = typer.Option(None, "--version", metavar="VERSION", help="Only beads whose earliest release is this version."),

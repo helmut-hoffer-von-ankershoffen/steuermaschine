@@ -189,8 +189,8 @@ def test_push_names_where_a_term_is_and_never_prints_it(rt, gh, tmp_path, monkey
     (head / "scripts").mkdir(parents=True)
     (head / "scripts" / "check_confidentiality.py").write_text("# stand-in: the runner is scripted\n")
     monkeypatch.chdir(head)
-    gh.on("pr view 801 --repo", {"title": f"fix: {TERM} launch", "headRefName": f"feat/{TERM.upper()}", "baseRefName": "main",
-                                 "commits": [{"messageHeadline": "fix: clean one"}, {"messageHeadline": f"Add {TERM} export"}]})
+    gh.on("pr view 801 --repo", {"title": f"fix: {TERM} launch", "headRefName": f"feat/{TERM.upper()}", "baseRefName": "main"})
+    gh.on("pulls/801/commits", [[{"commit": {"message": "fix: clean one"}}, {"commit": {"message": f"Add {TERM} export\n\nbody"}}]])
     gh.on("--commit-msg", term_checker)
     out = invoke(rt, ["head", "push", "801"])
     assert out.exit_code == 1, out
@@ -230,6 +230,11 @@ def test_flagged_core_ship_requires_explicit_exact_operator_authorization(rt, gh
     gh.on("pr diff 801", WEAKER)
     out = invoke(rt, ["head", "ship", "801"])
     assert out.exit_code and keys(rt) == [] and "--authorize-guard" in out.stderr
+    assert f'sm queue add 801 --expected-head {HEAD} --authorize-guard "REASON"' in out.stderr  # the command that works, named whole
+    plain = invoke(rt, ["queue", "add", "801"])
+    assert plain.exit_code and f'sm queue add 801 --expected-head {HEAD} --authorize-guard "REASON"' in plain.stderr
+    with_repo = invoke(rt, ["queue", "add", "--repo", "steuermaschine", "147", "--expected-head", HEAD])
+    assert with_repo.exit_code == 2 and "sm queue add steuermaschine 147" in with_repo.stderr and "takes no --repo" in with_repo.stderr
     gh.on("--json baseRefOid", {"baseRefOid": "b" * 40})
     assert invoke(rt, ["queue", "add", "801", "--reviewed", "former receipt", "--reviewed-head", HEAD]).exit_code
     assert invoke(rt, ["queue", "add", "acme", "801", "--authorize-guard", "reason", "--expected-head", HEAD]).exit_code
@@ -385,6 +390,29 @@ def test_pr_no_queue_pushes_opens_and_guards_the_pr_but_queues_nothing(rt, gh, w
     assert out.exit_code == 0 and out.stdout.splitlines()[-3:] == ["head pr: guard 801 (--no-queue: the PR is not queued)", "PASS 801", "801"], out
     assert keys(rt) == [] and len([c for c in gh.calls if "git push" in " ".join(c)]) == 1
     assert not any(c[:3] == ["gh", "pr", "merge"] or "--auto" in c for c in gh.calls)
+
+
+def test_pr_with_an_operator_authorization_queues_a_flagged_diff_pinned_to_the_pushed_head(rt, gh, worktree):
+    """One command after the push: the operator's --authorize-guard reaches the queue with the pushed head."""
+    live_pr(gh)
+    gh.on("pr diff 801", WEAKER).on("--json baseRefOid", {"baseRefOid": "b" * 40})
+    refused = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
+    assert refused.exit_code == 2 and "--authorize-guard" in refused.stderr + refused.stdout and keys(rt) == [], refused
+    live_pr(gh, adopted=OPENED)  # the same command again: the PR is open and the branch holds the pushed head
+    gh.on(f"ls-remote --heads origin {BRANCH_REF}", f"{HEAD}\t{BRANCH_REF}\n")
+    out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live", "--authorize-guard", "specific triage"])
+    assert out.exit_code == 0, out
+    item = json.loads(rt.state_file.read_text())["items"][-1]
+    auth = item["guard_authorization"]
+    assert (item["key"], item["expected_head"], auth["head"], auth["reason"], auth["findings"]) == ("801", HEAD, HEAD, "specific triage", ["coe"])
+    assert len([c for c in gh.calls if "gate run --max-wait" in " ".join(c)]) == 1  # one push in all
+
+
+def test_the_ship_step_refuses_an_authorization_without_the_checked_head_or_with_a_review_reason():
+    from steuermaschine_heinzel.native.ship_lib import ship as step
+
+    assert step.ship("801", authorize="x").returncode == 2
+    assert step.ship("801", "review r", expected_head=HEAD, authorize="x").returncode == 2
 
 
 def test_pr_no_queue_of_a_flagged_diff_is_needs_review_and_queues_nothing(rt, gh, worktree):
@@ -676,7 +704,7 @@ def test_pr_refuses_when_the_head_has_commits_the_preflight_did_not_check(rt, gh
 def test_pr_with_a_reason_pins_the_ship_step_to_the_pushed_sha(rt, gh, worktree, monkeypatch):
     live_pr(gh)
     seen = []
-    monkeypatch.setattr(deps, "ship", lambda number, reason="", reviewed_head=None: seen.append((number, reason, reviewed_head)) or deps.Done(0, "queued 801\n"))
+    monkeypatch.setattr(deps, "ship", lambda number, reason="", reviewed_head=None, authorize=None: seen.append((number, reason, reviewed_head)) or deps.Done(0, "queued 801\n"))
     out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--reason", "independent review r", "--live"])
     assert out.exit_code == 0 and seen == [("801", "independent review r", HEAD)], out
 
@@ -879,6 +907,24 @@ def test_a_steuermaschine_worktree_opens_its_pr_and_ends_without_a_queue_entry(r
     assert out.stdout.splitlines()[-1] == "801" and not any("pr diff 801" in line for line in gh.lines()) and keys(rt) == []  # no guard, no queue entry
 
 
+def test_a_guard_authorization_for_a_repository_without_a_queue_is_refused_before_anything_is_published(rt, gh, worktree, monkeypatch):
+    """steuermaschine #138 (2026-12-08): the authorization was dropped without a word and the flagged PR waited."""
+    sm = "helmut-hoffer-von-ankershoffen/steuermaschine"
+    configure = deps.configure
+    monkeypatch.setattr(deps, "configure", lambda: {**configure(), "repo": sm})
+    gh.on("remote get-url origin", f"git@github.com:{sm}.git\n")
+    for live in ([], ["--live"]):
+        out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--authorize-guard", "fixture text", *live])
+        assert out.exit_code == 2 and "cannot pass --authorize-guard" in out.stderr and "sm review dispatch" not in out.stderr, out
+        assert f"sm queue add sm N --expected-head {HEAD} --authorize-guard" in out.stderr
+    assert not any("pr create" in line or "push" in line for line in gh.lines()) and not rt.providers.store.load("direct-merge", "pending")
+    from steuermaschine_heinzel.native.ship_lib import pr as ship_pr
+    from steuermaschine_heinzel.native.ship_lib import repos
+
+    records = repos.UNQUEUED[1]  # a review rule, no queue word: the review is the route
+    assert f"sm review dispatch N -R {records} --live" in ship_pr.unqueued_authorization(records, HEAD) and "queue add" not in ship_pr.unqueued_authorization(records, HEAD)
+
+
 def test_head_pr_refuses_another_agents_branch_naming_the_owner_and_nothing_is_published(rt, gh, worktree, monkeypatch, tmp_path):
     """nn5m: one writer per branch, enforced by the tool."""
     from steuermaschine_heinzel import state as statedir
@@ -929,7 +975,7 @@ def test_an_operator_authorization_combines_with_a_review_pinned_to_the_same_hea
                         "--reviewed-head", "f" * 40])
     assert mixed.exit_code == 1 and "--expected-head with --reviewed needs --reviewed-head naming the same full SHA" in mixed.stderr
     short = invoke(rt, ["queue", "add", "plugins", "801", "--authorize-guard", "triage", "--expected-head", "abc"])
-    assert short.exit_code == 1 and "needs the full 40-character head SHA" in short.stderr
+    assert short.exit_code == 1 and "needs the head SHA: the full 40 characters, or at least 7" in short.stderr
     both = invoke(rt, ["queue", "add", "plugins", "801", "--authorize-guard", "triage", "--expected-head", HEAD, "--reviewed", "review: R.md",
                        "--reviewed-head", HEAD])
     assert both.exit_code == 0, both

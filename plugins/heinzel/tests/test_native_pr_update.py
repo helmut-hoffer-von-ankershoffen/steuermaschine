@@ -1,11 +1,14 @@
 """`sm pr update N` (L3, 0.9.59): origin/main merged locally with a clean subject and pushed through the hooks, never
 GitHub's update-branch, whose merge commit tripped the private-term deny-list on sm #109 and #110."""
 
+import json
+
 import pytest
 from test_native_queue_commands import gh, nothing_real, rt  # noqa: F401 - fixtures
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
+from steuermaschine_heinzel.native import pr_update
 
 SM = "helmut-hoffer-von-ankershoffen/steuermaschine"
 HEAD = "a" * 40
@@ -73,6 +76,37 @@ def test_it_refuses_what_it_must_not_touch(rt, git, needle, answer, message):  #
 
 def test_local_commits_the_pr_lacks_are_refused(rt, git):  # noqa: F811
     git.on("rev-parse HEAD", "c" * 40 + "\n").on("merge-base --is-ancestor " + "c" * 40, Result(1, "", ""))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "has commits the PR head" in out.stderr and not any("push" in c for c in git.calls)
+
+
+@pytest.mark.parametrize("main_moved", [False, True])
+def test_a_run_stopped_before_the_push_is_resumed_and_merges_nothing_twice(rt, git, main_moved):  # noqa: F811
+    """0.9.76 (PR 1097, 1090): the command timed out under load after the local merge; the next run refused the local
+    commit and the merge had to be pushed by hand."""
+    main = "d" * 40
+    git.on("rev-parse HEAD", MERGE + "\n").on(f"merge-base --is-ancestor {MERGE} {HEAD}", Result(1, "", ""))
+    git.on(f"log --first-parent --format=%P%x09%s {HEAD}..{MERGE}", f"{HEAD} {main}\tchore: merge origin/main\n")
+    git.on(f"rev-list --count {HEAD}..{MERGE} ^origin/main", "1\n")
+    git.on(f"merge-base --is-ancestor {HEAD} {MERGE}", "").on(f"merge-base --is-ancestor {main} origin/main", "")
+    git.on("merge-base --is-ancestor origin/main HEAD", Result(1, "", "") if main_moved else "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0, out
+    assert any("merge" in c and "--no-ff" in c for c in git.calls) is main_moved  # only a main that moved since is merged again
+    assert any(c[-3:] == ["push", "origin", "HEAD:refs/heads/fix/x"] for c in git.calls) and "pushed" in out.stdout and "resumed" in out.stdout
+
+
+@pytest.mark.parametrize(("log", "count", "second_on_main"), [
+    (f"{HEAD} {'d' * 40}\tfeat: my own work\n", "1\n", True),  # not this command's subject
+    (f"{HEAD}\tchore: merge origin/main\n", "1\n", True),  # not a merge
+    (f"{HEAD} {'d' * 40}\tchore: merge origin/main\n", "2\n", True),  # a commit of its own came in through the merge
+    (f"{HEAD} {'d' * 40}\tchore: merge origin/main\n", "1\n", False),  # merged something that is not on main
+])
+def test_only_its_own_merge_of_main_is_resumed(rt, git, log, count, second_on_main):  # noqa: F811
+    git.on("rev-parse HEAD", MERGE + "\n").on(f"merge-base --is-ancestor {MERGE} {HEAD}", Result(1, "", ""))
+    git.on(f"log --first-parent --format=%P%x09%s {HEAD}..{MERGE}", log).on(f"rev-list --count {HEAD}..{MERGE} ^origin/main", count)
+    git.on(f"merge-base --is-ancestor {'d' * 40} origin/main", "" if second_on_main else Result(1, "", ""))
+    git.on(f"merge-base --is-ancestor {HEAD} {MERGE}", "")
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 1 and "has commits the PR head" in out.stderr and not any("push" in c for c in git.calls)
 
@@ -154,6 +188,7 @@ def test_a_refused_push_keeps_the_commit_and_says_so(rt, git):  # noqa: F811
     git.on("push origin HEAD:refs/heads/fix/x", Result(1, "", "pre-push: private term"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 1 and "was refused" in out.stderr and "private term" in out.stderr
+    assert "sm pr update 109 again" in out.stderr  # the next run pushes this merge commit
 
 
 def test_a_merge_a_hook_refuses_without_conflicts_is_aborted(rt, git):  # noqa: F811
@@ -167,3 +202,61 @@ def test_core_is_the_default_repository(rt, git):  # noqa: F811
     git.on("pr view 109", OPEN)
     assert invoke(rt, ["pr", "update", "109", "--worktree", WT]).exit_code == 0
     assert any("-R helmut-hoffer-von-ankershoffen/heinzel" in " ".join(c) and "pr" in c for c in git.calls)
+
+
+# --- a queued PR is queued again at the pushed head with its flags (owner 2026-12-09) ------------------------------
+def queued(rt, **fields):  # noqa: F811
+    data = json.loads(rt.state_file.read_text())
+    row = {"key": "steuermaschine #109", "repo": SM, "pr": "109", "status": "queued", "detail": "", "after": [], "guarded_head": HEAD,
+           "reviewed_head": "", "fixes_main": False, "bead": "", **fields}
+    data["items"] = [row]
+    rt.state_file.write_text(json.dumps(data))
+
+
+def rows(rt):  # noqa: F811
+    return json.loads(rt.state_file.read_text())["items"]
+
+
+def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypatch):  # noqa: F811
+    queued(rt, bead="abc", guard_authorization={"head": HEAD, "base": "c" * 40, "digest": "d", "reason": "reviewed by hand", "findings": []})
+    sent = []
+    from steuermaschine_heinzel.native import queue as area
+
+    monkeypatch.setattr(area, "_changed", lambda action, argv, prs, after=None: sent.append(argv) or area.QueueChanged(action=action, prs=prs, lines=["queued steuermaschine #109"]))
+    module = area._queue
+    monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "d"))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0, out
+    assert sent[-1] == ["add", "--expected-head", MERGE, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
+    assert "queue: queued steuermaschine #109 at bbbbbbbb, kept: --expected-head, --authorize-guard, --bead" in out.stdout
+
+
+def _with(module, **fields):
+    for name, value in fields.items():
+        setattr(module, name, value)
+    return module
+
+
+@pytest.mark.parametrize(("entry", "holds", "argv", "why"), [
+    ({"fixes_main": True}, True, ["--fixes-main", "109"], ""),
+    ({"fixes_main": True, "override": {"gate": "main-red", "reason": "unrelated red main"}}, True,
+     ["--expected-head", MERGE, "--fixes-main", "--override", "main-red", "--reason", "unrelated red main", "109"], ""),
+    ({"after": ["107"]}, True, ["--expected-head", MERGE, "--after", "107", "109"], ""),
+    ({"reviewed_head": HEAD}, True, [], "independent review"),
+    ({"mitigation_main": "x"}, True, [], "main-failure lane"),
+    ({"guard_authorization": {"reason": "r", "digest": "d"}}, False, [], f"sm queue add 109 --expected-head {MERGE} --authorize-guard"),
+])
+def test_what_is_carried_and_what_is_not(entry, holds, argv, why):
+    got, said = pr_update.requeue_argv({"after": [], **entry}, "core", 109, MERGE, holds)
+    assert got == argv and why in said
+
+
+def test_no_requeue_leaves_the_entry_and_an_unqueued_pr_is_not_queued(rt, git, monkeypatch):  # noqa: F811
+    from steuermaschine_heinzel.native import queue as area
+
+    monkeypatch.setattr(area, "_changed", lambda *a, **k: pytest.fail("queued"))
+    queued(rt)
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--no-requeue"]).exit_code == 0
+    queued(rt, status="needs work", detail="checks x")
+    git.on("rev-parse HEAD", HEAD + "\n", MERGE + "\n")
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT]).exit_code == 0

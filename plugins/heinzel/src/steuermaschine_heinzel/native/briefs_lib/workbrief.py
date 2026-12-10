@@ -103,6 +103,6 @@ def generate(bead: str, repository: str = "", rt: Any = None) -> WorkBrief:
         "",
         "Report",
         REPORT,
-        f"Note the PR on the bead (`sm beads tasks note {short} ...`); do not close it.",
+        f"Note the PR on the bead (`sm work note {short} ...`); do not close it.",
     ])
     return WorkBrief(bead=full, title=title, topic=topic, branch=branch, repository=repository, prompt=prompt)

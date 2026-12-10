@@ -9,6 +9,16 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm queue add PR --expected-head SHA --override main-red --reason TEXT`: one green Core PR at its pinned head is armed
+  while main's latest run is red for an unrelated reason. Its own required checks and the merge rule still hold, a ready
+  `--fixes-main` PR goes first, release PRs and the publication path are refused, and the audit entry records main's
+  failing run id and failed jobs and the advice. `sm queue why` shows the override on the item and, for a PR only a red
+  main holds, advises (`advice: main-red override fits: ...` with the exact command, or `advice: no override: ...`).
+- The operator's recorded override: `sm release resume VERSION --override GATE --reason TEXT` (first-attempt,
+  waiver-attempt, settle-timeout) and `sm queue add PR --expected-head SHA --override merge-freeze --reason TEXT`. Each
+  skips one named gate, once, and is written to the receipt or the queue entry and to the append-only audit log
+  `overrides.jsonl` with the reason, the time and the exact identities. Tag and tree binding, signing, PyPI hash
+  verification and acceptance have no gate in the table.
 - The visible surface: twelve verbs (`sm`, check, ship, review, release, why, status, work, mini, alarm, note, self);
   everything else is hidden and keeps its path for jobs and hooks. Old visible names are stubs (`Renamed: sm NEW`):
   read-only ones run the new command, writing ones exit 2. `sm -h` is one page in the order of a working day.
@@ -40,6 +50,26 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- A failed candidate is rerun by sm once, at attempt 1; a resume never reruns again (two resumes took a candidate to
+  attempt 3). A resume whose release PR checks are still running only waits: nothing is rerun and the stop says so.
+- A Core merge freeze no longer holds the tools' own pull requests (steuermaschine, the management repository): a fix
+  of the release tool can land during the release that needs it. The follower still swaps only outside a release window.
+- `sm ship` shows a failed check in full (the refusal was cut at 500 characters and hid the finding), and a branch whose
+  PR is open ships under that PR's title, not the subject of its newest commit.
+- `sm work add --owner` prints the new bead's id when the tracking document has no asks table (it refused after
+  creating the bead). `--candidate-capacity` without its identities prints each one with its current value.
+- `sm release resume VERSION --withdraw --reason TEXT` takes back an unpublished, untagged release after its release
+  PR opened, also while the candidate runs: it comments the reason, cancels the candidate's runs, closes the PR,
+  deletes the remote and local branch at the recorded head, lifts the freeze, archives the receipt and closes the
+  release window, so a later resume cuts again from main. It refuses once a tag, a GitHub release, a PyPI release or a
+  merged release PR exists. The pause refusal names it.
+- A pause before the release PR deletes the local-only release branch of the release checkout at its exact head (clean
+  checkout, no remote branch), so the next resume no longer stops at "release branch already exists".
+- A successful `sm release resume VERSION --pause` closes the Core release window, so the follower can swap to a newer
+  sm while a release is paused (the swap waited on a release that only the newer sm could pause).
+- `sm release resume VERSION --pause` lifts the merge freeze of a default-path driver that stopped before its release
+  PR: it had no hold identity, so the pause refused and nothing else could lift the freeze. Only an empty sentinel
+  newer than the receipt is removed, after the tag, branch, PR and PyPI are proven absent; `sm queue why` names it.
 - CI: every curl is HTTPS-only, and the deny-list script runs with `--no-build`.
 - Regex alternatives grouped explicitly in the CI cause and preflight readers (no behavior change).
 - The standard-library-only test of the guard hook ignores `sitecustomize`, which some Python builds load at start.

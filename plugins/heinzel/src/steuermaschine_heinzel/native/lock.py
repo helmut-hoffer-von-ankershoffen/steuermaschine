@@ -136,11 +136,11 @@ def lock_of(allow_full: bool = False) -> RunLock:
 FORCE_RERUN_HELP = "Rerun a command that already failed on this very tree (the run lock refuses it otherwise); the reason goes to the gate history."
 
 
-def force_reason(reason: str, usage: str) -> str:
+def force_reason(reason: str, usage: str, flag: str = "--force-rerun") -> str:
     """The checked reason of a command's --force-rerun (empty: none given); refuses (exit 2) a reason the run lock would refuse."""
     from steuermaschine.engine import Refuse
     from steuermaschine.runlock import bad_reason
 
-    if reason and (bad := bad_reason(reason)):
+    if reason and (bad := bad_reason(reason, flag)):
         raise Refuse(bad, usage, code=2)
     return reason.strip()

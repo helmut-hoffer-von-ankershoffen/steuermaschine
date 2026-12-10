@@ -269,11 +269,13 @@ def required_names(advisory: object) -> list[str]:
 
 def latest_checks(rollup: list[dict]) -> list[dict]:
     """The newest run of each check name. GitHub counts the latest run, so an older cancelled run (a gate cancelled by
-    the concurrency group, then rerun green) must not hold a PR in these tools. Entries without a time keep their order."""
+    the concurrency group, then rerun green) must not hold a PR in these tools. A rerun still queued or running carries
+    GitHub's zero completion time and counts by its start. Entries without a time keep their order."""
     newest: dict[str, tuple[str, int, dict]] = {}
     for index, check in enumerate(rollup):
         name = check.get("name") or check.get("context") or f"?{index}"
-        stamp = check.get("completedAt") or check.get("startedAt") or ""
+        done = check.get("completedAt")  # GitHub's zero time on a check that is still queued or running (a rerun)
+        stamp = (done if done and not str(done).startswith("0001-") else "") or check.get("startedAt") or ""
         if name not in newest or (stamp, index) >= newest[name][:2]:
             newest[name] = (stamp, index, check)
     return [entry[2] for entry in sorted(newest.values(), key=lambda e: e[1])]
@@ -400,6 +402,9 @@ def merge_tier() -> bool:
 def load(name: str):
     """Load a sibling tool script (no extension) as a module."""
     return edge.moved(name)  # moved: a fresh copy of the module the tool moved to; never a script
+
+
+HEAD_SETTLE_SECONDS = 60  # `sm queue add` reads a PR head again this long while GitHub settles after a push
 
 
 def sleep(seconds: float) -> None:
@@ -534,6 +539,19 @@ def _restoration_admission_jobs(endpoint, run, attempt):
     return jobs
 
 
+def prefetch(*calls: tuple[str, ...], wait: bool = True) -> None:
+    """Read the gh calls CALLS (argument lists) at the same time when a read memo is active (`sm why`): the code that
+    follows asks them one by one and finds the answers. Without a memo (the queue loop) nothing is read here."""
+    try:
+        from steuermaschine.native import runtime
+
+        warm = getattr(runtime().providers.commands, "prefetch", None)
+    except RuntimeError:
+        return
+    if callable(warm):
+        warm([["gh", *call] for call in calls], timeout=GH_READ_TIMEOUT, wait=wait)
+
+
 def resolve_main_runs(rows, *, restoration_read=False):
     """Follow successful admissions only; opt in to diagnostic reads for queue descendant restoration."""
     from . import main_batch
@@ -550,6 +568,9 @@ def resolve_main_runs(rows, *, restoration_read=False):
             tier.append(merge_tier())
         return tier[0]
 
+    prefetch(*(("api", f"repos/{CORE}/actions/runs/{row.get('databaseId')}/attempts/{row.get('attempt')}/jobs?per_page=100") for row in rows
+               if isinstance(row.get("displayTitle"), str) and row["displayTitle"].startswith(main_batch.PREFIX) and row.get("status") == "completed"
+               and row.get("conclusion") == "success" and type(row.get("attempt")) is int))
     for row in rows:
         effective = row
         # A known failed/cancelled source is independent evidence, including a failed rerun.

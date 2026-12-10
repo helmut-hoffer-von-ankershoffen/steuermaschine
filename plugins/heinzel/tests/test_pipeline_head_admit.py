@@ -168,6 +168,26 @@ def test_the_queue_step_needs_a_pr_and_a_review_of_a_flagged_one(tmp_path):
     assert added == [{"pr": ["812"], "bead": "hz-412", "reviewed": "review: /r/REVIEW.md", "reviewed_head": HEAD}]
 
 
+def test_an_operator_authorization_reaches_head_pr_and_the_queue_step_pinned_to_the_head(tmp_path):
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    seen: dict[str, Any] = {}
+    added: list[dict[str, Any]] = []
+    common.OVERRIDE["head pr"] = lambda **kw: seen.update(kw) or HeadResult(action="pr", target=kw["bead"], verdict="done", lines=["812"])
+    common.OVERRIDE["queue add"] = lambda **kw: added.append(kw) or HeadResult(action="add", target="812", verdict="done")
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all", "authorize_guard": "weakened check triaged"})
+    with native(rt):
+        head_admit.pr(ctx)
+        ctx.data["guard"] = "needs_review"  # a repository that needs a review: the authorization still pins the head
+        assert head_admit.queue(ctx) == f"PR #812 queued at {HEAD[:12]}"
+    assert seen["authorize_guard"] == "weakened check triaged"
+    assert added == [{"pr": ["812"], "bead": "hz-412", "reviewed": None, "reviewed_head": None, "expected_head": HEAD,
+                      "authorize_guard": "weakened check triaged"}]
+    reviewed = context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "t", "reviewed": "review: R", "authorize_guard": "x"})
+    with native(rt):
+        head_admit.pr(reviewed)
+    assert seen["authorize_guard"] is None  # a review reason wins; the two never travel together
+
+
 def test_the_queue_probe_adopts_a_pr_already_in_the_queue(tmp_path):
     rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
     entry = QueueEntry(key="812", repo="o/core", pr="812", status="merging", guarded_head=HEAD)
@@ -194,7 +214,7 @@ def test_check_adopts_a_green_receipt_and_refuses_a_red_run(tmp_path):
     ctx = context(rt, tmp_path / "wt")
     assert head_admit.check_probe(ctx) is None
     common.OVERRIDE["check"] = lambda **kw: HeadResult(action="check", target="wt", verdict="failed", lines=["ruff: E501"], exit=1)
-    with native(rt), pytest.raises(Refuse, match="NOT READY: ruff: E501"):
+    with native(rt), pytest.raises(Refuse, match="NOT READY: the check failed\nruff: E501"):
         head_admit.check(ctx)
     common.OVERRIDE["check"] = lambda **kw: HeadResult(action="check", target="wt", verdict="ok", exit=0)
     with native(rt):
@@ -432,3 +452,15 @@ def test_a_head_of_a_dropped_release_is_never_shipped(tmp_path, monkeypatch):
     (tmp_path / "wt").mkdir()
     with pytest.raises(Refuse, match=r"Dropped release v0\.9\.40"):
         head_admit.identify(fake_providers(vcs=FakeVcs(head=HEAD, branch=BRANCH, base=MAIN)), {}, str(tmp_path / "wt"))
+
+
+def test_a_failed_check_is_refused_with_every_failure_in_full_and_the_failed_checks_named_first():
+    """The refusal was cut at 500 characters: eight passes filled it and the one finding was unreadable."""
+    guard = "the hook's early guard failed (exit 2): `uv run --quiet --script scripts/steps.py " + "x" * 600 + "`; log /tmp/sm-check-failure.log"
+    lines = ["sm check ec8c9412b (fix/job) vs origin/main 2eb6dc5bd", *[f"  [PASS] check{i}: fine and long enough to fill a line of the report" for i in range(8)],
+             f"  [FAIL] tests: {guard}", "  [FAIL] ruff: 1 file", "  [PASS] bound: HEAD is still ec8c9412b, the tree is clean", "NOT READY: 2 failure(s)",
+             f"  1. tests: {guard}", "     fix: fix the code, never the test", "  2. ruff: 1 file", "     fix: uv run ruff format", "receipt: none"]
+    text = head_admit.not_ready(lines)
+    assert text.splitlines()[0] == "NOT READY: tests, ruff failed"  # the phase line of `sm ship`
+    assert f"  1. tests: {guard}" in text and "fix: fix the code, never the test" in text and "fix: uv run ruff format" in text
+    assert "[PASS]" not in text and "/tmp/sm-check-failure.log" in text

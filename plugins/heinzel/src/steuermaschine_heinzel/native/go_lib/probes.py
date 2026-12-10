@@ -21,6 +21,7 @@ from steuermaschine.hashing import canonical_sha256
 
 from ... import dropped_release
 from .. import updater_hold
+from ..mini_lib import host as mini_host
 from ..queue_lib import core_facts, hzlib
 from . import legacy
 from .decide import unknown
@@ -135,7 +136,7 @@ def probe_releases(w: World) -> dict[str, Any]:
 
 
 def probe_builders(w: World) -> dict[str, Any]:
-    """The builders working now against the cap (setting brief_max_agents): `sm beads brief` refuses a new builder at the cap."""
+    """The builders working now against the cap (setting brief_max_agents): `sm work brief` refuses a new builder at the cap."""
     from ..briefs_lib import builder
 
     try:
@@ -339,12 +340,22 @@ def probe_tools(w: World) -> dict[str, Any]:
     return {"rehearse": False, "drop_candidate": True}
 
 
+def host_text(w: World, host: str, path: str) -> str | None:
+    """A file of the live service's host, read there (`cat`); None when it cannot be read."""
+    try:
+        return w.sh(mini_host.argv(host, ["cat", path]), timeout=20)
+    except RuntimeError:
+        return None
+
+
 def probe_mini(w: World, live: bool = False) -> dict[str, Any]:
-    out = {"cli": None, "live": None, "live_ok": None}
+    out: dict[str, Any] = {"cli": None, "live": None, "live_ok": None}
     binary = str(setting(w, "mini_cli", "hz"))
-    found = re.findall(r"^\S+ (\d+\.\d+\.\d+)$", w.sh([binary, "--version"], timeout=10), re.MULTILINE)
+    host = mini_host.host_of(w.settings)  # the live service on another Mac: the same read-only probes over ssh
+    found = re.findall(r"^\S+ (\d+\.\d+\.\d+)$", w.sh(mini_host.argv(host, [binary, "--version"]) if host else [binary, "--version"],
+                                                       timeout=20 if host else 10), re.MULTILINE)
     out["cli"] = found[0] if found else None
-    out["held"] = updater_hold.held_version(w.settings)
+    out["held"] = updater_hold.held_version(w.settings, (lambda path: host_text(w, host, path)) if host else None)
     if out["held"]:
         try:
             tail = next((data for version, data in _source(w).release_tails() if version == out["held"]), None)

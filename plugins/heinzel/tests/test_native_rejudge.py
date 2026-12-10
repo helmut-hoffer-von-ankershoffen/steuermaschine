@@ -1,4 +1,4 @@
-"""`sm head sonar` and `sm ci merge-gate rejudge`, and how `sm ci why` and `sm ci sonar-close --apply` use them.
+"""`sm head sonar` and `sm ci merge-gate rejudge`, and how `sm ci why` and `sm review sonar --apply` use them.
 GitHub is a FakeGh, Sonar a fake HTTP function: no test starts a process or reads the network."""
 
 import json
@@ -81,7 +81,7 @@ def test_head_sonar_reads_gate_ratings_and_open_bugs_read_only(tmp_path):
     assert lines[0] == "SONAR    PR 803: gate ERROR; reliability E, security A, maintainability A"
     assert lines[1] == "FAILING  new_reliability_rating 5 (GT 1)"
     assert lines[2] == "ISSUE    BUG BLOCKER AaHVNZ5 src/x.py:7 python:S1 bad"
-    assert lines[-1].startswith("NEXT     sm ci sonar-close --pull-request 803 --issue KEY")
+    assert lines[-1].startswith("NEXT     sm review sonar --pull-request 803 --issue KEY")
     assert all("pullRequest=803" in url and PROJECT in url for url in web.asked) and "types=BUG%2CVULNERABILITY" in web.asked[-1]
     assert gh.calls == []
 
@@ -239,7 +239,7 @@ def test_ci_why_traces_a_red_gate_check_to_its_merge_gate_run_and_names_the_reju
     assert "new head" not in report.next and not gh.writes()
 
 
-# ------------------------------------------------------------------ sm ci sonar-close --apply ends with the re-judge
+# ------------------------------------------------------------------ sm review sonar --apply ends with the re-judge
 def test_sonar_close_apply_ends_with_the_rejudge_and_never_fails_the_closure(tmp_path, monkeypatch):
     rt = runtime_for(tmp_path, github(), ci_ops_sonar_closures_file=str(tmp_path / "closures.toml"))
     asked = []

@@ -894,6 +894,48 @@ def test_later_main_first_attempt_descendant(tool, lib, monkeypatch, conclusion,
     assert q.later_main_passes() is expected
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("push_rerun", True), ("push_third_attempt", True),
+    # a dispatched full run (lane all) is judged by its latest attempt like a push run; the macOS lane never is one
+    ("scheduled_rerun", False), ("dispatch_rerun", True), ("dispatch_lane_rerun", False), ("dispatch_then_red_lane", False),
+    ("no_event", False), ("list_behind_run", False),
+    ("rerun_failed_job", False), ("rerun_partial", False), ("rerun_diverged", False), ("rerun_of_pinned_commit", False),
+    ("newer_push_red", False),
+])
+def test_a_rerun_push_pass_on_a_descendant_lifts_the_pin_and_a_red_main_stays_held(tool, lib, monkeypatch, case, expected):
+    q, e = tool("hz-queue"), recovery_evidence()
+    attempt = 3 if case == "push_third_attempt" else 2
+    e["runs"][0].update(attempt=attempt, event="push")
+    e["run"]["run_attempt"] = attempt
+    if case == "scheduled_rerun": e["runs"][0]["event"] = "schedule"
+    if case.startswith("dispatch_"): e["runs"][0]["event"] = "workflow_dispatch"
+    if case == "dispatch_lane_rerun": e["runs"][0]["displayTitle"] = "CI macOS main " + "b" * 40
+    if case == "dispatch_then_red_lane":
+        e["runs"].insert(0, {"status": "completed", "conclusion": "failure", "databaseId": 124, "headSha": "b" * 40,
+                             "displayTitle": "CI macOS main " + "b" * 40, "attempt": 1, "event": "workflow_dispatch"})
+    if case == "no_event": del e["runs"][0]["event"]
+    if case == "list_behind_run": e["runs"][0]["attempt"] = 1
+    if case == "rerun_failed_job": e["jobs"]["jobs"][-1]["conclusion"] = "failure"
+    if case == "rerun_partial":
+        e["jobs"]["jobs"].pop()
+        e["jobs"]["total_count"] -= 1
+    if case == "rerun_diverged": e["compare"] = {"status": "diverged"}
+    if case == "rerun_of_pinned_commit": e["pin"]["headSha"] = e["runs"][0]["headSha"]
+    if case == "newer_push_red":
+        e["runs"].insert(0, {"status": "completed", "conclusion": "failure", "databaseId": 124, "headSha": "c" * 40,
+                             "displayTitle": "Legacy full CI", "attempt": 1, "event": "push"})
+    install_recovery_evidence(q, lib, monkeypatch, e)
+    assert q.later_main_passes() is expected
+    missing = {"scheduled_rerun": "rerun scheduled run without the capacity-rerun proof", "dispatch_lane_rerun": "no completed main CI run",
+               "dispatch_then_red_lane": "run 123 at bbbbbbbb is followed by a newer macOS-lane run that is not green",
+               "no_event": "passed on attempt 2 of a run of unknown event", "list_behind_run": "only the latest attempt of a push or dispatched full run counts",
+               "rerun_failed_job": "is not a full pass", "rerun_partial": "is not a full pass", "rerun_diverged": "is not a descendant of the pinned commit aaaaaaaa",
+               "rerun_of_pinned_commit": "is on the pinned commit, not a descendant", "newer_push_red": "run 124 at cccccccc is failure, not success"}
+    assert (missing[case] in q.later_main_gap()) if not expected else q.later_main_gap() == ""  # the hold says what is missing
+    named = f" [pinned failure: run 100 at {e['pin']['headSha'][:8]}]"
+    assert q.pin_text() == named and q.block_detail("main's latest run is not green") == named
+
+
 @pytest.fixture(autouse=True)
 def main_policy(monkeypatch):
     """Core's release policy at main: its Test cells are those recovery_evidence runs (read by full_pass)."""
@@ -1362,3 +1404,204 @@ def test_operator_guard_is_rechecked_in_the_final_immediate_merge(queue, lib, mo
     monkeypatch.setattr(lib.load("hz-merge-train"), "train", merge)
     queue.train_tick(now=10_000)
     assert seen == [not moved_base]
+
+
+# --- 0.9.76: a guard authorization and --fixes-main or a main-failure lane excluded each other (PR 1097, 1102)
+LANE_ARGS = {
+    "progress": ["--reviewed-progress-main", "owner approved", "--progress-head", DIAGNOSTIC_HEAD, "--reviewed", "independent review"],
+    "diagnostic": ["--diagnostics-main", "metrics", "--diagnostic-head", DIAGNOSTIC_HEAD, "--reviewed", "independent review"],
+    "fix": ["--fixes-main", "--reviewed", "independent review", "--reviewed-head", DIAGNOSTIC_HEAD],
+    "fix_unreviewed": ["--fixes-main", "--expected-head", DIAGNOSTIC_HEAD],
+}
+FINDING = [("ci.yml", 4, "coe", "continue-on-error: true")]
+
+
+def lane_world(queue, lib, monkeypatch):
+    monkeypatch.setattr(queue, "completed_main_anchor", lambda: PROGRESS_ANCHOR.copy())
+    monkeypatch.setattr(lib, "ghj", lambda *a, default=None: {"headRefOid": DIAGNOSTIC_HEAD, "baseRefOid": "b" * 40})
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: (FINDING, "FLAG"))
+
+
+@pytest.mark.parametrize("lane", sorted(LANE_ARGS))
+@pytest.mark.parametrize("expected", [[], ["--expected-head", DIAGNOSTIC_HEAD]])
+def test_a_guard_authorization_is_kept_with_fixes_main_and_the_main_failure_lanes(queue, lib, monkeypatch, lane, expected):
+    from steuermaschine_heinzel.native.queue_lib import auto_arm
+
+    lane_world(queue, lib, monkeypatch)
+    extra = [] if "--expected-head" in LANE_ARGS[lane] else expected
+    assert queue.main(["add", *LANE_ARGS[lane], *extra, "--authorize-guard", "protected diff read", "490"]) == 0
+    item = queue.load()["items"][0]
+    assert item["guard_authorization"] == {"head": DIAGNOSTIC_HEAD, "base": "b" * 40, "digest": queue.findings_digest(FINDING),
+                                           "reason": "protected diff read", "findings": ["coe"]}
+    assert item["expected_head"] == DIAGNOSTIC_HEAD and item["guarded_head"] == DIAGNOSTIC_HEAD
+    assert item["fixes_main"] is lane.startswith("fix") and bool(item["reviewed_progress_main"]) is (lane == "progress")
+    assert item["reviewed_head"] == ("" if lane == "fix_unreviewed" else DIAGNOSTIC_HEAD)
+    assert any("operator authorized" in n and "protected diff read" in n for n in queue.notes)
+    again = auto_arm.authorize_command(item)  # the command the alarm names keeps the lane: a later add replaces the entry
+    assert again.endswith('--authorize-guard "REASON"') and DIAGNOSTIC_HEAD in again
+    assert ("--fixes-main" in again) is lane.startswith("fix") and ("--reviewed-progress-main" in again) is (lane == "progress")
+    assert auto_arm.authorize_command({"pr": "7", "guarded_head": "c" * 40}) == f'sm queue add 7 --expected-head {"c" * 40} --authorize-guard "REASON"'
+
+
+@pytest.mark.parametrize("args,text", [
+    ([*LANE_ARGS["progress"], "--expected-head", "c" * 40, "--authorize-guard", "read"], "must name the same full SHA as the lane's head"),
+    ([*LANE_ARGS["progress"], "--expected-head", DIAGNOSTIC_HEAD], "is only the pin of --authorize-guard REASON"),
+    (["--fixes-main", "--expected-head", DIAGNOSTIC_HEAD], "is only the pin of --authorize-guard REASON"),
+    (["--fixes-main", "--authorize-guard", "read"], "--authorize-guard requires an operator reason and a pinned head"),
+    (["--fixes-main", "--reviewed", "r", "--expected-head", DIAGNOSTIC_HEAD, "--authorize-guard", "read"], "with --reviewed needs --reviewed-head"),
+    ([*LANE_ARGS["progress"], "--authorize-guard", " "], "--authorize-guard requires an operator reason"),
+    (["--fix-forward", "--for", "Job=abc", "--expected-head", DIAGNOSTIC_HEAD, "--authorize-guard", "read"], "not with --fix-forward"),
+    (["--authorize-guard", "read"], "--authorize-guard requires an operator reason and a pinned head"),
+])
+def test_a_guard_authorization_with_a_lane_still_needs_one_pinned_head(queue, lib, monkeypatch, capsys, args, text):
+    lane_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *args, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"]
+
+
+def test_a_lane_authorization_is_refused_when_the_head_moved_or_review_is_required(queue, lib, monkeypatch, capsys):
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(lib, "ghj", lambda *a, default=None: {"headRefOid": "c" * 40, "baseRefOid": "b" * 40})
+    assert queue.main(["add", *LANE_ARGS["progress"], "--authorize-guard", "read", "490"]) == 1
+    assert "moved while the diff guard read it" in capsys.readouterr().err
+    monkeypatch.setattr(lib, "requires_independent_review", lambda repo: True)
+    assert queue.main(["add", *LANE_ARGS["progress"], "--authorize-guard", "read", "490"]) == 1
+    assert "requires independent review" in capsys.readouterr().err and not queue.load()["items"]
+
+
+def test_the_progress_lane_keeps_its_anchor_check_beside_the_authorization_guard(queue, lib, monkeypatch):
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "progress_anchor_unchanged", lambda expected: expected == queue.completed_main_anchor())
+    assert queue.main(["add", *LANE_ARGS["progress"], "--authorize-guard", "protected diff read", "490"]) == 0
+    setup(monkeypatch, lib, queue, [{**view(), "headRefOid": DIAGNOSTIC_HEAD}], main_green=False)
+    monkeypatch.setattr(queue, "gate", lambda *a: "")
+    current, seen = {"value": False}, []
+    monkeypatch.setattr(queue, "authorization_current", lambda item: current["value"])
+
+    def merge(repo, pr, *, immediate_merge, expected_head, pre_merge_guard, queue_core):
+        seen.append(pre_merge_guard())
+        return seen[-1], "merged" if seen[-1] else "authorization changed"
+
+    monkeypatch.setattr(lib.load("hz-merge-train"), "train", merge)
+    monkeypatch.setattr(queue.main_plan, "gap", lambda *a, **k: "")
+    queue.train_tick(now=10_000)
+    current["value"] = True
+    queue.update("490", status="queued")
+    queue.train_tick(now=20_000)
+    assert seen[0] is False and seen[-1] is True  # the anchor holds both times; only a current authorization merges
+
+
+# --- 0.9.77: the operator's recorded override of the merge freeze for one PR
+OVERRIDE = ["--expected-head", DIAGNOSTIC_HEAD, "--override", "merge-freeze", "--reason", "the fix the held release needs"]
+
+
+def test_a_merge_freeze_override_is_recorded_on_the_entry_and_in_the_audit_log_and_lifts_the_freeze_for_it(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import auto_arm, overrides
+
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: ([], "PASS"))
+    assert queue.main(["add", *OVERRIDE, "490"]) == 0
+    item = queue.load()["items"][0]
+    line = json.loads(overrides.log_path().read_text())
+    assert item["override"] == line and line["command"] == "sm queue add" and line["gate"] == "merge-freeze"
+    assert line["identities"] == {"repo": lib.CORE, "pr": 490, "head": DIAGNOSTIC_HEAD} and line["reason"] == "the fix the held release needs"
+    assert f"OVERRIDE merge-freeze by the operator at {DIAGNOSTIC_HEAD}" in capsys.readouterr().out
+    assert any("operator override of merge-freeze" in n for n in queue.notes)
+    monkeypatch.setattr(auto_arm, "freeze_without_candidate", lambda repo: "merge freeze is on")
+    assert auto_arm.hold_reason(queue, item) == "", "this entry is not held"
+    assert auto_arm.hold_reason(queue, item | {"override": None}) == "merge freeze is on", "every other entry is"
+    assert auto_arm.hold_reason(queue, item | {"guarded_head": "c" * 40}) == "merge freeze is on", "a moved head ends it"
+    assert auto_arm.hold_reason(queue, item | {"pr": "491"}) == "merge freeze is on", "it names one PR"
+    assert auto_arm.hold_reason(queue, item | {"override": line | {"gate": "settle-timeout"}}) == "merge freeze is on"
+    assert auto_arm.hold_reason(queue, item | {"override": line | {"reason": "short"}}) == "merge freeze is on"
+
+
+@pytest.mark.parametrize("args,text", [
+    (["--override", "merge-freeze", "--reason", "the fix the held release needs"], "needs exactly one PR and its exact head"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "merge-freeze"], "needs --reason with at least 10 characters"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "merge-freeze", "--reason", "short"], "needs --reason with at least 10 characters"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--reason", "the fix the held release needs"], "--override takes one of: merge-freeze"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "first-attempt", "--reason", "the fix the held release needs"], "--override takes one of: merge-freeze"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "acceptance", "--reason", "the fix the held release needs"], "is never skipped"),
+])
+def test_a_queue_override_needs_its_gate_a_reason_and_one_pinned_pr(queue, lib, monkeypatch, capsys, args, text):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    lane_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *args, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"] and not overrides.log_path().exists()
+
+
+def test_a_queue_override_whose_audit_log_cannot_be_written_queues_nothing(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: ([], "PASS"))
+    monkeypatch.setattr(overrides, "audit", lambda record: (_ for _ in ()).throw(OSError("read-only")))
+    assert queue.main(["add", *OVERRIDE, "490"]) == 1
+    assert "the audit log cannot be written; nothing queued" in capsys.readouterr().err and not queue.load()["items"]
+
+
+# --- 0.9.78: the operator's main-red override (owner 2026-12-09)
+MAIN_RED = ["--expected-head", DIAGNOSTIC_HEAD, "--override", "main-red", "--reason", "main red by a flaky e2e test, unrelated"]
+
+
+def main_red_world(queue, lib, monkeypatch, branch="fix/x", files=("src/heinzel/x.py",), red=None):
+    from steuermaschine_heinzel.native.queue_lib import main_red
+
+    lane_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(queue, "guard_findings", lambda *args: ([], "PASS"))
+    view = {"headRefOid": DIAGNOSTIC_HEAD, "baseRefOid": "b" * 40, "headRefName": branch, "files": [{"path": f} for f in files]}
+    monkeypatch.setattr(lib, "ghj", lambda *a, default=None: view)
+    monkeypatch.setattr(queue, "main_red_jobs", lambda: {"run": 501, "sha": "2" * 40, "jobs": ["E2E web", "macOS"]} if red is None else red)
+    advice = main_red.Advice(True, ["fits"], "sm queue add ...", {"run": 501, "jobs": {"E2E web": "flaky bead ab12c"}})
+    monkeypatch.setattr(main_red, "advise", lambda q, item: advice)
+    return advice
+
+
+def test_a_main_red_override_records_main_failing_run_jobs_and_the_advice(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    main_red_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *MAIN_RED, "490"]) == 0
+    item = queue.load()["items"][0]
+    line = json.loads(overrides.log_path().read_text())
+    assert item["override"] == line and line["gate"] == "main-red" and line["reason"] == "main red by a flaky e2e test, unrelated"
+    assert line["identities"] == {"repo": lib.CORE, "pr": 490, "head": DIAGNOSTIC_HEAD, "main_run": 501, "main_sha": "2" * 40,
+                                  "main_failed_jobs": ["E2E web", "macOS"]}
+    assert line["advice"] == {"fits": True, "line": "advice: main-red override fits: fits", "run": 501, "jobs": {"E2E web": "flaky bead ab12c"}}
+    out = capsys.readouterr()
+    assert f"OVERRIDE main-red by the operator at {DIAGNOSTIC_HEAD}" in out.out and "against the advice" not in out.err
+
+
+def test_a_main_red_override_against_the_advice_is_recorded_and_warned(queue, lib, monkeypatch, capsys):
+    from steuermaschine_heinzel.native.queue_lib import main_red, overrides
+
+    main_red_world(queue, lib, monkeypatch)
+    monkeypatch.setattr(main_red, "advise", lambda q, item: main_red.Advice(False, ["the main fix 1150 goes first"]))
+    assert queue.main(["add", *MAIN_RED, "490"]) == 0
+    assert json.loads(overrides.log_path().read_text())["advice"] == {"fits": False, "line": "advice: no override: the main fix 1150 goes first"}
+    assert "against the advice: advice: no override: the main fix 1150 goes first" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("world,text", [
+    ({"branch": "release/v0.9.78"}, "a release PR never takes it"),
+    ({"files": (".github/workflows/release.yml",)}, "publication path"),
+    ({"red": {}}, "main has no proven red run"),
+])
+def test_a_main_red_override_is_refused_for_release_publication_or_a_main_that_is_not_red(queue, lib, monkeypatch, capsys, world, text):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    main_red_world(queue, lib, monkeypatch, **world)
+    assert queue.main(["add", *MAIN_RED, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"] and not overrides.log_path().exists()
+
+
+@pytest.mark.parametrize("args,text", [
+    (["--override", "main-red", "--reason", "main red by a flaky e2e test"], "needs exactly one PR and its exact head"),
+    (["--expected-head", DIAGNOSTIC_HEAD, "--override", "main-red", "--reason", "flaky"], "needs --reason with at least 10 characters"),
+])
+def test_a_main_red_override_needs_the_pinned_head_and_a_reason(queue, lib, monkeypatch, capsys, args, text):
+    main_red_world(queue, lib, monkeypatch)
+    assert queue.main(["add", *args, "490"]) == 1
+    assert text in capsys.readouterr().err and not queue.load()["items"]

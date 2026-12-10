@@ -136,6 +136,28 @@ def test_a_lane_failure_pin_is_cleared_only_by_a_newer_green_lane_run(q):
     assert not q.load().get("main_failure")
 
 
+def skipped_dispatcher(names):
+    rows = job_rows(names + [DISPATCH])
+    rows["jobs"][-1]["conclusion"] = "skipped"
+    return rows
+
+
+def test_a_dispatched_full_run_lists_the_dispatcher_skipped_and_proves_macos_itself(q):
+    """0.9.76: the green full run 47913998725 (lane all) on main never lifted the pin. It lists the lane dispatcher,
+    skipped, so it was read as a split push run that still needs a green lane run, and the lane run of that commit had failed."""
+    assert q.full_pass(skipped_dispatcher(LINUX + MAC)["jobs"], X)
+    assert not q.full_pass(skipped_dispatcher(LINUX)["jobs"], X)  # no split run: its own macOS cells are required
+    q.update(main_failure=run(7, X, conclusion="failure"))
+    ahead = {f"{X}...{Y}": "ahead"}
+    runs = [run(13, Y, lane=True, status="queued"), run(12, Y), run(11, Y, lane=True, conclusion="failure"), run(10, Y), run(7, X, conclusion="failure")]
+    q.world = World(runs, {12: skipped_dispatcher(LINUX + MAC), 10: job_rows(LINUX + [DISPATCH])}, ahead)
+    assert q.later_main_passes() and q.later_main_gap() == ""
+    q.world = World(runs[2:], {10: job_rows(LINUX + [DISPATCH])}, ahead)  # without the full run: the split push has no macOS proof
+    assert "run 10 at " in q.later_main_gap() and "proves Linux only: no green macOS-lane run" in q.later_main_gap()
+    q.world = World([run(13, Y, lane=True, conclusion="failure"), *runs[1:]], {12: skipped_dispatcher(LINUX + MAC)}, ahead)
+    assert "is followed by a newer macOS-lane run that is not green" in q.later_main_gap()  # the lane failed after the full pass
+
+
 # --- later_main_passes
 def test_a_later_split_push_pass_needs_a_green_lane_run_at_x_or_a_descendant(q):
     q.update(main_failure=run(7, X, conclusion="failure"))
@@ -290,12 +312,12 @@ def test_docs_push_preserves_full_recovery_only_on_proven_parent(q, monkeypatch,
                     return {"id": rid, "head_sha": row["headSha"], "run_attempt": row["attempt"], "status": row["status"],
                             "conclusion": row["conclusion"], "event": row.get("event"), "head_branch": "main",
                             "path": kit.WORKFLOW, "repository": {"full_name": q.hzlib.CORE}, "head_repository": {"full_name": q.hzlib.CORE}}
-                if f"/runs/{rid}/attempts/1/jobs" in args[1] and rid in jobs:
+                if f"/runs/{rid}/attempts/{row['attempt']}/jobs" in args[1] and rid in jobs:
                     data = jobs[rid]
-                    return {**data, "jobs": [{**j, "run_id": rid, "run_attempt": 1, "head_sha": row["headSha"]} for j in data["jobs"]]}
+                    return {**data, "jobs": [{**j, "run_id": rid, "run_attempt": row["attempt"], "head_sha": row["headSha"]} for j in data["jobs"]]}
         return original(*args, default=default)
 
     q.world = world
     monkeypatch.setattr(q.hzlib, "ghj", read)
-    assert q.later_main_passes() is (case in {"green", "two_docs"})
+    assert q.later_main_passes() is (case in {"green", "two_docs", "second_attempt"})  # a rerun docs push counts
     assert q.load()["main_failure"] == pin

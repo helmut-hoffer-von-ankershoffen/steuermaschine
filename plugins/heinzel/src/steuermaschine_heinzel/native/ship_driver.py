@@ -122,10 +122,10 @@ def _pr(store: Any, pl: Any, key: str) -> int | None:
     return int(str(value)) if str(value or "").isdigit() else None
 
 
-def guard_note(rt: Any, subject: Any, number: int | None) -> list[str]:
-    """What the merge rule will still ask for when the head of PR NUMBER changes protected paths; [] when nothing. It
-    only says so: the authorization is an operator's decision and is never given here."""
-    if number is None:
+def guard_note(rt: Any, subject: Any, number: int | None, authorized: bool = False) -> list[str]:
+    """What the merge rule will still ask for when the head of PR NUMBER changes protected paths; [] when nothing or
+    when the operator gave --authorize-guard. It only says so: the authorization is the operator's decision."""
+    if number is None or authorized:
         return []
     ctx: Any = SimpleNamespace(providers=rt.providers, settings=rt.settings, subject=subject)
     try:
@@ -136,7 +136,8 @@ def guard_note(rt: Any, subject: Any, number: int | None) -> list[str]:
         return [f"GUARD    not checked whether PR #{number} changes protected paths: {exc.message}"]
     return [f"GUARD    PR #{number} changes protected paths ({', '.join(changed[:6])}): CI green is not enough, the merge needs a guard "
             "authorization (an operator decision; again after main moves). Read the diff of these paths, then:",
-            f'         sm queue add {number} --expected-head {subject.key} --authorize-guard "REASON"']
+            f'         sm queue add {number} --expected-head {subject.key} --authorize-guard "REASON"',
+            f'         (or sm ship WORKTREE --live --authorize-guard "REASON" for a head not pushed yet)']
 
 
 def _summary(worktree: str, report: Report, derived: list[str], pr: int | None, merged: bool) -> ShipResult:
@@ -178,7 +179,8 @@ def other_repo(rt: Any, worktree: str) -> str | None:
     return name if name and "/" in name and name.lower() != core_repo().lower() else None
 
 
-def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[str, str], no_queue: bool = False) -> ShipResult:
+def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[str, str], no_queue: bool = False,
+                   authorize: str | None = None) -> ShipResult:
     """Another repository: the old `sm head pr` (checks, one push, the PR, the queue entry)."""
     from pathlib import Path
 
@@ -196,7 +198,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     if plugins:
         gallery += gallery_sync.into_head(rt, where)  # a fresh gallery in the shipped commit, or a refusal naming the command
     done = head.head_pr(bead=bead, title=title, body_file=Path(given["body"]) if given.get("body") else None,
-                        reason=given.get("reviewed") or None, worktree=Path(worktree), live=live, no_queue=no_queue)
+                        reason=given.get("reviewed") or None, worktree=Path(worktree), live=live, no_queue=no_queue, authorize_guard=authorize)
     number = next((int(m.group(1)) for line in done.lines if (m := re.search(r"PR #(\d+)", line))), None)
     return ShipResult(worktree=worktree, status=done.verdict, phase=f"{repo}: {done.verdict}", pr=number, exit=done.exit_code,
                       next=f"sm why {number}" if number else f"sm ship {worktree} --live", derived=plan.derived,
@@ -227,12 +229,17 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "No packet, no plan slot: Core's CI runs the full matrix on every PR. One blocking stop is kept: a head that changes .github/, the\n"
     "release, publish, PyPI or acceptance scripts, quarantine.toml, the coverage config or a conftest.py stops with the digest of exactly\n"
     "those paths; a different agent records `sm review verdict DIGEST --approve`, then run this again with --approved DIGEST.\n"
-    "The diff guard stays too: a flagged PR is queued only with --set reviewed=\"review: FILE\".\n"
+    "The diff guard stays too: a flagged PR is queued only with --set reviewed=\"review: FILE\" or the operator's\n"
+    "--authorize-guard REASON, which the queue step receives with the pushed head (as `sm queue add [REPO] N --expected-head SHA\n"
+    "--authorize-guard REASON`); it also covers a Core head that changes protected paths. It does not waive CI. Only with a\n"
+    "WORKTREE: an open PR's operator authorization is `sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\"`.\n"
     "--no-queue: everything up to the open PR (check, push, PR, diff guard), then stop before the queue with exit 0: the PR is\n"
     "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
     "Also before the first check: the commits are read as the push step will read them (a subject over the limit refuses here), and\n"
-    "what the diff guard will flag is named (GUARD lines; reported, never authorized).\n"
-    "A Core head that changes protected paths ends with a GUARD line naming the paths and the authorization command; ship never gives it.\n"
+    "what the diff guard will flag is named (GUARD lines; authorized only by --authorize-guard).\n"
+    "A Core head that changes protected paths ends with a GUARD line naming the paths and the authorization command.\n"
+    "A check step the run lock refuses as a repeat of a failure on the same tree: when only the machine's load failed a test,\n"
+    "`sm check WORKTREE --rerun-flaky REASON` runs it once more and writes the receipt; then this command again.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"
     "exit 75 when the ceiling is reached (run it again to keep waiting)."))
 def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean worktree of the head, on its own work branch; or an open PR number."),
@@ -241,22 +248,32 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
          author: str = typer.Option("", "--as", metavar="NAME", help="Who drives this run; the reviewer must be someone else."),
          set_: list[str] | None = typer.Option(None, "--set", metavar="NAME=VALUE", help="An input of `head admit` (remembered)."),
          wait: int | None = typer.Option(None, "--wait", min=1, metavar="MINUTES", help="After the queue step, wait up to MINUTES for the PR to merge."),
-         no_queue: bool = typer.Option(False, "--no-queue", help="Open the PR (check, push, PR, diff guard) and stop before the merge queue.")) -> ShipResult:
+         no_queue: bool = typer.Option(False, "--no-queue", help="Open the PR (check, push, PR, diff guard) and stop before the merge queue."),
+         authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
+                                                    help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI.")) -> ShipResult:
     rt = runtime()
     given = {pair.partition("=")[0]: pair.partition("=")[2] for pair in set_ or []}
     if no_queue and (worktree.isdigit() or wait is not None or "no_queue" in given):
         raise Refuse("--no-queue opens a PR from a worktree: not with a PR number, --wait or --set no_queue", f"sm ship {worktree} --live --no-queue", code=2)
+    authorize = authorize_guard.strip() if isinstance(authorize_guard, str) else None  # a direct call leaves the option unset
+    if authorize is not None and (not authorize or worktree.isdigit() or no_queue or given.get("reviewed") or "authorize_guard" in given):
+        fix = (f'sm queue add {worktree} --expected-head SHA --authorize-guard "REASON"   (another repository: sm queue add REPO {worktree} ...)'
+               if worktree.isdigit() else f'sm ship {worktree} --live --authorize-guard "REASON"')
+        raise Refuse("--authorize-guard needs a written reason and a worktree whose head this command pushes; not with a PR number, --no-queue, "
+                     "--set reviewed or --set authorize_guard (an open PR: sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\")",
+                     fix, code=2)
     if worktree.isdigit():
         return queue_pr(worktree, live, given.get("reviewed"))
     if (origin := other_repo(rt, worktree)) is not None:
-        return open_elsewhere(rt, worktree, origin, live, given, no_queue)
+        return open_elsewhere(rt, worktree, origin, live, given, no_queue, authorize)
     pl = pipeline()
     _given(rt.providers.store, pl, "", set_)  # refuses a --set of a name the pipeline does not take, before anything is touched
     plan = prepare.prepare(rt.providers.commands, worktree, given, configured=core_repo(), live=live)  # main merged when behind; repository, bead, title found; ONE refusal, before the check
     subject = identify(rt.providers, rt.settings, worktree)  # after the merge: the head of this run
     store = rt.providers.store
     kept = _given(store, pl, subject.key, set_)
-    inputs = {**plan.inputs, **kept, "no_queue": "yes" if no_queue else ""}  # --set wins, then what this head remembers, then what was derived; --no-queue holds for this run only
+    inputs = {**plan.inputs, **kept, "no_queue": "yes" if no_queue else "",  # --set wins, then what this head remembers, then what was derived
+              "authorize_guard": authorize or ""}  # --no-queue and --authorize-guard hold for this run only
     early.report(rt, worktree, meta=True, reviewed=bool(inputs.get("reviewed")))  # before the check: what the push or queue step would stop on
     for line in mark_bead(rt, str(plan.inputs.get("bead", "none")), worktree, live):
         rt.say(line)
@@ -266,7 +283,7 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
         result = _summary(worktree, report, plan.derived, number, False)
         return result.model_copy(update={"status": "open", "phase": f"PR #{number} is open and not queued (--no-queue)", "next": f"sm ship {worktree} --live",
                                          "lines": [*result.lines, *guard_note(rt, subject, number)]})
-    guard = guard_note(rt, subject, number) if report.status == "finished" and not report.exit_code else []
+    guard = guard_note(rt, subject, number, bool(authorize)) if report.status == "finished" and not report.exit_code else []
     if wait is None or report.status != "finished" or report.exit_code:
         result = _summary(worktree, report, plan.derived, number, False)
         return result.model_copy(update={"lines": [*result.lines, *guard]})

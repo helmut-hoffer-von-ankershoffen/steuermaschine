@@ -30,7 +30,7 @@ from steuermaschine.plugins import old_variable
 from .. import environment
 from . import queue_hold
 from .journal_view import mirrored
-from .queue_lib import auto_arm, edge, main_plan
+from .queue_lib import auto_arm, edge, main_plan, overrides
 
 GROUP = Group("queue", H(
     "queue: the merge queue; what is in it, why it does not merge, add and drop.",
@@ -56,6 +56,8 @@ class QueueSettings(BaseModel):
                                                                   "Tests set it; a real release never does.", json_schema_extra=old_variable("HZ_RELEASE_FLOW_DIR"))
     queue_release_tag_on_main: bool = Field(False, description="Tag new versions on green main (the coordinator's switch); the flag file in queue_release_flow_dir "
                                                                "turns it on too.", json_schema_extra=old_variable("HZ_RELEASE_TAG_ON_MAIN", on="1"))
+    queue_infra_queued_minutes: float = Field(45.0, gt=0, description="Minutes a CI job of Core's or steuermaschine's main, or of a queued PR, may wait for a runner "
+                                              "before the loop cancels its run once and reruns the cancelled jobs (the run's other jobs must have ended).")
     alarm_state_file: Path | None = Field(None, description="The FILE with the alarm de-duplication state the queue and the watch share. Default: alarm.json in the "
                                                                 "project's state directory (the loops share it).",
                                           json_schema_extra=old_variable("HZ_ALARM_STATE"))
@@ -153,7 +155,7 @@ def _settings() -> dict:
     return values if isinstance(values, dict) else dict(values)
 
 
-def _queue():
+def _queue() -> Any:
     """A fresh copy of the moved queue module, bound to the configured state file and management checkout."""
     conf = _settings()
     edge.configure(conf.get("queue_records_dir"))
@@ -227,14 +229,36 @@ def queue_list(active: bool = typer.Option(False, "--active", help="Hide merged 
                      blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines))
 
 
+PR_READS = (("view", "--json", "state,headRefOid,statusCheckRollup"), ("view", "--json", "headRefOid,statusCheckRollup"),
+            ("view", "--json", "headRefName,files"), ("view", "--json", "files"), ("view", "--json", "baseRefOid"),
+            ("view", "--json", "headRefOid"), ("diff",))
+"""The reads the diagnosis asks per queued pull request, one after another; `queue_why` asks them at once first."""
+
+
+def _prefetch(module: Any, data: dict[str, Any]) -> None:
+    """Inside `sm why` (a read memo is active): the reads of every queued PR and of main at the same time. A read the
+    diagnosis then does not ask costs one GitHub call; one it asks is answered at once."""
+    core = module.hzlib.CORE
+    calls = [("api", f"repos/{core}/rules/branches/main"), ("api", f"repos/{core}/git/ref/heads/main")]
+    for item in data.get("items") or []:
+        if item.get("status") == "queued" and str(item.get("pr") or "").isdigit():
+            calls += [("pr", what, str(item["pr"]), "-R", str(item.get("repo") or core), *rest) for what, *rest in PR_READS]
+    module.hzlib.prefetch(*calls, wait=False)
+
+
 @native("queue why", replaces=("hz-queue",), help=H(
     "One-call diagnosis of why the queue is not merging: freeze, main's runs, pinned failure, stalls, verdict.",
     "Use when a queued PR did not merge within two ticks.",
     "nothing (read-only); it reads main's last five CI runs.",
-    "sm queue why", "the command its verdict names; sm queue list"))
+    "sm queue why", "the command its verdict names; sm queue list",
+    "infra-rerun lines: what the loop did in the last day about CI jobs no runner took (not acquired, abandoned, or queued\n"
+    "past queue_infra_queued_minutes, default 45: the run is cancelled once, then its failed jobs are rerun; at most two\n"
+    "reruns per run; Core and steuermaschine, main and queued PRs; never a release/* run or a real test failure). Each is\n"
+    "also in the audit log overrides.jsonl. Do not rerun such a run by hand while these lines show it."))
 def queue_why() -> QueueWhy:
     module = _queue()
     data = _load(module)
+    _prefetch(module, data)
     code, lines, errors = _run(module, ["why"])
     if code:
         raise Refuse("; ".join(_translate(errors)) or "the queue could not be diagnosed", "sm queue list", code=code)
@@ -290,17 +314,28 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
     "Use after the diff guard passed or an independent review gave a written reason (`sm head ship` does both).",
     "adds entries to the queue's state file; with --reviewed it also writes a note. No merge happens here.",
     "sm queue add --reviewed \"review: research/review-pr801.md\" --reviewed-head e9c943810ea75cfad155a431a2f168b2a9559828 801",
-    "sm queue list"))
+    "sm queue list",
+    "--override GATE --reason R (operator): one PR at --expected-head SHA skips the named gate; written to the queue entry\n"
+    "and to the audit log overrides.jsonl of the state directory with the reason, the time, the repository, the PR and the\n"
+    "head. The gates:\n" + overrides.help_lines(overrides.QUEUE) + "\n"
+    "A moved head ends it. main-red is Core only and also records main's failing run id and failed jobs and the advice\n"
+    "`sm queue why` prints for a PR only a red main holds (it recommends; the coordinator runs the command it names).\n"
+    "During a release freeze a Core merge moves main under the candidate: its release PR then needs a\n"
+    "recut. It never skips CI, the merge rule or publication integrity."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_add(
-    pr: list[str] = typer.Argument(..., metavar="PR...", help="PR numbers; `plugins 38` names a PR of another repository."),
+    pr: list[str] = typer.Argument(..., metavar="[REPO] PR...", help="PR numbers; `plugins 38` or `steuermaschine 147` names a PR of another repository (no --repo)."),
     after: list[str] = typer.Option([], "--after", metavar="PR[,PR...]", help="Merge only after this PR merged (repeatable)."),
     bead: str | None = typer.Option(None, "--bead", help="The bead this PR closes; recorded at the merge."),
     reviewed: str | None = typer.Option(None, "--reviewed", metavar="REASON", help="Queue a PR the diff guard flagged; the reason of the independent review."),
     reviewed_head: str | None = typer.Option(None, "--reviewed-head", metavar="SHA", help="Pin one PR (any repository) to its reviewed full SHA; needs --reviewed."),
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
-                                               help="Operator disposition of one normal PR: its diff guard findings, or a Core protected path without one; requires --expected-head and does not waive CI."),
-    expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one normal PR to the checked SHA."),
+                                               help="Operator disposition of one PR (guard findings, Core protected paths); needs --expected-head or a lane's head. Does not waive CI."),
+    expected_head: str | None = typer.Option(None, "--expected-head", metavar="SHA", help="Pin one PR to the checked head: the full SHA or 7+ leading characters of it (refused when ambiguous); "
+                                               "with --fixes-main or a lane only as the pin of --authorize-guard."),
+    override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: this one PR skips the named gate (merge-freeze, main-red) at --expected-head; needs --reason. "
+                                        "Written to the queue entry and the audit log; CI and the merge rule still hold."),
+    reason: str | None = typer.Option(None, "--reason", metavar="TEXT", help="The written reason of --override (at least 10 characters)."),
     fixes_main: bool = typer.Option(False, "--fixes-main", help="The PR that makes a red main green; use --reviewed-head for a reviewed recovery."),
     diagnostics_main: str | None = typer.Option(None, "--diagnostics-main", metavar="REASON", help="One reviewed core diagnostic, not a fix; needs --reviewed and --diagnostic-head."),
     safety_fix_main: str | None = typer.Option(None, "--safety-fix-main", metavar="REASON", help="One reviewed core safety fix, not a main CI fix; needs --reviewed and --safety-head."),
@@ -314,7 +349,12 @@ def queue_add(
     mitigation_evidence: str | None = typer.Option(None, "--mitigation-evidence", metavar="EVIDENCE", help="Observed improvement supporting the mitigation."),
     safety_head: str | None = typer.Option(None, "--safety-head", metavar="SHA", help="The reviewed safety-fix commit; must match the PR head."),
     diagnostic_head: str | None = typer.Option(None, "--diagnostic-head", metavar="SHA", help="The reviewed diagnostic commit; must match the PR head."),
+    repo: str | None = typer.Option(None, "--repo", metavar="REPO", hidden=True, help="Not an option here: the repository is the word before the PR number."),
 ) -> QueueChanged:
+    if repo is not None:
+        shown = " ".join(pr) or "N"
+        raise Refuse(f"sm queue add takes no --repo: the repository is the word before the PR number (`sm queue add {repo} {shown} ...`)",
+                     f"sm queue add {repo} {shown} --expected-head SHA ...", code=2)
     # "given" is not "non-empty": the moved code refuses an option given with an empty value, so every given value is passed on
     kinds = [fixes_main, diagnostics_main is not None, safety_fix_main is not None, mitigation_main is not None, reviewed_progress_main is not None, fix_forward]
     if sum(kinds) > 1:
@@ -323,6 +363,7 @@ def queue_add(
     for value in after:
         argv += ["--after", value]
     for flag, value in (("--bead", bead), ("--reviewed", reviewed), ("--reviewed-head", reviewed_head), ("--expected-head", expected_head), ("--authorize-guard", authorize_guard),
+                        ("--override", override), ("--reason", reason),
                         ("--diagnostics-main", diagnostics_main),
                         ("--safety-fix-main", safety_fix_main), ("--mitigation-main", mitigation_main), ("--reviewed-progress-main", reviewed_progress_main),
                         ("--progress-head", progress_head), ("--mitigation-head", mitigation_head), ("--mitigation-evidence", mitigation_evidence),
@@ -454,6 +495,7 @@ def daemon_queue(
         held = module.acquire_lock(block=False)
         if held is None:
             raise Wait(f"another queue loop holds {module.lock_path()}", "that loop to exit (the service manager starts this one again)")
+        module.announce_loop(held)  # this loop takes the tick lock around every tick: `sm queue checkpoint` may wait for an idle window
         _LOOP.update(module=module, lock=held, started=module.tools_changed_at(), due=None, stamp=None, frozen=False)
     module = _LOOP["module"]
     if module.tools_changed_at() != _LOOP["started"]:  # as before: stale code in a running loop broke a batch once
@@ -493,7 +535,7 @@ def daemon_queue(
         module.log("tick started")
         try:
             try:
-                module.tick()
+                module.locked_tick()
             except Exception as error:  # noqa: BLE001 - as before: a bad tick must not end the loop
                 module.log(f"tick failed: {error!r}")
             _main_proof(module)

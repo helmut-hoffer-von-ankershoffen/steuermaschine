@@ -9,7 +9,7 @@ import pytest
 from steuermaschine import subjects
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
-from steuermaschine.defaults import FileStore, core_providers
+from steuermaschine.defaults import FileStore, ReadOnlyStore, core_providers, states
 from steuermaschine.plugins import Settings, stack_of
 from steuermaschine.testing import fake_providers, invoke
 
@@ -44,6 +44,25 @@ def test_runs_live_in_the_journal_of_their_subject(tmp_path):
     store.delete("other", "k")
     assert store.load("runs.head.admit", "abc123") is None and store.keys("runs.head.admit") == [] and store.load("other", "k") is None
     assert subjects.subject_of("head.admit", "k", None) == ("branch", "k") and store.load("runs.none", "x") is None
+
+
+def test_states_reads_every_run_of_a_kind_from_one_pass_over_the_journals(tmp_path, monkeypatch):
+    store = subjects.JournalStore(tmp_path)
+    store.save("runs.head.admit", "b2", {"status": "refused", "label": "fix/b b2"})
+    store.save("runs.head.admit", "a1", {"status": "finished", "label": "fix/a a1"})
+    store.save("runs.head.admit", "c3", {"status": "running", "label": "fix/c c3"})
+    store.delete("runs.head.admit", "c3")
+    store.save("other", "k", {"plain": True})
+    passes = []
+    real = store._runs
+    monkeypatch.setattr(store, "_runs", lambda pipeline: passes.append(pipeline) or real(pipeline))
+    assert [s["status"] for s in store.states("runs.head.admit")] == ["finished", "refused"] and passes == ["head.admit"]
+    assert store.states("other") == [{"plain": True}]
+    read_only = ReadOnlyStore(store)
+    assert read_only.states("runs.head.admit") == store.states("runs.head.admit")
+    plain = FileStore(tmp_path / "files")
+    plain.save("runs.x", "k", {"n": 1})
+    assert states(plain, "runs.x") == [{"n": 1}] and states(ReadOnlyStore(plain), "runs.x") == [{"n": 1}]
 
 
 def test_migrate_and_back(tmp_path):

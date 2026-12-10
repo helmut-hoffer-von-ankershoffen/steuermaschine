@@ -1,4 +1,4 @@
-"""`sm beads sweep`. The assertions of the former sweep tests moved here; bd, gh, git and the product CLI are the
+"""`sm work sweep`. The assertions of the former sweep tests moved here; bd, gh, git and the product CLI are the
 fake process runner's, the live verification is injected."""
 
 import json

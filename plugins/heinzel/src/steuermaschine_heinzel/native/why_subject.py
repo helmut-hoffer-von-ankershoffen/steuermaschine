@@ -24,7 +24,7 @@ from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
-from . import ci_evidence, ci_read, queue, rejudge, release_read, release_stages
+from . import ci_evidence, ci_read, gh_auth, queue, readmemo, rejudge, release_read, release_stages
 from .admission_lib.identity import SHORT
 from .ci_evidence import CiMain
 from .ci_read import CiWhy
@@ -143,12 +143,16 @@ def stage_table(version: str) -> list[release_stages.Stage]:
 
 
 def now() -> WhyNow:
+    """The queue and the release, read at the same time (each waits on GitHub, not on the processor)."""
     out = WhyNow()
-    for field, read in (("queue", queue.queue_why), ("release", lambda: release_read.release_status(line=False))):
-        try:
-            setattr(out, field, read())
-        except Refuse as no:
-            out.unknown.append(f"{field}: {no.message}")
+    reads = {"queue": queue.queue_why, "release": lambda: release_read.release_status(line=False)}
+    for field, found in zip(reads, readmemo.parallel(*reads.values()), strict=True):
+        if isinstance(found, Refuse):
+            out.unknown.append(f"{field}: {found.message}")
+        elif isinstance(found, BaseException):
+            raise found
+        else:
+            setattr(out, field, found)
     return out
 
 
@@ -159,7 +163,7 @@ def now() -> WhyNow:
     "sm why 795        (sm why 0.9.54, sm why 44934734258, sm why main, sm why fix/topic, sm why lb7p, sm why)",
     "the command on the WHY or NEXT line it prints",
     "SUBJECT: a number under 100000 is a pull request of the repository of the current checkout (plugins, acme, sf), else of\n"
-    "the core repository; `plugins 141` names that repository's PR from anywhere; a larger number is a run id; X.Y.Z a version;\n"
+    "the core repository; `plugins 141` (or `sm 139`) names that repository's PR from anywhere; a larger number is a run id; X.Y.Z a version;\n"
     "`main` the main branch; a full GitHub PR URL that pull request in the repository it names; a word with a slash a branch\n"
     "(its pull request); any other word a bead. Without SUBJECT: why the merge queue does not merge, and the release in\n"
     "flight. A pull request with a red required check also shows the CI cause; a red merge gate of a core PR also shows\n"
@@ -167,8 +171,20 @@ def now() -> WhyNow:
 def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A PR number, a version, a run id, `main`, a branch or a bead; none: the queue and the release."),
         number: str | None = typer.Argument(None, metavar="[N]", help="With a repository word as SUBJECT (plugins, acme, sf): that repository's PR N.")
         ) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
+    with readmemo.memo():  # read-only: a GitHub read asked twice is answered once
+        try:
+            return answer(subject, number)
+        except Exception as error:
+            if gh_auth.is_unreadable(error):
+                raise gh_auth.refusal(error, f"sm why {' '.join(w for w in (subject, number) if isinstance(w, str))}".strip()) from None
+            raise
+
+
+def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
     if isinstance(number, str):  # a direct call passes no second word
-        repo = SHORT.get(str(subject or "")) if subject else None
+        from .queue_lib import hzlib
+
+        repo = (SHORT.get(str(subject)) or hzlib.queue_repos().get(str(subject).lower())) if subject else None  # `sm 139` too
         if not repo or not number.lstrip("#").isdigit():
             raise Refuse(f"`sm why {subject} {number}`: two words name a PR of another repository, as `plugins 141`", "sm why --help", code=2)
         return pull_request(int(number.lstrip("#")), f"https://github.com/{repo}/pull/{number.lstrip('#')}")

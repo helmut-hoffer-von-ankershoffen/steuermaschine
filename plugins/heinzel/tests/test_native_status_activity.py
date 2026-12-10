@@ -1,0 +1,168 @@
+"""`sm status --activity`: pull requests and beads of today and this week, the open PRs by state, the 14-day trend,
+and the cache. GitHub and the tracker are the fake gh (bd answers through the same runner); no process, no network."""
+
+import json
+from datetime import datetime
+
+from test_native_status import FIXTURE, runtime_for
+
+from steuermaschine.github import Gh
+from steuermaschine.github.testing import FakeGh
+from steuermaschine.testing import invoke
+from steuermaschine_heinzel.native.status_lib import activity
+
+NOW = float(FIXTURE["now"])
+OWNER = "helmut-hoffer-von-ankershoffen"
+H = 3600
+REPOS = ["heinzel", "heinzel-plugins", "steuermaschine", "heinzel-acme"]
+
+
+def iso(seconds_ago):
+    return datetime.fromtimestamp(NOW - seconds_ago).astimezone().isoformat()
+
+
+def today_hours():
+    """Hours since local midnight of NOW (a 'today' stamp must be younger)."""
+    return (NOW - activity.midnight(NOW)) / H
+
+
+def search(nodes):
+    return {"data": {"search": {"pageInfo": {"hasNextPage": False, "endCursor": ""}, "nodes": nodes}}}
+
+
+def pr_node(repo, number, merged=None, created=None):
+    return {"number": number, "repository": {"nameWithOwner": f"{OWNER}/{repo}"}, "mergedAt": iso(merged) if merged is not None else None,
+            "createdAt": iso(created if created is not None else 20 * 86400)}
+
+
+def open_pr(number, state="CLEAN", draft=False, failing=False, labels=(), age=5 * H, title=None):
+    runs = [{"__typename": "CheckRun", "name": "CI OK", "status": "COMPLETED", "conclusion": "FAILURE" if failing else "SUCCESS"}]
+    return {"number": number, "isDraft": draft, "mergeStateStatus": state, "title": title or f"feat: pull request {number}", "body": "",
+            "createdAt": iso(age), "updatedAt": iso(age), "labels": {"nodes": [{"name": n} for n in labels]},
+            "commits": {"nodes": [{"commit": {"committedDate": iso(age), "statusCheckRollup": {"contexts": {"nodes": runs}}}}]}}
+
+
+def listing(*nodes):
+    return {"data": {"repository": {"pullRequests": {"nodes": list(nodes)}}}}
+
+
+def bead(id_, status="open", priority=2, created=10 * 86400, closed=None, labels=("feature", "core"), title="A bead"):
+    row = {"id": f"hm-{id_}", "title": title, "status": status, "priority": priority, "issue_type": "task", "created_at": iso(created), "labels": list(labels)}
+    if closed is not None:
+        row["closed_at"] = iso(closed)
+    return row
+
+
+def world(fake=None):
+    fake = fake or FakeGh()
+    early = min(1.0, today_hours() / 2) * H  # inside today
+    fake.on("q=is:pr is:merged", search([pr_node("heinzel", 1, merged=early), pr_node("heinzel", 2, merged=3 * 86400),
+                                         pr_node("heinzel-plugins", 3, merged=10 * 86400), pr_node("elsewhere", 4, merged=early)]))
+    fake.on("q=created:", search([pr_node("heinzel", 5, created=early), pr_node("steuermaschine", 6, created=2 * 86400)]))
+    fake.on("-F repo=heinzel", listing(open_pr(10), open_pr(11, state="BLOCKED", failing=True, age=30 * H), open_pr(12, labels=("hold",)), open_pr(13, draft=True)))
+    fake.on("-F repo=heinzel-plugins", listing(open_pr(20, state="DIRTY")))
+    fake.on("-F repo=steuermaschine", listing())
+    fake.on("-F repo=heinzel-acme", listing())
+    fake.on("list --status all --json", [bead("a1", priority=1, created=6 * 86400, labels=("bug", "core"), title="Oldest urgent"),
+                                         bead("a2", priority=0, created=early, labels=("bug", "sm")),
+                                         bead("a3", status="in_progress", priority=2, labels=("feature", "plugin")),
+                                         bead("a4", status="closed", priority=1, created=9 * 86400, closed=early, labels=("chore", "core")),
+                                         bead("a5", status="closed", created=20 * 86400, closed=5 * 86400, labels=("chore", "site")),
+                                         bead("a6", status="deferred", priority=1, created=40 * 86400)])
+    return fake
+
+
+def run(tmp_path, fake, *args, **settings):
+    settings.setdefault("coord_document", str(tmp_path / "AGENTS.md"))
+    settings.setdefault("coord_bead_prefix", "hm-")
+    return invoke(runtime_for(tmp_path, fake, **settings), ["status", "--activity", *args])
+
+
+def test_pull_requests_today_week_open_states_and_urls(tmp_path):
+    fake = world()
+    out = run(tmp_path, fake, "--format", "json")
+    assert out.exit_code == 0, out.stdout
+    prs = json.loads(out.stdout)["prs"]
+    assert (prs["merged_today"], prs["merged_week"], prs["opened_today"], prs["opened_week"]) == (1, 2, 1, 2)
+    assert prs["open"] == {"ready": 1, "needs_work": 2, "held": 1, "draft": 1}
+    core = next(r for r in prs["repos"] if r["repo"] == f"{OWNER}/heinzel")
+    assert (core["merged_today"], core["merged_week"], core["ready"], core["needs_work"], core["held"]) == (1, 2, 1, 1, 1)
+    assert [r["repo"] for r in prs["repos"]] == [f"{OWNER}/{r}" for r in REPOS]
+    shown = {(o["repo"].split("/")[1], o["number"]): o for o in prs["open_list"]}
+    assert (("heinzel", 13) not in shown) and shown[("heinzel", 11)]["why"] == "CI red: CI OK" and shown[("heinzel", 11)]["age_hours"] == 30
+    assert shown[("heinzel-plugins", 20)]["why"] == "merge state DIRTY" and shown[("heinzel", 12)]["state"] == "held"
+    assert shown[("heinzel", 10)]["url"] == f"https://github.com/{OWNER}/heinzel/pull/10" and shown[("heinzel", 10)]["title"] == "feat: pull request 10"
+    assert [o["state"] for o in prs["open_list"]][:2] == ["needs work", "needs work"]  # what to act on first
+    assert not fake.writes()
+
+
+def test_beads_flow_priorities_kinds_oldest_urgent_and_repos(tmp_path):
+    data = json.loads(run(tmp_path, world(), "--format", "json").stdout)
+    beads = data["beads"]
+    assert (beads["opened_today"], beads["closed_today"], beads["opened_week"], beads["closed_week"]) == (1, 1, 2, 2)
+    assert beads["open_by_priority"] == {"P0": 1, "P1": 1, "P2": 1, "P3": 0}  # deferred and closed beads are not open
+    assert beads["open_by_kind"] == {"bug": 2, "feature": 1}
+    assert beads["oldest_urgent"] == {"id": "a1", "priority": 1, "title": "Oldest urgent", "age_days": 6.0}
+    repos = {r["repo"]: r for r in beads["repos"]}
+    assert repos[f"{OWNER}/heinzel"] == {"repo": f"{OWNER}/heinzel", "open": 1, "opened_today": 0, "closed_today": 1}
+    assert repos[f"{OWNER}/steuermaschine"]["opened_today"] == 1 and repos["site"]["open"] == 0  # an unmapped label stays as it is
+
+
+def test_trend_is_fourteen_local_days_oldest_first(tmp_path):
+    trend = json.loads(run(tmp_path, world(), "--format", "json").stdout)["trend"]
+    assert len(trend) == 14 and trend[-1]["date"] == activity.day_of(NOW) and trend[0]["date"] < trend[-1]["date"]
+    by_day = {d["date"]: d for d in trend}
+    assert by_day[activity.day_of(NOW)] == {"date": activity.day_of(NOW), "merged": 1, "beads_closed": 1}
+    assert by_day[activity.day_of(NOW - 10 * 86400)]["merged"] == 1 and by_day[activity.day_of(NOW - 5 * 86400)]["beads_closed"] == 1
+
+
+def test_one_github_pass_then_the_cache(tmp_path):
+    fake = world()
+    first = run(tmp_path, fake, "--format", "json").stdout
+    asked = len(fake.calls)
+    assert sum("graphql" in line for line in fake.lines()) == 2 + len(REPOS)
+    assert run(tmp_path, fake, "--format", "json").stdout == first and len(fake.calls) == asked  # within the minute: no read
+    run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=0)
+    assert len(fake.calls) > asked
+
+
+def test_a_failed_read_is_unknown_and_not_cached(tmp_path):
+    fake = world()
+    fake.on("q=is:pr is:merged", 502)
+    data = json.loads(run(tmp_path, fake, "--format", "json").stdout)
+    assert data["unknown"] and data["unknown"][0].startswith("merged pull requests:") and data["prs"]["merged_today"] == 0
+    asked = len(fake.calls)
+    run(tmp_path, fake, "--format", "json")
+    assert len(fake.calls) > asked  # an incomplete answer is read again
+
+
+def test_text_view_and_activity_is_a_view_of_its_own(tmp_path):
+    out = run(tmp_path, world())
+    assert out.exit_code == 0 and out.stdout.startswith("PRs    today: 1 merged, 1 opened") and "TREND" in out.stdout
+    assert run(tmp_path, world(), "--prs").exit_code == 2
+
+
+def test_search_follows_pages_and_says_why_it_stopped():
+    first = {"data": {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": [{"number": 1}, {"x": 1}]}}}
+    fake = FakeGh().on("q=x", first).on("after=c1", search([{"number": 2}]))
+    assert activity.search(Gh(fake), "x") == ([{"number": 1}, {"number": 2}], "")
+    assert activity.search(Gh(FakeGh().on("q=y", {"data": {}})), "y") == ([], "no search results in the answer")
+    nodes, why = activity.search(Gh(FakeGh().on("q=z", first)), "z")
+    assert len(nodes) == activity.MAX_PAGES and why.startswith("more than")
+    assert activity.epoch("not a time") is None and activity.epoch("") is None
+
+
+def test_the_cache_ignores_a_broken_file_and_a_place_it_cannot_write(tmp_path):
+    (tmp_path / "broken.json").write_text("{")
+    found = activity.Activity(read_at="now")
+    assert activity.cached(tmp_path / "broken.json", 60, NOW, lambda: found) is found
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    assert activity.cached(blocked / "sub" / "a.json", 60, NOW, lambda: found) is found  # its folder cannot be made
+
+
+def test_an_unreadable_tracker_is_unknown(tmp_path):
+    fake = world()
+    fake.on("list --status all --json", 1)
+    data = json.loads(run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=0).stdout)
+    assert any(u.startswith("beads: ") for u in data["unknown"]) and data["beads"]["open_by_priority"]["P0"] == 0

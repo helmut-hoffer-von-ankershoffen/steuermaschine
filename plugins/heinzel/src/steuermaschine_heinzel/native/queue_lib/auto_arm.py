@@ -21,7 +21,10 @@ protected paths. An operator-authorized PR uses an immediate merge and revalidat
 boundary. The rule is read again every tick on an armed PR: one that no longer meets it is switched off. The red-main hold is the old `gate()`: main's latest run not green or unknown holds all
 Core arming except a PR that fixes main (fixes_main, fix-forward, or a reviewed safety fix, mitigation, diagnostic).
 
-An incident, verified release hold, or uncertain hold state freezes every repository.
+An incident, verified release hold, or uncertain hold state freezes Core and its plugins; the tools' own repositories
+merge through it, and one PR the operator queued with `--override merge-freeze --reason R` at its exact head does too.
+One Core PR the operator queued with `--override main-red --reason R` at its exact head is armed while main is red
+(main_red.py): only that hold is skipped; a ready main fix goes first, and a release PR never takes it.
 An open release/* PR also holds Core. The reviewed release's exact candidate
 uses an immediate protected squash after rechecking its evidence.
 
@@ -48,7 +51,7 @@ from typing import Any
 from steuermaschine.engine import Refuse
 
 from ..release_lib import exact_queue
-from . import held_main, hzlib, main_plan
+from . import held_main, hzlib, main_plan, main_red
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -69,8 +72,18 @@ def release_pr_open() -> str:
     return f"release PR #{hit.get('number')} is open" if hit else ""
 
 
+def tooling(repo: str) -> bool:
+    """The repositories of the tools themselves: nothing in them reaches Core's main or a Core release."""
+    return repo.lower() in {hzlib.SM.lower(), f"{hzlib.OWNER}/heinzel-management".lower()}
+
+
 def freeze_without_candidate(repo: str) -> str:
-    """One hold policy for queued arms and direct merges outside the queue."""
+    """One hold policy for queued arms and direct merges outside the queue. A Core merge freeze (a release's hold or
+    the incident sentinel) protects Core's main and what a release is built from: Core and its plugins. The tools'
+    own repositories merge through it (owner 2026-12-08: a fix of the release tool could not land during the release
+    it was needed for); the follower still swaps the installed tool only outside a Core release window."""
+    if tooling(repo):
+        return ""
     if hzlib.merge_frozen():
         return "merge freeze is on"
     return release_pr_open() if repo.lower() == hzlib.CORE.lower() else ""
@@ -102,11 +115,27 @@ def hold_reason(q: Any, item: dict[str, Any]) -> str:
     """`freeze_without_candidate`, except the pre-candidate fix lane (module doc): a Core PR that fixes a red main is
     not held by a release hold whose candidate has not started."""
     why = freeze_without_candidate(item["repo"])
+    if why and freeze_overridden(item):
+        return ""
     if why != "merge freeze is on" or item["repo"].lower() != hzlib.CORE.lower():
         return why
     if not pre_candidate_release() or release_pr_open() or q.main_state() != "red" or not fixes_main(q, item):
         return why
     return ""
+
+
+def freeze_overridden(item: dict[str, Any]) -> bool:
+    """The operator's recorded `sm queue add --override merge-freeze` of exactly this PR at exactly its pinned head.
+    It lifts the freeze (and the open release PR's hold) for this entry only; a moved head, the red-main hold, the
+    checks and the merge rule are judged as for every other entry."""
+    record = item.get("override")
+    if not isinstance(record, dict) or record.get("gate") != "merge-freeze":
+        return False
+    identities = record.get("identities")
+    pinned = item.get("reviewed_head") or item.get("guarded_head") or ""
+    return (isinstance(identities, dict) and bool(SHA.fullmatch(pinned)) and identities.get("head") == pinned
+            and identities.get("repo") == item.get("repo") and str(identities.get("pr")) == str(item.get("pr"))
+            and len(str(record.get("reason") or "").strip()) >= 10)
 
 
 def green_checks(info: dict[str, Any], repo: str) -> bool:
@@ -117,6 +146,27 @@ def green_checks(info: dict[str, Any], repo: str) -> bool:
                                 and (c.get("status") or "COMPLETED").upper() == "COMPLETED" for c in rollup)
 
 
+LANES = (("reviewed_progress_main", "--reviewed-progress-main", "--progress-head"), ("diagnostics_main", "--diagnostics-main", "--diagnostic-head"),
+         ("safety_fix_main", "--safety-fix-main", "--safety-head"), ("mitigation_main", "--mitigation-main", "--mitigation-head"))
+
+
+def authorize_command(item: dict[str, Any]) -> str:
+    """The `sm queue add` that authorizes ITEM's guard and keeps how it was queued: a later add replaces the entry, so
+    the bare --expected-head form would drop --fixes-main or the main-failure lane (and its hold on a red main)."""
+    head, number = item.get("reviewed_head") or item.get("guarded_head"), item["pr"]
+    words = [f"sm queue add {number}"]
+    lane = next(((flag, option) for field, flag, option in LANES if item.get(field)), None)
+    if lane:
+        words += [f'{lane[0]} "PURPOSE"', f"{lane[1]} {head}", '--reviewed "REVIEW"']
+        if item.get("mitigation_main"):
+            words.append('--mitigation-evidence "EVIDENCE"')
+    elif item.get("fixes_main"):
+        words += ["--fixes-main"] + (['--reviewed "REVIEW"', f"--reviewed-head {head}"] if item.get("reviewed_head") else [f"--expected-head {head}"])
+    else:
+        words.append(f"--expected-head {head}")
+    return " ".join([*words, '--authorize-guard "REASON"'])
+
+
 def clearing_command(q: Any, item: dict[str, Any]) -> str:
     """The one command that clears what holds the green ITEM, from the reason the queue recorded."""
     detail, number = str(item.get("detail") or ""), item["pr"]
@@ -125,11 +175,10 @@ def clearing_command(q: Any, item: dict[str, Any]) -> str:
         return (f"drop the full PR execution input change from #{number}, then sm ship {number} --live "
                 "(a reviewed full-PR record is the maintainer's decision)")
     if "changed protected paths" in detail:
-        head = item.get("reviewed_head") or item.get("guarded_head")
-        return (f'sm queue add {number} --expected-head {head} --authorize-guard "REASON" '
-                "(an operator decision: read the protected diff first)")
+        return f'{authorize_command(item)} (an operator decision: read the protected diff first)'
     if "against main" in detail:
-        return f"sm pr update {number}, then sm ship {number} --live"
+        word = next((w for w, r in hzlib.queue_repos().items() if w and w != "core" and r.lower() == item["repo"].lower()), "")
+        return f"sm pr update {number}" + (f" --repo {word}" if word and item["repo"].lower() != hzlib.CORE.lower() else "") + " (it queues the new head again)"
     if detail == HELD:
         return "sm queue why"
     if detail.startswith(held_main.HELD):
@@ -254,11 +303,11 @@ def main_hold(q: Any, item: dict[str, Any]) -> str:
         return ""
     state = q.main_state()
     if state == "red" and q.strict_red_recovery():
-        return "" if q.reviewed_red_recovery(item) else "main is red; only a reviewed fix or measured mitigation is armed"
+        return "" if q.reviewed_red_recovery(item) else f"main is red; only a reviewed fix or measured mitigation is armed{q.pin_text()}"
     if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
         if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
             return ""
-        return "main's latest run is not green; only a PR that fixes it is armed"
+        return main_red.hold(q, item)  # the operator's recorded main-red override lifts this rule only (main_red.py)
     if state not in ("green", "red"):
         return "main CI evidence is unknown"
     return ""
@@ -369,6 +418,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                 q.update(item["key"], detail=f"not armed: {reason}")
                 q.log(f"{item['key']}: not armed: {reason}")
         else:
+            main_plan.register_review(item["pr"])  # a missing protected verdict becomes recordable: `sm review verdict` knows the digest
             q.stuck_or_merged(item, "needs work", reason)
         return
     if item["repo"] == hzlib.CORE:
@@ -407,10 +457,11 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                 hold = queue_hold.current()
                 if hold and not hold.lets([queue_hold.queued_key(row) for row in q.load()["items"] if row["status"] == "queued"]):
                     return False
-                return not (freeze_without_candidate(item["repo"]) or main_hold(q, item)
+                return not (hold_reason(q, item) or main_hold(q, item)
                             or merge_rule(q, item, pinned)[0] or armed_on_github(hzlib.CORE) != [])
 
             done, detail = hzlib.load("merge_train").train(item["repo"], item["pr"], queue_core=True,
+                                                             ignore_freeze=freeze_overridden(item),
                                                              expected_head=pinned, pre_merge_guard=guard,
                                                              immediate_merge=operator_authorized)
             q.update(item["key"], detail=f"{'merged' if done else 'not merged'}: {detail}")

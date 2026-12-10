@@ -1,7 +1,10 @@
 """The stage table of `sm why VERSION`: pure rows from facts, the recorded rows that outlive expired runs, the LIVE-OK mark."""
 
+import contextlib
 import inspect
 import json
+
+import pytest
 
 from steuermaschine_heinzel.native import release_stages as st
 
@@ -124,6 +127,16 @@ def test_the_driver_holds_the_window_from_an_unfinished_resume_to_live_ok(monkey
     done.accepted = False
     release.release_resume("0.9.56", **options, live=False)
     assert seen == ["close 0.9.56"]  # finished without an acceptance: no LIVE-OK will come
+    seen.clear()
+    receipts["finished"], done.finished = False, False
+    paused = {"pause": True}
+    monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: before_actions() or (0 if paused["pause"] else 1, [], []))
+    release.release_resume("0.9.56", **(options | paused), live=False)
+    assert seen == ["close 0.9.56"]  # paused: the follower may swap the tool, a resume opens the window again
+    seen.clear()
+    paused["pause"] = False
+    release.release_resume("0.9.56", **(options | {"pause": True}), live=False)
+    assert seen == []  # a refused pause keeps the window
 
 
 def test_a_corrupt_window_file_is_rewritten_and_never_stops_a_resume(tmp_path):
@@ -194,3 +207,38 @@ def test_gather_keeps_the_recorded_row_of_an_expired_run(tmp_path):
 def test_read_only_gather_does_not_create_stage_record(tmp_path):
     st.gather(FakeWorld(tmp_path, {}), "0.9.54", {}, persist=False)
     assert not st.record_path(tmp_path, "0.9.54").exists()
+
+
+def test_a_withdrawal_closes_the_window_and_clears_what_a_fresh_cut_must_not_find(monkeypatch):
+    from steuermaschine_heinzel.native import release
+
+    params = inspect.signature(release.release_resume).parameters
+    options = {n: getattr(p.default, "default", p.default) for n, p in params.items() if n not in ("version", "live")}
+    options |= {"withdraw": True, "reason": "the owner holds this release"}
+    seen: list[str] = []
+    busy = {"on": False}
+
+    class Store:
+        @contextlib.contextmanager
+        def lock(self, name):
+            if busy["on"]:
+                raise release.Busy(name)
+            seen.append(f"lock {name}")
+            yield
+
+    code = {"exit": 0}
+    monkeypatch.setattr(release, "runtime", lambda: type("R", (), {"providers": type("P", (), {"store": Store()})()})())
+    monkeypatch.setattr(st, "close_window", lambda v, home=None: seen.append(f"close {v}"))
+    monkeypatch.setattr(release, "runner", lambda: object())
+    monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: seen.append(" ".join(argv)) or (code["exit"], [], []))
+    monkeypatch.setattr(release, "receipt_of", lambda module, v: ("none", {}))
+    monkeypatch.setattr(release, "after_drop", lambda v, lines: [*lines, f"note: cut state of {v} archived"])
+    done = release.release_resume("0.9.77", **options, live=False)
+    assert seen == ["lock release.cut.0.9.77", "0.9.77 --withdraw --reason the owner holds this release", "close 0.9.77"]
+    assert done.action == "withdraw" and done.lines == ["note: cut state of 0.9.77 archived"]
+    seen.clear()
+    code["exit"] = 1  # refused: the window and the cut state stay
+    assert release.release_resume("0.9.77", **options, live=False).lines == [] and not any(line.startswith("close") for line in seen)
+    busy["on"] = True
+    with pytest.raises(release.Refuse, match="nothing was withdrawn"):
+        release.release_resume("0.9.77", **options, live=False)

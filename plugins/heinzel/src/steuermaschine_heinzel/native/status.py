@@ -6,6 +6,7 @@ The gate is in status_lib/gate.py, the table in status_lib/table.py. The slot si
 
 from __future__ import annotations
 
+import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +24,7 @@ from steuermaschine.native import native, runtime
 
 from .go import world
 from .go_lib import legacy, probes
-from .status_lib import gate, owner, prstats, prtable, table
+from .status_lib import activity, gate, owner, prstats, prtable, table
 
 DEFAULT_REPOS = {"heinzel": "", "heinzel-plugins": "plugins ", "heinzel-acme": "acme "}
 
@@ -39,6 +40,10 @@ class StatusSettings(BaseModel):
     status_keep_checkpoints: int = Field(3, description="`sm status --write`: the newest checkpoints that stay in the tracking document.")
     status_pr_repos: list[str] = Field(default=prtable.DEFAULT_REPOS, description="Repositories of `sm status --prs` and the owner update (same owner as `repo`).")
     status_stats_repos: list[str] | None = Field(None, description="Repositories of `sm status --stats`: NAME (same owner as `repo`) or OWNER/NAME. Unset: status_pr_repos.")
+    status_bead_repos: dict[str, str] = Field(default={"core": "heinzel", "plugin": "heinzel-plugins", "sm": "steuermaschine", "management": "heinzel-management"},
+                                              description="`sm status --activity`: a bead's repo label -> its repository (NAME, same owner as `repo`, or OWNER/NAME); "
+                                                          "an unmapped label stays as it is.")
+    status_activity_cache_seconds: int = Field(60, description="`sm status --activity`: how long a complete answer is reused (0: read every time).")
     status_decisions_file: Path | None = Field(None, description="The owner's open decisions, one per line (`- [ ] text`; `- [x]` is closed); `sm status --owner` lists the open ones.")
 
 
@@ -177,6 +182,48 @@ def collect_stats(w: probes.World, repo: str | None = None) -> prstats.PrStats:
     return prstats.build(nodes, names, now, data, holds, main_ok, whys)
 
 
+def collect_activity(w: probes.World) -> activity.Activity:
+    """`sm status --activity`: GitHub (two searches and the open pull requests per repository, at once) and the tracker, cached."""
+    from .tasks_lib import beads, schema
+
+    s = w.settings
+    owner_name = w.repo.split("/")[0]
+    names = [prstats.full_name(owner_name, r) for r in (s.get("status_stats_repos") or s.get("status_pr_repos") or prtable.DEFAULT_REPOS)]
+    mapped = {label: prstats.full_name(owner_name, name) for label, name in dict(s.get("status_bead_repos") or {}).items()}
+    now = w.now()
+
+    def read() -> activity.Activity:
+        unknown: list[str] = []
+
+        def opened(owner: str, repo: str) -> tuple[list[dict[str, Any]], str]:
+            return fetch_prs(w.gh, owner, repo)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            tracked = pool.submit(contextvars.copy_context().run, tracker_rows)
+            prs, merged, why = activity.pull_requests(w.gh, names, now, opened)
+            rows, why_beads = tracked.result()
+        unknown += why + ([f"beads: {why_beads}"] if why_beads else [])
+        tracker = beads.Tracker(runtime()) if rows else None
+        vocab = schema.load()
+        part, closed = activity.beads(rows, now, lambda label: mapped.get(label, label), set(vocab.raw["labels"]["repo"]),
+                                      lambda row: schema.kind_of(row, vocab) or str(row.get("issue_type") or ""), tracker.prefix if tracker else "")
+        return activity.Activity(prs=prs, beads=part, trend=activity.trend(now, merged, closed), read_at=datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                 unknown=unknown)
+
+    return activity.cached(Path(w.state_dir) / "status-activity.json", float(s.get("status_activity_cache_seconds") or 0), now, read)
+
+
+def tracker_rows() -> tuple[list[dict[str, Any]], str]:
+    """Every bead of the tracker (every status), or why it could not be read."""
+    from .tasks_lib import beads
+
+    try:
+        tracker = beads.Tracker(runtime())
+        return tracker.jl("all", strict=True), ""
+    except Refuse as exc:
+        return [], exc.message
+
+
 def collect_owner(w: probes.World, since: str) -> owner.OwnerUpdate:
     from .tasks_lib import beads
 
@@ -267,7 +314,12 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "Per repository: open, drafts, bots, age (<1d, 1-2d, 2-7d, >7d), CI (green, red, pending, none), mergeable, behind,\n"
     "conflicting, queued; merged and closed unmerged in 24h and 7d. Then the median time open->merge over 7d and how many\n"
     "merges of 7d have a red head CI now; WHY counts the first reason of `sm why PR` per open PR; then one line per open PR.\n"
-    "It reads one GitHub search per page, the queue's state file without its lock and main's latest run. Also `sm pr stats`."))
+    "It reads one GitHub search per page, the queue's state file without its lock and main's latest run. Also `sm pr stats`.\n"
+    "--activity: today (since local midnight) and this week (the last 7 days): pull requests merged and opened, open ones\n"
+    "ready, needs work and held, with URL and reason; beads opened and closed, open by priority and kind, the oldest open\n"
+    "P0/P1; per repository (status_stats_repos, else status_pr_repos; bead repo labels via status_bead_repos); and 14 days\n"
+    "of merges and closed beads. Two GitHub searches, the open PRs and one tracker read at once; reused for\n"
+    "status_activity_cache_seconds (default 60)."))
 def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the handoff document."),
            check: bool = typer.Option(False, "--check", help="Exit 1 when a pull request has no owner."),
            stale: bool = typer.Option(False, "--stale", help="Only the pull requests unchanged for more than six hours."),
@@ -277,7 +329,13 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            owner_update: bool = typer.Option(False, "--owner", help="The 2-hourly owner update: releases, pull requests per repository, beads, main CI, merges, open decisions."),
            since: str = typer.Option("2h", "--since", metavar="TIME", help="With --owner: releases since 2h, 90m, 1d or an ISO time with its zone."),
            stats: bool = typer.Option(False, "--stats", help="Pull request statistics: open PRs by age, CI, merge state, queue and reason; merges and closes of 24h and 7d."),
-           repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME).")) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats:
+           repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME)."),
+           show_activity: bool = typer.Option(False, "--activity", help="Pull requests and beads moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached.")
+           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity:
+    if show_activity:
+        if prs or owner_update or write or md or check or stale or stats or repo:
+            raise Refuse("--activity is a view of its own; nothing goes with it", "sm status --activity", code=2)
+        return collect_activity(world())
     if repo and not stats:
         raise Refuse("--repo goes with --stats", "sm status --stats --repo NAME", code=2)
     if stats and (prs or owner_update or write or md or check or stale):
@@ -393,6 +451,11 @@ def write_document(live: bool, found: Status | None = None) -> list[str]:
                 handle.write(f"\n## Moved from {path.name} by sm status --write\n\n{moved}\n")
 
     text, capped = core_journal.rewrite(path, change, keep, [journal_lock(s)])
+    # Everything this command writes into the project's state is written: the hourly facts below only read GitHub (for
+    # minutes under load) and write the handoff into the records checkout. A promote no longer waits for them.
+    from steuermaschine.native import writers_done
+
+    writers_done()
     out.append(f"{path.name}: state section written; {len(text.encode())} -> {len(capped.encode())} bytes" +
                (f"; older checkpoints and log lines moved to {archive}" if len(capped) < len(place(text, block)) else ""))
     if (size := len(capped.encode())) > limits.limit:

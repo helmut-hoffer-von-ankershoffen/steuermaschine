@@ -12,7 +12,6 @@ Review unit of every command here: this file, `release.py` (the local fallback),
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -28,7 +27,7 @@ from steuermaschine.native import call, native, runtime
 from . import mini
 from .go import world
 from .release_lib.binding import core_repo
-from .release_lib.ios_acceptance import accepted_marker
+from .release_lib.ios_acceptance import accepted_latest
 
 WORKFLOW = "release-chain.yml"
 EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -230,28 +229,12 @@ class Follow(Model):
         return self.exit
 
 
-def accepted_latest(gh: Gh) -> tuple[str | None, str]:
-    """(the version of the Latest Core release when its acceptance.json says accepted, why not)."""
-    tag, why = gh.try_json(["api", f"repos/{core_repo()}/releases/latest"])
-    name = tag.get("tag_name", "") if isinstance(tag, dict) else ""
-    if not name.startswith("v") or not EXACT.fullmatch(name[1:]):
-        return None, f"no readable Latest release ({why or name})"
-    done = gh.run(["release", "download", name, "-R", core_repo(), "-p", "acceptance.json", "-O", "-"])
-    try:
-        marker = json.loads(done.out) if not done.rc else {}
-    except ValueError:
-        marker = {}
-    if not accepted_marker(marker, name[1:]):
-        return None, f"{name} has no accepted acceptance.json"
-    return name[1:], ""
-
-
 FOLLOW_KIND, FOLLOW_KEY = "release.follow", "core"  # the store record of what the Mini followed
 
 
 def follow(dry_run: bool) -> Follow:
     gh = client()
-    version, why = accepted_latest(gh)
+    version, why = accepted_latest(gh, core_repo())
     if version is None:
         return Follow(lines=[f"follow: nothing to follow: {why}"])
     store = runtime().providers.store

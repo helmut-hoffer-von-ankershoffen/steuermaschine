@@ -226,6 +226,43 @@ def test_a_failed_command_is_refused_on_the_same_tree_until_the_tree_changes_or_
     assert forced.status == "ran" and history(tmp_path)[-1]["forced"] == "flaky network fixture, see bead"
 
 
+def test_a_flaky_rerun_lifts_only_a_test_failure_once_per_tree_and_is_recorded(tmp_path):
+    """A test command that a loaded machine failed (a test timeout, a crashed worker) blocked its tree for a caller
+    without --force-rerun, and the refusal named a flag that caller did not have."""
+    codes, hint = Commands(code=3), "sm check /w --rerun-flaky REASON"
+    rl, _ = lock(tmp_path, commands=codes, tree_state=lambda cwd: "T1")
+    cmd, why = ["pytest", "tests/x.py"], "load 45, five-second test timeouts"
+    assert rl.run(Request(argv=cmd, cwd="/w")).exit_code == 3 and history(tmp_path)[-1]["failure"] == "test"
+    refused = rl.run(Request(argv=cmd, cwd="/w", rerun_hint=hint))
+    assert refused.status == "refused" and hint in refused.reason and "--force-rerun" not in refused.reason
+    assert rl.run(Request(argv=cmd, cwd="/w")).reason.endswith("--force-rerun REASON.")  # a caller with that flag still reads it
+    for bad in ("-x", "short"):
+        short = rl.run(Request(argv=cmd, cwd="/w", rerun_flaky=bad, rerun_hint=hint))
+        assert (short.status, short.exit_code) == ("refused", 2) and "needs a reason" in short.reason
+    assert len(rl.commands.ran) == 1
+    again = rl.run(Request(argv=cmd, cwd="/w", rerun_flaky=why, rerun_hint=hint))
+    assert (again.status, again.exit_code) == ("ran", 3) and history(tmp_path)[-1]["flaky_rerun"] == why
+    spent = rl.run(Request(argv=cmd, cwd="/w", rerun_flaky=why, rerun_hint=hint))  # it failed again: a real failure, no third run
+    assert spent.status == "refused" and "already had its one rerun" in spent.reason and hint not in spent.reason and len(rl.commands.ran) == 2
+    codes.code = 1
+    assert rl.run(Request(argv=["mypy", "-p", "x"], cwd="/w")).exit_code == 1
+    typed = rl.run(Request(argv=["mypy", "-p", "x"], cwd="/w", rerun_flaky=why, rerun_hint=hint))  # a type failure is no flake
+    assert typed.status == "refused" and "only a failure of class test" in typed.reason and hint not in typed.reason
+    codes.code = 0
+    clean = rl.run(Request(argv=["pytest", "tests/y.py"], cwd="/w", rerun_flaky=why, rerun_hint=hint))  # nothing was lifted for it
+    assert clean.status == "ran" and "flaky_rerun" not in history(tmp_path)[-1]
+
+
+def test_a_flaky_rerun_that_passes_clears_the_tree(tmp_path):
+    codes = Commands(code=1)
+    rl, _ = lock(tmp_path, commands=codes, tree_state=lambda cwd: "T1")
+    cmd = ["pytest", "tests/x.py"]
+    rl.run(Request(argv=cmd, cwd="/w"))
+    codes.code = 0
+    assert rl.run(Request(argv=cmd, cwd="/w", rerun_flaky="load 45, five-second test timeouts")).exit_code == 0
+    assert history(tmp_path)[-1]["flaky_rerun"] and rl.run(Request(argv=cmd, cwd="/w")).status == "ran"
+
+
 def test_a_green_rerun_clears_the_refusal_and_timeouts_usage_errors_and_pushes_are_exempt(tmp_path):
     codes = Commands(code=1)
     rl, _ = lock(tmp_path, commands=codes, tree_state=lambda cwd: "T")

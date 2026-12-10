@@ -179,11 +179,12 @@ class Added(Model):
     command: list[str] = []
     comment: str = ""
     ask_row: str = ""
+    note: str = ""  # what --owner could not do beside the bead (the bead itself exists)
 
     def render(self) -> list[str]:
         if self.dry_run:
             return [json.dumps(self.command)]
-        return [self.bead, f"  by {self.by}, via {self.via}, found in {self.found_in}, phase idea"]
+        return [self.bead, f"  by {self.by}, via {self.via}, found in {self.found_in}, phase idea", *([f"  note: {self.note}"] if self.note else [])]
 
 
 def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "", blocked_by: str = "", from_bead: str = "", owner: bool = False,
@@ -233,12 +234,16 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
     if not (created.startswith(t.prefix) and re.fullmatch(r"[a-z0-9]{3,12}(?:\.[0-9]+)*", created[len(t.prefix):])):
         raise Refuse(f"the tracker printed no bead id (last line: {created!r}); look for the bead before adding it again", "sm work list all")
     said = s.comment(created, f"confirmed in {new.found_in} by owner", new.source, "steps another agent can follow") if confirm else ""
-    row = ""
+    row = note = ""
     if owner:
         from ..asks_lib import asks
 
-        row = asks.add(f"{new.title} ({t.stamp()})", s.rt).row
-    return Added(bead=suffix(created, t.prefix), by=new.by, via=new.via, found_in=new.found_in, comment=said, ask_row=row)
+        try:
+            row = asks.add(f"{new.title} ({t.stamp()})", s.rt).row
+        except LookupError as exc:  # the bead exists and is the ask (via=owner): its id is printed, never lost in a refusal
+            note = (f"no ask row was added: the tracking document has no asks table (no line starts with '{exc.args[0]}'); "
+                    "the bead with via=owner is the record of the ask")
+    return Added(bead=suffix(created, t.prefix), by=new.by, via=new.via, found_in=new.found_in, comment=said, ask_row=row, note=note)
 
 
 def template(new: schema.NewBead) -> str:
@@ -366,7 +371,7 @@ def _phase(s: Schema, row: dict[str, Any], to: str, patch: repair.Patch, verdict
     now = schema.phase_of(row) or ""
     back = bool(now) and now in ORDER and ORDER.index(to) < ORDER.index(now)
     if to in ("building", "review", "shipped") and not allow_late and not back:
-        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm beads tasks claim | sm beads tasks pr", code=USAGE)
+        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm work tasks claim | sm work tasks pr", code=USAGE)
     if to == "clarified" and not back and not allow_late:
         raise Refuse("phase clarified comes with a Triage verdict", "sm work triage ID valid --evidence E", code=USAGE)
     if to == "ready":
