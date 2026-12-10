@@ -468,6 +468,21 @@ judgment) and `work backfill` (`tasks_lib/repair.py`: dry run by default, fills 
 bead before writing). The phase label and bd's status are written together by `brief`, `claim`, `pr`, `set` and
 `done`.
 
+### The live service on another Mac
+
+The release test service (the LIVE-OK target) may run on another Mac than the coordinator's sm. The setting
+`mini_host` names it as an ssh alias with key login (unset: this machine, as before). Then `sm mini verify` and `sm
+mini update` (and `go --live`, `release verify --mini`, `release resume --live`, the sweep's live check, which call
+the same functions) run the host's own sm there: `ssh HOST sm mini verify|update --format json` (setting
+`mini_host_sm`, default `sm` on the host's PATH with its `~/.local/bin` first), with `HZ_SM_MINI_ON_HOST=1` so the
+host's sm probes its own machine and never forwards again (no `SM_*` name: a host sm older than the setting would
+refuse an unknown one). The checks, the report and the receipts the host writes are exactly those of a run on that
+host; this machine renders the report and, after `sm mini update`, closes its own matching release window. The plain
+probes of the live service (`hz --version`, the updater's state file) run there as the same read-only commands. An
+unreachable host is a refusal of both commands before anything is checked; inside the other commands it is NOT-LIVE
+with the reason.
+Code: `native/mini_lib/host.py`; tests: `test_native_mini_host.py`.
+
 ## 9. Running it without breaking it (built: `bin/promote`, `bin/rollback`)
 
 The live `sm` was broken twice on its first night because development and use shared one checkout. Now:
