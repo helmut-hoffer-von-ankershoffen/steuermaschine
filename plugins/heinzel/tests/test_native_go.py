@@ -34,7 +34,7 @@ class OldWords(Words):
     def trap(self, key):
         text = super().trap(key)
         return (text.replace("`sm queue why`", "`hz-queue why`").replace("only sm mini verify proves", "only hz-verify-mini proves")
-                .replace("`sm focus done`", "`hz-go focus done`").replace("sm ci sonar-close handles", "hz-sonar-close handles"))
+                .replace("`sm focus done`", "`hz-go focus done`").replace("sm review sonar handles", "hz-sonar-close handles"))
 
     def drop(self, version, has_drop):
         return f"hz-release {version} " + ("--drop-candidate" if has_drop else "--pause")
@@ -216,7 +216,7 @@ def test_candidate_main_and_queue_phases():
                                 tools={"drop_candidate": True}), NOW)
     assert failed["kind"] == "candidate-failed" and failed["next"] == "sm ci why 5" and failed["then"].endswith("sm release drop 0.9.40")
     red = rules.decide(state(runs=[run_row(2, conclusion="failure")]), NOW)
-    assert red["kind"] == "main-red" and red["next"] == "sm ci main"
+    assert red["kind"] == "main-red" and red["next"] == "sm why main"
     queue = {"queued": ["12"], "freeze": False, "verdict": "", "main_runs": [], "added": {"12": NOW - 40 * 60}}
     stalled = rules.decide(state(prs=[pr_row(12)], queue=queue), NOW)
     assert stalled["kind"] == "pr-queued-stalled" and stalled["next"] == "sm queue why 12"

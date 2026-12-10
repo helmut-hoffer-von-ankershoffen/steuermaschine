@@ -253,7 +253,7 @@ def main_red_items(state: dict) -> list[dict]:
         return [moved.item(2, key, f"main red at {sha}, run {run}; claimed by PR #{claimant}", f"sm ci why {claimant}, then sm queue add {claimant}")]
     task = (f"Make main green again. Read sm ci why {run} and sm ci faillog {run} first, name the failing test, fix its cause "
             "(no rerun, no weaker test or limit). Done = a PR whose CI is green and which names the test.")
-    return [moved.item(2, key, f"main RED at {sha}, run {run} ({done.get('conclusion')}); no PR claims it; sm ci main shows the evidence",
+    return [moved.item(2, key, f"main RED at {sha}, run {run} ({done.get('conclusion')}); no PR claims it; sm why main shows the evidence",
                        moved.brief_cmd(f"fix-main-{sha}", f"fix/main-{sha}", task))]
 
 
@@ -409,7 +409,7 @@ def tick(w: probes.World, state: dict, go: Any) -> GoView:
     found += [f"ALERT {a.text}  (silence: sm alarm ack {a.key})" for a in go.alarms]
     done = newest_finished(state)
     if done and done.get("conclusion") not in ("success", None, ""):
-        found.append(f"MAIN RED {str(done.get('headSha'))[:8]} run {done.get('databaseId')} {done.get('conclusion')}: sm ci main, then sm ci why {done.get('databaseId')}")
+        found.append(f"MAIN RED {str(done.get('headSha'))[:8]} run {done.get('databaseId')} {done.get('conclusion')}: sm why main, then sm ci why {done.get('databaseId')}")
     holds = state.get("holds") if known(state.get("holds")) and isinstance(state.get("holds"), dict) else {}
     found += [f"HOLD {name}" for name in holds.get("files") or []] + [f"HELD #{key}: {why}"[:160] for key, why in (holds.get("prs") or {}).items()]
     queue = state.get("queue") if known(state.get("queue")) and isinstance(state.get("queue"), dict) else {}

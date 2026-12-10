@@ -22,7 +22,7 @@ LIB = HERE / "src/steuermaschine_heinzel/native"
 # Differences that are meant: (original, name) -> why. They are printed with their lines and do not fail the check.
 MEANT: dict[tuple[str, str], str] = {
     ("hz-main-evidence", "explain"): "the queue module is a parameter (the tool loaded it as a module global)",
-    ("hz-next", "brief_cmd"): "names sm beads brief instead of the old brief tool",
+    ("hz-next", "brief_cmd"): "names sm work brief instead of the old brief tool",
     ("hz-next", "open_ask_rows"): "the tracking document's lines are a parameter (the tool read a file under the home directory)",
     ("hz-next", "src_paused"): "the lines and the clock are parameters; the slot check names sm gate status",
     ("hz-next", "update_due"): "the clock and the last update are parameters (read by go_lib/legacy.next_last_update)",

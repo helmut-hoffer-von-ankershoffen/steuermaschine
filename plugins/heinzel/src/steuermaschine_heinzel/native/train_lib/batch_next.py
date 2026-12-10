@@ -68,7 +68,7 @@ def render(version, nxt, since_label, merged, queued, blocked, nudge):
     out += [f"  #{n} {s}: {why}" for n, s, why in queued]
     out.append("blockers: " + ("none" if not blocked else str(len(blocked))))
     out += [f"  {b}" for b in blocked]
-    out.append(f"builders to nudge: {len(nudge)}" + (" (sm beads refill)" if nudge else ""))
+    out.append(f"builders to nudge: {len(nudge)}" + (" (sm work refill)" if nudge else ""))
     out += [f"  {n}" for n in nudge[:20]]
     return "\n".join(out)
 
@@ -126,7 +126,7 @@ def run(state_dir, trains, start=False, version=None, sh=sh, now=None):
         queued.append((n, *pr_ready(view)))
     held = [str(p) for p in (statedir.path("merge-freeze"), statedir.path("gate.hold")) if p.exists()]
     blocked = blockers(edge.digest(sh), held)  # moved: `sm go --view tick`; unreadable is an UNKNOWN blocker
-    nudge = nudges(sh("sm beads refill"))  # moved: the refill view
+    nudge = nudges(sh("sm work refill"))  # moved: the refill view
     label = f"{since.astimezone():%H:%M} local"
     print(render(v, nxt, label, merged, queued, blocked, nudge))
     green = [n for n, s, _ in queued if s == "green-current"]

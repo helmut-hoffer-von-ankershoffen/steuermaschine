@@ -1464,7 +1464,7 @@ def fix_forward_check(number: str, mapping: list[dict], reviewed: bool, guard_pa
                 continue
             other = (view.get("title") or "") + "\n" + (view.get("body") or "")
         if not (names_bead(other, bead) or re.search(rf"\bPR #{pr}\b", bead_text)):
-            problems.append(("refuse", f"#{pr} does not address {bead}: name the bead in the PR body or `sm beads tasks pr {bead.removeprefix('heinzel-management-')} {pr}`"))
+            problems.append(("refuse", f"#{pr} does not address {bead}: name the bead in the PR body or `sm work tasks pr {bead.removeprefix('heinzel-management-')} {pr}`"))
     if reason := release_active():
         problems.append(("hold", reason))
     return problems, facts
@@ -2673,7 +2673,7 @@ def _main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("add")
     p.add_argument("--after", action="append", default=[])
-    p.add_argument("--bead", default="", help="the bead this PR closes; on merge the queue records pr + merge_sha and runs sm beads stamp")
+    p.add_argument("--bead", default="", help="the bead this PR closes; on merge the queue records pr + merge_sha and runs sm work stamp")
     p.add_argument("--reviewed", metavar="REASON", help="queue a PR the diff guard flagged; the reason goes to sm note")
     p.add_argument("--authorize-guard", metavar="REASON", help="operator disposition for findings on the pinned head (--expected-head or a lane's head); does not waive CI")
     p.add_argument("--expected-head", metavar="SHA", help="pin one PR at its checked head (full SHA, or 7+ leading characters of its head)")

@@ -18,6 +18,7 @@ from steuermaschine.hookspecs import hookimpl
 from steuermaschine.models import Model, Tokens
 from steuermaschine.native import Default, Renamed, Surface, Verb, collect, native
 from steuermaschine.plugins import Settings, stack_of
+from steuermaschine.surface import leading_format
 from steuermaschine.testing import fake_providers, invoke
 
 
@@ -117,6 +118,13 @@ def test_a_default_routes_a_word_that_is_no_subcommand_and_bare_group_runs_its_e
     out = invoke(rt(), ["box"])
     assert out.stdout == "list all\n" and "Renamed" in out.stderr
     assert "[VERSION]" in invoke(rt(), ["box", "-h"]).stdout and "box: a run of one version." in invoke(rt(), ["box", "-h"]).stdout
+
+
+def test_a_leading_format_after_a_default_group_reaches_the_command_the_words_choose():
+    bare = invoke(rt(), ["box", "--format", "json"])
+    assert bare.exit_code == 0 and json.loads(bare.stdout) == json.loads(invoke(rt(), ["--format", "json", "box"]).stdout)
+    assert invoke(rt(), ["box", "--format=json", "1.2.3"]).stdout == invoke(rt(), ["--format", "json", "box", "1.2.3"]).stdout
+    assert leading_format(["--format", "json", "x"]) == (["--format", "json"], ["x"]) and leading_format(["--format"]) == ([], ["--format"])
 
 
 def test_the_resolver_names_one_match_several_or_a_close_one_and_never_runs():

@@ -468,6 +468,21 @@ judgment) and `work backfill` (`tasks_lib/repair.py`: dry run by default, fills 
 bead before writing). The phase label and bd's status are written together by `brief`, `claim`, `pr`, `set` and
 `done`.
 
+### The live service on another Mac
+
+The release test service (the LIVE-OK target) may run on another Mac than the coordinator's sm. The setting
+`mini_host` names it as an ssh alias with key login (unset: this machine, as before). Then `sm mini verify` and `sm
+mini update` (and `go --live`, `release verify --mini`, `release resume --live`, the sweep's live check, which call
+the same functions) run the host's own sm there: `ssh HOST sm mini verify|update --format json` (setting
+`mini_host_sm`, default `sm` on the host's PATH with its `~/.local/bin` first), with `HZ_SM_MINI_ON_HOST=1` so the
+host's sm probes its own machine and never forwards again (no `SM_*` name: a host sm older than the setting would
+refuse an unknown one). The checks, the report and the receipts the host writes are exactly those of a run on that
+host; this machine renders the report and, after `sm mini update`, closes its own matching release window. The plain
+probes of the live service (`hz --version`, the updater's state file) run there as the same read-only commands. An
+unreachable host is a refusal of both commands before anything is checked; inside the other commands it is NOT-LIVE
+with the reason.
+Code: `native/mini_lib/host.py`; tests: `test_native_mini_host.py`.
+
 ## 9. Running it without breaking it (built: `bin/promote`, `bin/rollback`)
 
 The live `sm` was broken twice on its first night because development and use shared one checkout. Now:
@@ -522,6 +537,16 @@ core or plugin, calls it and never starts `gh` itself.
 Each call has a timeout (30 s by default). A call that fails with a timeout, an HTTP 5xx or a dropped connection is
 tried exactly once more. The process runner is the injected `Commands` provider; tests use
 `steuermaschine.github.testing.FakeGh`, which answers by what the command line contains and records every call.
+
+**Read-only views wait on GitHub, not on the processor.** `sm why` asked about 50 reads one after another, a third
+of them twice, and took 80 to 100 s with 1 to 3 s of CPU. A read-only command now wraps itself in the plugin's
+`readmemo.memo()`: a process runner in front of `Commands` that answers a repeated gh read (`pr|run|release
+view|list`, a GET or a GraphQL query; exit 0 only) from the first answer, and `prefetch` asks the known reads at once
+(main's run jobs, each queued PR). Never around a write or a wait for GitHub to change: the queue loop has no memo.
+`sm why` takes about 30 s. The run journals had the same shape on disk: `world_of` loaded each of about 400 runs by
+reading every journal again (54 MB); `JournalStore.states(kind)` reads them in one pass (`sm status --prs` 84 s -> 5 s).
+`sm status --activity` (the dashboard counts) uses two searches, the open PRs and one tracker read at once, about
+5 s, and keeps a complete answer for `status_activity_cache_seconds`.
 
 ### `GitHub`: Forge, CI, and the reader Protocols
 

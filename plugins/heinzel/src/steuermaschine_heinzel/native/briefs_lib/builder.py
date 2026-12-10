@@ -189,7 +189,7 @@ def brief(topic: str, branch: str, repository: str = "", task: str = DEFAULT_TAS
             raise RuntimeError(f"{tree} exists and is not a worktree of {clone}")
         if listed != branch:
             raise RuntimeError(f"{tree} is on branch {listed or '(detached)'}, not {branch}")
-    bead_line = f"Bead: {bead} (note the PR on it; after merge: sm beads stamp {bead} --merged <PR>)\n" if bead else ""
+    bead_line = f"Bead: {bead} (note the PR on it; after merge: sm work stamp {bead} --merged <PR>)\n" if bead else ""
     prompt = f"""Worktree: {tree} (branch {branch}). Work only there.
 Task: {task}
 {bead_line}Read section 6 of {shown(document(s))} first; there is no other brief.

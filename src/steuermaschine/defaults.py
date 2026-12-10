@@ -121,6 +121,14 @@ class FileStore:
             return None
 
 
+def states(store: Any, kind: str) -> list[dict[str, Any]]:
+    """Every state of KIND in key order: one read where the store has `states` (the journals), else `load` per key."""
+    bulk = getattr(store, "states", None)
+    if callable(bulk):
+        return list(bulk(kind))
+    return [found for key in store.keys(kind) if (found := store.load(kind, key))]
+
+
 class ReadOnlyStore:
     """What `go` gets: reads pass through, every write is a bug."""
 
@@ -132,6 +140,9 @@ class ReadOnlyStore:
 
     def keys(self, kind: Any) -> Any:
         return self._inner.keys(kind)
+
+    def states(self, kind: Any) -> Any:
+        return states(self._inner, kind)
 
     def get_receipt(self, kind: Any, key: Any) -> Any:
         return self._inner.get_receipt(kind, key)

@@ -102,7 +102,7 @@ def recovery_merge(version: str = typer.Argument(..., metavar="VERSION", help="T
                    apply: bool = typer.Option(False, "--apply", help="Request the one protected squash merge (default: verify only)."),
                    waive_job: list[str] = typer.Option([], "--waive-job", help="An attempt-1 failed job the owner waived; repeat for each."),
                    waiver_bead: str = typer.Option("", "--waiver-bead", help="The flaky bead every waived failure is KNOWN to."),
-                   owner_quote: str = typer.Option("", "--owner-quote", help="The owner's own words authorizing the waiver.")) -> RecoveryMerge:
+                   owner_quote: str = typer.Option("", "--owner-quote", help="The owner's own words that authorize the waiver (--waive-job).")) -> RecoveryMerge:
     candidate = RecoveryMerge(version=version, pr=pr, head=head, base=base, tree=tree, candidate_run=candidate_run)
     waive_job = list(waive_job) if isinstance(waive_job, (list, tuple)) else []
     waiver_bead = waiver_bead if isinstance(waiver_bead, str) else ""

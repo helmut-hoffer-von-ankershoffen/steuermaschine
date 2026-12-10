@@ -33,7 +33,7 @@ TRAPS = {
                  "fix forward on main and rehearse again, never cut onto it.",
     "focus": "A declared focus head blocks the cut: no rehearsal and no train until it is merged (or `sm focus done`); "
              "validate it on a validation/* commit of its own, never on the SHA that becomes the PR head.",
-    "sonar": "sm ci sonar-close handles bugs and vulnerabilities only; code smells need a new head.",
+    "sonar": "sm review sonar handles bugs and vulnerabilities only; code smells need a new head.",
     "plan_stale": "A plan binds one head and one main: the same command voids packet, reviews and prepare and builds them again on the new "
                   "main; the old verdicts do not carry over. Never apply a plan prepared at an older main.",
     "new_head": "A new head is a new run and a whole new cycle: run the command on the worktree, it supersedes this run; never reuse "
@@ -69,7 +69,7 @@ class Words:
         return f"the release runner finishing v{version}"
 
     def main_evidence(self) -> str:
-        return "sm ci main"
+        return "sm why main"
 
     def verify_mini(self, version: str) -> str:
         return f"sm mini verify --minimum {version}"

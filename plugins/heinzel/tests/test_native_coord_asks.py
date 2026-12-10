@@ -102,7 +102,7 @@ def test_audit_output_ack_and_exit_codes(tmp_path, transcript):
     assert out[0].startswith("MSG ") and "first ask: build the thing" in out[0]
     assert out[3].endswith("...") and len(out[3]) < 180
     assert "4 unreviewed" in out[4] and out[4].endswith("sm doc asks-ack 2026-01-01T10:09:00.000Z")
-    assert "    sm beads tasks add 'first ask: build the thing' --ask" in done.stdout.splitlines()
+    assert "    sm work add 'first ask: build the thing' --ask" in done.stdout.splitlines()
     acked = invoke(rt, ["doc", "asks-ack", "2026-01-01T10:09:00.000Z"])
     assert acked.exit_code == 0 and acked.stdout.startswith("acknowledged through 01-01 ")
     done = invoke(rt, ["doc", "asks", "--transcript", str(transcript)])

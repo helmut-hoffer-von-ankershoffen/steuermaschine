@@ -42,7 +42,7 @@ SURFACE = Surface(
         "release: one version from main to Latest, in GitHub Actions; bare: where the recent releases stand.",
         "Use when a release is due, running or stopped: the same command continues where it stopped.",
         "`release VERSION` dispatches Core's workflow \"Release\", which cuts, merges, tags, publishes and accepts; bare: nothing (read-only).",
-        "sm release 0.9.55", "sm why 0.9.55 while it runs; the Mini follows an accepted release by itself (sm daemon train)",
+        "sm release 0.9.55", "sm why 0.9.55 while it runs; the Mini follows an accepted release by itself",
         "VERSION is X.Y.Z or `next` (the release in flight, else the next patch), and the release in flight, the latest\n"
         "release or the next patch or minor after it. --dry-run checks the cut and the tail and publishes nothing.\n"
         "`sm release plugin NAME` releases one plugin whose version on main is not published yet.")),),

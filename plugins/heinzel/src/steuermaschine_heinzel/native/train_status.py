@@ -1,24 +1,65 @@
-"""`sm release train status`: what the moved train's status prints, as a typed result. Read-only: this module is the
-review-free unit of that command, and it calls only the train's reading functions."""
+"""`sm release` bare (`sm release train status`): the release tails, as lines and as fields, and where the releases
+stand: published (Core's Latest GitHub release), accepted (the newest ACCEPTED tail) and live (the newest LIVE-OK on the
+Mini). Read-only: one GitHub read (the Latest release); the rest are this machine's receipts. The retired train's state
+file is kept as `train_state`, history only."""
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .train_lib.names import translated
 
+VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def key(version: str) -> tuple[int, ...]:
+    found = VERSION.fullmatch(version)
+    return tuple(int(part) for part in found.groups()) if found else (-1,)
+
+
+def tail_state(data: dict[str, Any]) -> str:
+    if data.get("finished"):
+        return "ACCEPTED" if data.get("accepted") else "NOT ACCEPTED"
+    return "acceptance dispatched" if data.get("acceptance_requested") else "tail running"
+
+
+def published(gh: Any, repo: str) -> str:
+    """Core's Latest release on GitHub without its `v`; empty when GitHub does not answer."""
+    data, why = gh.try_json(["release", "view", "-R", repo, "--json", "tagName"], timeout=20)
+    return str(data.get("tagName") or "").removeprefix("v") if not why and isinstance(data, dict) else ""
+
 
 def status(module: Any) -> Any:
-    from .train import TrainRow, TrainStatus
+    from . import release_stages
+    from .go import world
+    from .train import TailRow, TrainRow, TrainStatus
 
-    world = module.Real()
-    text = module.status(world)
+    real = module.Real()
+    text = module.status(real)
     head, _, tail = text.partition("\n{")
     lines = translated([line for line in head.splitlines() if line], module.STATE_DIR)
-    state = json.loads("{" + tail) if tail else json.loads(text) if text.lstrip().startswith("{") else {}
-    rows = [TrainRow(version=str(t["version"]), phase=str(t.get("phase") or ""), running=module.lock_busy(world, f"v{t['version']}.lock"),
+    old = json.loads("{" + tail) if tail else json.loads(text) if text.lstrip().startswith("{") else {}
+    rows = [TrainRow(version=str(t["version"]), phase=str(t.get("phase") or ""), running=module.lock_busy(real, f"v{t['version']}.lock"),
                      attempts=int(t.get("attempts", 0) or 0), reason=str(t.get("reason") or "")) for t in module.active_trains()]
     candidate = next((line.split()[0] for line in lines if " candidate: " in line), "")
-    return TrainStatus(trains=rows, tails=[line for line in lines if " tail: " in line], candidate=candidate, state=state,
-                       lines=[*lines, *translated(json.dumps(state, indent=1, sort_keys=True).splitlines(), module.STATE_DIR)])
+    w = world()
+    try:
+        receipts = real.tail_receipts()
+    except (OSError, ValueError):
+        receipts = []
+    tails = [TailRow(version=v, state=tail_state(d), absorbed_by=str(d.get("absorbed_by") or ""),
+                     acceptance_run=str(d.get("acceptance_run_id") or d.get("acceptance_run") or ""),
+                     live_at=str(release_stages.read_record(w.state_dir, v).get("live_at") or "")) for v, d in receipts]
+    accepted = max((t.version for t in tails if t.state == "ACCEPTED"), key=key, default="")
+    live = max((t.version for t in tails if t.live_at), key=key, default="")
+    latest = published(w.gh, w.repo) if w.repo else ""
+    done = max((t.version for t in tails if t.state in ("ACCEPTED", "NOT ACCEPTED")), key=key, default="")
+    running = ("tail running", "acceptance dispatched")
+    flight = next((t.version for t in reversed(tails) if t.state in running and key(t.version) > key(done)), "") or candidate  # an older unfinished one is history
+    state = {"phase": "in flight" if flight else "idle", "version": flight, "last_version": tails[-1].version if tails else "",
+             "published": latest, "accepted": accepted, "live": live}
+    where = f"published {latest or '?'}, accepted {accepted or '-'}, live {live or '-'}" + (f"; in flight: {flight}" if flight else "")
+    return TrainStatus(trains=rows, tails=[line for line in lines if " tail: " in line], tail_rows=tails, candidate=candidate, published=latest,
+                       accepted=accepted, live=live, state=state, train_state=old, lines=[*lines, where])

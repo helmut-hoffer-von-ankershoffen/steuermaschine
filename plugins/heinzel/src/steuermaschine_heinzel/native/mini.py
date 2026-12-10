@@ -29,6 +29,7 @@ from steuermaschine.protocols import Commands
 from . import release_stages, updater_hold
 from .go import world
 from .go_lib import probes
+from .mini_lib import host as mini_host
 from .mini_lib import serve
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
@@ -44,6 +45,11 @@ class MiniSettings(BaseModel):
     mini_bin_dir: Path | None = Field(None, description="Where the product's command is installed; put first on PATH for the status reads. Unset: PATH as it is.")
     mini_jobs: list[str] = Field(["io.github.helmut-hoffer-von-ankershoffen.heinzel.web", "io.github.helmut-hoffer-von-ankershoffen.heinzel.daemon"],
                                  description="The launchd jobs `sm mini update` restarts after the update (Core's ui and daemon unit labels).")
+    mini_host: str | None = Field(None, description="The ssh host (an alias with key login) the live service runs on when it is not this machine: "
+                                                    "`sm mini verify`, `sm mini update` and the other probes of the live service run there, "
+                                                    "through the host's own sm. None: this machine.")
+    mini_host_sm: str = Field("sm", description="The sm command on mini_host, found on that host's PATH with its ~/.local/bin and "
+                                                "/opt/homebrew/bin first; a path starting with `~/` is in that host's home.")
     mini_update_wait_seconds: int = Field(180, description="How long `sm mini update` waits after the restart for the served version to equal the installed one.")
 
 
@@ -244,9 +250,22 @@ def product(s: dict[str, Any]) -> tuple[str, dict[str, str]]:
     return str(s.get("mini_cli") or "hz"), env
 
 
+def on_host(w: probes.World, action: str, minimum: str | None) -> MiniVerify:
+    """The proof made by the host's own sm (setting mini_host); a host that does not answer is NOT-LIVE, saying so."""
+    try:
+        return MiniVerify.model_validate(mini_host.proof(w.commands, w.settings, action, minimum))
+    except mini_host.HostError as why:
+        return MiniVerify(target_kind="minimum" if minimum else "latest", reason=f"the live service's host {mini_host.host_of(w.settings)} gave no proof: {why}")
+    except ValueError as why:
+        return MiniVerify(target_kind="minimum" if minimum else "latest", reason=f"the proof of {mini_host.host_of(w.settings)} is not a report: {" ".join(str(why).split())[:160]}")
+
+
 def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
-    """The whole proof. Never raises for missing evidence: the result says how far it got and why it stopped."""
+    """The whole proof. Never raises for missing evidence: the result says how far it got and why it stopped. With the
+    setting mini_host, the host's own sm makes it."""
     s = w.settings or {}
+    if mini_host.host_of(s):
+        return on_host(w, "verify", minimum)
     cli_name, env = product(s)
     port = int(s.get("mini_port") or 8737)
     remote = s.get("mini_remote_url")
@@ -331,7 +350,10 @@ def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
     """Make the proof hold: nothing when it holds already. Else the supported `hz system update --channel stable --yes`,
     then, when the proof still fails, `launchctl kickstart -k` of both jobs, then the proof again until the version
     served on the port equals the installed one and the rest holds (or the wait ends). An installed version older than
-    --minimum after the update (the stable channel does not offer it yet) restarts nothing."""
+    --minimum after the update (the stable channel does not offer it yet) restarts nothing. With the setting mini_host, the
+    host's own sm does all of it there."""
+    if mini_host.host_of(w.settings):
+        return on_host(w, "update", minimum)
     before = verify(w, minimum)
     if before.live:
         return before.model_copy(update={"updated": ["nothing to do: already live"]})
@@ -393,30 +415,47 @@ def reconcile_update(w: probes.World, proof: MiniVerify) -> None:
     "Prove the Mini runs a healthy, accepted Core release (LIVE-OK).",
     "Use after a release is published and before telling the owner it is live.",
     "nothing (read-only; it reads the live service's status and two URLs, never restarts or signals it).",
-    "sm mini verify --minimum 0.9.39", "sm beads sweep   (after LIVE-OK)",
+    "sm mini verify --minimum 0.9.39", "sm work sweep   (after LIVE-OK)",
     "Without --minimum the installed version must be the latest one with a finished positive acceptance receipt; with it,\n"
     "that version or a newer accepted one. An unclosed receipt is answered by the release's published acceptance marker.\n"
     "The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
     "Proof: the installed version, its acceptance receipt, web and daemon owned, loaded, ready and on that version with a\n"
-    "fresh daemon tick, HTTP 200 locally and at the remote URL, and a healthy doctor."))
+    "fresh daemon tick, HTTP 200 locally and at the remote URL, and a healthy doctor.\n"
+    "With the setting mini_host (the live service runs on another Mac), the host's own sm makes the same proof there over\n"
+    "ssh (setting mini_host_sm) and this command prints its report; an unreachable host is a refusal (exit 1, on stderr) and nothing is checked."))
 def mini_verify(minimum: str | None = typer.Option(None, "--minimum", metavar="X.Y.Z", help="Accept this version or a newer accepted one.")) -> MiniVerify:
     if minimum is not None and not re.fullmatch(VERSION, minimum):
         raise Refuse("--minimum requires an exact X.Y.Z", "sm mini verify --minimum 0.9.39", code=2)
-    return verify(world(), minimum)
+    w = world()
+    reachable(w, "sm mini verify")
+    return verify(w, minimum)
+
+
+def reachable(w: probes.World, command: str) -> None:
+    """Refuse when the live service is on another Mac (setting mini_host) and that Mac does not answer over ssh."""
+    if not (name := mini_host.host_of(w.settings)):
+        return
+    try:
+        mini_host.reach(w.commands, name)
+    except mini_host.HostError as why:
+        raise Refuse(f"{command}: the live service's host {name} is unreachable over ssh ({why}); nothing was checked", f"ssh {name} true") from None
 
 
 @native("mini update", writes=True, help=H(
     "Bring the Mini to a healthy, accepted Core release and prove it (LIVE-OK).",
     "Use after a release is accepted, when `sm mini verify` says NOT-LIVE; `sm release resume VERSION --live` runs it itself.",
     "runs `hz system update --channel stable --yes` and restarts web and daemon jobs if needed; records LIVE-OK and closes its matching release window after checking public acceptance.",
-    "sm mini update --minimum 0.9.53", "sm beads sweep   (after LIVE-OK)",
+    "sm mini update --minimum 0.9.53", "sm work sweep   (after LIVE-OK)",
     "The restart happens only when the proof still fails after the update and the installed version is not older than\n"
     "--minimum. Then it waits (setting mini_update_wait_seconds) until the version served on the port equals the\n"
-    "installed one and the whole proof of `sm mini verify` holds. The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1)."))
+    "installed one and the whole proof of `sm mini verify` holds. The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
+    "With the setting mini_host, the host's own sm updates and proves there over ssh (its receipts are written there), then\n"
+    "this machine closes its own matching release window; an unreachable host is a refusal (exit 1, on stderr) and nothing changes."))
 def mini_update(minimum: str | None = typer.Option(None, "--minimum", metavar="X.Y.Z", help="Accept this version or a newer accepted one.")) -> MiniVerify:
     if minimum is not None and not re.fullmatch(VERSION, minimum):
         raise Refuse("--minimum requires an exact X.Y.Z", "sm mini update --minimum 0.9.53", code=2)
     w = world()
+    reachable(w, "sm mini update")
     proof = update(w, minimum)
     reconcile_update(w, proof)
     return proof
