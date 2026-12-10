@@ -13,6 +13,7 @@ from typing import Any
 import typer
 from pydantic import BaseModel, Field
 
+from steuermaschine.defaults import states
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
@@ -98,7 +99,7 @@ def world_of(providers: Any, settings: Any) -> probes.World:
     focus_list = providers.store.load("focus", "list")  # written by `sm focus add|done`
     acks = providers.store.load("alarms", "acks") or {}  # written by `sm alarm ack`
     rehearsal = providers.store.load(probes.REHEARSAL_KIND, probes.REHEARSAL_KEY)  # written by `sm release rehearse` and its daemon
-    runs = [state for kind in probes.PIPELINE_KINDS for key in providers.store.keys(kind) if (state := providers.store.load(kind, key))]  # `sm head admit`, `sm release cut`
+    runs = [state for kind in probes.PIPELINE_KINDS for state in states(providers.store, kind) if state]  # `sm head admit`, `sm release cut`
     return probes.World(commands=providers.commands, clock=providers.clock, focus_list=focus_list if isinstance(focus_list, dict) else None, acks=dict(acks),
                         rehearsal=rehearsal, runs=runs, journals=getattr(providers.store, "journals", None),
                         state_dir=statedir.dashboard_dir(s),

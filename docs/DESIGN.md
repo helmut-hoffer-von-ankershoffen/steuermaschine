@@ -538,6 +538,16 @@ Each call has a timeout (30 s by default). A call that fails with a timeout, an 
 tried exactly once more. The process runner is the injected `Commands` provider; tests use
 `steuermaschine.github.testing.FakeGh`, which answers by what the command line contains and records every call.
 
+**Read-only views wait on GitHub, not on the processor.** `sm why` asked about 50 reads one after another, a third
+of them twice, and took 80 to 100 s with 1 to 3 s of CPU. A read-only command now wraps itself in the plugin's
+`readmemo.memo()`: a process runner in front of `Commands` that answers a repeated gh read (`pr|run|release
+view|list`, a GET or a GraphQL query; exit 0 only) from the first answer, and `prefetch` asks the known reads at once
+(main's run jobs, each queued PR). Never around a write or a wait for GitHub to change: the queue loop has no memo.
+`sm why` takes about 30 s. The run journals had the same shape on disk: `world_of` loaded each of about 400 runs by
+reading every journal again (54 MB); `JournalStore.states(kind)` reads them in one pass (`sm status --prs` 84 s -> 5 s).
+`sm status --activity` (the dashboard counts) uses two searches, the open PRs and one tracker read at once, about
+5 s, and keeps a complete answer for `status_activity_cache_seconds`.
+
 ### `GitHub`: Forge, CI, and the reader Protocols
 
 `GitHub(commands, repo)` satisfies the core `Forge` and `CIProvider` and two richer read Protocols that the generic

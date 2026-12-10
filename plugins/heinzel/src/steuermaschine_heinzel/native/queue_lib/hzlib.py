@@ -539,6 +539,19 @@ def _restoration_admission_jobs(endpoint, run, attempt):
     return jobs
 
 
+def prefetch(*calls: tuple[str, ...], wait: bool = True) -> None:
+    """Read the gh calls CALLS (argument lists) at the same time when a read memo is active (`sm why`): the code that
+    follows asks them one by one and finds the answers. Without a memo (the queue loop) nothing is read here."""
+    try:
+        from steuermaschine.native import runtime
+
+        warm = getattr(runtime().providers.commands, "prefetch", None)
+    except RuntimeError:
+        return
+    if callable(warm):
+        warm([["gh", *call] for call in calls], timeout=GH_READ_TIMEOUT, wait=wait)
+
+
 def resolve_main_runs(rows, *, restoration_read=False):
     """Follow successful admissions only; opt in to diagnostic reads for queue descendant restoration."""
     from . import main_batch
@@ -555,6 +568,9 @@ def resolve_main_runs(rows, *, restoration_read=False):
             tier.append(merge_tier())
         return tier[0]
 
+    prefetch(*(("api", f"repos/{CORE}/actions/runs/{row.get('databaseId')}/attempts/{row.get('attempt')}/jobs?per_page=100") for row in rows
+               if isinstance(row.get("displayTitle"), str) and row["displayTitle"].startswith(main_batch.PREFIX) and row.get("status") == "completed"
+               and row.get("conclusion") == "success" and type(row.get("attempt")) is int))
     for row in rows:
         effective = row
         # A known failed/cancelled source is independent evidence, including a failed rerun.

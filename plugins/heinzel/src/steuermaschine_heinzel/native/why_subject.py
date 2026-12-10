@@ -24,7 +24,7 @@ from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
-from . import ci_evidence, ci_read, queue, rejudge, release_read, release_stages
+from . import ci_evidence, ci_read, gh_auth, queue, readmemo, rejudge, release_read, release_stages
 from .admission_lib.identity import SHORT
 from .ci_evidence import CiMain
 from .ci_read import CiWhy
@@ -143,12 +143,16 @@ def stage_table(version: str) -> list[release_stages.Stage]:
 
 
 def now() -> WhyNow:
+    """The queue and the release, read at the same time (each waits on GitHub, not on the processor)."""
     out = WhyNow()
-    for field, read in (("queue", queue.queue_why), ("release", lambda: release_read.release_status(line=False))):
-        try:
-            setattr(out, field, read())
-        except Refuse as no:
-            out.unknown.append(f"{field}: {no.message}")
+    reads = {"queue": queue.queue_why, "release": lambda: release_read.release_status(line=False)}
+    for field, found in zip(reads, readmemo.parallel(*reads.values()), strict=True):
+        if isinstance(found, Refuse):
+            out.unknown.append(f"{field}: {found.message}")
+        elif isinstance(found, BaseException):
+            raise found
+        else:
+            setattr(out, field, found)
     return out
 
 
@@ -167,6 +171,16 @@ def now() -> WhyNow:
 def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A PR number, a version, a run id, `main`, a branch or a bead; none: the queue and the release."),
         number: str | None = typer.Argument(None, metavar="[N]", help="With a repository word as SUBJECT (plugins, acme, sf): that repository's PR N.")
         ) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
+    with readmemo.memo():  # read-only: a GitHub read asked twice is answered once
+        try:
+            return answer(subject, number)
+        except Exception as error:
+            if gh_auth.is_unreadable(error):
+                raise gh_auth.refusal(error, f"sm why {' '.join(w for w in (subject, number) if isinstance(w, str))}".strip()) from None
+            raise
+
+
+def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
     if isinstance(number, str):  # a direct call passes no second word
         from .queue_lib import hzlib
 
