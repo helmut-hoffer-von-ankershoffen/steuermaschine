@@ -75,7 +75,7 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
     "Retries resume a verified submission. A pre-existing unbound build requires an explicit replacement pinned to its ASC ID and the tag revision.\n"
     "The last line is `IOS-OK X.Y.Z build N ...` (exit 0) or `IOS NOT-CLEAN X.Y.Z: reason` (exit 1)."))
 def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z; its tag vX.Y.Z must exist."),
-        supersede: str = typer.Option("", "--supersede-build-id", help="Replace one existing unbound build for VERSION by ASC ID."),
+        supersede: str = typer.Option("", "--supersede-build-id", help="Replace one existing build for VERSION by ASC ID: an unbound one, or the one a receipt from another revision records (a replaced tag)."),
         expected_revision: str = typer.Option("", "--expected-revision", help="Required final tag commit when replacing an unbound build.")) -> ReleaseIos:
     if not ios.VERSION.fullmatch(version):
         raise Refuse("VERSION must be an exact X.Y.Z", "sm release ios 0.9.54", code=2)

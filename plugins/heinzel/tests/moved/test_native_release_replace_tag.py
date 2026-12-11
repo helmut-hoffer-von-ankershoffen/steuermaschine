@@ -36,6 +36,8 @@ class World:
         self.preflight_refusal = None
         self.main = BASE
         self.local, self.current, self.remote, self.dirty = ORIGINAL_HEAD, BRANCH, "", ""
+        self.local_tag = (OBJ, OLD)  # the release checkout's own vX: a plain fetch never moves it
+        self.tag_fetch = None  # None: a fetch brings GitHub's tag; else the (object, commit) it leaves
         self.open = []
         self.pr = {"state": "OPEN", "headRefOid": HEAD, "mergeCommit": None}
         self.attempt = {"status": "completed", "conclusion": "success"}
@@ -119,8 +121,13 @@ class World:
             return SimpleNamespace(returncode=0, stdout=buffer.getvalue(), stderr=b"")
         args = argv[3:]
         out, code = "", 0
-        if args[:3] == ["rev-parse", "--verify", "-q"]:
+        if args[:3] == ["rev-parse", "--verify", "-q"] and args[3].startswith("refs/tags/"):
+            out = self.local_tag[1] if args[3].endswith("^{commit}") else self.local_tag[0]
+        elif args[:3] == ["rev-parse", "--verify", "-q"]:
             out, code = (self.local, 0) if self.local else ("", 1)
+        elif args[0] == "fetch":
+            assert args == ["fetch", "--no-tags", "origin", f"+refs/tags/{TAG}:refs/tags/{TAG}"]
+            self.local_tag = self.tag_fetch or (self.tag_now()[0], self.tag_now()[2])
         elif args[:2] == ["rev-parse", "--abbrev-ref"]:
             out = self.current
         elif args == ["rev-parse", "HEAD"]:
@@ -247,8 +254,26 @@ def test_the_tag_is_replaced_after_a_first_attempt_candidate_and_the_tail_contin
     assert [s for s in rel.seen if isinstance(s, tuple) and s[0] == "preflight"][-1] == ("preflight", OBJ)
     assert not freeze(rel).exists() and data[rt.FIELD]["froze"] is False
     assert rel.seen[-1] == ("tail", V, {"candidate_gate": True})
+    assert w.local_tag == (NEW_OBJ, MERGE), "the release checkout holds the replaced tag before the tail reads it"
     out = capsys.readouterr().out
     assert "replaced: tag object 333333333333 on the merge 444444444444" in out
+    assert "the release checkout's v1.2.3 is the replacement 333333333333 on 444444444444" in out
+
+
+def test_a_release_checkout_left_on_the_old_tag_is_fetched_on_the_next_run(rel):
+    w = rel.world
+    assert replace(rel) == 0
+    w.local_tag = (OBJ, OLD)  # replaced by an sm without the fetch (0.9.83)
+    rel.seen.clear()
+    assert replace(rel) == 0
+    assert w.local_tag == (NEW_OBJ, MERGE) and rel.seen == [("tail", V, {"candidate_gate": True})]
+
+
+def test_a_release_checkout_still_on_another_tag_after_the_fetch_stops_before_the_tail(rel, capsys):
+    rel.world.tag_fetch = (OBJ, OLD)
+    assert replace(rel) == 1
+    assert "the release checkout's v1.2.3 is 111111111111 after the fetch, not the verified replacement" in capsys.readouterr().err
+    assert ("tail", V, {"candidate_gate": True}) not in rel.seen
 
 
 def test_the_same_command_after_success_changes_nothing_and_resumes_the_tail(rel):
@@ -748,3 +773,32 @@ def test_the_native_command_passes_the_route_under_the_cut_lock_and_allows_live(
     done = release.release_resume(V, **options, live=True)
     assert seen == ["records", "lock release.cut.1.2.3", f"1.2.3 --candidate-gate --replace-tag --reason {REASON}"]
     assert done.action == "replace-tag" and done.stopped == "waiting"
+
+
+# ----------------------------------------------------------------------------- the local tag, in real git
+def test_the_release_checkout_tag_is_force_fetched_to_the_replacement_in_real_git(rel, tmp_path, monkeypatch):
+    import subprocess
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    origin, work = tmp_path / "origin", tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    git(origin, "commit", "-q", "--allow-empty", "-m", "old")
+    git(origin, "tag", "-a", TAG, "-m", "old")
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+    git(origin, "commit", "-q", "--allow-empty", "-m", "replacement")
+    git(origin, "tag", "-f", "-a", TAG, "-m", "replacement")
+    new_obj, merge = git(origin, "rev-parse", TAG), git(origin, "rev-parse", f"{TAG}^{{commit}}")
+    git(work, "fetch", "-q", "origin")  # a plain fetch keeps the old tag: the 0.9.83 checkout
+    assert git(work, "rev-parse", f"{TAG}^{{commit}}") != merge
+    monkeypatch.setattr(rel.edge, "run", subprocess.run)
+    monkeypatch.setattr(rel.edge, "release_dir", lambda: str(work))
+    rel.remember(**{rt.FIELD: {"schema": 1, "original": {"tag_object": OBJ, "commit": OLD},
+                               "replaced": {"tag_object": new_obj, "commit": merge}}})
+    rt.sync_local_tag(rel, V)
+    assert (git(work, "rev-parse", TAG), git(work, "rev-parse", f"{TAG}^{{commit}}")) == (new_obj, merge)
+    rel.remember(**{rt.FIELD: rel.state()[rt.FIELD] | {"replaced": {"tag_object": OBJ, "commit": merge}}})
+    with pytest.raises(rel.Stop, match="not the verified replacement"):
+        rt.sync_local_tag(rel, V)
