@@ -42,11 +42,11 @@ class DaemonSettings(BaseModel):
 
 
 class DaemonTick(Model):
-    follow: str = Field("", description="The follower's result: `ok`, `exit N`, or empty when none is set.")
-    pull: str = Field("", description="`ok`, `not a fast-forward`, `failed: ...`, or empty without a management checkout.")
+    follow: str = Field(default="", description="The follower's result: `ok`, `exit N`, or empty when none is set.")
+    pull: str = Field(default="", description="`ok`, `not a fast-forward`, `failed: ...`, or empty without a management checkout.")
     driver: str = ""
     drives: bool = True
-    loops: dict[str, int] = Field({}, description="Each loop run on this tick and its exit code.")
+    loops: dict[str, int] = Field(default={}, description="Each loop run on this tick and its exit code.")
     lines: list[str] = []
 
     def render(self) -> list[str]:

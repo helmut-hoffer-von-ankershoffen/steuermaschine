@@ -6,11 +6,13 @@ import json
 import socket
 
 import pytest
-from test_native_queue_commands import gh, nothing_real, rt  # noqa: F401 - the queue command fixtures and sandbox
+import test_native_queue_commands as queue_tests
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import driver, queue
+
+gh, nothing_real, rt = queue_tests.gh, queue_tests.nothing_real, queue_tests.rt  # the queue command fixtures and sandbox
 
 HOSTS = """
 driver = "build-a"
