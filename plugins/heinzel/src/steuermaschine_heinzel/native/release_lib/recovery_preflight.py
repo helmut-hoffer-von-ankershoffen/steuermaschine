@@ -87,6 +87,8 @@ def quiet(version: str) -> None:
                     if (workflow in {"pypi.yml", "publish.yml", "acceptance.yml"}
                             and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", branch) and branch != f"v{version}"):
                         continue
+                    if workflow == "acceptance.yml" and row.get("event") == "pull_request":
+                        continue  # a pull request's own check: it publishes nothing and is no release acceptance
                     if workflow == "acceptance.yml":
                         title = row["display_title"].split()
                         if len(title) >= 2 and title[0] == "Acceptance" and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", title[1]) and title[1] != version:

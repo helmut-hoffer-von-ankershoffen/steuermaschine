@@ -99,9 +99,10 @@ def core_of(w: World) -> str:
 
 
 def probe_main(w: World) -> dict[str, Any]:
-    # no Core checkout on this Mac (read-only use): the GitHub API names main's head
-    cmd = ["git", "-C", core_of(w), "ls-remote", "origin", "refs/heads/main"] if w.core else ["gh", "api", f"repos/{w.repo}/commits/main", "--jq", ".sha"]
-    out = w.sh(cmd, timeout=15)
+    if not w.core:  # no Core checkout on this Mac (read-only use): the GitHub API names main's head
+        out = w.sh(["gh", "api", f"repos/{w.repo}/commits/main", "--jq", ".sha"], timeout=20)
+    else:
+        out = w.sh(["git", "-C", core_of(w), "ls-remote", "origin", "refs/heads/main"], timeout=10)
     sha = out.split()[0] if out.split() else ""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise RuntimeError("git ls-remote returned no main")

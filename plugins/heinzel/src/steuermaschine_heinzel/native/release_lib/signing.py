@@ -49,9 +49,12 @@ def approve_waiting(tag: str, repo: str, gh: Callable[..., tuple[int, str]], ghj
             continue
         found = ghj("pr", "list", "-R", repo, "--head", f"release/{tag}", "--state", "merged", "--json",
                     "state,baseRefName,headRefName,headRefOid,mergeCommit,isCrossRepository", default=[]) or []
-        pr: dict[str, Any] = next((p for p in found if not p.get("isCrossRepository")), {})
-        merge, head = (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("headRefOid") or ""
         tagged = gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".sha")
+        ours = [p for p in found if not p.get("isCrossRepository")]
+        # A replaced tag (sm release resume --replace-tag) leaves two merged release PRs: the one the tag is on counts.
+        pr: dict[str, Any] = next((p for p in ours if tagged[0] == 0 and (p.get("mergeCommit") or {}).get("oid") == tagged[1].strip()),
+                                  ours[0] if ours else {})
+        merge, head = (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("headRefOid") or ""
         answers = [gh("api", f"repos/{repo}/git/commits/{sha}", "--jq", ".tree.sha") for sha in (merge, head)]
         merged_tree, head_tree = (out.strip() if code == 0 else "" for code, out in answers)
         listed = ghj("api", f"repos/{repo}/actions/workflows/{ci_file()}/runs?head_sha={head}&event=pull_request",

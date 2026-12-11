@@ -14,6 +14,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   release follower and `sm release drive` refuse elsewhere with "driver is NAME". Bare `sm` and `sm status` show `THIS MAC`
   (JSON `this_host`). Read-only `sm` works without `core_repo_dir` (main, branches and history from the GitHub API); an
   unreadable Core fact in `sm status` is an UNKNOWN line, not a traceback.
+- `sm release resume VERSION --replace-tag --reason TEXT [--candidate-gate] [--live]`: a Core release whose Publish
+  failed after its tag, with nothing published, gets its tag replaced. It records the original annotated tag object,
+  peeled commit, failed run and reason; refuses a version that any surface has (GitHub release or draft, PyPI, Standard
+  app, acceptance marker or tail, iOS build); cuts a notes-only candidate on current main and needs its first attempt
+  green; re-checks just before the merge that the old tag is still the recorded object; then verifies that Core's
+  Release tag run replaced exactly that object on the merge of the tested tree, and continues the normal tail. A failed
+  candidate is closed and the freeze lifted; the same command continues after a fix on main.
 - `sm queue add PR --expected-head SHA --override main-red --reason TEXT`: one green Core PR at its pinned head is armed
   while main's latest run is red for an unrelated reason. Its own required checks and the merge rule still hold, a ready
   `--fixes-main` PR goes first, release PRs and the publication path are refused, and the audit entry records main's
