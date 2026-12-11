@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Changed
 
+- A cancelled duplicate main run at a commit that has a green run no longer hides it: with a stale pin it kept every Core PR
+  unarmed while main was green (8jrk8). A cancelled run at a commit without a green run still proves nothing.
 - Tests start with the text output format (a pytest plugin resets `OUT`), so a test that left json on cannot fail the next test
   in a sharded or parallel run.
 - Pull request CI runs the tests in 4 parallel shards (pytest-xdist inside), merges their coverage, enforces the same floor and

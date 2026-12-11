@@ -158,6 +158,19 @@ def test_a_dispatched_full_run_lists_the_dispatcher_skipped_and_proves_macos_its
     assert "is followed by a newer macOS-lane run that is not green" in q.later_main_gap()  # the lane failed after the full pass
 
 
+def test_a_cancelled_duplicate_run_at_a_green_commit_does_not_hide_the_green_run(q):
+    """8jrk8: main 23b1dd3e was green, a newer cancelled run at the same SHA and a stale pin held every PR."""
+    q.update(main_failure=run(7, X, conclusion="failure"))
+    ahead = {f"{X}...{Y}": "ahead"}
+    jobs = {10: job_rows(LINUX + [DISPATCH]), 12: skipped_dispatcher(LINUX + MAC)}
+    q.world = World([run(13, Y, conclusion="cancelled"), run(12, Y), run(7, X, conclusion="failure")], jobs, ahead)
+    assert q.later_main_passes() and q.later_main_gap() == ""
+    q.world = World([run(13, Y, conclusion="cancelled"), run(12, Y, conclusion="failure"), run(7, X, conclusion="failure")], jobs, ahead)
+    assert not q.later_main_passes()  # no green run at that commit: the cancelled run proves nothing
+    q.world = World([run(13, Z, conclusion="cancelled"), run(12, Y), run(7, X, conclusion="failure")], jobs, ahead)
+    assert not q.later_main_passes()  # a cancelled run at another commit is not a duplicate
+
+
 # --- later_main_passes
 def test_a_later_split_push_pass_needs_a_green_lane_run_at_x_or_a_descendant(q):
     q.update(main_failure=run(7, X, conclusion="failure"))

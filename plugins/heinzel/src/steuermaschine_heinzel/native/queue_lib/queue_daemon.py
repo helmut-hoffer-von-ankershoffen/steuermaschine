@@ -446,6 +446,13 @@ def superseded_by_pending(runs, found, done) -> bool:
     return any(r.get("status") != "completed" for r in newer) and len(done) > 1
 
 
+def cancelled_duplicate(run: dict, done: list[dict]) -> bool:
+    """A cancelled main run whose commit also has a completed green run: it is a duplicate that proves nothing about
+    that commit (8jrk8), so neither main_state nor the descendant check lets it hide the green run."""
+    return (run.get("conclusion") == "cancelled" and bool(run.get("headSha"))
+            and any(r is not run and r.get("headSha") == run["headSha"] and r.get("conclusion") == "success" for r in done))
+
+
 def full_dispatch_template_timeout(policy: core_policy.Policy, jobs: list[dict[str, Any]], aggregate_job: dict[str, Any],
                                    run: int, sha: str) -> bool:
     """Prove the full dispatch inventory and its aggregate's exact template cancellation verdict."""
@@ -623,6 +630,8 @@ def main_state() -> str:
         found = next(r for r in [*done, *lane_done] if r["databaseId"] == run)
         if found.get("conclusion") == "success":
             continue
+        if cancelled_duplicate(found, done):
+            continue  # a duplicate cancelled run at a commit that has a green run (8jrk8)
         if found.get("conclusion") == "failure" and hzlib.only_never_started_macos_jobs_failed(hzlib.CORE, run):
             continue
         if found.get("conclusion") in {"failure", "timed_out", "startup_failure"}:
@@ -807,6 +816,7 @@ def later_main_gap() -> str:
         return "" if lane_repairs(pinned, [r for r in lane_runs if r["status"] == "completed"]) else (
             "the pinned failure is a macOS-lane run: its newest completed lane run is not a first-attempt, all-green pass on a descendant")
     done = [r for r in runs if r["status"] == "completed"]
+    done = [r for r in done if not cancelled_duplicate(r, done)]
     if not done or not runs:
         return "no completed main CI run"
     latest = f"main's latest completed CI run {done[0]['databaseId']} at {done[0]['headSha'][:8]}"
