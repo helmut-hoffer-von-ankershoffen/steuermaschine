@@ -110,6 +110,7 @@ class QueueList(Model):
     blocked: str = Field("", description="What the last tick waited on at queue level.")
     red_main: RedMain = RedMain()
     lines: list[str] = Field([], description="The text form, exactly as the moved listing prints it.")
+    this_host: driver.ThisHost | None = Field(None, description="This Mac's role from config/hosts.toml (name, roles, is_driver, driver).")
 
     def render(self) -> list[str]:
         return self.lines
@@ -226,7 +227,8 @@ def queue_list(active: bool = typer.Option(False, "--active", help="Hide merged 
         raise Refuse("; ".join(_translate(errors)) or "the queue's state could not be listed", "sm queue why", code=code)
     shown = [i for i in data["items"] if not (active and i["status"] in module.DONE)]
     return QueueList(entries=[_entry(i) for i in shown], hidden=len(data["items"]) - len(shown), last_batch=data.get("last_batch") or 0,
-                     blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines))
+                     blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines),
+                     this_host=driver.this_host())
 
 
 PR_READS = (("view", "--json", "state,headRefOid,statusCheckRollup"), ("view", "--json", "headRefOid,statusCheckRollup"),
