@@ -34,6 +34,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   green; re-checks just before the merge that the old tag is still the recorded object; then verifies that Core's
   Release tag run replaced exactly that object on the merge of the tested tree, and continues the normal tail. A failed
   candidate is closed and the freeze lifted; the same command continues after a fix on main.
+- `sm status --runners` reads every runner host of `config/hosts.toml` in the management checkout (`queue_records_dir`;
+  one `[[host]]` per machine: name, ssh alias, hostname, roles) at once when no `--host` is given; a host whose
+  hostname is this Mac is read locally, an unreachable one is `offline`. Each host gets its availability, computed by
+  sm from its supervisor's own gate functions: `offline`, `gated` with the reasons (memory, AC power, idle user, drain),
+  `busy` or `idle`, plus slots, runners online, jobs, failures and minutes of 24 h; softnet without setuid root is a
+  warning. The runner library moved into the core (`steuermaschine.runners`, generic: labels, gate variable and host
+  folder are a `Profile`); the heinzel plugin passes Core's values (`status_runner_labels`, `status_runner_gate`).
 - `sm daemon export-state` and `sm daemon import-state`: the driver's state (queue state, the release in flight, holds,
   merge freeze, overrides, alarm state, the iOS upload record and the untracked notes of the day) moves through the
   orphan branch `driver-state` of the management repository. Export refuses when the branch on origin is not what this

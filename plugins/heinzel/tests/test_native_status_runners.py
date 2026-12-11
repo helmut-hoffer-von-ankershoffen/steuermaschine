@@ -3,19 +3,23 @@ from fake answers of `runner-status --host-json`. No process, no network, no loc
 contract of docs/status-runners.md."""
 
 import json
+import socket
 from datetime import UTC, datetime
 
 import pytest
 from test_native_status import FIXTURE, runtime_for
 
+from steuermaschine import runners
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.testing import invoke
-from steuermaschine_heinzel.native.status_lib import runners
+from steuermaschine_heinzel.native import status as heinzel_status
 
 NOW = float(FIXTURE["now"])
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
 M = 60
-SHARED = runners.LABEL
+SHARED = heinzel_status.RUNNER_LABELS[0]
+HOST_COMMAND = runners.host_command(heinzel_status.RUNNER_PROFILE)
+GATE = heinzel_status.RUNNER_GATE
 
 
 def iso(seconds_ago):
@@ -58,9 +62,9 @@ def gh(runners_answer=RUNNERS):
     fake.on(f"api repos/{REPO}/actions/runs?per_page=100&page=1", RUNS)
     for run_id, answer in JOBS.items():
         fake.on(f"api repos/{REPO}/actions/runs/{run_id}/jobs", answer)
-    fake.on(f"api repos/{REPO}/actions/variables/{runners.GATE}", {"name": runners.GATE, "value": "on"})
-    fake.on(f"vm-host {runners.HOST_COMMAND}", json.dumps(HOST) + "\n" + str(170 * 1048576) + "\n")
-    fake.on(f"-c {runners.HOST_COMMAND}", json.dumps(MINI_HOST) + "\n")  # `localhost`: /bin/sh -c on this Mac
+    fake.on(f"api repos/{REPO}/actions/variables/{GATE}", {"name": GATE, "value": "on"})
+    fake.on(f"vm-host {HOST_COMMAND}", json.dumps(HOST) + "\n" + str(170 * 1048576) + "\n")
+    fake.on(f"-c {HOST_COMMAND}", json.dumps(MINI_HOST) + "\n")  # `localhost`: /bin/sh -c on this Mac
     return fake
 
 
@@ -116,11 +120,13 @@ def test_each_host_is_read_once_over_ssh_or_locally(tmp_path):
                     status_runner_hosts={"mini-pro": "vm-host", "mini": "localhost"})
     data = json.loads(out.stdout)
     pro = {"name": "mini-pro", "vms": HOST["vms"], "disk_gb": 170.0, "vm_disk_gb": 61.2, "supervisor": "up", "ledger_tail": HOST["ledger_tail"], "error": ""}
-    assert data["hosts"] == [pro, {"name": "mini", "vms": [], "disk_gb": None, "vm_disk_gb": 0.0, "supervisor": "down", "ledger_tail": [], "error": ""}]
-    assert data["host"] == pro  # the first --host, for readers of the first contract
+    mini = {"name": "mini", "vms": [], "disk_gb": None, "vm_disk_gb": 0.0, "supervisor": "down", "ledger_tail": [], "error": ""}
+    assert [{k: h[k] for k in pro} for h in data["hosts"]] == [pro, mini]  # the first contract's fields, unchanged
+    assert [h["availability"] for h in data["hosts"]] == ["busy", "offline"]  # its VM runs a job; an older host without the gate line
+    assert data["host"] == data["hosts"][0]  # the first --host, for readers of the first contract
     (ssh,) = [c for c in fake.calls if c[0] == "ssh"]
-    assert ssh[-2:] == ["vm-host", runners.HOST_COMMAND] and "BatchMode=yes" in ssh
-    assert [c for c in fake.calls if c[0] == "/bin/sh"] == [["/bin/sh", "-c", runners.HOST_COMMAND]]
+    assert ssh[-2:] == ["vm-host", HOST_COMMAND] and "BatchMode=yes" in ssh
+    assert [c for c in fake.calls if c[0] == "/bin/sh"] == [["/bin/sh", "-c", HOST_COMMAND]]
 
 
 def test_an_unreachable_host_is_reported_not_fatal(tmp_path):
@@ -129,7 +135,7 @@ def test_an_unreachable_host_is_reported_not_fatal(tmp_path):
     (host,) = json.loads(out.stdout)["hosts"]
     assert host["error"] and host["supervisor"] == "" and host["disk_gb"] is None
     text, _ = run(tmp_path, "status", "--runners", "--host", "elsewhere")
-    assert "Host elsewhere: not read: " in text.stdout
+    assert "Host elsewhere: offline: not read: " in text.stdout
 
 
 def test_more_than_four_hosts_are_refused(tmp_path):
@@ -140,13 +146,13 @@ def test_more_than_four_hosts_are_refused(tmp_path):
 def test_text_and_markdown_views(tmp_path):
     out, _ = run(tmp_path, "status", "--runners", "--host", "mini-pro", status_runner_hosts={"mini-pro": "vm-host"})
     text = out.stdout
-    assert f"Runners: 1 of 2 online, 1 busy; {runners.GATE}=on" in text
+    assert f"Runners: 1 of 2 online, 1 busy; {GATE}=on" in text
     assert "Self-hosted runners:" in text and PRO_VM in text and "busy" in text
     assert f"Last 24 h on {SHARED}: 2 jobs, 1 succeeded, 1 failed, 0 cancelled" in text
     assert "Hosted macOS now: 1 queued; queue wait over 24 h: median 4.0m, max 6.0m" in text
     assert "Wait for a runner, 7 days, self-hosted: median 6.0m, p90 35.0m over 4 jobs" in text
     assert "Same jobs, 7 days, hosted: median run 14.0m, median wait 6.0m over 1 green jobs" in text
-    assert "Host mini-pro: supervisor up, free disk 170.0 GB" in text
+    assert "Host mini-pro: busy, 0 runners online" in text and "  supervisor up, free disk 170.0 GB; 24 h: 0 jobs, 0 failed, 0 min" in text
     md, _ = run(tmp_path, "status", "--runners", "--md")
     assert f"### Running now on {SHARED}" in md.stdout and "| 2 | mini-pro | CI macOS main |" in md.stdout
 
@@ -166,13 +172,104 @@ def test_refused_combinations_exit_2(tmp_path, args):
 
 
 def test_labels_and_hosts():
-    assert runners.label_of({"labels": ["self-hosted", SHARED]}) == SHARED
-    assert runners.label_of({"labels": ["self-hosted", "mini-pro"]}) == "mini-pro"  # a job that asked for one host
-    assert runners.label_of({"labels": ["self-hosted", "heinzel-mac-ci"]}) == "heinzel-mac-ci"  # Core's CI jobs
-    assert not runners.is_hosted("heinzel-mac-ci")
+    own = heinzel_status.RUNNER_LABELS
+    assert runners.label_of({"labels": ["self-hosted", SHARED]}, own) == SHARED
+    assert runners.label_of({"labels": ["self-hosted", "mini-pro"]}, own) == "mini-pro"  # a job that asked for one host
+    assert runners.label_of({"labels": ["self-hosted", "heinzel-mac-ci"]}, own) == "heinzel-mac-ci"  # Core's CI jobs
+    assert not runners.is_hosted("heinzel-mac-ci", own)
     assert runners.host_of("ghr-air-1-20261211-101500") == "air"
-    assert runners.label_of({"labels": ["macos-latest"]}) == "macos-latest"
-    assert runners.label_of({"labels": ["macos-15"]}) == "macos-15"  # any hosted macOS image
-    assert runners.label_of({"labels": ["self-hosted", "linux"]}) == ""
-    assert runners.label_of({"labels": ["ubuntu-24.04"]}) == ""
+    assert runners.label_of({"labels": ["macos-latest"]}, own) == "macos-latest"
+    assert runners.label_of({"labels": ["macos-15"]}, own) == "macos-15"  # any hosted macOS image
+    assert runners.label_of({"labels": ["self-hosted", "linux"]}, own) == ""
+    assert runners.label_of({"labels": ["ubuntu-24.04"]}, own) == ""
     assert (runners.host_of(PRO_VM), runners.host_of(MINI_VM), runners.host_of("some-runner"), runners.host_of(None)) == ("mini-pro", "mini", "", "")
+
+
+# ----------------------------------------------------------------------------- hosts.toml, gates, availability
+GATE_LINE = "gate memory={mem} power_gate={pg} ac={ac} idle={idle} idle_min=300 softnet={sn} drain=no slots=2 label={label} release={rel}"
+PRO_GATE = GATE_LINE.format(mem="ok", pg=0, ac="", idle="", sn="ok", label="mini-pro", rel=1)
+AIR_GATE = GATE_LINE.format(mem="ok", pg=1, ac="no", idle="40", sn="not-setuid /opt/homebrew/Cellar/softnet/0.1/bin/softnet", label="air", rel=0)
+MINI_GATE = GATE_LINE.format(mem="low", pg=0, ac="", idle="", sn="ok", label="mini", rel=1)
+HOSTS_TOML = """
+[[host]]
+name = "mini"
+ssh = "mini"
+hostname = "Build-Mac"
+roles = ["sm", "runner-ci", "runner-release"]
+
+[[host]]
+name = "pro"
+ssh = "pro-alias"
+hostname = "Build-Mac-Pro"
+roles = ["runner-ci", "runner-release"]
+
+[[host]]
+name = "air"
+ssh = "air-alias"
+hostname = "Laptop"
+roles = ["runner-ci"]
+
+[[host]]
+name = "desk"
+ssh = "desk"
+roles = []
+"""
+
+
+def listed(tmp_path, monkeypatch):
+    records = tmp_path / "records"
+    (records / "config").mkdir(parents=True)
+    (records / "config" / "hosts.toml").write_text(HOSTS_TOML)
+    monkeypatch.setattr(socket, "gethostname", lambda: "build-mac.local")
+    fake = gh()
+    fake.on(f"pro-alias {HOST_COMMAND}", json.dumps(HOST) + "\n" + str(170 * 1048576) + "\n" + PRO_GATE + "\n")
+    fake.on(f"air-alias {HOST_COMMAND}", json.dumps({**MINI_HOST, "supervisor": "up"}) + "\n" + str(90 * 1048576) + "\n" + AIR_GATE + "\n")
+    fake.on(f"-c {HOST_COMMAND}", json.dumps({**MINI_HOST, "supervisor": "up"}) + "\n" + str(50 * 1048576) + "\n" + MINI_GATE + "\n")
+    return records, fake
+
+
+def test_without_host_every_runner_host_of_hosts_toml_is_read_this_mac_locally(tmp_path, monkeypatch):
+    records, fake = listed(tmp_path, monkeypatch)
+    out, _ = run(tmp_path, "--format", "json", "status", "--runners", fake=fake, queue_records_dir=str(records))
+    data = json.loads(out.stdout)
+    assert [h["name"] for h in data["hosts"]] == ["mini", "pro", "air"]  # desk has no runner role
+    assert [c for c in fake.calls if c[0] == "/bin/sh"] == [["/bin/sh", "-c", HOST_COMMAND]]  # mini is this Mac
+    assert sorted(c[-2] for c in fake.calls if c[0] == "ssh") == ["air-alias", "pro-alias"]
+    mini, pro, air = data["hosts"]
+    assert (mini["availability"], mini["reasons"], mini["label"], mini["roles"]) == (
+        "gated", ["memory: not enough available for another VM"], "mini", ["sm", "runner-ci", "runner-release"])
+    assert (pro["availability"], pro["busy_slots"], pro["slots"], pro["runners_online"], pro["release_host"]) == ("busy", 1, 2, 1, True)
+    assert (air["availability"], air["release_host"]) == ("gated", False)
+    assert air["reasons"] == ["AC: on battery", "idle: in use (idle 0 of 5 min)"]
+    assert air["warnings"] == ["softnet not-setuid: new VMs fall back to NAT"]
+    assert air["gate"] == {"memory": "ok", "power_gate": True, "ac_power": False, "idle_seconds": 40, "idle_min_seconds": 300,
+                           "softnet": "not-setuid", "drain": False}
+    text, _ = run(tmp_path, "status", "--runners", fake=fake, queue_records_dir=str(records))
+    assert "Host air: gated, 0 of 2 slots busy, 0 runners online; runner-ci" in text.stdout and "  gated: AC: on battery" in text.stdout
+    assert "Host pro (mini-pro): busy, 1 of 2 slots busy, 1 runners online; runner-ci, runner-release" in text.stdout
+
+
+def test_host_overrides_the_list_and_takes_its_ssh_alias(tmp_path, monkeypatch):
+    records, fake = listed(tmp_path, monkeypatch)
+    out, _ = run(tmp_path, "--format", "json", "status", "--runners", "--host", "pro", fake=fake, queue_records_dir=str(records))
+    assert [h["name"] for h in json.loads(out.stdout)["hosts"]] == ["pro"]
+    assert [c[-2] for c in fake.calls if c[0] == "ssh"] == ["pro-alias"]
+
+
+def test_an_idle_host_with_a_waiting_vm_is_idle_and_a_full_one_busy():
+    view = runners.RunnersView()
+    host = runners.Host(name="pro", supervisor="up", vms=[runners.HostVm(name="ghr-mini-pro-1-x")])
+    runners.gates(host, PRO_GATE)
+    assert runners.availability(host, view).availability == "idle"
+    host.vms = [runners.HostVm(name="a", job="CI / x"), runners.HostVm(name="b", job="CI / y")]
+    assert runners.availability(host, view).availability == "busy"
+    host.vms = []
+    host.gate = runners.HostGate(memory="ok", drain=True)
+    assert (runners.availability(host, view).availability, host.reasons) == ("gated", ["drain: the supervisor finishes its jobs for a restart"])
+
+
+def test_a_missing_or_broken_hosts_file_lists_nothing(tmp_path):
+    assert runners.listed_hosts(None) == [] and runners.listed_hosts(tmp_path) == []
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "hosts.toml").write_text("[[host]]\nname = 1\n")
+    assert runners.listed_hosts(tmp_path) == []
