@@ -120,91 +120,20 @@ jobs:
     outputs:
       done: ${{ steps.clock.outputs.at }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.build.outputs.sha }}
-          persist-credentials: false
-          sparse-checkout: bin/sigstore_wait.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: out/
       - name: steuermaschine to PyPI
-        id: core_up
-        continue-on-error: true
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: out/core/
           skip-existing: true
-      - name: Wait for Sigstore after a 5xx (steuermaschine, retry 1)
-        id: core_wait1
-        if: steps.core_up.outcome == 'failure'
-        continue-on-error: true
-        run: python3 bin/sigstore_wait.py "steuermaschine retry 1"
-      - name: steuermaschine to PyPI (retry 1)
-        id: core_retry1
-        if: steps.core_wait1.outcome == 'success'
-        continue-on-error: true
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: out/core/
-          skip-existing: true
-      - name: Wait for Sigstore after a 5xx (steuermaschine, retry 2)
-        id: core_wait2
-        if: steps.core_retry1.outcome == 'failure'
-        continue-on-error: true
-        run: python3 bin/sigstore_wait.py "steuermaschine retry 2"
-      - name: steuermaschine to PyPI (retry 2)
-        id: core_retry2
-        if: steps.core_wait2.outcome == 'success'
-        continue-on-error: true
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: out/core/
-          skip-existing: true
-      - name: steuermaschine reached PyPI
-        env:
-          OUTCOMES: ${{ steps.core_up.outcome }} ${{ steps.core_retry1.outcome }} ${{ steps.core_retry2.outcome }}
-        run: |
-          case " $OUTCOMES " in *" success "*) ;; *) echo "::error title=Not released::steuermaschine did not reach PyPI ($OUTCOMES)"; exit 1;; esac
       - name: steuermaschine-heinzel to PyPI
-        id: plugin_up
-        continue-on-error: true
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: out/plugin/
           skip-existing: true
-      - name: Wait for Sigstore after a 5xx (steuermaschine-heinzel, retry 1)
-        id: plugin_wait1
-        if: steps.plugin_up.outcome == 'failure'
-        continue-on-error: true
-        run: python3 bin/sigstore_wait.py "steuermaschine-heinzel retry 1"
-      - name: steuermaschine-heinzel to PyPI (retry 1)
-        id: plugin_retry1
-        if: steps.plugin_wait1.outcome == 'success'
-        continue-on-error: true
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: out/plugin/
-          skip-existing: true
-      - name: Wait for Sigstore after a 5xx (steuermaschine-heinzel, retry 2)
-        id: plugin_wait2
-        if: steps.plugin_retry1.outcome == 'failure'
-        continue-on-error: true
-        run: python3 bin/sigstore_wait.py "steuermaschine-heinzel retry 2"
-      - name: steuermaschine-heinzel to PyPI (retry 2)
-        id: plugin_retry2
-        if: steps.plugin_wait2.outcome == 'success'
-        continue-on-error: true
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: out/plugin/
-          skip-existing: true
-      - name: steuermaschine-heinzel reached PyPI
-        env:
-          OUTCOMES: ${{ steps.plugin_up.outcome }} ${{ steps.plugin_retry1.outcome }} ${{ steps.plugin_retry2.outcome }}
-        run: |
-          case " $OUTCOMES " in *" success "*) ;; *) echo "::error title=Not released::steuermaschine-heinzel did not reach PyPI ($OUTCOMES)"; exit 1;; esac
       - id: clock
         run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
