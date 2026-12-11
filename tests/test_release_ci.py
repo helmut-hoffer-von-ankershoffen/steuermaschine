@@ -3,6 +3,7 @@ are faked; git is a real repository; the switch runs the real bin/promote_lib.sh
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -963,3 +964,10 @@ def test_the_pypi_job_retries_only_after_the_wait_step_and_fails_unless_the_uplo
         outcomes = "${{ steps.KEY_up.outcome }} ${{ steps.KEY_retry1.outcome }} ${{ steps.KEY_retry2.outcome }}"
         assert outcomes.replace("KEY", key) in pypi
     assert pypi.count("python3 bin/sigstore_wait.py") == 4 and "sparse-checkout: bin/sigstore_wait.py" in pypi
+
+
+def test_the_sigstore_script_parses_with_python_3_12_syntax():
+    """The pypi job has no setup-python: `python3` there is the runner's 3.12, so a 3.14-only construct would kill the retry."""
+    source = (BIN / "sigstore_wait.py").read_text()
+    ast.parse(source, feature_version=(3, 12))
+    assert "except OSError, " not in source

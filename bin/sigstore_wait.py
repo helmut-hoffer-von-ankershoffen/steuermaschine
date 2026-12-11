@@ -32,7 +32,7 @@ def status(url: str) -> int | None:
             return int(answer.status)
     except urllib.error.HTTPError as error:
         return int(error.code)
-    except OSError, ValueError:
+    except OSError:
         return None
 
 
