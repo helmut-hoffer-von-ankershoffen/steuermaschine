@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+pytest_plugins = ["steuermaschine.testing.format_guard"]
+
 REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
 ROOT = Path(__file__).resolve().parent
 TEMP = tuple(str(Path(p).resolve()) for p in {tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"} if Path(p).exists())
