@@ -75,6 +75,7 @@ DAY = 86400
 WEEK = 7 * DAY
 PAGES = 10  # GitHub lists at most 1000 runs per filter, so 7 days are read one day at a time
 TIMEOUT = 20
+LOW_BUDGET = 0.10  # below this share of the hourly limit a Mac that is not the driver stops refreshing
 WORKERS = 16  # one gh process per run
 
 
@@ -194,6 +195,29 @@ class Host(Model):
     minutes_24h: float = 0.0
 
 
+class RateLimit(Model):
+    """The core REST budget of the signed-in GitHub account (one account is shared by every Mac)."""
+
+    remaining: int
+    limit: int
+    reset: str = ""  # ISO 8601 UTC
+
+    def low(self) -> bool:
+        return self.remaining < self.limit * LOW_BUDGET
+
+    def line(self) -> str:
+        return f"GitHub API budget: {self.remaining} of {self.limit} left" + (f", resets {self.reset[11:16]} UTC" if self.reset else "")
+
+
+def rate_limit(gh: Any) -> RateLimit | None:
+    """The budget, from `gh api rate_limit` (reading it costs nothing); None when GitHub did not answer."""
+    data, why = gh.try_json(["api", "rate_limit"], timeout=TIMEOUT, retry=False)
+    core = ((data or {}).get("resources") or {}).get("core") if not why else None
+    if not isinstance(core, dict) or "remaining" not in core:
+        return None
+    return RateLimit(remaining=int(core["remaining"]), limit=int(core.get("limit") or 5000), reset=iso(float(core["reset"])) if core.get("reset") else "")
+
+
 class HostEntry(Model):
     """One [[host]] of the hosts file."""
 
@@ -214,6 +238,7 @@ class RunnersView(Model):
     host: Host | None = None  # the first --host (kept for readers of the first contract)
     hosts: list[Host] | None = None  # every --host
     unread: list[str] = []  # what GitHub did not answer; the counts above are partial then
+    rate_limit: RateLimit | None = None  # the account's remaining GitHub budget when this was read
     markdown: bool = Field(default=False, exclude=True)
     jobs: bool = Field(default=False, exclude=True)  # --jobs: the full job tables
     profile: Profile = Field(default_factory=Profile, exclude=True)
@@ -252,6 +277,8 @@ class RunnersView(Model):
         out.extend(f"7 days, wait for a runner, {side}: {_wait(w)}" for side, w in (("self-hosted", self.waits.self_hosted), ("hosted", self.waits.hosted)))
         out.extend(f"7 days, same jobs, {side}: {_speed(s)}" for side, s in (("self-hosted", self.speed_7d.self_hosted), ("hosted", self.speed_7d.hosted)))
         out.extend(f"unread: {why}" for why in self.unread)
+        if self.rate_limit is not None:
+            out.append(self.rate_limit.line())
         out.append("The job tables, VMs and ledgers: sm status --runners --jobs")
         return out
 
@@ -302,6 +329,8 @@ class RunnersView(Model):
             table("VMs", ["NAME", "AGE", "JOB"], [[v.name, f"{v.age_minutes}m", v.job or "idle"] for v in host.vms], "none running")
             out.extend(f"  ledger: {json.dumps(line, separators=(',', ':'))}" for line in host.ledger_tail)
         out.extend(f"unread: {why}" for why in self.unread)
+        if self.rate_limit is not None:
+            out.append(self.rate_limit.line())
         return out
 
 
@@ -412,6 +441,52 @@ def list_runs(gh: Any, repo: str, since: float, now: float, unread: list[str]) -
     return list(runs.values())
 
 
+MEMO: dict[str, dict[str, Any]] = {}
+"""url -> {etag, body} of the conditional reads of this process; saved in the jobs cache, so a later sm asks with If-None-Match."""
+STATS = {"calls": 0, "not_modified": 0}
+
+
+def conditional(gh: Any, url: str) -> tuple[Any, str]:
+    """`gh api URL` as a conditional request: with the ETag of the last answer a 304 comes back, which GitHub does not count
+    against the rate limit, and the kept body is used. (body, "") or (None, why)."""
+    known = MEMO.get(url)
+    args = ["api", url, "-i", *(["-H", f"If-None-Match: {known['etag']}"] if known else [])]
+    res = gh.run(args, TIMEOUT, retry=False)
+    STATS["calls"] += 1
+    text = res.out.replace("\r\n", "\n")
+    head, _, body = text.partition("\n\n")
+    status = head.split("\n", 1)[0].split()
+    if len(status) < 2 or not status[0].startswith("HTTP/"):  # no header block (a fake, or an old gh): the whole output is the body
+        if res.rc:
+            return None, gh.why(res)
+        try:
+            return (json.loads(text) if text.strip() else None), ""
+        except ValueError:
+            return None, f"gh printed no JSON: {text.strip()[:120]!r}"
+    if status[1] == "304" and known:
+        STATS["not_modified"] += 1
+        return known["body"], ""
+    if not status[1].startswith("2"):
+        return None, gh.why(res) if res.rc else f"HTTP {status[1]}"
+    try:
+        data = json.loads(body) if body.strip() else None
+    except ValueError:
+        return None, f"gh printed no JSON: {body.strip()[:120]!r}"
+    etag = next((line.split(":", 1)[1].strip() for line in head.split("\n")[1:] if line.lower().startswith("etag:")), "")
+    if etag:
+        MEMO[url] = {"etag": etag, "body": data}
+    return data, ""
+
+
+def kept_etags(known: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The ETags worth keeping: every read but the jobs of a run that is done (those are never asked again)."""
+    def open_run(url: str) -> bool:
+        match = re.search(r"/actions/runs/(\d+)/jobs", url)
+        return match is None or not known.get(match[1], {}).get("done")
+
+    return {url: memo for url, memo in MEMO.items() if open_run(url)}
+
+
 def fetch_jobs(gh: Any, repo: str, run: dict[str, Any], refresh: bool, own: tuple[str, ...] = ()) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
     """The run's macOS jobs (None when GitHub did not answer); REFRESH also reads the run itself again."""
     if refresh:
@@ -419,7 +494,7 @@ def fetch_jobs(gh: Any, repo: str, run: dict[str, Any], refresh: bool, own: tupl
         if why:
             return run, None
         run = compact_run(data or {}) if (data or {}).get("id") else run
-    data, why = gh.try_json(["api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100&filter=latest"], timeout=TIMEOUT, retry=False)
+    data, why = conditional(gh, f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100&filter=latest")
     return run, (None if why else compact_jobs((data or {}).get("jobs") or [], own))
 
 
@@ -443,11 +518,14 @@ def save(path: Path | None, data: dict[str, Any]) -> None:
         pass
 
 
-def read_runs(gh: Any, repo: str, now: float, cache: Path | None, unread: list[str], own: tuple[str, ...] = ()) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+def read_runs(gh: Any, repo: str, now: float, cache: Path | None, unread: list[str], own: tuple[str, ...] = (), refresh: bool = True) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """Every run of the last 7 days (and any still open) with its macOS jobs; finished runs come from CACHE."""
     kept = load(cache)
     known: dict[str, dict[str, Any]] = {k: v for k, v in kept["runs"].items() if (epoch(v["run"].get("created_at")) or 0) >= now - WEEK
                                          or not v.get("done")} if kept else {}
+    if not refresh:  # a low budget: what the cache has, said so
+        unread.append("jobs: GitHub budget low, showing the cached jobs without refreshing them")
+        return [(v["run"], v["jobs"]) for v in known.values()]
     since = max(now - WEEK, float(kept.get("listed_until") or 0) - 3600) if kept else now - WEEK
     listed = list_runs(gh, repo, since, now, unread)
     todo: list[tuple[dict[str, Any], bool]] = []
@@ -466,15 +544,17 @@ def read_runs(gh: Any, repo: str, now: float, cache: Path | None, unread: list[s
             done = run.get("status") == "completed" and all(j.get("status") == "completed" for j in jobs)
             known[str(run["id"])] = {"run": run, "jobs": jobs, "done": done}
     if not any(why.startswith("workflow runs") for why in unread):
-        save(cache, {"listed_until": now, "runs": known})
+        save(cache, {"listed_until": now, "runs": known, "etags": kept_etags(known)})
     return [(v["run"], v["jobs"]) for v in known.values()]
 
 
-def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: Profile | None = None) -> RunnersView:
+def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: Profile | None = None, refresh: bool = True) -> RunnersView:
     """Every field from the GitHub API: the runner list, the gate variable, then the jobs of the runs of 7 days."""
     profile = profile or Profile()
     unread: list[str] = []
-    data, why = gh.try_json(["api", f"repos/{repo}/actions/runners?per_page=100"], timeout=TIMEOUT, retry=False)
+    MEMO.clear()
+    MEMO.update(load(cache).get("etags") or {})
+    data, why = conditional(gh, f"repos/{repo}/actions/runners?per_page=100")
     if why:
         unread.append(f"runners: {why} (listing runners needs admin rights on the repository)")
     runners = [Runner(name=str(r.get("name") or ""), labels=[str(x.get("name")) for x in r.get("labels") or []],
@@ -483,12 +563,13 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: 
                for r in (data or {}).get("runners") or []]
     value: str | None = None
     if profile.gate_variable:
-        gate, why = gh.try_json(["api", f"repos/{repo}/actions/variables/{profile.gate_variable}"], timeout=TIMEOUT, retry=False)
+        gate, why = conditional(gh, f"repos/{repo}/actions/variables/{profile.gate_variable}")
         if why:
             unread.append(f"{profile.gate_variable}: {why}")
         value = None if why else str((gate or {}).get("value") or "")
     view = RunnersView(runners=runners, self_hosted_mac=value, unread=unread, profile=profile)
-    runs = read_runs(gh, repo, now, cache, unread, profile.labels)
+    runs = read_runs(gh, repo, now, cache, unread, profile.labels, refresh)
+    view.unread = unread  # read_runs adds to it: the view holds a copy made before
     day: list[JobDone] = []
     waits: dict[bool, list[float]] = {True: [], False: []}
     green: list[tuple[str, bool, float, float | None]] = []  # name, hosted, minutes, wait of a green job of 7 days
@@ -636,12 +717,14 @@ def availability_line(host: Host) -> str:
 
 
 def gather(gh: Any, sh: Any, repo: str, now: float, *, cache: Path | None, profile: Profile, hosts_file: object = None,
-           hosts: list[str] | None = None, destinations: dict[str, str] | None = None, here: str = "") -> RunnersView:
+           hosts: list[str] | None = None, destinations: dict[str, str] | None = None, here: str = "", spare: bool = False) -> RunnersView:
     """The whole view: GitHub, then every host at once, each with its availability.
 
     Hosts: `hosts` (an override, by name), else every runner host of `hosts_file`. A host's ssh destination: from
     `destinations`, else the file's `ssh` alias, else its name; `localhost` when the file's `hostname` is this Mac (`here`)."""
-    view = collect(gh, repo, now, cache, profile)
+    budget = rate_limit(gh)
+    view = collect(gh, repo, now, cache, profile, refresh=not (spare and budget is not None and budget.low()))
+    view.rate_limit = budget
     listed = {entry.name: entry for entry in listed_hosts(hosts_file)}
     where = destinations or {}
 

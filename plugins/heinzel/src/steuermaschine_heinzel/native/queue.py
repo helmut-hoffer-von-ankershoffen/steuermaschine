@@ -463,12 +463,12 @@ class QueueTick(Model):
 
     ran: bool = Field(description="False: no tick was due and nothing local changed, or the queue is held.")
     held: str = Field(default="", description="The reason of `sm queue hold` when the queue is held: no tick ran.")
-    wake: str = Field("", description="Why the tick ran before its interval: queue changed, merge hold released.")
+    wake: str = Field(default="", description="Why the tick ran before its interval: queue changed, merge hold released.")
     seconds: float = 0
     queued: list[str] = []
-    blocked: str = Field("", description="What the tick waited on at queue level, as the state file records it.")
+    blocked: str = Field(default="", description="What the tick waited on at queue level, as the state file records it.")
     red_main: RedMain = RedMain()
-    lines: list[str] = Field([], description="The tick's log lines, as written to the queue log.")
+    lines: list[str] = Field(default=[], description="The tick's log lines, as written to the queue log.")
 
     def render(self) -> list[str]:
         return self.lines
