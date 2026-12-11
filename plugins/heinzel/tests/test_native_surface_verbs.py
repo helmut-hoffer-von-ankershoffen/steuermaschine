@@ -2,6 +2,7 @@
 worktree of another repository, `sm review sonar [PR]`, `sm alarm list [--check]`. The reads themselves are the old
 commands' functions; here they are replaced, so only the routing is tested."""
 
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -395,3 +396,11 @@ def test_the_driver_writes_its_own_gap_note_for_exit_1_and_70_and_runs_the_ios_s
     ok = ReleaseRun(action="resume", version="0.9.54", exit=0, finished=True, accepted=True)
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ok)
     assert release_drive.release_drive(version="0.9.54", absorb=False).ios == ["IOS-OK"] and stages == ["0.9.54"]
+
+
+def test_status_waits_for_a_promote_only_when_it_writes():
+    from steuermaschine_heinzel.native import status
+
+    command = status.status.__sm_native__
+    assert command.writes and command.writes_if == "write"  # the snapshot producer reads `status --runners` all day, also during a promote
+    assert "write" in inspect.signature(status.status).parameters

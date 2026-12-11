@@ -332,7 +332,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
                   rate_limit=runners.rate_limit(w.gh))
 
 
-@native("status", writes=True, replaces=("hz-status",), help=H(
+@native("status", writes=True, writes_if="write", replaces=("hz-status",), help=H(
     "The hourly view: merge gate per repository, focused slot usage, every open pull request with its action and owner.",
     "Use for the hourly owner update and the handoff, and when you need every open pull request on one screen.",
     "without --write nothing (GitHub reads only). With --write: caps the tracking document (older checkpoints and log lines move to"
