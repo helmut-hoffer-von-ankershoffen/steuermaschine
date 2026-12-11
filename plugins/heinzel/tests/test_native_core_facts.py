@@ -69,9 +69,9 @@ def test_names_are_read_on_use_never_at_import(github):
 def test_the_github_read_fails_soft(monkeypatch):
     import subprocess
 
-    monkeypatch.setattr(core_facts.shutil, "which", lambda name: None)
+    monkeypatch.setattr(core_facts.shutil, "which", lambda name, **k: None)
     assert core_facts._gh_json("commits/main") is None
-    monkeypatch.setattr(core_facts.shutil, "which", lambda name: "/bin/gh")
+    monkeypatch.setattr(core_facts.shutil, "which", lambda name, **k: "/bin/gh")
     monkeypatch.setattr(core_facts.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"sha": "x"}', ""))
     assert core_facts._gh_json("commits/main") == {"sha": "x"}
     monkeypatch.setattr(core_facts.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "not json", ""))

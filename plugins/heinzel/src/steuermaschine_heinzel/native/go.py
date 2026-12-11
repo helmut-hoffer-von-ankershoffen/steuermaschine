@@ -20,6 +20,7 @@ from steuermaschine.native import native, runtime
 from steuermaschine.surface import translate
 
 from .. import state as statedir  # the plugin's state paths
+from . import driver
 from .go_lib import decide as rules
 from .go_lib import legacy, probes, views
 from .go_lib import live as live_commands
@@ -77,15 +78,17 @@ class Go(Model):
     seconds: float = 0.0
     read_only: bool = True
     view: views.GoView | None = None  # with --view: the view that was asked for (the decision above is computed as always)
+    this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
     show: int = Field(8, exclude=True)
 
     def render(self) -> list[str]:
+        head = [self.this_host.line()] if self.this_host else []
         if self.view is not None:
-            return [*self.view.render(), f"         ({self.seconds}s, read-only)"]
+            return [*head, *self.view.render(), f"         ({self.seconds}s, read-only)"]
         d = {"alerts": [f"{a.text}  (silence: sm alarm ack {a.key})" for a in self.alarms], "phase": self.phase, "next": self.next,
              "next_for": self.next_for, "waiting": self.waiting_on, "then": self.then, "trap": self.trap,
              "also": [a.phase for a in self.also], "side": self.aside, "facts": self.facts, "unknown": self.unknown}
-        return [*rules.render(d, self.show), f"         ({self.seconds}s, read-only)"]
+        return [*head, *rules.render(d, self.show), f"         ({self.seconds}s, read-only)"]
 
 
 def world() -> probes.World:
@@ -235,5 +238,6 @@ def go(all_: bool = typer.Option(False, "--all", help="List every item, not the 
     result = report(state, w.now(), 0.0, 10**6 if all_ else 8, int(w.settings.get("go_stall_minutes") or 15), w.acks, live_commands.rows_of_running_tree())
     if view is not None:
         result.view = views.build(view, w, state, result, all_, thread)
+    result.this_host = driver.this_host()
     result.seconds = round(_time.monotonic() - started, 1)
     return result
