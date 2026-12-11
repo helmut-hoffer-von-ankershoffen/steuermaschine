@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm status --runners` is host first: one line per Mac of `config/hosts.toml` (name, roles, slots, state with its reason:
+  `busy 2/2: JOB (#PR) 4 min`, `waiting: memory ...`, `offline (...)`), then what runs now with its Mac, a one-line summary of the
+  last 24 h (jobs, failed, cancelled, median and p90 wait) and the 7-day waits and speed. `--jobs` adds the full job tables,
+  VMs and ledgers; JSON is unchanged.
 - `sm release resume VERSION --replace-tag --reason TEXT [--candidate-gate] [--live]`: a Core release whose Publish
   failed after its tag, with nothing published, gets its tag replaced. It records the original annotated tag object,
   peeled commit, failed run and reason; refuses a version that any surface has (GitHub release or draft, PyPI, Standard
