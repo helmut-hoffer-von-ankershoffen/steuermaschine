@@ -17,6 +17,8 @@ exactly this, in this order; every step is checked first, so the same command co
 4. replace   Core's Release tag run on that merge replaces the tag (scripts/release_retag.py). Verified: the new tag
              object peels to the merge, its annotation and the `release-retag` record name the recorded old object,
              commit and failed run, and the publisher run is the push run of that merge on protected main.
+             The release checkout's own tag is then force-fetched to the verified new object before anything reads it
+             (0.9.83: the iOS step archived the old local tag).
 5. tail      the receipt pins the new release PR and candidate, the original identities stay under
              `tag_replacement.original`, and the normal tail continues: publish, PyPI, compose, acceptance.
 
@@ -70,6 +72,7 @@ def run(r: Any, version: str, reason: str, timeout: float, candidate_gate: bool,
         if not record.get("merge"):
             merge_corrected(r, version, timeout, candidate_gate)
         verify_replaced(r, version, timeout)
+    sync_local_tag(r, version)
     lift_own_freeze(r)
     return int(r.release_core(version, "", timeout, snapshot_acceptance, candidate_gate=candidate_gate))
 
@@ -585,3 +588,16 @@ def verify_replaced(r: Any, version: str, timeout: float) -> None:
     r.remember(release_pr_opened={"pr": candidate["pr"], "head": candidate["head"], "at": candidate.get("opened_at")}, candidate_ci=evidence)
     r.hzlib.say(f"ok   {tag} replaced: tag object {seen['obj'][:12]} on the merge {merge_sha[:12]}, publisher run {run['id']}; "
               f"the original {original['tag_object'][:12]} and run {original['failed_run']} stay recorded")
+
+
+def sync_local_tag(r: Any, version: str) -> None:
+    """The release checkout's vX force-fetched to the verified replacement: a clone that fetched the old tag keeps it
+    (git never moves an existing tag on a plain fetch), and the tail's iOS step archived that stale commit (0.9.83)."""
+    replaced, tag, work = current(r)["replaced"], f"v{version}", r.edge.release_dir()
+    git(r, work, "fetch", "--no-tags", "origin", f"+refs/tags/{tag}:refs/tags/{tag}")
+    local = (r.git_ref(work, "rev-parse", "--verify", "-q", f"refs/tags/{tag}"),
+             r.git_ref(work, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}"))
+    if local != (replaced["tag_object"], replaced["commit"]):
+        raise r.Stop(f"replace-tag: the release checkout's {tag} is {local[0][:12] or 'missing'} after the fetch, not the verified "
+                     f"replacement {replaced['tag_object'][:12]} on {replaced['commit'][:12]}; nothing more is done")
+    r.hzlib.say(f"ok   the release checkout's {tag} is the replacement {replaced['tag_object'][:12]} on {replaced['commit'][:12]}")

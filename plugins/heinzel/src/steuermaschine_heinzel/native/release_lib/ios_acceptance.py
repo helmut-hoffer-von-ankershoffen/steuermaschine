@@ -33,6 +33,21 @@ def accepted_latest(gh: Any, repo: str) -> tuple[str | None, str]:
     return name[1:], ""
 
 
+ACCEPTANCE = ".github/workflows/acceptance.yml"
+TAIL = ".github/workflows/release-tail.yml"
+
+
+def acceptance_source(run: dict[str, Any], tag: str, marker: dict[str, Any]) -> bool:
+    """The run the verdict names is acceptance evidence for `tag`: a dispatch of acceptance.yml on the tag itself, or
+    Core's hosted release tail of exactly that version, dispatched on main (its only ref). A tail verdict must pin the
+    published wheel and profile, which the caller then binds to the tag's producer manifest; the caller also requires
+    the run's commit to be the tag's commit (0.9.83: the replaced tag's acceptance came from its tail)."""
+    if run.get("path") == ACCEPTANCE:
+        return run.get("head_branch") == tag
+    return (run.get("path") == TAIL and run.get("head_branch") == "main" and run.get("display_title") == f"Release tail {tag}"
+            and "wheel_sha256" in marker and "profile_sha256" in marker)
+
+
 def require_replacement_authority(w: Any, version: str, revision: str, cwd: Path) -> None:
     """Bind the official final release, verdict bytes, published producer source and exact Git tag before ASC."""
     tag = f"v{version}"
@@ -74,8 +89,7 @@ def require_replacement_authority(w: Any, version: str, revision: str, cwd: Path
     if (
         type(run.get("id")) is not int or run["id"] != run_id
         or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1
-        or run.get("path") != ".github/workflows/acceptance.yml" or run.get("event") != "workflow_dispatch"
-        or run.get("head_branch") != tag or run.get("head_sha") != revision
+        or not acceptance_source(run, tag, marker) or run.get("event") != "workflow_dispatch" or run.get("head_sha") != revision
         or run.get("status") != "completed" or run.get("conclusion") != "success"
         or not isinstance(repository, dict) or repository.get("full_name") != repo
         or not isinstance(head_repository, dict) or head_repository.get("full_name") != repo
