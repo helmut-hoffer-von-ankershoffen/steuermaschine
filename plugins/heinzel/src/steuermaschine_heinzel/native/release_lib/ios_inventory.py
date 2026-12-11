@@ -229,19 +229,21 @@ def verify_build(call: Call, app: str, number: str, version: str, identifier: st
         raise ValueError("TestFlight lookup does not match the submitted build identity")
 
 
-def internal_group_members(call: Call, tag: TagIdentity) -> tuple[str, set[str]]:
+def internal_group_members(call: Call, tag: TagIdentity) -> tuple[str, set[str], bool]:
+    """The group's build relationship path, its members, and whether App Store Connect distributes to it by itself."""
     groups = related(call, f"/v1/apps/{tag.app}/betaGroups", 200, "betaGroups")
     matches = [key for key, row in groups.items() if row["attributes"]["name"] == tag.group and row["attributes"].get("isInternalGroup") is True]
     if len(matches) != 1:
         raise ValueError("expected exactly one tagged internal TestFlight group")
     path = f"/v1/betaGroups/{matches[0]}/relationships/builds"
-    return path, set(related(call, path, 200, "builds"))
+    automatic = groups[matches[0]]["attributes"].get("hasAccessToAllBuilds") is True
+    return path, set(related(call, path, 200, "builds")), automatic
 
 
 def status(call: Call, tag: TagIdentity, number: str) -> str:
     if not re.fullmatch(r"[0-9]+", number):
         raise ValueError("invalid TestFlight build number")
-    _, members = internal_group_members(call, tag)
+    _, members, _ = internal_group_members(call, tag)
     builds = inventory(lambda path: call("GET", path), tag.app)["builds"]
     lines = []
     for identifier, row in builds.items():
@@ -256,9 +258,10 @@ def status(call: Call, tag: TagIdentity, number: str) -> str:
 
 
 def assign(call: Call, tag: TagIdentity, number: str, version: str, identifier: str) -> str | None:
-    path, members = internal_group_members(call, tag)
+    path, members, automatic = internal_group_members(call, tag)
     verify_build(call, tag.app, number, version, identifier)
-    if identifier in members:
+    # A group with access to all builds takes no manual add (Apple answered 422, later 404): membership follows by itself.
+    if identifier in members or automatic:
         return None
     call("POST", path, {"data": [{"type": "builds", "id": identifier}]})
     return f"assigned build {number} ({identifier})"

@@ -418,11 +418,12 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
                 elif assign_after <= now < deadline:
                     assignment_attempted = True
                     try:
-                        ctx.asc_build("assign", build)
+                        added = ctx.asc_build("assign", build)
                     except GroupAssignmentRefused as exc:
                         assignment_refusal = exc
                     else:
-                        r.steps.append(f"assigned build {build} to the internal group")
+                        if added:  # empty: already a member, or the group takes its builds by itself
+                            r.steps.append(f"assigned build {build} to the internal group")
                     if ctx.w.now() < deadline:
                         continue  # re-read ASC after either the assignment or the known refusal
         remaining = deadline - ctx.w.now()

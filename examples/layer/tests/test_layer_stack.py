@@ -67,23 +67,24 @@ def test_help_lists_the_core_and_exactly_what_the_stack_adds(project, capsys, st
 
 
 @pytest.mark.parametrize("stack", list(STACKS))
-def test_bare_sm_is_go_and_reads_only(project, capsys, stack, tmp_path):
+def test_bare_sm_lists_and_sm_next_is_the_dashboard_and_reads_only(project, capsys, stack, tmp_path):
     project(stack)
-    code, out, err = sm(capsys)
+    code, listing, err = sm(capsys)
+    assert code == 0, err
+    assert "sm next" in listing and "PHASE" not in listing
+    code, out, err = sm(capsys, "next")
     assert code == 0, err
     assert "PHASE" in out and "NEXT" in out
-    same = sm(capsys, "go")
-    assert same[0] == 0 and same[1] == out
     assert not (tmp_path / "repo" / ".sim").exists()  # go wrote nothing
 
 
 def test_the_layers_go_report_hook_runs_only_when_the_layer_is_loaded(project, capsys, monkeypatch):
     monkeypatch.setenv("SM_LAYER__FROZEN", "true")
     project("layered")
-    assert "layer: change freeze is ON" in sm(capsys)[1]
+    assert "layer: change freeze is ON" in sm(capsys, "next")[1]
     project("project")
     monkeypatch.delenv("SM_LAYER__FROZEN")
-    assert "change freeze" not in sm(capsys)[1]
+    assert "change freeze" not in sm(capsys, "next")[1]
 
 
 def test_self_reviews_names_the_projects_write_command_when_a_diff_reaches_it(project, capsys):

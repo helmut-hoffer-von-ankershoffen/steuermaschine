@@ -1,0 +1,116 @@
+"""One driver at a time: `config/hosts.toml` in the management checkout names the Mac whose writing loops run.
+
+The file (`queue_records_dir`/config/hosts.toml) has a top-level `driver = "NAME"` and one `[[host]]` per Mac with
+`name`, `ssh`, `hostname` (`hostname -s` there; a `host` field works too) and `roles`. Read-only commands run on every Mac; the writing loops
+(`sm daemon queue`, `sm daemon train`, `sm release drive`) run only where `hostname` matches the driver's entry. On
+any other Mac they do nothing and say "driver is NAME". Taking over: edit `driver` in the file, commit and push; every
+Mac's `sm daemon tick` pulls the management checkout, so the change reaches all of them within minutes.
+
+Without the file, or without `driver` in it, every Mac may drive (as before the file existed).
+"""
+
+from __future__ import annotations
+
+import socket
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from steuermaschine.engine import Refuse
+from steuermaschine.models import Model
+from steuermaschine.native import runtime
+
+HOSTS_FILE = "config/hosts.toml"
+
+
+class Driver(Model):
+    """Who drives, and whether that is this Mac."""
+
+    driver: str = ""  # the driver's name; "" when no file or no `driver` names one
+    this: str = ""  # this Mac's name in the file; "" when it is not listed
+    hostname: str = ""  # `hostname -s` of this Mac
+    file: str = ""  # the hosts file read; "" when there is none
+    roles: list[str] = []  # the roles of this Mac's entry
+
+    @property
+    def drives(self) -> bool:
+        """This Mac may run the writing loops: no driver is named, or it is this Mac."""
+        return not self.driver or self.driver == self.this
+
+    def refusal(self, what: str) -> str:
+        me = self.this or f"this Mac ({self.hostname})"
+        return (f"driver is {self.driver}; {me} is not: {what} runs only on the driver. To take over, set driver = \"{self.this or 'NAME'}\" "
+                f"in {self.file}, commit and push")
+
+
+def _settings() -> dict[str, Any]:
+    values = runtime().settings
+    values = values.of("heinzel") if hasattr(values, "of") else values
+    return values if isinstance(values, dict) else dict(values)
+
+
+def hosts_file(settings: dict[str, Any] | None = None) -> Path | None:
+    try:
+        records = (settings if settings is not None else _settings()).get("queue_records_dir")
+    except RuntimeError:  # outside a command (a direct call): no file, every Mac may drive
+        return None
+    return Path(str(records)).expanduser() / HOSTS_FILE if records else None
+
+
+def read(path: Path | None, hostname: str | None = None) -> Driver:
+    """The driver of the hosts file at PATH, and this Mac's entry by its short hostname. An unreadable file names no driver."""
+    short = (hostname or socket.gethostname()).split(".")[0]
+    if path is None:
+        return Driver(hostname=short)
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, ValueError):
+        return Driver(hostname=short)
+    hosts = [h for h in data.get("host") or [] if isinstance(h, dict)]
+    mine = next((h for h in hosts if short.lower() in (str(h.get("hostname") or "").lower(), str(h.get("host") or "").lower())), {})
+    return Driver(driver=str(data.get("driver") or ""), this=str(mine.get("name") or ""), hostname=short, file=str(path),
+                  roles=[str(r) for r in mine.get("roles") or []])
+
+
+def current() -> Driver:
+    return read(hosts_file())
+
+
+def require(what: str) -> Driver:
+    """Refuse (exit 1) unless this Mac drives."""
+    found = current()
+    if not found.drives:
+        raise Refuse(found.refusal(what), "sm daemon tick (read-only commands work on every Mac)", code=1)
+    return found
+
+
+class ThisHost(Model):
+    """The role of this Mac, for `sm`, `sm status` and the heinzel-sm plugin."""
+
+    name: str = ""  # its name in the hosts file; the short hostname when it is not listed
+    listed: bool = False
+    roles: list[str] = []
+    is_driver: bool = False
+    driver: str = ""
+
+    def line(self) -> str:
+        if not self.listed:
+            return f"THIS MAC  {self.name}: not in {HOSTS_FILE} (read-only)"
+        role = ", ".join(self.roles) or "no role"
+        return f"THIS MAC  {self.name}: {role}; " + ("this Mac is the driver" if self.is_driver else f"driver is {self.driver}" if self.driver else "no driver named")
+
+
+def banner(settings: Any) -> str:
+    """The THIS MAC line for a settings table (no runtime needed); empty when there is no hosts file."""
+    found = this_host(read(hosts_file(settings)))
+    return found.line() if found else ""
+
+
+def this_host(found: Driver | None = None) -> ThisHost | None:
+    """None when there is no hosts file at all (nothing to say)."""
+    found = found or current()
+    if not found.file or not Path(found.file).exists():
+        return None
+    if not found.this:
+        return ThisHost(name=found.hostname, driver=found.driver)
+    return ThisHost(name=found.this, listed=True, roles=found.roles, is_driver=bool(found.driver) and found.driver == found.this, driver=found.driver)

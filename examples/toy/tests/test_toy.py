@@ -50,7 +50,9 @@ def test_conformance():
 
 
 def test_from_a_commit_to_a_tag(repo, capsys):
-    code, out, _ = sm(capsys)  # bare sm is `sm go`
+    code, out, _ = sm(capsys)  # bare sm lists the commands; `sm next` is the dashboard
+    assert code == 0 and "sm next" in out
+    code, out, _ = sm(capsys, "next")
     assert code == 0 and "PHASE    idle" in out
 
     code, out, err = sm(capsys, "head", "ship", ".")
@@ -63,7 +65,7 @@ def test_from_a_commit_to_a_tag(repo, capsys):
     world = json.loads((repo / ".sim" / "world.json").read_text())
     assert world["prs"][0]["state"] == "open" and world["tags"] == {}
 
-    code, out, _ = sm(capsys, "go")
+    code, out, _ = sm(capsys, "next")
     assert code == 0 and "ci: CI is running" in out and "NEXT     nothing runnable now" in out
 
     assert sm(capsys, "sim", "ci", "green", ".")[0] == 0
@@ -92,12 +94,12 @@ def test_two_projects_on_one_machine_do_not_share_state(repo, tmp_path, capsys):
     sm(capsys, "head", "ship", ".", "--live")
     assert (tmp_path / "state" / "toy-demo" / "journals").is_dir()  # the run lives in its subject journal
     (repo / "steuermaschine.toml").write_text('[project]\nname = "other"\nplugin = "toy"\n')
-    code, out, _ = sm(capsys, "go")
+    code, out, _ = sm(capsys, "next")
     assert code == 0 and "PHASE    idle" in out and "project other" in out
 
 
 def test_a_typo_in_the_plugin_table_stops_everything_but_self(repo, capsys):
     (repo / "steuermaschine.toml").write_text('[project]\nname = "toy-demo"\nplugin = "toy"\n\n[toy]\nwrold = "x"\n')
-    code, _, err = sm(capsys, "go")
+    code, _, err = sm(capsys, "next")
     assert code == 70 and "unknown setting [toy] wrold" in err
     assert sm(capsys, "self", "config")[0] == 0

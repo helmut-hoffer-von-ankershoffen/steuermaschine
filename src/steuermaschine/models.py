@@ -307,6 +307,19 @@ class LintFindings(RootModel[list[str]]):
     """One line per help contract finding; empty when every command passes (`self lint`)."""
 
 
+class HomeCommand(Model):
+    path: str
+    purpose: str = ""
+    group: bool = False
+
+
+class Home(Model):
+    """What bare `sm` prints (`home`): lines about this machine, then every visible command."""
+
+    banner: list[str] = []
+    commands: list[HomeCommand] = []
+
+
 class Markdown(RootModel[str]):
     """A Markdown document (`self doc`)."""
 

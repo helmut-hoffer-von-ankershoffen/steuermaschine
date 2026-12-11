@@ -26,6 +26,7 @@ from .native.ci_ops import CiOpsSettings
 from .native.ci_read import CiSettings
 from .native.combine import CombineSettings
 from .native.coord import CoordSettings
+from .native.daemon import DaemonSettings
 from .native.dispatch import DispatchSettings
 from .native.docs import DocsSettings
 from .native.flakes import FlakesSettings
@@ -57,7 +58,7 @@ from .native.why import WhySettings
 from .native.window import WindowSettings
 
 
-class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, ClassifySettings, CombineSettings, CoordSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MergeTierSettings, MiniSettings, PreflightSettings, QueueSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, SelectSettings, ShipSettings, SkillsSettings, StatusSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
+class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, ClassifySettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MergeTierSettings, MiniSettings, PreflightSettings, QueueSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, SelectSettings, ShipSettings, SkillsSettings, StatusSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
     """The table [heinzel]. Every field can also be set as SM_HEINZEL__<FIELD> in the environment.
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 
@@ -99,6 +100,14 @@ class Heinzel:
         from .native import alarm
 
         return alarm.recorded_alarms(providers, settings)
+
+    @hookimpl
+    def sm_banner(self, settings: Any) -> Any:
+        """This Mac's role from config/hosts.toml: the first line of bare `sm`."""
+        from .native import driver
+
+        found = driver.banner(settings)
+        return [found] if found else []
 
     @hookimpl
     def sm_go_items(self, providers: Any, settings: Any) -> Any:

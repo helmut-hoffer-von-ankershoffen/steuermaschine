@@ -488,7 +488,7 @@ def test_bare_sm_is_byte_for_byte_the_recorded_golden(tmp_path):
     `sm_go_items` must not change what every agent reads first. Only the timing in the last line varies."""
     import re
 
-    out = invoke(runtime_for(tmp_path, scripted(tmp_path)), [])
+    out = invoke(runtime_for(tmp_path, scripted(tmp_path)), ["next"])  # the dashboard moved from bare `sm` to `sm next`
     text = re.sub(r"\(\d+(\.\d+)?s, read-only\)", "(Ns, read-only)", out.stdout)
     assert out.exit_code == 0 and text == (Path(__file__).parent / "fixtures" / "go" / "bare-sm.txt").read_text()
 
