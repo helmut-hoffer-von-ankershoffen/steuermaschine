@@ -340,6 +340,57 @@ def test_existing_unbound_rehearsal_requires_explicit_exact_replacement(tmp_path
     assert len(m.uploads) == 1 and len(m.archived) == 1 and not m.receipt()["uploaded"]
 
 
+def built_from_a_replaced_tag(tmp_path):
+    """0.9.83: build 32 was uploaded from the old tag commit; then the tag was replaced and origin and the checkout agree on SHA."""
+    old = "e" * 40
+    m = Mini(tmp_path, version="0.9.57")
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, old + "\n"))
+    m.remote_tag = old
+    assert m.run().exit_code == 0 and m.receipt()["revision"] == old
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, SHA + "\n"))
+    m.remote_tag = SHA
+    official_release(m, "tail-valid")
+    path = m.state / "ios/submissions/v0.9.57.json"
+    return m, old, path, json.loads(path.read_text())
+
+
+def test_a_build_of_a_replaced_tag_is_superseded_by_its_exact_id_and_its_receipt_kept(tmp_path):
+    m, _old, path, stale = built_from_a_replaced_tag(tmp_path)
+    assert stale["asc_id"] == "x32" and stale["status"] == "submitted"
+    assert m.run().exit_code == 1
+    assert m.receipt()["reason"].endswith(f"build 32 is from eeeeeeeeeeee, not the tag's commit aaaaaaaaaaaa: supersede it with "
+                                          f"sm release ios 0.9.57 --supersede-build-id x32 --expected-revision {SHA}")
+    out = invoke(m.rt, ["release", "ios", m.version, "--supersede-build-id", "x32", "--expected-revision", SHA])
+    assert out.exit_code == 0, out.stdout
+    assert "ios: superseding build 32 of eeeeeeeeeeee, not the tag's commit; its receipt kept as history" in out.stdout
+    fresh = json.loads(path.read_text())
+    assert (fresh["build"], fresh["revision"], fresh["superseded_id"], fresh["status"]) == ("33", SHA, "x32", "submitted")
+    assert f"HEINZEL_SOURCE_REVISION = {SHA}" in m.archived[-1][0] and len(m.uploads) == 2
+    assert json.loads((path.parent / "history/v0.9.57-build32.json").read_text()) == stale
+    assert m.receipt()["clean"] and m.receipt()["revision"] == SHA
+    out = invoke(m.rt, ["release", "ios", m.version, "--supersede-build-id", "x32", "--expected-revision", SHA])
+    assert out.exit_code == 0 and len(m.uploads) == 2, "the replacement resumes; the history is never superseded again"
+
+
+@pytest.mark.parametrize("change", ["other-id", "unlisted", "uncertain", "history-differs", "no-authority"])
+def test_a_stale_receipt_is_reconciled_only_for_its_exact_build(tmp_path, change):
+    m, old, path, stale = built_from_a_replaced_tag(tmp_path)
+    supersede = "x31" if change == "other-id" else "x32"
+    if change == "unlisted":
+        m.asc = [line for line in m.asc if "(32)" not in line]
+    if change == "uncertain":
+        path.write_text(json.dumps(stale | {"status": "submitting"}))
+    if change == "history-differs":
+        (path.parent / "history").mkdir()
+        (path.parent / "history/v0.9.57-build32.json").write_text(json.dumps(stale | {"revision": "d" * 40}))
+    if change == "no-authority":
+        official_release(m, "tail-source")
+    m.commands.calls.clear()
+    out = invoke(m.rt, ["release", "ios", m.version, "--supersede-build-id", supersede, "--expected-revision", SHA])
+    assert out.exit_code == 1 and len(m.uploads) == 1 and not any(cmd[:2] == ["xcodebuild", "archive"] for cmd in m.commands.calls)
+    assert json.loads(path.read_text())["revision"] == old
+
+
 def test_default_resume_of_replacement_rechecks_authority_before_apple(tmp_path):
     m = Mini(tmp_path, version="0.9.57", ios_wait_minutes=1)
     m.asc = [row(m.version, 1)]
