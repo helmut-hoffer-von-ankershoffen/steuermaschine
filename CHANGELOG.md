@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm why X.Y.Z` shows result and time of PyPI, compose and acceptance for a release whose tail Core's hosted
+  `release-tail.yml` ran (0.9.83 showed `?`). Without run ids of the local driver the three stages and the shard rows are
+  read from that one run's publish steps and acceptance jobs. Read only; what publishes is unchanged.
 - `sm release ios` no longer adds a build by hand to a TestFlight group that has access to all builds: App Store Connect
   answers that POST with an error (0.9.83 builds 58 and 59: HTTP 404) and lists the build by itself some minutes later.
   The step waits for that membership.

@@ -1,6 +1,7 @@
 """The stage table of one release, cut to LIVE-OK, from GitHub run timings (`sm why VERSION`).
 
 Stages: candidate CI, merge, tag and release, PyPI, compose, acceptance (and one row per shard job), Mini follow, iOS.
+PyPI, compose and acceptance come from the runs the local driver recorded, else from the one run of Core's hosted tail.
 `stage_rows` is pure (facts in, rows out); `gather` reads the facts from GitHub and the receipts; `record` keeps the
 rows in the state directory (stages/vX.Y.Z.json) so the table survives the expiry of old runs. Read-only except `record`.
 """
@@ -23,6 +24,8 @@ from .queue_lib import hzlib
 from .release_lib import ios
 
 CORE, PLUGINS = hzlib.CORE, hzlib.PLUGINS
+HOSTED_TAIL = "release-tail.yml"  # Core's hosted release tail (ADR 0172)
+HOSTED_ACCEPTANCE = "Published-build acceptance / "  # the job name prefix of its acceptance.yml call
 
 
 class Stage(Model):
@@ -62,10 +65,15 @@ class Facts:
     ios: dict[str, Any] | None  # the iOS receipt: started, at, clean
 
 
+def stamp(value: Any) -> str:
+    """A GitHub time, empty for the zero time `gh` prints for what has not happened."""
+    return "" if str(value or "").startswith("0001-") else str(value or "")
+
+
 def run_stage(name: str, run: dict[str, Any] | None) -> Stage:
     if not run:
         return Stage(name=name)
-    return Stage(name=name, start=str(run.get("startedAt") or run.get("createdAt") or ""), end=str(run.get("updatedAt") or run.get("completedAt") or ""),
+    return Stage(name=name, start=stamp(run.get("startedAt") or run.get("createdAt")), end=stamp(run.get("updatedAt") or run.get("completedAt")),
                  result=str(run.get("conclusion") or run.get("status") or ""))
 
 
@@ -79,7 +87,7 @@ def stage_rows(f: Facts) -> list[Stage]:
             Stage(name="tag and release", start=f.merged_at, end=f.released_at, result="published" if f.released_at else ""),
             run_stage("PyPI", f.pypi), run_stage("compose", f.compose), run_stage("acceptance", f.acceptance)]
     for job in (f.acceptance or {}).get("jobs") or []:
-        rows.append(Stage(name=f"  shard {job.get('name')}", start=str(job.get("startedAt") or ""), end=str(job.get("completedAt") or ""), result=str(job.get("conclusion") or "")))
+        rows.append(Stage(name=f"  shard {job.get('name')}", start=stamp(job.get("startedAt")), end=stamp(job.get("completedAt")), result=str(job.get("conclusion") or "")))
     accepted_end = rows[5].end
     rows.append(Stage(name="Mini follow", start=accepted_end, end=f.live_at, result="LIVE-OK" if f.live_at else ""))
     if f.ios:
@@ -117,6 +125,50 @@ def run_view(w: probes.World, repo: str, run_id: Any) -> dict[str, Any] | None:
     return found if isinstance(found, dict) else None
 
 
+def hosted_tail(w: probes.World, version: str, receipt: dict[str, Any]) -> dict[str, Any] | None:
+    """The run of Core's hosted tail for VERSION: the one the receipt names, else the newest with its run name."""
+    run_id = receipt.get("hosted_tail_run")
+    if not isinstance(run_id, int):
+        try:
+            rows = w.gh_json(["run", "list", "-R", CORE, "--workflow", HOSTED_TAIL, "--json", "databaseId,displayTitle,createdAt", "-L", "40"], timeout=30)
+        except RuntimeError:
+            return None
+        found = [r for r in rows or [] if r.get("displayTitle") == f"Release tail v{version}"]
+        run_id = max(found, key=lambda r: str(r.get("createdAt") or ""))["databaseId"] if found else None
+    return run_view(w, CORE, run_id)
+
+
+def hosted_span(parts: list[dict[str, Any]], done: bool = True) -> dict[str, Any] | None:
+    """Several steps or jobs of the hosted tail as one stage; `done` False: more of them may still appear."""
+    ran = [p for p in parts if p.get("conclusion") != "skipped" and stamp(p.get("startedAt"))]
+    if not ran:
+        return None
+    ended = [stamp(p.get("completedAt")) for p in ran]
+    bad = next((str(p["conclusion"]) for p in ran if p.get("conclusion") not in (None, "", "success")), "")
+    complete = done and all(p.get("conclusion") for p in parts)
+    return {"startedAt": min(stamp(p.get("startedAt")) for p in ran), "completedAt": max(ended) if all(ended) and (complete or bad) else "",
+            "conclusion": bad or ("success" if complete else ""), "status": "in_progress"}
+
+
+def hosted_stages(run: dict[str, Any] | None) -> dict[str, dict[str, Any] | None]:
+    """PyPI, compose (steps of the tail's publish job) and acceptance (its called jobs) of one hosted tail run."""
+    jobs = (run or {}).get("jobs") or []
+    steps = next((j.get("steps") or [] for j in jobs if str(j.get("name")).startswith("Publish Core and compose")), [])
+    names = [str(s.get("name")) for s in steps]
+
+    def between(first: str, last: str) -> dict[str, Any] | None:
+        a, b = (next((i for i, n in enumerate(names) if n.startswith(mark)), None) for mark in (first, last))
+        return None if a is None or b is None else hosted_span(steps[a:b + 1])
+
+    called = [j | {"name": str(j.get("name")).removeprefix(HOSTED_ACCEPTANCE)} for j in jobs if str(j.get("name")).startswith(HOSTED_ACCEPTANCE)]
+    # GitHub lists a dependent job only once its needs finished, so the recording job closes the stage.
+    closed = (run or {}).get("status") == "completed" or any(j.get("name") == "Record release/acceptance" and j.get("conclusion") for j in jobs)
+    acceptance = hosted_span(called, closed)
+    return {"pypi": between("Publish the exact GitHub release bytes", "Verify PyPI serves"),
+            "compose": between("Compose the standard app", "Bind the bytes acceptance proves"),
+            "acceptance": None if acceptance is None else acceptance | {"jobs": called}}
+
+
 def pull_request_facts(w: probes.World, version: str) -> tuple[list[dict[str, Any]], str]:
     try:
         rows = w.gh_json(["pr", "list", "-R", w.repo, "--state", "merged", "--search", f"v{version} in:title", "--json", "title,headRefOid,mergedAt", "-L", "10"], timeout=30) or []
@@ -138,9 +190,11 @@ def released_at(w: probes.World, version: str) -> str:
 def gather(w: probes.World, version: str, receipt: dict[str, Any], *, persist: bool = True) -> list[Stage]:
     saved = read_record(w.state_dir, version)
     ci, merged = pull_request_facts(w, version)
-    facts = Facts(ci=ci, merged_at=merged, released_at=released_at(w, version),
-                  pypi=run_view(w, CORE, receipt.get("pypi_run_id")), compose=run_view(w, PLUGINS, receipt.get("compose_run_id")),
-                  acceptance=run_view(w, CORE, receipt.get("acceptance_run_id")), live_at=str(saved.get("live_at") or ""),
+    tail = {"pypi": run_view(w, CORE, receipt.get("pypi_run_id")), "compose": run_view(w, PLUGINS, receipt.get("compose_run_id")),
+            "acceptance": run_view(w, CORE, receipt.get("acceptance_run_id"))}
+    if not any(receipt.get(f"{key}_run_id") for key in tail):  # no run of the local driver: Core's hosted tail did these
+        tail = hosted_stages(hosted_tail(w, version, receipt))
+    facts = Facts(ci=ci, merged_at=merged, released_at=released_at(w, version), **tail, live_at=str(saved.get("live_at") or ""),
                   ios=ios.read_receipt(w.state_dir, version))
     rows = stage_rows(facts)
     old = {r["name"]: r for r in saved.get("stages", [])}

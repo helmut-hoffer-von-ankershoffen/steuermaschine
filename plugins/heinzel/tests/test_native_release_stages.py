@@ -242,3 +242,62 @@ def test_a_withdrawal_closes_the_window_and_clears_what_a_fresh_cut_must_not_fin
     busy["on"] = True
     with pytest.raises(release.Refuse, match="nothing was withdrawn"):
         release.release_resume("0.9.77", **options, live=False)
+
+
+def part(name, a, b, conclusion="success", **more):
+    return {"name": name, "startedAt": f"2026-12-11T{a}Z", "completedAt": f"2026-12-11T{b}Z" if b else "0001-01-01T00:00:00Z",
+            "conclusion": conclusion, **more}
+
+
+def hosted(status="completed", extra=(), shard=None):
+    """The shape of release-tail.yml's run 48790264924 (0.9.83): one run, PyPI and compose are steps of its first job."""
+    steps = [part("Publish the exact GitHub release bytes to PyPI", "13:15:56", "13:17:44"),
+             part("Verify PyPI serves the tag's exact Core wheel before composition", "13:17:44", "13:17:45"),
+             part("Compose the standard app from the verified Core wheel", "13:17:46", "13:17:49"),
+             part("Bind the bytes acceptance proves (GitHub wheel equal to PyPI)", "13:17:49", "13:23:24")]
+    jobs = [part("Publish Core and compose v0.9.83", "13:15:47", "13:23:27", steps=steps),
+            part("Published-build acceptance / Acceptance pins", "13:23:40", "13:23:50"),
+            shard or part("Published-build acceptance / Acceptance shard (macos-latest, public)", "13:27:18", "13:32:24"), *extra]
+    return {"status": status, "jobs": jobs}
+
+
+def hosted_world(tmp_path, view, listed=None):
+    def runs(argv):
+        if argv[1] == "list":
+            return listed if listed is not None else [
+                {"databaseId": 1, "displayTitle": "Release tail v0.9.83", "createdAt": "2026-12-11T01:00:00Z"},
+                {"databaseId": 2, "displayTitle": "Release tail v0.9.83", "createdAt": "2026-12-11T13:15:43Z"},
+                {"databaseId": 3, "displayTitle": "Release tail v0.9.84", "createdAt": "2026-12-12T00:00:00Z"}]
+        return view if argv[2] == "2" else None
+
+    return FakeWorld(tmp_path, {"run": runs, "pr": [], "release": {}})
+
+
+@pytest.mark.parametrize("receipt", [{}, {"hosted_tail": True, "hosted_tail_run": 2, "acceptance_run": 2}])
+def test_the_stages_of_a_hosted_tail_come_from_its_one_run(tmp_path, receipt):
+    rows = {r.name: r for r in st.gather(hosted_world(tmp_path, hosted()), "0.9.83", receipt, persist=False)}
+    assert (rows["PyPI"].result, rows["PyPI"].seconds) == ("success", 109)
+    assert (rows["compose"].result, rows["compose"].seconds) == ("success", 338)
+    assert (rows["acceptance"].result, rows["acceptance"].seconds) == ("success", 524)
+    assert rows["  shard Acceptance pins"].seconds == 10 and rows["Mini follow"].start == "2026-12-11T13:32:24Z"
+
+
+def test_a_running_or_failed_hosted_tail_claims_no_finish_it_does_not_have(tmp_path):
+    def acceptance(run):
+        return next(r for r in st.gather(hosted_world(tmp_path, run), "0.9.83", {}, persist=False) if r.name == "acceptance")
+
+    between = acceptance(hosted("in_progress"))  # the listed jobs are done, later shards are not listed yet
+    assert (between.result, between.end) == ("in_progress", "")
+    recorded = hosted("in_progress", extra=[part("Record release/acceptance", "13:32:47", "13:32:54")])
+    assert acceptance(recorded).result == "success"
+    name = "Published-build acceptance / Acceptance shard (macos-latest, public)"
+    assert acceptance(hosted(shard=part(name, "13:27:18", "13:32:24", "failure"))).result == "failure"
+    running = acceptance(hosted("in_progress", shard=part(name, "13:27:18", "", "")))
+    assert (running.result, running.end) == ("in_progress", "")
+
+
+def test_no_hosted_tail_run_leaves_the_stages_empty(tmp_path):
+    for world in (hosted_world(tmp_path, hosted(), listed=[]), FakeWorld(tmp_path, {"run": RuntimeError("down"), "pr": [], "release": {}})):
+        rows = {r.name: r for r in st.gather(world, "0.9.83", {}, persist=False)}
+        assert all(not rows[n].start and not rows[n].result for n in ("PyPI", "compose", "acceptance"))
+    assert st.hosted_stages({"jobs": [part("Publish Core and compose v1", "13:00:00", "13:01:00", steps=[])]})["pypi"] is None
