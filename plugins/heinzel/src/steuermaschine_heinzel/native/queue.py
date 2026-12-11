@@ -14,6 +14,7 @@ import io
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,9 +29,11 @@ from steuermaschine.native import Group, call, native, runtime
 from steuermaschine.plugins import old_variable
 
 from .. import environment
+from .. import state as statedir
 from . import driver, queue_hold
 from .journal_view import mirrored
-from .queue_lib import auto_arm, edge, main_plan, overrides
+from .queue_lib import auto_arm, edge, eta, main_plan, overrides
+from .queue_lib.eta import QueueEta, QueueStats
 
 GROUP = Group("queue", H(
     "queue: the merge queue; what is in it, why it does not merge, add and drop.",
@@ -111,9 +114,11 @@ class QueueList(Model):
     red_main: RedMain = RedMain()
     lines: list[str] = Field([], description="The text form, exactly as the moved listing prints it.")
     this_host: driver.ThisHost | None = Field(None, description="This Mac's role from config/hosts.toml (name, roles, is_driver, driver).")
+    eta: QueueEta | None = Field(None, description="An estimate of when each queued PR and the whole queue merge, and what it is based on.")
+    stats: QueueStats | None = None
 
     def render(self) -> list[str]:
-        return self.lines
+        return [*self.lines, *queue_eta_lines(self.eta, self.stats)]
 
 
 class QueueWhy(Model):
@@ -127,9 +132,13 @@ class QueueWhy(Model):
     red_main: RedMain = RedMain()
     verdict: str = ""
     lines: list[str] = []
+    eta: QueueEta | None = Field(None, description="As in `sm queue list`.")
+    stats: QueueStats | None = None
 
     def render(self) -> list[str]:
-        return self.lines
+        """The diagnosis, then the ETA and stats; the verdict stays the last line."""
+        last = len(self.lines) - 1 if self.lines and self.lines[-1].startswith("verdict: ") else len(self.lines)
+        return [*self.lines[:last], *queue_eta_lines(self.eta, self.stats), *self.lines[last:]]
 
 
 class QueueChanged(Model):
@@ -209,6 +218,43 @@ def _red_main(data: dict) -> RedMain:
                    red_batch=list((data.get("red_batch") or {}).get("prs") or []), restored_run=restored.get("run"), restored_label=restored.get("label") or "")
 
 
+def queue_eta_lines(found: QueueEta | None, stats: QueueStats | None) -> list[str]:
+    return eta.render(found, stats) if found is not None and stats is not None else []
+
+
+clock = time.time
+"""Now, for the ETA; a test sets it."""
+RUNNER_JOBS = "status-runner-jobs.json"
+"""The runner jobs cache `sm status --runners` keeps; the ETA reads it, never GitHub."""
+
+
+def blockers(module: Any, data: dict[str, Any]) -> list[str]:
+    """What holds every merge now: a queue hold, a merge freeze, a pinned red main, the last tick's queue-level wait."""
+    found = []
+    if hold := queue_hold.current():
+        found.append(f"queue held: {hold.reason}")
+    scope = module.hzlib.freeze_scope(statedir.root())
+    if scope != "open":
+        found.append(f"merge freeze ({scope})")
+    if run := (data.get("main_failure") or {}).get("databaseId"):
+        found.append(f"main red: pinned failure run {run}")
+    if data.get("blocked"):
+        found.append(str(data["blocked"]))
+    return found
+
+
+def queue_eta(module: Any, data: dict[str, Any], now: float | None = None) -> tuple[QueueEta, QueueStats]:
+    """The ETA and stats from local files only: the state, the queue log and the runner jobs cache."""
+    root = statedir.root()
+    try:
+        cache = json.loads((root / RUNNER_JOBS).read_text())
+        runs = list((cache.get("runs") or {}).values()) if isinstance(cache, dict) else []
+    except (OSError, ValueError):
+        runs = []
+    merged = eta.merges(eta.log_lines(root / "queue.log"))
+    return eta.estimate(list(data.get("items") or []), merged, runs, blockers(module, data), clock() if now is None else now)
+
+
 def _translate(lines: list[str]) -> list[str]:
     """The lines of the moved code's output (it names the sm commands itself)."""
     return list(lines)
@@ -226,8 +272,9 @@ def queue_list(active: bool = typer.Option(False, "--active", help="Hide merged 
     if code:
         raise Refuse("; ".join(_translate(errors)) or "the queue's state could not be listed", "sm queue why", code=code)
     shown = [i for i in data["items"] if not (active and i["status"] in module.DONE)]
+    found, stats = queue_eta(module, data)
     return QueueList(entries=[_entry(i) for i in shown], hidden=len(data["items"]) - len(shown), last_batch=data.get("last_batch") or 0,
-                     blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines),
+                     blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines), eta=found, stats=stats,
                      this_host=driver.this_host())
 
 
@@ -278,8 +325,10 @@ def queue_why() -> QueueWhy:
 
     if unsent := stall.undelivered():
         lines = [*lines, unsent]
+    found, stats = queue_eta(module, data)
     return QueueWhy(queued=queued, merge_freeze=frozen, freeze_holder=holder, held=hold.reason if hold else "", blocked=data.get("blocked") or "",
-                    stalls=stalls, stalled_with_green_checks=green, red_main=_red_main(data), verdict=verdict, lines=_translate(lines))
+                    stalls=stalls, stalled_with_green_checks=green, red_main=_red_main(data), verdict=verdict, lines=_translate(lines),
+                    eta=found, stats=stats)
 
 
 def _require_prs(module, groups: list[list[str]] | list[str], what: str) -> None:
@@ -545,7 +594,7 @@ def daemon_queue(
         try:
             try:
                 module.locked_tick()
-            except Exception as error:  # noqa: BLE001 - as before: a bad tick must not end the loop
+            except Exception as error:
                 module.log(f"tick failed: {error!r}")
             _main_proof(module)
         finally:

@@ -1,0 +1,12 @@
+2026-12-02 12:00:00 1 ready, waiting: main's latest run is not green
+2026-12-02 12:00:00 1990: merged abcdef12
+2026-12-08 12:00:00 1 ready, waiting: main's latest run is not green
+2026-12-08 12:00:00 plugins #80: merged abcdef12
+2026-12-10 02:00:00 1 ready, waiting: main's latest run is not green
+2026-12-10 02:00:00 2001: merged abcdef12
+2026-12-10 02:45:00 1 ready, waiting: main's latest run is not green
+2026-12-10 02:45:00 2002: merged abcdef12
+2026-12-10 03:35:00 1 ready, waiting: main's latest run is not green
+2026-12-10 03:35:00 2003: merged abcdef12
+2026-12-10 04:05:00 1 ready, waiting: main's latest run is not green
+2026-12-10 04:05:00 2005: merged abcdef12
