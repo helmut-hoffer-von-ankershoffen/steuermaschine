@@ -42,7 +42,7 @@ class EtaItem(Model):
     repo: str = ""
     position: int = Field(description="Place in its repository's serial lane, 1 = merges next.")
     minutes: float = Field(description="Expected minutes from now (or from when the blockers clear) until it merges.")
-    at: str = Field("", description="The expected merge time, ISO 8601 UTC; empty while a blocker holds.")
+    at: str = Field(default="", description="The expected merge time, ISO 8601 UTC; empty while a blocker holds.")
 
 
 class QueueEta(Model):
@@ -51,18 +51,18 @@ class QueueEta(Model):
     estimate: bool = True
     basis: str = ""
     window_days: int = 7
-    pr_ci_minutes: float | None = Field(None, description="Median duration of a PR run's macOS lane (created to last job done).")
+    pr_ci_minutes: float | None = Field(default=None, description="Median duration of a PR run's macOS lane (created to last job done).")
     pr_ci_runs: int = 0
-    main_ci_minutes: float | None = Field(None, description="Median duration of main's macOS lane.")
+    main_ci_minutes: float | None = Field(default=None, description="Median duration of main's macOS lane.")
     main_ci_runs: int = 0
-    merge_cadence_minutes: float | None = Field(None, description="Median gap between two merges of one repository, idle gaps left out.")
+    merge_cadence_minutes: float | None = Field(default=None, description="Median gap between two merges of one repository, idle gaps left out.")
     cadence_gaps: int = 0
-    parallel_runs: int | None = Field(None, description="CI runs the self-hosted runners took at once (most jobs at once / jobs per run).")
-    cycle_minutes: float | None = Field(None, description="Minutes per merge in one repository's serial lane.")
-    total_minutes: float | None = Field(None, description="Minutes until every queued PR is merged; None without history.")
-    done_at: str = Field("", description="When the whole queue is expected to be merged, ISO 8601 UTC; empty while a blocker holds.")
-    after_blockers: bool = Field(False, description="A blocker holds: the minutes count from when it clears.")
-    items: list[EtaItem] = Field([])
+    parallel_runs: int | None = Field(default=None, description="CI runs the self-hosted runners took at once (most jobs at once / jobs per run).")
+    cycle_minutes: float | None = Field(default=None, description="Minutes per merge in one repository's serial lane.")
+    total_minutes: float | None = Field(default=None, description="Minutes until every queued PR is merged; None without history.")
+    done_at: str = Field(default="", description="When the whole queue is expected to be merged, ISO 8601 UTC; empty while a blocker holds.")
+    after_blockers: bool = Field(default=False, description="A blocker holds: the minutes count from when it clears.")
+    items: list[EtaItem] = Field(default=[])
 
 
 class QueueStats(Model):
@@ -71,7 +71,7 @@ class QueueStats(Model):
     merged_24h: int = 0
     merged_7d: int = 0
     queued_to_merged_median_minutes: float | None = None
-    blockers: list[str] = Field([])
+    blockers: list[str] = Field(default=[])
 
 
 # ----------------------------------------------------------------------------- reading
@@ -115,7 +115,10 @@ def _ran(job: dict[str, Any]) -> bool:
 def lanes(runs: Iterable[dict[str, Any]], now: float) -> tuple[list[float], list[float], list[int], list[tuple[float, float]]]:
     """From the runner jobs cache: macOS lane minutes of PR runs and of main runs, jobs per run, and every self-hosted
     job's (start, end), all of the last 7 days."""
-    pr, main, per_run, spans = [], [], [], []
+    pr: list[float] = []
+    main: list[float] = []
+    per_run: list[int] = []
+    spans: list[tuple[float, float]] = []
     for entry in runs:
         run, jobs = entry.get("run") or {}, [j for j in entry.get("jobs") or [] if _ran(j)]
         created = _epoch(run.get("created_at"))

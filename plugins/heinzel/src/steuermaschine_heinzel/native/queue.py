@@ -227,7 +227,7 @@ RUNNER_JOBS = "status-runner-jobs.json"
 """The runner jobs cache `sm status --runners` keeps; the ETA reads it, never GitHub."""
 
 
-def blockers(module: Any, data: dict) -> list[str]:
+def blockers(module: Any, data: dict[str, Any]) -> list[str]:
     """What holds every merge now: a queue hold, a merge freeze, a pinned red main, the last tick's queue-level wait."""
     found = []
     if hold := queue_hold.current():
@@ -242,7 +242,7 @@ def blockers(module: Any, data: dict) -> list[str]:
     return found
 
 
-def queue_eta(module: Any, data: dict, now: float | None = None) -> tuple[QueueEta, QueueStats]:
+def queue_eta(module: Any, data: dict[str, Any], now: float | None = None) -> tuple[QueueEta, QueueStats]:
     """The ETA and stats from local files only: the state, the queue log and the runner jobs cache."""
     root = statedir.root()
     try:
