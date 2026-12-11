@@ -240,6 +240,9 @@ class Stack:
     def go_items(self, providers: Any, settings: Any) -> list[Any]:
         return [i for part in self._collect("sm_go_items", providers=providers, settings=settings) for i in part or []]
 
+    def banner(self, settings: Any) -> list[str]:
+        return [str(line) for part in self._collect("sm_banner", settings=settings) for line in part or []]
+
     def go_report(self, report: dict[str, Any], providers: Any, settings: Any) -> None:
         self._collect("sm_go_report", report=report, providers=providers, settings=settings)
 

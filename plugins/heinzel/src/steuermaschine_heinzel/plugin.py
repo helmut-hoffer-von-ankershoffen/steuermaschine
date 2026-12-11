@@ -102,6 +102,14 @@ class Heinzel:
         return alarm.recorded_alarms(providers, settings)
 
     @hookimpl
+    def sm_banner(self, settings: Any) -> Any:
+        """This Mac's role from config/hosts.toml: the first line of bare `sm`."""
+        from .native import driver
+
+        found = driver.banner(settings)
+        return [found] if found else []
+
+    @hookimpl
     def sm_go_items(self, providers: Any, settings: Any) -> Any:
         """The plugin's decision as ranked items for the core `go` frame (cxjm step one). Bare `sm` is still the plugin's
         own `go` until a golden test of it shows the frame's output identical; then the old command retires."""

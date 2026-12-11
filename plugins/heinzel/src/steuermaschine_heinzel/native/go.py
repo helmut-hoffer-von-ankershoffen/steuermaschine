@@ -7,6 +7,7 @@ go_lib/legacy.py. Every command it names is an sm command.
 from __future__ import annotations
 
 import functools
+import re
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,21 @@ class Go(Model):
              "next_for": self.next_for, "waiting": self.waiting_on, "then": self.then, "trap": self.trap,
              "also": [a.phase for a in self.also], "side": self.aside, "facts": self.facts, "unknown": self.unknown}
         return [*head, *rules.render(d, self.show), f"         ({self.seconds}s, read-only)"]
+
+
+WRITING = re.compile(r"(^|\s)sm (ship|release (drive|resume|\d)|queue add|mini update|head ship|pr update)\b|--live\b")
+
+
+def leave_writes_to_the_driver(result: Go) -> None:
+    """On a Mac that is not the driver, NEXT never names a command that writes (merges, releases, pushes): the driver does."""
+    found = driver.current()
+    if found.drives or not result.next or not WRITING.search(result.next):
+        return
+    result.also.append(GoAlso(phase=f"{result.phase}: {result.next}", next="", waiting_on=f"the driver ({found.driver})"))
+    result.next, result.next_for = "", ""
+    result.waiting_on = f"the driver ({found.driver}) handles this; {found.this or 'this Mac'} is not the driver"
+    result.trap = f"{result.trap}; " if result.trap else ""
+    result.trap += f"do not run a writing command here: the driver ({found.driver}) runs the queue and the releases"
 
 
 def world() -> probes.World:
@@ -239,5 +255,6 @@ def go(all_: bool = typer.Option(False, "--all", help="List every item, not the 
     if view is not None:
         result.view = views.build(view, w, state, result, all_, thread)
     result.this_host = driver.this_host()
+    leave_writes_to_the_driver(result)
     result.seconds = round(_time.monotonic() - started, 1)
     return result
