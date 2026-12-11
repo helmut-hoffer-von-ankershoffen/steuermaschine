@@ -76,6 +76,8 @@ class Mini:
         c.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: self.fail.get("tag") or Result(0, SHA + "\n"))
         c.on(["git", "-C", str(tmp_path / "core"), "worktree"], self.worktree)
         c.on(["git", "-C", str(tmp_path / "core"), "fetch"], self.fetch)
+        self.remote_tag = SHA  # the commit origin's tag peels to
+        c.on(["git", "-C", str(tmp_path / "core"), "ls-remote"], self.ls_remote)
         self.on_testflight(self.testflight)
         c.on([*ASC_CALL, "inventory"], lambda argv: Result(0, json.dumps({"app": "test-app", "builds": {
             r["id"]: dict(r, short=None if r["short"] == "None" else r["short"]) for r in ios.parse_status("\n".join(self.asc))}})))
@@ -100,6 +102,11 @@ class Mini:
         if self.fail.pop("tag_until_fetched", None):
             self.fail.pop("tag")
         return Result(0)
+
+    def ls_remote(self, argv):
+        ref = f"refs/tags/v{self.version}"
+        assert argv[4:] == ["origin", ref, ref + "^{}"]
+        return self.fail.get("ls-remote") or Result(0, f"{'f' * 40}\t{ref}\n{self.remote_tag}\t{ref}^{{}}\n")
 
     def on_testflight(self, callback):
         self.commands.on(TAGGED_PROCESS, callback)
@@ -219,6 +226,11 @@ def official_release(m, fault=""):
         "run-repository": {"repository": {"full_name": "other/heinzel"}},
         "run-fork": {"head_repository": {"full_name": "other/heinzel"}},
     }
+    if fault.startswith("tail"):  # Core's hosted tail named in the verdict (0.9.83 after --replace-tag)
+        run.update(path=".github/workflows/release-tail.yml", head_branch="main", display_title=f"Release tail {tag}")
+        run.update({"tail-title": {"display_title": "Release tail v0.9.56"}, "tail-branch": {"head_branch": tag},
+                    "tail-source": {"head_sha": "b" * 40}, "tail-event": {"event": "push"},
+                    "tail-failed": {"conclusion": "failure"}}.get(fault, {}))
     if fault != "run-unavailable":
         run.update(acceptance_faults.get(fault, {}))
         m.commands.on([*get, root + "actions/runs/17"], Result(0, json.dumps(run)))
@@ -239,7 +251,7 @@ def official_release(m, fault=""):
         marker["version"] = "0.9.56"
     if fault == "wrong-project":
         marker["project"] = "unrelated"
-    if fault == "wrong-commit":
+    if fault in ("wrong-commit", "tail-wrong-commit"):
         manifest["commit"] = "b" * 40
     if fault == "wrong-ref":
         ref["ref"] = "refs/heads/" + tag
@@ -251,11 +263,11 @@ def official_release(m, fault=""):
         ref["object"] = {"type": "tag", "sha": "f" * 40}
         annotated = {"sha": "f" * 40 if fault == "annotated" else "d" * 40, "object": {"type": "commit", "sha": SHA}}
         m.commands.on([*get, root + "git/tags/" + "f" * 40], Result(0, json.dumps(annotated)))
-    if fault.startswith("hosted"):
+    if fault.startswith(("hosted", "tail")) and fault != "tail-unpinned":
         profile = "2" * 64
         marker.update(wheel_sha256=wheel, profile_sha256=profile)
         app = {"tag_name": f"app-{tag}", "draft": False, "prerelease": False, "assets": [
-            {"name": "standard.json", "digest": "sha256:" + (profile if fault != "hosted-profile" else "3" * 64)}]}
+            {"name": "standard.json", "digest": "sha256:" + (profile if fault not in ("hosted-profile", "tail-profile") else "3" * 64)}]}
         m.commands.on([*get, f"repos/{hzlib.PLUGINS}/releases/tags/app-{tag}"], Result(0, json.dumps(app)))
     for i, (name, doc) in enumerate([("acceptance.json", marker), ("artifact-manifest.json", manifest)], start=1):
         raw = json.dumps(doc) + "\n"
@@ -276,7 +288,9 @@ def official_release(m, fault=""):
                                    "local-missing-files", "local-other-file", "local-producer-mismatch",
                                    "hosted-missing-files", "hosted-other-file", "hosted-producer-mismatch",
                                    "run-id", "run-retried", "run-workflow", "run-event", "run-tag", "run-source",
-                                   "run-pending", "run-failed", "run-repository", "run-fork", "run-unavailable"])
+                                   "run-pending", "run-failed", "run-repository", "run-fork", "run-unavailable",
+                                   "tail-title", "tail-branch", "tail-source", "tail-event", "tail-failed", "tail-unpinned",
+                                   "tail-profile", "tail-wrong-commit"])
 def test_replacement_refuses_before_asc_when_official_acceptance_is_unbound(tmp_path, fault):
     m = Mini(tmp_path, version="0.9.57")
     m.asc = [row(m.version, 1)]
@@ -285,14 +299,18 @@ def test_replacement_refuses_before_asc_when_official_acceptance_is_unbound(tmp_
     assert out.exit_code == 1 and not m.receipt()["clean"]
     if fault.endswith(("-missing-files", "-other-file", "-producer-mismatch")):
         assert "producer manifest does not bind the published release wheel" in m.receipt()["reason"]
-    if fault.startswith("run-"):
+    if fault.startswith("run-") or fault in ("tail-title", "tail-branch", "tail-source", "tail-event", "tail-failed", "tail-unpinned"):
         expected = "cannot authenticate" if fault == "run-unavailable" else "acceptance run is not a successful run"
         assert expected in m.receipt()["reason"]
+    if fault == "tail-profile":
+        assert "acceptance marker differs from the published wheel or profile" in m.receipt()["reason"]
+    if fault == "tail-wrong-commit":
+        assert "published release artifact source differs from the requested tag revision" in m.receipt()["reason"]
     assert not any(apple_command(cmd) or "add" in cmd for cmd in m.commands.calls)
     assert not (m.state / "ios/submissions").exists() and not m.notes
 
 
-@pytest.mark.parametrize("evidence", ["annotated", "hosted-valid"])
+@pytest.mark.parametrize("evidence", ["annotated", "hosted-valid", "tail-valid"])
 def test_accepted_canonical_replacement_reads_proof_before_first_apple_command(tmp_path, evidence):
     m = Mini(tmp_path, version="0.9.57")
     official_release(m, evidence)
@@ -320,6 +338,57 @@ def test_existing_unbound_rehearsal_requires_explicit_exact_replacement(tmp_path
     assert m.receipt()["build"] == "36"
     assert m.run().exit_code == 0
     assert len(m.uploads) == 1 and len(m.archived) == 1 and not m.receipt()["uploaded"]
+
+
+def built_from_a_replaced_tag(tmp_path):
+    """0.9.83: build 32 was uploaded from the old tag commit; then the tag was replaced and origin and the checkout agree on SHA."""
+    old = "e" * 40
+    m = Mini(tmp_path, version="0.9.57")
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, old + "\n"))
+    m.remote_tag = old
+    assert m.run().exit_code == 0 and m.receipt()["revision"] == old
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, SHA + "\n"))
+    m.remote_tag = SHA
+    official_release(m, "tail-valid")
+    path = m.state / "ios/submissions/v0.9.57.json"
+    return m, old, path, json.loads(path.read_text())
+
+
+def test_a_build_of_a_replaced_tag_is_superseded_by_its_exact_id_and_its_receipt_kept(tmp_path):
+    m, _old, path, stale = built_from_a_replaced_tag(tmp_path)
+    assert stale["asc_id"] == "x32" and stale["status"] == "submitted"
+    assert m.run().exit_code == 1
+    assert m.receipt()["reason"].endswith(f"build 32 is from eeeeeeeeeeee, not the tag's commit aaaaaaaaaaaa: supersede it with "
+                                          f"sm release ios 0.9.57 --supersede-build-id x32 --expected-revision {SHA}")
+    out = invoke(m.rt, ["release", "ios", m.version, "--supersede-build-id", "x32", "--expected-revision", SHA])
+    assert out.exit_code == 0, out.stdout
+    assert "ios: superseding build 32 of eeeeeeeeeeee, not the tag's commit; its receipt kept as history" in out.stdout
+    fresh = json.loads(path.read_text())
+    assert (fresh["build"], fresh["revision"], fresh["superseded_id"], fresh["status"]) == ("33", SHA, "x32", "submitted")
+    assert f"HEINZEL_SOURCE_REVISION = {SHA}" in m.archived[-1][0] and len(m.uploads) == 2
+    assert json.loads((path.parent / "history/v0.9.57-build32.json").read_text()) == stale
+    assert m.receipt()["clean"] and m.receipt()["revision"] == SHA
+    out = invoke(m.rt, ["release", "ios", m.version, "--supersede-build-id", "x32", "--expected-revision", SHA])
+    assert out.exit_code == 0 and len(m.uploads) == 2, "the replacement resumes; the history is never superseded again"
+
+
+@pytest.mark.parametrize("change", ["other-id", "unlisted", "uncertain", "history-differs", "no-authority"])
+def test_a_stale_receipt_is_reconciled_only_for_its_exact_build(tmp_path, change):
+    m, old, path, stale = built_from_a_replaced_tag(tmp_path)
+    supersede = "x31" if change == "other-id" else "x32"
+    if change == "unlisted":
+        m.asc = [line for line in m.asc if "(32)" not in line]
+    if change == "uncertain":
+        path.write_text(json.dumps(stale | {"status": "submitting"}))
+    if change == "history-differs":
+        (path.parent / "history").mkdir()
+        (path.parent / "history/v0.9.57-build32.json").write_text(json.dumps(stale | {"revision": "d" * 40}))
+    if change == "no-authority":
+        official_release(m, "tail-source")
+    m.commands.calls.clear()
+    out = invoke(m.rt, ["release", "ios", m.version, "--supersede-build-id", supersede, "--expected-revision", SHA])
+    assert out.exit_code == 1 and len(m.uploads) == 1 and not any(cmd[:2] == ["xcodebuild", "archive"] for cmd in m.commands.calls)
+    assert json.loads(path.read_text())["revision"] == old
 
 
 def test_default_resume_of_replacement_rechecks_authority_before_apple(tmp_path):
@@ -483,6 +552,49 @@ def test_a_tag_this_checkout_has_not_fetched_yet_is_fetched(tmp_path):
     m.fail.update(tag=Result(128, "", "unknown revision"), tag_until_fetched=Result(0))
     out = m.run()
     assert out.exit_code == 0, out
+
+
+@pytest.mark.parametrize(("fault", "reason"), [
+    ("replaced", "the local tag v0.9.53 is aaaaaaaaaaaa, but origin's v0.9.53 is bbbbbbbbbbbb (the tag was replaced); nothing archived"),
+    ("unreadable", "cannot read origin's tag v0.9.53 (git ls-remote exited 128); nothing archived"),
+])
+def test_a_local_tag_that_is_not_origins_is_never_archived(tmp_path, fault, reason):
+    """0.9.83: the release checkout kept the old tag after --replace-tag, and TestFlight build 58 came from it."""
+    m = Mini(tmp_path)
+    if fault == "replaced":
+        m.remote_tag = "b" * 40
+    else:
+        m.fail["ls-remote"] = Result(128, "", "fatal: unable to access")
+    assert m.run().exit_code == 1
+    assert m.receipt()["reason"].startswith(reason)
+    assert not any(apple_command(cmd) or "add" in cmd for cmd in m.commands.calls)
+    assert not (m.state / "ios/submissions").exists()
+
+
+def test_the_remote_tag_is_read_with_its_peeled_commit_in_real_git(tmp_path):
+    import subprocess
+
+    from steuermaschine.defaults import Subprocess
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    origin, core = tmp_path / "origin", tmp_path / "core"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    git(origin, "commit", "-q", "--allow-empty", "-m", "old")
+    git(origin, "tag", "-a", "v1.2.3", "-m", "old")
+    subprocess.run(["git", "clone", "-q", str(origin), str(core)], check=True)
+    old = git(core, "rev-parse", "v1.2.3^{commit}")
+    w = type("W", (), {"commands": Subprocess()})()
+    assert ios.commit_of(w, core, "1.2.3") == old
+    git(origin, "commit", "-q", "--allow-empty", "-m", "replacement")
+    git(origin, "tag", "-f", "-a", "v1.2.3", "-m", "replacement")
+    git(core, "fetch", "-q", "origin")  # keeps the old tag
+    with pytest.raises(ios.IosFailed, match=f"the local tag v1.2.3 is {old[:12]}, but origin's"):
+        ios.commit_of(w, core, "1.2.3")
+    git(core, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v1.2.3:refs/tags/v1.2.3")
+    assert ios.commit_of(w, core, "1.2.3") == git(origin, "rev-parse", "v1.2.3^{commit}") != old
 
 
 @pytest.mark.parametrize(("change", "reason"), [

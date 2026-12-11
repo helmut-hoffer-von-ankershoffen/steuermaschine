@@ -7,6 +7,17 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ## v0.0.2 (unreleased)
 
+### Fixed
+
+- A Core release whose tag `--replace-tag` replaced now reaches TestFlight from the replaced tag (0.9.83 build 58 was
+  archived from the old commit). The route force-fetches the verified new tag into the release checkout before the tail
+  reads it. `sm release ios` refuses before archiving when the local tag does not peel to the commit origin's tag peels
+  to, and names the fetch. A replacement upload accepts Core's hosted release tail as acceptance authority when the
+  release's acceptance.json names it, it is a successful `Release tail vX.Y.Z` dispatch on main at the tag's commit and
+  the verdict pins the published wheel and profile. `--supersede-build-id` with the ASC ID recorded in a receipt from
+  another revision, and `--expected-revision` set to the tag's commit, replaces that receipt and keeps the old one under
+  `ios/submissions/history/`.
+
 ### Changed
 
 - `sm release plugin` reads the publish job log again (5 tries, about 60 s) when GitHub has not served it yet, instead of stopping
