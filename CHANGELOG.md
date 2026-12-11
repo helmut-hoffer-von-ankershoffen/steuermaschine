@@ -7,6 +7,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ## v0.0.2 (unreleased)
 
+### Changed
+
+- Pull request CI runs the tests in 4 parallel shards (pytest-xdist inside), merges their coverage, enforces the same floor and
+  feeds that coverage.xml to the Sonar gate instead of running the suite twice. Required check `check` is unchanged.
+
 ### Added
 
 - `sm status --runners` is host first: one line per Mac of `config/hosts.toml` (name, roles, slots, state with its reason:
