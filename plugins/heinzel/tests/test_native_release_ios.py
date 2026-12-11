@@ -226,6 +226,11 @@ def official_release(m, fault=""):
         "run-repository": {"repository": {"full_name": "other/heinzel"}},
         "run-fork": {"head_repository": {"full_name": "other/heinzel"}},
     }
+    if fault.startswith("tail"):  # Core's hosted tail named in the verdict (0.9.83 after --replace-tag)
+        run.update(path=".github/workflows/release-tail.yml", head_branch="main", display_title=f"Release tail {tag}")
+        run.update({"tail-title": {"display_title": "Release tail v0.9.56"}, "tail-branch": {"head_branch": tag},
+                    "tail-source": {"head_sha": "b" * 40}, "tail-event": {"event": "push"},
+                    "tail-failed": {"conclusion": "failure"}}.get(fault, {}))
     if fault != "run-unavailable":
         run.update(acceptance_faults.get(fault, {}))
         m.commands.on([*get, root + "actions/runs/17"], Result(0, json.dumps(run)))
@@ -246,7 +251,7 @@ def official_release(m, fault=""):
         marker["version"] = "0.9.56"
     if fault == "wrong-project":
         marker["project"] = "unrelated"
-    if fault == "wrong-commit":
+    if fault in ("wrong-commit", "tail-wrong-commit"):
         manifest["commit"] = "b" * 40
     if fault == "wrong-ref":
         ref["ref"] = "refs/heads/" + tag
@@ -258,11 +263,11 @@ def official_release(m, fault=""):
         ref["object"] = {"type": "tag", "sha": "f" * 40}
         annotated = {"sha": "f" * 40 if fault == "annotated" else "d" * 40, "object": {"type": "commit", "sha": SHA}}
         m.commands.on([*get, root + "git/tags/" + "f" * 40], Result(0, json.dumps(annotated)))
-    if fault.startswith("hosted"):
+    if fault.startswith(("hosted", "tail")) and fault != "tail-unpinned":
         profile = "2" * 64
         marker.update(wheel_sha256=wheel, profile_sha256=profile)
         app = {"tag_name": f"app-{tag}", "draft": False, "prerelease": False, "assets": [
-            {"name": "standard.json", "digest": "sha256:" + (profile if fault != "hosted-profile" else "3" * 64)}]}
+            {"name": "standard.json", "digest": "sha256:" + (profile if fault not in ("hosted-profile", "tail-profile") else "3" * 64)}]}
         m.commands.on([*get, f"repos/{hzlib.PLUGINS}/releases/tags/app-{tag}"], Result(0, json.dumps(app)))
     for i, (name, doc) in enumerate([("acceptance.json", marker), ("artifact-manifest.json", manifest)], start=1):
         raw = json.dumps(doc) + "\n"
@@ -283,7 +288,9 @@ def official_release(m, fault=""):
                                    "local-missing-files", "local-other-file", "local-producer-mismatch",
                                    "hosted-missing-files", "hosted-other-file", "hosted-producer-mismatch",
                                    "run-id", "run-retried", "run-workflow", "run-event", "run-tag", "run-source",
-                                   "run-pending", "run-failed", "run-repository", "run-fork", "run-unavailable"])
+                                   "run-pending", "run-failed", "run-repository", "run-fork", "run-unavailable",
+                                   "tail-title", "tail-branch", "tail-source", "tail-event", "tail-failed", "tail-unpinned",
+                                   "tail-profile", "tail-wrong-commit"])
 def test_replacement_refuses_before_asc_when_official_acceptance_is_unbound(tmp_path, fault):
     m = Mini(tmp_path, version="0.9.57")
     m.asc = [row(m.version, 1)]
@@ -292,14 +299,18 @@ def test_replacement_refuses_before_asc_when_official_acceptance_is_unbound(tmp_
     assert out.exit_code == 1 and not m.receipt()["clean"]
     if fault.endswith(("-missing-files", "-other-file", "-producer-mismatch")):
         assert "producer manifest does not bind the published release wheel" in m.receipt()["reason"]
-    if fault.startswith("run-"):
+    if fault.startswith("run-") or fault in ("tail-title", "tail-branch", "tail-source", "tail-event", "tail-failed", "tail-unpinned"):
         expected = "cannot authenticate" if fault == "run-unavailable" else "acceptance run is not a successful run"
         assert expected in m.receipt()["reason"]
+    if fault == "tail-profile":
+        assert "acceptance marker differs from the published wheel or profile" in m.receipt()["reason"]
+    if fault == "tail-wrong-commit":
+        assert "published release artifact source differs from the requested tag revision" in m.receipt()["reason"]
     assert not any(apple_command(cmd) or "add" in cmd for cmd in m.commands.calls)
     assert not (m.state / "ios/submissions").exists() and not m.notes
 
 
-@pytest.mark.parametrize("evidence", ["annotated", "hosted-valid"])
+@pytest.mark.parametrize("evidence", ["annotated", "hosted-valid", "tail-valid"])
 def test_accepted_canonical_replacement_reads_proof_before_first_apple_command(tmp_path, evidence):
     m = Mini(tmp_path, version="0.9.57")
     official_release(m, evidence)
