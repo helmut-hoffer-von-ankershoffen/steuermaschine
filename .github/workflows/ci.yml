@@ -72,15 +72,20 @@ jobs:
         run: |
           case "$BEFORE" in ""|0000000000000000000000000000000000000000) BEFORE=$(git merge-base origin/main HEAD) ;; esac
           if [ -n "$(git rev-list "$BEFORE..HEAD")" ]; then uv run cz check --rev-range "$BEFORE..HEAD"; fi
+      - name: Static checks (pull request; tests and the debt ratchet run in the shard and coverage jobs)
+        if: github.event_name == 'pull_request'
+        run: make lint typecheck typos doclint secrets
       - run: make check
+        if: github.event_name == 'push'
       - run: make audit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && github.event_name == 'push'
         with:
           name: coverage
           path: coverage.xml
           if-no-files-found: ignore
       - name: Coverage summary
+        if: github.event_name == 'push'
         run: |
           pct=$(python3 -c "import xml.etree.ElementTree as E; r=E.parse('coverage.xml').getroot().get; print(int(100*(int(r('lines-covered'))+int(r('branches-covered')))/(int(r('lines-valid'))+int(r('branches-valid')))))")
           echo "### Coverage: $pct% (line + branch)" >> "$GITHUB_STEP_SUMMARY"
@@ -98,25 +103,25 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   test:
-    # On PRs this is the existing second Linux test lane, now measuring coverage
-    # on the exact head for Sonar. Integration checks still test the merge tree.
-    name: ${{ github.event_name == 'pull_request' && 'SonarQube Cloud Quality Gate' || format('Test ({0}, Python {1})', matrix.os, matrix.python) }}
+    # Push only. Pull requests test in the shard jobs and gate in the sonar job.
+    if: github.event_name == 'push'
+    name: ${{ format('Test ({0}, Python {1})', matrix.os, matrix.python) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      fail-fast: ${{ github.event_name == 'pull_request' }}
+      fail-fast: false
       matrix:
         os: [ubuntu-24.04]
         python: ["3.15"]
-        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '[{"os":"macos-15","python":"3.15"}]' || '[]') }}
+        include: ${{ fromJSON(github.ref == 'refs/heads/main' && '[{"os":"macos-15","python":"3.15"}]' || '[]') }}
     env:
       # uv's own Python builds, as the stable install uses, never a runner's system Python.
       UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          ref: ${{ github.sha }}
+          fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -130,25 +135,142 @@ jobs:
         run: |
           uv run --no-sync python -c 'import platform,sys; sys.exit(0 if platform.mac_ver()[0].split(".")[0] == "15" and platform.machine() == "arm64" and sys.version_info[:2] == (3, 15) else "Expected macOS 15 arm64 and Python 3.15")'
       - name: Tests
-        if: github.event_name == 'push'
         run: env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider
-      - name: Measure coverage on the exact pull request head
-        if: github.event_name == 'pull_request'
+
+  tests:
+    # Pull requests: the whole suite in parallel shards (files balanced by test count, see conftest.py), each with
+    # pytest-xdist inside. Every shard writes its own coverage data file; `coverage` merges them.
+    name: Tests (shard ${{ matrix.shard }}/4)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.15"
+          enable-cache: true
+      # PyYAML (a commitizen dependency, unused by the tests) has no wheel for 3.15 yet: skip it instead of building.
+      - run: uv sync --all-packages --locked --no-build --no-install-package pyyaml
+      - name: Tests (this shard, measured)
+        # Whole files, balanced by test count (largest first), the same split on every shard.
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: "4"
+          COVERAGE_FILE: ${{ github.workspace }}/.coverage.shard${{ matrix.shard }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest --collect-only -q -p no:cacheprovider > collected.txt
+          python3 - > shard-files.txt <<'PY'
+          import os, re
+          counts = {}
+          for line in open("collected.txt"):
+              m = re.match(r"^(\S+\.py): (\d+)$", line.strip())
+              if m:
+                  counts[m[1]] = int(m[2])
+          total, index = int(os.environ["SHARDS"]), int(os.environ["SHARD"])
+          load = [0] * total
+          mine = []
+          for path, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+              target = load.index(min(load))
+              load[target] += n
+              if target == index - 1:
+                  mine.append(path)
+          print("\n".join(mine))
+          PY
+          test -s shard-files.txt
+          xargs env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto --cov --cov-report= --cov-fail-under=0 < shard-files.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: .coverage.shard${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+
+  coverage:
+    # Merges the shards, enforces the coverage floor (as `make test` did) and the debt ratchet, publishes coverage.xml.
+    name: Coverage floor
+    needs: tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+      UV_NO_SYNC: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.15"
+          enable-cache: true
+      - run: uv sync --all-packages --locked --no-build --no-install-package pyyaml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-shard-*
+          merge-multiple: true
+      - name: Combine, enforce the floor, write coverage.xml
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$PR_HEAD"
-          # Integration's make check enforces its coverage floor. This report gives Sonar exact-head coverage.
-          env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider \
-            --cov=src --cov=plugins/heinzel/src --cov=bin --cov-report= --cov-fail-under=0
-          # Report with the repository config so XML filenames retain the source directories.
-          uv run --no-sync coverage xml --fail-under=0
+          uv run coverage combine .coverage.shard*
+          floor=$(make --no-print-directory print-cov-floor)
+          uv run coverage report --fail-under="$floor"
+          uv run coverage xml --fail-under=0
           test -s coverage.xml
+          pct=$(python3 -c "import xml.etree.ElementTree as E; r=E.parse('coverage.xml').getroot().get; print(int(100*(int(r('lines-covered'))+int(r('branches-covered')))/(int(r('lines-valid'))+int(r('branches-valid')))))")
+          echo "### Coverage: $pct% (line + branch)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Debt ratchet (reads the combined .coverage)
+        run: make debt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: error
+
+  sonar:
+    # Reuses the combined coverage.xml of this exact head; runs only the scanner and the gate verdict.
+    name: SonarQube Cloud Quality Gate
+    needs: coverage
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+      - name: Exact head and clean tree
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
           test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          test -s coverage.xml
           git diff --quiet HEAD --
       - name: Verify this pull request's Sonar quality gate
         id: sonar-analysis
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -157,7 +279,7 @@ jobs:
             -Dsonar.qualitygate.wait=true
             -Dsonar.scm.revision=${{ github.event.pull_request.head.sha }}
       - name: Require a verified pull request verdict
-        if: github.event_name == 'pull_request' && !cancelled()
+        if: '!cancelled()'
         env:
           SCAN_OUTCOME: ${{ steps.sonar-analysis.outcome }}
         run: |
@@ -165,10 +287,11 @@ jobs:
             echo "::error::No passing Sonar quality gate for this pull request. See the analysis step for the reason."
             exit 1
           fi
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
 
   check:
-    # Preserve the required check name and require both lanes on every PR.
-    needs: [integration, test]
+    # Preserve the required check name. Pull requests need integration, all shards, coverage and sonar; pushes keep the old two lanes.
+    needs: [integration, test, tests, coverage, sonar]
     if: '!cancelled()'
     runs-on: ubuntu-latest
     permissions: {}
@@ -178,7 +301,16 @@ jobs:
         env:
           INTEGRATION: ${{ needs.integration.result }}
           TEST: ${{ needs.test.result }}
-        run: test "$INTEGRATION" = success && test "$TEST" = success
+          SHARDS: ${{ needs.tests.result }}
+          COVERAGE: ${{ needs.coverage.result }}
+          SONAR: ${{ needs.sonar.result }}
+        run: |
+          test "$INTEGRATION" = success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            test "$SHARDS" = success && test "$COVERAGE" = success && test "$SONAR" = success && test "$TEST" = skipped
+          else
+            test "$TEST" = success && test "$SHARDS" = skipped && test "$COVERAGE" = skipped && test "$SONAR" = skipped
+          fi
 
   badge:
     # The coverage badge: an SVG on the orphan branch `badges`, shown by the README as a repository file (works for a
