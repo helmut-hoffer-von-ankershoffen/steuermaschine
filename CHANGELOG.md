@@ -26,6 +26,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Changed
 
+- `sm release plugin` reads the publish job log again (5 tries, about 60 s) when GitHub has not served it yet, instead of stopping
+  with "released no readable RELEASE_TAG". Any other error, and a log that stays unavailable, still stops as before.
 - Tests start with the text output format (a pytest plugin resets `OUT`), so a test that left json on cannot fail the next test
   in a sharded or parallel run.
 - Pull request CI runs the tests in 4 parallel shards (pytest-xdist inside), merges their coverage, enforces the same floor and

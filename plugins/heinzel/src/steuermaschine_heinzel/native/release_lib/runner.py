@@ -3706,13 +3706,30 @@ def unbound_release_run(dist: str, version: str) -> dict[str, Any]:
     return {"databaseId": active.get("databaseId"), "status": str(active.get("status"))} if active else {"databaseId": None, "status": "completed"}
 
 
+LOG_TRIES, LOG_BACKOFF = 5, (5, 10, 20, 25)  # about 60 s in all while GitHub does not serve a finished job's log yet
+LOG_NOT_YET = re.compile(r"log[^\n]*(not found|not available|unavailable)|still in progress|will be available|HTTP 404|\b404\b", re.IGNORECASE)
+
+
+def plugin_job_log(job_id: object) -> tuple[int, str]:
+    """The job log; retried a few times only while GitHub does not serve it yet (blank log, or a not-found/not-available reply).
+    Any other error, and a log that stays unavailable, is returned as the last try gave it."""
+    code, log = 1, ""
+    for attempt in range(LOG_TRIES):
+        code, log = hzlib.gh("run", "view", "-R", PLUGINS, "--job", str(job_id), "--log")
+        not_yet = not log.strip() if code == 0 else bool(LOG_NOT_YET.search(log or ""))
+        if not not_yet or attempt == LOG_TRIES - 1:
+            break
+        hzlib.sleep(LOG_BACKOFF[attempt])
+    return code, log
+
+
 def plugin_run_tag(run_id: int) -> str | None:
     """The RELEASE_TAG the run's publish job released (its step environment in the job log), else None."""
     jobs = hzlib.ghj("api", f"repos/{PLUGINS}/actions/runs/{run_id}/jobs", default=None)
     tags = set()
     for job in (jobs or {}).get("jobs", []) if isinstance(jobs, dict) else []:
         if isinstance(job, dict) and job.get("name") in ("publish", "github-publish") and job.get("conclusion") == "success":
-            code, log = hzlib.gh("run", "view", "-R", PLUGINS, "--job", str(job.get("id")), "--log")
+            code, log = plugin_job_log(job.get("id"))
             tags |= set(PLUGIN_TAG.findall(log)) if code == 0 else set()
     return tags.pop() if len(tags) == 1 else None
 
