@@ -334,7 +334,10 @@ def test_collect_and_deadline(tmp_path, monkeypatch):
 
 def test_git_reads_need_core_repo_dir_and_never_run_in_the_current_directory(tmp_path):
     w = world(tmp_path)
-    w.core = ""  # core_repo_dir is not set
+    w.core = ""  # core_repo_dir is not set: the head of main comes from the GitHub API, never from git
+    asked: list[list[str]] = []
+    w.sh = lambda argv, timeout=10: asked.append(argv) or "a" * 40 + "\n"
+    assert probes.probe_main(w) == {"sha": "a" * 40}
+    assert [argv[0] for argv in asked] == ["gh"]
     with pytest.raises(RuntimeError, match="core_repo_dir is not set"):
-        probes.probe_main(w)
-    assert not [c for c in getattr(w.commands, "calls", []) if c and c[0] == "git"]
+        probes.core_of(w)
