@@ -194,12 +194,18 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
     "It also runs `sm release ios VERSION`: a TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish.\n"
     "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut,\n"
-    "--withdraw.\n"
+    "--withdraw, --replace-tag.\n"
     "--pause before the release PR also deletes the local-only release branch of the release checkout at its exact head.\n"
     "--withdraw --reason R: takes back an unpublished, untagged release, also after its release PR opened and while the\n"
     "candidate runs: comments R, cancels the candidate's runs, closes the PR, deletes the remote and local branch at the\n"
     "recorded head, lifts the freeze, archives the receipt with R and closes the release window; a later resume cuts again\n"
     "from main. Refuses when a tag, a GitHub release, a PyPI release or a merged release PR exists.\n"
+    "--replace-tag --reason R: a tagged release whose publication failed and that no surface has (GitHub release or draft,\n"
+    "PyPI, Standard app, acceptance marker or tail, iOS build): records the original tag object, commit, failed run and R,\n"
+    "freezes merges, cuts a notes-only candidate on current main and needs its FIRST attempt green; just before the merge\n"
+    "the old tag must still be the recorded object. Core's Release tag run on the merge replaces the tag; it verifies the\n"
+    "new tag, its record of the old object and the publisher run, then continues the tail (with --live too). A failed\n"
+    "candidate is closed and the freeze lifted: fix main, run the same command again. A published version is refused.\n"
     "--override GATE --reason R (operator): skips one named gate in this call; written to the receipt (overrides) and to the\n"
     "audit log overrides.jsonl of the state directory with the reason, the time and the exact version, PR, head, run and\n"
     "attempt it applied to. The gates:\n" + overrides.help_lines(overrides.RELEASE) + "\n"
@@ -224,6 +230,8 @@ def release_resume(
     refresh: bool = typer.Option(False, "--refresh", help="Tag-on-green-main only: after a refused candidate and its fix, cut the refresh commit at the same version."),
     recut: bool = typer.Option(False, "--recut", help="Drop the unpublished, untagged candidate whose first attempt failed (PR, remote and local branch verified at "
                                "its recorded head), then cut again from main's gated tip; needs --reason."),
+    replace_tag: bool = typer.Option(False, "--replace-tag", help="Replace the unpublished tag of a failed publication after a fresh first-attempt candidate "
+                                     "of current main passed; needs --reason."),
     withdraw: bool = typer.Option(False, "--withdraw", help="Take back an unpublished, untagged release, also after its release PR opened: PR closed, branches deleted at "
                                   "the recorded head, freeze lifted, window closed; needs --reason."),
     override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: skip one named gate in this call (first-attempt, waiver-attempt, settle-timeout), "
@@ -231,7 +239,8 @@ def release_resume(
     pause: bool = typer.Option(False, "--pause", help="Pause an exact pre-tag release and remove only the hold it owns, or the freeze a driver set before it stopped ahead of its release PR."),
     prepare_only: bool = typer.Option(False, "--prepare-only", help="Resume the paused hold and PR readiness only, then exit."),
     absorb: bool = typer.Option(False, "--absorb", help="Record that the next release absorbs this finished NOT ACCEPTED release; needs --reason."),
-    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release, --recut, --withdraw or --override: the written reason."),
+    reason: str | None = typer.Option(None, "--reason", help="With --absorb: the fix PR (\"fixed in N+1 by #PR\") or `review: ...`. With --reject-release, --recut, --withdraw, "
+                                      "--replace-tag or --override: the written reason."),
     acceptance_ref: str | None = typer.Option(None, "--acceptance-ref", metavar="REF", help="An explicit corrected acceptance harness ref (main)."),
     replace_acceptance_run: int | None = typer.Option(None, "--replace-acceptance-run", metavar="RUN", help="Replace this exact rejected acceptance attempt (not under Core's hosted tail)."),
     replace_reason: str | None = typer.Option(None, "--replace-reason", help="Written infra-only reason; needed when the rejected run was rerun after its bound attempt."),
@@ -254,12 +263,13 @@ def release_resume(
         argv, action = ["--absorb", version], "absorb"
     else:
         argv = [version]
-        action = next((name for name, on in (("withdraw", withdraw), ("pause", pause), ("prepare-only", prepare_only), ("reject", reject_release), ("candidate-capacity", bool(candidate_capacity)),
+        action = next((name for name, on in (("withdraw", withdraw), ("replace-tag", replace_tag), ("pause", pause), ("prepare-only", prepare_only),
+                                             ("reject", reject_release), ("candidate-capacity", bool(candidate_capacity)),
                                              ("migrate-legacy", version == "migrate-legacy")) if on), "resume")
     if reviewed_queue:
         argv.append("--reviewed-queue")
     argv += [flag for flag, on in (("--snapshot-acceptance", snapshot_acceptance), ("--candidate-gate", candidate_gate), ("--refresh", refresh), ("--recut", recut),
-                                   ("--withdraw", withdraw), ("--pause", pause),
+                                   ("--withdraw", withdraw), ("--replace-tag", replace_tag), ("--pause", pause),
                                    ("--prepare-only", prepare_only), ("--reject-release", reject_release)) if on]
     for flag, value in (("--intro", intro or None), ("--timeout", timeout), ("--wait-previous", wait_previous), ("--override", override), ("--reason", reason), ("--acceptance-ref", acceptance_ref),
                         ("--replace-acceptance-run", replace_acceptance_run), ("--replace-reason", replace_reason), ("--waive-job", waive_job), ("--owner-quote", owner_quote),
@@ -269,12 +279,13 @@ def release_resume(
                         ("--expected-compose-head", expected_compose_head), ("--expected-core-source", expected_core_source)):
         if value is not None:
             argv += [flag, str(value)]
-    if live and (action != "resume" or not EXACT.fullmatch(version)):
+    publishing = action in ("resume", "replace-tag")  # both end in the normal tail of an exact release
+    if live and (not publishing or not EXACT.fullmatch(version)):
         raise Refuse("--live goes with resuming an exact X.Y.Z only", "sm release resume 0.9.53 --live", code=2)
     module = runner()
-    if action == "resume":  # its candidate gate reads the known failures and beads of the records checkout
+    if publishing:  # its candidate gate reads the known failures and beads of the records checkout
         edge.require_records()
-    exact = action == "resume" and bool(EXACT.fullmatch(version))
+    exact = publishing and bool(EXACT.fullmatch(version))
     opened = False
 
     def protect_release_window() -> None:
@@ -283,13 +294,13 @@ def release_resume(
             opened = release_stages.open_window(version, world().now())
 
     # A withdrawal holds the cut's own engine lock like a drop: an advancing cut would bring the withdrawn run back.
-    cut = runtime().providers.store.lock(f"release.cut.{version}") if action == "withdraw" else contextlib.nullcontext()
+    cut = runtime().providers.store.lock(f"release.cut.{version}") if action in ("withdraw", "replace-tag") else contextlib.nullcontext()
     try:
         with cut:
             code, lines, errors = run(module, argv, before_actions=protect_release_window)
     except Busy:
-        raise Refuse(f"`sm release cut {version}` is advancing and holds its lock: nothing was withdrawn. Run the same command again when it has stopped",
-                     f"sm release resume {version} --withdraw --reason ...", code=WAITING) from None
+        raise Refuse(f"`sm release cut {version}` is advancing and holds its lock: nothing was {'withdrawn' if action == 'withdraw' else 'changed'}. Run the same command again when it has stopped",
+                     f"sm release resume {version} --{action} --reason ...", code=WAITING) from None
     except BaseException:  # a refused combination ran nothing: it leaves no window behind
         if opened:
             release_stages.close_window(version)
