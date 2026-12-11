@@ -134,8 +134,10 @@ def test_an_unreachable_host_is_reported_not_fatal(tmp_path):
     assert out.exit_code == 0
     (host,) = json.loads(out.stdout)["hosts"]
     assert host["error"] and host["supervisor"] == "" and host["disk_gb"] is None
-    text, _ = run(tmp_path, "status", "--runners", "--host", "elsewhere")
+    text, _ = run(tmp_path, "status", "--runners", "--host", "elsewhere", "--jobs")
     assert "Host elsewhere: offline: not read: " in text.stdout
+    short, _ = run(tmp_path, "status", "--runners", "--host", "elsewhere")
+    assert short.stdout.startswith("elsewhere") and "offline (" in short.stdout.splitlines()[0]
 
 
 def test_more_than_four_hosts_are_refused(tmp_path):
@@ -144,7 +146,7 @@ def test_more_than_four_hosts_are_refused(tmp_path):
 
 
 def test_text_and_markdown_views(tmp_path):
-    out, _ = run(tmp_path, "status", "--runners", "--host", "mini-pro", status_runner_hosts={"mini-pro": "vm-host"})
+    out, _ = run(tmp_path, "status", "--runners", "--host", "mini-pro", "--jobs", status_runner_hosts={"mini-pro": "vm-host"})
     text = out.stdout
     assert f"Runners: 1 of 2 online, 1 busy; {GATE}=on" in text
     assert "Self-hosted runners:" in text and PRO_VM in text and "busy" in text
@@ -244,7 +246,11 @@ def test_without_host_every_runner_host_of_hosts_toml_is_read_this_mac_locally(t
     assert air["warnings"] == ["softnet not-setuid: new VMs fall back to NAT"]
     assert air["gate"] == {"memory": "ok", "power_gate": True, "ac_power": False, "idle_seconds": 40, "idle_min_seconds": 300,
                            "softnet": "not-setuid", "drain": False}
-    text, _ = run(tmp_path, "status", "--runners", fake=fake, queue_records_dir=str(records))
+    short, _ = run(tmp_path, "status", "--runners", fake=fake, queue_records_dir=str(records))
+    assert [line.split()[0] for line in short.stdout.splitlines()[:3]] == ["mini", "pro", "air"]
+    assert "air   CI only      2 slots  waiting: AC: on battery · idle: in use (idle 0 of 5 min) · softnet not-setuid: new VMs fall back to NAT" in short.stdout, short.stdout
+    assert "waiting: AC: on battery" in short.stdout and "softnet not-setuid" in short.stdout
+    text, _ = run(tmp_path, "status", "--runners", "--jobs", fake=fake, queue_records_dir=str(records))
     assert "Host air: gated, 0 of 2 slots busy, 0 runners online; runner-ci" in text.stdout and "  gated: AC: on battery" in text.stdout
     assert "Host pro (mini-pro): busy, 1 of 2 slots busy, 1 runners online; runner-ci, runner-release" in text.stdout
 
