@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm release ios` no longer adds a build by hand to a TestFlight group that has access to all builds: App Store Connect
+  answers that POST with an error (0.9.83 builds 58 and 59: HTTP 404) and lists the build by itself some minutes later.
+  The step waits for that membership.
 - A Core release whose tag `--replace-tag` replaced now reaches TestFlight from the replaced tag (0.9.83 build 58 was
   archived from the old commit). The route force-fetches the verified new tag into the release checkout before the tail
   reads it. `sm release ios` refuses before archiving when the local tag does not peel to the commit origin's tag peels

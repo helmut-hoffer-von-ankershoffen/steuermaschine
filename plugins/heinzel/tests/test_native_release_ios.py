@@ -502,6 +502,25 @@ def test_unrelated_assignment_errors_still_fail_after_the_grace(tmp_path):
     assert m.rt.providers.clock.slept == [30] * 4
 
 
+def test_a_group_that_takes_its_builds_by_itself_is_waited_for(tmp_path):
+    m = Mini(tmp_path)
+    m.auto_group = False
+    verbs = []
+
+    def late_membership(argv):
+        verb = flight_verb(argv)
+        verbs.append(verb)
+        if verb == "assign":  # nothing to add: App Store Connect lists the build on its own a little later
+            m.auto_group = True
+            return Result(0, "")
+        return m.testflight(argv)
+
+    m.on_testflight(late_membership)
+    out = m.run()
+    assert out.exit_code == 0 and m.receipt()["clean"] and verbs.count("assign") == 1
+    assert "assigned build" not in out.stdout
+
+
 GROUP_POST = "POST /v1/betaGroups/example/relationships/builds: HTTP 422 "
 GROUP_REFUSAL = {
     "code": "ENTITY_UNPROCESSABLE",
