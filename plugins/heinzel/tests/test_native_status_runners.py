@@ -77,7 +77,7 @@ def test_json_is_the_documented_contract(tmp_path):
     out, fake = run(tmp_path, "--format", "json", "status", "--runners")
     assert out.exit_code == 0, out.stdout
     data = json.loads(out.stdout)
-    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread"}  # no host without --host
+    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread", "rate_limit"}  # no host without --host
     assert data["runners"][0] == {"name": PRO_VM, "labels": ["self-hosted", "macOS", "ARM64", SHARED, "mini-pro"], "status": "online", "busy": True,
                                   "host": "mini-pro"}
     assert (data["runners"][1]["status"], data["runners"][1]["host"]) == ("offline", "mini")
@@ -111,7 +111,7 @@ def test_finished_runs_come_from_the_cache(tmp_path):
     out, fake = run(tmp_path, "--format", "json", "status", "--runners")
     assert out.exit_code == 0, out.stdout
     jobs = [line for line in fake.lines() if "/jobs" in line]
-    assert jobs == [f"api repos/{REPO}/actions/runs/2/jobs?per_page=100&filter=latest"]  # only the run still in progress
+    assert jobs == [f"api repos/{REPO}/actions/runs/2/jobs?per_page=100&filter=latest -i"]  # only the run still in progress
     assert json.loads(out.stdout)["jobs_24h"]["total"] == 2
 
 
