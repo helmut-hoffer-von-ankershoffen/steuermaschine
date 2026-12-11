@@ -10,7 +10,7 @@ import test_native_queue_commands as queue_tests
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
-from steuermaschine_heinzel.native import driver, queue
+from steuermaschine_heinzel.native import daemon, driver, queue
 
 gh, nothing_real, rt = queue_tests.gh, queue_tests.nothing_real, queue_tests.rt  # the queue command fixtures and sandbox
 
@@ -133,3 +133,28 @@ def test_main_comes_from_the_api_on_a_mac_without_a_core_checkout(rt):
     assert probes.probe_remote_heads(w) == {"main": sha, "feat": "b" * 40}
     assert probes.probe_since_tag(w, sha, "1.0.0") == {"count": 3}
     assert all(c[0] == "gh" for c in calls)
+
+
+def test_a_tick_on_the_driver_runs_its_loops_and_names_an_unknown_one(rt, gh, hosts, monkeypatch):
+    from steuermaschine_heinzel.native import train
+
+    monkeypatch.setattr(socket, "gethostname", lambda: "Build-A.local")
+    rt.settings.of("heinzel")["daemon_follow_command"] = ["python3", "/opt/sm-follow/release_ci.py", "follow"]
+    rt.settings.of("heinzel")["daemon_loops"] = ["nope", "train"]
+    gh.on("release_ci.py follow", Result(3, "", "broken")).on("pull --ff-only", Result(1, "", "fatal: unable to access"))
+    monkeypatch.setattr(daemon, "call", lambda fn: train.TrainTick(action="follow", exit=0, lines=["nothing to do"]))
+    doc = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)
+    assert (doc["follow"], doc["pull"], doc["drives"], doc["loops"]) == ("exit 3", "failed: fatal: unable to access", True, {"train": 0})
+    assert "loop nope: unknown (known: train)" in doc["lines"] and "  nothing to do" in doc["lines"]
+
+
+def test_install_loads_the_agent_and_says_when_launchd_refuses(rt, gh, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    gh.on("bootout gui", Result(3, "", "no such process")).on("bootstrap gui", Result(0, "", ""), Result(5, "", "Bootstrap failed"))
+    done = invoke(rt, ["--format", "json", "daemon", "install"])
+    assert done.exit_code == 0, done.stderr
+    doc = json.loads(done.stdout)
+    assert doc["loaded"] and (tmp_path / "Library" / "LaunchAgents" / "sm.daemon.plist").exists()
+    assert "installed" in "\n".join(doc["lines"])
+    refused = invoke(rt, ["daemon", "install"])
+    assert refused.exit_code == 1 and "Bootstrap failed" in refused.stderr
