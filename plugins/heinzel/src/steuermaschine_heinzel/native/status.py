@@ -7,6 +7,7 @@ The gate is in status_lib/gate.py, the table in status_lib/table.py. The slot si
 from __future__ import annotations
 
 import contextvars
+import importlib
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -184,7 +185,8 @@ HOSTS_FILE = "config/hosts.toml"
 def not_the_driver() -> bool:
     """This Mac is named in hosts.toml and another Mac drives: it spares the shared GitHub budget when it runs low."""
     try:
-        from . import driver
+        # by name: a static import of a module that may not exist makes the review graph see the whole command registry
+        driver = importlib.import_module(f"{__package__}.driver")
     except ImportError:  # a build without the driver file
         return False
     return not driver.current().drives
