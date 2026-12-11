@@ -24,7 +24,7 @@ from steuermaschine.native import native, runtime
 
 from .go import world
 from .go_lib import legacy, probes
-from .status_lib import activity, gate, owner, prstats, prtable, table
+from .status_lib import activity, gate, owner, prstats, prtable, runners, table
 
 DEFAULT_REPOS = {"heinzel": "", "heinzel-plugins": "plugins ", "heinzel-acme": "acme "}
 
@@ -45,6 +45,7 @@ class StatusSettings(BaseModel):
                                                           "an unmapped label stays as it is.")
     status_activity_cache_seconds: int = Field(60, description="`sm status --activity`: how long a complete answer is reused (0: read every time).")
     status_decisions_file: Path | None = Field(None, description="The owner's open decisions, one per line (`- [ ] text`; `- [x]` is closed); `sm status --owner` lists the open ones.")
+    status_runner_hosts: dict[str, str] = Field(default={}, description="`sm status --runners --host NAME`: NAME -> its SSH destination, or `localhost` for this Mac. Unset: NAME itself.")
 
 
 class StatusGate(Model):
@@ -158,6 +159,17 @@ def collect_prs(w: probes.World) -> PrTable:
     with ThreadPoolExecutor(max_workers=4) as pool:
         got = list(pool.map(lambda repo: prtable.fetch(w.gh, owner_name, repo, now), repos))
     return PrTable(rows=[r for rows, _ in got for r in rows], unknown=[why for _, why in got if why])
+
+
+def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = False) -> runners.RunnersView:
+    """`sm status --runners`: GitHub reads only; one read-only call per host; finished runs cached in the state directory. No lock."""
+    view = runners.collect(w.gh, w.repo, w.now(), Path(w.state_dir) / "status-runner-jobs.json")
+    if hosts:
+        where = w.settings.get("status_runner_hosts") or {}
+        view.hosts = [runners.read_host(w.sh, name, where.get(name) or name) for name in hosts]
+        view.host = view.hosts[0]
+    view.markdown = md
+    return view
 
 
 def collect_stats(w: probes.World, repo: str | None = None) -> prstats.PrStats:
@@ -319,7 +331,13 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "ready, needs work and held, with URL and reason; beads opened and closed, open by priority and kind, the oldest open\n"
     "P0/P1; per repository (status_stats_repos, else status_pr_repos; bead repo labels via status_bead_repos); and 14 days\n"
     "of merges and closed beads. Two GitHub searches, the open PRs and one tracker read at once; reused for\n"
-    "status_activity_cache_seconds (default 60)."))
+    "status_activity_cache_seconds (default 60).\n"
+    "--runners [--host NAME]...: the Core repository's self-hosted runners (online or offline, busy or idle) and its variable\n"
+    "SELF_HOSTED_MAC; the jobs running now on the shared label heinzel-mac; the macOS jobs of the last 24 h, self-hosted and\n"
+    "hosted, with duration, wait and runner; the hosted macOS queue; over 7 days the waits for a runner and the median macOS\n"
+    "run, self-hosted against hosted. GitHub reads only; finished runs are kept in the state directory. Each --host NAME\n"
+    "(up to 4; `localhost` is this Mac) adds a VM host over one read-only SSH call: VMs, free disk, supervisor, ledger tail.\n"
+    "`--format json` is a stable contract: docs/status-runners.md."))
 def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the handoff document."),
            check: bool = typer.Option(False, "--check", help="Exit 1 when a pull request has no owner."),
            stale: bool = typer.Option(False, "--stale", help="Only the pull requests unchanged for more than six hours."),
@@ -330,8 +348,18 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            since: str = typer.Option("2h", "--since", metavar="TIME", help="With --owner: releases since 2h, 90m, 1d or an ISO time with its zone."),
            stats: bool = typer.Option(False, "--stats", help="Pull request statistics: open PRs by age, CI, merge state, queue and reason; merges and closes of 24h and 7d."),
            repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME)."),
-           show_activity: bool = typer.Option(False, "--activity", help="Pull requests and beads moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached.")
-           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity:
+           show_activity: bool = typer.Option(False, "--activity", help="Pull requests and beads moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached."),
+           runners_view: bool = typer.Option(False, "--runners", help="The self-hosted runners and their jobs: online, busy, running now, last 24 h, waits, 7-day speed against hosted."),
+           host: list[str] | None = typer.Option(None, "--host", metavar="NAME", help="With --runners: also the VM host NAME over SSH (VMs, disk, supervisor, ledger); repeat for each host, up to 4.")
+           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView:
+    if host and not runners_view:
+        raise Refuse("--host goes with --runners", "sm status --runners --host NAME", code=2)
+    if runners_view:
+        if prs or owner_update or write or check or stale or stats or repo or show_activity:
+            raise Refuse("--runners is a view of its own; only --host and --md go with it", "sm status --runners", code=2)
+        if host and len(host) > runners.MAX_HOSTS:
+            raise Refuse(f"--host at most {runners.MAX_HOSTS} times", "sm status --runners --host NAME", code=2)
+        return collect_runners(world(), host, md)
     if show_activity:
         if prs or owner_update or write or md or check or stale or stats or repo:
             raise Refuse("--activity is a view of its own; nothing goes with it", "sm status --activity", code=2)
