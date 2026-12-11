@@ -280,3 +280,48 @@ def test_forget_run_refuses_a_version_that_is_not_on_pypi_or_has_no_run(rel):
         rel.release_plugin("google", 3600, forget_run=True)
     with pytest.raises(SystemExit):
         rel.main(["--plugin", "google", "--forget-run", "--redispatch"])
+
+
+def log_replies(rel, monkeypatch, replies):
+    """Make the publish job log answer with REPLIES in turn (the last one repeats); returns the list of log reads."""
+    reads, base = [], rel.fake
+
+    def gh(*a):
+        if a[:2] == ("run", "view"):
+            reads.append(a)
+            return replies[min(len(reads), len(replies)) - 1]
+        return base(*a)
+
+    monkeypatch.setattr(rel.hzlib, "gh", gh)
+    return reads
+
+
+def test_a_log_served_at_once_is_read_once(rel, monkeypatch):
+    rel.fake.run(GOOGLE, "completed", "success", "heinzel-google/v0.9.4")
+    reads = log_replies(rel, monkeypatch, [(0, "x RELEASE_TAG: heinzel-google/v0.9.4\n")])
+    assert rel.plugin_run_tag(GOOGLE) == "heinzel-google/v0.9.4"
+    assert len(reads) == 1
+
+
+def test_a_log_served_on_the_third_try_is_read(rel, monkeypatch):
+    rel.fake.run(GOOGLE, "completed", "success", "heinzel-google/v0.9.4")
+    reads = log_replies(rel, monkeypatch, [(1, "log not found"), (0, ""), (0, "x RELEASE_TAG: heinzel-google/v0.9.4\n")])
+    start = rel.clock.now
+    assert rel.plugin_run_tag(GOOGLE) == "heinzel-google/v0.9.4"
+    assert len(reads) == 3 and 0 < rel.clock.now - start <= 60
+
+
+def test_a_log_never_served_stops_after_a_bounded_wait(rel, monkeypatch):
+    rel.fake.run(GOOGLE, "completed", "success", "heinzel-google/v0.9.4")
+    reads = log_replies(rel, monkeypatch, [(1, "log not found")])
+    start = rel.clock.now
+    assert rel.plugin_run_tag(GOOGLE) is None
+    assert len(reads) == rel.LOG_TRIES and rel.clock.now - start <= 60
+
+
+def test_any_other_error_or_a_log_without_the_tag_is_not_retried(rel, monkeypatch):
+    rel.fake.run(GOOGLE, "completed", "success", "heinzel-google/v0.9.4")
+    reads = log_replies(rel, monkeypatch, [(1, "HTTP 403: forbidden")])
+    assert rel.plugin_run_tag(GOOGLE) is None and len(reads) == 1
+    reads = log_replies(rel, monkeypatch, [(0, "some log without the tag\n")])
+    assert rel.plugin_run_tag(GOOGLE) is None and len(reads) == 1
