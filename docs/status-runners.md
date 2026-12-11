@@ -1,0 +1,76 @@
+# `sm status --runners`: the JSON contract
+
+`sm status --runners` shows the Core repository's self-hosted runners and their jobs; the heinzel-sm plugin's Runners
+tab reads it. Every VM host registers the shared label `heinzel-mac` (Core's `runs-on` asks for it) plus a host label
+such as `mini-pro`; runner names are `ghr-HOST-SLOT-YYYYmmdd-HHMMSS`, so each runner and job names its `host`. Each
+`--host NAME` (up to 4) adds one VM host over one read-only call of the supervisor's
+`~/Library/Application Support/gh-vm-runner/bin/runner-status --host-json` plus `df` (over `ssh -o BatchMode=yes`; the
+setting `status_runner_hosts` maps NAME to its SSH destination, or to `localhost` for this Mac). `--md` renders Markdown
+tables.
+
+```sh
+uvx --from steuermaschine --with steuermaschine-heinzel sm status --runners
+uvx --from steuermaschine --with steuermaschine-heinzel sm --format json status --runners --host mini-pro --host localhost
+```
+
+It changes nothing on GitHub or a host. The jobs of a finished run never change, so they are kept in the state
+directory (`status-runner-jobs.json`); a later call reads only new and unfinished runs. The first call reads about one
+GitHub API call per run of the last 7 days.
+
+`--format json` is a stable contract that other tools read. Field names never change; new fields may be added.
+Times are ISO 8601 UTC, durations are minutes. `host` and `hosts` are present only with `--host`. `unread` names what
+GitHub did not answer (listing runners and reading variables need admin rights on the repository); the other fields
+are partial then. A macOS job is self-hosted when it asked for `heinzel-mac` or a host label, hosted when it asked for a
+`macos-*` image.
+
+| Field | Meaning |
+| --- | --- |
+| `runners[]` | every self-hosted runner: `name`, `labels`, `status` (`online` or `offline`), `busy`, `host` (from the name, else empty) |
+| `self_hosted_mac` | the repository variable `SELF_HOSTED_MAC` (null when not read) |
+| `jobs_now[]` | self-hosted jobs running now: `run`, `job`, `repo`, `label`, `started`, `workflow`, `branch`, `pr` (or null), `actor`, `elapsed_minutes`, `runner`, `host` |
+| `jobs_24h` | `total`, `succeeded`, `failed`, `cancelled` count the self-hosted jobs finished in the last 24 h; `jobs[]` lists them and the hosted macOS ones, newest first: `job`, `repo`, `label`, `conclusion`, `started`, `minutes`, `wait_minutes` (created to started), `runner`, `hosted`, `run`, `workflow`, `branch`, `host` |
+| `hosted_macos` | hosted macOS: `queued` now, `wait_minutes_median` and `wait_minutes_max` over 24 h (null without a job) |
+| `waits` | `hosted` and `self_hosted`, macOS jobs started in 7 days: `median_minutes`, `p90_minutes`, `jobs` |
+| `speed_7d` | `hosted` and `self_hosted`: `wait_median_minutes`, `run_median_minutes` and `runs` over the green jobs whose name also ran green on the other side (like against like) |
+| `hosts[]` | with `--host`: one object per host, in the order given |
+| `host` | with `--host`: the first of `hosts` (kept for readers of the first contract): `name`, `vms[]` (`name`, `age_minutes`, `job`), `disk_gb` (free on the system volume), `vm_disk_gb` (used by VMs and images), `supervisor` (`up`, `down`, or empty when not read), `ledger_tail[]` (the last ledger lines as written), `error` (why the host was not read, else empty) |
+| `unread[]` | what could not be read |
+
+```json
+{
+  "runners": [
+    {"name": "ghr-mini-pro-1-20261209-231500", "labels": ["self-hosted", "macOS", "ARM64", "heinzel-mac", "mini-pro"], "status": "online", "busy": true,
+     "host": "mini-pro"}
+  ],
+  "self_hosted_mac": "on",
+  "jobs_now": [
+    {"run": 48390000001, "job": "macOS smoke", "repo": "OWNER/heinzel", "label": "heinzel-mac", "started": "2026-12-09T22:16:02Z",
+     "workflow": "CI", "branch": "feat/example", "pr": 1150, "actor": "OWNER", "elapsed_minutes": 4.2,
+     "runner": "ghr-mini-pro-1-20261209-231500", "host": "mini-pro"}
+  ],
+  "jobs_24h": {
+    "total": 1, "succeeded": 0, "failed": 1, "cancelled": 0,
+    "jobs": [
+      {"job": "macOS-specific tests", "repo": "OWNER/heinzel", "label": "heinzel-mac", "conclusion": "failure",
+       "started": "2026-12-09T21:40:11Z", "minutes": 12.5, "wait_minutes": 0.3, "runner": "ghr-mini-1-20261209-213900", "hosted": false,
+       "run": 48380000002, "workflow": "CI", "branch": "main", "host": "mini"}
+    ]
+  },
+  "hosted_macos": {"queued": 0, "wait_minutes_median": 1.4, "wait_minutes_max": 9.0},
+  "waits": {"hosted": {"median_minutes": 6.5, "p90_minutes": 17.0, "jobs": 64},
+            "self_hosted": {"median_minutes": 0.3, "p90_minutes": 1.2, "jobs": 212}},
+  "speed_7d": {"hosted": {"wait_median_minutes": 6.5, "run_median_minutes": 24.0, "runs": 31},
+               "self_hosted": {"wait_median_minutes": 0.3, "run_median_minutes": 11.0, "runs": 148}},
+  "host": {
+    "name": "mini-pro",
+    "vms": [{"name": "ghr-mini-pro-1-20261209-231500", "age_minutes": 6, "job": "CI / macos-smoke  pull_request feat/example  by OWNER  run 48390000001"}],
+    "disk_gb": 212.0, "vm_disk_gb": 61.2, "supervisor": "up",
+    "ledger_tail": [{"time": "2026-12-09T21:52:40Z", "vm": "ghr-mini-pro-2-20261209-213900", "run_id": "48380000002", "result": "failure", "duration_s": 750}],
+    "error": ""
+  },
+  "unread": []
+}
+```
+
+A missing option exits 2; in JSON format the error is `{"code": 2, "error": "No such option: --runners", ...}`, so a
+reader can tell an `sm` older than this view from a failure.
