@@ -1,0 +1,325 @@
+{
+ "listed_until": 1796904000.0,
+ "runs": {
+  "9100000001": {
+   "run": {
+    "id": 9100000001,
+    "name": "CI",
+    "head_branch": "fix/a",
+    "created_at": "2026-12-10T06:00:00Z",
+    "status": "completed",
+    "pr": 2001,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T06:01:00Z",
+     "started_at": "2026-12-10T06:01:00Z",
+     "completed_at": "2026-12-10T06:30:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T06:01:00Z",
+     "started_at": "2026-12-10T06:01:00Z",
+     "completed_at": "2026-12-10T06:30:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": true
+  },
+  "9100000002": {
+   "run": {
+    "id": 9100000002,
+    "name": "CI",
+    "head_branch": "fix/b",
+    "created_at": "2026-12-10T06:05:00Z",
+    "status": "completed",
+    "pr": 2002,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T06:06:00Z",
+     "started_at": "2026-12-10T06:06:00Z",
+     "completed_at": "2026-12-10T06:45:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T06:06:00Z",
+     "started_at": "2026-12-10T06:06:00Z",
+     "completed_at": "2026-12-10T06:45:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": true
+  },
+  "9100000003": {
+   "run": {
+    "id": 9100000003,
+    "name": "CI",
+    "head_branch": "fix/c",
+    "created_at": "2026-12-10T09:00:00Z",
+    "status": "completed",
+    "pr": 2003,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T09:01:00Z",
+     "started_at": "2026-12-10T09:01:00Z",
+     "completed_at": "2026-12-10T09:50:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T09:01:00Z",
+     "started_at": "2026-12-10T09:01:00Z",
+     "completed_at": "2026-12-10T09:50:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": true
+  },
+  "9100000004": {
+   "run": {
+    "id": 9100000004,
+    "name": "CI",
+    "head_branch": "main",
+    "created_at": "2026-12-10T07:00:00Z",
+    "status": "completed",
+    "pr": null,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T07:01:00Z",
+     "started_at": "2026-12-10T07:01:00Z",
+     "completed_at": "2026-12-10T07:20:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T07:01:00Z",
+     "started_at": "2026-12-10T07:01:00Z",
+     "completed_at": "2026-12-10T07:20:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": true
+  },
+  "9100000005": {
+   "run": {
+    "id": 9100000005,
+    "name": "CI",
+    "head_branch": "main",
+    "created_at": "2026-12-10T10:00:00Z",
+    "status": "completed",
+    "pr": null,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T10:01:00Z",
+     "started_at": "2026-12-10T10:01:00Z",
+     "completed_at": "2026-12-10T10:30:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T10:01:00Z",
+     "started_at": "2026-12-10T10:01:00Z",
+     "completed_at": "2026-12-10T10:30:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": true
+  },
+  "9100000006": {
+   "run": {
+    "id": 9100000006,
+    "name": "CI",
+    "head_branch": "main",
+    "created_at": "2026-12-02T12:00:00Z",
+    "status": "completed",
+    "pr": null,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-02T12:01:00Z",
+     "started_at": "2026-12-02T12:01:00Z",
+     "completed_at": "2026-12-02T20:20:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-02T12:01:00Z",
+     "started_at": "2026-12-02T12:01:00Z",
+     "completed_at": "2026-12-02T20:20:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": true
+  },
+  "9100000007": {
+   "run": {
+    "id": 9100000007,
+    "name": "CI",
+    "head_branch": "fix/d",
+    "created_at": "2026-12-10T11:00:00Z",
+    "status": "in_progress",
+    "pr": 2004,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T11:01:00Z",
+     "started_at": "2026-12-10T11:01:00Z",
+     "completed_at": "2026-12-10T11:15:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "success",
+     "created_at": "2026-12-10T11:01:00Z",
+     "started_at": "2026-12-10T11:01:00Z",
+     "completed_at": "2026-12-10T11:15:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": false
+  },
+  "9100000008": {
+   "run": {
+    "id": 9100000008,
+    "name": "CI",
+    "head_branch": "fix/e",
+    "created_at": "2026-12-10T08:00:00Z",
+    "status": "completed",
+    "pr": 2005,
+    "actor": "example-bot"
+   },
+   "jobs": [
+    {
+     "name": "macOS lane 0",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "skipped",
+     "created_at": "2026-12-10T08:01:00Z",
+     "started_at": "2026-12-10T08:01:00Z",
+     "completed_at": "2026-12-10T08:02:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    },
+    {
+     "name": "macOS lane 1",
+     "labels": [
+      "self-hosted",
+      "heinzel-mac-ci"
+     ],
+     "status": "completed",
+     "conclusion": "skipped",
+     "created_at": "2026-12-10T08:01:00Z",
+     "started_at": "2026-12-10T08:01:00Z",
+     "completed_at": "2026-12-10T08:02:00Z",
+     "runner_name": "ghr-mini-1-20261210-080000"
+    }
+   ],
+   "done": true
+  }
+ }
+}
