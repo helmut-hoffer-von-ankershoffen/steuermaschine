@@ -49,7 +49,7 @@ Not here, because it is history, a cache or per Mac: queue.log and the journals,
 
 class StateMove(Model):
     action: str  # export | import
-    changed: list[str] = Field([], description="Files written (export: into the branch; import: into the state directory).")
+    changed: list[str] = Field(default=[], description="Files written (export: into the branch; import: into the state directory).")
     removed: list[str] = []
     commit: str = ""
     pushed: bool = False
@@ -193,7 +193,7 @@ def import_() -> StateMove:
 
 @native("daemon export-state", writes=True, help=H(
     "Copy the driver's state into git: the orphan branch driver-state of the management repository, committed and pushed.",
-    "Use on the driver after its loops (the daemon does it each tick), and once by hand before a move.",
+    "Use after the driver's writing loops, and once by hand on the old driver before a move.",
     "writes a worktree of driver-state under the state directory, commits and pushes it when anything changed; refuses "
     "when origin's branch moved (another Mac wrote it).",
     "sm daemon export-state", "sm daemon import-state",
@@ -207,9 +207,9 @@ def export_state(local: bool = typer.Option(False, "--local", help="Commit in th
 
 @native("daemon import-state", writes=True, help=H(
     "Take the driver's state from git: mirror the branch driver-state into this Mac's state directory and notes.",
-    "Use on a Mac that becomes the driver, before its first writing loop.",
+    "Use before the first writing loop of a Mac that becomes the driver.",
     "replaces this Mac's queue state, release records, holds, merge freeze, alarm state and iOS record with the branch's; "
     "adds the branch's notes to research/log (a note of the same day written here is kept, the branch's beside it).",
-    "sm daemon import-state", "sm daemon tick"))
+    "sm daemon import-state", "sm daemon queue"))
 def import_state() -> StateMove:
     return import_()
