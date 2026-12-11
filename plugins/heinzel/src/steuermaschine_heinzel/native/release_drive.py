@@ -57,6 +57,9 @@ def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str) -> No
 
 
 def release_drive(**options: Any) -> ReleaseRun:
+    from . import driver
+
+    driver.require("sm release drive")
     version = str(options.get("version") or "")
     if not options.get("absorb"):  # --absorb names a finished release by its version: the runner checks it
         w = world()

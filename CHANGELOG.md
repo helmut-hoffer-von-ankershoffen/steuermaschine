@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- One driver at a time: `driver` in the management checkout's `config/hosts.toml`. `sm daemon tick` / `sm daemon install` (one
+  launchd job per Mac) follow sm releases, pull the checkout and run the writing loops only on the driver; the queue loop, the
+  release follower and `sm release drive` refuse elsewhere with "driver is NAME". Bare `sm` and `sm status` show `THIS MAC`
+  (JSON `this_host`). Read-only `sm` works without `core_repo_dir` (main, branches and history from the GitHub API); an
+  unreadable Core fact in `sm status` is an UNKNOWN line, not a traceback.
 - `sm queue add PR --expected-head SHA --override main-red --reason TEXT`: one green Core PR at its pinned head is armed
   while main's latest run is red for an unrelated reason. Its own required checks and the merge rule still hold, a ready
   `--fixes-main` PR goes first, release PRs and the publication path are refused, and the audit entry records main's

@@ -28,7 +28,7 @@ from steuermaschine.native import Group, call, native, runtime
 from steuermaschine.plugins import old_variable
 
 from .. import environment
-from . import queue_hold
+from . import driver, queue_hold
 from .journal_view import mirrored
 from .queue_lib import auto_arm, edge, main_plan, overrides
 
@@ -489,6 +489,13 @@ def daemon_queue(
 ) -> QueueTick | None:
     if interval < 0:
         raise Refuse("--interval must be non-negative", "sm daemon queue --help", code=2)
+    found = driver.current()
+    if not found.drives:  # another Mac drives: no tick here, said once per driver
+        if _LOOP.get("not_driver") == found.driver:
+            return None
+        _LOOP["not_driver"] = found.driver
+        return QueueTick(ran=False, held=found.refusal("the merge queue loop"))
+    _LOOP.pop("not_driver", None)
     first = "module" not in _LOOP
     if first:
         module = _queue()

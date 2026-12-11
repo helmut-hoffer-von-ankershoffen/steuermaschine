@@ -99,7 +99,9 @@ def core_of(w: World) -> str:
 
 
 def probe_main(w: World) -> dict[str, Any]:
-    out = w.sh(["git", "-C", core_of(w), "ls-remote", "origin", "refs/heads/main"], timeout=10)
+    # no Core checkout on this Mac (read-only use): the GitHub API names main's head
+    cmd = ["git", "-C", core_of(w), "ls-remote", "origin", "refs/heads/main"] if w.core else ["gh", "api", f"repos/{w.repo}/commits/main", "--jq", ".sha"]
+    out = w.sh(cmd, timeout=15)
     sha = out.split()[0] if out.split() else ""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise RuntimeError("git ls-remote returned no main")
@@ -107,6 +109,9 @@ def probe_main(w: World) -> dict[str, Any]:
 
 
 def probe_remote_heads(w: World) -> dict[str, Any]:
+    if not w.core:
+        out = w.sh(["gh", "api", "--paginate", f"repos/{w.repo}/branches?per_page=100", "--jq", r'.[] | .name + " " + .commit.sha'], timeout=30)
+        return {name: sha for name, sha in (line.split() for line in out.splitlines() if len(line.split()) == 2)}
     out = w.sh(["git", "-C", core_of(w), "ls-remote", "--heads", "origin"], timeout=10)
     return {ref.removeprefix("refs/heads/"): sha for sha, ref in (line.split("\t") for line in out.splitlines() if "\t" in line)}
 
@@ -155,6 +160,8 @@ def probe_slots(w: World) -> dict[str, Any]:
 def probe_since_tag(w: World, main_sha: str, latest: str) -> dict[str, Any]:
     if not (main_sha and latest):
         raise RuntimeError("needs main and the latest release")
+    if not w.core:
+        return {"count": int(w.sh(["gh", "api", f"repos/{w.repo}/compare/v{latest}...{main_sha}", "--jq", ".ahead_by"], timeout=15).strip())}
     return {"count": int(w.sh(["git", "-C", core_of(w), "rev-list", "--count", f"v{latest}..{main_sha}"], timeout=8).strip())}
 
 

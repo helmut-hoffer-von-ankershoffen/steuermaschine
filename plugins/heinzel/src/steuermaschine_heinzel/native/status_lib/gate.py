@@ -77,7 +77,11 @@ def gate_row(sonar: Sonar, fetch: Fetch, gh: Gh, owner: str, repo: str) -> dict[
     """One repository: the words, what is required, and the marks. `sonar` is the core provider for its project."""
     sonar_ok, sonar_words = sonar_state(sonar)
     coverage_ok, coverage_words = coverage_state(fetch, f"{owner}/{repo}")
-    legacy_checks = core_facts.api_checks()
+    try:
+        legacy_checks = core_facts.api_checks()
+        policy_unread = ""
+    except ValueError as exc:  # an unreadable fact is an UNKNOWN line with its cause, never a traceback
+        legacy_checks, policy_unread = (), str(exc)
     data, unread = ruleset(gh, f"{owner}/{repo}")
     names = [c["context"] for c in required_in(data)] if data else []
     marks = [] if sonar_ok else ["NOT A"]
@@ -87,7 +91,7 @@ def gate_row(sonar: Sonar, fetch: Fetch, gh: Gh, owner: str, repo: str) -> dict[
     required = [c for c in legacy_checks if c in names] if legacy_checks else names
     return {"repo": repo, "sonar": sonar_words, "coverage": coverage_words,
             "required": required, "not_yet": [c for c in legacy_checks if c not in names], "marks": marks, "note": "",
-            "unknown": f"ruleset of {repo}: {unread}" if unread else ""}
+            "unknown": f"ruleset of {repo}: {unread}" if unread else f"Core release policy: {policy_unread}" if policy_unread else ""}
 
 
 def gate_line(row: dict[str, Any]) -> str:
