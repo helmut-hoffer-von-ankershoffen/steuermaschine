@@ -164,13 +164,34 @@ jobs:
       # PyYAML (a commitizen dependency, unused by the tests) has no wheel for 3.15 yet: skip it instead of building.
       - run: uv sync --all-packages --locked --no-build --no-install-package pyyaml
       - name: Tests (this shard, measured)
+        # Whole files, balanced by test count (largest first), the same split on every shard.
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          SM_TEST_SHARD: ${{ matrix.shard }}/4
+          SHARD: ${{ matrix.shard }}
+          SHARDS: "4"
           COVERAGE_FILE: ${{ github.workspace }}/.coverage.shard${{ matrix.shard }}
         run: |
           test "$(git rev-parse HEAD)" = "$PR_HEAD"
-          env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto --cov --cov-report= --cov-fail-under=0
+          env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest --collect-only -q -p no:cacheprovider > collected.txt
+          python3 - > shard-files.txt <<'PY'
+          import os, re
+          counts = {}
+          for line in open("collected.txt"):
+              m = re.match(r"^(\S+\.py): (\d+)$", line.strip())
+              if m:
+                  counts[m[1]] = int(m[2])
+          total, index = int(os.environ["SHARDS"]), int(os.environ["SHARD"])
+          load = [0] * total
+          mine = []
+          for path, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+              target = load.index(min(load))
+              load[target] += n
+              if target == index - 1:
+                  mine.append(path)
+          print("\n".join(mine))
+          PY
+          test -s shard-files.txt
+          xargs env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto --cov --cov-report= --cov-fail-under=0 < shard-files.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.shard }}

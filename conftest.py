@@ -129,23 +129,3 @@ def _sandbox_home(tmp_path_factory, monkeypatch):
     for name in ("VITEST_MAX_WORKERS", "VITEST_MAX_THREADS", "VITEST_MAX_FORKS", "PYTEST_XDIST_AUTO_NUM_WORKERS"):
         monkeypatch.delenv(name, raising=False)
     yield home
-
-
-def pytest_collection_modifyitems(config, items):
-    """SM_TEST_SHARD=i/n runs shard i of n: whole files, balanced by test count (largest first), the same on every shard."""
-    spec = os.environ.get("SM_TEST_SHARD")
-    if not spec:
-        return
-    index, total = (int(x) for x in spec.split("/"))
-    counts: dict[str, int] = {}
-    for item in items:
-        counts[str(item.path)] = counts.get(str(item.path), 0) + 1
-    load = [0] * total
-    owner: dict[str, int] = {}
-    for path, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
-        target = load.index(min(load))
-        owner[path] = target
-        load[target] += n
-    keep = [i for i in items if owner[str(i.path)] == index - 1]
-    config.hook.pytest_deselected(items=[i for i in items if owner[str(i.path)] != index - 1])
-    items[:] = keep
