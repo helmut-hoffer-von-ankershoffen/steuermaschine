@@ -3,7 +3,7 @@
 From the GitHub API: the repository's self-hosted runners; the repository variable SELF_HOSTED_MAC; the jobs running now
 on the shared label `heinzel-mac` (every VM host registers it, plus a host label such as `mini-pro`); the macOS jobs of
 the last 24 hours, self-hosted and hosted, with duration, wait and runner; the hosted macOS queue now; and over 7 days
-the waits for a runner and the median macOS part of a workflow run, self-hosted against hosted. Each `--host NAME`
+the waits for a runner and, for the green jobs whose name ran on both sides, the median duration and wait. Each `--host NAME`
 adds one VM host over one read-only call of the supervisor's `runner-status --host-json` (over SSH; `localhost` runs it
 on this machine): VMs, free disk, supervisor state and the tail of its job ledger.
 
@@ -111,8 +111,8 @@ class Waits(Model):
 
 class Speed(Model):
     wait_median_minutes: float | None = None
-    run_median_minutes: float | None = None  # the macOS part of a green workflow run: first start to last end
-    runs: int = 0
+    run_median_minutes: float | None = None  # a green job whose name also ran green on the other side: like against like
+    runs: int = 0  # those green jobs
 
 
 class Speed7d(Model):
@@ -188,7 +188,7 @@ class RunnersView(Model):
         wait = "no hosted macOS job started" if h.wait_minutes_median is None else f"median {h.wait_minutes_median:.1f}m, max {h.wait_minutes_max:.1f}m"
         out.append(f"Hosted macOS now: {h.queued} queued; queue wait over 24 h: {wait}")
         out.extend(f"Wait for a runner, 7 days, {side}: {_wait(w)}" for side, w in (("self-hosted", self.waits.self_hosted), ("hosted", self.waits.hosted)))
-        out.extend(f"macOS run, 7 days, {side}: {_speed(s)}" for side, s in (("self-hosted", self.speed_7d.self_hosted), ("hosted", self.speed_7d.hosted)))
+        out.extend(f"Same jobs, 7 days, {side}: {_speed(s)}" for side, s in (("self-hosted", self.speed_7d.self_hosted), ("hosted", self.speed_7d.hosted)))
         for host in self.hosts or ([self.host] if self.host else []):
             if host.error:
                 out.append(f"Host {host.name}: not read: {host.error}")
@@ -208,7 +208,7 @@ def _wait(w: Wait) -> str:
 def _speed(s: Speed) -> str:
     run = "-" if s.run_median_minutes is None else f"{s.run_median_minutes:.1f}m"
     wait = "-" if s.wait_median_minutes is None else f"{s.wait_median_minutes:.1f}m"
-    return f"median run {run}, median wait {wait} over {s.runs} runs"
+    return f"median run {run}, median wait {wait} over {s.runs} green jobs"
 
 
 def iso(seconds: float) -> str:
@@ -370,10 +370,9 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None) -> Runner
     runs = read_runs(gh, repo, now, cache, unread)
     day: list[JobDone] = []
     waits: dict[bool, list[float]] = {True: [], False: []}
-    spans: dict[bool, list[float]] = {True: [], False: []}
+    green: list[tuple[str, bool, float, float | None]] = []  # name, hosted, minutes, wait of a green job of 7 days
     queue_waits: list[float] = []
     for run, jobs in runs:
-        sides: dict[bool, list[dict[str, Any]]] = {True: [], False: []}
         for job in jobs:
             label = label_of(job)
             hosted = is_hosted(label)
@@ -395,17 +394,13 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None) -> Runner
                     queue_waits.append(wait)
             if status != "completed":
                 continue
-            sides[hosted].append(job)
+            if job.get("conclusion") == "success":
+                green.append((str(job.get("name") or ""), hosted, minutes(started, job.get("completed_at")), wait))
             if s >= now - DAY:
                 day.append(JobDone(job=str(job.get("name") or ""), repo=repo, label=label, conclusion=str(job.get("conclusion") or ""),
                                    started=str(started), minutes=minutes(started, job.get("completed_at")), wait_minutes=wait,
                                    runner=str(job.get("runner_name") or ""), hosted=hosted, run=int(run["id"]),
                                    workflow=str(run.get("name") or ""), branch=str(run.get("head_branch") or ""), host=host_of(job.get("runner_name"))))
-        for hosted, part in sides.items():
-            if part and run.get("status") == "completed" and all(j.get("conclusion") == "success" for j in part):
-                first = min(epoch(j.get("started_at")) or now for j in part)
-                last = max(epoch(j.get("completed_at")) or first for j in part)
-                spans[hosted].append((last - first) / 60)
     view.jobs_now.sort(key=lambda j: j.started)
     done = sorted(day, key=lambda j: j.started, reverse=True)
     own = [j for j in done if not j.hosted]
@@ -414,11 +409,15 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None) -> Runner
     if queue_waits:
         view.hosted_macos.wait_minutes_median = round(statistics.median(queue_waits), 1)
         view.hosted_macos.wait_minutes_max = round(max(queue_waits), 1)
+    both = {name for name, hosted, _, _ in green if hosted} & {name for name, hosted, _, _ in green if not hosted}
     for hosted, side in ((True, "hosted"), (False, "self_hosted")):
-        w, r = waits[hosted], spans[hosted]
-        median = round(statistics.median(w), 1) if w else None
-        setattr(view.waits, side, Wait(median_minutes=median, p90_minutes=round(p90(w), 1) if w else None, jobs=len(w)))
-        setattr(view.speed_7d, side, Speed(wait_median_minutes=median, run_median_minutes=round(statistics.median(r), 1) if r else None, runs=len(r)))
+        w = waits[hosted]
+        setattr(view.waits, side, Wait(median_minutes=round(statistics.median(w), 1) if w else None, p90_minutes=round(p90(w), 1) if w else None,
+                                       jobs=len(w)))
+        same = [(m, wait) for name, h, m, wait in green if h == hosted and name in both]
+        ran, waited = [m for m, _ in same], [wait for _, wait in same if wait is not None]
+        setattr(view.speed_7d, side, Speed(wait_median_minutes=round(statistics.median(waited), 1) if waited else None,
+                                           run_median_minutes=round(statistics.median(ran), 1) if ran else None, runs=len(same)))
     return view
 
 

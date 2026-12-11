@@ -38,7 +38,7 @@ RUNS = {"workflow_runs": [
 JOBS = {
     1: {"jobs": [job("macOS smoke", ROUTED, runner="ghr-mini-pro-2-20261112-111000"),
                  job("macOS-specific tests", ROUTED, conclusion="failure", started=30 * M, completed=10 * M, runner=MINI_VM),
-                 job("Test (ubuntu-24.04)", ["ubuntu-24.04"]), job("Notifier", ["macos-latest"], created=40 * M, started=34 * M)]},
+                 job("Test (ubuntu-24.04)", ["ubuntu-24.04"]), job("macOS smoke", ["macos-latest"], created=40 * M, started=34 * M)]},
     2: {"jobs": [job("Unit tests (macos-latest, 3.15)", ROUTED, status="in_progress", started=5 * M, runner=PRO_VM),
                  job("Quarantine (macos-latest)", ["macos-latest"], status="queued", started=None),
                  job("Electron", ["macos-latest"], created=9 * M, started=7 * M, conclusion="cancelled")]},
@@ -88,15 +88,15 @@ def test_json_is_the_documented_contract(tmp_path):
     assert [(j["job"], j["conclusion"], j["label"], j["hosted"], j["wait_minutes"], j["runner"]) for j in day["jobs"]] == [
         ("Electron", "cancelled", "macos-latest", True, 2.0, ""),
         ("macOS-specific tests", "failure", SHARED, False, 10.0, MINI_VM),
-        ("Notifier", "success", "macos-latest", True, 6.0, ""),
+        ("macOS smoke", "success", "macos-latest", True, 6.0, ""),
         ("macOS smoke", "success", SHARED, False, 2.0, "ghr-mini-pro-2-20261112-111000")]
     assert day["jobs"][1]["minutes"] == 20.0 and day["jobs"][1]["host"] == "mini"
     assert data["hosted_macos"] == {"queued": 1, "wait_minutes_median": 4.0, "wait_minutes_max": 6.0}
     assert data["waits"] == {"hosted": {"median_minutes": 4.0, "p90_minutes": 6.0, "jobs": 2},
                              "self_hosted": {"median_minutes": 6.0, "p90_minutes": 35.0, "jobs": 4}}
-    # run 1's self-hosted part failed, so only run 3 (60 min) counts; run 1's hosted part took 34 -> 20 min ago
-    assert data["speed_7d"] == {"hosted": {"wait_median_minutes": 4.0, "run_median_minutes": 14.0, "runs": 1},
-                                "self_hosted": {"wait_median_minutes": 6.0, "run_median_minutes": 60.0, "runs": 1}}
+    # like against like: only "macOS smoke" ran green on both sides (self-hosted 18 and 60 min, hosted 14 min)
+    assert data["speed_7d"] == {"hosted": {"wait_median_minutes": 6.0, "run_median_minutes": 14.0, "runs": 1},
+                                "self_hosted": {"wait_median_minutes": 1.5, "run_median_minutes": 39.0, "runs": 2}}
     assert data["unread"] == []
     assert fake.writes() == []
     assert not any(c[0] in ("ssh", "/bin/sh") for c in fake.calls)
@@ -145,7 +145,7 @@ def test_text_and_markdown_views(tmp_path):
     assert f"Last 24 h on {SHARED}: 2 jobs, 1 succeeded, 1 failed, 0 cancelled" in text
     assert "Hosted macOS now: 1 queued; queue wait over 24 h: median 4.0m, max 6.0m" in text
     assert "Wait for a runner, 7 days, self-hosted: median 6.0m, p90 35.0m over 4 jobs" in text
-    assert "macOS run, 7 days, hosted: median run 14.0m, median wait 4.0m over 1 runs" in text
+    assert "Same jobs, 7 days, hosted: median run 14.0m, median wait 6.0m over 1 green jobs" in text
     assert "Host mini-pro: supervisor up, free disk 170.0 GB" in text
     md, _ = run(tmp_path, "status", "--runners", "--md")
     assert f"### Running now on {SHARED}" in md.stdout and "| 2 | mini-pro | CI macOS main |" in md.stdout

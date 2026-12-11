@@ -334,8 +334,8 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "status_activity_cache_seconds (default 60).\n"
     "--runners [--host NAME]...: the Core repository's self-hosted runners (online or offline, busy or idle) and its variable\n"
     "SELF_HOSTED_MAC; the jobs running now on the shared label heinzel-mac; the macOS jobs of the last 24 h, self-hosted and\n"
-    "hosted, with duration, wait and runner; the hosted macOS queue; over 7 days the waits for a runner and the median macOS\n"
-    "run, self-hosted against hosted. GitHub reads only; finished runs are kept in the state directory. Each --host NAME\n"
+    "hosted, with duration, wait and runner; the hosted macOS queue; over 7 days the waits for a runner and, for green jobs\n"
+    "whose name ran on both sides, the median duration and wait, self-hosted against hosted. GitHub reads only; finished runs are kept in the state directory. Each --host NAME\n"
     "(up to 4; `localhost` is this Mac) adds a VM host over one read-only SSH call: VMs, free disk, supervisor, ledger tail.\n"
     "`--format json` is a stable contract: docs/status-runners.md."))
 def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the handoff document."),

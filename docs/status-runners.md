@@ -31,7 +31,7 @@ are partial then. A macOS job is self-hosted when it asked for `heinzel-mac` or 
 | `jobs_24h` | `total`, `succeeded`, `failed`, `cancelled` count the self-hosted jobs finished in the last 24 h; `jobs[]` lists them and the hosted macOS ones, newest first: `job`, `repo`, `label`, `conclusion`, `started`, `minutes`, `wait_minutes` (created to started), `runner`, `hosted`, `run`, `workflow`, `branch`, `host` |
 | `hosted_macos` | hosted macOS: `queued` now, `wait_minutes_median` and `wait_minutes_max` over 24 h (null without a job) |
 | `waits` | `hosted` and `self_hosted`, macOS jobs started in 7 days: `median_minutes`, `p90_minutes`, `jobs` |
-| `speed_7d` | `hosted` and `self_hosted`: `wait_median_minutes`, `run_median_minutes` (the macOS part of a green workflow run, first start to last end), `runs` |
+| `speed_7d` | `hosted` and `self_hosted`: `wait_median_minutes`, `run_median_minutes` and `runs` over the green jobs whose name also ran green on the other side (like against like) |
 | `hosts[]` | with `--host`: one object per host, in the order given |
 | `host` | with `--host`: the first of `hosts` (kept for readers of the first contract): `name`, `vms[]` (`name`, `age_minutes`, `job`), `disk_gb` (free on the system volume), `vm_disk_gb` (used by VMs and images), `supervisor` (`up`, `down`, or empty when not read), `ledger_tail[]` (the last ledger lines as written), `error` (why the host was not read, else empty) |
 | `unread[]` | what could not be read |
