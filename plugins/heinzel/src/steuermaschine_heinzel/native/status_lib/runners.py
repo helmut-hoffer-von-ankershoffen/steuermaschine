@@ -1,11 +1,11 @@
 """The self-hosted runners of the Core repository and their jobs (`sm status --runners`). Read-only and lock-free.
 
 From the GitHub API: the repository's self-hosted runners; the repository variable SELF_HOSTED_MAC; the jobs running now
-on the shared label `heinzel-mac` (every VM host registers it, plus a host label such as `mini-pro`); the macOS jobs of
-the last 24 hours, self-hosted and hosted, with duration, wait and runner; the hosted macOS queue now; and over 7 days
-the waits for a runner and, for the green jobs whose name ran on both sides, the median duration and wait. Each `--host NAME`
-adds one VM host over one read-only call of the supervisor's `runner-status --host-json` (over SSH; `localhost` runs it
-on this machine): VMs, free disk, supervisor state and the tail of its job ledger.
+on the VM labels (`heinzel-mac` for release jobs, `heinzel-mac-ci` for CI jobs, plus a host label such as `mini-pro`);
+the macOS jobs of the last 24 hours, self-hosted and hosted, with duration, wait and runner; the hosted macOS queue now;
+and over 7 days the waits for a runner and, for the green jobs whose name ran on both sides, the median duration and
+wait. Each `--host NAME` adds one VM host over one read-only call of the supervisor's `runner-status --host-json` (over
+SSH; `localhost` runs it on this machine): VMs, free disk, supervisor state and the tail of its job ledger.
 
 The jobs of a finished run never change, so they are kept in the state directory (status-runner-jobs.json) and only
 new or unfinished runs are read again; the first read of 7 days costs about one GitHub call per run.
@@ -29,7 +29,8 @@ from pydantic import Field
 from steuermaschine.models import Model
 
 LABEL = "heinzel-mac"  # the shared label of every VM host; Core's runs-on asks for it
-SELF_HOSTED = (LABEL, "mini-pro", "mini")  # host labels: a job that asked for one host
+CI_LABEL = "heinzel-mac-ci"  # Core's CI jobs ask for it; every VM host registers it, the CI-only MacBook Air too
+SELF_HOSTED = (LABEL, CI_LABEL, "mini-pro", "mini", "air")  # then host labels: a job that asked for one host
 RUNNER_NAME = re.compile(r"^ghr-(?P<host>.+)-\d+-\d{8}-\d{6}$")  # ghr-HOST-SLOT-YYYYmmdd-HHMMSS
 HOSTED = "macos-latest"
 GATE = "SELF_HOSTED_MAC"

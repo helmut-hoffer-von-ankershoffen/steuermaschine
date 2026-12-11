@@ -168,6 +168,9 @@ def test_refused_combinations_exit_2(tmp_path, args):
 def test_labels_and_hosts():
     assert runners.label_of({"labels": ["self-hosted", SHARED]}) == SHARED
     assert runners.label_of({"labels": ["self-hosted", "mini-pro"]}) == "mini-pro"  # a job that asked for one host
+    assert runners.label_of({"labels": ["self-hosted", "heinzel-mac-ci"]}) == "heinzel-mac-ci"  # Core's CI jobs
+    assert not runners.is_hosted("heinzel-mac-ci")
+    assert runners.host_of("ghr-air-1-20261211-101500") == "air"
     assert runners.label_of({"labels": ["macos-latest"]}) == "macos-latest"
     assert runners.label_of({"labels": ["macos-15"]}) == "macos-15"  # any hosted macOS image
     assert runners.label_of({"labels": ["self-hosted", "linux"]}) == ""
