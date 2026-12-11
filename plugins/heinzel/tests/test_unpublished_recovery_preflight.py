@@ -169,8 +169,14 @@ def test_active_runs_of_other_versions_do_not_block_and_an_acceptance_of_this_on
     other = {"id": 1, "status": "in_progress", "head_branch": "main"}
     evidence["active"] = [{**other, "path": ".github/workflows/acceptance.yml", "display_title": "Acceptance 0.9.57"},
                           {**other, "path": ".github/workflows/release-tail.yml", "display_title": "Release tail v0.9.57"},
-                          {**other, "path": ".github/workflows/pypi.yml", "head_branch": "v0.9.57", "display_title": "PyPI"}]
+                          {**other, "path": ".github/workflows/pypi.yml", "head_branch": "v0.9.57", "display_title": "PyPI"},
+                          {**other, "path": ".github/workflows/acceptance.yml", "head_branch": "ci/mac-vm-only", "event": "pull_request",
+                           "display_title": "Acceptance  "}]  # a pull request's own acceptance check (0.9.83)
     audit.verify(VERSION, OBJ, COMMIT, RUN)
+    evidence["active"] = [{**other, "path": ".github/workflows/acceptance.yml", "head_branch": "main", "event": "workflow_dispatch",
+                           "display_title": "Acceptance  "}]
+    with pytest.raises(Refuse, match="prevents an unambiguous recovery observation"):
+        audit.verify(VERSION, OBJ, COMMIT, RUN)
     evidence["active"] = []
     evidence["acceptance"] = [{"head_branch": "main", "display_title": f"Acceptance {VERSION}"}]
     with pytest.raises(Refuse, match="acceptance run already exists"):

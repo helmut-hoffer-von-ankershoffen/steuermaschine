@@ -9,6 +9,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm release resume VERSION --replace-tag --reason TEXT [--candidate-gate] [--live]`: a Core release whose Publish
+  failed after its tag, with nothing published, gets its tag replaced. It records the original annotated tag object,
+  peeled commit, failed run and reason; refuses a version that any surface has (GitHub release or draft, PyPI, Standard
+  app, acceptance marker or tail, iOS build); cuts a notes-only candidate on current main and needs its first attempt
+  green; re-checks just before the merge that the old tag is still the recorded object; then verifies that Core's
+  Release tag run replaced exactly that object on the merge of the tested tree, and continues the normal tail. A failed
+  candidate is closed and the freeze lifted; the same command continues after a fix on main.
 - `sm queue list` and `sm queue why` (and `sm why`) show an estimate of when each queued PR and the whole queue merge
   (`eta`, text and JSON), with what it is based on: 7 days of the queue log's merges (cadence, idle gaps left out) and the
   runner jobs cache's PR and main macOS lane durations and runner concurrency, under the serial merge rule (one update
