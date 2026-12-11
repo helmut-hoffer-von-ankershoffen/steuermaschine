@@ -135,6 +135,29 @@ def test_main_comes_from_the_api_on_a_mac_without_a_core_checkout(rt):
     assert all(c[0] == "gh" for c in calls)
 
 
+def test_next_never_names_a_writing_command_on_a_mac_that_does_not_drive(rt, hosts):
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine_heinzel.native import go
+
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        result = go.Go(phase="queue", kind="queued", next="sm ship --live 1173", next_for="1173")
+        go.leave_writes_to_the_driver(result)
+        assert result.next == "" and "the driver (build-a) handles this" in result.waiting_on
+        assert "do not run a writing command here" in result.trap
+        reading = go.Go(phase="queue", kind="queued", next="sm why 1173")
+        go.leave_writes_to_the_driver(reading)
+        assert reading.next == "sm why 1173"
+
+
+def test_bare_sm_lists_the_commands_with_this_mac_on_top_and_next_is_the_dashboard(rt, hosts):
+    out = invoke(rt, [])
+    lines = out.stdout.splitlines()
+    assert out.exit_code == 0 and lines[0] == "THIS MAC  build-b: runner-ci; driver is build-a"
+    assert any(line.startswith("sm next") for line in lines) and any(line.startswith("sm ship") for line in lines)
+    doc = json.loads(invoke(rt, ["--format", "json", "home"]).stdout)
+    assert doc["banner"] == [lines[0]] and any(c["path"] == "sm next" for c in doc["commands"])
+
+
 def test_a_tick_on_the_driver_runs_its_loops_and_names_an_unknown_one(rt, gh, hosts, monkeypatch):
     from steuermaschine_heinzel.native import train
 
