@@ -1,5 +1,5 @@
-"""A repository's self-hosted runners, their jobs and their VM hosts: a library for a plugin's status view (the heinzel
-plugin's `sm status --runners`). Read-only and lock-free.
+"""A repository's self-hosted runners, their jobs and their VM hosts: a library for a plugin's status view (such
+as `sm status --runners`). Read-only and lock-free.
 
 Generic: which labels count as self-hosted, the repository variable that switches them on and where the host scripts
 live are a `Profile`, from the calling plugin's settings. Nothing here names a project, a repository or a machine.
@@ -14,7 +14,7 @@ its gates (memory, AC power, idle, drain, softnet), slots and label, and from th
 The jobs of a finished run never change, so they are kept in a cache file and only new or unfinished runs are read
 again; the first read of 7 days costs about one GitHub call per run.
 
-The `--format json` shape is a contract (the heinzel-sm plugin reads it); docs/status-runners.md has the example.
+The `--format json` shape is a contract (menu-bar plugins read it); docs/status-runners.md has the example.
 Keep the field names stable; add fields, never rename them."""
 
 from __future__ import annotations
