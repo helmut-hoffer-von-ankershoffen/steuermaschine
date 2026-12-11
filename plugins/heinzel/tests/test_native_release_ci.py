@@ -258,3 +258,36 @@ def test_a_release_run_that_cannot_be_read_is_a_refusal_naming_the_command(monke
     gh = type("G", (), {"try_json": lambda self, argv: (None, "no such run")})()
     with pytest.raises(Refuse, match="cannot read the Release run 7"):
         area.read_run(gh, 7)
+
+
+def follow_here(rt, **kwargs):
+    from steuermaschine.native import NativeRuntime, using
+
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project, commands=lambda: plugin.sm_native(rt.settings) or [])):
+        return area.follow(False, **kwargs)
+
+
+def test_off_the_driver_the_tick_makes_the_release_live_here_and_leaves_ios_to_the_driver(rt, gh, monkeypatch):
+    accepted(gh)
+    updates = []
+    monkeypatch.setattr(area.mini, "update", lambda w, version: updates.append(version) or Proof(live=True))
+    monkeypatch.setattr(area, "call", lambda cmd, **kwargs: pytest.fail("an iOS upload off the driver"))
+    first = follow_here(rt, ios=False)
+    assert updates == ["0.9.54"] and first.exit == 0 and first.lines[-1] == "follow: v0.9.54 is live here; the iOS upload is the driver's"
+    again = follow_here(rt, ios=False)
+    assert updates == ["0.9.54"] and again.lines == ["follow: v0.9.54 is live here; the iOS upload is the driver's"]
+
+
+def test_the_ios_record_is_a_state_file_that_moves_with_the_driver_and_takes_over_the_old_store_record(rt, gh, monkeypatch):
+    from steuermaschine_heinzel import state as statedir
+
+    accepted(gh)
+    monkeypatch.setattr(area.mini, "update", lambda w, version: Proof(live=True))
+    rt.providers.store.save(area.FOLLOW_KIND, area.FOLLOW_KEY, {"version": "0.9.54", "live": True, "ios": "failed", "ios_attempts": 3})
+    tick = follow_here(rt)
+    assert "failed 3 times" in tick.lines[-1]  # the attempts recorded before the split still count
+    from steuermaschine.native import NativeRuntime, using
+
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        record = json.loads(statedir.path(area.IOS_FILE).read_text())
+    assert record == {"version": "0.9.54", "ios": "failed", "ios_attempts": 3}

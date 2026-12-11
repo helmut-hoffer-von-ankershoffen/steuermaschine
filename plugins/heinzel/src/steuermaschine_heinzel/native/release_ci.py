@@ -12,7 +12,9 @@ Review unit of every command here: this file, `release.py` (the local fallback),
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 import typer
@@ -24,6 +26,7 @@ from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import call, native, runtime
 
+from .. import state as statedir
 from . import mini
 from .go import world
 from .release_lib.binding import core_repo
@@ -232,7 +235,25 @@ class Follow(Model):
 FOLLOW_KIND, FOLLOW_KEY = "release.follow", "core"  # the store record of what the Mini followed
 
 
-def follow(dry_run: bool) -> Follow:
+IOS_FILE = "ios-upload.json"
+"""The driver's record of the iOS upload ({version, ios, attempts}): a file in the state directory, so it moves with the
+driver state (`sm daemon export-state`); whether a release is live is each Mac's own record in the store."""
+
+
+def _ios_state(version: str, store_state: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
+    path = statedir.path(IOS_FILE)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if data.get("version") != version:  # a new release, or the record still in the store from before the split
+        old = store_state if store_state.get("version") == version else {}
+        data = {"version": version, "ios": str(old.get("ios") or ""), "ios_attempts": int(old.get("ios_attempts") or 0)}
+    return path, data
+
+
+def follow(dry_run: bool, ios: bool = True) -> Follow:
+    """Make the accepted Latest release live on this Mac (every Mac, its own hz); then, with IOS (the driver only), upload it to TestFlight."""
     gh = client()
     version, why = accepted_latest(gh, core_repo())
     if version is None:
@@ -241,13 +262,16 @@ def follow(dry_run: bool) -> Follow:
     state = store.load(FOLLOW_KIND, FOLLOW_KEY) or {}
     if state.get("version") != version:
         if state.get("version") and EXACT.fullmatch(str(state["version"])) and vkey(str(state["version"])) > vkey(version):
-            return Follow(version=version, lines=[f"follow: the Mini followed v{state['version']} already, newer than Latest v{version}"])
-        state = {"version": version, "live": False, "ios": "", "ios_attempts": 0}
-    if state.get("live") and state.get("ios") == "done":
-        return Follow(version=version, live=True, ios="done", lines=[f"follow: v{version} is live here and on TestFlight"])
+            return Follow(version=version, lines=[f"follow: this Mac followed v{state['version']} already, newer than Latest v{version}"])
+        state = {"version": version, "live": False}
+    path, upload = _ios_state(version, state)
+    ios_done = upload.get("ios") == "done"
+    if state.get("live") and (ios_done or not ios):
+        where = "on TestFlight" if ios_done else "the iOS upload is the driver's"
+        return Follow(version=version, live=True, ios=str(upload.get("ios", "")), lines=[f"follow: v{version} is live here; {where}"])
     if dry_run:
-        todo = [step for step, done in (("sm mini update", state.get("live")), ("iOS upload", state.get("ios") == "done")) if not done]
-        return Follow(version=version, live=bool(state.get("live")), ios=str(state.get("ios", "")), lines=[f"dry-run: would follow v{version}: {', '.join(todo)}"])
+        todo = [step for step, done in (("sm mini update", state.get("live")), ("iOS upload", ios_done or not ios)) if not done]
+        return Follow(version=version, live=bool(state.get("live")), ios=str(upload.get("ios", "")), lines=[f"dry-run: would follow v{version}: {', '.join(todo)}"])
     lines: list[str] = []
     if not state.get("live"):
         proof = mini.update(world(), version)
@@ -256,19 +280,21 @@ def follow(dry_run: bool) -> Follow:
         store.save(FOLLOW_KIND, FOLLOW_KEY, state)
         if not state["live"]:
             return Follow(version=version, exit=1, lines=[*lines, f"follow: v{version} is not live yet; the next tick tries again"])
+    if not ios:
+        return Follow(version=version, live=True, ios=str(upload.get("ios", "")), lines=[*lines, f"follow: v{version} is live here; the iOS upload is the driver's"])
     cmd = next((c for c in runtime().commands() if getattr(c, "path", "") == IOS), None)
     if cmd is None:
-        state["ios"] = "unavailable"
+        upload["ios"] = "unavailable"
         lines.append(f"follow: v{version} live; the iOS upload command does not exist yet, so no iOS build (the next tick looks again)")
-    elif int(state.get("ios_attempts") or 0) >= IOS_ATTEMPTS:
+    elif int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:
         lines.append(f"follow: the iOS upload of {version} failed {IOS_ATTEMPTS} times; run it by hand after the fix")
     else:
-        state["ios_attempts"] = int(state.get("ios_attempts") or 0) + 1
+        upload["ios_attempts"] = int(upload.get("ios_attempts") or 0) + 1
         result = call(cmd, version=version)
         ok = int(getattr(result, "exit_code", 0) or 0) == 0
-        state["ios"] = "done" if ok else "failed"
+        upload["ios"] = "done" if ok else "failed"
         lines += list(result.render()) if hasattr(result, "render") else []
         lines.append(f"follow: iOS upload of {version}: {'done' if ok else 'failed'}")
-    store.save(FOLLOW_KIND, FOLLOW_KEY, state)
-    return Follow(version=version, live=True, ios=str(state["ios"]), exit=0 if state["ios"] != "failed" else 1, lines=lines)
+    path.write_text(json.dumps(upload))
+    return Follow(version=version, live=True, ios=str(upload["ios"]), exit=0 if upload["ios"] != "failed" else 1, lines=lines)
 
