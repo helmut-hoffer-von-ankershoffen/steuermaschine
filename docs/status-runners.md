@@ -1,8 +1,8 @@
 # `sm status --runners`: the JSON contract
 
 `sm status --runners` shows the Core repository's self-hosted runners and their jobs; the heinzel-sm plugin's Runners
-tab reads it. Every VM host registers the shared label `heinzel-mac` (Core's `runs-on` asks for it) plus a host label
-such as `mini-pro`; runner names are `ghr-HOST-SLOT-YYYYmmdd-HHMMSS`, so each runner and job names its `host`. Each
+tab reads it. Every VM host registers `heinzel-mac-ci` (Core's CI jobs ask for it), the Mac mini and the Mac mini Pro
+also `heinzel-mac` (the release jobs ask for it; the MacBook Air runs CI only), plus a host label such as `mini-pro`; runner names are `ghr-HOST-SLOT-YYYYmmdd-HHMMSS`, so each runner and job names its `host`. Each
 `--host NAME` (up to 4) adds one VM host over one read-only call of the supervisor's
 `~/Library/Application Support/gh-vm-runner/bin/runner-status --host-json` plus `df` (over `ssh -o BatchMode=yes`; the
 setting `status_runner_hosts` maps NAME to its SSH destination, or to `localhost` for this Mac). `--md` renders Markdown
@@ -20,7 +20,7 @@ GitHub API call per run of the last 7 days.
 `--format json` is a stable contract that other tools read. Field names never change; new fields may be added.
 Times are ISO 8601 UTC, durations are minutes. `host` and `hosts` are present only with `--host`. `unread` names what
 GitHub did not answer (listing runners and reading variables need admin rights on the repository); the other fields
-are partial then. A macOS job is self-hosted when it asked for `heinzel-mac` or a host label, hosted when it asked for a
+are partial then. A macOS job is self-hosted when it asked for `heinzel-mac`, `heinzel-mac-ci` or a host label, hosted when it asked for a
 `macos-*` image.
 
 | Field | Meaning |
