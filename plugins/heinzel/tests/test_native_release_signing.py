@@ -94,3 +94,31 @@ def test_a_mismatch_posts_nothing_and_says_why_once():
     posts, said = drive(lambda v: v.update(tagged="d" * 40))
     assert posts == []
     assert said == ["signing run 7 waits for a person: the tag, the release merge and the run head differ"]
+
+
+def test_a_replaced_tag_binds_the_merged_release_pr_it_is_on():
+    """After `--replace-tag` two merged PRs share release/vX: the one whose merge carries the tag is the release."""
+    old = {"state": "MERGED", "baseRefName": "main", "headRefName": f"release/{TAG}", "headRefOid": "e" * 40,
+           "mergeCommit": {"oid": "f" * 40}}
+    value = facts()
+    posts, told, said = [], set(), []
+
+    def ghj(*args, default=None):
+        if args[0] == "pr":
+            return [old, value["pr"]]  # the original first: GitHub's order is no binding
+        if "status=waiting" in args[1]:
+            return {"workflow_runs": [value["run"]]}
+        if args[1].endswith("pending_deployments"):
+            return value["pending"]
+        return {"workflow_runs": [value["candidate"]]}
+
+    def gh(*args):
+        if "-X" in args:
+            posts.append(args)
+            return 0, ""
+        if args[1].endswith(f"commits/{TAG}"):
+            return 0, MERGE + "\n"
+        return 0, TREE + "\n"
+
+    signing.approve_waiting(TAG, REPO, gh, ghj, said.append, told, lambda: "candidate.yml")
+    assert len(posts) == 1 and "signing approved for run 7" in said[0]
