@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm daemon export-state` and `sm daemon import-state`: the driver's state (queue state, the release in flight, holds,
+  merge freeze, overrides, alarm state, the iOS upload record and the untracked notes of the day) moves through the
+  orphan branch `driver-state` of the management repository. Export refuses when the branch on origin is not what this
+  Mac last wrote or imported, so there are never two writers. The release follower makes a release live on every Mac and
+  leaves the iOS upload to the driver (`follow(ios=False)`); the iOS record is now the state file `ios-upload.json`.
 - `sm queue add PR --expected-head SHA --override main-red --reason TEXT`: one green Core PR at its pinned head is armed
   while main's latest run is red for an unrelated reason. Its own required checks and the merge rule still hold, a ready
   `--fixes-main` PR goes first, release PRs and the publication path are refused, and the audit entry records main's
