@@ -106,7 +106,10 @@ jobs:
     # Push only. Pull requests test in the shard jobs and gate in the sonar job.
     if: github.event_name == 'push'
     name: ${{ format('Test ({0}, Python {1})', matrix.os, matrix.python) }}
-    runs-on: ${{ matrix.os }}
+    # The macOS cell runs on the owner's ephemeral Tart VMs (owner 12-11: no GitHub-hosted macOS), only for a push to
+    # main of this repository: never a pull request, never a fork. The cell keeps its name `macos-15` (the promotion
+    # evidence names it); the VM's trust hook refuses any other event as a second lock.
+    runs-on: ${{ matrix.os == 'macos-15' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'helmut-hoffer-von-ankershoffen/steuermaschine' && fromJSON('["self-hosted","heinzel-mac-ci"]') || matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -133,7 +136,7 @@ jobs:
       - name: Require native Apple Silicon Python 3.15
         if: matrix.os == 'macos-15'
         run: |
-          uv run --no-sync python -c 'import platform,sys; sys.exit(0 if platform.mac_ver()[0].split(".")[0] == "15" and platform.machine() == "arm64" and sys.version_info[:2] == (3, 15) else "Expected macOS 15 arm64 and Python 3.15")'
+          uv run --no-sync python -c 'import platform,sys; sys.exit(0 if int(platform.mac_ver()[0].split(".")[0]) >= 15 and platform.machine() == "arm64" and sys.version_info[:2] == (3, 15) else "Expected macOS 15 or newer, arm64 and Python 3.15")'
       - name: Tests
         run: env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider
 
