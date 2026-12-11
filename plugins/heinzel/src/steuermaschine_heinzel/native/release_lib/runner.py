@@ -91,12 +91,13 @@ from ..queue_lib import (
     release_flow,
 )
 from . import acceptance_capacity as release_acceptance_capacity
-from . import candidate_capacity as release_candidate_capacity
-from . import candidate_policy as release_candidate_policy
 from . import (
+    base_lanes,
     compose_dependency,
     edge,  # moved: siblings are imported relatively, no sys.path entry
 )
+from . import candidate_capacity as release_candidate_capacity
+from . import candidate_policy as release_candidate_policy
 from . import notes_audit as release_notes_audit  # noqa: E402
 from . import pr_body as release_pr_body  # noqa: E402
 from . import rejection as release_rejection
@@ -1454,6 +1455,24 @@ def main_tip_green() -> bool:
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
         raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); fix main first")
     return bool(latest) and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success"
+
+
+def base_lanes_green(tag: str) -> bool:
+    """Main's Linux and macOS lanes are green on the open release PR's base (base_lanes); False while they run."""
+    pr = release_pr(tag)
+    if not pr or pr.get("state") != "OPEN":
+        return bool(pr)  # merged: the merge step judges it; absent: the open step comes first
+    head = hzlib.gh("pr", "view", str(pr["number"]), "-R", CORE, "--json", "headRefOid", "--jq", ".headRefOid")[1].strip()
+    try:
+        base = base_lanes.base_of(head, lambda path: hzlib.ghj("api", f"repos/{CORE}/{path}", default=None))
+        rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", core_facts.ci_file(), "--branch", "main", "--commit", base,
+                         "-L", "20", "--json", "databaseId,event,displayTitle,headSha,status,conclusion,attempt", default=None)
+        waiting = base_lanes.verdict(base, rows)
+    except base_lanes.Red as error:
+        raise Stop(f"release PR #{pr['number']} must not merge: {error}") from error
+    if waiting:
+        hzlib.say(f"wait {waiting}")
+    return waiting is None
 
 
 def main_candidate_gate(version: str) -> bool:
@@ -3173,6 +3192,8 @@ def release_core(
     if reviewed_queue:
         exact_queue_release(version, tag, timeout)
     else:
+        # The candidate runs no macOS E2E; Core's publish admission needs main's green lanes on its base (base_lanes).
+        step("base lanes green", lambda: has_tag(CORE, tag) or base_lanes_green(tag), None, timeout)
         step("release PR merged", lambda: has_tag(CORE, tag) or bool((p := release_pr(tag)) and p["state"] == "MERGED"), lambda: merge_release_pr(tag, composite_run) if composite_run else merge_release_pr(tag), timeout)
         step("tag", lambda: has_tag(CORE, tag), None, timeout)
     lift_freeze_at_tag(owned_hold, freeze)
