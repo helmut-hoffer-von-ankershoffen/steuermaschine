@@ -100,9 +100,15 @@ class ThisHost(Model):
         return f"THIS MAC  {self.name}: {role}; " + ("this Mac is the driver" if self.is_driver else f"driver is {self.driver}" if self.driver else "no driver named")
 
 
-def this_host() -> ThisHost | None:
+def banner(settings: Any) -> str:
+    """The THIS MAC line for a settings table (no runtime needed); empty when there is no hosts file."""
+    found = this_host(read(hosts_file(settings)))
+    return found.line() if found else ""
+
+
+def this_host(found: Driver | None = None) -> ThisHost | None:
     """None when there is no hosts file at all (nothing to say)."""
-    found = current()
+    found = found or current()
     if not found.file or not Path(found.file).exists():
         return None
     if not found.this:

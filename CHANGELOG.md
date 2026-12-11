@@ -34,6 +34,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- Bare `sm` lists the commands, grouped, with this Mac's role on top (`THIS MAC  air: runner-ci; driver is mini`, from the new
+  hook `sm_banner`); `sm --command-tree` is `sm self tree --json`. The dashboard that bare `sm` printed is `sm next` (`sm go` still
+  works). On a Mac that is not the driver `sm next` never names a writing command: it says the driver handles it.
 - One driver at a time: `driver` in the management checkout's `config/hosts.toml`. `sm daemon tick` / `sm daemon install` (one
   launchd job per Mac) follow sm releases, pull the checkout and run the writing loops only on the driver; the queue loop, the
   release follower and `sm release drive` refuse elsewhere with "driver is NAME". Bare `sm` and `sm status` show `THIS MAC`

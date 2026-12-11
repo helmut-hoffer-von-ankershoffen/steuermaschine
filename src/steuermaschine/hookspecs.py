@@ -100,6 +100,11 @@ class Specs:
         raise NotImplementedError  # a specification: pluggy calls the plugins' implementations, never this
 
     @hookspec
+    def sm_banner(self, settings: Any) -> list[str]:
+        """Read-only, no network. Lines printed above the command tree of bare `sm` (for example which machine this is)."""
+        raise NotImplementedError  # a specification: pluggy calls the plugins' implementations, never this
+
+    @hookspec
     def sm_go_items(self, providers: Any, settings: Any) -> list[Any]:
         """Read-only. `plugins.GoItem`s: what else is in flight that the run states do not know."""
         raise NotImplementedError  # a specification: pluggy calls the plugins' implementations, never this

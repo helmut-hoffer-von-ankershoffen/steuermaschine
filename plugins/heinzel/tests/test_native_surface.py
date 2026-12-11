@@ -18,7 +18,7 @@ from steuermaschine_heinzel.native.status_lib import cap
 from steuermaschine_heinzel.native.surface import RENAMES, SURFACE
 
 EVALS = Path(__file__).resolve().parents[1] / "evals" / "cold_help.toml"
-VERBS = ("check", "ship", "review", "release", "why", "status", "work", "mini", "alarm", "note", "self")
+VERBS = ("next", "check", "ship", "review", "release", "why", "status", "work", "mini", "alarm", "note", "self")
 # what launchd jobs, hooks and the release train run as child processes: hidden, never stubs
 CALLED = ("daemon queue", "daemon train", "daemon loadguard", "mini leakwatch sample", "guard git", "guard heavy", "guard uv", "gate run", "go",
           "release resume", "head ship", "queue add", "queue list", "ci defer", "ci deferred", "ci rerun", "release train resume-ci", "mini update",
@@ -40,7 +40,7 @@ def test_sm_h_is_the_contract(tmp_path):
     out = invoke(app_runtime(tmp_path), ["-h"]).stdout
     assert surface.help_findings(out) == [] and len(out.splitlines()) <= 60
     order = [line.split()[1] for line in out.splitlines() if line.startswith("  sm ")]
-    assert order[1:] == list(VERBS)  # the first line is bare `sm`
+    assert order[1:] == list(VERBS)  # the first line is bare `sm`: the command list
     assert invoke(app_runtime(tmp_path), ["self", "lint"]).exit_code == 0
 
 

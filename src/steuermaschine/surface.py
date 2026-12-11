@@ -334,7 +334,7 @@ def hide(root: Any, visible: Iterable[str]) -> None:
 def root_help(surface: Surface, prog: str, project_line: str) -> str:
     width = max(len(f"{prog} {u}".strip()) for u, _ in surface.verbs) + 2
     lines = [f"{prog} (steuermaschine) takes a code change from a commit to a live release, one step at a time.",
-             f"Run `{prog}`. Do what NEXT says. Use `{prog} why X` when something is unclear.", "",
+             f"Run `{prog} next`. Do what NEXT says. Use `{prog} why X` when something is unclear.", "",
              "Commands, in the order of a working day:"]
     lines += [f"  {(prog + ' ' + usage).strip():<{width}}{text}" for usage, text in surface.verbs]
     lines += ["", "Rules:",
