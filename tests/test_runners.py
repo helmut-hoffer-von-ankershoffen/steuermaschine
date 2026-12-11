@@ -174,3 +174,46 @@ def test_labels_decide_what_counts():
     assert view.label_of({"labels": ["macos-15"]}, own) == "macos-15" and view.is_hosted("macos-15", own)
     assert not view.is_hosted("build-a", own)
     assert view.listed_hosts(None) == [] and view.listed_hosts("/nonexistent/hosts.toml") == []
+
+
+def test_a_conditional_read_sends_the_etag_and_a_304_reuses_the_body():
+    from steuermaschine.protocols import Result
+
+    class Gh:
+        def __init__(self, *answers):
+            self.answers, self.calls = list(answers), []
+
+        def run(self, args, timeout=None, retry=True):
+            self.calls.append(args)
+            return self.answers.pop(0)
+
+        @staticmethod
+        def why(res):
+            return res.err
+
+    view.MEMO.clear()
+    first = Result(0, 'HTTP/2.0 200 OK\r\nEtag: W/"abc"\r\nContent-Type: application/json\r\n\r\n{"runners": [1]}', "")
+    again = Result(1, "HTTP/2.0 304 Not Modified\r\nEtag: W/\"abc\"\r\n\r\n", "gh: HTTP 304")
+    gh = Gh(first, again)
+    assert view.conditional(gh, "repos/o/r/actions/runners") == ({"runners": [1]}, "")
+    assert view.conditional(gh, "repos/o/r/actions/runners") == ({"runners": [1]}, "")  # from the kept body
+    assert "-H" not in gh.calls[0] and gh.calls[1][-2:] == ["-H", 'If-None-Match: W/"abc"']
+    assert view.STATS["not_modified"] >= 1
+    assert view.conditional(Gh(Result(1, "HTTP/2.0 403 Forbidden\r\n\r\n{}", "gh: HTTP 403")), "repos/o/r/other")[1] == "gh: HTTP 403"
+    view.MEMO.clear()
+
+
+def test_a_low_budget_makes_a_spare_mac_read_the_cache_and_says_so(tmp_path):
+    fake = gh()
+    fake.on("api rate_limit", {"resources": {"core": {"limit": 5000, "remaining": 300, "reset": int(NOW) + 600}}})
+    clock = fake_providers(commands=fake).clock
+    clock.t = NOW
+    client = Gh(fake, repo=REPO, timeout=12.0, clock=clock)
+    args = (client, sh_of(fake), REPO, NOW)
+    spare = view.gather(*args, cache=tmp_path / "jobs.json", profile=PROFILE, spare=True)
+    assert spare.rate_limit is not None and spare.rate_limit.low() and "300 of 5000 left" in spare.rate_limit.line()
+    assert any("budget low" in why for why in spare.unread)
+    assert not [line for line in fake.lines() if "/actions/runs" in line]  # no run was listed, no job read
+    driver = view.gather(*args, cache=tmp_path / "jobs.json", profile=PROFILE, spare=False)
+    assert [line for line in fake.lines() if "/actions/runs?" in line]  # the driver still refreshes
+    assert not any("budget low" in why for why in driver.unread)
