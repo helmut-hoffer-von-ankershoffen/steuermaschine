@@ -115,8 +115,21 @@ def test_every_runner_host_of_the_hosts_file_with_its_availability(gather):
     assert fake.writes() == []
 
 
+def test_the_default_text_is_one_line_per_mac_then_what_runs_and_the_summaries(gather):
+    lines = gather(gh()).render()
+    assert [line.split()[0] for line in lines[:3]] == ["build-a", "build-b", "gone"]
+    assert "busy 1/2" in lines[0] and "CI+release" in lines[0] and "2 slots" in lines[0]
+    assert lines[1].startswith("build-b") and "CI only" in lines[1] and "waiting: idle: in use" in lines[1]
+    assert lines[2].startswith("gone") and "offline (" in lines[2]
+    text = "\n".join(lines)
+    assert "Running now:\n  build-a: ui" in text and "Last 24 h: " in text and "7 days, wait for a runner, self-hosted:" in text
+    assert "Self-hosted runners:" not in text and text.endswith("sm status --runners --jobs")  # the tables come with --jobs
+
+
 def test_text_names_each_host_and_why_it_is_gated(gather):
-    text = "\n".join(gather(gh()).render())
+    full = gather(gh())
+    full.jobs = True
+    text = "\n".join(full.render())
     assert "Runners: 1 of 1 online, 1 busy; EXAMPLE_GATE=on" in text
     assert "Host build-a: busy, 1 of 2 slots busy, 1 runners online; runner-ci, runner-release" in text
     assert "Host build-b: gated, 0 of 2 slots busy, 0 runners online; runner-ci\n  gated: idle: in use (idle 0 of 5 min)" in text

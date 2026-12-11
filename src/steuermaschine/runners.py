@@ -215,6 +215,7 @@ class RunnersView(Model):
     hosts: list[Host] | None = None  # every --host
     unread: list[str] = []  # what GitHub did not answer; the counts above are partial then
     markdown: bool = Field(default=False, exclude=True)
+    jobs: bool = Field(default=False, exclude=True)  # --jobs: the full job tables
     profile: Profile = Field(default_factory=Profile, exclude=True)
 
     def model_dump(self, **kwargs: Any) -> dict[str, Any]:
@@ -225,6 +226,36 @@ class RunnersView(Model):
         return data
 
     def render(self) -> list[str]:
+        if self.hosts and not self.markdown and not self.jobs:
+            return self.render_hosts()
+        return self.render_full()
+
+    def render_hosts(self) -> list[str]:
+        """Host first: one line per Mac, what runs now, the last 24 h in a line, the 7-day waits and speed; the tables with --jobs."""
+        out: list[str] = []
+        hosts = self.hosts or []
+        names = {key: h.name for h in hosts for key in (h.name, h.label) if key}
+        width = max(len(h.name) for h in hosts)
+        for host in hosts:
+            roles = "+".join(w for w, r in (("CI", "runner-ci"), ("release", "runner-release")) if r in host.roles) or "no role"
+            roles = f"{roles} only" if roles == "CI" else roles
+            slots = f"{host.slots} slots" if host.slots is not None else "? slots"
+            out.append(f"{host.name:<{width}}  {roles:<11}  {slots}  {host_state(host, [j for j in self.jobs_now if names.get(j.host) == host.name])}")
+        out.append("")
+        out.append("Running now:" + ("" if self.jobs_now else " nothing"))
+        out.extend(f"  {names.get(j.host) or j.host or '-'}: {j.job} ({'#' + str(j.pr) if j.pr else j.branch or j.workflow}) {j.elapsed_minutes:.0f} min"
+                   for j in self.jobs_now)
+        d = self.jobs_24h
+        waits = sorted(j.wait_minutes for j in d.jobs if j.wait_minutes is not None and not j.hosted)
+        wait = "no wait measured" if not waits else f"wait median {statistics.median(waits):.1f}m, p90 {p90(waits):.1f}m"
+        out.append(f"Last 24 h: {d.total} jobs, {d.failed} failed, {d.cancelled} cancelled; {wait}")
+        out.extend(f"7 days, wait for a runner, {side}: {_wait(w)}" for side, w in (("self-hosted", self.waits.self_hosted), ("hosted", self.waits.hosted)))
+        out.extend(f"7 days, same jobs, {side}: {_speed(s)}" for side, s in (("self-hosted", self.speed_7d.self_hosted), ("hosted", self.speed_7d.hosted)))
+        out.extend(f"unread: {why}" for why in self.unread)
+        out.append("The job tables, VMs and ledgers: sm status --runners --jobs")
+        return out
+
+    def render_full(self) -> list[str]:
         md = self.markdown
         out: list[str] = []
 
@@ -272,6 +303,19 @@ class RunnersView(Model):
             out.extend(f"  ledger: {json.dumps(line, separators=(',', ':'))}" for line in host.ledger_tail)
         out.extend(f"unread: {why}" for why in self.unread)
         return out
+
+
+def host_state(host: Host, jobs: list[JobNow]) -> str:
+    """`waiting: memory ...`, `busy 2/2: job (#PR) 4 min, ...`, `idle`, `offline (reason)`."""
+    if host.error or host.availability == "offline":
+        return f"offline ({'; '.join(host.reasons) or host.error or 'not read'})"
+    note = "".join(f" · {why}" for why in host.warnings)
+    if host.availability == "gated":
+        return "waiting: " + " · ".join(host.reasons) + note
+    if host.availability == "busy":
+        running = ", ".join(f"{j.job} ({'#' + str(j.pr) if j.pr else j.branch}) {j.elapsed_minutes:.0f} min" for j in jobs)
+        return f"busy {host.busy_slots}/{host.slots}" + (f": {running}" if running else "") + note
+    return ("idle" if host.availability == "idle" else "online (gates unknown)") + note
 
 
 def _wait(w: Wait) -> str:
