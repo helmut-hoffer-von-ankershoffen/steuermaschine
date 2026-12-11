@@ -21,6 +21,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   green; re-checks just before the merge that the old tag is still the recorded object; then verifies that Core's
   Release tag run replaced exactly that object on the merge of the tested tree, and continues the normal tail. A failed
   candidate is closed and the freeze lifted; the same command continues after a fix on main.
+- `sm daemon export-state` and `sm daemon import-state`: the driver's state (queue state, the release in flight, holds,
+  merge freeze, overrides, alarm state, the iOS upload record and the untracked notes of the day) moves through the
+  orphan branch `driver-state` of the management repository. Export refuses when the branch on origin is not what this
+  Mac last wrote or imported, so there are never two writers. The release follower makes a release live on every Mac and
+  leaves the iOS upload to the driver (`follow(ios=False)`); the iOS record is now the state file `ios-upload.json`.
 - `sm queue list` and `sm queue why` (and `sm why`) show an estimate of when each queued PR and the whole queue merge
   (`eta`, text and JSON), with what it is based on: 7 days of the queue log's merges (cadence, idle gaps left out) and the
   runner jobs cache's PR and main macOS lane durations and runner concurrency, under the serial merge rule (one update
