@@ -13,7 +13,7 @@ checkout (the setting `queue_records_dir`) is read, all at once; a host whose `h
 Each host also answers one gate line from its supervisor's own functions (`memory_ok`, AC power and idle time when
 `POWER_GATE=1`, softnet, drain), from which sm computes its availability: `offline` (not reachable, or the supervisor
 is down), `gated` with the reasons (no VM waits and a gate holds), `busy` (a VM runs a job) or `idle`. The library is
-the public plugin steuermaschine-runners (`sm runners status`, with its own `[runners]` settings); this command calls
+the public plugin steuermaschine-runners (its own `runners status` command, with its own `[runners]` settings); this command calls
 it with Core's labels.
 
 ```sh
