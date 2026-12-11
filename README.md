@@ -82,6 +82,26 @@ Exit codes: 0 done or a planned stop, 1 refused, 2 usage, 3 alarm, 70 tool error
 
 `sm` was built to run the delivery of Heinzelmännchen (`heinzel` on PyPI): admission of heads, a merge queue, release candidates and the checks after a release. That logic is the plugin in `plugins/heinzel`. It is the reference for a large plugin and is not published as a package of its own.
 
+### One sm per Mac
+
+Every Mac runs the same `sm` (`sm daemon install` writes one launchd job that runs `sm daemon tick` every 5 minutes: it
+installs new sm releases and runs `git pull --ff-only` in the management checkout). Minimal `~/.config/steuermaschine/config.toml`
+on a Mac that only reads (no Core checkout needed; main's head, branches and history come from the GitHub API, and `gh` must be signed in):
+
+```toml
+[project]
+name = "heinzel"
+plugin = "heinzel"
+
+[heinzel]
+queue_records_dir = "~/Code/heinzel-management"
+```
+
+`config/hosts.toml` in that checkout has `driver = "NAME"` and one `[[host]]` (`name`, `hostname` as `hostname -s` prints it, `ssh`,
+`roles`) per Mac. Only the driver runs the writing loops (queue, releases); `sm release drive` on any other Mac refuses with
+"driver is NAME". Taking over: edit the `driver` line, commit and push. Commands that build or ship need `core_repo_dir`
+(a Core checkout) and say so.
+
 ## Write a plugin
 
 A plugin is an object with functions marked `@hookimpl`. The core calls the ones it implements: settings, pipelines, gates, traps, providers for the forge and CI, and native commands that return a typed result model. Register it as an entry point in the group `steuermaschine.plugins` and name it in `steuermaschine.toml`. Several plugins stack as layers.

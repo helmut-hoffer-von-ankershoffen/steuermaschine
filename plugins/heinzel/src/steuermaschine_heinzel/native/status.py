@@ -7,7 +7,6 @@ The gate is in status_lib/gate.py, the table in status_lib/table.py. The slot si
 from __future__ import annotations
 
 import contextvars
-import importlib
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -25,6 +24,7 @@ from steuermaschine.models import Model
 from steuermaschine import runners
 from steuermaschine.native import native, runtime
 
+from . import driver
 from .go import world
 from .go_lib import legacy, probes
 from .status_lib import activity, gate, owner, prstats, prtable, table
@@ -99,6 +99,7 @@ class Status(Model):
     stale: list[StatusPr] = []  # unchanged for more than six hours
     no_owner: list[str] = []
     unknown: list[str] = []  # what could not be read, with the reason
+    this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
     rate_limit: runners.RateLimit | None = None  # the shared GitHub account's remaining budget
     read_only: bool = True
     written: list[str] = []  # `--write`: what was moved and written
@@ -112,8 +113,9 @@ class Status(Model):
             now = datetime.fromtimestamp(self.now, UTC)
             return [f"{r.pr}  unchanged {table.age(r.updated, now)}  {r.owner}  {r.summary}" for r in self.stale] + unknown
         markdown = self.view == "markdown"
+        head = [self.this_host.line(), ""] if self.this_host and not markdown else []
         lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else [])
-        out = ["**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
+        out = [*head, "**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
         out += table.render([p.model_dump() for p in self.prs], markdown).split("\n")
         while out and not out[-1]:
             out.pop()
@@ -184,11 +186,6 @@ HOSTS_FILE = "config/hosts.toml"
 
 def not_the_driver() -> bool:
     """This Mac is named in hosts.toml and another Mac drives: it spares the shared GitHub budget when it runs low."""
-    try:
-        # by name: a static import of a module that may not exist makes the review graph see the whole command registry
-        driver = importlib.import_module(f"{__package__}.driver")
-    except ImportError:  # a build without the driver file
-        return False
     return not driver.current().drives
 
 
@@ -331,7 +328,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     now = datetime.fromtimestamp(w.now(), UTC)
     rows = table.rows(prs, actions, now, prefixes, ignored)
     return Status(gate=gate_rows, slots=usage, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
-                  no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(),
+                  no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host(),
                   rate_limit=runners.rate_limit(w.gh))
 
 
