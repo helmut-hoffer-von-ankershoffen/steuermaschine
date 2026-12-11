@@ -147,6 +147,7 @@ def rel(tool, lib, home, monkeypatch):
     r.real_main_moved_refusal = r.main_moved_refusal
     monkeypatch.setattr(r, "main_moved_refusal", lambda number, tag: None)  # the check has its own tests at the end
     monkeypatch.setattr(r, "base_lanes_green", lambda tag: True)  # test_native_release_base_lanes.py
+    monkeypatch.setattr(r, "base_lanes_waiting", lambda number: None)
     monkeypatch.setattr(r.release_candidate_policy, "verify_pr", lambda number, waiver=None: {"run_id": 900, "head": MAIN_COMMIT, "job_count": 64})
     monkeypatch.setattr(train, "train", merge)
     monkeypatch.setattr(lib, "load", lambda name: train)

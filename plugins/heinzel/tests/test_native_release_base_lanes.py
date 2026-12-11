@@ -70,3 +70,47 @@ def test_the_runner_waits_for_the_base_lanes_right_before_the_release_merge():
     source = Path(base_lanes.__file__).with_name("runner.py").read_text()
     gate = source.index('step("base lanes green"')
     assert source.index('step("previous release accepted"') < gate < source.index('step("release PR merged"', gate)
+
+
+def rest(*rows):
+    runs = [{"id": r["databaseId"], "event": r["event"], "display_title": r["displayTitle"], "head_sha": r["headSha"],
+             "head_branch": "main", "status": r["status"], "conclusion": r["conclusion"], "run_attempt": r["attempt"]} for r in rows]
+    return {f"actions/workflows/ci.yml/runs?head_sha={BASE}&per_page=100": {"total_count": len(runs), "workflow_runs": runs}}
+
+
+def test_check_reads_main_runs_of_the_base_from_the_rest_listing():
+    assert base_lanes.check(BASE, rest(push(), lane()).get) is None
+    assert "has not started" in base_lanes.check(BASE, rest(push()).get)
+    with pytest.raises(base_lanes.Red, match="ended failure"):
+        base_lanes.check(BASE, rest(push(), lane(conclusion="failure")).get)
+    truncated = rest(push(), lane())
+    next(iter(truncated.values()))["total_count"] = 3
+    with pytest.raises(base_lanes.Red, match="cannot read"):
+        base_lanes.check(BASE, truncated.get)
+    with pytest.raises(base_lanes.Red, match="cannot read"):
+        base_lanes.check(BASE, {}.get)
+
+
+@pytest.mark.parametrize("lanes", ["main's macOS lane 9 on the release base bbbbbbbbb is in_progress", base_lanes.Red("red")])
+def test_the_merge_guard_refuses_while_the_base_lanes_run_or_after_they_failed(monkeypatch, lanes):
+    from types import SimpleNamespace
+
+    from steuermaschine_heinzel.native.queue_lib import hzlib
+    from steuermaschine_heinzel.native.release_lib import runner
+
+    def waiting(number):
+        if isinstance(lanes, Exception):
+            raise lanes
+        return lanes
+
+    guarded = []
+    monkeypatch.setattr(runner, "release_pr", lambda tag: {"number": 5, "state": "OPEN"})
+    monkeypatch.setattr(runner, "disarm_core_auto_merge", lambda: None)
+    monkeypatch.setattr(runner, "pending_waiver", lambda version: None)
+    monkeypatch.setattr(runner, "main_moved_refusal", lambda number, tag: None)
+    monkeypatch.setattr(runner, "base_lanes_waiting", waiting)
+    monkeypatch.setattr(runner, "remember", lambda **kw: pytest.fail("recorded evidence the guard refused"))
+    monkeypatch.setattr(runner.release_candidate_policy, "verify_pr", lambda number, waiver=None, **kw: {"run_id": 7, "head": HEAD})
+    monkeypatch.setattr(hzlib, "load", lambda name: SimpleNamespace(train=lambda *a, pre_merge_guard, **k: (guarded.append(pre_merge_guard()) or True, "")))
+    runner.merge_release_pr("v1.2.3")
+    assert guarded == [False]

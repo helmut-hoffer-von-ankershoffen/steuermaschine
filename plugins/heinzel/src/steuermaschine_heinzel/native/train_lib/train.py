@@ -403,6 +403,13 @@ class Real:
         """hzlib.main_release_gate: ok unless main's newest completed evidence run has an UNKNOWN failure."""
         return self._hzlib().main_release_gate(tip)
 
+    def base_lanes(self, tip: str) -> str | None:
+        """release_lib.base_lanes.check on the cut base: None when main's Linux and macOS lanes are green on it."""
+        from ..release_lib import base_lanes
+
+        hzlib = self._hzlib()
+        return base_lanes.check(tip, lambda path: hzlib.ghj("api", f"repos/{hzlib.CORE}/{path}", default=None))
+
     def freeze_active(self) -> bool:
         return self._hzlib().merge_frozen()
 
@@ -759,6 +766,18 @@ def cut(w, dry: bool, now_flag: bool) -> int:
             save_state({"phase": "idle", "red_noted": key})
         w.say(f"refused: main tip {tip[:9]}: {gate['why']}")
         return 3
+    # Core's candidate runs no macOS E2E: main's green Linux and macOS lanes on the cut base prove it. Never cut a base
+    # whose lanes still run or failed (release_lib/base_lanes.py).
+    from ..release_lib import base_lanes
+
+    try:
+        waiting = w.base_lanes(tip)
+    except base_lanes.Red as error:
+        w.say(f"refused: main tip {tip[:9]}: {error}")
+        return 3
+    if waiting:
+        w.say(f"wait: {waiting}")
+        return 0
     intro = intro_from(releasable)
     decision = gate_label(gate, tip)
     if dry:
@@ -933,6 +952,7 @@ class Fake:
         self.incident = False
         self.flag = False
         self.candidate = True
+        self.lanes = None
         self.release_result = (0, "ACCEPTED 0.9.28 (run 42)")
         self.live = True
         self.calls, self.notes, self.notified, self.out = [], [], [], []
@@ -960,6 +980,10 @@ class Fake:
     def latest_tag(self): return self.tag, self.tag_time
     def unreleased(self, tag): return "abc123def456", self.subjects
     def main_gate(self, tip): return self.gate
+    def base_lanes(self, tip):  # `lanes`: None (green), what is still running, or the Red refusal to raise
+        if isinstance(self.lanes, Exception):
+            raise self.lanes
+        return self.lanes
     def freeze_active(self): return self.frozen or self.incident
     def incident_active(self): return self.incident
     def tag_on_main(self): return self.flag

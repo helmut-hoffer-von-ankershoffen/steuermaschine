@@ -1338,6 +1338,14 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
         except Exception as exc:  # Fail-closed boundary: malformed remote evidence can never authorize merging.
             hzlib.say(f"full candidate refused: invalid evidence ({type(exc).__name__})")
             return False
+        try:  # Core's candidate runs no macOS E2E: main's lanes on the base prove it (base_lanes)
+            waiting = base_lanes_waiting(pr["number"])
+        except Exception as exc:  # Fail-closed boundary, as above: a red or unreadable lane never authorizes merging.
+            hzlib.say(f"full candidate refused: {exc}")
+            return False
+        if waiting:
+            hzlib.say(f"full candidate refused: {waiting}")
+            return False
         if composite_run:
             release_candidate_capacity.persist(ReleaseAdapter(), candidate_composite=evidence)
         else:
@@ -1462,17 +1470,28 @@ def base_lanes_green(tag: str) -> bool:
     pr = release_pr(tag)
     if not pr or pr.get("state") != "OPEN":
         return bool(pr)  # merged: the merge step judges it; absent: the open step comes first
-    head = hzlib.gh("pr", "view", str(pr["number"]), "-R", CORE, "--json", "headRefOid", "--jq", ".headRefOid")[1].strip()
     try:
-        base = base_lanes.base_of(head, lambda path: hzlib.ghj("api", f"repos/{CORE}/{path}", default=None))
-        rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", core_facts.ci_file(), "--branch", "main", "--commit", base,
-                         "-L", "20", "--json", "databaseId,event,displayTitle,headSha,status,conclusion,attempt", default=None)
-        waiting = base_lanes.verdict(base, rows)
+        waiting = base_lanes_waiting(pr["number"])
     except base_lanes.Red as error:
         raise Stop(f"release PR #{pr['number']} must not merge: {error}") from error
     if waiting:
         hzlib.say(f"wait {waiting}")
     return waiting is None
+
+
+def core_api(path: str) -> Any:
+    """One REST read of the Core repository; None when it fails (callers refuse on None)."""
+    return hzlib.ghj("api", f"repos/{CORE}/{path}", default=None)
+
+
+def base_lanes_waiting(number: int) -> str | None:
+    """base_lanes.check on release PR `number`'s base, the one parent of its head.
+
+    Raises:
+        base_lanes.Red: A red, ambiguous or unreadable lane, or no single parent.
+    """
+    head = str((core_api(f"pulls/{number}") or {}).get("head", {}).get("sha", ""))
+    return base_lanes.check(base_lanes.base_of(head, core_api), core_api)
 
 
 def main_candidate_gate(version: str) -> bool:

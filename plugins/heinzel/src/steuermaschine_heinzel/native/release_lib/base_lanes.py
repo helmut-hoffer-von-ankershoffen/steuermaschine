@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from ..queue_lib import main_lanes
+from ..queue_lib import core_facts, main_lanes
 
 MAX_ATTEMPTS = 3  # as Core's scripts/release_candidate.py: the original attempt and two reruns of failed jobs
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -60,3 +60,29 @@ def base_of(head: str, read: Callable[[str], Any]) -> str:
     if len(parents) != 1 or not SHA.fullmatch(str(parents[0])):
         raise Red(f"the release commit {str(head)[:9]} has not exactly one parent")
     return str(parents[0])
+
+
+def rows(base: str, api: Callable[[str], Any]) -> list[dict]:
+    """Main's CI runs on `base` from the REST listing, in `gh run list`'s field names.
+
+    Raises:
+        Red: The listing is unreadable or truncated.
+    """
+    if not SHA.fullmatch(base or ""):
+        raise Red(f"no valid release base {str(base)[:9]}")
+    data = api(f"actions/workflows/{core_facts.ci_file()}/runs?head_sha={base}&per_page=100")
+    runs = data.get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list) or data.get("total_count") != len(runs) or not all(isinstance(r, dict) for r in runs):
+        raise Red(f"cannot read main's CI runs on the release base {base[:9]}")
+    return [{"databaseId": r.get("id"), "event": r.get("event"), "displayTitle": r.get("display_title"),
+             "headSha": r.get("head_sha"), "status": r.get("status"), "conclusion": r.get("conclusion"),
+             "attempt": r.get("run_attempt")} for r in runs if r.get("head_branch") == "main"]
+
+
+def check(base: str, api: Callable[[str], Any]) -> str | None:
+    """verdict() of main's runs on `base`, read through `api` (a REST reader of the Core repository).
+
+    Raises:
+        Red: As verdict() and rows().
+    """
+    return verdict(base, rows(base, api))

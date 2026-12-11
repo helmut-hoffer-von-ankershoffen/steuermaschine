@@ -266,6 +266,7 @@ def test_the_merge_guard_records_the_waiver_override_before_the_merge(monkeypatc
     monkeypatch.setattr(runner, "disarm_core_auto_merge", lambda: None)
     monkeypatch.setattr(runner, "pending_waiver", lambda version: waiver)
     monkeypatch.setattr(runner, "main_moved_refusal", lambda number, tag: None)
+    monkeypatch.setattr(runner, "base_lanes_waiting", lambda number: None)  # test_native_release_base_lanes.py
     monkeypatch.setattr(runner.release_candidate_policy, "verify_pr", verify)
     monkeypatch.setattr(hzlib, "load", lambda name: SimpleNamespace(train=lambda *a, pre_merge_guard, **k: (pre_merge_guard(), "abc12345")))
     (receipts / "release.json").write_text(json.dumps({"version": "1.2.3"}))
