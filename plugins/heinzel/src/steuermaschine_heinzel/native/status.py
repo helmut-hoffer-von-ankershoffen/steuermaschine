@@ -7,6 +7,7 @@ The gate is in status_lib/gate.py, the table in status_lib/table.py. The slot si
 from __future__ import annotations
 
 import contextvars
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,12 +21,13 @@ from steuermaschine.engine import Refuse
 from steuermaschine.github.sonar import Sonar, urllib_fetch
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
+from steuermaschine import runners
 from steuermaschine.native import native, runtime
 
 from . import driver
 from .go import world
 from .go_lib import legacy, probes
-from .status_lib import activity, gate, owner, prstats, prtable, runners, table
+from .status_lib import activity, gate, owner, prstats, prtable, table
 
 DEFAULT_REPOS = {"heinzel": "", "heinzel-plugins": "plugins ", "heinzel-acme": "acme "}
 
@@ -46,7 +48,9 @@ class StatusSettings(BaseModel):
                                                           "an unmapped label stays as it is.")
     status_activity_cache_seconds: int = Field(60, description="`sm status --activity`: how long a complete answer is reused (0: read every time).")
     status_decisions_file: Path | None = Field(None, description="The owner's open decisions, one per line (`- [ ] text`; `- [x]` is closed); `sm status --owner` lists the open ones.")
-    status_runner_hosts: dict[str, str] = Field(default={}, description="`sm status --runners --host NAME`: NAME -> its SSH destination, or `localhost` for this Mac. Unset: NAME itself.")
+    status_runner_hosts: dict[str, str] = Field(default={}, description="`sm status --runners --host NAME`: NAME -> its SSH destination, or `localhost` for this Mac. Unset: the hosts file's ssh alias, else NAME itself.")
+    status_runner_labels: list[str] = Field(default=[], description="`sm status --runners`: the self-hosted labels that count, the shared one first. Unset: Core's (heinzel-mac, heinzel-mac-ci and the host labels).")
+    status_runner_gate: str = Field(default="", description="`sm status --runners`: the repository variable that switches the self-hosted runners on. Unset: SELF_HOSTED_MAC.")
 
 
 class StatusGate(Model):
@@ -164,13 +168,27 @@ def collect_prs(w: probes.World) -> PrTable:
     return PrTable(rows=[r for rows, _ in got for r in rows], unknown=[why for _, why in got if why])
 
 
+RUNNER_LABELS = ("heinzel-mac", "heinzel-mac-ci", "mini-pro", "mini", "air")
+"""Core's self-hosted labels: release jobs, CI jobs, then the host labels (a job that asked for one host)."""
+RUNNER_GATE = "SELF_HOSTED_MAC"
+RUNNER_PROFILE = runners.Profile(labels=RUNNER_LABELS, gate_variable=RUNNER_GATE)
+
+
+def runner_profile(settings: dict[str, Any]) -> runners.Profile:
+    """Core's labels and gate variable, or the settings' own."""
+    return runners.Profile(labels=tuple(settings.get("status_runner_labels") or RUNNER_LABELS),
+                           gate_variable=str(settings.get("status_runner_gate") or RUNNER_GATE))
+HOSTS_FILE = "config/hosts.toml"
+"""The Macs of the setup, in the management checkout (queue_records_dir)."""
+
+
 def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = False) -> runners.RunnersView:
-    """`sm status --runners`: GitHub reads only; one read-only call per host; finished runs cached in the state directory. No lock."""
-    view = runners.collect(w.gh, w.repo, w.now(), Path(w.state_dir) / "status-runner-jobs.json")
-    if hosts:
-        where = w.settings.get("status_runner_hosts") or {}
-        view.hosts = [runners.read_host(w.sh, name, where.get(name) or name) for name in hosts]
-        view.host = view.hosts[0]
+    """`sm status --runners`: steuermaschine-runners with Core's labels and the management checkout's hosts file; one
+    read-only call per host, all at once; finished runs cached in the state directory. No lock."""
+    records = w.settings.get("queue_records_dir")
+    view = runners.gather(w.gh, w.sh, w.repo, w.now(), cache=Path(w.state_dir) / "status-runner-jobs.json", profile=runner_profile(w.settings),
+                          hosts_file=Path(str(records)).expanduser() / HOSTS_FILE if records else None, hosts=hosts,
+                          destinations=dict(w.settings.get("status_runner_hosts") or {}), here=socket.gethostname())
     view.markdown = md
     return view
 
@@ -340,6 +358,9 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "hosted, with duration, wait and runner; the hosted macOS queue; over 7 days the waits for a runner and, for green jobs\n"
     "whose name ran on both sides, the median duration and wait, self-hosted against hosted. GitHub reads only; finished runs are kept in the state directory. Each --host NAME\n"
     "(up to 4; `localhost` is this Mac) adds a VM host over one read-only SSH call: VMs, free disk, supervisor, ledger tail.\n"
+    "Without --host: every runner host of config/hosts.toml in the management checkout (queue_records_dir), in parallel.\n"
+    "Each host gets its availability, computed here: offline, gated (memory, AC power, idle, drain), busy or idle, with\n"
+    "its slots, runners online and jobs of 24 h; softnet without setuid root is a warning.\n"
     "`--format json` is a stable contract: docs/status-runners.md."))
 def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the handoff document."),
            check: bool = typer.Option(False, "--check", help="Exit 1 when a pull request has no owner."),
