@@ -135,7 +135,7 @@ see open decision 3.
 
 ### The `go` contract (built: `go.py`, model `GoReport`)
 
-`sm go` (also bare `sm`) is read-only by construction: it receives a store that raises on any write.
+`sm go` (`sm next`; bare `sm` lists the commands) is read-only by construction: it receives a store that raises on any write.
 
 ```
 PHASE    where the most urgent thing stands

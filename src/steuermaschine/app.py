@@ -139,9 +139,9 @@ def group(parent: typer.Typer, name: str, purpose: str, when: str, changes: str,
 def build(rt: Runtime) -> typer.Typer:
     app = typer.Typer(help=H(
         f"{PROG} (steuermaschine): steer work from a change to a live release; the artificial helmsman for agents and their owner.",
-        f"Use at every tick, cold start and context reset: bare `{PROG}` runs `{PROG} go` and prints the ONE next command.",
+        f"Use at every tick, cold start and context reset: `{PROG} next` prints the ONE next command; bare `{PROG}` lists the commands.",
         "nothing by itself; each command's help has its own Changes: line. Writes outside this machine need --live.",
-        f"{PROG} go",
+        f"{PROG} next",
         "the command on the NEXT line, after reading the TRAP line.",
         f"\b\nProject: {rt.project.name + ' (plugin ' + rt.project.plugin + ')' if rt.project else 'none: ' + rt.problem}\n"
         "Exit codes: 0 done or a planned stop, 1 refused, 2 usage, 3 alarm, 70 tool error, 75 waiting (same command again)."),
@@ -164,6 +164,18 @@ def build(rt: Runtime) -> typer.Typer:
         f"{PROG} go            (machines: {PROG} go --json)",
         "the command on the NEXT line, after reading the TRAP line."))
     def go(as_json: bool = JSON) -> None:
+        run_go(as_json)
+
+    @app.command("next", context_settings=CTX, short_help="Where is the project, and what is the ONE next command?", help=H(
+        "Where is the project, and what is the ONE next command? The front door (the dashboard bare `sm` used to print).",
+        "Use at every tick, cold start and context reset, and whenever you are unsure what to type next.",
+        "nothing (read-only; it reads run states and asks the plugin's read-only probes).",
+        f"{PROG} next            (machines: {PROG} next --json)",
+        "the command on the NEXT line, after reading the TRAP line."))
+    def next_(as_json: bool = JSON) -> None:
+        run_go(as_json)
+
+    def run_go(as_json: bool) -> None:
         if rt.project is None:
             report = models.GoReport(phase=f"no project: {rt.problem}", next=f"{PROG} self config").model_dump()
             emit(as_json, report, go_mod.render(report), models.GoReport)
@@ -172,6 +184,23 @@ def build(rt: Runtime) -> typer.Typer:
         report = go_mod.compute(rt.project, p.store, rt.plugin, p, rt.settings)
         emit(as_json, report, go_mod.render(report), models.GoReport)
         raise typer.Exit(ALARM if any(a["level"] == "alert" and not a["acked"] for a in report["alarms"]) else OK)
+
+    @app.command("home", hidden=True, context_settings=CTX, short_help="The commands, grouped, and which machine this is.", help=H(
+        "The commands, grouped, with the role of this machine on top: what bare `sm` prints.",
+        "Use when you want to see every command at once; bare `sm` runs it.", "nothing (read-only; it runs no command).",
+        f"{PROG} home", f"{PROG} next for the ONE next command"))
+    def home(as_json: bool = JSON) -> None:
+        banner = rt.plugin.banner(rt.settings) if rt.plugin is not None else []
+        rows = [r for r in helpdoc.tree(command_tree(rt), PROG, writes_of(rt)) if not r["hidden"] and r["path"] != PROG]
+        lines = [*banner, ""] if banner else []
+        for row in rows:
+            words = row["path"].split()[1:]
+            if len(words) == 1:
+                lines.append(f"{row['path']:<26}{row['purpose']}" if not row["group"] else f"\n{row['path']} ...  {row['purpose'].split(': ', 1)[-1]}")
+            else:
+                lines.append(f"  {row['path']:<24}{row['purpose']}")
+        lines += ["", f"{PROG} next: the ONE next command.  {PROG} COMMAND -h: what it does.  {PROG} --command-tree: all of it as JSON."]
+        emit(as_json, {"banner": banner, "commands": [{"path": r["path"], "purpose": r["purpose"], "group": r["group"]} for r in rows]}, lines, models.Home)
 
     # ------------------------------------------------------------------ head, release: pipelines as verbs
     words = {"head": ("head: take one head (a commit on a work branch) through the project's pipeline.", "Use when a builder reports a head ready.", "."),
@@ -1030,7 +1059,7 @@ def execute(rt: Runtime, args: list[str]) -> int:
     """Run one command line on a runtime and return the exit code: what `main` does once the settings are resolved."""
     if (asked := dispatch.scan_format(args)) in dispatch.FORMATS:
         OUT["format"] = asked  # known before parsing, so a usage error is already one JSON document
-    return run_logged(rt, command_tree(rt), list(args) or ["go"])
+    return run_logged(rt, command_tree(rt), list(args) or ["home"])
 
 
 def _catch_sigterm() -> Any:
@@ -1178,8 +1207,10 @@ def _main(argv: list[str] | None = None) -> None:
         typer.echo(f"{PROG}: plugin '{rt.plugin.name if rt.plugin else '?'}' failed to build its commands ({type(exc).__name__}: {exc}); core commands only", err=True)
         rt = Runtime(rt.project, None, problem=f"plugin failed: {exc}")
         root = command_tree(rt)
+    if "--command-tree" in args:  # the whole tree as JSON, like `hz --command-tree`
+        args = ["self", "tree", "--json"]
     if not [a for a in args if not a.startswith("--format") and a not in ("text", "json")]:
-        args = [*args, "go"]
+        args = [*args, "home"]
     try:
         sys.exit(run_logged(rt, root, args))
     except PermissionError as exc:
