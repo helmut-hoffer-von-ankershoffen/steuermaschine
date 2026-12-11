@@ -9,15 +9,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
-<<<<<<< HEAD
 - `sm why X.Y.Z` shows result and time of PyPI, compose and acceptance for a release whose tail Core's hosted
   `release-tail.yml` ran (0.9.83 showed `?`). Without run ids of the local driver the three stages and the shard rows are
   read from that one run's publish steps and acceptance jobs. Read only; what publishes is unchanged.
-=======
 - A promote no longer makes `sm status` (`--runners`, `--activity`, `--prs`, ...) answer "busy" while it waits for running
   steps and switches: a native command can say `writes_if="write"`, and a run without that option is a read (no writers'
   lock, no wait for the switch). `sm status --write` and every other write command still wait for the switch.
->>>>>>> origin/main
 - `sm release ios` no longer adds a build by hand to a TestFlight group that has access to all builds: App Store Connect
   answers that POST with an error (0.9.83 builds 58 and 59: HTTP 404) and lists the build by itself some minutes later.
   The step waits for that membership.
