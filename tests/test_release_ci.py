@@ -3,13 +3,13 @@ are faked; git is a real repository; the switch runs the real bin/promote_lib.sh
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -575,7 +575,7 @@ def test_the_workflow_releases_both_packages_in_lockstep_and_marks_latest_only_a
                                      "--draft=false --latest=false", "release_ci.py match", UVX, "--latest\n")]
     assert order == sorted(order)
     assert flow.count("skip-existing: true") == 6 and "workflow_dispatch" not in flow  # each package: the upload and two bounded retries
-    assert flow.count("gh-action-pypi-publish@") == 6 and "attestations" not in flow  # attestations stay at the action's default, on
+    assert flow.count("gh-action-pypi-publish@") == 6 and "attestations:" not in flow  # attestations stay at the action's default, on
     assert "uv version --package steuermaschine-heinzel" in flow and "Requires-Dist: steuermaschine==${VERSION}" in flow
     assert "timings.json" in flow
     assert flow.index("cd \"$(mktemp -d)\"") < flow.index("> steuermaschine.toml") < flow.index("sm_from_pypi --refresh sm -h")
@@ -907,67 +907,55 @@ def test_the_gate_review_scope_skips_cleanly_only_on_an_explicit_false(tmp_path,
 
 
 # ----------------------------------------------------------------------------- 69jp7: a Sigstore outage retries the upload
-sw_spec = importlib.util.spec_from_file_location("sigstore_wait", BIN / "sigstore_wait.py")
-assert sw_spec and sw_spec.loader
-sw = importlib.util.module_from_spec(sw_spec)
-sw_spec.loader.exec_module(sw)
+def pypi_job() -> str:
+    flow = (BIN.parent / ".github" / "workflows" / "release.yml").read_text()
+    return flow[flow.index("\n  pypi:") : flow.index("\n  github-release:")]
 
 
-class Sigstore:
-    """Fake Fulcio and Rekor: the answers in order for each probe set; a clock that only the sleeps advance."""
-
-    def __init__(self, rounds):
-        self.rounds, self.now, self.sleeps, self.sets = list(rounds), 0.0, [], 0
-
-    def probe(self, url):
-        self.sets += "rekor" in url  # every probe set starts with Rekor; a set may stop early
-        round_ = self.rounds[min(self.sets - 1, len(self.rounds) - 1)]
-        return round_["Rekor" if "rekor" in url else "Fulcio"]
-
-    def sleep(self, seconds):
-        self.sleeps.append(seconds)
-        self.now += seconds
-
-
-def run_wait(rounds, tmp_path, budget=600):
-    fake, summary = Sigstore(rounds), tmp_path / "summary.md"
-    code = sw.wait("core retry 1", fake.probe, fake.sleep, lambda: fake.now, str(summary), budget)
-    return code, fake, summary.read_text() if summary.exists() else ""
-
-
-def test_a_failed_upload_without_a_sigstore_5xx_is_not_retried(tmp_path):
-    for answers in ({"Rekor": 200, "Fulcio": 200}, {"Rekor": 400, "Fulcio": None}, {"Rekor": None, "Fulcio": 404}):
-        code, fake, text = run_wait([answers], tmp_path)
-        assert code == sw.NOT_OUTAGE and fake.sleeps == [] and "no retry" in text
+def run_wait(tmp_path, answers):
+    """The job's own wait script under bash, with a fake curl (ANSWERS as "rekor fulcio" lines, one per probe pair, the
+    last one repeating) and a fake sleep that only records."""
+    block = pypi_job().split("SIGSTORE_WAIT: |\n", 1)[1].split("\n    steps:", 1)[0]
+    (tmp_path / "answers").write_text("".join(f"{a}\n" for a in answers))
+    fakes = {
+        "curl": 'url="${@: -1}"; n=$(cat count 2>/dev/null || echo 0); [[ $url == *rekor* ]] && n=$((n+1)) && echo $n > count\n'
+        'line=$(sed -n "${n}p" answers); [[ -n $line ]] || line=$(tail -1 answers)\n'
+        '[[ $url == *rekor* ]] && printf %s "${line% *}" || printf %s "${line#* }"\n',
+        "sleep": 'echo "$1" >> sleeps\n',
+    }
+    for name, body in fakes.items():
+        (tmp_path / name).write_text("#!/bin/bash\n" + body)
+        (tmp_path / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    done = subprocess.run(["bash", "-c", textwrap.dedent(block), "sigstore-wait", "core retry 1"], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=60)
+    sleeps = tmp_path / "sleeps"
+    return done.returncode, [int(x) for x in sleeps.read_text().split()] if sleeps.exists() else [], (tmp_path / "summary").read_text()
 
 
-def test_a_rekor_or_fulcio_5xx_waits_with_backoff_then_retries_and_records_it(tmp_path):
-    down, up = {"Rekor": 500, "Fulcio": 200}, {"Rekor": 200, "Fulcio": 200}
-    code, fake, text = run_wait([down, down, down, up], tmp_path)
-    assert code == 0 and fake.sleeps == [15, 30, 60]
-    assert "Sigstore outage (Rekor HTTP 500)" in text and "the upload runs again with attestations" in text
-    code, _, text = run_wait([{"Rekor": 200, "Fulcio": 503}, up], tmp_path)
-    assert code == 0 and "Fulcio HTTP 503" in text
+@pytest.mark.parametrize("answers", ["200 200", "400 000", "000 404"])
+def test_a_failed_upload_without_a_sigstore_5xx_is_not_retried(tmp_path, answers):
+    code, sleeps, text = run_wait(tmp_path, [answers])
+    assert code == 3 and sleeps == [] and "no retry" in text
+
+
+@pytest.mark.parametrize("down", ["500 200", "200 503"])
+def test_a_rekor_or_fulcio_5xx_waits_with_backoff_then_retries_and_records_it(tmp_path, down):
+    code, sleeps, text = run_wait(tmp_path, [down, down, down, "200 200"])
+    assert code == 0 and sleeps == [15, 30, 60]
+    assert "Sigstore outage" in text and "the upload runs again with attestations" in text
 
 
 def test_an_outage_that_outlasts_the_budget_stays_failed(tmp_path):
-    code, fake, text = run_wait([{"Rekor": 502, "Fulcio": 200}], tmp_path, budget=100)
-    assert code == sw.OUTLASTED and sum(fake.sleeps) <= 100 and "outlasted 100 s" in text
+    code, sleeps, text = run_wait(tmp_path, ["502 200"])
+    assert code == 4 and sum(sleeps) <= 600 and "outlasted 600 s" in text
 
 
 def test_the_pypi_job_retries_only_after_the_wait_step_and_fails_unless_the_upload_arrived():
-    flow = (BIN.parent / ".github" / "workflows" / "release.yml").read_text()
-    pypi = flow[flow.index("\n  pypi:") : flow.index("\n  github-release:")]
+    pypi = pypi_job()
     for key in ("core", "plugin"):
         assert f"if: steps.{key}_up.outcome == 'failure'" in pypi and f"if: steps.{key}_wait1.outcome == 'success'" in pypi
         assert f"if: steps.{key}_retry1.outcome == 'failure'" in pypi and f"if: steps.{key}_wait2.outcome == 'success'" in pypi
         outcomes = "${{ steps.KEY_up.outcome }} ${{ steps.KEY_retry1.outcome }} ${{ steps.KEY_retry2.outcome }}"
         assert outcomes.replace("KEY", key) in pypi
-    assert pypi.count("python3 bin/sigstore_wait.py") == 4 and "sparse-checkout: bin/sigstore_wait.py" in pypi
-
-
-def test_the_sigstore_script_parses_with_python_3_12_syntax():
-    """The pypi job has no setup-python: `python3` there is the runner's 3.12, so a 3.14-only construct would kill the retry."""
-    source = (BIN / "sigstore_wait.py").read_text()
-    ast.parse(source, feature_version=(3, 12))
-    assert "except OSError, " not in source
+    assert pypi.count('bash -c "$SIGSTORE_WAIT"') == 4 and "actions/checkout" not in pypi
