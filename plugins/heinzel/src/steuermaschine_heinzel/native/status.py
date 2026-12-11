@@ -182,14 +182,14 @@ HOSTS_FILE = "config/hosts.toml"
 """The Macs of the setup, in the management checkout (queue_records_dir)."""
 
 
-def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = False) -> runners.RunnersView:
+def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = False, jobs: bool = False) -> runners.RunnersView:
     """`sm status --runners`: steuermaschine-runners with Core's labels and the management checkout's hosts file; one
     read-only call per host, all at once; finished runs cached in the state directory. No lock."""
     records = w.settings.get("queue_records_dir")
     view = runners.gather(w.gh, w.sh, w.repo, w.now(), cache=Path(w.state_dir) / "status-runner-jobs.json", profile=runner_profile(w.settings),
                           hosts_file=Path(str(records)).expanduser() / HOSTS_FILE if records else None, hosts=hosts,
                           destinations=dict(w.settings.get("status_runner_hosts") or {}), here=socket.gethostname())
-    view.markdown = md
+    view.markdown, view.jobs = md, jobs
     return view
 
 
@@ -374,16 +374,19 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME)."),
            show_activity: bool = typer.Option(False, "--activity", help="Pull requests and beads moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached."),
            runners_view: bool = typer.Option(False, "--runners", help="The self-hosted runners and their jobs: online, busy, running now, last 24 h, waits, 7-day speed against hosted."),
+           jobs: bool = typer.Option(False, "--jobs", help="With --runners: the full job tables, VMs and ledgers (the default is one line per Mac)."),
            host: list[str] | None = typer.Option(None, "--host", metavar="NAME", help="With --runners: also the VM host NAME over SSH (VMs, disk, supervisor, ledger); repeat for each host, up to 4.")
            ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView:
     if host and not runners_view:
         raise Refuse("--host goes with --runners", "sm status --runners --host NAME", code=2)
+    if jobs and not runners_view:
+        raise Refuse("--jobs goes with --runners", "sm status --runners --jobs", code=2)
     if runners_view:
         if prs or owner_update or write or check or stale or stats or repo or show_activity:
             raise Refuse("--runners is a view of its own; only --host and --md go with it", "sm status --runners", code=2)
         if host and len(host) > runners.MAX_HOSTS:
             raise Refuse(f"--host at most {runners.MAX_HOSTS} times", "sm status --runners --host NAME", code=2)
-        return collect_runners(world(), host, md)
+        return collect_runners(world(), host, md, jobs)
     if show_activity:
         if prs or owner_update or write or md or check or stale or stats or repo:
             raise Refuse("--activity is a view of its own; nothing goes with it", "sm status --activity", code=2)
