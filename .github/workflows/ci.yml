@@ -194,7 +194,9 @@ jobs:
           print("\n".join(mine))
           PY
           test -s shard-files.txt
-          xargs env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto --cov --cov-report= --cov-fail-under=0 < shard-files.txt
+          # bin/ too (as before the sharding): Sonar counts its scripts' new lines, which only tests load.
+          xargs env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto \
+            --cov=steuermaschine --cov=steuermaschine_heinzel --cov=bin --cov-report= --cov-fail-under=0 < shard-files.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.shard }}
@@ -235,7 +237,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PR_HEAD"
           uv run coverage combine .coverage.shard*
           floor=$(make --no-print-directory print-cov-floor)
-          uv run coverage report --fail-under="$floor"
+          uv run coverage report --omit="bin/*" --fail-under="$floor"  # the floor stays on the packages; bin is measured for Sonar only
           uv run coverage xml --fail-under=0
           test -s coverage.xml
           pct=$(python3 -c "import xml.etree.ElementTree as E; r=E.parse('coverage.xml').getroot().get; print(int(100*(int(r('lines-covered'))+int(r('branches-covered')))/(int(r('lines-valid'))+int(r('branches-valid')))))")

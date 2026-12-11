@@ -38,7 +38,7 @@ MACOS_15_JOB = "Test (macos-15, Python 3.15)"
 MACOS_15_STEP = "Require native Apple Silicon Python 3.15"
 # Owner 12-11: the macOS cell runs on the owner's ephemeral Tart VM runners, never on a GitHub-hosted image.
 VM_LABELS = ["self-hosted", "heinzel-mac-ci"]
-VM_RUNNER = re.compile(r"ghr-(mini|mini-pro|air)-[0-9]+-[0-9]{8}-[0-9]{6}")
+VM_RUNNER = re.compile(r"ghr-(mini|mini-pro|air)-\d+-\d{8}-\d{6}")
 
 
 class Refused(ValueError):
