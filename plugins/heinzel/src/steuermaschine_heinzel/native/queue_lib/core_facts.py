@@ -18,6 +18,7 @@ from typing import Any
 from . import core_policy
 from .release_candidate import REPOSITORY, CandidateError, require
 
+GH_DIRS = "/opt/homebrew/bin:/usr/local/bin:/usr/bin"
 MAIN_TTL = 60.0  # seconds a read of main's tip is reused
 _BY_COMMIT: dict[str, core_policy.Policy] = {}
 _MAIN: list[tuple[float, str]] = []
@@ -25,7 +26,7 @@ _MAIN: list[tuple[float, str]] = []
 
 def _gh_json(path: str) -> Any:
     """One read-only `gh api` call on the Core repository; None when it fails (the readers fail closed)."""
-    gh = shutil.which("gh")
+    gh = shutil.which("gh") or shutil.which("gh", path=GH_DIRS)  # a launchd job's PATH has no Homebrew directory
     if not gh:
         return None
     try:

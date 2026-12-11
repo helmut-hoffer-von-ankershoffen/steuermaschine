@@ -30,7 +30,7 @@ from steuermaschine.plugins import old_variable
 
 from .. import environment
 from .. import state as statedir
-from . import queue_hold
+from . import driver, queue_hold
 from .journal_view import mirrored
 from .queue_lib import auto_arm, edge, eta, main_plan, overrides
 from .queue_lib.eta import QueueEta, QueueStats
@@ -113,6 +113,7 @@ class QueueList(Model):
     blocked: str = Field("", description="What the last tick waited on at queue level.")
     red_main: RedMain = RedMain()
     lines: list[str] = Field([], description="The text form, exactly as the moved listing prints it.")
+    this_host: driver.ThisHost | None = Field(None, description="This Mac's role from config/hosts.toml (name, roles, is_driver, driver).")
     eta: QueueEta | None = Field(None, description="An estimate of when each queued PR and the whole queue merge, and what it is based on.")
     stats: QueueStats | None = None
 
@@ -273,7 +274,8 @@ def queue_list(active: bool = typer.Option(False, "--active", help="Hide merged 
     shown = [i for i in data["items"] if not (active and i["status"] in module.DONE)]
     found, stats = queue_eta(module, data)
     return QueueList(entries=[_entry(i) for i in shown], hidden=len(data["items"]) - len(shown), last_batch=data.get("last_batch") or 0,
-                     blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines), eta=found, stats=stats)
+                     blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(lines), eta=found, stats=stats,
+                     this_host=driver.this_host())
 
 
 PR_READS = (("view", "--json", "state,headRefOid,statusCheckRollup"), ("view", "--json", "headRefOid,statusCheckRollup"),
@@ -461,12 +463,12 @@ class QueueTick(Model):
 
     ran: bool = Field(description="False: no tick was due and nothing local changed, or the queue is held.")
     held: str = Field(default="", description="The reason of `sm queue hold` when the queue is held: no tick ran.")
-    wake: str = Field("", description="Why the tick ran before its interval: queue changed, merge hold released.")
+    wake: str = Field(default="", description="Why the tick ran before its interval: queue changed, merge hold released.")
     seconds: float = 0
     queued: list[str] = []
-    blocked: str = Field("", description="What the tick waited on at queue level, as the state file records it.")
+    blocked: str = Field(default="", description="What the tick waited on at queue level, as the state file records it.")
     red_main: RedMain = RedMain()
-    lines: list[str] = Field([], description="The tick's log lines, as written to the queue log.")
+    lines: list[str] = Field(default=[], description="The tick's log lines, as written to the queue log.")
 
     def render(self) -> list[str]:
         return self.lines
@@ -538,6 +540,13 @@ def daemon_queue(
 ) -> QueueTick | None:
     if interval < 0:
         raise Refuse("--interval must be non-negative", "sm daemon queue --help", code=2)
+    found = driver.current()
+    if not found.drives:  # another Mac drives: no tick here, said once per driver
+        if _LOOP.get("not_driver") == found.driver:
+            return None
+        _LOOP["not_driver"] = found.driver
+        return QueueTick(ran=False, held=found.refusal("the merge queue loop"))
+    _LOOP.pop("not_driver", None)
     first = "module" not in _LOOP
     if first:
         module = _queue()

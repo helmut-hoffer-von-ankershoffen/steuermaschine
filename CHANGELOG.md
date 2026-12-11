@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm release ios` no longer adds a build by hand to a TestFlight group that has access to all builds: App Store Connect
+  answers that POST with an error (0.9.83 builds 58 and 59: HTTP 404) and lists the build by itself some minutes later.
+  The step waits for that membership.
 - A Core release whose tag `--replace-tag` replaced now reaches TestFlight from the replaced tag (0.9.83 build 58 was
   archived from the old commit). The route force-fetches the verified new tag into the release checkout before the tail
   reads it. `sm release ios` refuses before archiving when the local tag does not peel to the commit origin's tag peels
@@ -33,6 +36,14 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- Bare `sm` lists the commands, grouped, with this Mac's role on top (`THIS MAC  air: runner-ci; driver is mini`, from the new
+  hook `sm_banner`); `sm --command-tree` is `sm self tree --json`. The dashboard that bare `sm` printed is `sm next` (`sm go` still
+  works). On a Mac that is not the driver `sm next` never names a writing command: it says the driver handles it.
+- One driver at a time: `driver` in the management checkout's `config/hosts.toml`. `sm daemon tick` / `sm daemon install` (one
+  launchd job per Mac) follow sm releases, pull the checkout and run the writing loops only on the driver; the queue loop, the
+  release follower and `sm release drive` refuse elsewhere with "driver is NAME". Bare `sm` and `sm status` show `THIS MAC`
+  (JSON `this_host`). Read-only `sm` works without `core_repo_dir` (main, branches and history from the GitHub API); an
+  unreadable Core fact in `sm status` is an UNKNOWN line, not a traceback.
 - `sm status --runners` is host first: one line per Mac of `config/hosts.toml` (name, roles, slots, state with its reason:
   `busy 2/2: JOB (#PR) 4 min`, `waiting: memory ...`, `offline (...)`), then what runs now with its Mac, a one-line summary of the
   last 24 h (jobs, failed, cancelled, median and p90 wait) and the 7-day waits and speed. `--jobs` adds the full job tables,

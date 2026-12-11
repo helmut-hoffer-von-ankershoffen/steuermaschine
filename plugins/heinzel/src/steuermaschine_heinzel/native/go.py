@@ -7,6 +7,7 @@ go_lib/legacy.py. Every command it names is an sm command.
 from __future__ import annotations
 
 import functools
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from steuermaschine.native import native, runtime
 from steuermaschine.surface import translate
 
 from .. import state as statedir  # the plugin's state paths
+from . import driver
 from .go_lib import decide as rules
 from .go_lib import legacy, probes, views
 from .go_lib import live as live_commands
@@ -77,15 +79,32 @@ class Go(Model):
     seconds: float = 0.0
     read_only: bool = True
     view: views.GoView | None = None  # with --view: the view that was asked for (the decision above is computed as always)
+    this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
     show: int = Field(8, exclude=True)
 
     def render(self) -> list[str]:
+        head = [self.this_host.line()] if self.this_host else []
         if self.view is not None:
-            return [*self.view.render(), f"         ({self.seconds}s, read-only)"]
+            return [*head, *self.view.render(), f"         ({self.seconds}s, read-only)"]
         d = {"alerts": [f"{a.text}  (silence: sm alarm ack {a.key})" for a in self.alarms], "phase": self.phase, "next": self.next,
              "next_for": self.next_for, "waiting": self.waiting_on, "then": self.then, "trap": self.trap,
              "also": [a.phase for a in self.also], "side": self.aside, "facts": self.facts, "unknown": self.unknown}
-        return [*rules.render(d, self.show), f"         ({self.seconds}s, read-only)"]
+        return [*head, *rules.render(d, self.show), f"         ({self.seconds}s, read-only)"]
+
+
+WRITING = re.compile(r"(^|\s)sm (ship|release (drive|resume|\d)|queue add|mini update|head ship|pr update)\b|--live\b")
+
+
+def leave_writes_to_the_driver(result: Go) -> None:
+    """On a Mac that is not the driver, NEXT never names a command that writes (merges, releases, pushes): the driver does."""
+    found = driver.current()
+    if found.drives or not result.next or not WRITING.search(result.next):
+        return
+    result.also.append(GoAlso(phase=f"{result.phase}: {result.next}", next="", waiting_on=f"the driver ({found.driver})"))
+    result.next, result.next_for = "", ""
+    result.waiting_on = f"the driver ({found.driver}) handles this; {found.this or 'this Mac'} is not the driver"
+    result.trap = f"{result.trap}; " if result.trap else ""
+    result.trap += f"do not run a writing command here: the driver ({found.driver}) runs the queue and the releases"
 
 
 def world() -> probes.World:
@@ -235,5 +254,7 @@ def go(all_: bool = typer.Option(False, "--all", help="List every item, not the 
     result = report(state, w.now(), 0.0, 10**6 if all_ else 8, int(w.settings.get("go_stall_minutes") or 15), w.acks, live_commands.rows_of_running_tree())
     if view is not None:
         result.view = views.build(view, w, state, result, all_, thread)
+    result.this_host = driver.this_host()
+    leave_writes_to_the_driver(result)
     result.seconds = round(_time.monotonic() - started, 1)
     return result

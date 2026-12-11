@@ -15,7 +15,8 @@ from steuermaschine.native import Default, Group, Renamed, Surface, Verb
 
 SURFACE = Surface(
     verbs=(
-        ("", "where things stand, and the ONE next command (NEXT) with its flags"),
+        ("", "the commands, grouped, and which Mac this is (THIS MAC)"),
+        ("next", "where things stand, and the ONE next command (NEXT) with its flags"),
         ("check [WORKTREE]", "the cheap checks of a change, before it goes out: READY, or every failure with its fix"),
         ("ship WORKTREE|PR", "push the change, open its pull request and queue it for merge (--live); --wait to see the merge"),
         ("review next|verdict|sonar|approve-gate PR", "what waits for an independent review; record a verdict; close reviewed Sonar findings; approve a routine gate change"),
@@ -29,7 +30,7 @@ SURFACE = Surface(
         ("self config|tree|stats|lint|tokens|doc", "the tool itself: settings, all commands, use counts, help lint, a reference"),
     ),
     visible=(
-        "check", "ship", "why", "status", "note",
+        "next", "check", "ship", "why", "status", "note",
         "review", "review next", "review verdict", "review sonar", "review approve-gate",
         "release", "release plugin", "release drive",
         "work", "work add", "work list", "work show", "work note", "work done", "work brief", "work refill", "work sweep",
@@ -55,6 +56,7 @@ MINI = Group("mini", H(
     "verify reads only; update installs a release on the Mini and proves it.",
     "sm mini verify", "sm mini update --minimum VERSION   (only when verify says it is behind)"))
 
+NEXT = Verb("next", "go")  # the dashboard that bare `sm` used to print
 WORK_ADD = Verb("work add", "beads tasks add")
 WORK_LIST = Verb("work list", "beads tasks ls")
 WORK_SHOW = Verb("work show", "beads tasks show")
@@ -84,7 +86,7 @@ RENAMES = [
     Renamed("head pr", "ship", stub=False), Renamed("head admit", "ship", stub=False), Renamed("release cut", "release", stub=False),
     Renamed("doc hour", "status --write", stub=False), Renamed("doc handoff", "status --write --live", stub=False),
     Renamed("tick", "alarm list --check", stub=False), Renamed("alarm check", "alarm list --check", stub=False), Renamed("doc asks", "alarm list", stub=False),
-    Renamed("go", "", stub=False),
+    Renamed("go", "next", stub=False),
     Renamed("release resume", "release drive", stub=False),  # every option of resume; `sm release VERSION` is the CI chain
     Renamed("head ship", "ship --live", stub=False),
     Renamed("queue add", "ship", stub=False),

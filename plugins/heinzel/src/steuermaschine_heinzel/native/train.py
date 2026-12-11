@@ -39,6 +39,7 @@ from steuermaschine.plugins import old_variable
 from steuermaschine.protocols import Busy
 
 from .. import environment
+from . import driver
 from .journal_view import mirrored
 from .queue_lib import edge as base
 from .queue_lib import hzlib
@@ -191,6 +192,8 @@ def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what
             raise Refuse("--run takes one exact version X.Y.Z and no other option", "sm daemon train --help", code=2)
         code, lines = run(train(warn=True, records=True), ["run", run_version], live=True)
         return TrainTick(action="run", version=run_version, exit=code, lines=lines)
+    if not dry_run and not (found := driver.current()).drives:
+        return TrainTick(action="follow", exit=0, lines=[found.refusal("the release follower")])
     if not local:
         if now:
             raise Refuse("the release runs in CI: cut with `sm release VERSION`; --now belongs to the hidden --local train", "sm release --help", code=2)
