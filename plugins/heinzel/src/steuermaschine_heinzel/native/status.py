@@ -7,6 +7,7 @@ The gate is in status_lib/gate.py, the table in status_lib/table.py. The slot si
 from __future__ import annotations
 
 import contextvars
+import importlib
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -100,6 +101,7 @@ class Status(Model):
     no_owner: list[str] = []
     unknown: list[str] = []  # what could not be read, with the reason
     this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
+    rate_limit: runners.RateLimit | None = None  # the shared GitHub account's remaining budget
     read_only: bool = True
     written: list[str] = []  # `--write`: what was moved and written
     view: str = Field("table", exclude=True)  # table | markdown | stale
@@ -118,7 +120,8 @@ class Status(Model):
         out += table.render([p.model_dump() for p in self.prs], markdown).split("\n")
         while out and not out[-1]:
             out.pop()
-        return out + unknown + ([f"NO OWNER: {', '.join(self.no_owner)}"] if self.check and self.no_owner else []) + [f"WRITTEN  {w}" for w in self.written]
+        budget = [self.rate_limit.line()] if self.rate_limit is not None and not markdown else []
+        return out + unknown + budget + ([f"NO OWNER: {', '.join(self.no_owner)}"] if self.check and self.no_owner else []) + [f"WRITTEN  {w}" for w in self.written]
 
     @property
     def exit_code(self) -> int:
@@ -182,13 +185,24 @@ HOSTS_FILE = "config/hosts.toml"
 """The Macs of the setup, in the management checkout (queue_records_dir)."""
 
 
+def not_the_driver() -> bool:
+    """This Mac is named in hosts.toml and another Mac drives: it spares the shared GitHub budget when it runs low."""
+    try:
+        # by name: a static import of a module that may not exist makes the review graph see the whole command registry
+        driver = importlib.import_module(f"{__package__}.driver")
+    except ImportError:  # a build without the driver file
+        return False
+    return not driver.current().drives
+
+
 def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = False, jobs: bool = False) -> runners.RunnersView:
     """`sm status --runners`: steuermaschine-runners with Core's labels and the management checkout's hosts file; one
     read-only call per host, all at once; finished runs cached in the state directory. No lock."""
     records = w.settings.get("queue_records_dir")
     view = runners.gather(w.gh, w.sh, w.repo, w.now(), cache=Path(w.state_dir) / "status-runner-jobs.json", profile=runner_profile(w.settings),
                           hosts_file=Path(str(records)).expanduser() / HOSTS_FILE if records else None, hosts=hosts,
-                          destinations=dict(w.settings.get("status_runner_hosts") or {}), here=socket.gethostname())
+                          destinations=dict(w.settings.get("status_runner_hosts") or {}), here=socket.gethostname(),
+                          spare=not_the_driver())
     view.markdown, view.jobs = md, jobs
     return view
 
@@ -320,7 +334,8 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     now = datetime.fromtimestamp(w.now(), UTC)
     rows = table.rows(prs, actions, now, prefixes, ignored)
     return Status(gate=gate_rows, slots=usage, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
-                  no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host())
+                  no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host(),
+                  rate_limit=runners.rate_limit(w.gh))
 
 
 @native("status", writes=True, replaces=("hz-status",), help=H(
