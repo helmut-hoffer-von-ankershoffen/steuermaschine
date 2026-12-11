@@ -20,6 +20,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Changed
 
+- Tests start with the text output format (a pytest plugin resets `OUT`), so a test that left json on cannot fail the next test
+  in a sharded or parallel run.
 - Pull request CI runs the tests in 4 parallel shards (pytest-xdist inside), merges their coverage, enforces the same floor and
   feeds that coverage.xml to the Sonar gate instead of running the suite twice. Required check `check` is unchanged.
 
