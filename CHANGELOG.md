@@ -15,6 +15,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   in a sharded or parallel run.
 - Pull request CI runs the tests in 4 parallel shards (pytest-xdist inside), merges their coverage, enforces the same floor and
   feeds that coverage.xml to the Sonar gate instead of running the suite twice. Required check `check` is unchanged.
+- The PyPI job of an sm release survives a Sigstore outage (69jp7): when an upload step fails and Fulcio or Rekor answer
+  HTTP 5xx, `bin/sigstore_wait.py` waits with backoff (at most 10 minutes) and the same upload runs again, twice at most,
+  with attestations on; each wait and retry is written to the job summary. Any other failure, or an outage that outlasts
+  the budget, still fails the release.
 
 ### Added
 

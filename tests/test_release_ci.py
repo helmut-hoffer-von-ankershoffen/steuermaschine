@@ -573,7 +573,8 @@ def test_the_workflow_releases_both_packages_in_lockstep_and_marks_latest_only_a
     order = [flow.index(s) for s in ("release_ci.py gate", "release_ci.py draft", "packages-dir: out/core/", "packages-dir: out/plugin/",
                                      "--draft=false --latest=false", "release_ci.py match", UVX, "--latest\n")]
     assert order == sorted(order)
-    assert flow.count("skip-existing: true") == 2 and "workflow_dispatch" not in flow
+    assert flow.count("skip-existing: true") == 6 and "workflow_dispatch" not in flow  # each package: the upload and two bounded retries
+    assert flow.count("gh-action-pypi-publish@") == 6 and "attestations" not in flow  # attestations stay at the action's default, on
     assert "uv version --package steuermaschine-heinzel" in flow and "Requires-Dist: steuermaschine==${VERSION}" in flow
     assert "timings.json" in flow
     assert flow.index("cd \"$(mktemp -d)\"") < flow.index("> steuermaschine.toml") < flow.index("sm_from_pypi --refresh sm -h")
@@ -902,3 +903,63 @@ def test_the_gate_review_scope_skips_cleanly_only_on_an_explicit_false(tmp_path,
     judge = flow["jobs"]["gate-review"]
     assert "needs.scope.outputs.mode != 'paused'" in judge["if"] and "!cancelled()" in judge["if"]
     assert flow["jobs"]["model"]["if"] == "needs.scope.outputs.mode == 'review'"
+
+
+# ----------------------------------------------------------------------------- 69jp7: a Sigstore outage retries the upload
+sw_spec = importlib.util.spec_from_file_location("sigstore_wait", BIN / "sigstore_wait.py")
+assert sw_spec and sw_spec.loader
+sw = importlib.util.module_from_spec(sw_spec)
+sw_spec.loader.exec_module(sw)
+
+
+class Sigstore:
+    """Fake Fulcio and Rekor: the answers in order for each probe set; a clock that only the sleeps advance."""
+
+    def __init__(self, rounds):
+        self.rounds, self.now, self.sleeps, self.sets = list(rounds), 0.0, [], 0
+
+    def probe(self, url):
+        self.sets += "rekor" in url  # every probe set starts with Rekor; a set may stop early
+        round_ = self.rounds[min(self.sets - 1, len(self.rounds) - 1)]
+        return round_["Rekor" if "rekor" in url else "Fulcio"]
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def run_wait(rounds, tmp_path, budget=600):
+    fake, summary = Sigstore(rounds), tmp_path / "summary.md"
+    code = sw.wait("core retry 1", fake.probe, fake.sleep, lambda: fake.now, str(summary), budget)
+    return code, fake, summary.read_text() if summary.exists() else ""
+
+
+def test_a_failed_upload_without_a_sigstore_5xx_is_not_retried(tmp_path):
+    for answers in ({"Rekor": 200, "Fulcio": 200}, {"Rekor": 400, "Fulcio": None}, {"Rekor": None, "Fulcio": 404}):
+        code, fake, text = run_wait([answers], tmp_path)
+        assert code == sw.NOT_OUTAGE and fake.sleeps == [] and "no retry" in text
+
+
+def test_a_rekor_or_fulcio_5xx_waits_with_backoff_then_retries_and_records_it(tmp_path):
+    down, up = {"Rekor": 500, "Fulcio": 200}, {"Rekor": 200, "Fulcio": 200}
+    code, fake, text = run_wait([down, down, down, up], tmp_path)
+    assert code == 0 and fake.sleeps == [15, 30, 60]
+    assert "Sigstore outage (Rekor HTTP 500)" in text and "the upload runs again with attestations" in text
+    code, _, text = run_wait([{"Rekor": 200, "Fulcio": 503}, up], tmp_path)
+    assert code == 0 and "Fulcio HTTP 503" in text
+
+
+def test_an_outage_that_outlasts_the_budget_stays_failed(tmp_path):
+    code, fake, text = run_wait([{"Rekor": 502, "Fulcio": 200}], tmp_path, budget=100)
+    assert code == sw.OUTLASTED and sum(fake.sleeps) <= 100 and "outlasted 100 s" in text
+
+
+def test_the_pypi_job_retries_only_after_the_wait_step_and_fails_unless_the_upload_arrived():
+    flow = (BIN.parent / ".github" / "workflows" / "release.yml").read_text()
+    pypi = flow[flow.index("\n  pypi:") : flow.index("\n  github-release:")]
+    for key in ("core", "plugin"):
+        assert f"if: steps.{key}_up.outcome == 'failure'" in pypi and f"if: steps.{key}_wait1.outcome == 'success'" in pypi
+        assert f"if: steps.{key}_retry1.outcome == 'failure'" in pypi and f"if: steps.{key}_wait2.outcome == 'success'" in pypi
+        outcomes = "${{ steps.KEY_up.outcome }} ${{ steps.KEY_retry1.outcome }} ${{ steps.KEY_retry2.outcome }}"
+        assert outcomes.replace("KEY", key) in pypi
+    assert pypi.count("python3 bin/sigstore_wait.py") == 4 and "sparse-checkout: bin/sigstore_wait.py" in pypi
