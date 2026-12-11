@@ -3,7 +3,7 @@
 `publish(world, version)` is the importable step (`sm release ios` and `sm release resume X --live` use it). It reads
 every Heinzel fact from the reviewed source at the release tag, never from a copy here:
 - the marketing version is the `version` in the tag's pyproject.toml (it must equal VERSION);
-- HEINZEL_SOURCE_REVISION is the tag's commit;
+- HEINZEL_SOURCE_REVISION is the tag's commit, and the local tag must peel to the commit origin's tag peels to;
 - the signing team and the provisioning profile of each bundle come from the tag's
   apple/distribution/ExportOptions-testflight.plist;
 - App Store Connect identity comes from the tag's apple/scripts/testflight. The tagged helper uploads the archive.
@@ -574,6 +574,23 @@ def commit_of(w: Any, core_repo: Path, version: str) -> str:
     sha = (res.out or "").strip()
     if res.rc or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise IosFailed(f"tag v{version} is not in {core_repo}, and fetching it from origin did not bring it")
+    remote = remote_tag_commit(w, core_repo, version)
+    if remote != sha:
+        raise IosFailed(f"the local tag v{version} is {sha[:12]}, but origin's v{version} is {remote[:12]} (the tag was replaced); "
+                        f"nothing archived. Fetch it: git -C {core_repo} fetch --no-tags origin +refs/tags/v{version}:refs/tags/v{version}, "
+                        "then run the same command again")
+    return sha
+
+
+def remote_tag_commit(w: Any, core_repo: Path, version: str) -> str:
+    """The commit origin's vX peels to, read before anything is archived: a local tag that a replacement left behind
+    (git never moves an existing tag on a plain fetch) would put another source on TestFlight (0.9.83, build 58)."""
+    ref = f"refs/tags/v{version}"
+    res = w.commands.run(["git", "-C", str(core_repo), "ls-remote", "origin", ref, f"{ref}^{{}}"], timeout=60)
+    rows = {name: sha for sha, _, name in (line.partition("\t") for line in (res.out or "").splitlines())}
+    sha = rows.get(f"{ref}^{{}}") or rows.get(ref) or ""
+    if res.rc or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise IosFailed(f"cannot read origin's tag v{version} (git ls-remote exited {res.rc}); nothing archived")
     return sha
 
 

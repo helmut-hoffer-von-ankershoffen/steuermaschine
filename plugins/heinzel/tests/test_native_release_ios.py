@@ -76,6 +76,8 @@ class Mini:
         c.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: self.fail.get("tag") or Result(0, SHA + "\n"))
         c.on(["git", "-C", str(tmp_path / "core"), "worktree"], self.worktree)
         c.on(["git", "-C", str(tmp_path / "core"), "fetch"], self.fetch)
+        self.remote_tag = SHA  # the commit origin's tag peels to
+        c.on(["git", "-C", str(tmp_path / "core"), "ls-remote"], self.ls_remote)
         self.on_testflight(self.testflight)
         c.on([*ASC_CALL, "inventory"], lambda argv: Result(0, json.dumps({"app": "test-app", "builds": {
             r["id"]: dict(r, short=None if r["short"] == "None" else r["short"]) for r in ios.parse_status("\n".join(self.asc))}})))
@@ -100,6 +102,11 @@ class Mini:
         if self.fail.pop("tag_until_fetched", None):
             self.fail.pop("tag")
         return Result(0)
+
+    def ls_remote(self, argv):
+        ref = f"refs/tags/v{self.version}"
+        assert argv[4:] == ["origin", ref, ref + "^{}"]
+        return self.fail.get("ls-remote") or Result(0, f"{'f' * 40}\t{ref}\n{self.remote_tag}\t{ref}^{{}}\n")
 
     def on_testflight(self, callback):
         self.commands.on(TAGGED_PROCESS, callback)
@@ -483,6 +490,49 @@ def test_a_tag_this_checkout_has_not_fetched_yet_is_fetched(tmp_path):
     m.fail.update(tag=Result(128, "", "unknown revision"), tag_until_fetched=Result(0))
     out = m.run()
     assert out.exit_code == 0, out
+
+
+@pytest.mark.parametrize(("fault", "reason"), [
+    ("replaced", "the local tag v0.9.53 is aaaaaaaaaaaa, but origin's v0.9.53 is bbbbbbbbbbbb (the tag was replaced); nothing archived"),
+    ("unreadable", "cannot read origin's tag v0.9.53 (git ls-remote exited 128); nothing archived"),
+])
+def test_a_local_tag_that_is_not_origins_is_never_archived(tmp_path, fault, reason):
+    """0.9.83: the release checkout kept the old tag after --replace-tag, and TestFlight build 58 came from it."""
+    m = Mini(tmp_path)
+    if fault == "replaced":
+        m.remote_tag = "b" * 40
+    else:
+        m.fail["ls-remote"] = Result(128, "", "fatal: unable to access")
+    assert m.run().exit_code == 1
+    assert m.receipt()["reason"].startswith(reason)
+    assert not any(apple_command(cmd) or "add" in cmd for cmd in m.commands.calls)
+    assert not (m.state / "ios/submissions").exists()
+
+
+def test_the_remote_tag_is_read_with_its_peeled_commit_in_real_git(tmp_path):
+    import subprocess
+
+    from steuermaschine.defaults import Subprocess
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    origin, core = tmp_path / "origin", tmp_path / "core"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    git(origin, "commit", "-q", "--allow-empty", "-m", "old")
+    git(origin, "tag", "-a", "v1.2.3", "-m", "old")
+    subprocess.run(["git", "clone", "-q", str(origin), str(core)], check=True)
+    old = git(core, "rev-parse", "v1.2.3^{commit}")
+    w = type("W", (), {"commands": Subprocess()})()
+    assert ios.commit_of(w, core, "1.2.3") == old
+    git(origin, "commit", "-q", "--allow-empty", "-m", "replacement")
+    git(origin, "tag", "-f", "-a", "v1.2.3", "-m", "replacement")
+    git(core, "fetch", "-q", "origin")  # keeps the old tag
+    with pytest.raises(ios.IosFailed, match=f"the local tag v1.2.3 is {old[:12]}, but origin's"):
+        ios.commit_of(w, core, "1.2.3")
+    git(core, "fetch", "-q", "--no-tags", "origin", "+refs/tags/v1.2.3:refs/tags/v1.2.3")
+    assert ios.commit_of(w, core, "1.2.3") == git(origin, "rev-parse", "v1.2.3^{commit}") != old
 
 
 @pytest.mark.parametrize(("change", "reason"), [
