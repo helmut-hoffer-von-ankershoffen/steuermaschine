@@ -1,14 +1,18 @@
-"""The self-hosted runners of the Core repository and their jobs (`sm status --runners`). Read-only and lock-free.
+"""A repository's self-hosted runners, their jobs and their VM hosts: a library for a plugin's status view (the heinzel
+plugin's `sm status --runners`). Read-only and lock-free.
 
-From the GitHub API: the repository's self-hosted runners; the repository variable SELF_HOSTED_MAC; the jobs running now
-on the VM labels (`heinzel-mac` for release jobs, `heinzel-mac-ci` for CI jobs, plus a host label such as `mini-pro`);
-the macOS jobs of the last 24 hours, self-hosted and hosted, with duration, wait and runner; the hosted macOS queue now;
-and over 7 days the waits for a runner and, for the green jobs whose name ran on both sides, the median duration and
-wait. Each `--host NAME` adds one VM host over one read-only call of the supervisor's `runner-status --host-json` (over
-SSH; `localhost` runs it on this machine): VMs, free disk, supervisor state and the tail of its job ledger.
+Generic: which labels count as self-hosted, the repository variable that switches them on and where the host scripts
+live are a `Profile`, from the calling plugin's settings. Nothing here names a project, a repository or a machine.
 
-The jobs of a finished run never change, so they are kept in the state directory (status-runner-jobs.json) and only
-new or unfinished runs are read again; the first read of 7 days costs about one GitHub call per run.
+From the GitHub API: the repository's self-hosted runners; the gate variable; the jobs running now on the self-hosted
+labels; the macOS jobs of the last 24 hours, self-hosted and hosted, with duration, wait and runner; the hosted macOS
+queue now; and over 7 days the waits for a runner and, for the green jobs whose name ran on both sides, the median
+duration and wait. Each host adds one read-only call of the supervisor's `runner-status --host-json` and its gate
+functions (over SSH; `localhost` runs it on this machine): VMs, free disk, supervisor state, the tail of its job ledger,
+its gates (memory, AC power, idle, drain, softnet), slots and label, and from those its availability.
+
+The jobs of a finished run never change, so they are kept in a cache file and only new or unfinished runs are read
+again; the first read of 7 days costs about one GitHub call per run.
 
 The `--format json` shape is a contract (the heinzel-sm plugin reads it); docs/status-runners.md has the example.
 Keep the field names stable; add fields, never rename them."""
@@ -19,6 +23,7 @@ import json
 import re
 import statistics
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,15 +33,42 @@ from pydantic import Field
 
 from steuermaschine.models import Model
 
-LABEL = "heinzel-mac"  # the shared label of every VM host; Core's runs-on asks for it
-CI_LABEL = "heinzel-mac-ci"  # Core's CI jobs ask for it; every VM host registers it, the CI-only MacBook Air too
-SELF_HOSTED = (LABEL, CI_LABEL, "mini-pro", "mini", "air")  # then host labels: a job that asked for one host
 RUNNER_NAME = re.compile(r"^ghr-(?P<host>.+)-\d+-\d{8}-\d{6}$")  # ghr-HOST-SLOT-YYYYmmdd-HHMMSS
 HOSTED = "macos-latest"
-GATE = "SELF_HOSTED_MAC"
-STATUS_SCRIPT = '"$HOME/Library/Application Support/gh-vm-runner/bin/runner-status" --host-json'
 FREE_KB = "df -k / | awk 'NR==2 {print $4}'"
-HOST_COMMAND = f"{STATUS_SCRIPT} && {FREE_KB}"
+GATE_TEMPLATE = (  # the supervisor's own gate functions from its config, read-only: one `gate KEY=VALUE...` line (none on an older host)
+    '( . "{dir}/bin/config.sh" >/dev/null 2>&1 || exit 0; '
+    "mem=ok; memory_ok || mem=low; ac=; idle=; "
+    'if [ "$POWER_GATE" = 1 ]; then ac=no; pmset -g batt | head -1 | grep -q "AC Power" && ac=yes; '
+    "idle=$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'); fi; "
+    'p=$(readlink -f /opt/homebrew/bin/softnet 2>/dev/null); if [ -z "$p" ]; then sn=absent; '
+    'elif [ -u "$p" ] && [ "$(stat -f %u "$p")" = 0 ]; then sn=ok; else sn=not-setuid; fi; '
+    'dr=no; [ -f "$DRAIN" ] && dr=yes; '
+    'echo "gate memory=$mem power_gate=$POWER_GATE ac=$ac idle=$idle idle_min=$IDLE_MIN_SECONDS softnet=$sn drain=$dr '
+    'slots=$SLOTS label=$HOST_LABEL release=$RELEASE_HOST" )'
+)
+RUNNER_ROLES = ("runner-ci", "runner-release")
+HOST_DIR = "$HOME/Library/Application Support/gh-vm-runner"
+
+
+class Profile(Model):
+    """What a project's runners are; nothing in this library names a project."""
+
+    labels: tuple[str, ...] = Field(default=(), description="Self-hosted labels that count, the shared one first (job labels and host labels).")
+    gate_variable: str = Field(default="", description="A repository variable that switches the self-hosted runners on; empty: none is read.")
+    host_dir: str = Field(default=HOST_DIR, description="The VM host scripts' folder on each host (bin/runner-status, bin/config.sh).")
+
+    @property
+    def shown(self) -> str:
+        return self.labels[0] if self.labels else "self-hosted"
+
+
+def host_command(profile: Profile) -> str:
+    """The one read-only command per host: its status JSON, its free disk and its gate line."""
+    gate = GATE_TEMPLATE.replace("{dir}", profile.host_dir)
+    return f'"{profile.host_dir}/bin/runner-status" --host-json && {FREE_KB} && {{ {gate} || true; }}'
+
+
 LOCAL = ("localhost", "local")
 MAX_HOSTS = 4
 DAY = 86400
@@ -127,6 +159,18 @@ class HostVm(Model):
     job: str = ""
 
 
+class HostGate(Model):
+    """The supervisor's gates before it starts a VM, as its own functions answer them on the host."""
+
+    memory: str = ""  # ok | low (the VM's memory plus the host's reserve is not available, or swap is high)
+    power_gate: bool = False  # the host starts VMs only on AC power with an idle user (the Air)
+    ac_power: bool | None = None
+    idle_seconds: int | None = None  # since the last input; with power_gate only
+    idle_min_seconds: int = 0
+    softnet: str = ""  # ok | absent | not-setuid (new VMs fall back to NAT)
+    drain: bool = False  # the supervisor drains for a restart: no new VM
+
+
 class Host(Model):
     name: str = ""
     vms: list[HostVm] = []
@@ -135,6 +179,28 @@ class Host(Model):
     supervisor: str = ""  # up | down; "" when not read
     ledger_tail: list[dict[str, Any]] = []
     error: str = ""  # the host could not be read: why
+    label: str = ""  # the host's runner label (mini, mini-pro, air); "" from a host without the gate line
+    roles: list[str] = []  # from the hosts file
+    slots: int | None = None  # VMs it runs at once
+    release_host: bool | None = None  # the host takes release jobs too (RELEASE_HOST=1), not only CI jobs
+    gate: HostGate | None = None
+    availability: str = ""  # offline | gated | busy | idle | online (up, gates unknown)
+    reasons: list[str] = []  # why offline or gated
+    warnings: list[str] = []  # e.g. softnet without setuid root: VMs still run, over NAT
+    busy_slots: int = 0
+    runners_online: int = 0  # its runners GitHub lists online
+    jobs_24h: int = 0  # its self-hosted jobs of the last 24 h
+    failed_24h: int = 0
+    minutes_24h: float = 0.0
+
+
+class HostEntry(Model):
+    """One [[host]] of the hosts file."""
+
+    name: str
+    ssh: str
+    hostname: str = ""
+    roles: list[str] = []
 
 
 class RunnersView(Model):
@@ -148,7 +214,8 @@ class RunnersView(Model):
     host: Host | None = None  # the first --host (kept for readers of the first contract)
     hosts: list[Host] | None = None  # every --host
     unread: list[str] = []  # what GitHub did not answer; the counts above are partial then
-    markdown: bool = Field(False, exclude=True)
+    markdown: bool = Field(default=False, exclude=True)
+    profile: Profile = Field(default_factory=Profile, exclude=True)
 
     def model_dump(self, **kwargs: Any) -> dict[str, Any]:
         data = super().model_dump(**kwargs)
@@ -174,14 +241,15 @@ class RunnersView(Model):
 
         online = sum(r.status == "online" for r in self.runners)
         busy = sum(r.busy for r in self.runners)
-        out.append(f"Runners: {online} of {len(self.runners)} online, {busy} busy; {GATE}={self.self_hosted_mac or 'unread'}")
+        gate = f"; {self.profile.gate_variable}={self.self_hosted_mac or 'unread'}" if self.profile.gate_variable else ""
+        out.append(f"Runners: {online} of {len(self.runners)} online, {busy} busy{gate}")
         table("Self-hosted runners", ["NAME", "HOST", "STATUS", "BUSY", "LABELS"],
               [[r.name, r.host or "-", r.status, "busy" if r.busy else "idle", ",".join(r.labels)] for r in self.runners], "none registered")
-        table(f"Running now on {LABEL}", ["RUN", "HOST", "WORKFLOW", "JOB", "PR/BRANCH", "ACTOR", "ELAPSED"],
+        table(f"Running now on {self.profile.shown}", ["RUN", "HOST", "WORKFLOW", "JOB", "PR/BRANCH", "ACTOR", "ELAPSED"],
               [[str(j.run), j.host or "-", j.workflow, j.job, f"#{j.pr}" if j.pr else j.branch, j.actor, f"{j.elapsed_minutes:.0f}m"]
                for j in self.jobs_now], "nothing")
         d = self.jobs_24h
-        table(f"Last 24 h on {LABEL}: {d.total} jobs, {d.succeeded} succeeded, {d.failed} failed, {d.cancelled} cancelled",
+        table(f"Last 24 h on {self.profile.shown}: {d.total} jobs, {d.succeeded} succeeded, {d.failed} failed, {d.cancelled} cancelled",
               ["STARTED", "RUNNER", "MIN", "WAIT", "RESULT", "WORKFLOW", "JOB"],
               [[j.started, j.runner or "-", f"{j.minutes:.1f}", "-" if j.wait_minutes is None else f"{j.wait_minutes:.1f}", j.conclusion,
                 j.workflow, j.job] for j in d.jobs], "no jobs")
@@ -192,10 +260,14 @@ class RunnersView(Model):
         out.extend(f"Same jobs, 7 days, {side}: {_speed(s)}" for side, s in (("self-hosted", self.speed_7d.self_hosted), ("hosted", self.speed_7d.hosted)))
         for host in self.hosts or ([self.host] if self.host else []):
             if host.error:
-                out.append(f"Host {host.name}: not read: {host.error}")
+                out.append(f"Host {host.name}: offline: not read: {host.error}")
                 continue
             disk = "unknown" if host.disk_gb is None else f"{host.disk_gb:.1f} GB"
-            out.append(f"Host {host.name}: supervisor {host.supervisor}, free disk {disk}")
+            out.append(availability_line(host))
+            out.extend(f"  {'gated' if host.availability == 'gated' else 'note'}: {why}" for why in host.reasons)
+            out.extend(f"  warning: {why}" for why in host.warnings)
+            out.append(f"  supervisor {host.supervisor}, free disk {disk}; 24 h: {host.jobs_24h} jobs, {host.failed_24h} failed, "
+                       f"{host.minutes_24h:.0f} min")
             table("VMs", ["NAME", "AGE", "JOB"], [[v.name, f"{v.age_minutes}m", v.job or "idle"] for v in host.vms], "none running")
             out.extend(f"  ledger: {json.dumps(line, separators=(',', ':'))}" for line in host.ledger_tail)
         out.extend(f"unread: {why}" for why in self.unread)
@@ -235,18 +307,18 @@ def wait_of(job: dict[str, Any]) -> float | None:
     return round((s - c) / 60, 1) if c is not None and s is not None and s >= c else None
 
 
-def label_of(job: dict[str, Any]) -> str:
+def label_of(job: dict[str, Any], own: tuple[str, ...]) -> str:
     """The self-hosted label a job asked for, else its hosted macOS label, else ""."""
     labels = [str(x) for x in job.get("labels") or []]
-    if found := next((x for x in SELF_HOSTED if x in labels), ""):
+    if found := next((x for x in own if x in labels), ""):
         return found
     if "self-hosted" in labels:
         return ""
     return next((x for x in labels if x.lower().startswith("macos")), "")
 
 
-def is_hosted(label: str) -> bool:
-    return bool(label) and label not in SELF_HOSTED
+def is_hosted(label: str, own: tuple[str, ...]) -> bool:
+    return bool(label) and label not in own
 
 
 def host_of(runner_name: str | None) -> str:
@@ -272,8 +344,8 @@ def compact_run(run: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def compact_jobs(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{k: j.get(k) for k in JOB_KEYS} for j in jobs if label_of(j)]  # only the macOS jobs are kept
+def compact_jobs(jobs: list[dict[str, Any]], own: tuple[str, ...]) -> list[dict[str, Any]]:
+    return [{k: j.get(k) for k in JOB_KEYS} for j in jobs if label_of(j, own)]  # only the jobs on a counted label or a hosted macOS image are kept
 
 
 def list_runs(gh: Any, repo: str, since: float, now: float, unread: list[str]) -> list[dict[str, Any]]:
@@ -296,7 +368,7 @@ def list_runs(gh: Any, repo: str, since: float, now: float, unread: list[str]) -
     return list(runs.values())
 
 
-def fetch_jobs(gh: Any, repo: str, run: dict[str, Any], refresh: bool) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
+def fetch_jobs(gh: Any, repo: str, run: dict[str, Any], refresh: bool, own: tuple[str, ...] = ()) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
     """The run's macOS jobs (None when GitHub did not answer); REFRESH also reads the run itself again."""
     if refresh:
         data, why = gh.try_json(["api", f"repos/{repo}/actions/runs/{run['id']}"], timeout=TIMEOUT, retry=False)
@@ -304,7 +376,7 @@ def fetch_jobs(gh: Any, repo: str, run: dict[str, Any], refresh: bool) -> tuple[
             return run, None
         run = compact_run(data or {}) if (data or {}).get("id") else run
     data, why = gh.try_json(["api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100&filter=latest"], timeout=TIMEOUT, retry=False)
-    return run, (None if why else compact_jobs((data or {}).get("jobs") or []))
+    return run, (None if why else compact_jobs((data or {}).get("jobs") or [], own))
 
 
 def load(path: Path | None) -> dict[str, Any]:
@@ -327,7 +399,7 @@ def save(path: Path | None, data: dict[str, Any]) -> None:
         pass
 
 
-def read_runs(gh: Any, repo: str, now: float, cache: Path | None, unread: list[str]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+def read_runs(gh: Any, repo: str, now: float, cache: Path | None, unread: list[str], own: tuple[str, ...] = ()) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """Every run of the last 7 days (and any still open) with its macOS jobs; finished runs come from CACHE."""
     kept = load(cache)
     known: dict[str, dict[str, Any]] = {k: v for k, v in kept["runs"].items() if (epoch(v["run"].get("created_at")) or 0) >= now - WEEK
@@ -342,7 +414,7 @@ def read_runs(gh: Any, repo: str, now: float, cache: Path | None, unread: list[s
     seen = {str(r["id"]) for r in listed}
     todo += [(v["run"], True) for k, v in known.items() if not v.get("done") and k not in seen]
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        answers = list(pool.map(lambda item: fetch_jobs(gh, repo, *item), todo))
+        answers = list(pool.map(lambda item: fetch_jobs(gh, repo, item[0], item[1], own), todo))
     if failed := sum(1 for _, jobs in answers if jobs is None):
         unread.append(f"jobs of {failed} of {len(todo)} runs")
     for run, jobs in answers:
@@ -354,8 +426,9 @@ def read_runs(gh: Any, repo: str, now: float, cache: Path | None, unread: list[s
     return [(v["run"], v["jobs"]) for v in known.values()]
 
 
-def collect(gh: Any, repo: str, now: float, cache: Path | None = None) -> RunnersView:
+def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: Profile | None = None) -> RunnersView:
     """Every field from the GitHub API: the runner list, the gate variable, then the jobs of the runs of 7 days."""
+    profile = profile or Profile()
     unread: list[str] = []
     data, why = gh.try_json(["api", f"repos/{repo}/actions/runners?per_page=100"], timeout=TIMEOUT, retry=False)
     if why:
@@ -364,19 +437,22 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None) -> Runner
                       status="online" if r.get("status") == "online" else "offline", busy=bool(r.get("busy")),
                       host=host_of(r.get("name")))
                for r in (data or {}).get("runners") or []]
-    gate, why = gh.try_json(["api", f"repos/{repo}/actions/variables/{GATE}"], timeout=TIMEOUT, retry=False)
-    if why:
-        unread.append(f"{GATE}: {why}")
-    view = RunnersView(runners=runners, self_hosted_mac=None if why else str((gate or {}).get("value") or ""), unread=unread)
-    runs = read_runs(gh, repo, now, cache, unread)
+    value: str | None = None
+    if profile.gate_variable:
+        gate, why = gh.try_json(["api", f"repos/{repo}/actions/variables/{profile.gate_variable}"], timeout=TIMEOUT, retry=False)
+        if why:
+            unread.append(f"{profile.gate_variable}: {why}")
+        value = None if why else str((gate or {}).get("value") or "")
+    view = RunnersView(runners=runners, self_hosted_mac=value, unread=unread, profile=profile)
+    runs = read_runs(gh, repo, now, cache, unread, profile.labels)
     day: list[JobDone] = []
     waits: dict[bool, list[float]] = {True: [], False: []}
     green: list[tuple[str, bool, float, float | None]] = []  # name, hosted, minutes, wait of a green job of 7 days
     queue_waits: list[float] = []
     for run, jobs in runs:
         for job in jobs:
-            label = label_of(job)
-            hosted = is_hosted(label)
+            label = label_of(job, profile.labels)
+            hosted = is_hosted(label, profile.labels)
             status, started = str(job.get("status") or ""), job.get("started_at")
             if status == "queued" and hosted:
                 view.hosted_macos.queued += 1
@@ -423,15 +499,120 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None) -> Runner
 
 
 # ----------------------------------------------------------------------------- VM hosts
-def read_host(sh: Any, name: str, ssh_host: str) -> Host:
+def read_host(sh: Any, name: str, ssh_host: str, profile: Profile | None = None) -> Host:
     """One read-only call of the supervisor's `runner-status --host-json` and `df`: over SSH, or here for `localhost`."""
-    argv = ["/bin/sh", "-c", HOST_COMMAND] if ssh_host in LOCAL else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_host, HOST_COMMAND]
+    command = host_command(profile or Profile())
+    argv = ["/bin/sh", "-c", command] if ssh_host in LOCAL else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_host, command]
     try:
         lines = [line for line in sh(argv, timeout=30).splitlines() if line.strip()]
         data = json.loads(lines[0])
         free = float(lines[1]) / 1048576 if len(lines) > 1 and lines[1].strip().isdigit() else None
-        return Host(name=name, vms=[HostVm(**v) for v in data.get("vms") or []], disk_gb=None if free is None else round(free, 1),
+        host = Host(name=name, vms=[HostVm(**v) for v in data.get("vms") or []], disk_gb=None if free is None else round(free, 1),
                     vm_disk_gb=data.get("disk_gb"), supervisor="up" if data.get("supervisor") == "up" else "down",
                     ledger_tail=list(data.get("ledger_tail") or [])[-10:])
+        if found := next((line for line in lines[1:] if line.startswith("gate ")), None):
+            gates(host, found)
+        return host
     except (RuntimeError, ValueError, TypeError, AttributeError, IndexError) as error:
         return Host(name=name, error=str(error)[:200])
+
+
+def _int(text: str) -> int | None:
+    return int(text) if text.isdigit() else None
+
+
+def gates(host: Host, line: str) -> None:
+    """The `gate KEY=VALUE...` line of GATE_SCRIPT into the host's gate, slots, label and release role."""
+    pairs = dict(word.split("=", 1) for word in line.split()[1:] if "=" in word)
+    host.gate = HostGate(memory=pairs.get("memory", ""), power_gate=pairs.get("power_gate") == "1",
+                         ac_power={"yes": True, "no": False}.get(pairs.get("ac", "")), idle_seconds=_int(pairs.get("idle", "")),
+                         idle_min_seconds=_int(pairs.get("idle_min", "")) or 0, softnet=pairs.get("softnet", ""), drain=pairs.get("drain") == "yes")
+    host.slots, host.label = _int(pairs.get("slots", "")), pairs.get("label", "")
+    host.release_host = {"1": True, "0": False}.get(pairs.get("release", ""))
+
+
+def listed_hosts(path: object) -> list[HostEntry]:
+    """The [[host]] entries of a hosts file (TOML); none without it, or when it does not parse."""
+    if not path:
+        return []
+    try:
+        data = tomllib.loads(Path(str(path)).expanduser().read_text())
+        return [HostEntry(**entry) for entry in data.get("host") or []]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def is_this_mac(entry: HostEntry, here: str) -> bool:
+    return bool(entry.hostname) and entry.hostname.lower() == here.split(".")[0].lower()
+
+
+def availability(host: Host, view: RunnersView) -> Host:
+    """Offline, gated (and why), busy or idle, from the host's answer, its runners on GitHub and its jobs of 24 h."""
+    host.reasons, host.warnings = [], []
+    own = [j for j in view.jobs_24h.jobs if not j.hosted and host.label and j.host == host.label]
+    host.jobs_24h, host.failed_24h = len(own), sum(j.conclusion == "failure" for j in own)
+    host.minutes_24h = round(sum(j.minutes for j in own), 1)
+    host.runners_online = sum(r.status == "online" for r in view.runners if host.label and r.host == host.label)
+    host.busy_slots = sum(bool(v.job) for v in host.vms)
+    if host.error or host.supervisor != "up":
+        host.availability = "offline"
+        host.reasons = [f"not read: {host.error}" if host.error else "supervisor down"]
+        return host
+    gate = host.gate
+    if gate is not None:
+        if gate.memory == "low":
+            host.reasons.append("memory: not enough available for another VM")
+        if gate.power_gate and gate.ac_power is False:
+            host.reasons.append("AC: on battery")
+        if gate.power_gate and gate.idle_seconds is not None and gate.idle_seconds < gate.idle_min_seconds:
+            host.reasons.append(f"idle: in use (idle {gate.idle_seconds // 60} of {gate.idle_min_seconds // 60} min)")
+        if gate.drain:
+            host.reasons.append("drain: the supervisor finishes its jobs for a restart")
+        if gate.softnet and gate.softnet != "ok":
+            host.warnings.append(f"softnet {gate.softnet}: new VMs fall back to NAT")
+    waiting = len(host.vms) - host.busy_slots
+    full = host.slots is not None and host.busy_slots >= host.slots
+    if host.busy_slots and (full or not waiting):
+        host.availability = "busy"
+    elif host.reasons and not waiting:
+        host.availability = "gated"
+    elif host.busy_slots:
+        host.availability = "busy"
+    else:
+        host.availability = "idle" if gate is not None else "online"
+    return host
+
+
+def availability_line(host: Host) -> str:
+    """`Host NAME (LABEL): STATE, N of M slots busy, K runners online; ROLES`."""
+    label = f" ({host.label})" if host.label and host.label != host.name else ""
+    slots = f", {host.busy_slots} of {host.slots} slots busy" if host.slots is not None else ""
+    roles = f"; {', '.join(host.roles)}" if host.roles else ""
+    return f"Host {host.name}{label}: {host.availability or 'unknown'}{slots}, {host.runners_online} runners online{roles}"
+
+
+def gather(gh: Any, sh: Any, repo: str, now: float, *, cache: Path | None, profile: Profile, hosts_file: object = None,
+           hosts: list[str] | None = None, destinations: dict[str, str] | None = None, here: str = "") -> RunnersView:
+    """The whole view: GitHub, then every host at once, each with its availability.
+
+    Hosts: `hosts` (an override, by name), else every runner host of `hosts_file`. A host's ssh destination: from
+    `destinations`, else the file's `ssh` alias, else its name; `localhost` when the file's `hostname` is this Mac (`here`)."""
+    view = collect(gh, repo, now, cache, profile)
+    listed = {entry.name: entry for entry in listed_hosts(hosts_file)}
+    where = destinations or {}
+
+    def destination(name: str) -> str:
+        if name in where:
+            return where[name]
+        entry = listed.get(name)
+        return name if entry is None else ("localhost" if is_this_mac(entry, here) else entry.ssh)
+
+    names = hosts or [name for name, entry in listed.items() if set(entry.roles) & set(RUNNER_ROLES)]
+    if names:
+        with ThreadPoolExecutor(max_workers=len(names)) as pool:
+            view.hosts = list(pool.map(lambda name: read_host(sh, name, destination(name), profile), names))
+        for host in view.hosts:
+            host.roles = list(listed[host.name].roles) if host.name in listed else []
+            availability(host, view)
+        view.host = view.hosts[0]
+    return view

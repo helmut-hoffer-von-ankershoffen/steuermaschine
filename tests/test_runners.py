@@ -1,0 +1,163 @@
+"""steuermaschine.runners: a fictional organisation's runners from a fake GitHub API and fake answers of each host's
+`runner-status --host-json` and gate line. No process, no network; the only write is the job cache in a temporary
+directory. Every name here is made up."""
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from steuermaschine import runners as view
+from steuermaschine.github.client import Gh
+from steuermaschine.github.testing import FakeGh
+from steuermaschine.testing import fake_providers
+
+NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC).timestamp()
+REPO = "example-org/widget"
+LABELS = ["example-mac", "example-mac-ci", "build-a", "build-b"]
+PROFILE = view.Profile(labels=tuple(LABELS), gate_variable="EXAMPLE_GATE")
+COMMAND = view.host_command(PROFILE)
+VM_A = "ghr-build-a-1-20260302-113000"
+M = 60
+
+
+def iso(ago: float) -> str:
+    return datetime.fromtimestamp(NOW - ago, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def job(name, labels, conclusion="success", started=30 * M, completed=10 * M, runner=VM_A, status="completed"):
+    return {"name": name, "labels": labels, "status": status, "conclusion": conclusion if status == "completed" else None,
+            "created_at": iso(started + 60), "started_at": iso(started), "completed_at": iso(completed) if status == "completed" else None,
+            "runner_name": runner}
+
+
+HOSTS = """
+[[host]]
+name = "build-a"
+ssh = "build-a.example"
+hostname = "Build-A"
+roles = ["runner-ci", "runner-release"]
+
+[[host]]
+name = "build-b"
+ssh = "build-b.example"
+hostname = "Build-B"
+roles = ["runner-ci"]
+
+[[host]]
+name = "desk"
+ssh = "desk.example"
+hostname = "Desk"
+roles = ["driver-only"]
+
+[[host]]
+name = "gone"
+ssh = "gone.example"
+roles = ["runner-ci"]
+"""
+GATE = "gate memory={mem} power_gate={pg} ac={ac} idle={idle} idle_min=300 softnet=ok drain=no slots=2 label={label} release={rel}"
+
+
+def gh() -> FakeGh:
+    fake = FakeGh()
+    fake.on(f"api repos/{REPO}/actions/runners?per_page=100", {"runners": [
+        {"name": VM_A, "status": "online", "busy": True, "labels": [{"name": n} for n in ("self-hosted", "example-mac-ci", "build-a")]}]})
+    fake.on(f"api repos/{REPO}/actions/runs?per_page=100&page=1", {"workflow_runs": [
+        {"id": 11, "name": "CI", "head_branch": "feat/x", "created_at": iso(31 * M), "status": "in_progress", "pull_requests": [{"number": 5}]}]})
+    fake.on(f"api repos/{REPO}/actions/runs/11/jobs", {"jobs": [job("unit", ["self-hosted", "example-mac-ci"]),
+                                                               job("ui", ["self-hosted", "example-mac-ci"], status="in_progress", started=5 * M),
+                                                               job("lint", ["ubuntu-latest"])]})
+    fake.on("api repos/example-org/widget/actions/variables/EXAMPLE_GATE", {"name": "EXAMPLE_GATE", "value": "on"})
+    host_a = {"vms": [{"name": VM_A, "age_minutes": 6, "job": "CI / ui"}], "disk_gb": 40.0, "supervisor": "up", "ledger_tail": []}
+    host_b = {"vms": [], "disk_gb": 20.0, "supervisor": "up", "ledger_tail": []}
+    fake.on(f"-c {COMMAND}", json.dumps(host_a) + "\n" + str(100 * 1048576) + "\n" + GATE.format(mem="ok", pg=0, ac="", idle="", label="build-a", rel=1) + "\n")
+    fake.on(f"build-b.example {COMMAND}", json.dumps(host_b) + "\n" + str(50 * 1048576) + "\n"
+            + GATE.format(mem="ok", pg=1, ac="yes", idle="20", label="build-b", rel=0) + "\n")
+    return fake
+
+
+def sh_of(fake: FakeGh):
+    def sh(argv: list[str], timeout: float = 12) -> str:
+        res = fake.run(argv, timeout=timeout)
+        if res.rc:
+            raise RuntimeError(f"{argv[0]} exited {res.rc}")
+        return res.out
+    return sh
+
+
+@pytest.fixture
+def gather(tmp_path):
+    hosts = tmp_path / "hosts.toml"
+    hosts.write_text(HOSTS)
+
+    def make(fake: FakeGh, *, hosts_file=hosts, only=None, markdown=False):
+        clock = fake_providers(commands=fake).clock
+        clock.t = NOW
+        found = view.gather(Gh(fake, repo=REPO, timeout=12.0, clock=clock), sh_of(fake), REPO, NOW, cache=tmp_path / "jobs.json", profile=PROFILE,
+                            hosts_file=hosts_file, hosts=only, here="Build-A.local")
+        found.markdown = markdown
+        return found
+    return make
+
+
+def test_every_runner_host_of_the_hosts_file_with_its_availability(gather):
+    fake = gh()
+    data = gather(fake).model_dump(mode="json")
+    assert [h["name"] for h in data["hosts"]] == ["build-a", "build-b", "gone"]  # desk has no runner role
+    a, b, gone = data["hosts"]
+    assert (a["availability"], a["busy_slots"], a["slots"], a["runners_online"], a["release_host"]) == ("busy", 1, 2, 1, True)
+    assert (a["jobs_24h"], a["minutes_24h"]) == (1, 20.0)
+    assert (b["availability"], b["reasons"]) == ("gated", ["idle: in use (idle 0 of 5 min)"])
+    assert (gone["availability"], gone["reasons"][0].startswith("not read: ")) == ("offline", True)
+    assert data["self_hosted_mac"] == "on" and [j["job"] for j in data["jobs_now"]] == ["ui"]
+    assert [c for c in fake.calls if c[0] == "/bin/sh"] == [["/bin/sh", "-c", COMMAND]]  # build-a is this machine
+    assert sorted(c[-2] for c in fake.calls if c[0] == "ssh") == ["build-b.example", "gone.example"]
+    assert fake.writes() == []
+
+
+def test_text_names_each_host_and_why_it_is_gated(gather):
+    text = "\n".join(gather(gh()).render())
+    assert "Runners: 1 of 1 online, 1 busy; EXAMPLE_GATE=on" in text
+    assert "Host build-a: busy, 1 of 2 slots busy, 1 runners online; runner-ci, runner-release" in text
+    assert "Host build-b: gated, 0 of 2 slots busy, 0 runners online; runner-ci\n  gated: idle: in use (idle 0 of 5 min)" in text
+    assert "Host gone: offline: not read: " in text
+    assert "### Running now on example-mac" in "\n".join(gather(gh(), markdown=True).render())
+
+
+def test_hosts_override_the_file_and_no_file_means_no_host(gather):
+    fake = gh()
+    assert [h.name for h in gather(fake, only=["build-b"]).hosts or []] == ["build-b"]
+    assert [c[-2] for c in fake.calls if c[0] == "ssh"] == ["build-b.example"]
+    data = gather(gh(), hosts_file=None).model_dump(mode="json")
+    assert "hosts" not in data and "host" not in data
+
+
+def test_without_a_gate_variable_none_is_read():
+    fake = gh()
+    clock = fake_providers(commands=fake).clock
+    found = view.collect(Gh(fake, repo=REPO, timeout=12.0, clock=clock), REPO, NOW, None, view.Profile(labels=tuple(LABELS)))
+    assert found.self_hosted_mac is None and not any("variables" in line for line in fake.lines())
+    assert "Runners: 1 of 1 online, 1 busy\n" in "\n".join(found.render()) + "\n"
+
+
+def test_gates_and_availability_of_one_host():
+    host = view.Host(name="h", supervisor="up", vms=[view.HostVm(name="v")])
+    view.gates(host, GATE.format(mem="low", pg=1, ac="no", idle="900", label="h", rel=0))
+    assert host.gate == view.HostGate(memory="low", power_gate=True, ac_power=False, idle_seconds=900, idle_min_seconds=300, softnet="ok")
+    assert view.availability(host, view.RunnersView()).availability == "idle"  # a VM waits for a job: it takes one
+    host.vms = []
+    assert (view.availability(host, view.RunnersView()).availability, host.reasons) == (
+        "gated", ["memory: not enough available for another VM", "AC: on battery"])
+    host.gate = None
+    assert view.availability(host, view.RunnersView()).availability == "online"  # an older host: up, gates unknown
+    host.supervisor = "down"
+    assert (view.availability(host, view.RunnersView()).availability, host.reasons) == ("offline", ["supervisor down"])
+
+
+def test_labels_decide_what_counts():
+    own = PROFILE.labels
+    assert view.label_of({"labels": ["self-hosted", "example-mac-ci"]}, own) == "example-mac-ci"
+    assert view.label_of({"labels": ["self-hosted", "linux"]}, own) == ""
+    assert view.label_of({"labels": ["macos-15"]}, own) == "macos-15" and view.is_hosted("macos-15", own)
+    assert not view.is_hosted("build-a", own)
+    assert view.listed_hosts(None) == [] and view.listed_hosts("/nonexistent/hosts.toml") == []

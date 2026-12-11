@@ -8,6 +8,14 @@ also `heinzel-mac` (the release jobs ask for it; the MacBook Air runs CI only), 
 setting `status_runner_hosts` maps NAME to its SSH destination, or to `localhost` for this Mac). `--md` renders Markdown
 tables.
 
+Without `--host`, every host with role `runner-ci` or `runner-release` in `config/hosts.toml` of the management
+checkout (the setting `queue_records_dir`) is read, all at once; a host whose `hostname` is this Mac is read locally.
+Each host also answers one gate line from its supervisor's own functions (`memory_ok`, AC power and idle time when
+`POWER_GATE=1`, softnet, drain), from which sm computes its availability: `offline` (not reachable, or the supervisor
+is down), `gated` with the reasons (no VM waits and a gate holds), `busy` (a VM runs a job) or `idle`. The library is
+the public plugin steuermaschine-runners (`sm runners status`, with its own `[runners]` settings); this command calls
+it with Core's labels.
+
 ```sh
 uvx --from steuermaschine --with steuermaschine-heinzel sm status --runners
 uvx --from steuermaschine --with steuermaschine-heinzel sm --format json status --runners --host mini-pro --host localhost
@@ -18,7 +26,7 @@ directory (`status-runner-jobs.json`); a later call reads only new and unfinishe
 GitHub API call per run of the last 7 days.
 
 `--format json` is a stable contract that other tools read. Field names never change; new fields may be added.
-Times are ISO 8601 UTC, durations are minutes. `host` and `hosts` are present only with `--host`. `unread` names what
+Times are ISO 8601 UTC, durations are minutes. `host` and `hosts` are present with `--host` or a hosts file. `unread` names what
 GitHub did not answer (listing runners and reading variables need admin rights on the repository); the other fields
 are partial then. A macOS job is self-hosted when it asked for `heinzel-mac`, `heinzel-mac-ci` or a host label, hosted when it asked for a
 `macos-*` image.
@@ -32,7 +40,7 @@ are partial then. A macOS job is self-hosted when it asked for `heinzel-mac`, `h
 | `hosted_macos` | hosted macOS: `queued` now, `wait_minutes_median` and `wait_minutes_max` over 24 h (null without a job) |
 | `waits` | `hosted` and `self_hosted`, macOS jobs started in 7 days: `median_minutes`, `p90_minutes`, `jobs` |
 | `speed_7d` | `hosted` and `self_hosted`: `wait_median_minutes`, `run_median_minutes` and `runs` over the green jobs whose name also ran green on the other side (like against like) |
-| `hosts[]` | with `--host`: one object per host, in the order given |
+| `hosts[]` | one object per host, in the order given: with `--host`, else every host with role `runner-ci` or `runner-release` in the hosts file; besides the fields of `host`: `label` (the host's runner label), `roles` (from the hosts file), `slots`, `release_host`, `gate` (`memory` `ok`/`low`, `power_gate`, `ac_power`, `idle_seconds`, `idle_min_seconds`, `softnet` `ok`/`absent`/`not-setuid`, `drain`; null from a host without the gate line), `availability` (`offline`, `gated`, `busy`, `idle`, or `online` when the gates are unknown), `reasons[]` (why offline or gated), `warnings[]` (softnet), `busy_slots`, `runners_online`, `jobs_24h`, `failed_24h`, `minutes_24h` |
 | `host` | with `--host`: the first of `hosts` (kept for readers of the first contract): `name`, `vms[]` (`name`, `age_minutes`, `job`), `disk_gb` (free on the system volume), `vm_disk_gb` (used by VMs and images), `supervisor` (`up`, `down`, or empty when not read), `ledger_tail[]` (the last ledger lines as written), `error` (why the host was not read, else empty) |
 | `unread[]` | what could not be read |
 

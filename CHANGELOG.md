@@ -9,6 +9,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm status --runners` reads every runner host of `config/hosts.toml` in the management checkout (`queue_records_dir`;
+  one `[[host]]` per machine: name, ssh alias, hostname, roles) at once when no `--host` is given; a host whose
+  hostname is this Mac is read locally, an unreachable one is `offline`. Each host gets its availability, computed by
+  sm from its supervisor's own gate functions: `offline`, `gated` with the reasons (memory, AC power, idle user, drain),
+  `busy` or `idle`, plus slots, runners online, jobs, failures and minutes of 24 h; softnet without setuid root is a
+  warning. The runner library moved into the core (`steuermaschine.runners`, generic: labels, gate variable and host
+  folder are a `Profile`); the heinzel plugin passes Core's values (`status_runner_labels`, `status_runner_gate`).
 - `sm queue add PR --expected-head SHA --override main-red --reason TEXT`: one green Core PR at its pinned head is armed
   while main's latest run is red for an unrelated reason. Its own required checks and the merge rule still hold, a ready
   `--fixes-main` PR goes first, release PRs and the publication path are refused, and the audit entry records main's
