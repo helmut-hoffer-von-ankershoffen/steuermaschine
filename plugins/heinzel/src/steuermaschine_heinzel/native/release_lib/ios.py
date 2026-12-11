@@ -3,7 +3,7 @@
 `publish(world, version)` is the importable step (`sm release ios` and `sm release resume X --live` use it). It reads
 every Heinzel fact from the reviewed source at the release tag, never from a copy here:
 - the marketing version is the `version` in the tag's pyproject.toml (it must equal VERSION);
-- HEINZEL_SOURCE_REVISION is the tag's commit;
+- HEINZEL_SOURCE_REVISION is the tag's commit, and the local tag must peel to the commit origin's tag peels to;
 - the signing team and the provisioning profile of each bundle come from the tag's
   apple/distribution/ExportOptions-testflight.plist;
 - App Store Connect identity comes from the tag's apple/scripts/testflight. The tagged helper uploads the archive.
@@ -468,6 +468,26 @@ def tool_of(w: Any, core_repo: Path, ref: str | None, work: Path) -> Path | None
     return tool
 
 
+def stale_superseded(known: dict[str, Any], builds: dict[str, Any], marketing: str, supersede: str, revision: str) -> bool:
+    """A certain upload of this version from another revision (a replaced tag, 0.9.83 build 58), and --supersede-build-id
+    names exactly its recorded ASC build, which App Store Connect still lists as that build of this version. The caller
+    has bound --expected-revision to the tag's commit and checked the replacement authority."""
+    row = builds.get(supersede)
+    return (known.get("revision") != revision and known.get("version") == marketing and known.get("status") == "submitted"
+            and known.get("asc_id") == supersede and isinstance(row, dict) and row.get("build") == known.get("build")
+            and row.get("short") == marketing)
+
+
+def keep_history(path: Path, known: dict[str, Any]) -> None:
+    """The superseded receipt, unchanged, under submissions/history/ before the replacement upload overwrites it."""
+    kept = path.parent / "history" / f"{path.stem}-build{known['build']}.json"
+    if kept.exists():
+        if json.loads(kept.read_text()) != known:
+            raise IosFailed(f"the history of {path.stem} already holds another receipt of build {known['build']}; reconcile it before retrying")
+        return
+    save_submission(kept, known)
+
+
 def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersede: str) -> tuple[str, Path, dict[str, Any]]:
     inventory = json.loads(ctx.asc("inventory", timeout=180))
     app, builds = inventory["app"], inventory["builds"]
@@ -480,11 +500,18 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
         if known["app"] != app:
             raise IosFailed("submission ledger belongs to a different app")
         highest = max(highest, int(known["build"]))
+    if path in submissions and supersede and stale_superseded(submissions[path], builds, marketing, supersede, ctx.result.revision):
+        known = submissions.pop(path)
+        keep_history(path, known)
+        ctx.result.steps.append(f"superseding build {known['build']} of {str(known['revision'])[:12]}, not the tag's commit; its receipt kept as history")
     if path in submissions:
         known = submissions[path]
         if (known["revision"] != ctx.result.revision or known["version"] != marketing or known["status"] != "submitted"
                 or not verified_digests(known.get("artifacts"))):
-            raise IosFailed("existing submission has different source or an uncertain upload; reconcile it before retrying")
+            hint = (f"; build {known['build']} is from {str(known['revision'])[:12]}, not the tag's commit {ctx.result.revision[:12]}: "
+                    f"supersede it with sm release ios {marketing} --supersede-build-id {known['asc_id']} --expected-revision {ctx.result.revision}"
+                    if known.get("revision") != ctx.result.revision and known.get("status") == "submitted" and known.get("asc_id") else "")
+            raise IosFailed(f"existing submission has different source or an uncertain upload; reconcile it before retrying{hint}")
         if supersede and known.get("superseded_id") != supersede:
             raise IosFailed("replacement ASC ID differs from the submitted build receipt")
         build = known["build"]
@@ -574,6 +601,23 @@ def commit_of(w: Any, core_repo: Path, version: str) -> str:
     sha = (res.out or "").strip()
     if res.rc or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise IosFailed(f"tag v{version} is not in {core_repo}, and fetching it from origin did not bring it")
+    remote = remote_tag_commit(w, core_repo, version)
+    if remote != sha:
+        raise IosFailed(f"the local tag v{version} is {sha[:12]}, but origin's v{version} is {remote[:12]} (the tag was replaced); "
+                        f"nothing archived. Fetch it: git -C {core_repo} fetch --no-tags origin +refs/tags/v{version}:refs/tags/v{version}, "
+                        "then run the same command again")
+    return sha
+
+
+def remote_tag_commit(w: Any, core_repo: Path, version: str) -> str:
+    """The commit origin's vX peels to, read before anything is archived: a local tag that a replacement left behind
+    (git never moves an existing tag on a plain fetch) would put another source on TestFlight (0.9.83, build 58)."""
+    ref = f"refs/tags/v{version}"
+    res = w.commands.run(["git", "-C", str(core_repo), "ls-remote", "origin", ref, f"{ref}^{{}}"], timeout=60)
+    rows = {name: sha for sha, _, name in (line.partition("\t") for line in (res.out or "").splitlines())}
+    sha = rows.get(f"{ref}^{{}}") or rows.get(ref) or ""
+    if res.rc or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise IosFailed(f"cannot read origin's tag v{version} (git ls-remote exited {res.rc}); nothing archived")
     return sha
 
 
