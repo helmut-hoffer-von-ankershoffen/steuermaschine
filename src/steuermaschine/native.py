@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import functools
 import inspect
 import typing
@@ -45,6 +46,7 @@ class NativeCommand:
     help: str
     writes: bool = False  # True: writes state other commands depend on, or anything outside this machine
     tick: bool = False  # True: one tick of a loop; the core adds --loop SECONDS
+    writes_if: str = ""  # with writes: the option that makes a run write (`write`); a run without it is a read, no lock, no switch wait
     replaces: tuple[str, ...] = ()  # old tool names this command takes over, for the tool map
 
     @property
@@ -176,9 +178,9 @@ class Alias:
     help: str = ""
 
 
-def native(path: str, *, help: str, writes: bool = False, tick: bool = False, replaces: tuple[str, ...] = ()) -> Callable[[F], F]:
+def native(path: str, *, help: str, writes: bool = False, tick: bool = False, replaces: tuple[str, ...] = (), writes_if: str = "") -> Callable[[F], F]:
     def mark(fn: F) -> F:
-        setattr(fn, "__sm_native__", NativeCommand(" ".join(path.split()), fn, help, writes, tick, tuple(replaces)))  # noqa: B010
+        setattr(fn, "__sm_native__", NativeCommand(" ".join(path.split()), fn, help, writes, tick, writes_if, tuple(replaces)))  # noqa: B010
         return fn
 
     return mark
@@ -496,7 +498,8 @@ def _command(cmd: NativeCommand, rt: Any, emit: Callable[..., Any], fail: Callab
         def guarded(first: bool) -> int | None:
             """One run under the writers' lock (shared; `sm self migrate-state` takes it exclusively), unless a switch
             is pending: then a loop skips the tick (None) and a single run waits (exit 75)."""
-            with writing(rt, cmd) as pending:
+            reading = cmd.writes_if and not kwargs.get(cmd.writes_if)  # this run only reads: a promote's lock and switch do not hold it
+            with writing(rt, dataclasses.replace(cmd, writes=False) if reading else cmd) as pending:
                 if pending is not None:
                     if first and not loop:
                         fail(f"a promote (pid {pending}) is switching the live sm: `sm {cmd.path}` writes and waits until it is done", WAITING,

@@ -64,6 +64,11 @@ def demo_write(what: str = typer.Argument(..., help="What to write.")) -> Done:
     return Done(did=what)
 
 
+@native("demo sync", writes=True, writes_if="write", help=H("Read, or with --write write.", "Use when testing.", "nothing without --write.", "sm demo sync", "sm go"))
+def demo_sync(write: bool = typer.Option(False, "--write", help="Write.")) -> Done:
+    return Done(did="wrote" if write else "read")
+
+
 @native("demo list more", help=HELP)
 def demo_list_more() -> Done:  # makes `demo list` a command that also has a command below it
     return Done(did="more")
@@ -80,7 +85,7 @@ def daemon_demo() -> Done:
     return Done(did=f"tick {len(TICKS)}")
 
 
-for fn in (demo_list, demo_list_more, demo_write, daemon_demo):
+for fn in (demo_list, demo_list_more, demo_write, demo_sync, daemon_demo):
     fn.__module__ = "demo_area"
     setattr(area, fn.__name__, fn)
 sys.modules["demo_area"] = area
@@ -244,6 +249,19 @@ def test_a_write_command_waits_while_a_promote_switches_the_live_sm(tmp_path, mo
     assert invoke(r, ["demo", "list"]).exit_code == 0  # read commands are not held
     pending.write_text("999999999 2026-11-13T16:00:00Z\n")  # a dead pid: stale, ignored
     assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n"
+
+
+def test_a_command_that_writes_only_with_its_option_is_a_read_during_a_promote(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".cache" / "sm-promote-switch-pending").write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+    r = rt(allow_unreviewed=True)
+    assert invoke(r, ["demo", "sync"]).stdout == "did: read\n"  # a read keeps working while the promote waits and switches
+    held = invoke(r, ["demo", "sync", "--write"])
+    assert held.exit_code == 75 and "is switching the live sm" in held.stderr and held.stdout == ""  # the write still waits
+    assert invoke(r, ["demo", "write", "x"]).exit_code == 75
 
 
 def test_a_pending_file_whose_pid_was_reused_by_a_later_process_is_ignored(tmp_path, monkeypatch):
