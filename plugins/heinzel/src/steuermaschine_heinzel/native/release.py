@@ -203,7 +203,7 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "--replace-tag --reason R: a tagged release whose publication failed and that no surface has (GitHub release or draft,\n"
     "PyPI, Standard app, acceptance marker or tail, iOS build): records the original tag object, commit, failed run and R,\n"
     "freezes merges, cuts a notes-only candidate on current main and needs its FIRST attempt green; just before the merge\n"
-    "the old tag must still be the recorded object. Core's Release tag run on the merge replaces the tag; sm verifies the\n"
+    "the old tag must still be the recorded object. Core's Release tag run on the merge replaces the tag; it verifies the\n"
     "new tag, its record of the old object and the publisher run, then continues the tail (with --live too). A failed\n"
     "candidate is closed and the freeze lifted: fix main, run the same command again. A published version is refused.\n"
     "--override GATE --reason R (operator): skips one named gate in this call; written to the receipt (overrides) and to the\n"

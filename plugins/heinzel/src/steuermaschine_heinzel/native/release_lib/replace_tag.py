@@ -100,7 +100,8 @@ def sole_writer(r: Any, version: str) -> None:
 
 def refuse(r: Any, exc: Exception) -> Exception:
     detail = exc.message if isinstance(exc, Refuse) else str(exc)
-    return r.Stop(f"replace-tag refused: {detail}")
+    stop: Exception = r.Stop(f"replace-tag refused: {detail}")
+    return stop
 
 
 # ----------------------------------------------------------------------------- 1 record
@@ -164,7 +165,7 @@ def failed_producer(r: Any, commit: str) -> dict[str, Any]:
     failed = [row for row in rows if row.get("conclusion") == "failure"]
     if len(failed) != 1 or type(failed[0].get("id")) is not int:
         raise r.Stop(f"replace-tag refused: {len(failed)} failed release runs of {commit[:12]}, not exactly one")
-    return failed[0]
+    return dict(failed[0])
 
 
 def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -300,7 +301,7 @@ def prepare(r: Any, version: str) -> dict[str, Any]:
     candidate = {"base": base, "head": head, "prepared_at": r.now_iso()}
     save(r, candidate=candidate, preparing=None)
     r.hzlib.say(f"ok   replacement release commit {head[:12]} on main {base[:12]} (CHANGELOG.md only)")
-    return candidate
+    return dict(candidate)
 
 
 def notes_inputs(r: Any, text: str, version: str) -> tuple[str, str]:
@@ -377,7 +378,7 @@ def open_pr(r: Any, version: str) -> dict[str, Any]:
     candidate = candidate | {"pr": number, "opened_at": r.now_iso()}
     save(r, candidate=candidate)
     r.hzlib.say(f"ok   replacement release PR #{number} open at {head[:12]} (auto-merge off)")
-    return candidate
+    return dict(candidate)
 
 
 def first_attempt(r: Any, head: str) -> dict[str, Any] | None:
