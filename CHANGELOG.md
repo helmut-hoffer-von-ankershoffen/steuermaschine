@@ -23,6 +23,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `busy` or `idle`, plus slots, runners online, jobs, failures and minutes of 24 h; softnet without setuid root is a
   warning. The runner library moved into the core (`steuermaschine.runners`, generic: labels, gate variable and host
   folder are a `Profile`); the heinzel plugin passes Core's values (`status_runner_labels`, `status_runner_gate`).
+- `sm queue list` and `sm queue why` (and `sm why`) show an estimate of when each queued PR and the whole queue merge
+  (`eta`, text and JSON), with what it is based on: 7 days of the queue log's merges (cadence, idle gaps left out) and the
+  runner jobs cache's PR and main macOS lane durations and runner concurrency, under the serial merge rule (one update
+  and CI cycle per PR and repository). While a blocker holds the minutes count from when it clears. `stats`: queued,
+  needs work, merges in 24 h and 7 days, median queued to merged, current blockers. Local files only, no GitHub call.
 - `sm queue add PR --expected-head SHA --override main-red --reason TEXT`: one green Core PR at its pinned head is armed
   while main's latest run is red for an unrelated reason. Its own required checks and the merge rule still hold, a ready
   `--fixes-main` PR goes first, release PRs and the publication path are refused, and the audit entry records main's

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+import test_native_queue_eta as eta_cases
 
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
@@ -151,6 +152,30 @@ def test_why_names_the_holder_of_a_merge_freeze(rt, tmp_path):
     (statedir.root() / "merge-freeze").write_text("incident")
     doc = area.QueueWhy.model_validate(json.loads(invoke(rt, ["--format", "json", "queue", "why"]).stdout))
     assert doc.merge_freeze is True and doc.freeze_holder
+
+
+def test_queue_list_and_why_carry_the_eta_from_the_state_directory_files_only(rt, gh, monkeypatch):
+    root = statedir.root()
+    shutil.copy(eta_cases.FIXTURES / "eta-runner-jobs.json", root / area.RUNNER_JOBS)
+    shutil.copy(eta_cases.FIXTURES / "eta-queue.log", root / "queue.log")
+    data = json.loads(rt.state_file.read_text())
+    template = {**data["items"][-1], "detail": "", "noted": "", "after": [], "wait_reason": "", "merge_sha": ""}
+    data["items"] = [{**template, **item} for item in eta_cases.history() + eta_cases.queued()]
+    data["main_failure"] = {"databaseId": 900, "headSha": "a" * 40}
+    rt.state_file.write_text(json.dumps(data))
+    monkeypatch.setattr(area, "clock", lambda: eta_cases.NOW)
+    listed = area.QueueList.model_validate(json.loads(invoke(rt, ["--format", "json", "queue", "list", "--active"]).stdout))
+    assert listed.eta is not None and listed.stats is not None
+    assert listed.eta.estimate and listed.eta.pr_ci_runs == 3 and [i.key for i in listed.eta.items] == ["2041", "2042", "plugins #87"]
+    assert listed.stats.blockers == ["main red: pinned failure run 900"] and listed.eta.after_blockers
+    calls = len(gh.calls)
+    text = invoke(rt, ["queue", "list"]).stdout.splitlines()
+    assert len(gh.calls) == calls  # the estimate reads no GitHub
+    assert any(line.startswith("eta (estimate): all 3 queued merged in ~") for line in text) and text[-1] == "blockers: main red: pinned failure run 900"
+    why = invoke(rt, ["queue", "why"]).stdout.splitlines()
+    assert why[-1].startswith("verdict: ") and any(line.startswith("eta (estimate): ") for line in why)
+    doc = area.QueueWhy.model_validate(json.loads(invoke(rt, ["--format", "json", "queue", "why"]).stdout))
+    assert doc.eta is not None and doc.stats is not None and doc.stats.queued == 3
 
 
 # ----------------------------------------------------------------------------- add
