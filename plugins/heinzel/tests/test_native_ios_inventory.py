@@ -29,7 +29,8 @@ def build_page(*, identifier=BUILD, number="36", version="0.9.57", expired=False
 
 
 class Provider:
-    def __init__(self, *, page=None, member=False, locale=False, group_flags=(True,)):
+    def __init__(self, *, page=None, member=False, locale=False, group_flags=(True,), automatic=False):
+        self.automatic = automatic
         self.page = page if page is not None else build_page()
         self.member = member
         self.locale = locale
@@ -46,7 +47,7 @@ class Provider:
         if path.startswith(f"/v1/apps/{APP}/betaGroups?"):
             return {
                 "data": [
-                    {"type": "betaGroups", "id": "internal-group" if index == 0 else f"same-name-{index}", "attributes": {"name": GROUP, "isInternalGroup": internal}}
+                    {"type": "betaGroups", "id": "internal-group" if index == 0 else f"same-name-{index}", "attributes": {"name": GROUP, "isInternalGroup": internal, "hasAccessToAllBuilds": self.automatic}}
                     for index, internal in reversed(list(enumerate(self.group_flags)))
                 ]
             }
@@ -96,6 +97,12 @@ def test_assignment_checks_exact_build_last_and_writes_only_its_uuid(member):
         assert report == f"assigned build 36 ({BUILD})"
         assert provider.writes() == [("POST", "/v1/betaGroups/internal-group/relationships/builds", {"data": [{"type": "builds", "id": BUILD}]})]
         assert provider.requests[-2][1].startswith("/v1/builds?")
+
+
+def test_assignment_never_posts_to_a_group_with_access_to_all_builds():
+    provider = Provider(automatic=True)
+    assert asc.run(provider, TAG, "assign", "36", "0.9.57", BUILD) is None
+    assert not provider.writes()
 
 
 def test_beta_reads_exact_uuid_and_preserves_the_caller_text_contract():
