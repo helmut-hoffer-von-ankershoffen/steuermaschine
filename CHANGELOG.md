@@ -7,6 +7,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ## v0.0.2 (unreleased)
 
+### Changed
+
+- The check slot pool of `sm check` follows the machine: max(4, min(cores // 2, memory GB // 5)) checks at once (9 on 18
+  cores and 48 GB, never under 4), and no check starts at a 1-minute load over max(30, 2 * cores). Both were fixed at 4
+  and 30. A run without a slot or over the bar still exits 75, never READY.
+
 ### Fixed
 
 - `sm ship WORKTREE --plan` prints the route of a head (main, check, protected paths, push and PR, merge tier, release)
