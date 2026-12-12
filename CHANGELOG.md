@@ -21,6 +21,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- A waiting exclusive run (`--exclusive`, a release) is no longer starved: while it waits for the running work to end or
+  for the load to fall, no new fast, long or heavy run without a priority starts.
 - `sm ship WORKTREE --plan` prints the route of a head (main, check, protected paths, push and PR, merge tier, release)
   and checks it without running a step; a route that cannot be taken is refused (bead 32mg).
 - `sm status --activity` lists the merged pull requests of 14 days (`prs.merged_list`) and each repository's

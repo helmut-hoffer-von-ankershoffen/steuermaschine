@@ -582,18 +582,45 @@ def test_a_waiting_exclusive_run_holds_new_fast_runs_back_so_fast_runs_cannot_st
     assert list(rl.p.draining.iterdir()) == [] and rl.run(Request(argv=["true"])).lane == "fast"  # gone with the request: fast runs start again
 
 
-def test_an_exclusive_run_that_waits_for_the_load_does_not_hold_fast_runs_back(tmp_path):
+def test_an_exclusive_run_that_waits_for_the_load_holds_new_fast_and_long_runs_back(tmp_path):
     seen = []
 
     class Clock(FakeClock):
         def sleep(self, seconds):
             super().sleep(seconds)
-            other, _ = alive_lock(tmp_path, FakeClock(), load=75.0)
-            seen.append(other.run(Request(argv=["pytest", "tests/a.py"], max_wait_seconds=3)))
+            other, _ = alive_lock(tmp_path, FakeClock(), load=12.0)
+            seen.append([other.run(Request(argv=argv, max_wait_seconds=3, priority=level))
+                         for argv, level in ((["pytest", "tests/a.py"], 0), (["bin/check"], 0), (["pytest", "tests/a.py"], 2), (["bin/check"], 2))])
 
-    rl, _ = alive_lock(tmp_path, Clock(), load=75.0, start_load=10.0)
-    assert "load 75" in rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6)).reason
-    assert seen and all(o.status == "ran" and o.lane == "fast" for o in seen)  # waiting for the load starves nobody
+    rl, _ = alive_lock(tmp_path, Clock(), load=12.0, start_load=10.0)
+    assert "load 12" in rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6)).reason
+    fast_run, long_run, urgent_fast, urgent_long = seen[0]
+    assert (fast_run.exit_code, fast_run.lane, long_run.exit_code, long_run.lane) == (75, "fast", 75, "long")
+    assert "waits for the load to fall and starts first" in fast_run.reason and "waits for the load to fall and starts first" in long_run.reason
+    assert (urgent_fast.status, urgent_long.status) == ("ran", "ran")  # a priority run is not held back
+    assert rl.run(Request(argv=["bin/check"])).status == "ran" and rl.run(Request(argv=["true"])).status == "ran"  # it gave up: they start again
+
+
+def test_new_runs_cannot_starve_an_exclusive_run_that_waits_for_the_running_work_and_the_load(tmp_path):
+    """heinzel-management-l0mt7: running work finishes, nothing new starts, the exclusive run starts."""
+    running = tmp_path.joinpath("runlock.fast.0.lock").open("a+")
+    fcntl.flock(running, fcntl.LOCK_EX)
+    load, started = [12.0], []
+
+    class Clock(FakeClock):
+        def sleep(self, seconds):
+            super().sleep(seconds)
+            other, _ = alive_lock(tmp_path, FakeClock(), load=load[0])
+            started.extend(other.run(Request(argv=argv, max_wait_seconds=1)).status for argv in (["pytest", "tests/a.py"], ["bin/check"]))
+            if load[0] >= 10:
+                load[0] = 5.0  # the load falls first, the running work ends one look later
+            else:
+                running.close()
+
+    rl = RunLock(Policy(directory=tmp_path, fast_slots=3, start_load=10.0), Commands(), Clock(), load=lambda: load[0], pid=os.getpid, parent_pid=lambda: 4000)
+    out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=60))
+    assert (out.status, out.lane) == ("ran", "heavy") and started and set(started) == {"gave_up"}
+    assert not list(rl.p.draining.iterdir()) and not list(rl.p.load_waiting.iterdir())
 
 
 def test_a_fast_run_with_a_priority_goes_ahead_of_those_without(tmp_path):
@@ -617,7 +644,7 @@ def test_an_exclusive_run_that_waits_for_the_load_leaves_fast_runs_one_slot(tmp_
         def sleep(self, seconds):
             super().sleep(seconds)
             other, _ = alive_lock(tmp_path, FakeClock(), load=12.0)
-            seen.append((len(list(other.p.load_waiting.iterdir())), other.fast_cap(), other.run(Request(argv=["pytest", "tests/a.py"], max_wait_seconds=3))))
+            seen.append((len(list(other.p.load_waiting.iterdir())), other.fast_cap(), other.run(Request(argv=["pytest", "tests/a.py"], max_wait_seconds=3, priority=2))))
 
     with tmp_path.joinpath("runlock.fast.0.lock").open("a+") as running:  # slot 0 is taken: with the cap of 3 slot 1 would be free
         fcntl.flock(running, fcntl.LOCK_EX)

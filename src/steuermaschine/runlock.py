@@ -23,9 +23,12 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
 - priority 1 goes ahead of the normal queue, priority 2 ahead of 1; neither passes the slot limit or the load bar
 - an exclusive request (a critical-path push whose hook runs a timed test session) queues as priority 2 and starts
   only when no heavy slot is in use; while it runs no other heavy command is admitted, so its session gets the machine
+- writer preference: from the moment an exclusive request waits (for the running work to end or for the load to fall,
+  not for a hold) no new fast, long or heavy run starts, so the running ones finish and it cannot be starved. Only a fast
+  or long run with a priority still starts; light commands are not held. The wait is bounded by its `max_wait_seconds`
 - a fresh hold file stops every admission except a request that is hold exempt
 - long lane (with a fast lane): a fast-eligible command that runs long never takes a fast slot. It takes the one long
-  slot: load bar `max_load`, the hold, the exclusive lane and a draining exclusive run stop it, priority goes first. A
+  slot: load bar `max_load`, the hold, the exclusive lane and a waiting exclusive run stop it, priority goes first. A
   command is long when it matches `policy.long_commands` (`bin/check`) or its p50 over at least two green runs is over
   `policy.long_p50_seconds` (300 s)
 - light lane: commands the policy calls light skip the heavy slots and the hold, at most `light_slots` at a time.
@@ -574,7 +577,7 @@ class RunLock:
 
     def fast_cap(self) -> int:
         """How many fast runs may be going at once: all of `fast_slots` below `extra_slot_load`, one fewer below `max_load`, then one.
-        One while an exclusive run waits for the load to fall: untimed fast runs must not keep it above that run's bar."""
+        One while an exclusive run waits for the load to fall: even runs with a priority must not keep it above that run's bar."""
         if self.p.fast_slots and self._someone_waiting(self.p.load_waiting):
             return 1
         load = self.load()
@@ -777,8 +780,8 @@ class RunLock:
             return "a full run (--full, exclusive) holds the machine for its timed session"
         if self._ahead(self.p.long_waiting, request.priority):
             return "a long command with a higher priority goes first"
-        if not request.priority and self._draining():
-            return "a full run (--full, exclusive) waits for the running work to end and starts first"
+        if not request.priority and (waits := self._exclusive_waits()):
+            return f"a full run (--full, exclusive) waits for {waits} and starts first"
         if (load := self.load()) >= self.p.max_load:
             return f"load {load:.0f} is at or above {self.p.max_load:.0f}"
         return f"the long slot is held by {'; '.join(self._long_holders())[:160] or 'another long command'}"
@@ -796,7 +799,7 @@ class RunLock:
                     return None, (f"gave up after {waited:.0f}s (max wait {limit}s): {self._why_long_waits(request)}. Nothing ran; run it "
                                   f"again later (`{self.p.status_hint}` shows who holds the slot).")
                 if (not self.on_hold(request.hold_exempt) and not self.exclusive_held() and not self._ahead(self.p.long_waiting, request.priority)
-                        and (request.priority or not self._draining()) and self.load() < self.p.max_load):
+                        and (request.priority or not self._exclusive_waits()) and self.load() < self.p.max_load):
                     handle = _try_lock(self.p.long_file)
                     if handle is not None:
                         if not self.exclusive_held():  # an exclusive run that started between the probe and this slot keeps the machine
@@ -821,8 +824,8 @@ class RunLock:
             return "a full run (--full, exclusive) holds the machine for its timed session"
         if self._ahead(self.p.fast_waiting, request.priority):
             return "a fast check with a higher priority goes first"
-        if not request.priority and self._draining():
-            return "a full run (--full, exclusive) waits for the running work to end and starts first: no new fast check starts before it"
+        if not request.priority and (waits := self._exclusive_waits()):
+            return f"a full run (--full, exclusive) waits for {waits} and starts first: no new fast check starts before it"
         cap = self.fast_cap()
         waits = " while a full run (--full, exclusive) waits for the load to fall" if self._someone_waiting(self.p.load_waiting) else f" at load {self.load():.0f}"
         return (f"all {cap} fast slot(s) are taken" + (f" (the cap is {cap} of {self.p.fast_slots}{waits})" if cap < self.p.fast_slots else "")
@@ -839,14 +842,16 @@ class RunLock:
                 return True
         return False
 
-    def _draining(self) -> bool:
-        """Whether an exclusive request waits only for the running work to end: no new fast run starts then (a writer-preference
-        lock), or fast runs would keep the machine busy for ever. An exclusive request that waits for the load is not it."""
-        return self._someone_waiting(self.p.draining)
+    def _exclusive_waits(self) -> str:
+        """What a waiting exclusive request waits for (empty: none waits). No new fast or long run without a priority starts
+        then (a writer-preference lock): new runs would keep the machine busy, or its load above the bar, until it gave up."""
+        if self._someone_waiting(self.p.draining):
+            return "the running work to end"
+        return "the load to fall" if self._someone_waiting(self.p.load_waiting) else ""
 
     def _fast_slot(self, request: Request, start: float) -> tuple[IO[str] | None, str]:
         """A locked fast slot, or (None, why) after `max_wait_seconds`. No load bar: only the cap shrinks with the load. A request
-        with a priority goes ahead of those without; a waiting exclusive (`--full`) request holds new fast runs back."""
+        with a priority goes ahead of those without; a waiting exclusive (`--full`) request holds those without back."""
         limit, told, noted = request.max_wait_seconds, -1.0, None
         marker = self.p.fast_waiting / f"{request.priority}-{self.pid()}"
         if request.priority:
@@ -863,7 +868,7 @@ class RunLock:
                 return None, (f"gave up after {waited:.0f}s (max wait {limit}s): {self._why_fast_waits(request)}. Nothing ran; run it "
                               f"again later (`{self.p.status_hint}` shows who holds the slots).")
             if (not self.on_hold(request.hold_exempt) and not self.exclusive_held() and not self._ahead(self.p.fast_waiting, request.priority)
-                    and (request.priority or not self._draining())):
+                    and (request.priority or not self._exclusive_waits())):
                 for number in range(self.fast_cap()):
                     handle = _try_lock(self.p.fast_slot_file(number))
                     if handle is not None:
@@ -921,17 +926,17 @@ class RunLock:
                     turn = not self._someone_waiting(self.p.waiting) and not self._someone_waiting(self.p.urgent)
                 load = self.load()
                 turn = turn and load < self.p.max_load and not (bar and load >= bar)
-                if request.exclusive and not turn and not self.on_hold(request.hold_exempt):
-                    on_load.touch()  # the load is what it waits for: allow one fast slot, so fast runs do not hold the load up
-                else:
-                    on_load.unlink(missing_ok=True)
-                if not (turn and request.exclusive):
-                    draining.unlink(missing_ok=True)  # waiting for the load or a hold, not for the running work
+                if request.exclusive:  # the markers hold new runs back; one is set before the other goes, so there is no gap
+                    wanted = None if self.on_hold(request.hold_exempt) else draining if turn else on_load
+                    if wanted is not None:
+                        wanted.touch()
+                    for marker_file in (draining, on_load):
+                        if marker_file != wanted:
+                            marker_file.unlink(missing_ok=True)
                 if turn and request.exclusive and not self.on_hold(request.hold_exempt):
                     found = self._exclusive_slot()
                     if found is not None:
                         return found, ""
-                    draining.touch()  # only the running work is in its way: hold new fast runs back
                 elif turn and not request.exclusive and not self.on_hold(request.hold_exempt) and not self.exclusive_held():
                     for number in range(slots):
                         if number and self.load() >= self.p.extra_slot_load:
