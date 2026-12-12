@@ -3,12 +3,16 @@ origin with a small generator; only `gh` and the full PR obligation are scripted
 
 from __future__ import annotations
 
+import socket
 import subprocess
 import sys
 
 import pytest
 
 from steuermaschine_heinzel.native.queue_lib import hzlib, references
+
+DARWIN = sys.platform == "darwin"
+macos = pytest.mark.skipif(not DARWIN, reason="sandbox-exec is macOS")
 
 GENERATOR = '''from pathlib import Path
 REFERENCE_FILES = ("MODULES.md",)
@@ -61,10 +65,17 @@ class World:
         git(work, "push", "-q", "origin", "main")
         self.item = {"key": "7", "repo": hzlib.CORE, "pr": "7", "status": "queued", "guarded_head": self.head, "expected_head": self.head}
         self.queue = Queue([self.item])
-        self.view = {"files": [{"path": "docs/MODULES.md"}], "headRefName": "feat/b", "headRefOid": self.head, "isCrossRepository": False}
+        self.view = {"files": [{"path": "docs/MODULES.md"}], "headRefName": "feat/b", "headRefOid": self.head, "isCrossRepository": False,
+                     "author": {"login": hzlib.OWNER, "is_bot": False}}
         self.gh_calls, self.disarm = [], 0
         monkeypatch.setattr(references, "URL", str(self.origin))
         monkeypatch.setattr(references, "GENERATE", [sys.executable, references.SCRIPT, "--references"])
+        monkeypatch.setattr(references, "PREPARE", [sys.executable, "-c", ""])
+        # the test's Python lives in the worktree's venv, under HOME: readable here as uv's own is in the queue
+        monkeypatch.setattr(references, "readable", lambda environment: [sys.prefix, sys.base_prefix])
+        if not DARWIN:  # the sandbox itself is tested on macOS; elsewhere the generator runs bare
+            monkeypatch.setattr(references, "SANDBOX", "/usr/bin/env")
+            monkeypatch.setattr(references, "generate", lambda work, scratch, env: references.run(references.GENERATE, work, env=env))
         monkeypatch.setattr(hzlib, "ghj", lambda *a, **k: self.view)
         monkeypatch.setattr(hzlib, "gh", lambda *a: self.gh_calls.append(a) or (self.disarm, ""))
         monkeypatch.setattr(references.full_pr, "required", lambda head: None)
@@ -129,6 +140,63 @@ def test_a_generator_that_fails_pushes_nothing(tmp_path, monkeypatch):
 def test_the_reference_files_are_read_from_cores_generator_without_running_it():
     assert references.reference_files('REFERENCE_FILES = ("A.md", "B.md")\nraise SystemExit(1)\n') == {"docs/A.md", "docs/B.md"}
     assert references.reference_files("x = 1\n") == set() and references.reference_files("def (:\n") == set()
+
+
+@pytest.mark.parametrize("change", [
+    {"author": {"login": "app/dependabot", "is_bot": True}}, {"author": {"login": hzlib.OWNER, "is_bot": True}},
+    {"author": {"login": "someone", "is_bot": False}}, {"author": None}, {"author": {"login": hzlib.OWNER}},
+    {"isCrossRepository": True}, {"isCrossRepository": None},
+])
+def test_only_the_owners_own_branch_is_ever_run(tmp_path, monkeypatch, change):
+    world = World(tmp_path, monkeypatch)
+    world.view.update(change)
+    monkeypatch.setattr(references, "merge_and_regenerate", lambda *a: pytest.fail("cloned"))
+    assert not world.refresh()
+
+
+@macos
+def test_the_sandbox_denies_secrets_network_keychain_and_writes_outside_the_clone(tmp_path):
+    home, work, scratch = (tmp_path / name for name in ("home", "work", "scratch"))
+    for folder in (*(home / name for name in references.SECRETS), home / "other", work / ".git", scratch):
+        folder.mkdir(parents=True)
+    for name in (*references.SECRETS, "other"):
+        (home / name / "key").write_text("synthetic")
+    rules = references.profile(str(home), work, scratch, [str(home / ".config")])  # an allowance never reopens a secret
+
+    def inside(*argv):
+        return subprocess.run([references.SANDBOX, "-p", rules, *argv], capture_output=True, text=True, timeout=60).returncode
+
+    for name in (*references.SECRETS, "other"):
+        assert inside("/bin/cat", str(home / name / "key")) != 0, name
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        connect = ["/usr/bin/nc", "-z", "127.0.0.1", str(server.getsockname()[1])]
+        assert subprocess.run(connect, capture_output=True, timeout=60).returncode == 0 and inside(*connect) != 0
+    assert '(global-name "com.apple.SecurityServer")' in rules  # the Keychain is a service, not only files
+    for target in (home / "other" / "new", work / ".git" / "config", tmp_path / "escape"):
+        assert inside("/usr/bin/touch", str(target)) != 0, target
+    assert inside("/bin/mv", str(work), str(scratch / "moved")) != 0
+    assert inside("/usr/bin/touch", str(work / "docs")) == 0 and inside("/usr/bin/touch", str(scratch / "tmp")) == 0
+
+
+@macos
+def test_the_generator_cannot_read_a_secret_under_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id").write_text("synthetic")
+    world = World(tmp_path, monkeypatch)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(references, "GENERATE", [sys.executable, "-c", f"open({str(home / '.ssh' / 'id')!r}).read()"])
+    assert not world.refresh() and "PermissionError" in world.queue.logged[0]
+    assert git(world.origin, "rev-parse", "feat/b") == world.head
+
+
+def test_without_a_sandbox_nothing_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(references, "SANDBOX", str(tmp_path / "missing"))
+    monkeypatch.setattr(references, "run", lambda *a, **k: pytest.fail("ran"))
+    with pytest.raises(references.Failed, match="never runs outside a sandbox"):
+        references.generate(tmp_path, tmp_path, {"HOME": str(tmp_path)})
 
 
 def test_the_generator_gets_no_token(tmp_path, monkeypatch):
