@@ -21,6 +21,8 @@ from typing import Any
 
 from steuermaschine.native import runtime
 
+from . import kept as keep
+
 READS = {("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("run", "view"), ("run", "list"), ("release", "view"), ("release", "list")}
 WRITE_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
 
@@ -130,12 +132,13 @@ def memo() -> Iterator[Memo | None]:
     if isinstance(providers.commands, Memo):
         yield providers.commands
         return
-    inner = providers.commands
-    providers.commands = found = Memo(inner)
-    try:
-        yield found
-    finally:
-        providers.commands = inner
+    with keep.kept():  # what cannot change any more is not asked again by the next command either
+        inner = providers.commands
+        providers.commands = found = Memo(inner)
+        try:
+            yield found
+        finally:
+            providers.commands = inner
 
 
 def parallel(*calls: Callable[[], Any]) -> list[Any]:
