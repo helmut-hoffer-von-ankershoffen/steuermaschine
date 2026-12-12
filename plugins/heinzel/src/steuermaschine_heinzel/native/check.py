@@ -440,11 +440,10 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
                     load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands),
                     wait=0.0 if no_wait else slots.WAIT_SECONDS) as grant:
-        if grant.granted:
+        if lease := grant.lease:
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
                 seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS
                 c.budget = budget.Budget(clock.now, seconds=seconds)
-                lease = grant.lease
                 lease.queued_for = c.budget.credit
                 c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
                                       cheap.FAST_SECONDS)

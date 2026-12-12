@@ -88,7 +88,7 @@ def log_allow_full(path: Path, argv: Sequence[str], clock, cwd: str) -> None:
         pass
 
 
-def fast_slots(settings: Mapping) -> int:
+def fast_slots(settings: Mapping[str, object]) -> int:
     """The fast lane follows the machine like the check slots do, or a check slot would only queue here; a setting may lower it."""
     most = check_slots(machine())
     value = setting(settings, "lock_fast_slots")
