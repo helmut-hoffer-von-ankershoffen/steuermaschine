@@ -273,6 +273,15 @@ def merged_candidate(config: dict, api: Callable, read: Callable) -> dict:
         and [p.get("sha") for p in merged.get("parents", [])] == [proof["base"]],
         "release source or squash parent differs",
     )
+    # Core's candidate runs no macOS E2E: main's green Linux and macOS lanes on exactly its base prove it.
+    from ..release_lib import base_lanes  # release_lib imports queue_lib: a module-level import would be a cycle
+
+    try:
+        waiting = base_lanes.check(proof["base"], api)
+    except base_lanes.Red as error:
+        waiting = str(error)
+    if waiting is not None:
+        raise rc.CandidateError(f"main's lanes on the candidate base are not green: {waiting}")
     jobs = rc.quarantine_lane([job_proof.log_proven(job, run_id, lambda job_id: read(f"actions/jobs/{job_id}/logs", MAX_JOB_LOG))
                                for job in rc.job_inventory(api, run_id)], run_id, head, policy)
     inventory = policy.expected_jobs("pull_request")

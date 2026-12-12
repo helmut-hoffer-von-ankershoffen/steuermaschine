@@ -538,3 +538,15 @@ def test_a_failed_release_without_the_verdict_still_counts_an_attempt(train):
         def tail_receipts(self):
             raise ValueError("broken")
     assert not train.accepted(Unreadable(), "0.9.28")
+
+
+def test_a_cut_waits_for_main_lanes_on_its_base_and_never_cuts_a_red_one(train):
+    """Core's candidate runs no macOS E2E: main's lanes on the cut base prove it (release_lib/base_lanes.py)."""
+    from steuermaschine_heinzel.native.release_lib import base_lanes
+
+    w = train.Fake(lanes="main's macOS lane 9 on the release base abc123def is in_progress")
+    assert train.tick(w) == 0 and not w.calls and w.out[-1] == f"wait: {w.lanes}"
+    w = train.Fake(lanes=base_lanes.Red("main's macOS lane 9 on the release base abc123def ended failure"))
+    assert train.tick(w) == 3 and not w.calls and "ended failure" in w.out[-1]
+    w = train.Fake()
+    assert train.tick(w) == 0 and any(call[0] == "release" for call in w.calls)

@@ -91,12 +91,13 @@ from ..queue_lib import (
     release_flow,
 )
 from . import acceptance_capacity as release_acceptance_capacity
-from . import candidate_capacity as release_candidate_capacity
-from . import candidate_policy as release_candidate_policy
 from . import (
+    base_lanes,
     compose_dependency,
     edge,  # moved: siblings are imported relatively, no sys.path entry
 )
+from . import candidate_capacity as release_candidate_capacity
+from . import candidate_policy as release_candidate_policy
 from . import notes_audit as release_notes_audit  # noqa: E402
 from . import pr_body as release_pr_body  # noqa: E402
 from . import rejection as release_rejection
@@ -1337,6 +1338,14 @@ def merge_release_pr(tag: str, composite_run: int | None = None) -> None:
         except Exception as exc:  # Fail-closed boundary: malformed remote evidence can never authorize merging.
             hzlib.say(f"full candidate refused: invalid evidence ({type(exc).__name__})")
             return False
+        try:  # Core's candidate runs no macOS E2E: main's lanes on the base prove it (base_lanes)
+            waiting = base_lanes_waiting(pr["number"])
+        except Exception as exc:  # Fail-closed boundary, as above: a red or unreadable lane never authorizes merging.
+            hzlib.say(f"full candidate refused: {exc}")
+            return False
+        if waiting:
+            hzlib.say(f"full candidate refused: {waiting}")
+            return False
         if composite_run:
             release_candidate_capacity.persist(ReleaseAdapter(), candidate_composite=evidence)
         else:
@@ -1454,6 +1463,35 @@ def main_tip_green() -> bool:
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
         raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); fix main first")
     return bool(latest) and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success"
+
+
+def base_lanes_green(tag: str) -> bool:
+    """Main's Linux and macOS lanes are green on the open release PR's base (base_lanes); False while they run."""
+    pr = release_pr(tag)
+    if not pr or pr.get("state") != "OPEN":
+        return bool(pr)  # merged: the merge step judges it; absent: the open step comes first
+    try:
+        waiting = base_lanes_waiting(pr["number"])
+    except base_lanes.Red as error:
+        raise Stop(f"release PR #{pr['number']} must not merge: {error}") from error
+    if waiting:
+        hzlib.say(f"wait {waiting}")
+    return waiting is None
+
+
+def core_api(path: str) -> Any:
+    """One REST read of the Core repository; None when it fails (callers refuse on None)."""
+    return hzlib.ghj("api", f"repos/{CORE}/{path}", default=None)
+
+
+def base_lanes_waiting(number: int) -> str | None:
+    """base_lanes.check on release PR `number`'s base, the one parent of its head.
+
+    Raises:
+        base_lanes.Red: A red, ambiguous or unreadable lane, or no single parent.
+    """
+    head = str((core_api(f"pulls/{number}") or {}).get("head", {}).get("sha", ""))
+    return base_lanes.check(base_lanes.base_of(head, core_api), core_api)
 
 
 def main_candidate_gate(version: str) -> bool:
@@ -3173,6 +3211,8 @@ def release_core(
     if reviewed_queue:
         exact_queue_release(version, tag, timeout)
     else:
+        # The candidate runs no macOS E2E; Core's publish admission needs main's green lanes on its base (base_lanes).
+        step("base lanes green", lambda: has_tag(CORE, tag) or base_lanes_green(tag), None, timeout)
         step("release PR merged", lambda: has_tag(CORE, tag) or bool((p := release_pr(tag)) and p["state"] == "MERGED"), lambda: merge_release_pr(tag, composite_run) if composite_run else merge_release_pr(tag), timeout)
         step("tag", lambda: has_tag(CORE, tag), None, timeout)
     lift_freeze_at_tag(owned_hold, freeze)
