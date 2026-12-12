@@ -172,3 +172,53 @@ def test_an_unreadable_tracker_is_unknown(tmp_path):
     fake.on("list --status all --json", 1)
     data = json.loads(run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=0).stdout)
     assert any(u.startswith("beads: ") for u in data["unknown"]) and data["beads"]["open_by_priority"]["P0"] == 0
+
+
+def release_page(first, count, age_days):
+    return [{"tag_name": f"v1.0.{first + i}", "published_at": iso(age_days * 86400 + i), "draft": False, "html_url": ""}
+            for i in range(count)]
+
+
+def release_tags(out):
+    return [r["tag"] for r in json.loads(out.stdout)["releases"]]
+
+
+def test_releases_are_read_back_90_days_and_the_older_pages_are_kept(tmp_path):
+    fake = world()
+    base = f"repos/{OWNER}/heinzel/releases?per_page=100"
+    fake.on(base, release_page(0, 100, 1))
+    fake.on(f"{base}&page=2", release_page(100, 100, 30))
+    fake.on(f"{base}&page=3", release_page(200, 100, 95))  # past 90 days: no page 4
+    out = run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=60)
+    assert out.exit_code == 0, out.stdout
+    assert len(release_tags(out)) == 300
+    assert not any("page=4" in " ".join(map(str, call)) for call in fake.calls)
+    assert json.loads(out.stdout)["releases_cut"] == []
+    # the answer's own cache has run out, the older pages' has not: only the newest page is read again
+    for name in tmp_path.rglob("status-activity.json"):
+        name.unlink()
+    fake.calls.clear()
+    again = run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=60)
+    assert release_tags(again) == release_tags(out)
+    assert not any("releases?per_page=100&page=" in " ".join(map(str, call)) for call in fake.calls)
+
+
+def test_a_release_page_that_cannot_be_read_is_named(tmp_path):
+    fake = world()
+    base = f"repos/{OWNER}/heinzel/releases?per_page=100"
+    fake.on(base, release_page(0, 100, 1))
+    fake.on(f"{base}&page=2", 500)
+    out = run(tmp_path, fake, "--format", "json")
+    assert len(release_tags(out)) == 100
+    assert any(why.startswith(f"releases of {OWNER}/heinzel") for why in json.loads(out.stdout)["unknown"])
+
+
+def test_a_list_that_hits_the_page_limit_is_named_as_cut(tmp_path):
+    fake = world()
+    base = f"repos/{OWNER}/heinzel/releases?per_page=100"
+    fake.on(base, release_page(0, 100, 1))
+    for number in range(2, activity.RELEASE_PAGES + 1):
+        fake.on(f"{base}&page={number}", release_page(100 * (number - 1), 100, 2))
+    out = run(tmp_path, fake, "--format", "json")
+    assert json.loads(out.stdout)["releases_cut"] == [f"{OWNER}/heinzel"]
+    assert len(release_tags(out)) == 100 * activity.RELEASE_PAGES

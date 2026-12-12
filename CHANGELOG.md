@@ -24,7 +24,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm ship WORKTREE --plan` prints the route of a head (main, check, protected paths, push and PR, merge tier, release)
   and checks it without running a step; a route that cannot be taken is refused (bead 32mg).
 - `sm status --activity` lists the merged pull requests of 14 days (`prs.merged_list`) and each repository's
-  published GitHub releases (`releases`), so a dashboard can show events, release history and merge-to-release time.
+  published GitHub releases (`releases`, back 90 days; pages beyond the newest 100 are read at most once an hour),
+  so a dashboard can show events, release history and merge-to-release time.
 - `sm status --runners` reports each runner host's real sizes (`hosts[].cores`, `mem_gb`, `vm_cpu`, `vm_mem_gb`) and
   its VM slots over the last 24 h (`hosts[].history`, quarter hours), from the host's own sampler; no new GitHub call.
 - `sm status --runners` reports the VM image version of each runner host (`hosts[].golden`) and running VM
