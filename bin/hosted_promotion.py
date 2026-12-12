@@ -36,6 +36,9 @@ INTEGRATION_JOB = "Integration checks"
 SUMMARY_STEP = "Require integration and test results"
 MACOS_15_JOB = "Test (macos-15, Python 3.15)"
 MACOS_15_STEP = "Require native Apple Silicon Python 3.15"
+# Owner 12-11: the macOS cell runs on the owner's ephemeral Tart VM runners, never on a GitHub-hosted image.
+VM_LABELS = ["self-hosted", "heinzel-mac-ci"]
+VM_RUNNER = re.compile(r"ghr-(mini|mini-pro|air)-\d+-\d{8}-\d{6}")
 
 
 class Refused(ValueError):
@@ -80,12 +83,17 @@ def inventory(document: dict, key: str) -> list:
     return rows
 
 
-def good_job(job: dict, required_steps: tuple[str, ...]) -> None:
+def good_job(job: dict, required_steps: tuple[str, ...], vm: bool = False) -> None:
+    """A successful job with its steps; on a GitHub-hosted runner, or for vm=True on one of the owner's VM runners."""
     require(job.get("status") == "completed" and job.get("conclusion") == "success"
-            and type(job.get("runner_id")) is int and job["runner_id"] > 0
-            and job.get("runner_group_id") == 0 and job.get("runner_group_name") == "GitHub Actions"
-            and str(job.get("runner_name", "")).startswith("GitHub Actions ")
-            and "self-hosted" not in (job.get("labels") or []), "required job did not run successfully on a hosted runner")
+            and type(job.get("runner_id")) is int and job["runner_id"] > 0, "required job did not run successfully")
+    if vm:
+        require(job.get("labels") == VM_LABELS and bool(VM_RUNNER.fullmatch(str(job.get("runner_name", "")))),
+                "macOS job did not run on the owner's VM runners")
+    else:
+        require(job.get("runner_group_id") == 0 and job.get("runner_group_name") == "GitHub Actions"
+                and str(job.get("runner_name", "")).startswith("GitHub Actions ")
+                and "self-hosted" not in (job.get("labels") or []), "required job did not run successfully on a hosted runner")
     steps = job.get("steps")
     require(isinstance(steps, list), "job steps unavailable")
     for name in required_steps:
@@ -106,7 +114,8 @@ def verify_jobs(jobs: list, run_id: int, sha: str, branch: str) -> None:
     if branch == "main":
         if MACOS_15_JOB in by_name:
             mac = by_name[MACOS_15_JOB]
-            require(INTEGRATION_JOB in by_name and mac.get("labels") == ["macos-15"], "macOS 15 job lacks its exact hosted layout or label")
+            require(INTEGRATION_JOB in by_name and mac.get("labels") in (["macos-15"], VM_LABELS),
+                    "macOS 15 job lacks its exact layout or label")
             required[MACOS_15_JOB] = (MACOS_15_STEP, "Tests")
         else:
             required["Test (macos-latest, Python 3.15)"] = ("Tests",)
@@ -127,7 +136,7 @@ def verify_jobs(jobs: list, run_id: int, sha: str, branch: str) -> None:
         require(type(job.get("run_id")) is int and job["run_id"] == run_id
                 and type(job.get("run_attempt")) is int and job["run_attempt"] == 1
                 and job.get("head_sha") == sha, "job identity differs")
-        good_job(job, steps)
+        good_job(job, steps, vm=name == MACOS_15_JOB and job.get("labels") == VM_LABELS)
     if names == split:
         allowed = {"Set up job", SUMMARY_STEP, "Complete job"}
         require(all(isinstance(step, dict) and step.get("name") in allowed for step in by_name["check"]["steps"]),

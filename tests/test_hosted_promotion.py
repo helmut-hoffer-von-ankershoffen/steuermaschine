@@ -152,6 +152,21 @@ def test_hosted_evidence_rejects_identity_and_artifact_changes(monkeypatch, bran
         with pytest.raises(hosted.Refused):
             hosted.verify(repo, 1, sha, Path("."))
         jobs.pop()
+        # Owner 12-11: the macOS cell on the owner's VM runners is admitted, any other self-hosted runner is not.
+        vm = {"labels": ["self-hosted", "heinzel-mac-ci"], "runner_name": "ghr-air-1-20261211-080733",
+              "runner_group_id": 1, "runner_group_name": "Default"}
+        hosted_fields = {key: mac_job[key] for key in vm}
+        mac_job.update(vm)
+        assert hosted.verify(repo, 1, sha, Path("."))["artifact"] == 5
+        mac_job["runner_name"] = "my-laptop"
+        with pytest.raises(hosted.Refused):
+            hosted.verify(repo, 1, sha, Path("."))
+        mac_job.update(hosted_fields)
+        jobs[1].update(vm)  # the Linux test job never on a self-hosted runner
+        with pytest.raises(hosted.Refused):
+            hosted.verify(repo, 1, sha, Path("."))
+        jobs[1].update({"labels": ["ubuntu-latest"], "runner_name": "GitHub Actions 10", "runner_group_id": 0,
+                        "runner_group_name": "GitHub Actions"})
     for section, key, bad in (("run", "head_sha", "b" * 40), ("run", "event", "pull_request"),
                               ("run", "run_attempt", 2), ("run", "path", "other.yml"),
                               ("artifact", "digest", "sha256:" + "0" * 64), ("artifact", "expired", True)):
