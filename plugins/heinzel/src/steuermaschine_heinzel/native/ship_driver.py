@@ -23,7 +23,7 @@ from steuermaschine.native import native, runtime, switch_pending
 from ..pipelines.common import run
 from ..pipelines.head_admit import identify, pipeline, protected_changes, repository_review_required
 from .release_lib.binding import core_repo
-from .ship_lib import early, prepare
+from .ship_lib import early, prepare, route
 
 POLL_SECONDS = 60  # between two reads of the PR and the queue while waiting for the merge
 
@@ -157,6 +157,18 @@ def queue_pr(number: str, live: bool, reason: str | None) -> ShipResult:
                       next=f"sm why {number}", lines=[*done.lines, *done.errors])
 
 
+def show_plan(rt: Any, worktree: str, given: dict[str, str], no_queue: bool, authorized: bool) -> ShipResult:
+    """`sm ship WORKTREE --plan`: the checked route and no step."""
+    if other_repo(rt, worktree) is None:
+        store, pl = rt.providers.store, pipeline()
+        _given(store, pl, "", [f"{name}={value}" for name, value in given.items()])  # the names the pipeline takes
+        given = {**_given(store, pl, identify(rt.providers, rt.settings, worktree).key, None), **given}
+    lines = route.plan(rt, worktree, given, configured=core_repo(), no_queue=no_queue, authorized=authorized)
+    again = f"sm ship {worktree} --live" + (" --no-queue" if no_queue else "")
+    return ShipResult(worktree=worktree, status="plan", phase="route checked, nothing run", next=again, lines=[*lines, f"NEXT     {again}"],
+                      trap="", waiting_on="", derived=[], pr=None)
+
+
 def mark_bead(rt: Any, bead: str, worktree: str, live: bool) -> list[str]:
     """Name WORKTREE on the shipped bead (metadata `worktree`, docs/bead-schema.md 2.4): with --live and a bead only.
     Never stops a ship: a tracker that cannot be read or written is one line of the output."""
@@ -233,6 +245,9 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "--authorize-guard REASON, which the queue step receives with the pushed head (as `sm queue add [REPO] N --expected-head SHA\n"
     "--authorize-guard REASON`); it also covers a Core head that changes protected paths. It does not waive CI. Only with a\n"
     "WORKTREE: an open PR's operator authorization is `sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\"`.\n"
+    "--plan: print the route of this head (main, check, protected paths, push and PR, merge tier, release) and check it, then stop:\n"
+    "no step runs and nothing is written but a fetch. A route that cannot be taken (dirty tree, main as branch, a merge conflict,\n"
+    "no title, a commit the push step refuses) is refused.\n"
     "--no-queue: everything up to the open PR (check, push, PR, diff guard), then stop before the queue with exit 0: the PR is\n"
     "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
     "Also before the first check: the commits are read as the push step will read them (a subject over the limit refuses here), and\n"
@@ -250,7 +265,8 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
          wait: int | None = typer.Option(None, "--wait", min=1, metavar="MINUTES", help="After the queue step, wait up to MINUTES for the PR to merge."),
          no_queue: bool = typer.Option(False, "--no-queue", help="Open the PR (check, push, PR, diff guard) and stop before the merge queue."),
          authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
-                                                    help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI.")) -> ShipResult:
+                                                    help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI."),
+         plan_only: bool = typer.Option(False, "--plan", help="Print the checked route of this head and run no step.")) -> ShipResult:
     rt = runtime()
     given = {pair.partition("=")[0]: pair.partition("=")[2] for pair in set_ or []}
     if no_queue and (worktree.isdigit() or wait is not None or "no_queue" in given):
@@ -262,6 +278,10 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
         raise Refuse("--authorize-guard needs a written reason and a worktree whose head this command pushes; not with a PR number, --no-queue, "
                      "--set reviewed or --set authorize_guard (an open PR: sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\")",
                      fix, code=2)
+    if plan_only is True:  # a direct call leaves the option unset
+        if live or wait is not None or worktree.isdigit():
+            raise Refuse("--plan reads one worktree and runs no step: not with --live, --wait or a PR number", "sm ship WORKTREE --plan", code=2)
+        return show_plan(rt, worktree, given, no_queue, bool(authorize))
     if worktree.isdigit():
         return queue_pr(worktree, live, given.get("reviewed"))
     if (origin := other_repo(rt, worktree)) is not None:
