@@ -49,7 +49,7 @@ class StatusSettings(BaseModel):
     status_activity_cache_seconds: int = Field(60, description="`sm status --activity`: how long a complete answer is reused (0: read every time).")
     status_decisions_file: Path | None = Field(None, description="The owner's open decisions, one per line (`- [ ] text`; `- [x]` is closed); `sm status --owner` lists the open ones.")
     status_runner_hosts: dict[str, str] = Field(default={}, description="`sm status --runners --host NAME`: NAME -> its SSH destination, or `localhost` for this Mac. Unset: the hosts file's ssh alias, else NAME itself.")
-    status_runner_labels: list[str] = Field(default=[], description="`sm status --runners`: the self-hosted labels that count, the shared one first. Unset: Core's (heinzel-mac, heinzel-mac-ci and the host labels).")
+    status_runner_labels: list[str] = Field(default=[], description="`sm status --runners`: the self-hosted labels that count, the shared one first. Unset: Core's (heinzel-mac, heinzel-mac-release, heinzel-mac-ci and the host labels).")
     status_runner_gate: str = Field(default="", description="`sm status --runners`: the repository variable that switches the self-hosted runners on. Unset: SELF_HOSTED_MAC.")
 
 
@@ -170,8 +170,9 @@ def collect_prs(w: probes.World) -> PrTable:
     return PrTable(rows=[r for rows, _ in got for r in rows], unknown=[why for _, why in got if why])
 
 
-RUNNER_LABELS = ("heinzel-mac", "heinzel-mac-ci", "mini-pro", "mini", "air")
-"""Core's self-hosted labels: release jobs, CI jobs, then the host labels (a job that asked for one host)."""
+RUNNER_LABELS = ("heinzel-mac", "heinzel-mac-release", "heinzel-mac-ci", "mini-pro", "mini", "air")
+"""Core's self-hosted labels: the shared one, release jobs (heinzel-mac-release since 12-12), CI jobs, then the host
+labels (a job that asked for one host)."""
 RUNNER_GATE = "SELF_HOSTED_MAC"
 RUNNER_PROFILE = runners.Profile(labels=RUNNER_LABELS, gate_variable=RUNNER_GATE)
 
