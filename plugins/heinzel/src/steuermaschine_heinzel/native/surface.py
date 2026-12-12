@@ -1,4 +1,4 @@
-"""The visible surface of this project: twelve verbs a cold agent can guess (the steuermaschine core mounts them, see
+"""The visible surface of this project: thirteen verbs a cold agent can guess (the steuermaschine core mounts them, see
 `steuermaschine.surface`). Everything else is hidden and keeps its path: the service jobs (`daemon queue`, `daemon
 train`, `daemon loadguard`, `mini leakwatch sample`) and the hooks (`guard git`, `guard heavy`, `guard uv`) call it,
 and so does the release train (`release resume`, `head ship`, `queue add`, `ci defer`, `mini update`).
@@ -28,6 +28,7 @@ SURFACE = Surface(
         ("alarm list|ack", "what needs someone now (--check: read GitHub now); acknowledge one"),
         ("note TEXT", "one dated line in the log of the tracking document"),
         ("self config|tree|stats|lint|tokens|doc", "the tool itself: settings, all commands, use counts, help lint, a reference"),
+        ("coordinator status|move", "which Mac drives; move it with one command (fenced by driver and epoch)"),
     ),
     visible=(
         "next", "check", "ship", "why", "status", "note",
@@ -38,6 +39,7 @@ SURFACE = Surface(
         "mini", "mini verify", "mini update",
         "alarm", "alarm list", "alarm ack",
         "self", "self config", "self tree", "self stats", "self lint", "self tokens", "self doc",
+        "coordinator", "coordinator status", "coordinator move",
     ),
     helps=(("release", H(
         "release: one version from main to Latest, in GitHub Actions; bare: where the recent releases stand.",
@@ -64,6 +66,7 @@ WORK_NOTE = Verb("work note", "beads tasks note")
 WORK_DONE = Verb("work done", "beads tasks done")
 REVIEW_NEXT = Verb("review next", "review list")
 
+COORDINATOR = Default("coordinator", "status", empty="status")  # a bare group shows status, never changes
 RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | plugin NAME")  # `sm release 0.9.55` runs Core's CI release chain; bare: where the releases stand
 
 # Old visible names with a new verb. A stub (the default) where the new verb runs the very same command: a read-only

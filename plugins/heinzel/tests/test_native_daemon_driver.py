@@ -32,10 +32,12 @@ roles = ["runner-ci"]
 
 
 @pytest.fixture
-def hosts(rt, monkeypatch):
+def hosts(rt, gh, monkeypatch):
     path = rt.records / "config" / "hosts.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(HOSTS)
+    # a writing job reads the record on origin: here origin holds what the checkout holds
+    gh.on("fetch --quiet --no-tags", "").on("show refs/remotes/origin/main:config/hosts.toml", lambda argv: Result(0, path.read_text(), ""))
     for table in (rt.settings.of("heinzel"), rt.settings):  # the notes of a failed pull; the merged view too
         table["coord_document"] = str(rt.records / "AGENTS.md")
         table["coord_journal_lock_file"] = str(rt.records / "note.lock")
@@ -49,7 +51,7 @@ def test_the_hosts_file_names_the_driver_and_this_mac(tmp_path):
     assert driver.read(path, "Build-A.local").drives
     other = driver.read(path, "build-b")
     assert (other.driver, other.this, other.drives) == ("build-a", "build-b", False)
-    assert other.refusal("the queue") == f'driver is build-a; build-b is not: the queue runs only on the driver. To take over, set driver = "build-b" in {path}, commit and push'
+    assert other.refusal("the queue") == f'driver is build-a; build-b is not: the queue runs only on the driver. To take over: sm coordinator move build-b --yes (the record is {path} on origin)'
     assert driver.read(path, "Elsewhere").refusal("x").startswith("driver is build-a; this Mac (Elsewhere) is not")
     assert driver.read(None, "x").drives and driver.read(tmp_path / "none.toml", "x").drives  # no file: every Mac may drive
     path.write_text(HOSTS.replace('driver = "build-a"', ""))
@@ -65,6 +67,7 @@ def test_the_queue_loop_idles_on_a_mac_that_does_not_drive_and_says_so_once(rt, 
     assert first is not None and not first.ran and first.held.startswith("driver is build-a; build-b is not: the merge queue loop")
     assert again is None
     assert not any(c[0] == "gh" for c in rt.providers.commands.calls)  # no tick: nothing read, nothing armed
+    assert sum("fetch" in c for c in rt.providers.commands.calls) == 1  # asked once per interval, not on every round of the loop
 
 
 def test_the_release_follower_and_the_release_driver_do_nothing_on_a_mac_that_does_not_drive(rt, hosts):

@@ -1,4 +1,4 @@
-"""The visible surface of this project (native/surface.py): exactly the twelve verbs, `sm -h` within its contract, every
+"""The visible surface of this project (native/surface.py): exactly the thirteen verbs, `sm -h` within its contract, every
 NEXT a visible command that parses, the cold-help eval table, and the paths service jobs and hooks call still work."""
 
 import inspect
@@ -18,7 +18,7 @@ from steuermaschine_heinzel.native.status_lib import cap
 from steuermaschine_heinzel.native.surface import RENAMES, SURFACE
 
 EVALS = Path(__file__).resolve().parents[1] / "evals" / "cold_help.toml"
-VERBS = ("next", "check", "ship", "review", "release", "why", "status", "work", "mini", "alarm", "note", "self")
+VERBS = ("next", "check", "ship", "review", "release", "why", "status", "work", "mini", "alarm", "note", "self", "coordinator")
 # what launchd jobs, hooks and the release train run as child processes: hidden, never stubs
 CALLED = ("daemon queue", "daemon train", "daemon loadguard", "mini leakwatch sample", "guard git", "guard heavy", "guard uv", "gate run", "go",
           "release resume", "head ship", "queue add", "queue list", "ci defer", "ci deferred", "ci rerun", "release train resume-ci", "mini update",

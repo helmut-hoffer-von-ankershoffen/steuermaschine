@@ -31,7 +31,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Busy
 
-from . import mini, release_ios, release_stages, release_window
+from . import fence, mini, release_ios, release_stages, release_window
 from .go import world
 from .queue_lib import edge, hzlib, overrides
 from .release_lib.binding import moved
@@ -219,6 +219,7 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "The candidate gate needs the candidate's first attempt green: never rerun a failed candidate job to pass it.\n"
     "A failed compose run is replaced once by a fresh compose (same inputs) when plugins main moved past it and a plugin\n"
     "version changed since is on PyPI; the receipt keeps the failed run under compose_replaced. Otherwise it stops."))
+@fence.fenced("sm release resume")  # every GitHub write and push asks the record on origin first
 def release_resume(
     version: str = typer.Argument(..., metavar="VERSION", help="X.Y.Z, `patch`, or `migrate-legacy`."),
     intro: str = typer.Option("", "--intro", help="What changed for users, for the release PR; default: drafted from the commit subjects since the latest release."),

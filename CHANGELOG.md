@@ -34,6 +34,15 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   another revision, and `--expected-revision` set to the tag's commit, replaces that receipt and keeps the old one under
   `ios/submissions/history/`.
 
+### Added
+
+- `sm coordinator status|move`: who drives (`driver` and the new `epoch` in `config/hosts.toml`), whether this Mac may act, and one
+  command that moves the coordinator (preflight, push, state handover, launchd jobs of queue, release follower, runner broker and
+  watchdog, verify). `--fence` answers a script before it writes.
+- Writing jobs are fenced: before each GitHub write and `git push`, the queue loop, the release follower, `sm release drive|resume`
+  and the main proof fetch the record from origin and refuse unless this Mac drives at the epoch the process started with. A Mac
+  that cannot fetch does not write.
+
 ### Changed
 
 - `sm release plugin` reads the publish job log again (5 tries, about 60 s) when GitHub has not served it yet, instead of stopping

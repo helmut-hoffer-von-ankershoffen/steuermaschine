@@ -28,7 +28,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Busy
 
-from . import merge_tier
+from . import fence, merge_tier
 from .queue_lib import core_facts
 from .tasks_lib import beads, fields, schema
 
@@ -281,6 +281,7 @@ def _judge(rt: Any, gh: Gh, core: str, sha: str, run: int, base: str) -> dict[st
     "push is not red, the newer one is judged. Needs the setting core_repo_dir (a clone of the Core, the objects the judge reads).\n"
     "--check only answers, in a few reads, whether the judge can run (state ready): the queue's loop asks it at every tick\n"
     "and starts the judge detached, once per main commit. One judge at a time: a second one waits (exit 75)."))
+@fence.fenced("the main proof")
 def queue_main_proof(sha: str | None = typer.Option(None, "--sha", metavar="SHA", help="Judge this main commit instead of the tip (it must still be the tip)."),
                      dry_run: bool = typer.Option(False, "--dry-run", help="Find the run and the base; judge and post nothing."),
                      check: bool = typer.Option(False, "--check", help="Only say whether the judge's inputs are complete (main's push run finished green with the aggregate, "

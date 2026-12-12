@@ -30,7 +30,7 @@ from steuermaschine.plugins import old_variable
 
 from .. import environment
 from .. import state as statedir
-from . import driver, queue_hold
+from . import driver, fence, queue_hold
 from .journal_view import mirrored
 from .queue_lib import auto_arm, edge, eta, main_plan, overrides
 from .queue_lib.eta import QueueEta, QueueStats
@@ -531,22 +531,28 @@ def _program_words() -> int:
     "One tick of the merge queue: arm GitHub auto-merge on queued PRs, revert a red main; no tick while `sm queue hold` holds.",
     "Use for the launchd job (`--loop 1`); by hand for a single tick only while that job is stopped.",
     "arms or disarms auto-merge (squash, pinned head), may rerun main's KNOWN failed jobs once, opens a revert PR when main turned red "
-    "on a merge with an unknown failure, writes queue state, log, notes, alarms; "
+    "on a merge with an unknown failure, writes queue state, log, notes, alarms; each write first reads the record on origin (driver, epoch); "
     "with the merge tier at main starts `sm queue main-proof` detached, once per green main commit (posts hz/main-proof).",
     "sm daemon queue --loop 1 --interval 300", "sm queue why"))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
+@fence.fenced("the merge queue loop")  # every GitHub write and push of the tick asks the record first
 def daemon_queue(
     interval: float = typer.Option(300.0, "--interval", metavar="SECONDS", help="Seconds between two ticks when nothing local changed."),
 ) -> QueueTick | None:
     if interval < 0:
         raise Refuse("--interval must be non-negative", "sm daemon queue --help", code=2)
     found = driver.current()
-    if not found.drives:  # another Mac drives: no tick here, said once per driver
-        if _LOOP.get("not_driver") == found.driver:
-            return None
-        _LOOP["not_driver"] = found.driver
-        return QueueTick(ran=False, held=found.refusal("the merge queue loop"))
-    _LOOP.pop("not_driver", None)
+    if fence.coordinated(found):  # the record on origin decides, asked once per interval; each write asks again
+        now, key = runtime().providers.clock.now(), found.file
+        if _LOOP.get("asked", ("", 0.0))[0] != key or now >= _LOOP["asked"][1]:
+            _LOOP["asked"], _LOOP["verdict"] = (key, now + interval), fence.verdict("the merge queue loop")
+        verdict = _LOOP["verdict"]
+        if not verdict.allowed:  # no tick here, said once per reason
+            if _LOOP.get("refused") == verdict.message:
+                return None
+            _LOOP["refused"] = verdict.message
+            return QueueTick(ran=False, held=verdict.message)
+    _LOOP.pop("refused", None)
     first = "module" not in _LOOP
     if first:
         module = _queue()

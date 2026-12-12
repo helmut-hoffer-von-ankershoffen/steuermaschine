@@ -15,7 +15,7 @@ from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.native import native
 
-from . import release_ios
+from . import fence, release_ios
 from .coord_lib import journal
 from .go import world
 from .journal_view import mirrored
@@ -56,10 +56,9 @@ def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str) -> No
                      f"sm release {in_flight or nxt[0]}", code=2)
 
 
+@fence.fenced("sm release drive")  # every GitHub write and push of the run asks the record first
 def release_drive(**options: Any) -> ReleaseRun:
-    from . import driver
-
-    driver.require("sm release drive")
+    fence.require("sm release drive")
     version = str(options.get("version") or "")
     if not options.get("absorb"):  # --absorb names a finished release by its version: the runner checks it
         w = world()
@@ -86,7 +85,7 @@ def release_drive(**options: Any) -> ReleaseRun:
         raise
     if not isinstance(done, ReleaseRun):  # the train's stand-ins and tests hand back other shapes: nothing to add
         return done
-    if done.exit == 0 and done.finished and done.accepted and not done.ios:
+    if done.exit == 0 and done.finished and done.accepted and not done.ios and fence.verdict("the iOS upload").allowed:
         done.ios = release_ios.after_accepted(world(), done.version)  # the iOS build of the version just released is a tail stage
     if done.exit in GAP_EXITS:
         gap_note(version, done.exit, done.stopped or next((line for line in reversed(done.lines) if line.strip()), "no reason shown"))
