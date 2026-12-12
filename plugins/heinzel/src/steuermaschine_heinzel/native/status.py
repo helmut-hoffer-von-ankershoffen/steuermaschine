@@ -255,7 +255,8 @@ def collect_activity(w: probes.World) -> activity.Activity:
         vocab = schema.load()
         part, closed = activity.beads(rows, now, lambda label: mapped.get(label, label), set(vocab.raw["labels"]["repo"]),
                                       lambda row: schema.kind_of(row, vocab) or str(row.get("issue_type") or ""), tracker.prefix if tracker else "")
-        return activity.Activity(prs=prs, releases=released, releases_cut=releases_cut, beads=part, trend=activity.trend(now, merged, closed), read_at=datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        return activity.Activity(prs=prs, releases=released, releases_cut=releases_cut,
+                                 beads=part, trend=activity.trend(now, merged, closed), read_at=datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                  unknown=unknown)
 
     return activity.cached(Path(w.state_dir) / "status-activity.json", float(s.get("status_activity_cache_seconds") or 0), now, read)
