@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- The release follower (`sm daemon train`, and the loop of `sm daemon tick`) runs on the Mac whose roles in
+  `config/hosts.toml` name `release-test`, driver or not, so the Mac with the live service keeps following accepted
+  releases while another Mac drives. Without that role it runs on the driver, as before.
 - `sm why X.Y.Z` shows result and time of PyPI, compose and acceptance for a release whose tail Core's hosted
   `release-tail.yml` ran (0.9.83 showed `?`). Without run ids of the local driver the three stages and the shard rows are
   read from that one run's publish steps and acceptance jobs. Read only; what publishes is unchanged.

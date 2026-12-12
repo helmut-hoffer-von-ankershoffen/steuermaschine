@@ -2,8 +2,8 @@
 
 Every tick (launchd, every 5 minutes): run the release follower (the setting `daemon_follow_command`), pull the
 management checkout (`git pull --ff-only`, never a stash, reset or force; a pull that cannot fast-forward writes one
-`sm note` until it can again), then, only when `config/hosts.toml` names this Mac as the driver, the writing loops of
-the setting `daemon_loops` (`train`). The merge queue keeps its own loop (`sm daemon queue`), which idles on a Mac that
+`sm note` until it can again), then the loops of the setting `daemon_loops` (`train`), where `config/hosts.toml` says so:
+the release follower on the Mac with the role `release-test`, without such a Mac on the driver. The merge queue keeps its own loop (`sm daemon queue`), which idles on a Mac that
 does not drive.
 """
 
@@ -35,7 +35,7 @@ class DaemonSettings(BaseModel):
 
     daemon_follow_command: list[str] = Field(default=[], description="The release follower each tick runs first, as argv "
                                                                      "(e.g. python3 .../bin/release_ci.py follow); empty: none.")
-    daemon_loops: list[str] = Field(default=[], description="The writing loops each tick runs on the driver: `train`. Empty: none "
+    daemon_loops: list[str] = Field(default=[], description="The writing loops of each tick: `train` (runs on the release-test Mac, else on the driver). Empty: none "
                                                             "(their own launchd jobs run them).")
     daemon_label: str = Field(default="sm.daemon", description="The launchd label `sm daemon install` writes and loads.")
     daemon_interval_seconds: int = Field(default=300, ge=60, description="Seconds between two ticks of the installed service.")
@@ -75,13 +75,14 @@ def pull(records: Path) -> str:
 
 
 @native("daemon tick", writes=True, tick=True, help=H(
-    "One tick of this Mac's service: the release follower, the management checkout's pull, and on the driver the writing loops.",
+    "One tick of this Mac's service: the release follower, the management checkout's pull, and the writing loops of this Mac.",
     "Use for the launchd job `sm daemon install` writes (every 5 minutes); by hand for one tick.",
     "runs the follower command (installs a new sm release), `git pull --ff-only` in the management checkout (a failed "
-    "pull writes one `sm note`), and on the driver the loops of daemon_loops (`train`: makes an accepted Core release live).",
+    "pull writes one `sm note`), and the loops of daemon_loops (`train`: makes an accepted Core release live, on the "
+    "release-test Mac, else on the driver).",
     "sm daemon tick", "sm daemon install",
     "Every Mac runs the same service. Which Mac drives is `driver` in config/hosts.toml of the management checkout;\n"
-    "a Mac that does not drive runs no writing loop and says which Mac does."))
+    "the Mac with the role `release-test` follows releases (without one: the driver); another Mac says which Mac does."))
 def daemon_tick() -> DaemonTick:
     s, rt = _settings(), runtime()
     out = DaemonTick()
@@ -95,8 +96,8 @@ def daemon_tick() -> DaemonTick:
         out.lines.append(f"pull {records}: {out.pull}")
     found = driver.current()
     out.driver, out.drives = found.driver, found.drives
-    if not found.drives:
-        out.lines.append(found.refusal("no writing loop: each"))
+    if not found.follows_releases:  # the follower is the only loop
+        out.lines.append(found.follower_refusal())
         return out
     for loop in s.get("daemon_loops") or []:
         if loop not in LOOPS:
