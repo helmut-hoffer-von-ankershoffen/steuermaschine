@@ -402,3 +402,33 @@ def test_a_record_that_cannot_be_rewritten_is_not_pushed(setup, monkeypatch):
     before = setup.head()
     doc = setup.sm("move", "build-b", "--yes", code=2)
     assert "could not be rewritten" in doc["error"]["message"] and setup.head() == before
+
+
+def test_a_push_behind_the_run_lock_and_the_release_script_are_writes():
+    gate = ["python", "-m", "steuermaschine.app", "gate", "run", "--full", "--exclusive", "--"]
+    assert fence.is_write([*gate, "git", "push", "--quiet", "origin", "a:b"]) and fence.is_write([*gate, "bash", "scripts/release.sh", "patch"])
+    assert not fence.is_write([*gate, "git", "fetch"]) and not fence.is_write(["bash", "-c", "true"])
+
+
+def test_a_fetch_that_fails_once_is_tried_again(setup):
+    setup.on("Build-A")
+    real, fetches = setup.fleet.run, []
+
+    def flaky(argv, *args, **kwargs):
+        if "fetch" in argv:
+            fetches.append(argv)
+            if len(fetches) == 1:
+                return Result(1, "", "error: cannot lock ref")
+        return real(argv, *args, **kwargs)
+
+    setup.fleet.run = flaky
+    assert setup.sm("status", "--fence")["may_act"] and len(fetches) == 2
+
+
+def test_a_move_that_lost_to_another_move_reuses_no_epoch(setup):
+    with setup.inside():
+        fence.fetch(setup.records)
+        setup.publish(HOSTS.replace('driver = "build-a"\nepoch = 7', 'driver = "build-c"\nepoch = 8'))
+        with pytest.raises(Refuse, match="moved on origin"):
+            coordinator.commit_record(setup.records, "build-b", 8)
+    assert 'driver = "build-c"' in setup.remote()

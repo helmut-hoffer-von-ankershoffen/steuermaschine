@@ -31,6 +31,7 @@ REF = f"refs/remotes/origin/{BRANCH}"
 READS = frozenset({("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("run", "view"), ("run", "list"), ("run", "download"),
                    ("release", "view"), ("release", "list"), ("release", "download"), ("repo", "view"), ("auth", "status"), ("auth", "token"),
                    ("workflow", "view"), ("workflow", "list")})
+FETCH_PAUSES = (2.0, 5.0)  # seconds; jobs that fetch the same ref at once can lose git's ref lock
 _EPOCHS: dict[str, int] = {}  # records checkout -> the epoch this process first drove with
 
 
@@ -58,7 +59,13 @@ def fetch(checkout: Path, commands: Any = None) -> driver.Driver:
     """The record on origin, fetched now. Raises Refuse when it cannot be fetched or read."""
     edge = commands or runtime().providers.commands
     run = (edge.inner if isinstance(edge, Guard) else edge).run  # the check itself is a read
-    done = run(["git", "-C", str(checkout), "fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{BRANCH}:{REF}"], timeout=60)
+    argv = ["git", "-C", str(checkout), "fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{BRANCH}:{REF}"]
+    done = run(argv, timeout=60)
+    for pause in FETCH_PAUSES:  # tried again before a write is refused; still fail closed
+        if not done.rc:
+            break
+        runtime().providers.clock.sleep(pause)
+        done = run(argv, timeout=60)
     if done.rc:
         said = ((done.err or done.out).strip().splitlines() or [f"exit {done.rc}"])[-1][:160]
         raise Refuse(f"the record cannot be fetched from origin ({said})", "sm coordinator status", code=1)
@@ -110,8 +117,13 @@ def require(what: str) -> None:
 
 
 def is_write(argv: list[str]) -> bool:
-    """A process that changes something on the forge: a gh write or a git push."""
+    """A process that changes something on the forge: a gh write, a git push or the release script (it pushes and opens
+    the PR), also behind the run lock (`... gate run ... -- COMMAND`), as a release pushes."""
+    if "gate" in argv and "run" in argv and "--" in argv:
+        argv = argv[argv.index("--") + 1:]
     program = Path(argv[0]).name if argv else ""
+    if program == "release.sh" or (program == "bash" and argv[1:] and Path(argv[1]).name == "release.sh"):
+        return True
     if program == "git":
         return "push" in argv[1:]
     if program != "gh":

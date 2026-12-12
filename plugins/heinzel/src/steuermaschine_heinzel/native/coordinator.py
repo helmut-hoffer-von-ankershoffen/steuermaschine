@@ -46,7 +46,8 @@ class CoordinatorSettings(BaseModel):
     coordinator_checks: dict[str, str] = Field(
         default={
             "gui": '[ "$(stat -f %Su /dev/console)" = "$(id -un)" ] && launchctl print gui/$(id -u) >/dev/null',
-            "tools": 'for t in sm git gh uv jq tart; do command -v "$t" >/dev/null || { echo "missing $t"; exit 1; }; done',
+            "tools": 'for t in sm git gh uv jq tart; do command -v "$t" >/dev/null || { echo "missing $t"; exit 1; }; done; '
+                     "sm coordinator status --help >/dev/null 2>&1 || { echo 'sm there has no coordinator command: update it'; exit 1; }",
             "github": "gh auth token >/dev/null",
             "records": "git -C {records} ls-remote --exit-code origin refs/heads/main >/dev/null",
             "keys": f"test -r {_APP_KEY} || {{ echo 'the runner App key is missing'; exit 1; }}",
@@ -251,7 +252,10 @@ def commit_record(checkout: Path, to: str, epoch: int) -> str:
     must(git("worktree", "add", "--quiet", "--detach", str(tree), fence.REF, cwd=checkout), "git worktree add")
     try:
         path = tree / driver.HOSTS_FILE
-        text = rewrite(path.read_text(), to, epoch)
+        before = path.read_text()
+        if driver.parse(before, str(path)).epoch >= epoch:  # another move pushed since the preflight: never reuse an epoch
+            raise Refuse("the record moved on origin while this move ran", "run the same move again", code=2)
+        text = rewrite(before, to, epoch)
         check = driver.parse(text, str(path))
         if (check.driver, check.epoch) != (to, epoch):
             raise Refuse(f"{driver.HOSTS_FILE} could not be rewritten", "edit driver and epoch by hand, commit and push", code=2)
