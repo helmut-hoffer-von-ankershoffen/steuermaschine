@@ -66,9 +66,11 @@ class Profile(Model):
 def host_command(profile: Profile) -> str:
     """The one read-only command per host: its status JSON, its free disk and its gate line."""
     gate = GATE_TEMPLATE.replace("{dir}", profile.host_dir)
-    return f'"{profile.host_dir}/bin/runner-status" --host-json && {FREE_KB} && {{ {gate} || true; }}'
+    return f'SAMPLE_TAIL={SAMPLES} "{profile.host_dir}/bin/runner-status" --host-json && {FREE_KB} && {{ {gate} || true; }}'
 
 
+SAMPLES = 1500  # one sample a minute: a little over the 24 h of the history
+BUCKET = 900  # seconds of one history point
 LOCAL = ("localhost", "local")
 MAX_HOSTS = 4
 DAY = 86400
@@ -173,6 +175,16 @@ class HostGate(Model):
     drain: bool = False  # the supervisor drains for a restart: no new VM
 
 
+class HostPoint(Model):
+    """A quarter hour of a host's VM slots, the mean of the supervisor's samples in it; no point: no sample."""
+
+    at: str  # its start
+    slots: float = 0.0  # VMs the host runs at once
+    available: float = 0.0  # of those, open for a job: all while no gate holds, else the ones already up
+    used: float = 0.0  # VMs up
+    busy: float = 0.0  # VMs running a job
+
+
 class Host(Model):
     name: str = ""
     vms: list[HostVm] = []
@@ -195,6 +207,11 @@ class Host(Model):
     jobs_24h: int = 0  # its self-hosted jobs of the last 24 h
     failed_24h: int = 0
     minutes_24h: float = 0.0
+    cores: int | None = None  # the host's cores, from its newest sample; None: it records none
+    mem_gb: float | None = None  # its memory
+    vm_cpu: int | None = None  # cores of one VM
+    vm_mem_gb: float | None = None  # memory of one VM
+    history: list[HostPoint] = []  # the last 24 h, oldest first
 
 
 class RateLimit(Model):
@@ -643,11 +660,33 @@ def read_host(sh: Any, name: str, ssh_host: str, profile: Profile | None = None)
         host = Host(name=name, vms=[HostVm(**v) for v in data.get("vms") or []], disk_gb=None if free is None else round(free, 1),
                     vm_disk_gb=data.get("disk_gb"), supervisor="up" if data.get("supervisor") == "up" else "down",
                     ledger_tail=list(data.get("ledger_tail") or [])[-10:])
+        sizes_and_history(host, list(data.get("samples") or []))
         if found := next((line for line in lines[1:] if line.startswith("gate ")), None):
             gates(host, found)
         return host
     except (RuntimeError, ValueError, TypeError, AttributeError, IndexError) as error:
         return Host(name=name, error=str(error)[:200])
+
+
+def sizes_and_history(host: Host, samples: list[dict[str, Any]]) -> None:
+    """The host's sizes from its newest sample, and its VM slots over the 24 h before it, in quarter hours."""
+    timed = sorted(((at, s) for s in samples if (at := epoch(s.get("ts"))) is not None), key=lambda pair: pair[0])
+    if not timed:
+        return
+    end, newest = timed[-1]
+    host.cores, host.vm_cpu = newest.get("cores"), newest.get("vm_cpu")
+    host.mem_gb = None if newest.get("mem_mb") is None else round(newest["mem_mb"] / 1024, 1)
+    host.vm_mem_gb = None if newest.get("vm_mem_mb") is None else round(newest["vm_mem_mb"] / 1024, 1)
+    points: dict[int, list[tuple[float, float, float, float]]] = {}
+    for at, s in timed:
+        if at <= end - DAY:
+            continue
+        slots, used = s.get("slots") or 0, s.get("vms") or 0
+        row = (slots, slots if s.get("gate", "open") == "open" else min(used, slots), used, s.get("busy") or 0)
+        points.setdefault(int(at) // BUCKET * BUCKET, []).append(row)
+    for start, rows in sorted(points.items()):
+        slots, available, used, busy = (round(sum(column) / len(rows), 2) for column in zip(*rows, strict=True))
+        host.history.append(HostPoint(at=iso(start), slots=slots, available=available, used=used, busy=busy))
 
 
 def _int(text: str) -> int | None:
