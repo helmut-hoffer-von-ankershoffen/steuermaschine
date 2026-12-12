@@ -280,7 +280,8 @@ def merged_candidate(config: dict, api: Callable, read: Callable) -> dict:
         waiting = base_lanes.check(proof["base"], api)
     except base_lanes.Red as error:
         waiting = str(error)
-    require(waiting is None, f"main's lanes on the candidate base are not green: {waiting}")
+    if waiting is not None:
+        raise rc.CandidateError(f"main's lanes on the candidate base are not green: {waiting}")
     jobs = rc.quarantine_lane([job_proof.log_proven(job, run_id, lambda job_id: read(f"actions/jobs/{job_id}/logs", MAX_JOB_LOG))
                                for job in rc.job_inventory(api, run_id)], run_id, head, policy)
     inventory = policy.expected_jobs("pull_request")

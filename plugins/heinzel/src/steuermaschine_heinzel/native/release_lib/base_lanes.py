@@ -62,7 +62,7 @@ def base_of(head: str, read: Callable[[str], Any]) -> str:
     return str(parents[0])
 
 
-def rows(base: str, api: Callable[[str], Any]) -> list[dict]:
+def rows(base: str, api: Callable[[str], Any]) -> list[dict[str, Any]]:
     """Main's CI runs on `base` from the REST listing, in `gh run list`'s field names.
 
     Raises:

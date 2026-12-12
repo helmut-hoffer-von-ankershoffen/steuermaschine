@@ -405,9 +405,9 @@ class Real:
 
     def base_lanes(self, tip: str) -> str | None:
         """release_lib.base_lanes.check on the cut base: None when main's Linux and macOS lanes are green on it."""
+        from ..queue_lib import hzlib
         from ..release_lib import base_lanes
 
-        hzlib = self._hzlib()
         return base_lanes.check(tip, lambda path: hzlib.ghj("api", f"repos/{hzlib.CORE}/{path}", default=None))
 
     def freeze_active(self) -> bool:
@@ -980,7 +980,7 @@ class Fake:
     def latest_tag(self): return self.tag, self.tag_time
     def unreleased(self, tag): return "abc123def456", self.subjects
     def main_gate(self, tip): return self.gate
-    def base_lanes(self, tip):  # `lanes`: None (green), what is still running, or the Red refusal to raise
+    def base_lanes(self, tip: str) -> object:  # `lanes`: None (green), what is still running, or the Red refusal to raise
         if isinstance(self.lanes, Exception):
             raise self.lanes
         return self.lanes
