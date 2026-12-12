@@ -303,7 +303,7 @@ def test_a_machine_of_18_cores_and_48_gb_runs_9_checks_and_starts_one_at_load_36
         assert not grants[9].granted and "no check slot of 9 was free" in grants[9].deferred
     with slots.pool(tmp_path, host=pro, load=lambda: 36.0, demote=lambda: None) as edge:
         assert edge.granted
-    with slots.pool(tmp_path, host=pro, load=lambda: 37.0) as busy:
+    with slots.pool(tmp_path, host=pro, load=lambda: 37.0, wait=0.0) as busy:
         assert not busy.granted and "load 37 is over 36" in busy.deferred
 
 
@@ -315,15 +315,15 @@ def test_a_check_on_18_cores_with_all_9_slots_held_exits_75_and_is_never_ready(c
     try:
         machine = src_change(core)
         runtime = rt(machine)
-        done = invoke(runtime, ["check", str(core)])
+        done = invoke(runtime, ["check", "--no-wait", str(core)])
     finally:
         release(fds)
-    assert done.exit_code == 75 and "no check slot of 9 was free within 60 s" in done.stderr and "READY" not in done.stdout
+    assert done.exit_code == 75 and "no check slot of 9 was free within 0 s" in done.stderr and "READY" not in done.stdout
     assert not machine.ran("ruff") and not machine.ran("pytest")
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
 
 
-def test_the_pool_gives_four_check_slots_and_defers_the_fifth_after_60_seconds_without_failing(tmp_path):
+def test_the_pool_gives_four_check_slots_and_defers_the_fifth_after_its_wait_without_failing(tmp_path):
     from steuermaschine_heinzel.native.check_lib import slots
 
     said, now = [], [0.0]
@@ -334,9 +334,9 @@ def test_the_pool_gives_four_check_slots_and_defers_the_fifth_after_60_seconds_w
     demoted = []
     with slots.pool(tmp_path, demote=lambda: demoted.append(1)) as a, slots.pool(tmp_path) as b, slots.pool(tmp_path) as c, slots.pool(tmp_path) as d:
         assert sorted(g.slot for g in (a, b, c, d)) == [0, 1, 2, 3] and all(g.granted for g in (a, b, c, d)) and demoted == [1]
-        with slots.pool(tmp_path, say=said.append, sleep=nap, clock=lambda: now[0]) as fifth:  # never raises, never waits longer than a minute
-            assert not fifth.granted and now[0] == 60.0 and "no check slot of 4 was free within 60 s" in fifth.deferred
-        assert len(said) == 1 and "waiting up to 60 s" in said[0]
+        with slots.pool(tmp_path, say=said.append, sleep=nap, clock=lambda: now[0]) as fifth:  # never raises, never waits longer than its wait
+            assert not fifth.granted and now[0] == 540.0 and "no check slot of 4 was free within 540 s" in fifth.deferred
+        assert len(said) == 1 and "waiting in line up to 540 s" in said[0]
     with slots.pool(tmp_path) as again:  # released: the next run gets a slot at once
         assert again.granted
 
@@ -349,12 +349,15 @@ def test_a_slot_freed_while_waiting_goes_to_the_waiting_run(tmp_path):
         assert grant.granted and grant.slot == 0
 
 
-def test_a_machine_over_load_30_is_refused_at_once_and_a_check_starts_at_30(tmp_path):
+def test_a_check_waits_out_a_load_over_30_and_starts_at_30(tmp_path):
     from steuermaschine_heinzel.native.check_lib import slots
 
     naps = []
-    with slots.pool(tmp_path, load=lambda: 31.0, sleep=naps.append) as busy:
-        assert not busy.granted and "load 31 is over 30" in busy.deferred and not naps  # no waiting for a load
+    with slots.pool(tmp_path, load=lambda: 31.0, sleep=naps.append, wait=0.0) as busy:
+        assert not busy.granted and "load 31 is over 30" in busy.deferred and not naps
+    loads = iter([31.0, 31.0, 12.0])
+    with slots.pool(tmp_path, load=lambda: next(loads), sleep=naps.append, demote=lambda: None) as later:
+        assert later.granted and len(naps) == 2
     with slots.pool(tmp_path, load=lambda: 30.0, demote=lambda: None) as edge:
         assert edge.granted  # a check starts at 30, not over it
     assert not hasattr(slots, "SIM_SLOTS")  # no simulator slot: sm check starts no simulator
@@ -379,7 +382,7 @@ def test_the_priority_is_lowered_to_background_on_a_grant_only(tmp_path, monkeyp
     # macOS too: nice, never taskpolicy -b (it confines a run to the efficiency cores and timed guards fail on time)
     assert niced == [10] and not commands.calls
     niced.clear()
-    with slots.pool(tmp_path, load=lambda: 99.0, demote=lambda: slots.lower_priority(commands)):
+    with slots.pool(tmp_path, load=lambda: 99.0, wait=0.0, demote=lambda: slots.lower_priority(commands)):
         pass
     assert not niced  # a deferred run is never demoted: it runs nothing
 
@@ -389,20 +392,20 @@ def test_a_check_with_all_four_slots_held_exits_75_runs_nothing_and_is_never_rea
     try:
         machine = src_change(core)
         runtime = rt(machine)
-        done = invoke(runtime, ["check", str(core)])
+        done = invoke(runtime, ["check", "--no-wait", str(core)])
     finally:
         release(fds)
     assert done.exit_code == 75, done
-    assert "no check slot of 4 was free within 60 s" in done.stderr and "READY" not in done.stdout
+    assert "no check slot of 4 was free within 0 s" in done.stderr and "READY" not in done.stdout
     assert not machine.ran("ruff") and not machine.ran("mypy") and not machine.ran("pytest") and not machine.ran("scoped_checks")  # nothing ran
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
 
 
-def test_a_check_at_load_40_exits_75_and_never_waits(core, rt, monkeypatch):  # noqa: F811
+def test_a_check_at_load_40_with_no_wait_exits_75_at_once(core, rt, monkeypatch):  # noqa: F811
     monkeypatch.setattr("steuermaschine_heinzel.native.check_lib.slots.os.getloadavg", lambda: (40.0, 30.0, 20.0))
     machine = src_change(core)
     runtime = rt(machine)
-    done = invoke(runtime, ["check", str(core)])
+    done = invoke(runtime, ["check", "--no-wait", str(core)])
     assert done.exit_code == 75 and "load 40 is over 30" in done.stderr and not machine.ran("ruff") and not runtime.providers.clock.slept
 
 
@@ -1236,3 +1239,75 @@ def test_a_repeat_names_rerun_flaky_and_that_flag_runs_the_failed_tests_once_mor
     found = report(invoke(runtime, [*args, "--rerun-flaky", why]))
     assert found.ready and found.receipt
     assert verdicts.check_receipt(runtime.providers.store, HEAD)[0]["rerun_flaky"] == why
+
+
+def test_a_check_with_all_slots_held_waits_in_line_and_then_passes(core, rt, tmp_path):  # noqa: F811
+    runtime = rt(src_change(core))
+    fds = hold(tmp_path / "locks", "check", 4)
+    clock, naps = runtime.providers.clock, []
+    sleep = clock.sleep
+
+    def nap(seconds):
+        naps.append(seconds)
+        if len(naps) == 100 and fds:
+            release(fds)
+            fds.clear()
+        sleep(seconds)
+
+    clock.sleep = nap
+    found = report(invoke(runtime, ["--format", "json", "check", str(core)]))
+    assert found.ready and found.receipt and len(naps) == 100
+
+
+def test_the_line_is_first_come_first_served_and_a_dead_waiter_is_dropped(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    queue = tmp_path / "sm-check.queue"
+    queue.mkdir()
+    (queue / "00000000000000000001-1-000000").write_text("")  # its process is gone: nobody holds the lock
+    with slots.pool(tmp_path, demote=lambda: None) as grant:
+        assert grant.granted
+    assert list(queue.iterdir()) == []
+    with slots._ticket(queue), slots.pool(tmp_path, wait=0.0, demote=lambda: None) as behind:
+        assert not behind.granted  # an earlier run is in line: its turn comes first, though a slot is free
+
+
+def test_a_queued_command_holds_no_check_slot_and_its_queue_time_is_not_budget(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import budget, slots
+
+    now = [0.0]
+    with slots.pool(tmp_path, demote=lambda: None) as grant:
+        lease = grant.lease
+        spent = budget.Budget(lambda: now[0])
+        lease.queued_for = spent.credit
+        lease.release()
+        held = hold(tmp_path, "check", 4)  # every slot, this run's too, is free for others
+        lease.retake()
+        assert lease.fd is None  # none free: the command runs anyway, inside its run-lock slot
+        release(held)
+        lease.retake()
+        assert lease.fd is not None
+        now[0] = 200.0
+        lease.queued(150.0)
+        assert spent.left() == 40.0 and lease.left() == pytest.approx(390.0, abs=1.0)
+
+
+@pytest.mark.parametrize("failing", [False, True])
+def test_a_command_the_run_lock_never_admits_ends_the_check_with_75_and_no_receipt(core, rt, tmp_path, monkeypatch, failing):  # noqa: F811
+    from steuermaschine.runlock import Outcome, RunLock
+
+    real = RunLock.run
+
+    def run(self, request):
+        if "pytest" in request.argv:
+            assert request.max_wait_seconds > 0
+            self.queued()
+            return Outcome("gave_up", 75, "fast", 540.0, reason="all 9 fast slot(s) are taken")
+        return real(self, request)
+
+    monkeypatch.setattr(RunLock, "run", run)
+    machine = src_change(core, **({"uv run pyright": Result(1, "bad\n", "")} if failing else {}))
+    runtime = rt(machine)
+    done = invoke(runtime, ["check", str(core)])
+    assert done.exit_code == (1 if failing else 75), done
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None

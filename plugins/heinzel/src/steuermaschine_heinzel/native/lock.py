@@ -29,8 +29,8 @@ from steuermaschine.native import runtime
 from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, RunLock, evidence_parts, git_tree_state, with_focus
 
 from .. import state as statedir  # the plugin's state paths
-from .check_lib.slots import check_slots, machine
 from .lock_lib import refuse
+from .lock_lib.machine import check_slots, machine
 from .startload import LockLoadSettings, start_load
 
 WORKER_CAPS = {"VITEST_MAX_WORKERS": 8, "VITEST_MAX_THREADS": 8, "VITEST_MAX_FORKS": 8, "PYTEST_XDIST_AUTO_NUM_WORKERS": 8}

@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Changed
 
+- `sm check` waits in process, first come first served, for a check slot, the load bar and the run lock, up to 540 s,
+  instead of exit 75 after 60 s or at once over the load bar. It holds no check slot while a command queues, and queue
+  time does not count against the 90 s budget. `--no-wait` gives the old answer at once.
 - The run lock has a long lane: `bin/check`, or a command whose green p50 is over 300 s, takes one slot of its own
   (load bar 40) and never a fast slot. `bin/check` runs its tests on pytest-xdist workers, within the lock's cap.
 - The fast lane follows the machine like the check slot pool (it was 3 slots); `lock_fast_slots` may only lower it.

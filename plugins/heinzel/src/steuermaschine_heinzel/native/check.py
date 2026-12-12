@@ -344,8 +344,10 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "A src/ change with no selected test fails. The receipt lists the steps that ran and says coverage and whole-project\n"
     "types are CI-enforced.\n"
     "Slot pool: at most max(4, min(cores // 2, memory GB // 5)) checks run at once on a machine (9 on 18 cores and 48 GB, never\n"
-    "under 4; a shared pool of file locks), at background priority; a run waits up 60 s for a slot. No slot in that time, a\n"
-    "1-minute load over max(30, 2 * cores), or the 90 s wall budget of the whole run spent with nothing\n"
+    "under 4; a shared pool of file locks), at background priority. A run waits in line, first come first served, for a slot and\n"
+    "for a 1-minute load at or under max(30, 2 * cores), up to 540 s; it gives its slot back while a command queues in the run\n"
+    "lock, and that queue counts against the 540 s, not against the budget (--no-wait: no waiting at all). Then, a\n"
+    "or once the 90 s wall budget of the whole run spent with nothing\n"
     "failed: exit 75, never READY, never a receipt: run the same command again. A failure found before the budget ended still\n"
     "fails (exit 1). Only a selection of more than 40 test files (and a change nothing narrows) is left to CI: the receipt then\n"
     "stores deferred: true and ci_must_run, and `sm check`, `sm ship` and `sm review verdict --approve` print \"deferred to CI: ...\".\n"
@@ -386,6 +388,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
           allow_full: bool = typer.Option(False, "--allow-full", help="Let the run lock run the whole unit suite when nothing narrows the change (the coordinator's call; logged)."),
           rerun_flaky: str = typer.Option("", "--rerun-flaky", metavar="REASON", help="Run once more, on the same tree, the test commands whose last run there failed "
                                           "only because the machine was loaded; the reason goes to the gate history and the receipt."),
+          no_wait: bool = typer.Option(False, "--no-wait", help="Do not wait for a check slot, the load or the run lock: exit 75 at once."),
           local: bool = typer.Option(False, "--local", help="Run on this machine, not on the validation host (the setting validate_host)."),
           push_hook: bool = typer.Option(False, "--push-hook", help="Run Core's pre-push check (scripts/scoped_checks.py push) of the current worktree, "
                                                                      "on the validation host when there is one; what Core's pre-push hook calls."),
@@ -427,7 +430,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     if host is not None:
         forwarded = [*(["--base", base] if base else []), *(["--vitest-exact"] if vitest_exact else []), *(["--pytest-exact"] if pytest_exact else []),
                      *(arg for name in skipped for arg in ("--skip", name)), *(["--extended"] if extended else []), *(["--allow-full"] if allow_full else []),
-                     *(["--full"] if full else []), *(["--rerun-flaky", rerun_flaky] if rerun_flaky else [])]
+                     *(["--full"] if full else []), *(["--no-wait"] if no_wait else []), *(["--rerun-flaky", rerun_flaky] if rerun_flaky else [])]
         done = remote_check(rt, wt, host, ref, forwarded, sel)
         if done is not None:
             return settle(rt, done, ref, default, reason)
@@ -435,13 +438,18 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     hint = rerun_hint(wt)
     clock = providers.clock
     with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
-                    load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands)) as grant:
+                    load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands),
+                    wait=0.0 if no_wait else slots.WAIT_SECONDS) as grant:
         if grant.granted:
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
                 seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS
                 c.budget = budget.Budget(clock.now, seconds=seconds)
-                c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds, rerun_flaky=reason, rerun_hint=hint), cheap.FAST_SECONDS)
-                c.heavy = budget.gated(c.budget, lambda seconds: _preflight.gated(False, True, seconds, rerun_flaky=reason, rerun_hint=hint), cheap.HEAVY_SECONDS)
+                lease = grant.lease
+                lease.queued_for = c.budget.credit
+                c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
+                                      cheap.FAST_SECONDS)
+                c.heavy = budget.gated(c.budget, lambda seconds: _preflight.gated(False, True, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
+                                       cheap.HEAVY_SECONDS)
             try:
                 selection = affected.selection(select.Repo(wt), c.changed())
             except select.RepoError as why:
@@ -453,6 +461,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                 steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
         else:  # no slot, or a loaded machine: nothing ran, so nothing is READY: exit 75, the same command again later
             raise Wait(f"sm check ran nothing: {grant.deferred}", "a free check slot and a quieter machine; run the same command again")
+    if grant.lease and grant.lease.gave_up and not [s for s in steps if s.failures]:
+        raise Wait(f"sm check waited its whole time: {c.deferred}", "a free run lock slot; run the same command again")
     if c.deferred and not [s for s in steps if s.failures]:  # the budget ran out and nothing failed: part of the run did not happen, so it is not READY
         retry = join(["sm", "check", str(wt), "--extended", *(["--base", base] if base else []),
                       *(["--sel", str(sel.expanduser().resolve())] if sel else []),

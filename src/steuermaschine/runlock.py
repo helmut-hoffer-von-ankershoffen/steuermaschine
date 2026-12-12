@@ -458,6 +458,9 @@ class RunLock:
         self.say = say or (lambda text: None)
         self.pid, self.parent_pid = pid, parent_pid
         self._exclusive_handle: IO[str] | None = None
+        # a caller that holds a resource of its own gives it back while its command queues here, and takes it again at admission
+        self.queued: Callable[[], None] | None = None
+        self.admitted: Callable[[], None] | None = None
 
     # ------------------------------------------------------------------ reads
     def slots_in_use(self) -> int:
@@ -736,6 +739,8 @@ class RunLock:
 
     def _note(self, request: Request, state: str, since: float, why: str = "") -> None:
         """Write this request's record for `status` (who holds, who waits and why). Never stops a run."""
+        if state == "waiting" and self.queued is not None:
+            self.queued()
         focus = self._focus(request)
         run = Run(pid=self.pid(), state=state, kind=self._kind(request, focus), cwd=request.cwd, command=self._key(request.argv), since=since, why=why,
                   focus=focus, caller=request.environ.get(self.p.caller_env, ""))
@@ -1163,6 +1168,8 @@ class RunLock:
             for name, cap in self.p.worker_caps.items():
                 env[name] = str(stricter(env[name], min(cap, share)))
             self._record_holder(held, env, f" {request.cwd} {' '.join(argv)}")
+            if self.admitted is not None:
+                self.admitted()
             began = self.clock.now()
             self._note(request, "running", began)
             code = self._child(request, env)
