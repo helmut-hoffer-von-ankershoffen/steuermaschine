@@ -160,7 +160,7 @@ def run(argv, *args, **kwargs) -> subprocess.CompletedProcess:
         # strictly and would raise on a stray byte AFTER the command ran; a scripted runner returns text already.
         from steuermaschine.defaults import Subprocess
 
-        if isinstance(commands, Subprocess):
+        if isinstance(getattr(commands, "real", commands), Subprocess):
             return subprocess.run(argv, *args, **kwargs)
     argv = [str(a) for a in argv]
     timeout = kwargs.get("timeout")
