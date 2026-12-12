@@ -63,6 +63,10 @@ def world(fake=None):
     fake.on("-F repo=heinzel-plugins", listing(open_pr(20, state="DIRTY")))
     fake.on("-F repo=steuermaschine", listing())
     fake.on("-F repo=heinzel-acme", listing())
+    for name in REPOS:
+        rows = [{"tag_name": "v1.2.0", "published_at": iso(H), "draft": False, "html_url": "https://example/r"},
+                {"tag_name": "v1.3.0", "published_at": None, "draft": True}] if name == "heinzel" else []
+        fake.on(f"repos/{OWNER}/{name}/releases?per_page=100", rows)
     fake.on("list --status all --json", [bead("a1", priority=1, created=6 * 86400, labels=("bug", "core"), title="Oldest urgent"),
                                          bead("a2", priority=0, created=early, labels=("bug", "sm")),
                                          bead("a3", status="in_progress", priority=2, labels=("feature", "plugin")),
@@ -88,6 +92,8 @@ def test_pull_requests_today_week_open_states_and_urls(tmp_path):
     core = next(r for r in prs["repos"] if r["repo"] == f"{OWNER}/heinzel")
     assert (core["merged_today"], core["merged_week"], core["ready"], core["needs_work"], core["held"]) == (1, 2, 1, 1, 1)
     assert [r["repo"] for r in prs["repos"]] == [f"{OWNER}/{r}" for r in REPOS]
+    assert [(m["repo"].split("/")[1], m["number"]) for m in prs["merged_list"]] == [("heinzel", 1), ("heinzel", 2), ("heinzel-plugins", 3)]
+    assert [(r["tag"], r["url"]) for r in json.loads(out.stdout)["releases"]] == [("v1.2.0", "https://example/r")]
     shown = {(o["repo"].split("/")[1], o["number"]): o for o in prs["open_list"]}
     assert (("heinzel", 13) not in shown) and shown[("heinzel", 11)]["why"] == "CI red: CI OK" and shown[("heinzel", 11)]["age_hours"] == 30
     assert shown[("heinzel-plugins", 20)]["why"] == "merge state DIRTY" and shown[("heinzel", 12)]["state"] == "held"
