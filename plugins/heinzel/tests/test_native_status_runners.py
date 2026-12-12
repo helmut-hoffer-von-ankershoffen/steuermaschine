@@ -77,7 +77,8 @@ def test_json_is_the_documented_contract(tmp_path):
     out, fake = run(tmp_path, "--format", "json", "status", "--runners")
     assert out.exit_code == 0, out.stdout
     data = json.loads(out.stdout)
-    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread", "rate_limit"}  # no host without --host
+    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread", "rate_limit",
+                         "golden_latest"}  # no host without --host
     assert data["runners"][0] == {"name": PRO_VM, "labels": ["self-hosted", "macOS", "ARM64", SHARED, "mini-pro"], "status": "online", "busy": True,
                                   "host": "mini-pro"}
     assert (data["runners"][1]["status"], data["runners"][1]["host"]) == ("offline", "mini")
@@ -119,7 +120,7 @@ def test_each_host_is_read_once_over_ssh_or_locally(tmp_path):
     out, fake = run(tmp_path, "--format", "json", "status", "--runners", "--host", "mini-pro", "--host", "mini",
                     status_runner_hosts={"mini-pro": "vm-host", "mini": "localhost"})
     data = json.loads(out.stdout)
-    pro = {"name": "mini-pro", "vms": HOST["vms"], "disk_gb": 170.0, "vm_disk_gb": 61.2, "supervisor": "up", "ledger_tail": HOST["ledger_tail"], "error": ""}
+    pro = {"name": "mini-pro", "vms": [{**v, "golden": None} for v in HOST["vms"]], "disk_gb": 170.0, "vm_disk_gb": 61.2, "supervisor": "up", "ledger_tail": HOST["ledger_tail"], "error": ""}
     mini = {"name": "mini", "vms": [], "disk_gb": None, "vm_disk_gb": 0.0, "supervisor": "down", "ledger_tail": [], "error": ""}
     assert [{k: h[k] for k in pro} for h in data["hosts"]] == [pro, mini]  # the first contract's fields, unchanged
     assert [h["availability"] for h in data["hosts"]] == ["busy", "offline"]  # its VM runs a job; an older host without the gate line
@@ -282,3 +283,20 @@ def test_a_missing_or_broken_hosts_file_lists_nothing(tmp_path):
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "hosts.toml").write_text("[[host]]\nname = 1\n")
     assert runners.listed_hosts(tmp_path) == []
+
+
+def test_image_versions_of_hosts_and_vms_and_the_latest_and_unknown_stays_unknown(tmp_path):
+    config = tmp_path / "config.sh"
+    config.write_text("# x\nGOLDEN_VERSION=9   # bump\n")
+    assert runners.golden_of(config) == 9
+    assert runners.golden_of(tmp_path / "none.sh") is None and runners.golden_of(None) is None
+    vms = [{"name": "a", "golden": 8}, {"name": "b"}]
+    answers = iter([json.dumps({"vms": vms, "supervisor": "up"}) + "\n1\ngate slots=2 label=mini golden=9\n",
+                    json.dumps({"vms": [], "supervisor": "up"}) + "\n1\ngate slots=2 label=air\n"])
+    new, old = (runners.read_host(lambda *a, **k: next(answers), name, "localhost") for name in ("n", "o"))
+    assert (new.golden, [v.golden for v in new.vms], old.golden) == (9, [8, None], None)
+    view = runners.RunnersView(hosts=[new, old], host=new, golden_latest=9)
+    text = "\n".join(view.render_hosts())
+    assert "image v9, VMs v8 ?" in text and "Latest VM image: v9" in text
+    data = view.model_dump(mode="json")
+    assert data["golden_latest"] == 9 and data["hosts"][1]["golden"] is None and data["hosts"][0]["vms"][1]["golden"] is None

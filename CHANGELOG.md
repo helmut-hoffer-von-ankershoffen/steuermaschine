@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm status --runners` reports the VM image version of each runner host (`hosts[].golden`) and running VM
+  (`hosts[].vms[].golden`), and the latest one (`golden_latest`); unknown stays null.
 - The release follower (`sm daemon train`, and the loop of `sm daemon tick`) runs on the Mac whose roles in
   `config/hosts.toml` name `release-test`, driver or not, so the Mac with the live service keeps following accepted
   releases while another Mac drives. Without that role it runs on the driver, as before.

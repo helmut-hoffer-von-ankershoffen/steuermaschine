@@ -174,6 +174,7 @@ RUNNER_LABELS = ("heinzel-mac", "heinzel-mac-release", "heinzel-mac-ci", "mini-p
 """Core's self-hosted labels: the shared one, release jobs (heinzel-mac-release since 12-12), CI jobs, then the host
 labels (a job that asked for one host)."""
 RUNNER_GATE = "SELF_HOSTED_MAC"
+GOLDEN_CONFIG = "research/mini-pro-runner/config.sh"  # in the management checkout: GOLDEN_VERSION is the latest image
 RUNNER_PROFILE = runners.Profile(labels=RUNNER_LABELS, gate_variable=RUNNER_GATE)
 
 
@@ -197,7 +198,8 @@ def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = 
     view = runners.gather(w.gh, w.sh, w.repo, w.now(), cache=Path(w.state_dir) / "status-runner-jobs.json", profile=runner_profile(w.settings),
                           hosts_file=Path(str(records)).expanduser() / HOSTS_FILE if records else None, hosts=hosts,
                           destinations=dict(w.settings.get("status_runner_hosts") or {}), here=socket.gethostname(),
-                          spare=not_the_driver())
+                          spare=not_the_driver(),
+                          golden_config=Path(str(records)).expanduser() / GOLDEN_CONFIG if records else None)
     view.markdown, view.jobs = md, jobs
     return view
 
