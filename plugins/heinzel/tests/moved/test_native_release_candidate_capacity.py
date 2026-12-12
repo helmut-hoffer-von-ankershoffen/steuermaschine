@@ -307,6 +307,7 @@ def test_composite_guard_is_explicit_and_does_not_alias_first_attempt_receipt(co
     rel, _ = coordinator
     proof = {'schema': cap.COMPOSITE, 'first_attempt_clean': False}
     monkeypatch.setattr(rel, 'release_pr', lambda tag: {'number': PR, 'state': 'OPEN'})
+    monkeypatch.setattr(rel, 'base_lanes_waiting', lambda number: None)  # test_native_release_base_lanes.py
     monkeypatch.setattr(cap, 'consume', lambda adapter, run, number: proof if (run, number) == (RUN, PR) else pytest.fail('wrong identity'))
     monkeypatch.setattr(rel.release_candidate_policy, 'verify_pr', lambda number: pytest.fail('must not fake strict validation'))
     fake = SimpleNamespace(train=lambda *a, **kw: (kw['pre_merge_guard'](), 'guard'))
@@ -486,6 +487,7 @@ def test_unobserved_mergeability_transition_or_field_removal_is_refused():
 def test_guard_reports_only_locally_authored_safe_capacity_reason(coordinator, monkeypatch, capsys, message, expected):
     rel, _ = coordinator
     monkeypatch.setattr(rel, 'release_pr', lambda tag: {'number': PR, 'state': 'OPEN'})
+    monkeypatch.setattr(rel, 'base_lanes_waiting', lambda number: None)  # test_native_release_base_lanes.py
     def refuse(*args):
         raise cap.InvalidCapacity(message)
     monkeypatch.setattr(cap, 'consume', refuse)

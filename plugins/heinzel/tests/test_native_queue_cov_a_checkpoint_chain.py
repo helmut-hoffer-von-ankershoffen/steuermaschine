@@ -39,6 +39,22 @@ def good_proof(**more):
             "source_commit": SOURCE, "head": HEAD, "base": BASE, "tree": TREE, "sources": dict(SRC), **more}
 
 
+def green_lanes(base, macos="success"):
+    """Main's Linux push and macOS lane on `base`, as the REST listing answers (release_lib/base_lanes.py)."""
+    runs = [{"id": 70, "event": "push", "display_title": "CI", "head_sha": base, "head_branch": "main", "status": "completed",
+             "conclusion": "success", "run_attempt": 1},
+            {"id": 90, "event": "workflow_dispatch", "display_title": f"CI macOS main {base}", "head_sha": base, "head_branch": "main",
+             "status": "completed", "conclusion": macos, "run_attempt": 1}]
+    return {f"actions/workflows/ci.yml/runs?head_sha={base}&per_page=100": {"total_count": 2, "workflow_runs": runs}}
+
+
+def test_merged_candidate_refuses_a_base_whose_macos_lane_is_not_green(monkeypatch):
+    data, raw, _ = world(monkeypatch)
+    data.update(green_lanes(BASE, macos="failure"))
+    with pytest.raises(rc.CandidateError, match=r"lanes on the candidate base are not green: .*macOS lane 90 .* ended failure"):
+        run_candidate(data, raw)
+
+
 def world(monkeypatch, proof=None, **patch):
     proof = proof or good_proof()
     raw = archive_bytes(proof)
@@ -52,6 +68,7 @@ def world(monkeypatch, proof=None, **patch):
         f"actions/runs/{RUN}": run, f"pulls/{PR}": pr, f"actions/runs/{RUN}/attempts/1": dict(run),
         f"actions/runs/{RUN}/artifacts?per_page=100": {"total_count": 1, "artifacts": [artifact]},
         f"commits/{SOURCE}": commit(SOURCE, [BASE, HEAD]), f"commits/{HEAD}": commit(HEAD, []), f"commits/{SQUASH}": commit(SQUASH, [BASE]),
+        **green_lanes(BASE),
     }
     for key, value in patch.items():
         target = data
