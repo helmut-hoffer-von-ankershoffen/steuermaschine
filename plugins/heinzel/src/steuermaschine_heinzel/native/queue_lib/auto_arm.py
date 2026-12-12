@@ -51,7 +51,7 @@ from typing import Any
 from steuermaschine.engine import Refuse
 
 from ..release_lib import exact_queue
-from . import held_main, hzlib, main_plan, main_red
+from . import held_main, hzlib, main_plan, main_red, references
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -412,6 +412,9 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
     if reason and not (armed and wait):  # an armed PR whose checks are pending or unreadable keeps its arm: GitHub waits for the checks itself
         if armed and not disarm(item["repo"], item["pr"]):
             q.log(f"{item['key']}: {reason}, and auto-merge could not be switched off; the next tick tries again")
+            return
+        # behind main with generated references of its own: the queue merges main and regenerates, next to merge only
+        if not wait and " against main " in reason and armed_on_github(hzlib.CORE) == [] and references.refresh(q, item, pinned):
             return
         if wait:
             if item.get("detail") != f"not armed: {reason}":

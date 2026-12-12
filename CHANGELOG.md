@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- The queue merges main into a queued Core PR and regenerates its generated references (Core's
+  `scripts/generate_docs.py --references`) when main moved past it or they conflict, so reference documents no longer
+  cause merge conflicts; the entry stays queued and merges once its checks are green (bead d0gk).
 - `sm status --runners` reports the VM image version of each runner host (`hosts[].golden`) and running VM
   (`hosts[].vms[].golden`), and the latest one (`golden_latest`); unknown stays null.
 - The release follower (`sm daemon train`, and the loop of `sm daemon tick`) runs on the Mac whose roles in

@@ -360,6 +360,12 @@ def assess(item: dict, merge) -> str:
             update(item["key"], wait_reason=reason, waiting_since=item.get("waiting_since") or int(time.time()))
         return "wait"
     if status == "DIRTY":
+        head = str(info.get("headRefOid") or "")
+        from . import references
+
+        # a conflict in Core's generated references only: the queue resolves it by regenerating them
+        if head == item.get("guarded_head") and references.refresh(SimpleNamespace(**globals()), item, head):
+            return "wait"
         stuck_or_merged(item, "needs work", "merge conflicts")
         return "done"
     verdict = "ready" if status in ("CLEAN", "UNSTABLE") or (repo == hzlib.CORE and status == "BEHIND") else "wait"
