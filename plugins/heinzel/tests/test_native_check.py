@@ -259,6 +259,70 @@ def release(fds):
         os.close(fd)
 
 
+@pytest.fixture(autouse=True)
+def small_machine(monkeypatch):
+    """Every test here runs on a machine of 8 cores and 16 GB (4 slots, load bar 30), whatever the machine that runs the tests."""
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.setattr(slots, "machine", lambda: slots.Machine(cores=8, memory_gb=16))
+
+
+@pytest.mark.parametrize("cores,memory_gb,count,limit", [
+    (0, 0, 4, 30), (8, 16, 4, 30), (10, 24, 4, 30), (15, 48, 7, 30), (18, 48, 9, 36), (18, 24, 4, 36), (32, 40, 8, 64), (32, 128, 16, 64),
+])
+def test_slots_and_the_load_bar_follow_cores_and_memory_and_never_fall_under_4_and_30(cores, memory_gb, count, limit):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    host = slots.Machine(cores=cores, memory_gb=memory_gb)
+    assert slots.check_slots(host) == count and slots.start_max_load(host) == limit
+
+
+def test_the_machine_is_read_from_the_system_and_an_unknown_memory_counts_as_none(monkeypatch):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.undo()  # the real machine(), not the small one of this file
+    monkeypatch.setattr(slots.os, "cpu_count", lambda: 18)
+    monkeypatch.setattr(slots.os, "sysconf", {"SC_PAGE_SIZE": 16384, "SC_PHYS_PAGES": 48 * 1024**3 // 16384}.__getitem__)
+    assert slots.machine() == slots.Machine(cores=18, memory_gb=48)
+
+    def unknown(name):
+        raise ValueError(name)
+
+    monkeypatch.setattr(slots.os, "sysconf", unknown)
+    monkeypatch.setattr(slots.os, "cpu_count", lambda: None)
+    assert slots.machine() == slots.Machine(cores=0, memory_gb=0)
+
+
+def test_a_machine_of_18_cores_and_48_gb_runs_9_checks_and_starts_one_at_load_36(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    pro, stack = slots.Machine(cores=18, memory_gb=48), __import__("contextlib").ExitStack()
+    with stack:
+        grants = [stack.enter_context(slots.pool(tmp_path, host=pro, wait=0.0, demote=lambda: None)) for _ in range(10)]
+        assert sorted(g.slot for g in grants if g.granted) == list(range(9))
+        assert not grants[9].granted and "no check slot of 9 was free" in grants[9].deferred
+    with slots.pool(tmp_path, host=pro, load=lambda: 36.0, demote=lambda: None) as edge:
+        assert edge.granted
+    with slots.pool(tmp_path, host=pro, load=lambda: 37.0) as busy:
+        assert not busy.granted and "load 37 is over 36" in busy.deferred
+
+
+def test_a_check_on_18_cores_with_all_9_slots_held_exits_75_and_is_never_ready(core, rt, tmp_path, monkeypatch):  # noqa: F811
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.setattr(slots, "machine", lambda: slots.Machine(cores=18, memory_gb=48))
+    fds = hold(tmp_path / "locks", "check", 9)
+    try:
+        machine = src_change(core)
+        runtime = rt(machine)
+        done = invoke(runtime, ["check", str(core)])
+    finally:
+        release(fds)
+    assert done.exit_code == 75 and "no check slot of 9 was free within 60 s" in done.stderr and "READY" not in done.stdout
+    assert not machine.ran("ruff") and not machine.ran("pytest")
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+
+
 def test_the_pool_gives_four_check_slots_and_defers_the_fifth_after_60_seconds_without_failing(tmp_path):
     from steuermaschine_heinzel.native.check_lib import slots
 

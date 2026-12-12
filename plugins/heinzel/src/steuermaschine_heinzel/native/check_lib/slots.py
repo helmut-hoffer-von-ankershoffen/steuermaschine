@@ -3,8 +3,9 @@
 The old queue let one check run at a time and made the others wait twenty minutes, then fail with 75. Fifteen builders
 that finish at once either stalled for hours or, run without a lock, pushed the load past 500. The pool replaces it:
 
-  check slots      `CHECK_SLOTS` (4) files `<dir>/sm-check.slot.N`, each an exclusive `flock` (kernel-held: a crashed run frees it)
-  start bar        no check starts at a load over `START_MAX_LOAD` (30)
+  check slots      max(4, min(cores // 2, memory GB // 5)) files `<dir>/sm-check.slot.N` (`check_slots`: 9 on 18 cores and
+                   48 GB, never under 4), each an exclusive `flock` (kernel-held: a crashed run frees it)
+  start bar        no check starts at a load over max(30, 2 * cores) (`start_max_load`)
   wait             a run waits for a free slot at most `WAIT_SECONDS` (60)
 
 A run that gets no slot, or meets the load bar, never times out and is never READY: `pool` yields a `Grant` whose
@@ -29,11 +30,38 @@ from typing import Any
 
 from steuermaschine.config import environment
 
-CHECK_SLOTS = 4
-START_MAX_LOAD = 30.0  # no check starts above this 1-minute load
+MIN_CHECK_SLOTS = 4
+MIN_START_MAX_LOAD = 30.0
 WAIT_SECONDS = 60.0
 POLL_SECONDS = 1.0
-KINDS = {"check": CHECK_SLOTS}
+GIB = 1024**3
+
+
+@dataclass(frozen=True)
+class Machine:
+    """What the pool's size and start bar follow. 0: not known, and then the floors apply."""
+
+    cores: int
+    memory_gb: int
+
+
+def machine() -> Machine:
+    """This machine's logical cores and physical memory."""
+    try:
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (OSError, ValueError):
+        memory = 0
+    return Machine(cores=os.cpu_count() or 0, memory_gb=max(0, memory) // GIB)
+
+
+def check_slots(host: Machine) -> int:
+    """How many checks run at once: one per two cores and per 5 GB of memory, the scarcer of the two, never under 4."""
+    return max(MIN_CHECK_SLOTS, min(host.cores // 2, host.memory_gb // 5))
+
+
+def start_max_load(host: Machine) -> float:
+    """No check starts above this 1-minute load: two per core, never under 30."""
+    return max(MIN_START_MAX_LOAD, 2.0 * host.cores)
 
 
 @dataclass(frozen=True)
@@ -57,18 +85,13 @@ def lower_priority(commands: Any) -> None:
         os.nice(10)
 
 
-def bar(kind: str) -> float:
-    return START_MAX_LOAD
-
-
-def over(kind: str, load: float) -> str:
+def over(load: float, limit: float) -> str:
     """Why the load forbids a start now, or an empty string: a check does not start over the bar."""
-    limit = bar(kind)
     return f"the 1-minute load {load:.0f} is over {limit:g}" if load > limit else ""
 
 
-def _try(directory: Path, kind: str) -> tuple[int, int] | None:
-    for n in range(KINDS[kind]):
+def _try(directory: Path, kind: str, slots: int) -> tuple[int, int] | None:
+    for n in range(slots):
         fd = os.open(directory / f"sm-{kind}.slot.{n}", os.O_RDWR | os.O_CREAT, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -90,25 +113,28 @@ def pool(
     clock: Callable[[], float] = time.monotonic,
     load: Callable[[], float] = lambda: os.getloadavg()[0],
     demote: Callable[[], None] | None = None,
+    host: Machine | None = None,
 ) -> Iterator[Grant]:
     """Ask for a slot of `kind`; hold it for the body. A busy pool or a loaded machine yields a deferred Grant, never an error."""
     directory.mkdir(parents=True, exist_ok=True)
+    host = host or machine()
+    slots, limit = check_slots(host), start_max_load(host)
     started, told = clock(), False
     held: int | None = None
     grant: Grant
     while True:
-        if why := over(kind, load()):
-            grant = Grant(kind, deferred=f"{why}: a {kind} run starts only at or under {bar(kind):g}")
+        if why := over(load(), limit):
+            grant = Grant(kind, deferred=f"{why}: a {kind} run starts only at or under {limit:g}")
             break
-        got = _try(directory, kind)
+        got = _try(directory, kind, slots)
         if got is not None:
             grant, held = Grant(kind, slot=got[0]), got[1]
             break
         if clock() - started >= wait:
-            grant = Grant(kind, deferred=f"no {kind} slot of {KINDS[kind]} was free within {wait:g} s")
+            grant = Grant(kind, deferred=f"no {kind} slot of {slots} was free within {wait:g} s")
             break
         if not told:
-            say(f"sm check: all {KINDS[kind]} {kind} slots of this machine are busy; waiting up to {wait:g} s")
+            say(f"sm check: all {slots} {kind} slots of this machine are busy; waiting up to {wait:g} s")
             told = True
         sleep(poll)
     try:
