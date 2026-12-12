@@ -178,6 +178,9 @@ def test_labels_and_hosts():
     assert runners.label_of({"labels": ["self-hosted", SHARED]}, own) == SHARED
     assert runners.label_of({"labels": ["self-hosted", "mini-pro"]}, own) == "mini-pro"  # a job that asked for one host
     assert runners.label_of({"labels": ["self-hosted", "heinzel-mac-ci"]}, own) == "heinzel-mac-ci"  # Core's CI jobs
+    release = {"labels": ["self-hosted", "heinzel-mac-release"]}  # Core's release jobs since the rename (12-12)
+    assert runners.label_of(release, own) == "heinzel-mac-release"
+    assert not runners.is_hosted("heinzel-mac-release", own)
     assert not runners.is_hosted("heinzel-mac-ci", own)
     assert runners.host_of("ghr-air-1-20261211-101500") == "air"
     assert runners.label_of({"labels": ["macos-latest"]}, own) == "macos-latest"

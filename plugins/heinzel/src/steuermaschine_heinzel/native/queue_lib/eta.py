@@ -33,7 +33,7 @@ IDLE_GAP = 3 * 3600
 """A gap between two merges longer than this is an empty queue, not the cadence."""
 LOG_TAIL_BYTES = 8 * 1024 * 1024
 MERGED = re.compile(r"^(?P<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (?P<key>.+?): merged\b")
-CI_LABELS = ("heinzel-mac", "heinzel-mac-ci", "mini-pro", "mini", "air")
+CI_LABELS = ("heinzel-mac", "heinzel-mac-release", "heinzel-mac-ci", "mini-pro", "mini", "air")
 """Self-hosted labels; a job on one of them counts for the runner capacity."""
 
 
