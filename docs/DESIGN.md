@@ -545,7 +545,7 @@ view|list`, a GET or a GraphQL query; exit 0 only) from the first answer, and `p
 (main's run jobs, each queued PR). Never around a write or a wait for GitHub to change: the queue loop has no memo.
 `sm why` takes about 30 s. The run journals had the same shape on disk: `world_of` loaded each of about 400 runs by
 reading every journal again (54 MB); `JournalStore.states(kind)` reads them in one pass (`sm status --prs` 84 s -> 5 s).
-`sm status --activity` (the dashboard counts) uses two searches, the open PRs and one tracker read at once, about
+`sm status --activity` (the dashboard counts) uses two searches, the open PRs, one release list per repository and one tracker read at once, about
 5 s, and keeps a complete answer for `status_activity_cache_seconds`.
 
 ### `GitHub`: Forge, CI, and the reader Protocols

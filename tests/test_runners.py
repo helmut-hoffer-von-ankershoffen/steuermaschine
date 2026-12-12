@@ -167,6 +167,23 @@ def test_gates_and_availability_of_one_host():
     assert (view.availability(host, view.RunnersView()).availability, host.reasons) == ("offline", ["supervisor down"])
 
 
+def test_sizes_and_the_last_24_hours_from_the_samples():
+    def sample(ago, vms=0, busy=0, gate="open", cores=18):
+        return {"ts": iso(ago), "slots": 2, "vms": vms, "busy": busy, "gate": gate, "cores": cores, "mem_mb": 49152, "vm_cpu": 6, "vm_mem_mb": 7168}
+
+    start = int(NOW) // 900 * 900
+    host = view.Host(name="h")
+    view.sizes_and_history(host, [sample(NOW - start + 1800, vms=1, gate="memory"), sample(NOW - start, vms=2, busy=1),
+                                  sample(NOW - start - 60, vms=1), sample(2 * 86400, vms=2, cores=4), {"ts": "torn"}])
+    assert (host.cores, host.mem_gb, host.vm_cpu, host.vm_mem_gb) == (18, 48.0, 6, 7.0)
+    assert [(p.at, p.slots, p.available, p.used, p.busy) for p in host.history] == [
+        (view.iso(start - 1800), 2, 1, 1, 0), (view.iso(start), 2, 2, 1.5, 0.5)]
+    empty = view.Host(name="h")
+    view.sizes_and_history(empty, [])
+    assert (empty.cores, empty.history) == (None, [])
+    assert view.host_command(PROFILE).startswith("SAMPLE_TAIL=1500 ")
+
+
 def test_labels_decide_what_counts():
     own = PROFILE.labels
     assert view.label_of({"labels": ["self-hosted", "example-mac-ci"]}, own) == "example-mac-ci"

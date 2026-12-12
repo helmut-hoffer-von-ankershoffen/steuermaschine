@@ -16,7 +16,7 @@ import json
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,7 @@ MAX_PAGES = 10  # a page holds 100 pull requests
 URGENT = 1  # P0 and P1
 OPEN_STATUSES = ("open", "in_progress", "blocked")
 SEARCH = """query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) {
-  pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number createdAt mergedAt repository { nameWithOwner } } } } }"""
+  pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title url createdAt mergedAt repository { nameWithOwner } } } } }"""
 
 
 class RepoPrs(Model):
@@ -55,6 +55,25 @@ class OpenPr(Model):
     age_hours: int
 
 
+MERGED_LISTED = 300  # newest merges listed one by one, enough for two weeks
+RELEASES_READ = 100  # newest GitHub releases read per repository
+
+
+class MergedPr(Model):
+    repo: str
+    number: int
+    title: str = ""
+    url: str = ""
+    merged_at: str  # UTC
+
+
+class Release(Model):
+    repo: str
+    tag: str
+    published_at: str  # UTC
+    url: str = ""
+
+
 class PrActivity(Model):
     merged_today: int = 0
     merged_week: int = 0
@@ -63,6 +82,7 @@ class PrActivity(Model):
     open: dict[str, int] = {}  # ready, needs_work, held, draft
     repos: list[RepoPrs] = []
     open_list: list[OpenPr] = []
+    merged_list: list[MergedPr] = []  # merged in the last 14 days, newest first
 
 
 class UrgentBead(Model):
@@ -102,6 +122,7 @@ class Activity(Model):
     prs: PrActivity = PrActivity()
     beads: BeadActivity = BeadActivity()
     trend: list[TrendDay] = []
+    releases: list[Release] = []  # published GitHub releases of the repositories, newest first
     read_at: str = ""  # when GitHub and the tracker were read (UTC); older than now when the answer came from the cache
     unknown: list[str] = []
 
@@ -129,6 +150,10 @@ def midnight(now: float) -> float:
 
 def day_of(stamp: float) -> str:
     return datetime.fromtimestamp(stamp).astimezone().strftime("%Y-%m-%d")
+
+
+def utc(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def epoch(text: Any) -> float | None:
@@ -217,10 +242,31 @@ def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, 
     order = {"needs work": 0, "held": 1, "ready": 2}
     found.sort(key=lambda o: (order.get(o.state, 3), -o.age_hours))
     listed_rows = list(rows.values())
-    out = PrActivity(merged_today=sum(r.merged_today for r in listed_rows), merged_week=sum(r.merged_week for r in listed_rows),
+    merges = [MergedPr(repo=rows[key].repo, number=int(n["number"]), title=str(n.get("title") or ""), url=str(n.get("url") or ""), merged_at=utc(at))
+              for n in merged_nodes if (at := epoch(n.get("mergedAt"))) is not None
+              and (key := str((n.get("repository") or {}).get("nameWithOwner") or "").lower()) in rows]
+    merges.sort(key=lambda m: m.merged_at, reverse=True)
+    out = PrActivity(merged_list=merges[:MERGED_LISTED], merged_today=sum(r.merged_today for r in listed_rows), merged_week=sum(r.merged_week for r in listed_rows),
                      opened_today=sum(r.opened_today for r in listed_rows), opened_week=sum(r.opened_week for r in listed_rows),
                      open={k: sum(getattr(r, k) for r in listed_rows) for k in ("ready", "needs_work", "held", "draft")}, repos=listed_rows, open_list=found)
     return out, per_day, unknown
+
+
+def releases(gh: Any, names: list[str]) -> tuple[list[Release], list[str]]:
+    """The published GitHub releases of each repository (drafts left out), newest first, and what could not be read."""
+    with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
+        reads = [pool.submit(gh.try_json, ["api", f"repos/{n}/releases?per_page={RELEASES_READ}"], timeout=30) for n in names]
+    found: list[Release] = []
+    unknown: list[str] = []
+    for name, future in zip(names, reads, strict=True):
+        data, why = future.result()
+        if why or not isinstance(data, list):
+            unknown.append(f"releases of {name}: {why or 'no list in the answer'}")
+            continue
+        found += [Release(repo=name, tag=str(r.get("tag_name") or ""), published_at=utc(at), url=str(r.get("html_url") or ""))
+                  for r in data if isinstance(r, dict) and not r.get("draft") and (at := epoch(r.get("published_at"))) is not None]
+    found.sort(key=lambda r: r.published_at, reverse=True)
+    return found, unknown
 
 
 # ----------------------------------------------------------------------------- beads

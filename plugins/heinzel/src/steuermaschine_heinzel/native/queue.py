@@ -30,7 +30,7 @@ from steuermaschine.plugins import old_variable
 
 from .. import environment
 from .. import state as statedir
-from . import driver, queue_hold
+from . import driver, kept, queue_hold, readmemo
 from .journal_view import mirrored
 from .queue_lib import auto_arm, edge, eta, main_plan, overrides
 from .queue_lib.eta import QueueEta, QueueStats
@@ -307,8 +307,9 @@ def _prefetch(module: Any, data: dict[str, Any]) -> None:
 def queue_why() -> QueueWhy:
     module = _queue()
     data = _load(module)
-    _prefetch(module, data)
-    code, lines, errors = _run(module, ["why"])
+    _prefetch(module, data)  # only under `sm why`: alone it would ask reads the diagnosis may not need
+    with readmemo.memo():  # read-only: main's ruleset and ref were asked 8 times each
+        code, lines, errors = _run(module, ["why"])
     if code:
         raise Refuse("; ".join(_translate(errors)) or "the queue could not be diagnosed", "sm queue list", code=code)
     queued = [i["key"] for i in data["items"] if i["status"] == "queued"]
@@ -592,11 +593,12 @@ def daemon_queue(
         started = module.time.monotonic()
         module.log("tick started")
         try:
-            try:
-                module.locked_tick()
-            except Exception as error:
-                module.log(f"tick failed: {error!r}")
-            _main_proof(module)
+            with kept.kept():  # finished runs are read from disk; a tick writes, so there is no memo here
+                try:
+                    module.locked_tick()
+                except Exception as error:
+                    module.log(f"tick failed: {error!r}")
+                _main_proof(module)
         finally:
             seconds = module.time.monotonic() - started
             module.log(f"tick finished in {seconds:.1f}s")
