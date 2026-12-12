@@ -218,7 +218,7 @@ def test_a_push_and_a_check_are_fast_by_default_at_any_load_and_never_exclusive(
         first.kill()
     full = gate("run", "--max-wait", "1", "--", "true", home=home, load="75")  # --full goes by the load bars
     assert full.returncode == 75 and "load 75 is at or above 40" in full.stderr and "--full" in full.stderr
-    status = gate("status", home=home, load="75").stdout
+    status = gate("status", home=home, load="75", fast_slots=3).stdout
     assert "fast slots in use 0/3" in status and "up to 1 at once at load 75" in status
     off = gate("run", "--max-wait", "1", "--", "true", home=home, load="75", fast=True, fast_slots=0)  # no fast lane: every command is heavy again
     assert off.returncode == 75 and "load 75 is at or above 40" in off.stderr
@@ -312,3 +312,13 @@ def test_a_release_gate_is_a_full_exclusive_run_and_the_train_keeps_its_priority
 
     assert release_edge.gate()[-4:] == ["run", "--full", "--exclusive", "--"]  # the release push and scripts/release.sh: never the fast lane
     assert train_edge.gate()[-4:] == ["--priority", "2", "--hold-exempt", "--"] and "--full" not in train_edge.gate()
+
+
+def test_the_fast_lane_follows_the_machine_and_a_setting_only_lowers_it(monkeypatch):
+    from steuermaschine_heinzel.native import lock
+    from steuermaschine_heinzel.native.check_lib.slots import Machine
+
+    monkeypatch.setattr(lock, "machine", lambda: Machine(cores=18, memory_gb=48))
+    assert [lock.fast_slots(s) for s in ({}, {"lock_fast_slots": 2}, {"lock_fast_slots": 0}, {"lock_fast_slots": 50})] == [9, 2, 0, 9]
+    monkeypatch.setattr(lock, "machine", lambda: Machine(cores=0, memory_gb=0))
+    assert lock.fast_slots({}) == 4

@@ -726,3 +726,76 @@ def test_the_heinzel_recipe_digest_follows_the_lock_settings():
 
     assert lock.recipe_digest({"lock_start_load": 12}) != lock.recipe_digest({"lock_start_load": 30})
     assert lock.recipe_digest({"lock_start_load": 12, "other": 1}) == lock.recipe_digest({"lock_start_load": 12, "other": 2})
+
+
+# ---- the long lane: a long command takes its own one slot, never a fast slot
+
+def test_a_running_long_command_leaves_every_fast_slot_free_and_a_second_one_waits(tmp_path):
+    seen = []
+
+    class Inner(Commands):
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            other, _ = alive_lock(tmp_path, FakeClock())
+            status = other.status()
+            seen.append((status.fast_slots_in_use, len(status.long_holders), status.render()))
+            seen.append(other.run(Request(argv=["bin/check"], max_wait_seconds=6)))
+            seen.append(other.run(Request(argv=["pytest", "tests/a.py"], max_wait_seconds=3)))
+            inner, _ = alive_lock(tmp_path, FakeClock())
+            inner.parent_pid = os.getpid
+            seen.append(inner.run(Request(argv=["pytest", "tests/b.py"], environ=env, max_wait_seconds=1)))
+            return 0
+
+    rl, _ = alive_lock(tmp_path)
+    rl.commands = Inner()
+    out = rl.run(Request(argv=["bin/check"]))
+    assert (out.status, out.lane) == ("ran", "long")
+    (fast_used, long_used, text), second, small, nested = seen
+    assert (fast_used, long_used) == (0, 1) and "long slot in use 1/1" in "\n".join(text)
+    assert (second.exit_code, second.lane) == (75, "long") and "the long slot is held by" in second.reason
+    assert (small.status, small.lane) == ("ran", "fast") and nested.lane == "nested"
+    assert rl.status().long_holders == [] and json.loads((tmp_path / "history.jsonl").read_text().splitlines()[-1])["lane"] == "long"
+
+
+def test_a_command_is_long_by_name_or_by_two_green_runs_over_five_minutes(tmp_path):
+    class Slow(Commands):
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            clock.t += 301
+            return 0
+
+    clock = FakeClock()
+    rl, _ = alive_lock(tmp_path, clock)
+    rl.commands = Slow()
+    assert [rl.run(Request(argv=["make", "all"])).lane for _ in range(3)] == ["fast", "fast", "long"]
+    assert rl.run(Request(argv=["env", "A=1", "bash", "/w/bin/check", "--fast"])).lane == "long"
+    off, _ = alive_lock(tmp_path, FakeClock(), long_p50_seconds=0.0)
+    assert off.run(Request(argv=["make", "all"])).lane == "fast"
+    none, _ = alive_lock(tmp_path, FakeClock(), fast_slots=0)
+    assert none.run(Request(argv=["bin/check"])).lane == "heavy"
+
+
+def test_the_long_slot_keeps_the_load_bar_the_hold_the_exclusive_lane_and_priority(tmp_path):
+    loaded, said = alive_lock(tmp_path, load=40.0)
+    out = loaded.run(Request(argv=["bin/check"], max_wait_seconds=6))
+    assert (out.exit_code, out.lane) == (75, "long") and "load 40 is at or above 40" in out.reason and any("Long commands" in line for line in said)
+    rl, _ = alive_lock(tmp_path)
+    with rl.p.exclusive.open("a+") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        assert "holds the machine" in rl.run(Request(argv=["bin/check"], max_wait_seconds=6)).reason
+    (rl.p.draining / str(os.getpid())).touch()
+    assert "waits for the running work to end" in rl.run(Request(argv=["bin/check"], max_wait_seconds=6)).reason
+    assert rl.run(Request(argv=["bin/check"], max_wait_seconds=6, priority=1)).status == "ran"
+    (rl.p.draining / str(os.getpid())).unlink()
+    (rl.p.long_waiting / f"2-{os.getpid()}").touch()
+    assert "higher priority goes first" in rl.run(Request(argv=["bin/check"], max_wait_seconds=6)).reason
+    (rl.p.long_waiting / f"2-{os.getpid()}").unlink()
+    rl.p.hold.touch()
+    rl.clock.t = rl.p.hold.stat().st_mtime + 5
+    assert "a hold is set" in rl.run(Request(argv=["bin/check"], max_wait_seconds=3)).reason
+
+
+def test_an_exclusive_run_waits_for_a_long_run(tmp_path):
+    rl, _ = alive_lock(tmp_path)
+    with rl.p.long_file.open("a+") as running:
+        fcntl.flock(running, fcntl.LOCK_EX)
+        out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6))
+    assert out.exit_code == 75 and "waits for the machine to be idle (1 heavy run(s) still going)" in out.reason

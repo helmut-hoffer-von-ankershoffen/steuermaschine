@@ -8,8 +8,9 @@ scheduling of 2026-11-14 (all three are settings): no heavy start at or above lo
 that made the timed pre-push session fail), the last heavy slot reserved for the focus head (`lock_reserved_slots`),
 and the push lane (`lock_push_lane`): a push that is not documentation only is exclusive by itself.
 Since 0.9.54 all of that is the lane of a full local run (`sm gate run --full`, hidden): what `sm check` and a push run
-is fast (`lock_fast_slots`, three at once, fewer under load, no load bar, never exclusive), because hosted PR CI runs the
-full suites anyway. It adopts the
+is fast (`lock_fast_slots`, as many at once as the machine has check slots, fewer under load, no load bar, never
+exclusive), because hosted PR CI runs the full suites anyway. A command that runs long (`bin/check`, or a p50 over 300 s)
+takes the core's one long slot instead of a fast one. It adopts the
 former lock's files (settings `lock_directory`, `lock_prefix`), so a run started the old way and one started here
 exclude each other for as long as both exist.
 """
@@ -28,6 +29,7 @@ from steuermaschine.native import runtime
 from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, RunLock, evidence_parts, git_tree_state, with_focus
 
 from .. import state as statedir  # the plugin's state paths
+from .check_lib.slots import check_slots, machine
 from .lock_lib import refuse
 from .startload import LockLoadSettings, start_load
 
@@ -50,8 +52,9 @@ class LockSettings(LockLoadSettings):
     lock_reserved_slots: int = Field(1, ge=0, description="Heavy slots only a focus head (`sm focus add WORKTREE`) takes; one slot always stays open to everyone.")
     lock_push_lane: bool = Field(True, description="A full push (`--full`) that is not documentation only is exclusive: it waits for an idle machine and "
                                 "no heavy command starts beside it. A normal push is a fast check.")
-    lock_fast_slots: int = Field(3, ge=0, description="Fast checks (everything without `--full`, pushes included) that may run at once, no load bar and never "
-                                 "exclusive; one fewer from lock_extra_slot_load, one from lock_max_load (0: no fast lane).")
+    lock_fast_slots: int | None = Field(None, ge=0, description="Fast checks (everything without `--full`, pushes included) that may run at once, no load bar and never "
+                                        "exclusive; none: as many as the check slots of this machine, max(4, min(cores // 2, memory GB // 5)). A number may "
+                                        "only lower that; one fewer from lock_extra_slot_load, one from lock_max_load (0: no fast lane).")
     lock_cpu_budget: int = Field(9, description="Test workers shared by all running heavy commands.")
     lock_light_slots: int = Field(4, description="Light commands that may run at once.")
     lock_history: Path | None = Field(None, description="One JSON line per gated command, either lane (times, exit, tree, caller, failure class); none: gate-history.jsonl in the state directory.")
@@ -85,6 +88,13 @@ def log_allow_full(path: Path, argv: Sequence[str], clock, cwd: str) -> None:
         pass
 
 
+def fast_slots(settings: Mapping) -> int:
+    """The fast lane follows the machine like the check slots do, or a check slot would only queue here; a setting may lower it."""
+    most = check_slots(machine())
+    value = setting(settings, "lock_fast_slots")
+    return most if value is None else max(0, min(most, int(value)))
+
+
 def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: str = "") -> Policy:
     def expand(name: str) -> Path:
         value = setting(settings, name)
@@ -106,7 +116,7 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
                   heavy_slot_limit=HEAVY_SLOTS, extra_slot_load=float(setting(settings, "lock_extra_slot_load")),
                   cpu_budget=int(setting(settings, "lock_cpu_budget")), worker_caps=WORKER_CAPS, light_slots=int(setting(settings, "lock_light_slots")),
                   start_load=min(MAX_LOAD, max(0.0, float(setting(settings, "lock_start_load")))), reserved_slots=max(0, int(setting(settings, "lock_reserved_slots"))),
-                  fast_slots=max(0, min(HEAVY_SLOTS, int(setting(settings, "lock_fast_slots")))),
+                  fast_slots=fast_slots(settings),
                   exclusive_commands=PUSH_COMMANDS if setting(settings, "lock_push_lane") else (),
                   held_env="HZ_GATE_HELD", history=expand("lock_history"), refusals=(desktop_tests, full_suite),
                   is_light=lambda argv: docs_only_push(commands, argv), tree_state=git_tree_state(commands),

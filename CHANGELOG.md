@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Changed
 
+- The run lock has a long lane: `bin/check`, or a command whose green p50 is over 300 s, takes one slot of its own
+  (load bar 40) and never a fast slot. `bin/check` runs its tests on pytest-xdist workers, within the lock's cap.
+- The fast lane follows the machine like the check slot pool (it was 3 slots); `lock_fast_slots` may only lower it.
 - The check slot pool of `sm check` follows the machine: max(4, min(cores // 2, memory GB // 5)) checks at once (9 on 18
   cores and 48 GB, never under 4), and no check starts at a 1-minute load over max(30, 2 * cores). Both were fixed at 4
   and 30. A run without a slot or over the bar still exits 75, never READY.

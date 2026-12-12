@@ -336,7 +336,7 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "The head is compared with its merge-base with the base. When the selector selects the full set, Core's\n"
     "scripts/related_tests.py narrows the unit tests; when it says everything too, the whole unit suite is left to PR CI (a\n"
     "warning says so; --allow-full, the coordinator's call, runs it here through the heavy lane); when it fails, the run fails.\n"
-    "Everything here is fast: each command runs in a fast slot of the run lock (up to three at once, any load, never exclusive)\n"
+    "Everything here is fast: each command runs in a fast slot of the run lock (one per check slot of the machine, never exclusive)\n"
     "and is stopped after 150 s. The whole unit suite, integration and e2e never run here; PR CI runs them.\n"
     "Coverage and the whole-project type checks never run here: owner decision 2026-11-21, fast local checks and CI is the\n"
     "gate (PR CI enforces 90 % coverage and whole-project mypy/pyright before merge). Types run over the changed\n"
