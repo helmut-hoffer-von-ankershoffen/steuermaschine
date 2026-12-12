@@ -242,16 +242,19 @@ def collect_activity(w: probes.World) -> activity.Activity:
         def opened(owner: str, repo: str) -> tuple[list[dict[str, Any]], str]:
             return fetch_prs(w.gh, owner, repo)
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             tracked = pool.submit(contextvars.copy_context().run, tracker_rows)
+            published = pool.submit(activity.releases, w.gh, names)
             prs, merged, why = activity.pull_requests(w.gh, names, now, opened)
             rows, why_beads = tracked.result()
+            released, why_releases = published.result()
+        unknown += why_releases
         unknown += why + ([f"beads: {why_beads}"] if why_beads else [])
         tracker = beads.Tracker(runtime()) if rows else None
         vocab = schema.load()
         part, closed = activity.beads(rows, now, lambda label: mapped.get(label, label), set(vocab.raw["labels"]["repo"]),
                                       lambda row: schema.kind_of(row, vocab) or str(row.get("issue_type") or ""), tracker.prefix if tracker else "")
-        return activity.Activity(prs=prs, beads=part, trend=activity.trend(now, merged, closed), read_at=datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        return activity.Activity(prs=prs, releases=released, beads=part, trend=activity.trend(now, merged, closed), read_at=datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                  unknown=unknown)
 
     return activity.cached(Path(w.state_dir) / "status-activity.json", float(s.get("status_activity_cache_seconds") or 0), now, read)
