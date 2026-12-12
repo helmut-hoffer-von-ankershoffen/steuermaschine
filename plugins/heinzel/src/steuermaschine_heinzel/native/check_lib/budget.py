@@ -43,6 +43,10 @@ class Budget:
     def left(self) -> float:
         return self.seconds - (self.clock() - self.started)
 
+    def credit(self, seconds: float) -> None:
+        """Time that does not count: a command queued in the run lock."""
+        self.started += seconds
+
     def spent(self) -> bool:
         return self.left() <= 0
 
@@ -52,6 +56,10 @@ class Budget:
     def ensure(self) -> None:
         if self.spent():
             raise OverBudget(self.reason())
+
+
+class NoSlot(OverBudget):
+    """A command was not admitted by the run lock within the run's wait: the run ends here, exit 75."""
 
 
 def gated(budget: Budget, make: Callable[[int], Callable[..., tuple[int, str]]], limit: int) -> Callable[..., tuple[int, str]]:

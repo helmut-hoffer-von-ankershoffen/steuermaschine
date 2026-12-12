@@ -157,7 +157,7 @@ def is_focus(worktree: Path) -> bool:
     "commit-message rule and the confidential terms before anything is pushed or opened; nothing you wrote is printed\n"
     "before that. It pushes the checked commit (SHA:refs/heads/BRANCH) and ships only this repository's PR at that SHA.\n"
     "Exit 75: the push check says WAIT, the run lock was not free, or GitHub has not confirmed the pushed SHA on an existing PR.\n"
-    "The push takes a fast slot of the run lock (up to three at once, fewer under load, no load bar; a focus head goes ahead of the\n"
+    "The push takes a fast slot of the run lock (as many as the machine has check slots, fewer under load, no load bar; a focus head goes ahead of the\n"
     "others): its pre-push hook runs the fast checks. Full suites run on hosted PR CI. A release/* push is a full, exclusive run:\n"
     "it starts only on an idle machine below the load bars and no other command starts beside it.\n"
     "Exit 2 after the PR is open: the guard answered NEEDS_REVIEW. It does not run the repository's `make pr`.\n"

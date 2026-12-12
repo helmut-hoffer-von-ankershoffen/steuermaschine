@@ -6,10 +6,13 @@ that finish at once either stalled for hours or, run without a lock, pushed the 
   check slots      max(4, min(cores // 2, memory GB // 5)) files `<dir>/sm-check.slot.N` (`check_slots`: 9 on 18 cores and
                    48 GB, never under 4), each an exclusive `flock` (kernel-held: a crashed run frees it)
   start bar        no check starts at a load over max(30, 2 * cores) (`start_max_load`)
-  wait             a run waits for a free slot at most `WAIT_SECONDS` (60)
+  wait             a run waits in this process for its turn, first come first served, at most `WAIT_SECONDS` (540)
 
-A run that gets no slot, or meets the load bar, never times out and is never READY: `pool` yields a `Grant` whose
-`deferred` holds the reason, and `sm check` ends with exit 75 (the same command again later). Only a selection of more than
+The wait covers a full pool and a load over the bar. Turns are tickets in `<dir>/sm-check.queue`, each held by a `flock`
+(a crashed waiter's ticket is dropped). A run that is still without a slot then is never READY: `pool` yields a `Grant`
+whose `deferred` holds the reason, and `sm check` ends with exit 75 (the same command again later). While a command of
+the run queues in the run lock the run gives its slot back (`Lease.release`) and takes a free one when it starts
+(`Lease.retake`); the queue time counts against the same wait. Only a selection of more than
 40 test files is left to CI, and that receipt says so. There is no simulator slot: sm check starts none.
 A granted run lowers its own priority with `nice` (10): the checks of builders never starve the live services of the machine,
 and every child process inherits it. macOS `taskpolicy -b` is not used: it confines a run to the efficiency cores, so
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import itertools
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -30,38 +34,56 @@ from typing import Any
 
 from steuermaschine.config import environment
 
-MIN_CHECK_SLOTS = 4
+from ..lock_lib.machine import Machine, check_slots, machine
+from .budget import NoSlot
+
 MIN_START_MAX_LOAD = 30.0
-WAIT_SECONDS = 60.0
+WAIT_SECONDS = 540.0
 POLL_SECONDS = 1.0
-GIB = 1024**3
-
-
-@dataclass(frozen=True)
-class Machine:
-    """What the pool's size and start bar follow. 0: not known, and then the floors apply."""
-
-    cores: int
-    memory_gb: int
-
-
-def machine() -> Machine:
-    """This machine's logical cores and physical memory."""
-    try:
-        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    except (OSError, ValueError):
-        memory = 0
-    return Machine(cores=os.cpu_count() or 0, memory_gb=max(0, memory) // GIB)
-
-
-def check_slots(host: Machine) -> int:
-    """How many checks run at once: one per two cores and per 5 GB of memory, the scarcer of the two, never under 4."""
-    return max(MIN_CHECK_SLOTS, min(host.cores // 2, host.memory_gb // 5))
 
 
 def start_max_load(host: Machine) -> float:
     """No check starts above this 1-minute load: two per core, never under 30."""
     return max(MIN_START_MAX_LOAD, 2.0 * host.cores)
+
+
+@dataclass
+class Lease:
+    """The slot of one granted run and what is left of its wait."""
+
+    directory: Path
+    kind: str
+    slots: int
+    wait: float
+    fd: int | None = None
+    waited: float = 0.0
+    gave_up: bool = False  # a command of the run was not admitted within what was left of the wait
+    queued_for: Callable[[float], None] = lambda seconds: None
+
+    def left(self) -> float:
+        return max(0.0, self.wait - self.waited)
+
+    def queued(self, seconds: float) -> None:
+        """Time a command of this run spent in the run lock's queue."""
+        self.waited += seconds
+        self.queued_for(seconds)
+
+    def release(self) -> None:
+        if self.fd is not None:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+            self.fd = None
+
+    def refuse(self, reason: str) -> None:
+        """A command was not admitted within what was left of the wait: the run ends here."""
+        self.gave_up = True
+        raise NoSlot(f"the run lock admitted no command within the wait of {self.wait:g} s: {reason}")
+
+    def retake(self) -> None:
+        """A free slot again, when there is one. None free: the command runs anyway, its run-lock slot already bounds it,
+        and waiting here while holding that slot could deadlock."""
+        if self.fd is None and (got := _try(self.directory, self.kind, self.slots)) is not None:
+            self.fd = got[1]
 
 
 @dataclass(frozen=True)
@@ -71,6 +93,7 @@ class Grant:
     kind: str
     slot: int | None = None
     deferred: str = ""
+    lease: Lease | None = None
 
     @property
     def granted(self) -> bool:
@@ -102,6 +125,48 @@ def _try(directory: Path, kind: str, slots: int) -> tuple[int, int] | None:
     return None
 
 
+TICKETS = itertools.count()
+
+
+def _locked_file(path: Path) -> int | None:
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+@contextmanager
+def _ticket(queue: Path) -> Iterator[Path]:
+    """This run's place in the line: a file named by arrival, locked while it waits."""
+    queue.mkdir(parents=True, exist_ok=True)
+    name = f"{time.time_ns():020d}-{os.getpid()}-{next(TICKETS):06d}"
+    hidden, path = queue / f".{name}", queue / name
+    fd = _locked_file(hidden)
+    hidden.rename(path)  # visible only once it is locked, so nobody takes it for a dead one
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+        if fd is not None:
+            os.close(fd)
+
+
+def _first(ticket: Path) -> bool:
+    """Whether no live run waits since before this one; the tickets of dead processes are dropped."""
+    for other in sorted(p for p in ticket.parent.iterdir() if not p.name.startswith(".")):
+        if other.name >= ticket.name:
+            break
+        fd = _locked_file(other)
+        if fd is None:
+            return False
+        other.unlink(missing_ok=True)
+        os.close(fd)
+    return True
+
+
 @contextmanager
 def pool(
     directory: Path,
@@ -115,33 +180,32 @@ def pool(
     demote: Callable[[], None] | None = None,
     host: Machine | None = None,
 ) -> Iterator[Grant]:
-    """Ask for a slot of `kind`; hold it for the body. A busy pool or a loaded machine yields a deferred Grant, never an error."""
+    """Wait for a slot of `kind` in the order of arrival; hold it for the body. A wait that ends without one yields a
+    deferred Grant, never an error."""
     directory.mkdir(parents=True, exist_ok=True)
     host = host or machine()
     slots, limit = check_slots(host), start_max_load(host)
     started, told = clock(), False
-    held: int | None = None
-    grant: Grant
-    while True:
-        if why := over(load(), limit):
-            grant = Grant(kind, deferred=f"{why}: a {kind} run starts only at or under {limit:g}")
-            break
-        got = _try(directory, kind, slots)
-        if got is not None:
-            grant, held = Grant(kind, slot=got[0]), got[1]
-            break
-        if clock() - started >= wait:
-            grant = Grant(kind, deferred=f"no {kind} slot of {slots} was free within {wait:g} s")
-            break
-        if not told:
-            say(f"sm check: all {slots} {kind} slots of this machine are busy; waiting up to {wait:g} s")
-            told = True
-        sleep(poll)
+    lease = Lease(directory, kind, slots, wait)
+    with _ticket(directory / f"sm-{kind}.queue") as ticket:
+        while True:
+            why = over(load(), limit)
+            if not why and _first(ticket) and (got := _try(directory, kind, slots)) is not None:
+                lease.fd, lease.waited = got[1], clock() - started
+                grant = Grant(kind, slot=got[0], lease=lease)
+                break
+            if clock() - started >= wait:
+                reason = (f"{why}: a {kind} run starts only at or under {limit:g} (waited {wait:g} s)" if why
+                          else f"no {kind} slot of {slots} was free within {wait:g} s")
+                grant = Grant(kind, deferred=reason)
+                break
+            if not told:
+                say(f"sm check: {why or f'all {slots} {kind} slots of this machine are busy'}; waiting in line up to {wait:g} s")
+                told = True
+            sleep(poll)
     try:
         if grant.granted and demote is not None:
             demote()
         yield grant
     finally:
-        if held is not None:
-            fcntl.flock(held, fcntl.LOCK_UN)
-            os.close(held)
+        lease.release()

@@ -24,6 +24,10 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
 - an exclusive request (a critical-path push whose hook runs a timed test session) queues as priority 2 and starts
   only when no heavy slot is in use; while it runs no other heavy command is admitted, so its session gets the machine
 - a fresh hold file stops every admission except a request that is hold exempt
+- long lane (with a fast lane): a fast-eligible command that runs long never takes a fast slot. It takes the one long
+  slot: load bar `max_load`, the hold, the exclusive lane and a draining exclusive run stop it, priority goes first. A
+  command is long when it matches `policy.long_commands` (`bin/check`) or its p50 over at least two green runs is over
+  `policy.long_p50_seconds` (300 s)
 - light lane: commands the policy calls light skip the heavy slots and the hold, at most `light_slots` at a time.
   A command is light when the caller says so, when the policy says so, when it matches `policy.light_commands`
   (ruff, the lint target, read-only git), or when its p50 over the last green runs in the history is at most
@@ -44,8 +48,8 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
 
 A project supplies a `Policy`: the numbers, the directory and file prefix, which commands it refuses outright
 (`refusals`), which are light (`is_light`), and what else the command's environment needs (`child_env`).
-The file names are `<prefix>.lock`, `<prefix>.heavy.N.lock`, `<prefix>.light.N.lock`, `<prefix>.hold`, the two
-waiting directories and `<prefix>.runs`; a project that replaces an older lock keeps its prefix, so both exclude each other.
+The file names are `<prefix>.lock`, `<prefix>.heavy.N.lock`, `<prefix>.light.N.lock`, `<prefix>.long.lock`,
+`<prefix>.hold`, the waiting directories and `<prefix>.runs`; a project that replaces an older lock keeps its prefix, so both exclude each other.
 """
 
 from __future__ import annotations
@@ -83,6 +87,9 @@ NO_RERUN_BLOCK = re.compile(r"^(git push|make pr|gh )")
 RERUNNABLE = ("infra-timeout", "usage")  # failures of these classes say nothing about the tree
 FLAKY = ("test",)  # the classes `rerun_flaky` may rerun once: a test stopped by its own timeout or a crashed worker on a loaded machine
 LEARNED_MIN_RUNS = 3
+LONG_MIN_RUNS = 2
+# This repository's gate: the whole test suite with coverage, about 1000 s on one worker.
+LONG_COMMANDS = (r"(env( [A-Za-z_][A-Za-z0-9_]*=[^ ]*)+ )?(bash )?([^ ]*/)?bin/check( .+)?",)
 HISTORY_TAIL = 5000  # rows read for the p50 and the rerun check
 UNTRACKED_HASHED = 200
 
@@ -240,6 +247,8 @@ class Policy:
     focus: Callable[[str], str] | None = None  # the focus head a directory belongs to, "" for none
     exclusive_commands: Sequence[str] = ()  # whole-argv patterns of commands that are exclusive by themselves (the push lane)
     fast_slots: int = 0  # fast lane: at most this many small checks at once, no load bar (the cap drops with the load); 0: no fast lane, every command is heavy
+    long_commands: Sequence[str] = LONG_COMMANDS  # whole-argv patterns of commands that take the long lane, never a fast slot
+    long_p50_seconds: float = 300.0  # a command whose green p50 is over this is long too (0: only `long_commands`)
     # bspq: the parts of the evidence key beyond tree, argv, cwd and scope (EVIDENCE_PARTS: the gate policy's recipe digest,
     # the interpreter and the lockfile digests); none, or a part missing or empty: no key, so nothing is ever reused
     evidence_parts: Callable[[Request], Mapping[str, str]] | None = None
@@ -252,6 +261,15 @@ class Policy:
 
     def fast_slot_file(self, number: int) -> Path:
         return self.directory / f"{self.prefix}.fast.{number}.lock"
+
+    @property
+    def long_file(self) -> Path:
+        return self.directory / f"{self.prefix}.long.lock"
+
+    @property
+    def long_waiting(self) -> Path:
+        """Markers `LEVEL-PID` of long requests with a priority that wait for the long slot."""
+        return self.directory / f"{self.prefix}.long-waiting"
 
     @property
     def waiting(self) -> Path:
@@ -316,7 +334,7 @@ class Request:
 class Outcome:
     status: str  # ran | refused | gave_up | reused (bspq: an equal green evidence key, nothing ran)
     exit_code: int
-    lane: str = ""  # heavy | fast | light | nested
+    lane: str = ""  # heavy | fast | long | light | nested
     waited_seconds: float = 0.0
     ran_seconds: float = 0.0
     reason: str = ""
@@ -327,7 +345,7 @@ class Run(Model):
 
     pid: int
     state: str  # waiting | running
-    kind: str  # heavy | fast | push lane | focus
+    kind: str  # heavy | fast | long | push lane | focus
     cwd: str = ""
     command: str = ""
     since: float = 0.0  # when it began to wait, or to run
@@ -363,6 +381,7 @@ class Status(Model):
     fast_slots: int = 0
     fast_cap: int = 0  # the fast runs that may start now: fewer when the load is high
     fast_holders: list[str] = []
+    long_holders: list[str] = []  # the one long slot
     start_load: float = 0.0
     reserved_slots: int = 0
     runs: list[Run] = []  # heavy requests, running and waiting, each with its kind and, when it waits, the reason
@@ -391,6 +410,8 @@ class Status(Model):
             lines.append(f"fast slots in use {self.fast_slots_in_use}/{self.fast_slots} (checks and pushes: up to {self.fast_cap} at once at load {self.load:.0f}, "
                          "no load bar; `--full` asks for the heavy lane)")
             lines += [f"  fast: {holder}" for holder in self.fast_holders]
+            lines.append(f"long slot in use {len(self.long_holders)}/1 (long commands, bin/check among them; none at or above load {self.max_load:.0f})")
+            lines += [f"  long: {holder}" for holder in self.long_holders]
         lines.append(f"light slots in use {self.light_slots_in_use}/{self.light_slots} (short commands: no heavy slot, no load bar)")
         lines += [f"  light: {holder}" for holder in self.light_holders]
         if self.hold:
@@ -437,6 +458,9 @@ class RunLock:
         self.say = say or (lambda text: None)
         self.pid, self.parent_pid = pid, parent_pid
         self._exclusive_handle: IO[str] | None = None
+        # a caller that holds a resource of its own gives it back while its command queues here, and takes it again at admission
+        self.queued: Callable[[], None] | None = None
+        self.admitted: Callable[[], None] | None = None
 
     # ------------------------------------------------------------------ reads
     def slots_in_use(self) -> int:
@@ -484,6 +508,7 @@ class RunLock:
                       light_slots=self.p.light_slots, light_holders=self._light_holders(), start_load=self.p.start_load,
                       fast_slots=self.p.fast_slots, fast_slots_in_use=sum(1 for n in range(self.p.fast_slots) if self._locked(self.p.fast_slot_file(n))),
                       fast_cap=self.fast_cap() if self.p.fast_slots else 0, fast_holders=self._fast_holders(),
+                      long_holders=self._long_holders(),
                       reserved_slots=self.p.heavy_slots - self.p.general_slots, runs=self.runs(), busiest=self._busiest())
 
     def runs(self) -> list[Run]:
@@ -542,9 +567,10 @@ class RunLock:
         return False
 
     def busy_slots(self) -> int:
-        """Heavy and fast slots locked right now, including the heavy ones an older configuration may still hold."""
+        """Heavy, fast and long slots locked right now, including the heavy ones an older configuration may still hold."""
         return (sum(1 for number in range(max(self.p.heavy_slots, self.p.heavy_slot_limit)) if self._locked(self.p.slot_file(number)))
-                + sum(1 for number in range(self.p.fast_slots) if self._locked(self.p.fast_slot_file(number))))
+                + sum(1 for number in range(self.p.fast_slots) if self._locked(self.p.fast_slot_file(number)))
+                + int(self._locked(self.p.long_file)))
 
     def fast_cap(self) -> int:
         """How many fast runs may be going at once: all of `fast_slots` below `extra_slot_load`, one fewer below `max_load`, then one.
@@ -568,6 +594,13 @@ class RunLock:
                 out.append(text[:160])
         return out
 
+    def _long_holders(self) -> list[str]:
+        try:
+            text = self.p.long_file.read_text().strip()
+        except OSError:
+            return []
+        return [text[:160]] if text and self._owns_locked_slot(self.p.long_file, text.split(maxsplit=1)[0]) else []
+
     @staticmethod
     def _locked(path: Path) -> bool:
         if not path.exists():
@@ -585,6 +618,7 @@ class RunLock:
         self.p.draining.mkdir(parents=True, exist_ok=True)
         self.p.load_waiting.mkdir(parents=True, exist_ok=True)
         self.p.fast_waiting.mkdir(parents=True, exist_ok=True)
+        self.p.long_waiting.mkdir(parents=True, exist_ok=True)
 
     def _someone_waiting(self, directory: Path) -> bool:
         try:
@@ -632,6 +666,8 @@ class RunLock:
             return "heavy"
         if any(self._owns_locked_slot(self.p.fast_slot_file(number), held) for number in range(self.p.fast_slots)):
             return "fast"
+        if self._owns_locked_slot(self.p.long_file, held):
+            return "long"
         if any(self._owns_locked_slot(self.p.light_slot_file(number), held) for number in range(self.p.light_slots)):
             return "light"
         return None
@@ -698,11 +734,13 @@ class RunLock:
 
     def _kind(self, request: Request, focus: str) -> str:
         if self._is_fast(request):
-            return "fast"
+            return "long" if self._is_long(request) else "fast"
         return "push lane" if request.exclusive else "focus" if focus else "heavy"
 
     def _note(self, request: Request, state: str, since: float, why: str = "") -> None:
         """Write this request's record for `status` (who holds, who waits and why). Never stops a run."""
+        if state == "waiting" and self.queued is not None:
+            self.queued()
         focus = self._focus(request)
         run = Run(pid=self.pid(), state=state, kind=self._kind(request, focus), cwd=request.cwd, command=self._key(request.argv), since=since, why=why,
                   focus=focus, caller=request.environ.get(self.p.caller_env, ""))
@@ -720,12 +758,68 @@ class RunLock:
         """Whether the request goes to the fast lane: the policy has one and nobody asked for a full run."""
         return self.p.fast_slots > 0 and not request.full and not request.exclusive
 
+    def learned_long(self, argv: Sequence[str], cwd: str = "", environ: Mapping[str, str] | None = None) -> bool:
+        """Whether the p50 of this exact command's green runs (at least two) is over `long_p50_seconds`."""
+        if not self.p.long_p50_seconds:
+            return False
+        key = self.history_key(argv, cwd, environ)
+        seconds = [float(r.get("ran_s", 0)) for r in self._rows() if r.get("key") == key and r.get("exit") == 0]
+        return len(seconds) >= LONG_MIN_RUNS and statistics.median(seconds[-20:]) > self.p.long_p50_seconds
+
+    def _is_long(self, request: Request) -> bool:
+        text = shlex.join(request.argv)
+        return any(re.fullmatch(pattern, text) for pattern in self.p.long_commands) or self.learned_long(request.argv, request.cwd, request.environ)
+
+    def _why_long_waits(self, request: Request) -> str:
+        if self.on_hold(request.hold_exempt):
+            return f"a hold is set ({self.p.hold})"
+        if self.exclusive_held():
+            return "a full run (--full, exclusive) holds the machine for its timed session"
+        if self._ahead(self.p.long_waiting, request.priority):
+            return "a long command with a higher priority goes first"
+        if not request.priority and self._draining():
+            return "a full run (--full, exclusive) waits for the running work to end and starts first"
+        if (load := self.load()) >= self.p.max_load:
+            return f"load {load:.0f} is at or above {self.p.max_load:.0f}"
+        return f"the long slot is held by {'; '.join(self._long_holders())[:160] or 'another long command'}"
+
+    def _long_slot(self, request: Request, start: float) -> tuple[IO[str] | None, str]:
+        """The locked long slot, or (None, why) after `max_wait_seconds`."""
+        limit, told, noted = request.max_wait_seconds, -1.0, None
+        marker = self.p.long_waiting / f"{request.priority}-{self.pid()}"
+        if request.priority:
+            marker.touch()
+        try:
+            while True:
+                waited = self.clock.now() - start
+                if limit and waited >= limit:
+                    return None, (f"gave up after {waited:.0f}s (max wait {limit}s): {self._why_long_waits(request)}. Nothing ran; run it "
+                                  f"again later (`{self.p.status_hint}` shows who holds the slot).")
+                if (not self.on_hold(request.hold_exempt) and not self.exclusive_held() and not self._ahead(self.p.long_waiting, request.priority)
+                        and (request.priority or not self._draining()) and self.load() < self.p.max_load):
+                    handle = _try_lock(self.p.long_file)
+                    if handle is not None:
+                        if not self.exclusive_held():  # an exclusive run that started between the probe and this slot keeps the machine
+                            return handle, ""
+                        handle.close()
+                why = self._why_long_waits(request)
+                if why != noted:
+                    noted = why
+                    self._note(request, "waiting", start, why)
+                if told < 0 or waited - told >= 60:
+                    told = waited
+                    self.say(f"{self.p.label}: waiting {waited:.0f}s: {why}. Long commands run one at a time, beside the fast checks; "
+                             "this starts by itself when it is its turn.")
+                self.clock.sleep(max(0.0, min(5.0, limit - waited)) if limit else 5.0)
+        finally:
+            marker.unlink(missing_ok=True)
+
     def _why_fast_waits(self, request: Request) -> str:
         if self.on_hold(request.hold_exempt):
             return f"a hold is set ({self.p.hold})"
         if self.exclusive_held():
             return "a full run (--full, exclusive) holds the machine for its timed session"
-        if self._fast_ahead(request.priority):
+        if self._ahead(self.p.fast_waiting, request.priority):
             return "a fast check with a higher priority goes first"
         if not request.priority and self._draining():
             return "a full run (--full, exclusive) waits for the running work to end and starts first: no new fast check starts before it"
@@ -734,9 +828,10 @@ class RunLock:
         return (f"all {cap} fast slot(s) are taken" + (f" (the cap is {cap} of {self.p.fast_slots}{waits})" if cap < self.p.fast_slots else "")
                 + f": {'; '.join(self._fast_holders())[:200] or 'held by other checks'}")
 
-    def _fast_ahead(self, level: int) -> bool:
-        """Whether a fast request of a higher priority waits: it goes first."""
-        for marker in self.p.fast_waiting.iterdir():
+    @staticmethod
+    def _ahead(waiting: Path, level: int) -> bool:
+        """Whether a request of a higher priority waits in this lane: it goes first."""
+        for marker in waiting.iterdir():
             theirs, _, pid = marker.name.partition("-")
             if not alive(pid):
                 marker.unlink(missing_ok=True)
@@ -767,7 +862,7 @@ class RunLock:
             if limit and waited >= limit:
                 return None, (f"gave up after {waited:.0f}s (max wait {limit}s): {self._why_fast_waits(request)}. Nothing ran; run it "
                               f"again later (`{self.p.status_hint}` shows who holds the slots).")
-            if (not self.on_hold(request.hold_exempt) and not self.exclusive_held() and not self._fast_ahead(request.priority)
+            if (not self.on_hold(request.hold_exempt) and not self.exclusive_held() and not self._ahead(self.p.fast_waiting, request.priority)
                     and (request.priority or not self._draining())):
                 for number in range(self.fast_cap()):
                     handle = _try_lock(self.p.fast_slot_file(number))
@@ -1034,7 +1129,7 @@ class RunLock:
         light = not request.exclusive and (request.light or bool(self.p.is_light and self.p.is_light(argv)) or self.is_light_command(argv, request.cwd, request.environ))
         if not light and not request.exclusive and (request.full or not self.p.fast_slots) and any(re.fullmatch(pattern, shlex.join(argv)) for pattern in self.p.exclusive_commands):
             request = replace(request, exclusive=True)  # the push lane: a push is exclusive without the caller saying so
-        if ancestor in ("heavy", "fast") or (ancestor == "light" and light):
+        if ancestor in ("heavy", "fast", "long") or (ancestor == "light" and light):
             began = self.clock.now()
             code = self._child(request, env)
             return Outcome("ran", code, "nested", 0.0, self.clock.now() - began)
@@ -1054,29 +1149,31 @@ class RunLock:
                 self._log(request, "light", waited, ran, code, tree, evidence)
                 return Outcome("ran", code, "light", waited, ran)
         self._exclusive_handle = None
-        fast = self._is_fast(request)
+        lane = self._kind(request, "") if self._is_fast(request) else "heavy"
+        take = {"fast": self._fast_slot, "long": self._long_slot, "heavy": self._heavy_slot}[lane]
         try:
-            held, why = self._fast_slot(request, start) if fast else self._heavy_slot(request, start)
+            held, why = take(request, start)
         except BaseException:
             self._forget()
             raise
         if held is None:
             self._forget()
-            return Outcome("gave_up", WAITING, "fast" if fast else "heavy", self.clock.now() - start, reason=why)
+            return Outcome("gave_up", WAITING, lane, self.clock.now() - start, reason=why)
         with held, (self._exclusive_handle or contextlib.nullcontext()), contextlib.ExitStack() as after:
             after.callback(self._forget)
             waited = self.clock.now() - start
             self.say(f"{self.p.label}: acquired after {waited:.0f}s" + (" (exclusive: no other heavy run starts until this ends)" if request.exclusive else ""))
             # Shrink the worker caps to this run's share of the CPU budget (held is locked, so it counts as running).
-            share = self.p.cpu_budget // max(1, self.busy_slots() if fast else self.slots_in_use())
+            share = self.p.cpu_budget // max(1, self.slots_in_use() if lane == "heavy" else self.busy_slots())
             for name, cap in self.p.worker_caps.items():
                 env[name] = str(stricter(env[name], min(cap, share)))
             self._record_holder(held, env, f" {request.cwd} {' '.join(argv)}")
+            if self.admitted is not None:
+                self.admitted()
             began = self.clock.now()
             self._note(request, "running", began)
             code = self._child(request, env)
             ran = self.clock.now() - began
-            lane = "fast" if fast else "heavy"
             self._log(request, lane, waited, ran, code, tree, evidence)
             return Outcome("ran", code, lane, waited, ran)
 
