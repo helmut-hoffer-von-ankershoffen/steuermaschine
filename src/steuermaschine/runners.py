@@ -45,7 +45,7 @@ GATE_TEMPLATE = (  # the supervisor's own gate functions from its config, read-o
     'elif [ -u "$p" ] && [ "$(stat -f %u "$p")" = 0 ]; then sn=ok; else sn=not-setuid; fi; '
     'dr=no; [ -f "$DRAIN" ] && dr=yes; '
     'echo "gate memory=$mem power_gate=$POWER_GATE ac=$ac idle=$idle idle_min=$IDLE_MIN_SECONDS softnet=$sn drain=$dr '
-    'slots=$SLOTS label=$HOST_LABEL release=$RELEASE_HOST" )'
+    'slots=$SLOTS label=$HOST_LABEL release=$RELEASE_HOST golden=$GOLDEN_VERSION" )'
 )
 RUNNER_ROLES = ("runner-ci", "runner-release")
 HOST_DIR = "$HOME/Library/Application Support/gh-vm-runner"
@@ -158,6 +158,7 @@ class HostVm(Model):
     name: str
     age_minutes: int = 0
     job: str = ""
+    golden: int | None = None  # the image version this VM was cloned from; None: the host does not say
 
 
 class HostGate(Model):
@@ -183,6 +184,7 @@ class Host(Model):
     label: str = ""  # the host's runner label (mini, mini-pro, air); "" from a host without the gate line
     roles: list[str] = []  # from the hosts file
     slots: int | None = None  # VMs it runs at once
+    golden: int | None = None  # the image version the host clones new VMs from; None: not read
     release_host: bool | None = None  # the host takes release jobs too (RELEASE_HOST=1), not only CI jobs
     gate: HostGate | None = None
     availability: str = ""  # offline | gated | busy | idle | online (up, gates unknown)
@@ -237,6 +239,7 @@ class RunnersView(Model):
     speed_7d: Speed7d = Speed7d()
     host: Host | None = None  # the first --host (kept for readers of the first contract)
     hosts: list[Host] | None = None  # every --host
+    golden_latest: int | None = None  # GOLDEN_VERSION of the checked-in host config; None: not read
     unread: list[str] = []  # what GitHub did not answer; the counts above are partial then
     rate_limit: RateLimit | None = None  # the account's remaining GitHub budget when this was read
     markdown: bool = Field(default=False, exclude=True)
@@ -265,7 +268,10 @@ class RunnersView(Model):
             roles = "+".join(w for w, r in (("CI", "runner-ci"), ("release", "runner-release")) if r in host.roles) or "no role"
             roles = f"{roles} only" if roles == "CI" else roles
             slots = f"{host.slots} slots" if host.slots is not None else "? slots"
-            out.append(f"{host.name:<{width}}  {roles:<11}  {slots}  {host_state(host, [j for j in self.jobs_now if names.get(j.host) == host.name])}")
+            state = host_state(host, [j for j in self.jobs_now if names.get(j.host) == host.name])
+            vms = f", VMs {' '.join(shown_golden(v.golden) for v in host.vms)}" if host.vms else ""
+            out.append(f"{host.name:<{width}}  {roles:<11}  {slots}  {state} · image {shown_golden(host.golden)}{vms}")
+        out.append(f"Latest VM image: {shown_golden(self.golden_latest)}")
         out.append("")
         out.append("Running now:" + ("" if self.jobs_now else " nothing"))
         out.extend(f"  {names.get(j.host) or j.host or '-'}: {j.job} ({'#' + str(j.pr) if j.pr else j.branch or j.workflow}) {j.elapsed_minutes:.0f} min"
@@ -326,7 +332,9 @@ class RunnersView(Model):
             out.extend(f"  warning: {why}" for why in host.warnings)
             out.append(f"  supervisor {host.supervisor}, free disk {disk}; 24 h: {host.jobs_24h} jobs, {host.failed_24h} failed, "
                        f"{host.minutes_24h:.0f} min")
-            table("VMs", ["NAME", "AGE", "JOB"], [[v.name, f"{v.age_minutes}m", v.job or "idle"] for v in host.vms], "none running")
+            out.append(f"  image {shown_golden(host.golden)}, latest {shown_golden(self.golden_latest)}")
+            table("VMs", ["NAME", "AGE", "IMAGE", "JOB"],
+                  [[v.name, f"{v.age_minutes}m", shown_golden(v.golden), v.job or "idle"] for v in host.vms], "none running")
             out.extend(f"  ledger: {json.dumps(line, separators=(',', ':'))}" for line in host.ledger_tail)
         out.extend(f"unread: {why}" for why in self.unread)
         if self.rate_limit is not None:
@@ -654,6 +662,23 @@ def gates(host: Host, line: str) -> None:
                          idle_min_seconds=_int(pairs.get("idle_min", "")) or 0, softnet=pairs.get("softnet", ""), drain=pairs.get("drain") == "yes")
     host.slots, host.label = _int(pairs.get("slots", "")), pairs.get("label", "")
     host.release_host = {"1": True, "0": False}.get(pairs.get("release", ""))
+    host.golden = _int(pairs.get("golden", ""))
+
+
+def golden_of(path: object) -> int | None:
+    """GOLDEN_VERSION of a host config script (the checked-in one); None without the file or the line."""
+    if not path:
+        return None
+    try:
+        text = Path(str(path)).expanduser().read_text()
+    except (OSError, ValueError):
+        return None
+    found = re.search(r"^GOLDEN_VERSION=(\d+)\b", text, re.MULTILINE)
+    return int(found[1]) if found else None
+
+
+def shown_golden(version: int | None) -> str:
+    return "?" if version is None else f"v{version}"
 
 
 def listed_hosts(path: object) -> list[HostEntry]:
@@ -717,7 +742,8 @@ def availability_line(host: Host) -> str:
 
 
 def gather(gh: Any, sh: Any, repo: str, now: float, *, cache: Path | None, profile: Profile, hosts_file: object = None,
-           hosts: list[str] | None = None, destinations: dict[str, str] | None = None, here: str = "", spare: bool = False) -> RunnersView:
+           hosts: list[str] | None = None, destinations: dict[str, str] | None = None, here: str = "", spare: bool = False,
+           golden_config: object = None) -> RunnersView:
     """The whole view: GitHub, then every host at once, each with its availability.
 
     Hosts: `hosts` (an override, by name), else every runner host of `hosts_file`. A host's ssh destination: from
@@ -725,6 +751,7 @@ def gather(gh: Any, sh: Any, repo: str, now: float, *, cache: Path | None, profi
     budget = rate_limit(gh)
     view = collect(gh, repo, now, cache, profile, refresh=not (spare and budget is not None and budget.low()))
     view.rate_limit = budget
+    view.golden_latest = golden_of(golden_config)
     listed = {entry.name: entry for entry in listed_hosts(hosts_file)}
     where = destinations or {}
 

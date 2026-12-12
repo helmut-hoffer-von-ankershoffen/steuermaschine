@@ -181,3 +181,20 @@ def test_install_loads_the_agent_and_says_when_launchd_refuses(rt, gh, tmp_path,
     assert "installed" in "\n".join(doc["lines"])
     refused = invoke(rt, ["daemon", "install"])
     assert refused.exit_code == 1 and "Bootstrap failed" in refused.stderr
+
+
+def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, hosts, monkeypatch):
+    from steuermaschine_heinzel.native import release_ci
+
+    hosts.write_text(HOSTS.replace('roles = ["runner-ci"]', 'roles = ["runner-ci", "release-test"]'))
+    followed = []
+    monkeypatch.setattr(release_ci, "follow", lambda dry_run: followed.append(socket.gethostname()) or release_ci.Follow(lines=["followed"]))
+    rt.settings.of("heinzel")["daemon_loops"] = ["train"]
+    gh.on("pull --ff-only", "")
+    tick = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)  # this Mac: build-b, not the driver
+    assert (tick["drives"], tick["loops"]) == (False, {"train": 0}) and "  followed" in tick["lines"]
+    monkeypatch.setattr(socket, "gethostname", lambda: "Build-A")  # the driver is not the release-test Mac
+    out = json.loads(invoke(rt, ["--format", "json", "daemon", "train"]).stdout)
+    assert out["lines"] == [f"the release follower runs on build-b (role release-test in {hosts}); not on build-a"]
+    assert json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)["loops"] == {}
+    assert followed == ["Build-B.local"]

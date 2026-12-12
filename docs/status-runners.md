@@ -43,6 +43,8 @@ are partial then. A macOS job is self-hosted when it asked for `heinzel-mac`, `h
 | `speed_7d` | `hosted` and `self_hosted`: `wait_median_minutes`, `run_median_minutes` and `runs` over the green jobs whose name also ran green on the other side (like against like) |
 | `hosts[]` | one object per host, in the order given: with `--host`, else every host with role `runner-ci` or `runner-release` in the hosts file; besides the fields of `host`: `label` (the host's runner label), `roles` (from the hosts file), `slots`, `release_host`, `gate` (`memory` `ok`/`low`, `power_gate`, `ac_power`, `idle_seconds`, `idle_min_seconds`, `softnet` `ok`/`absent`/`not-setuid`, `drain`; null from a host without the gate line), `availability` (`offline`, `gated`, `busy`, `idle`, or `online` when the gates are unknown), `reasons[]` (why offline or gated), `warnings[]` (softnet), `busy_slots`, `runners_online`, `jobs_24h`, `failed_24h`, `minutes_24h` |
 | `host` | with `--host`: the first of `hosts` (kept for readers of the first contract): `name`, `vms[]` (`name`, `age_minutes`, `job`), `disk_gb` (free on the system volume), `vm_disk_gb` (used by VMs and images), `supervisor` (`up`, `down`, or empty when not read), `ledger_tail[]` (the last ledger lines as written), `error` (why the host was not read, else empty) |
+| `golden_latest` | the newest VM image version: `GOLDEN_VERSION` of the checked-in host config; null when not read |
+| `hosts[].golden`, `hosts[].vms[].golden` | the image version the host clones new VMs from (null from a host without the gate line), and the one a running VM was cloned from (null when the host does not record it) |
 | `unread[]` | what could not be read |
 
 ```json

@@ -172,13 +172,14 @@ class TrainTick(Model):
 
 
 @native("daemon train", writes=True, tick=True, replaces=("hz-train",), help=H(
-    "One tick of the Mini's release follower: when a newer Core release is accepted, make it live here, then build iOS.",
+    "One tick of the release follower of the release-test Mac: when a newer Core release is accepted, make it live here, then build iOS.",
     "Use for the launchd job (every 10 minutes); by hand for a single tick only while that job is stopped.",
     "runs `sm mini update --minimum X` (updates and restarts the live hz on this machine) and the iOS upload of X (to "
     "TestFlight) once per accepted release; writes what it followed to the store.",
     "sm daemon train", "sm release status",
     "The release itself runs in GitHub Actions (Core's workflow \"Release\", `sm release VERSION`) and needs no\n"
-    "machine of ours. The follower acts only on the Latest release whose acceptance.json says accepted, retries\n"
+    "machine of ours. It runs on the Mac with the role release-test in config/hosts.toml, driver or not (without\n"
+    "such a role: on the driver); elsewhere it says which Mac does. The follower acts only on the Latest release whose acceptance.json says accepted, retries\n"
     "`sm mini update` every tick until LIVE-OK, then the iOS upload up to 3 times (skipped while its command\n"
     "does not exist yet). Exit 0: done or nothing to do. 1: a step failed, the next tick resumes."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
@@ -192,8 +193,12 @@ def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what
             raise Refuse("--run takes one exact version X.Y.Z and no other option", "sm daemon train --help", code=2)
         code, lines = run(train(warn=True, records=True), ["run", run_version], live=True)
         return TrainTick(action="run", version=run_version, exit=code, lines=lines)
-    if not dry_run and not (found := driver.current()).drives:
-        return TrainTick(action="follow", exit=0, lines=[found.refusal("the release follower")])
+    if not dry_run:
+        found = driver.current()
+        if not local and not found.follows_releases:
+            return TrainTick(action="follow", exit=0, lines=[found.follower_refusal()])
+        if local and not found.drives:
+            return TrainTick(action="tick", exit=0, lines=[found.refusal("the local release train")])
     if not local:
         if now:
             raise Refuse("the release runs in CI: cut with `sm release VERSION`; --now belongs to the hidden --local train", "sm release --help", code=2)

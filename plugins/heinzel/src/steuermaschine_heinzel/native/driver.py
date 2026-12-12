@@ -6,6 +6,9 @@ The file (`queue_records_dir`/config/hosts.toml) has a top-level `driver = "NAME
 any other Mac they do nothing and say "driver is NAME". Taking over: edit `driver` in the file, commit and push; every
 Mac's `sm daemon tick` pulls the management checkout, so the change reaches all of them within minutes.
 
+The one exception is the release follower (`sm daemon train`): it updates the live service of the Mac it runs on, so it
+runs on the Mac whose roles name `release-test`, driver or not. Without such a role it runs on the driver.
+
 Without the file, or without `driver` in it, every Mac may drive (as before the file existed).
 """
 
@@ -21,6 +24,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import runtime
 
 HOSTS_FILE = "config/hosts.toml"
+RELEASE_TEST = "release-test"  # the role of the Mac that makes accepted releases live on itself
 
 
 class Driver(Model):
@@ -31,11 +35,23 @@ class Driver(Model):
     hostname: str = ""  # `hostname -s` of this Mac
     file: str = ""  # the hosts file read; "" when there is none
     roles: list[str] = []  # the roles of this Mac's entry
+    release_test: list[str] = []  # the names of the Macs with the role release-test
 
     @property
     def drives(self) -> bool:
         """This Mac may run the writing loops: no driver is named, or it is this Mac."""
         return not self.driver or self.driver == self.this
+
+    @property
+    def follows_releases(self) -> bool:
+        """This Mac runs the release follower: it has the role release-test; without such a Mac, it drives."""
+        return RELEASE_TEST in self.roles if self.release_test else self.drives
+
+    def follower_refusal(self) -> str:
+        if not self.release_test:
+            return self.refusal("the release follower")
+        me = self.this or f"this Mac ({self.hostname})"
+        return f"the release follower runs on {', '.join(self.release_test)} (role {RELEASE_TEST} in {self.file}); not on {me}"
 
     def refusal(self, what: str) -> str:
         me = self.this or f"this Mac ({self.hostname})"
@@ -69,7 +85,8 @@ def read(path: Path | None, hostname: str | None = None) -> Driver:
     hosts = [h for h in data.get("host") or [] if isinstance(h, dict)]
     mine = next((h for h in hosts if short.lower() in (str(h.get("hostname") or "").lower(), str(h.get("host") or "").lower())), {})
     return Driver(driver=str(data.get("driver") or ""), this=str(mine.get("name") or ""), hostname=short, file=str(path),
-                  roles=[str(r) for r in mine.get("roles") or []])
+                  roles=[str(r) for r in mine.get("roles") or []],
+                  release_test=[str(h.get("name") or "") for h in hosts if RELEASE_TEST in (h.get("roles") or [])])
 
 
 def current() -> Driver:
