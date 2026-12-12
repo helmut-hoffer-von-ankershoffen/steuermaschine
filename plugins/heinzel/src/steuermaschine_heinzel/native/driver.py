@@ -1,6 +1,7 @@
 """One driver at a time: `config/hosts.toml` in the management checkout names the Mac whose writing loops run.
 
-The file (`queue_records_dir`/config/hosts.toml) has a top-level `driver = "NAME"` and one `[[host]]` per Mac with
+The file (`queue_records_dir`/config/hosts.toml) has a top-level `driver = "NAME"`, `epoch = N` (+1 on every
+`sm coordinator move`, see fence.py) and one `[[host]]` per Mac with
 `name`, `ssh`, `hostname` (`hostname -s` there; a `host` field works too) and `roles`. Read-only commands run on every Mac; the writing loops
 (`sm daemon queue`, `sm daemon train`, `sm release drive`) run only where `hostname` matches the driver's entry. On
 any other Mac they do nothing and say "driver is NAME". Taking over: edit `driver` in the file, commit and push; every
@@ -19,7 +20,6 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 from steuermaschine.native import runtime
 
@@ -27,10 +27,21 @@ HOSTS_FILE = "config/hosts.toml"
 RELEASE_TEST = "release-test"  # the role of the Mac that makes accepted releases live on itself
 
 
+class Host(Model):
+    """One Mac of the hosts file."""
+
+    name: str
+    ssh: str = ""  # the ssh alias other Macs reach it by; the name when unset
+    roles: list[str] = []
+
+
 class Driver(Model):
     """Who drives, and whether that is this Mac."""
 
     driver: str = ""  # the driver's name; "" when no file or no `driver` names one
+    epoch: int = 0  # +1 on every move; 0 in a record that has none yet
+    hosts: list[Host] = []
+    unreadable: bool = False  # the file is there but cannot be read: a writing job fails closed
     this: str = ""  # this Mac's name in the file; "" when it is not listed
     hostname: str = ""  # `hostname -s` of this Mac
     file: str = ""  # the hosts file read; "" when there is none
@@ -55,8 +66,8 @@ class Driver(Model):
 
     def refusal(self, what: str) -> str:
         me = self.this or f"this Mac ({self.hostname})"
-        return (f"driver is {self.driver}; {me} is not: {what} runs only on the driver. To take over, set driver = \"{self.this or 'NAME'}\" "
-                f"in {self.file}, commit and push")
+        return (f"driver is {self.driver}; {me} is not: {what} runs only on the driver. To take over: sm coordinator move {self.this or 'NAME'} --yes "
+                f"(the record is {self.file} on origin)")
 
 
 def _settings() -> dict[str, Any]:
@@ -73,32 +84,33 @@ def hosts_file(settings: dict[str, Any] | None = None) -> Path | None:
     return Path(str(records)).expanduser() / HOSTS_FILE if records else None
 
 
+def parse(text: str, file: str, hostname: str | None = None) -> Driver:
+    """The record in TEXT and this Mac's entry by its short hostname. Raises ValueError when TEXT is not a record."""
+    short = (hostname or socket.gethostname()).split(".")[0]
+    data = tomllib.loads(text)
+    hosts = [h for h in data.get("host") or [] if isinstance(h, dict)]
+    mine = next((h for h in hosts if short.lower() in (str(h.get("hostname") or "").lower(), str(h.get("host") or "").lower())), {})
+    return Driver(driver=str(data.get("driver") or ""), epoch=int(data.get("epoch") or 0), this=str(mine.get("name") or ""), hostname=short, file=file,
+                  roles=[str(r) for r in mine.get("roles") or []],
+                  hosts=[Host(name=str(h.get("name") or ""), ssh=str(h.get("ssh") or ""), roles=[str(r) for r in h.get("roles") or []]) for h in hosts],
+                  release_test=[str(h.get("name") or "") for h in hosts if RELEASE_TEST in (h.get("roles") or [])])
+
+
 def read(path: Path | None, hostname: str | None = None) -> Driver:
-    """The driver of the hosts file at PATH, and this Mac's entry by its short hostname. An unreadable file names no driver."""
+    """The driver of the hosts file at PATH. An unreadable file names no driver (`unreadable` says a file is there)."""
     short = (hostname or socket.gethostname()).split(".")[0]
     if path is None:
         return Driver(hostname=short)
     try:
-        data = tomllib.loads(path.read_text())
-    except (OSError, ValueError):
+        return parse(path.read_text(), str(path), short)
+    except FileNotFoundError:
         return Driver(hostname=short)
-    hosts = [h for h in data.get("host") or [] if isinstance(h, dict)]
-    mine = next((h for h in hosts if short.lower() in (str(h.get("hostname") or "").lower(), str(h.get("host") or "").lower())), {})
-    return Driver(driver=str(data.get("driver") or ""), this=str(mine.get("name") or ""), hostname=short, file=str(path),
-                  roles=[str(r) for r in mine.get("roles") or []],
-                  release_test=[str(h.get("name") or "") for h in hosts if RELEASE_TEST in (h.get("roles") or [])])
+    except (OSError, ValueError, TypeError):
+        return Driver(hostname=short, unreadable=True)
 
 
 def current() -> Driver:
     return read(hosts_file())
-
-
-def require(what: str) -> Driver:
-    """Refuse (exit 1) unless this Mac drives."""
-    found = current()
-    if not found.drives:
-        raise Refuse(found.refusal(what), "sm daemon tick (read-only commands work on every Mac)", code=1)
-    return found
 
 
 class ThisHost(Model):

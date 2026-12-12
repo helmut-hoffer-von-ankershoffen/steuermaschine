@@ -153,6 +153,11 @@ def run(argv, *args, **kwargs) -> subprocess.CompletedProcess:
         commands = runtime().providers.commands
     except RuntimeError:
         commands = None
+    refusal = getattr(commands, "refusal", None)  # a fenced job (fence.Guard): asked here too, for the plain calls below
+    if refusal and (why := refusal([str(a) for a in argv])):
+        if kwargs.get("check"):
+            raise subprocess.CalledProcessError(1, argv, "", why)
+        return subprocess.CompletedProcess(argv, 1, "" if text else b"", why if text else why.encode())
     if commands is None or not simple:
         return subprocess.run(argv, *args, **kwargs)
     if kwargs.get("errors") or kwargs.get("encoding"):
@@ -160,7 +165,7 @@ def run(argv, *args, **kwargs) -> subprocess.CompletedProcess:
         # strictly and would raise on a stray byte AFTER the command ran; a scripted runner returns text already.
         from steuermaschine.defaults import Subprocess
 
-        if isinstance(commands, Subprocess):
+        if isinstance(getattr(commands, "inner", commands), Subprocess):
             return subprocess.run(argv, *args, **kwargs)
     argv = [str(a) for a in argv]
     timeout = kwargs.get("timeout")

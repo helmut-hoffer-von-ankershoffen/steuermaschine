@@ -27,7 +27,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import call, native, runtime
 
 from .. import state as statedir
-from . import mini
+from . import driver, fence, mini
 from .go import world
 from .release_lib.binding import core_repo
 from .release_lib.ios_acceptance import accepted_latest
@@ -274,12 +274,16 @@ def follow(dry_run: bool, ios: bool = True) -> Follow:
         return Follow(version=version, live=bool(state.get("live")), ios=str(upload.get("ios", "")), lines=[f"dry-run: would follow v{version}: {', '.join(todo)}"])
     lines: list[str] = []
     if not state.get("live"):
+        here = driver.current()
+        if not here.release_test and not (may := fence.verdict("the release follower")).allowed:  # no release-test Mac: the driver follows
+            return Follow(version=version, lines=[may.message])
         proof = mini.update(world(), version)
         lines += proof.render()
         state["live"] = proof.exit_code == 0
         store.save(FOLLOW_KIND, FOLLOW_KEY, state)
         if not state["live"]:
             return Follow(version=version, exit=1, lines=[*lines, f"follow: v{version} is not live yet; the next tick tries again"])
+    ios = ios and fence.verdict("the iOS upload").allowed  # asked right before the upload: it is the driver's
     if not ios:
         return Follow(version=version, live=True, ios=str(upload.get("ios", "")), lines=[*lines, f"follow: v{version} is live here; the iOS upload is the driver's"])
     cmd = next((c for c in runtime().commands() if getattr(c, "path", "") == IOS), None)

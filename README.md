@@ -99,8 +99,12 @@ queue_records_dir = "~/Code/heinzel-management"
 
 `config/hosts.toml` in that checkout has `driver = "NAME"` and one `[[host]]` (`name`, `hostname` as `hostname -s` prints it, `ssh`,
 `roles`) per Mac. Only the driver runs the writing loops (queue, releases); `sm release drive` on any other Mac refuses with
-"driver is NAME". Taking over: edit the `driver` line, commit and push. Commands that build or ship need `core_repo_dir`
-(a Core checkout) and say so.
+"driver is NAME". Commands that build or ship need `core_repo_dir` (a Core checkout) and say so.
+
+Taking over: `sm coordinator move NAME` (preview), then with `--yes`. It checks the target, commits and pushes `driver` and
+`epoch` + 1, hands the driver's state over and moves the launchd jobs (settings `coordinator_jobs`, `coordinator_checks`). A
+writing job fetches the record from origin before each write and refuses unless this Mac drives at the epoch the job started
+with, so a Mac that is offline or was moved away from cannot act. `sm coordinator status --fence` gives a script the same answer.
 
 ## Write a plugin
 
