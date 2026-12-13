@@ -533,7 +533,7 @@ def tick(q: Any) -> None:
     """Every queued entry once, then the auto-revert of a red Core main. A failure of one never stops the others."""
     from . import batch_queue
 
-    batch_queue.tick(q)  # settle the open batch, form the next: its members are armed only as the batch
+    batch_queue.batch_tick(q)  # settle the open batch, form the next: its members are armed only as the batch
     items = q.load()["items"]
     for item in [i for i in items if i["status"] == "queued"]:
         if batch_queue.held_by_batch(item, items):
@@ -556,7 +556,7 @@ def tick(q: Any) -> None:
         except Exception as error:  # noqa: BLE001 - the alarm is extra; it never stops the arms
             q.log(f"{item['key']}: green-wait alarm failed: {error!r}")
     try:
-        batch_queue.settle(q)  # a batch that merged in this tick: its members merged, stamped and closed now
+        batch_queue.settle_batch(q)  # a batch that merged in this tick: its members merged, stamped and closed now
     except Exception as error:  # noqa: BLE001 - the next tick settles it again
         q.log(f"batch settle failed: {error!r}")
     from . import auto_revert
