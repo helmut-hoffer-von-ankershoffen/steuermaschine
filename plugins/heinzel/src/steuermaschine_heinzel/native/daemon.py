@@ -96,6 +96,8 @@ def daemon_tick() -> DaemonTick:
         out.lines.append(f"pull {records}: {out.pull}")
     found = driver.current()
     out.driver, out.drives = found.driver, found.drives
+    if "backfill" in (s.get("daemon_loops") or []) and found.drives:  # idle VMs: the driver, whichever Mac follows releases
+        _backfill(out)
     if not found.follows_releases:  # the follower is the only loop
         out.lines.append(found.follower_refusal())
         return out
@@ -103,14 +105,7 @@ def daemon_tick() -> DaemonTick:
         if loop not in LOOPS:
             out.lines.append(f"loop {loop}: unknown (known: {', '.join(LOOPS)})")
             continue
-        if loop == "backfill":  # idle VMs: the driver only, as the merge queue
-            if not found.drives:
-                continue
-            from . import backfill
-
-            result = call(cast(Any, backfill.ci_backfill).__sm_native__, apply=True)
-            out.loops[loop] = 0
-            out.lines += [f"loop {loop}: exit 0", *(f"  {line}" for line in result.render())]
+        if loop == "backfill":  # ran above, on the driver
             continue
         from . import train
 
@@ -118,6 +113,20 @@ def daemon_tick() -> DaemonTick:
         out.loops[loop] = int(getattr(result, "exit", 0))
         out.lines += [f"loop {loop}: exit {out.loops[loop]}", *(f"  {line}" for line in result.render())]
     return out
+
+
+def _backfill(out: DaemonTick) -> None:
+    """`sm ci backfill --apply`; an error is the loop's exit 1 and a line, never the end of the tick."""
+    from . import backfill
+
+    try:
+        result = call(cast(Any, backfill.ci_backfill).__sm_native__, apply=True)
+    except Exception as error:  # the other loops of this tick still run
+        out.loops["backfill"] = 1
+        out.lines.append(f"loop backfill: exit 1: {error!r}"[:300])
+        return
+    out.loops["backfill"] = 0
+    out.lines += ["loop backfill: exit 0", *(f"  {line}" for line in result.render())]
 
 
 def plist(label: str, program: list[str], interval: int, log: Path) -> bytes:

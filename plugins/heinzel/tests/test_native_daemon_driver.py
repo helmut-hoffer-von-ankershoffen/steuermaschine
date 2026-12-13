@@ -185,6 +185,24 @@ def test_the_backfill_loop_runs_with_apply_on_the_driver_only(rt, gh, hosts, mon
     assert on["loops"] == {"backfill": 0} and seen == [{"apply": True}] and "  hold: x" in on["lines"]
 
 
+def test_the_driver_runs_the_backfill_while_another_mac_follows_releases_and_an_error_ends_no_tick(rt, gh, hosts, monkeypatch):
+    from steuermaschine_heinzel.native import train
+
+    hosts.write_text(HOSTS + '\n[[host]]\nname = "build-c"\nssh = "build-c.example"\nhostname = "Build-C"\nroles = ["release-test"]\n')
+    monkeypatch.setattr(socket, "gethostname", lambda: "Build-A.local")
+    rt.settings.of("heinzel")["daemon_loops"] = ["backfill", "train"]
+    gh.on("pull --ff-only", "")
+
+    def broken(fn, **kw):
+        if kw.get("apply"):
+            raise RuntimeError("boom")
+        return train.TrainTick(action="follow", exit=0, lines=["nothing to do"])
+
+    monkeypatch.setattr(daemon, "call", broken)
+    doc = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)
+    assert doc["loops"] == {"backfill": 1} and any(line.startswith("loop backfill: exit 1: RuntimeError('boom')") for line in doc["lines"])
+
+
 def test_install_loads_the_agent_and_says_when_launchd_refuses(rt, gh, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     gh.on("bootout gui", Result(3, "", "no such process")).on("bootstrap gui", Result(0, "", ""), Result(5, "", "Bootstrap failed"))
