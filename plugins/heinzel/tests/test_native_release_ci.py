@@ -2,6 +2,7 @@
 train` only follows an accepted release on the Mini. GitHub is `FakeGh`; nothing is started, nothing sleeps."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,9 @@ from steuermaschine.github.testing import FakeGh
 from steuermaschine.plugins import stack_of
 from steuermaschine.protocols import Result
 from steuermaschine.testing import fake_providers, invoke
+from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native import release_ci as area
+from steuermaschine_heinzel.native import release_stages
 from steuermaschine_heinzel.native import train as train_area
 from steuermaschine_heinzel.plugin import plugin
 
@@ -162,7 +165,10 @@ def test_status_shows_the_running_chain_and_its_open_jobs(rt, gh):
 
 # ----------------------------------------------------------------------------- the follower
 class Proof:
+    version, acceptance_run = "", None
+
     def __init__(self, live):
+        self.live = live
         self.exit_code = 0 if live else 1
 
     def render(self):
@@ -184,6 +190,21 @@ def test_the_tick_follows_an_accepted_release_once(rt, gh, monkeypatch):
     assert "LIVE-OK 0.9.54" in tick.lines and any("does not exist yet" in line for line in tick.lines)
     _, again = doc(rt, train_area.TrainTick, "daemon", "train")
     assert updates == ["0.9.54"] and any("does not exist yet" in line for line in again.lines)  # live once; iOS looked for again
+
+
+def test_the_tick_stamps_live_ok_and_closes_the_release_window(rt, gh, tmp_path, monkeypatch):
+    accepted(gh)
+    gh.on("release view v0.9.54", {"tagName": "v0.9.54", "isDraft": False, "isPrerelease": False})
+    gh.on("release download v0.9.54", json.dumps({"schema": 1, "project": "heinzel", "version": "0.9.54", "accepted": True, "acceptance_run": 7}))
+    monkeypatch.setattr(area, "IOS", "release ios-absent")
+    proof = area.mini.MiniVerify(target_kind="minimum", live=True, version="0.9.54", acceptance_run=7)
+    monkeypatch.setattr(area.mini, "update", lambda w, version: proof)
+    window = release_stages.window_path(tmp_path)
+    assert release_stages.open_window("0.9.54", time.time() - 60, tmp_path)
+    out, tick = doc(rt, train_area.TrainTick, "daemon", "train")
+    assert out.exit_code == 0 and not window.exists()
+    assert any("recorded LIVE-OK" in line for line in tick.lines)
+    assert release_stages.read_record(statedir.path(""), "0.9.54")["live_at"]
 
 
 def test_the_tick_retries_until_live(rt, gh, monkeypatch):
