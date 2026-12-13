@@ -73,7 +73,7 @@ def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
     DOCS_PARENT the one parent of a docs-only commit ('' when it is not one or cannot be read)."""
     if not isinstance(tip, str) or len(tip) != 40:
         return TipVerdict(UNKNOWN, "main's tip cannot be read")
-    sha, hops = tip, []
+    sha, hops = tip, list[str]()
     for _ in range(DOCS_HOPS + 1):
         skipped = False
         here = sorted((r for r in runs if r.get("headSha") == sha and r.get("status") == "completed"),
@@ -147,7 +147,8 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
 
     def jobs_of(row: dict[str, Any]) -> list[dict[str, Any]] | None:
         attempt = row.get("attempt")
-        return q.attempt_jobs(row["databaseId"], attempt if type(attempt) is int and attempt > 0 else 1)
+        jobs: list[dict[str, Any]] | None = q.attempt_jobs(row["databaseId"], attempt if type(attempt) is int and attempt > 0 else 1)
+        return jobs
 
     def policy_of(sha: str) -> Any:
         return q.core_facts.safe(sha)

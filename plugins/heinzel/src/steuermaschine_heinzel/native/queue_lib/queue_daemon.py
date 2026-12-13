@@ -89,7 +89,7 @@ from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
 from . import held_main  # noqa: E402
 from . import main_red, overrides  # noqa: E402
-from . import main_tip  # noqa: E402
+from . import branch_update, main_tip  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -176,7 +176,8 @@ def load() -> dict:
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
             **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
             **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
-            **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {})}
+            **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {}),
+            **({branch_update.KEY: data[branch_update.KEY]} if data.get(branch_update.KEY) else {})}  # the one update in flight
 
 
 def save(data: dict) -> None:

@@ -36,7 +36,7 @@ release/* PR is open and main is red, a PR that fixes main (the same set the red
 Every other PR stays held.
 
 A queued PR (or one the merge rule took out) whose checks are all green and that is still not merged after
-GREEN_WAIT_SECONDS raises an ALERT `queue-green:KEY` naming what holds it and the command that clears it; it clears when
+GREEN_WAIT_SECONDS (UNARMED_WAIT_SECONDS when it is not armed: bead giiuw) raises an ALERT `queue-green:KEY` naming what holds it and the command that clears it; it clears when
 the PR merges or closes, or its checks run again or turn red.
 """
 
@@ -51,10 +51,11 @@ from typing import Any
 from steuermaschine.engine import Refuse
 
 from ..release_lib import exact_queue
-from . import held_main, hzlib, main_plan, main_red
+from . import branch_update, held_main, hzlib, main_plan, main_red
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
+UNARMED_WAIT_SECONDS = 10 * 60  # bead giiuw: green and NOT armed is a stall of the queue itself, said sooner
 GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
 PRE_CANDIDATE_KEYS = {"version", "freeze_token", "finished", "hold_events", "merge_route"}
 PLUGIN_KEY = re.compile(r"plugin-heinzel-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+\.[0-9]+\.[0-9]+")
@@ -176,6 +177,8 @@ def clearing_command(q: Any, item: dict[str, Any]) -> str:
                 "(a reviewed full-PR record is the maintainer's decision)")
     if "changed protected paths" in detail:
         return f'{authorize_command(item)} (an operator decision: read the protected diff first)'
+    if "diverged from main" in detail:
+        return branch_update.command(item) + ("" if "runs" in detail or "waits" in detail else " (then review the updated head and queue it again)")
     if "against main" in detail:
         word = next((w for w, r in hzlib.queue_repos().items() if w and w != "core" and r.lower() == item["repo"].lower()), "")
         return f"sm pr update {number}" + (f" --repo {word}" if word and item["repo"].lower() != hzlib.CORE.lower() else "") + " (it queues the new head again)"
@@ -220,10 +223,13 @@ def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: 
         q.edge.raise_alarm(key, "ALERT", f"queued PR {item['key']} has green checks and is refused: {detail}; clear it: {clearing_command(q, row)}")
         return
     minutes = int((now - since) / 60)
-    if now - since <= GREEN_WAIT_SECONDS:
+    armed = bool(info.get("autoMergeRequest"))
+    if now - since <= (GREEN_WAIT_SECONDS if armed else UNARMED_WAIT_SECONDS):
         return
     holder = f" [{q.freeze_holder()}]" if detail == HELD else ""
-    text = f"queued PR {item['key']} has green checks and is not merged after {minutes} min: {detail}{holder}; clear it: {clearing_command(q, row)}"
+    state = "" if armed else " (not armed)"
+    text = (f"queued PR {item['key']} has green checks and is not merged after {minutes} min{state}: {detail}{holder}; "
+            f"clear it: {clearing_command(q, row)}")
     q.edge.raise_alarm(key, "ALERT", text)
 
 
@@ -362,6 +368,10 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
     if info["state"] != "OPEN":
         q.stuck_or_merged(item, "needs work", f"the PR is {str(info['state']).lower()}")
         return
+    if info.get("headRefOid") != pinned and branch_update.updating(q, item):
+        if item.get("detail") != (detail := f"not armed: the queue's `{branch_update.command(item)}` pushed a new head; it queues it again"):
+            q.update(item["key"], detail=detail)
+        return  # the head moves on purpose: the update queues the new head with the flags (pr_update.requeue)
     if info.get("headRefOid") != pinned:
         if info.get("autoMergeRequest"):
             disarm(item["repo"], item["pr"])
@@ -397,6 +407,8 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         if armed:
             disarm(item["repo"], item["pr"])
         return
+    if verdict == "ready":
+        branch_update.settle(q, item)  # its checks settled: an update of it no longer counts as in flight
     if verdict != "ready" and not armed:
         if item.get("detail") != "not armed: checks not settled":
             q.update(item["key"], detail="not armed: checks not settled")
@@ -414,6 +426,12 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         q.stuck_or_merged(item, "needs work", "completed main observation changed or unavailable; reassessment and requeue required")
         return
     reason, wait = merge_rule(q, item, pinned)
+    if reason and not wait and branch_update.diverged(reason):  # never out of the queue for that: updated, flags kept
+        if armed and not disarm(item["repo"], item["pr"]):
+            q.log(f"{item['key']}: {reason}, and auto-merge could not be switched off; the next tick tries again")
+            return
+        branch_update.keep(q, item, reason)
+        return
     if reason and not (armed and wait):  # an armed PR whose checks are pending or unreadable keeps its arm: GitHub waits for the checks itself
         if armed and not disarm(item["repo"], item["pr"]):
             q.log(f"{item['key']}: {reason}, and auto-merge could not be switched off; the next tick tries again")
