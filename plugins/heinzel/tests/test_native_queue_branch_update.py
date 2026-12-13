@@ -33,7 +33,7 @@ def spawned(monkeypatch, alarms):
 
 
 @pytest.fixture
-def alarms(monkeypatch):  # noqa: F811
+def alarms(monkeypatch):
     raised = []
     monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
     monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": True)

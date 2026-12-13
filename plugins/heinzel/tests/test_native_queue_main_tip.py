@@ -4,6 +4,7 @@ Core's queue sat stuck 1h20: run 44997407130 at 791bc5ea (2026-11-22) was pinned
 49129098266 at 811d61bb, a docs-only push run that skipped every product cell, was "not a full pass". Its parent
 26ba3fa2 had run every cell green (run 49123245946)."""
 
+import itertools
 from types import SimpleNamespace
 
 import policy_kit as kit
@@ -225,7 +226,7 @@ def test_more_docs_only_commits_than_the_hop_limit_are_no_evidence():
     jobs = {100 + i: skipped_run_jobs(100 + i, sha) for i, sha in enumerate(shas)}
     last = shas[-1]
     jobs[100 + len(shas) - 1] = full_run_jobs(100 + len(shas) - 1, last)
-    parents = dict(zip(shas, shas[1:]))
+    parents = dict(itertools.pairwise(shas))
     split = [{**j, "conclusion": "skipped"} if j["name"] == "Dispatch the coalesced macOS main run" else j for j in jobs[100 + len(shas) - 1]]
     jobs[100 + len(shas) - 1] = [*split, *(job(c, "success", 100 + len(shas) - 1, last) for c in MACOS)]  # a full run with its own macOS cells
     found = main_tip.judge(shas[0], runs, [], lambda r: jobs.get(r["databaseId"]), lambda sha: kit.policy(commit=sha),

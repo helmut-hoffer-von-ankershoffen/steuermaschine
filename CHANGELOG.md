@@ -9,11 +9,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
-- The merge queue judges Core's main by the newest completed CI run on main's current tip that ran the required cells
-  (a docs-only tip is judged by its parent). A failure on an older commit no longer pins the queue, a run that skipped
-  every cell is no evidence, and no evidence on the tip counts as red.
+- The merge queue judges Core's main by main's current tip: green only when every required cell, Linux and the macOS
+  lane, has a completed green run there (a docs-only tip is judged by its parent). A failure on an older commit no
+  longer pins the queue, a run that skipped every cell is no evidence, and no evidence on the tip counts as red.
 - A queued PR that diverged from main stays queued with its flags: the queue runs `sm pr update N` for it, one update
-  at a time. Before, it fell out of the queue (needs work) and waited for someone to queue it again.
+  at a time, only on a green tip with no Core PR armed, once per head and at most twice an hour; a failed update raises
+  an ALERT instead of a retry. Before, the PR fell out of the queue and waited for someone to queue it again.
 - A green queued PR that the queue does not arm raises an ALERT after 10 minutes (was 15), with the reason and the
   command that clears it.
 
