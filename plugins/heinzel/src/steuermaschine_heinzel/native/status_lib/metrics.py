@@ -1,0 +1,248 @@
+"""`sm status --metrics`: is development accelerating? Five numbers, each with its value, its 7-day reference and its target.
+
+1. request to RC published: median of the last 10 releases of the core repository, with the stages of the release pull
+   request (opened -> green -> merged -> release published). The bead's creation and the PyPI and TestFlight uploads are
+   not measured yet, so the clock starts at the release pull request's opening and ends at the GitHub release.
+2. pull request open to merge, median of the merges of the last 24 hours.
+3. green to merged: the CI aggregate check's completion to `mergedAt`, median of the last 24 hours.
+4. CI runs per merged pull request: the CI workflow's check suites on the merged head, mean of the last 24 hours.
+5. merged pull requests and core releases per 24 hours.
+
+Built only from what sm reads already: one search of the pull requests merged in 7 days (the same search `--stats`
+runs, with the check completion times and check suites added to its document) and the published releases of
+`--activity` (cached and shared with it). The answer is kept for status_metrics_cache_seconds. This module is pure: the
+reads are in `status.py`.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+from collections.abc import Callable
+from typing import Any
+
+from steuermaschine.models import Model
+
+from . import activity, goals, prstats
+from .goals import Goal
+
+DAY, WEEK = 86400, 7 * 86400
+LAST_RELEASES = 10
+CI_WORKFLOW = "CI"
+FLAT = 0.05  # a change below 5 % is "flat"
+NOT_MEASURED = ["request (ticket creation) to the release PR", "PyPI upload", "TestFlight upload"]
+
+# targets (the owner's, 13 Dec 2026): minutes, minutes, minutes, runs, per day, per day
+TARGETS = {"lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0, "rcs_per_day": 8.0}
+
+CONTEXTS = """commits(last: 1) { nodes { commit { oid checkSuites(first: 30) { nodes { workflowRun { workflow { name } } } }
+  statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion completedAt } } } } } } }"""
+DOC = (f"query($q: String!, $after: String) {{ search(query: $q, type: ISSUE, first: {prstats.PAGE}, after: $after) {{ pageInfo {{ hasNextPage endCursor }} "
+       f"nodes {{ ... on PullRequest {{ number title createdAt mergedAt repository {{ nameWithOwner }} {CONTEXTS} }} }} }} }}")
+
+
+class Stage(Model):
+    name: str
+    minutes: float | None = None  # median over the measured releases
+
+
+class Metric(Model):
+    key: str
+    label: str  # 1 ... 5, and 5b
+    title: str
+    unit: str  # min | runs | per day
+    better: str  # lower | higher
+    value: float | None = None  # None: not computable (n == 0)
+    week: float | None = None  # the same over 7 days (metric 1: the releases published in 7 days); the reference of the trend
+    target: float
+    n: int = 0  # samples behind value
+    met: bool | None = None
+    trend: str = "unknown"  # better | worse | flat | unknown: value against week
+    stages: list[Stage] = []
+    not_measured: list[str] = []
+    note: str = ""
+
+    def line(self) -> str:
+        shown = "-" if self.value is None else f"{self.value:.1f}"
+        week = "-" if self.week is None else f"{self.week:.1f}"
+        sign = "<=" if self.better == "lower" else ">="
+        mark = {True: "MET", False: "not met", None: "?"}[self.met]
+        return f"{self.title}: {shown} {self.unit} (n={self.n})  7d {week}  trend {self.trend}  target {sign} {self.target:g}  {mark}"
+
+
+class Lead(Model):
+    tag: str
+    pr: int
+    published_at: str
+    total_minutes: float | None = None
+    stages: list[Stage] = []
+
+
+class Metrics(Model):
+    due: str = f"due {goals.DUE} Europe/Berlin"
+    goals: list[Goal] = []  # G1 and G2, G3: the objectives, with their samples
+    metrics: list[Metric] = []
+    releases: list[Lead] = []  # the releases behind metric 1, newest first
+    read_at: str = ""
+    merged_7d: int = 0
+    unknown: list[str] = []
+
+    def render(self) -> list[str]:
+        out = [f"GOALS  {self.due}"]
+        for g in self.goals:
+            out.append(g.line())
+            out += [f"     {n}" for n in g.notes]
+            out += [f"     {'-' if s.minutes is None else f'{s.minutes:.1f}':>7} {'%' if g.key == 'g3' else 'min'}  {s.start[:16] or '-':<16} -> {s.end[:16] or '-':<16}  {s.id}"
+                    + (f"  ({s.note})" if s.note else "") if g.key != "g3" else
+                    f"     {'-' if s.value is None else f'{s.value:.0f}':>6} %    {s.start[:16] or '-':<16} -> {s.end[:16] or '-':<16}  {s.id}  ({s.note})" for s in g.samples]
+            if g.key == "g3":
+                for u in g.window_24h:
+                    pct = "-" if u.utilization is None else f"{u.utilization:.0f}"
+                    out.append(f"     {u.host:<10} 24 h: {pct}% of {u.up_minutes:.0f} VM-min up, idle {u.idle_core_minutes:.0f} core-min")
+        out.append("METRICS")
+        for m in self.metrics:
+            out.append(f"{m.label}. {m.line()}")
+            if m.stages:
+                out.append("     stages (median min): " + ", ".join(f"{s.name} {'-' if s.minutes is None else f'{s.minutes:.1f}'}" for s in m.stages))
+            if m.not_measured:
+                out.append("     not measured yet: " + "; ".join(m.not_measured))
+            if m.note:
+                out.append(f"     {m.note}")
+        return out + [f"UNKNOWN  {u}" for u in self.unknown]
+
+
+def minutes(seconds: float | None) -> float | None:
+    return None if seconds is None else seconds / 60
+
+
+def median(values: list[float]) -> float | None:
+    return statistics.median(values) if values else None
+
+
+def head(node: dict[str, Any]) -> dict[str, Any]:
+    return (((node.get("commits") or {}).get("nodes") or [{}])[0] or {}).get("commit") or {}
+
+
+def green_at(node: dict[str, Any], gate: str) -> float | None:
+    """When the head's CI aggregate check completed successfully (the latest, when the name occurs twice)."""
+    rollup = ((head(node).get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or []
+    stamps = [prstats.epoch(str(c.get("completedAt") or "")) for c in rollup
+              if c.get("__typename") == "CheckRun" and c.get("name") == gate and str(c.get("conclusion") or "").upper() == "SUCCESS"]
+    return max((s for s in stamps if s is not None), default=None)
+
+
+def ci_runs(node: dict[str, Any]) -> int | None:
+    """The CI workflow's check suites on the merged head: one per run, a rerun that opens a new suite counts again. None: no CI suite seen."""
+    suites = (head(node).get("checkSuites") or {}).get("nodes") or []
+    count = sum(1 for s in suites if (((s or {}).get("workflowRun") or {}).get("workflow") or {}).get("name") == CI_WORKFLOW)
+    return count or None
+
+
+def trend(value: float | None, week: float | None, better: str) -> str:
+    if value is None or week is None or week == 0:
+        return "unknown"
+    change = (value - week) / week
+    if abs(change) <= FLAT:
+        return "flat"
+    return "better" if (change < 0) == (better == "lower") else "worse"
+
+
+def met(value: float | None, target: float, better: str) -> bool | None:
+    return None if value is None else (value <= target if better == "lower" else value >= target)
+
+
+LABELS = {"lead": "1", "release_lead": "1b", "open_to_merge": "2", "green_to_merged": "3", "ci_runs": "4", "merged_per_day": "5", "rcs_per_day": "5b"}
+
+
+def make(key: str, title: str, unit: str, better: str, value: float | None, week: float | None, n: int, **more: Any) -> Metric:
+    target = TARGETS[key]
+    return Metric(key=key, label=LABELS[key], title=title, unit=unit, better=better, value=value, week=week, target=target, n=n, met=met(value, target, better),
+                  trend=trend(value, week, better), **more)
+
+
+def version_of(tag: str) -> str:
+    return tag.removeprefix("v")
+
+
+def release_pr(nodes: list[dict[str, Any]], tag: str) -> dict[str, Any] | None:
+    """The merged release pull request of TAG: its title names the version (`chore(release): v0.9.89`)."""
+    pattern = re.compile(rf"release.*\bv?{re.escape(version_of(tag))}(?![\d.])", re.IGNORECASE)
+    return next((n for n in nodes if pattern.search(str(n.get("title") or ""))), None)
+
+
+def leads(core: list[dict[str, Any]], releases: list[activity.Release], gate: str) -> list[Lead]:
+    """The last LAST_RELEASES releases of the core repository (newest first) that have a merged release pull request in the nodes."""
+    found: list[Lead] = []
+    for rel in releases[:LAST_RELEASES]:
+        node = release_pr(core, rel.tag)
+        published = prstats.epoch(rel.published_at)
+        opened, merged = (prstats.epoch(str(node.get(k) or "")) for k in ("createdAt", "mergedAt")) if node else (None, None)
+        if node is None or published is None or opened is None or merged is None:
+            continue
+        ok = green_at(node, gate)
+        stages = [Stage(name="CI", minutes=minutes(ok - opened) if ok is not None else None),
+                  Stage(name="wait for merge", minutes=minutes(merged - ok) if ok is not None else None),
+                  Stage(name="merge to published", minutes=minutes(published - merged))]
+        found.append(Lead(tag=rel.tag, pr=int(node["number"]), published_at=rel.published_at, total_minutes=minutes(published - opened), stages=stages))
+    return found
+
+
+def no_testflight(version: str) -> str:
+    return ""
+
+
+def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_repo: str, now: float, unknown: list[str] | None = None, *, gate: str,
+          plugins_repo: str = "", runners: dict[str, Any] | None = None, cores: int = 4, store: dict[str, dict[str, dict[str, Any]]] | None = None,
+          pypi: Callable[[str, str], str] = goals.pypi_upload, testflight: Callable[[str], str] = no_testflight) -> Metrics:
+    """The five metrics. NODES: pull requests merged in the last 7 days (this module's search document); RELEASES: published
+    releases of every repository (the core repository's are used); CORE_REPO, PLUGINS_REPO: OWNER/NAME; GATE: the name of the CI aggregate
+    check; RUNNERS: the `sm status --runners` answer as data (None: unread); STORE: the kept goal samples (changed in place);
+    PYPI(name, version) and TESTFLIGHT(version) give an upload time or ""."""
+    merged = [(n, at, began) for n in nodes
+              if (at := prstats.epoch(str(n.get("mergedAt") or ""))) is not None and at >= now - WEEK and (began := prstats.epoch(str(n.get("createdAt") or ""))) is not None]
+    day = [m for m in merged if m[1] >= now - DAY]
+
+    def spans(rows: list[tuple[dict[str, Any], float, float]]) -> list[float]:
+        return [(at - began) / 60 for _, at, began in rows]
+
+    def waits(rows: list[tuple[dict[str, Any], float, float]]) -> list[float]:
+        return [(at - g) / 60 for n, at, _ in rows if (g := green_at(n, gate)) is not None and g <= at]
+
+    def runs(rows: list[tuple[dict[str, Any], float, float]]) -> list[float]:
+        return [float(r) for n, _, _ in rows if (r := ci_runs(n)) is not None]
+
+    def mean(values: list[float]) -> float | None:
+        return statistics.fmean(values) if values else None
+
+    def released(rows: list[tuple[dict[str, Any], float, float]]) -> list[float]:
+        times = sorted(t for r in mine if (t := prstats.epoch(r.published_at)) is not None)
+        return [(next(t for t in times if t >= at) - at) / 60 for n, at, _ in rows if str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == core_repo.lower()
+                and any(t >= at for t in times)]
+
+    core = [n for n in nodes if str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == core_repo.lower()]
+    mine = [r for r in releases if r.repo.lower() == core_repo.lower()]
+    found = leads(core, mine, gate)
+    totals = [lead.total_minutes for lead in found if lead.total_minutes is not None]
+    recent = [lead.total_minutes for lead in found if lead.total_minutes is not None and (prstats.epoch(lead.published_at) or 0) >= now - WEEK]
+    stage_names = [s.name for s in found[0].stages] if found else []
+    stages = [Stage(name=name, minutes=median([s.minutes for lead in found for s in lead.stages if s.name == name and s.minutes is not None])) for name in stage_names]
+    note = (f"{len(found)} of the last {min(len(mine), LAST_RELEASES)} releases have a release pull request in the 7-day search; clock: release PR opened to GitHub release published"
+            if mine else "no published release of the core repository in the answer")
+    rcs_day = sum(1 for r in mine if (at := prstats.epoch(r.published_at)) is not None and at >= now - DAY)
+    rcs_week = sum(1 for r in mine if (at := prstats.epoch(r.published_at)) is not None and at >= now - WEEK)
+    out = [make("lead", "request to RC published (median of last 10)", "min", "lower", median(totals), median(recent), len(totals),
+                stages=stages, not_measured=NOT_MEASURED, note=note),
+           make("release_lead", "merge to stable release (24 h median)", "min", "lower", median(released(day)), median(released(merged)), len(released(day)),
+                note="a core pull request's merge to the next published core release; pull requests not yet in a release are left out"),
+           make("open_to_merge", "PR open to merge (24 h median)", "min", "lower", median(spans(day)), median(spans(merged)), len(day)),
+           make("green_to_merged", "green to merged (24 h median)", "min", "lower", median(waits(day)), median(waits(merged)), len(waits(day))),
+           make("ci_runs", "CI runs per merged PR (24 h mean)", "runs", "lower", mean(runs(day)), mean(runs(merged)), len(runs(day)),
+                note="counts the CI check suites of the merged head; a rerun inside one suite is not visible to the GraphQL read, so this is a lower bound"),
+           make("merged_per_day", "merged PRs per 24 h", "per day", "higher", float(len(day)), len(merged) / 7, len(day)),
+           make("rcs_per_day", "RCs (core releases) per 24 h", "per day", "higher", float(rcs_day), rcs_week / 7, rcs_day)]
+    store = store if store is not None else {"g1": {}, "g2": {}}
+    plugins = [n for n in nodes if plugins_repo and str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == plugins_repo.lower()]
+    header = [goals.g1(core, mine, store.setdefault("g1", {}), pypi, testflight, release_pr, LAST_RELEASES, now),
+              goals.g2(plugins, store.setdefault("g2", {}), pypi, now),
+              goals.g3(runners, now, cores, store.setdefault("g3", {}))]
+    return Metrics(goals=header, metrics=out, releases=found, read_at=activity.utc(now), merged_7d=len(merged), unknown=unknown or [])

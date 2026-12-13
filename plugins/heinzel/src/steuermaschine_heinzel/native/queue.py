@@ -232,6 +232,25 @@ PIN_WAIVER_SECONDS = 3600
 """An older answer of the tick about the pinned failure is not trusted: the pin is reported as holding."""
 
 
+LATER_PASS_SECONDS = 300
+_later_pass: dict[str, tuple[float, bool]] = {}
+
+
+def later_pass(module: Any, run: object) -> bool:
+    """Whether a later full main pass on a descendant lets merges through despite the pinned failure: the answer `sm queue why`
+    prints (`later_main_gap`), asked at most once in LATER_PASS_SECONDS, so a listing is not a GitHub read per call. Unreadable: no."""
+    key = str(run)
+    at, known = _later_pass.get(key, (0.0, False))
+    if clock() - at < LATER_PASS_SECONDS:
+        return known
+    try:
+        known = not module.later_main_gap()
+    except Exception:  # unreadable main or an old module: the pin stays reported as holding
+        known = False
+    _later_pass[key] = (clock(), known)
+    return known
+
+
 def blockers(module: Any, data: dict[str, Any]) -> list[str]:
     """What holds every merge now: a queue hold, a merge freeze, a pinned red main, the last tick's queue-level wait."""
     found = []
@@ -242,7 +261,8 @@ def blockers(module: Any, data: dict[str, Any]) -> list[str]:
         found.append(f"merge freeze ({scope})")
     waived = data.get("pin_hold") or {}  # the tick's answer: a later green pass lets merges through despite the pin
     fresh = waived.get("holds") is False and clock() - waived.get("at", 0) < PIN_WAIVER_SECONDS
-    if (run := (data.get("main_failure") or {}).get("databaseId")) and not (fresh and waived.get("run") == run):
+    run = (data.get("main_failure") or {}).get("databaseId")
+    if run and not (fresh and waived.get("run") == run) and not later_pass(module, run):
         found.append(f"main red: pinned failure run {run}")
     if data.get("blocked"):
         found.append(str(data["blocked"]))

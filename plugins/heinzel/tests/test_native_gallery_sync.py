@@ -27,11 +27,13 @@ def git(repo, *args):
 class Commands:
     """Real git; the frozen freshness check answers from `answers` (one JSON report per call, the last one repeats)."""
 
-    def __init__(self, answers):
-        self.answers, self.calls = list(answers), []
+    def __init__(self, answers, docker=0):
+        self.answers, self.calls, self.docker = list(answers), [], docker
 
     def run(self, argv, cwd=None, timeout=None, env=None):
         self.calls.append(list(argv))
+        if argv[:2] == ["docker", "info"]:
+            return Result(self.docker, "", "")
         if argv[: len(pg.FROZEN)] == pg.FROZEN:
             answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
             return Result(0 if answer.get("ok") else 1, "progress\n" + json.dumps(answer) + "\n", "")
@@ -58,8 +60,8 @@ def repo(tmp_path):
     return root
 
 
-def runtime(answers):
-    return SimpleNamespace(providers=SimpleNamespace(commands=Commands(answers), store=MemoryStore()))
+def runtime(answers, docker=0):
+    return SimpleNamespace(providers=SimpleNamespace(commands=Commands(answers, docker), store=MemoryStore()))
 
 
 def capture_that_writes(monkeypatch, root, code=0):
@@ -198,3 +200,34 @@ def test_a_gallery_still_stale_after_the_regeneration_refuses_and_names_the_comm
     with pytest.raises(Refuse, match="still stale after regeneration") as refused:
         gs.into_head(rt, repo)
     assert "make screenshots NAME=heinzel-clock" in refused.value.next_cmd
+
+
+def test_without_docker_a_stale_gallery_is_skipped_with_a_message_not_refused_and_nothing_is_committed(repo, monkeypatch):
+    def never(name, repo):
+        raise AssertionError("no capture without docker")
+
+    monkeypatch.setattr(pg, "plugin_gallery", never)
+    rt = runtime([STALE], docker=1)
+    report = check_module.plugins_check(rt, repo)
+    assert report.ready and report.steps[0].detail.startswith("SKIP heinzel-clock: stale gallery not regenerated here")
+    before = git(repo, "rev-parse", "HEAD")
+    lines = gs.into_head(rt, repo)
+    assert len(lines) == 1 and "SKIP" in lines[0] and "CI check fails while it stays stale" in lines[0]
+    assert git(repo, "rev-parse", "HEAD") == before and git(repo, "status", "--porcelain") == ""
+
+
+def test_a_missing_docker_binary_counts_as_no_docker(repo):
+    class Raises(Commands):
+        def run(self, argv, cwd=None, timeout=None, env=None):
+            if argv[:2] == ["docker", "info"]:
+                raise FileNotFoundError("docker")
+            return super().run(argv, cwd, timeout, env)
+
+    assert "not available" in gs.docker_missing(Raises([FRESH]))
+    assert gs.docker_missing(Commands([FRESH])) == ""
+
+
+def test_a_fresh_gallery_needs_no_docker_check(repo):
+    rt = runtime([FRESH], docker=1)
+    assert gs.into_head(rt, repo) == []
+    assert ["docker", "info"] not in rt.providers.commands.calls

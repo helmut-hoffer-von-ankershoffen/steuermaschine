@@ -156,6 +156,8 @@ def plugins_check(rt: Any, wt: Path) -> HeadCheck:
     items = gallery_sync.stale(commands, wt)
     if not items:
         step.detail = "every screenshot gallery is fresh (its UI inputs did not change)"
+    elif why := gallery_sync.docker_missing(commands):
+        step.detail = "SKIP " + "; ".join(gallery_sync.skipped_lines(why, items))
     else:
         lines, failures = gallery_sync.regenerate(rt, wt, items)
         for message, command in failures:

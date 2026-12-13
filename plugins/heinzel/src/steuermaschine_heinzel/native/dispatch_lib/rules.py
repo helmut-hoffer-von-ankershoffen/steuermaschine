@@ -220,7 +220,7 @@ def summarize(jobs, names=None):
     return [f"{(j.get('conclusion') or j.get('status') or '?').upper():9} {j.get('name')}" for j in rows]
 
 
-def parse_rate(text):
+def parse_rate(text: str | None) -> float | None:
     """'1/3', '0.33', '33%' -> 0.33; None or '' -> None."""
     if not text:
         return None
@@ -233,7 +233,7 @@ def parse_rate(text):
     return float(text)
 
 
-def rounds_for(fail_rate, cap=MAX_REPEAT):
+def rounds_for(fail_rate: float | None, cap: int = MAX_REPEAT) -> int:
     """Rule of three: with N green rounds, a fail rate p is excluded at ~95 % when N >= 3/p. Capped per job."""
     import math
     if not fail_rate or fail_rate <= 0:

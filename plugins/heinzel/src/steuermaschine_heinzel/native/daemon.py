@@ -13,7 +13,7 @@ import os
 import plistlib
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import typer
 from pydantic import BaseModel, Field
@@ -27,7 +27,7 @@ from . import driver
 from .coord_lib import journal
 
 PULL_KIND, PULL_KEY = "heinzel.daemon", "pull"
-LOOPS = ("train",)
+LOOPS = ("train", "backfill")
 
 
 class DaemonSettings(BaseModel):
@@ -35,7 +35,7 @@ class DaemonSettings(BaseModel):
 
     daemon_follow_command: list[str] = Field(default=[], description="The release follower each tick runs first, as argv "
                                                                      "(e.g. python3 .../bin/release_ci.py follow); empty: none.")
-    daemon_loops: list[str] = Field(default=[], description="The writing loops of each tick: `train` (runs on the release-test Mac, else on the driver). Empty: none "
+    daemon_loops: list[str] = Field(default=[], description="The writing loops of each tick: `train` (runs on the release-test Mac, else on the driver), `backfill` (the driver). Empty: none "
                                                             "(their own launchd jobs run them).")
     daemon_label: str = Field(default="sm.daemon", description="The launchd label `sm daemon install` writes and loads.")
     daemon_interval_seconds: int = Field(default=300, ge=60, description="Seconds between two ticks of the installed service.")
@@ -79,7 +79,7 @@ def pull(records: Path) -> str:
     "Use for the launchd job `sm daemon install` writes (every 5 minutes); by hand for one tick.",
     "runs the follower command (installs a new sm release), `git pull --ff-only` in the management checkout (a failed "
     "pull writes one `sm note`), and the loops of daemon_loops (`train`: makes an accepted Core release live, on the "
-    "release-test Mac, else on the driver).",
+    "release-test Mac, else on the driver; `backfill`: `sm ci backfill --apply` on the driver).",
     "sm daemon tick", "sm daemon install",
     "Every Mac runs the same service. Which Mac drives is `driver` in config/hosts.toml of the management checkout;\n"
     "the Mac with the role `release-test` follows releases (without one: the driver); another Mac says which Mac does."))
@@ -96,6 +96,8 @@ def daemon_tick() -> DaemonTick:
         out.lines.append(f"pull {records}: {out.pull}")
     found = driver.current()
     out.driver, out.drives = found.driver, found.drives
+    if "backfill" in (s.get("daemon_loops") or []) and found.drives:  # idle VMs: the driver, whichever Mac follows releases
+        _backfill(out)
     if not found.follows_releases:  # the follower is the only loop
         out.lines.append(found.follower_refusal())
         return out
@@ -103,12 +105,28 @@ def daemon_tick() -> DaemonTick:
         if loop not in LOOPS:
             out.lines.append(f"loop {loop}: unknown (known: {', '.join(LOOPS)})")
             continue
+        if loop == "backfill":  # ran above, on the driver
+            continue
         from . import train
 
         result = call(train.daemon_train.__sm_native__)
         out.loops[loop] = int(getattr(result, "exit", 0))
         out.lines += [f"loop {loop}: exit {out.loops[loop]}", *(f"  {line}" for line in result.render())]
     return out
+
+
+def _backfill(out: DaemonTick) -> None:
+    """`sm ci backfill --apply`; an error is the loop's exit 1 and a line, never the end of the tick."""
+    from . import backfill
+
+    try:
+        result = call(cast(Any, backfill.ci_backfill).__sm_native__, apply=True)
+    except Exception as error:  # the other loops of this tick still run
+        out.loops["backfill"] = 1
+        out.lines.append(f"loop backfill: exit 1: {error!r}"[:300])
+        return
+    out.loops["backfill"] = 0
+    out.lines += ["loop backfill: exit 0", *(f"  {line}" for line in result.render())]
 
 
 def plist(label: str, program: list[str], interval: int, log: Path) -> bytes:

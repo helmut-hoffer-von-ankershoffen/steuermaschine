@@ -7,6 +7,7 @@ The gate is in status_lib/gate.py, the table in status_lib/table.py. The slot si
 from __future__ import annotations
 
 import contextvars
+import json
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -27,7 +28,7 @@ from steuermaschine.native import native, runtime
 from . import driver
 from .go import world
 from .go_lib import legacy, probes
-from .status_lib import activity, gate, owner, prstats, prtable, table
+from .status_lib import activity, gate, goals, metrics, owner, prstats, prtable, table
 
 DEFAULT_REPOS = {"heinzel": "", "heinzel-plugins": "plugins ", "heinzel-acme": "acme "}
 
@@ -47,6 +48,8 @@ class StatusSettings(BaseModel):
                                               description="`sm status --activity`: a bead's repo label -> its repository (NAME, same owner as `repo`, or OWNER/NAME); "
                                                           "an unmapped label stays as it is.")
     status_activity_cache_seconds: int = Field(60, description="`sm status --activity`: how long a complete answer is reused (0: read every time).")
+    status_metrics_cache_seconds: int = Field(300, description="`sm status --metrics`: how long a complete answer is reused (0: read every time).")
+    status_vm_cores: int = Field(4, description="`sm status --metrics`: cores of one runner VM, for the idle core-minutes of the VM utilization goal.")
     status_decisions_file: Path | None = Field(None, description="The owner's open decisions, one per line (`- [ ] text`; `- [x]` is closed); `sm status --owner` lists the open ones.")
     status_runner_hosts: dict[str, str] = Field(default={}, description="`sm status --runners --host NAME`: NAME -> its SSH destination, or `localhost` for this Mac. Unset: the hosts file's ssh alias, else NAME itself.")
     status_runner_labels: list[str] = Field(default=[], description="`sm status --runners`: the self-hosted labels that count, the shared one first. Unset: Core's (heinzel-mac, heinzel-mac-release, heinzel-mac-ci and the host labels).")
@@ -226,6 +229,62 @@ def collect_stats(w: probes.World, repo: str | None = None) -> prstats.PrStats:
     return prstats.build(nodes, names, now, data, holds, main_ok, whys)
 
 
+def collect_metrics(w: probes.World) -> metrics.Metrics:
+    """`sm status --metrics`: one search of the pull requests merged in 7 days and the published releases (the `--activity` read, cached); kept for status_metrics_cache_seconds."""
+    s = w.settings
+    owner_name = w.repo.split("/")[0]
+    names = [prstats.full_name(owner_name, r) for r in (s.get("status_stats_repos") or s.get("status_pr_repos") or prtable.DEFAULT_REPOS)]
+    now = w.now()
+    keep = float(s.get("status_metrics_cache_seconds") or 0)
+    path = Path(w.state_dir) / "status-metrics.json"
+    try:
+        saved = json.loads(path.read_text())
+        if keep > 0 and now - float(saved.get("at", 0)) < keep:
+            return metrics.Metrics.model_validate(saved["metrics"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    searched = prstats.searches(names, now)["merged"]
+    core = [n for n in names if n.lower() == w.repo.lower()] or names[:1]
+    from .queue_lib import core_facts, hzlib
+    from .release_lib import ios
+
+    try:
+        gate_name = core_facts.aggregate()
+    except Exception as error:  # the policy could not be read: the green-to-merged figures are then not computable
+        gate_name = ""
+        problems = [f"CI aggregate check: {error}"]
+    else:
+        problems = []
+
+    def read_runners() -> dict[str, Any] | None:
+        try:
+            return collect_runners(w, [], False, False).model_dump(mode="json")
+        except Exception as error:
+            problems.append(f"runners: {error}")
+            return None
+
+    def testflight(version: str) -> str:
+        receipt = ios.read_receipt(Path(w.state_dir), version) or {}
+        return str(receipt.get("at") or "") if receipt.get("uploaded") else ""
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        nodes = pool.submit(prstats.fetch_kind, w.gh, "merged", searched, metrics.DOC)
+        published = pool.submit(activity.releases, w.gh, core, now, Path(w.state_dir) / "status-releases.json", activity.RELEASES_KEEP)
+        runners_view = pool.submit(contextvars.copy_context().run, read_runners)
+        found, why_merged = nodes.result()
+        releases, _, why_releases = published.result()
+        runners_data = runners_view.result()
+    samples = Path(w.state_dir) / "status-metrics-samples.json"
+    store = goals.load(samples)
+    found_metrics = metrics.build(found, releases, core[0], now, [u for u in (why_merged, *why_releases, *problems) if u], gate=gate_name,
+                                  plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
+                                  cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight)
+    goals.save(samples, store)
+    if keep > 0 and not found_metrics.unknown:
+        activity._write(path, {"at": now, "metrics": found_metrics.model_dump(mode="json")})
+    return found_metrics
+
+
 def collect_activity(w: probes.World) -> activity.Activity:
     """`sm status --activity`: GitHub (two searches and the open pull requests per repository, at once) and the tracker, cached."""
     from .tasks_lib import beads, schema
@@ -365,6 +424,12 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "conflicting, queued; merged and closed unmerged in 24h and 7d. Then the median time open->merge over 7d and how many\n"
     "merges of 7d have a red head CI now; WHY counts the first reason of `sm why PR` per open PR; then one line per open PR.\n"
     "It reads one GitHub search per page, the queue's state file without its lock and main's latest run. Also `sm pr stats`.\n"
+    "--metrics [--format json]: is development accelerating? Five numbers in order, each with value, the 7-day reference, trend and\n"
+    "target: (1) request to RC published, median of the last 10 core releases with stages (release PR opened, green, merged,\n"
+    "published; bead creation, PyPI and TestFlight uploads are marked not measured yet), target <= 20 min; (2) PR open to merge,\n"
+    "24 h median, <= 15 min; (3) green to merged, <= 2 min; (4) CI runs per merged PR, <= 1.3; (5) merged PRs and core releases\n"
+    "per 24 h, >= 30 and >= 8. One search of the PRs merged in 7 days and the `--activity` release read, kept for\n"
+    "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md.\n"
     "--activity: today (since local midnight) and this week (the last 7 days): pull requests merged and opened, open ones\n"
     "ready, needs work, pending and held, with URL and reason; beads opened and closed, open by priority and kind, the oldest open\n"
     "P0/P1; per repository (status_stats_repos, else status_pr_repos; bead repo labels via status_bead_repos); and 14 days\n"
@@ -390,20 +455,25 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            stats: bool = typer.Option(False, "--stats", help="Pull request statistics: open PRs by age, CI, merge state, queue and reason; merges and closes of 24h and 7d."),
            repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME)."),
            show_activity: bool = typer.Option(False, "--activity", help="Pull requests and beads moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached."),
+           show_metrics: bool = typer.Option(False, "--metrics", help="Is development accelerating: goals G1-G3 and five lead-time and throughput metrics, each with value, 7-day figure and target."),
            runners_view: bool = typer.Option(False, "--runners", help="The self-hosted runners and their jobs: online, busy, running now, last 24 h, waits, 7-day speed against hosted."),
            jobs: bool = typer.Option(False, "--jobs", help="With --runners: the full job tables, VMs and ledgers (the default is one line per Mac)."),
            host: list[str] | None = typer.Option(None, "--host", metavar="NAME", help="With --runners: also the VM host NAME over SSH (VMs, disk, supervisor, ledger); repeat for each host, up to 4.")
-           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView:
+           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView | metrics.Metrics:
     if host and not runners_view:
         raise Refuse("--host goes with --runners", "sm status --runners --host NAME", code=2)
     if jobs and not runners_view:
         raise Refuse("--jobs goes with --runners", "sm status --runners --jobs", code=2)
     if runners_view:
-        if prs or owner_update or write or check or stale or stats or repo or show_activity:
+        if prs or owner_update or write or check or stale or stats or repo or show_activity or show_metrics:
             raise Refuse("--runners is a view of its own; only --host and --md go with it", "sm status --runners", code=2)
         if host and len(host) > runners.MAX_HOSTS:
             raise Refuse(f"--host at most {runners.MAX_HOSTS} times", "sm status --runners --host NAME", code=2)
         return collect_runners(world(), host, md, jobs)
+    if show_metrics:
+        if prs or owner_update or write or md or check or stale or stats or repo or show_activity or live:
+            raise Refuse("--metrics is a view of its own; nothing goes with it", "sm status --metrics", code=2)
+        return collect_metrics(world())
     if show_activity:
         if prs or owner_update or write or md or check or stale or stats or repo:
             raise Refuse("--activity is a view of its own; nothing goes with it", "sm status --activity", code=2)
