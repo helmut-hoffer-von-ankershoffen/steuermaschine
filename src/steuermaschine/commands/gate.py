@@ -136,7 +136,8 @@ GATE = Group("gate", H(
     "never a load bar, never exclusive) and so does a push. Only --full (a full local run, hidden; the coordinator's call) takes\n"
     "the heavy lane: the start bar (no heavy start at or above that load), the reserved slot of the focus head (`sm focus add\n"
     "WORKTREE`) and the push lane. --exclusive (implies --full; a push whose hook runs a timed test session) queues ahead of\n"
-    "everything, starts only when nothing runs, and nothing starts until it ends; never light.\n"
+    "everything, starts only when nothing runs, and nothing starts until it ends; never light. While it waits (running work,\n"
+    "load) no new run without a priority starts.\n"
     "--bg starts the command detached and returns at once with a job id: SIGINT and SIGQUIT at their default (a `&` job of\n"
     "`nohup sh -c` has them ignored, and tests that stop children with SIGINT hang), output in a log file, the exit code\n"
     "through `sm gate wait ID`. Never start a test run as `nohup ... &`."))
