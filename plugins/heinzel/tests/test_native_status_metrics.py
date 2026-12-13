@@ -242,3 +242,31 @@ def test_the_stable_release_lead_and_the_range_medians_of_the_goals():
     flight = {"1.2.0": iso(30 * H - 12 * M), "1.1.0": iso(6 * 86400 - 30 * M)}
     g1 = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=lambda n, v: ups.get((n, v), ""), testflight=lambda v: flight.get(v, "")).goals[0]
     assert g1.medians["7d"] == 61.0 and g1.medians["30d"] == 61.0 and set(g1.medians) == {"7d", "30d", "90d"}  # 52 and 70 min
+
+
+def test_g3_counts_only_the_slots_a_host_offered_and_shows_the_raw_figure():
+    noon = datetime(2026, 12, 13, 12, 0, tzinfo=goals.BERLIN).timestamp()
+    quarters = [f"2026-12-13T10:{m:02d}:00Z" for m in (0, 15, 30, 45)]  # the hour before noon Berlin
+    mini = {"name": "mini", "label": "mini", "slots": 2, "availability": "idle", "reasons": [],
+            "history": [{"at": q, "slots": 2, "available": 2, "used": 1, "busy": 1} for q in quarters]}
+    air = {"name": "air", "label": "air", "slots": 2, "availability": "gated", "reasons": ["AC: on battery"],
+           "history": [{"at": q, "slots": 2, "available": 0, "used": 0, "busy": 0} for q in quarters]}
+    jobs = [{"runner": "ghr-mini-1-20261213-110000", "started": "2026-12-13T10:00:00Z", "minutes": 30.0, "hosted": False}]
+    runners = {"runners": [], "jobs_now": [], "jobs_24h": {"jobs": jobs}, "hosts": [mini, air]}
+    rows = {r.host: r for r in goals.g3(runners, noon, 4, {}).window_1h}
+    assert (rows["mini"].offered_minutes, rows["mini"].raw_minutes, rows["mini"].job_minutes) == (120.0, 120.0, 30.0)
+    assert rows["mini"].utilization == 25.0 and rows["mini"].utilization_raw == 25.0
+    assert (rows["air"].offered_minutes, rows["air"].raw_minutes, rows["air"].utilization, rows["air"].utilization_raw) == (0.0, 120.0, None, 0.0)
+    assert rows["total"].utilization == 25.0 and rows["total"].raw_minutes == 240.0 and rows["total"].utilization_raw == 12.5  # air's gated hour is out of the main figure only
+    goal = goals.g3(runners, noon, 4, {})
+    assert "raw, all slots" in goal.raw_line() and goal.window_1h[-1].host == "total"
+
+
+def test_g3_gaps_count_as_offered_unless_a_reason_is_logged():
+    noon = datetime(2026, 12, 13, 12, 0, tzinfo=goals.BERLIN).timestamp()  # the host has no sample in the hour
+    segments = goals.working_segments(noon - 3600, noon)
+    free = {"label": "air", "slots": 2, "availability": "idle", "reasons": [], "history": []}
+    down = {**free, "availability": "offline", "reasons": ["supervisor down"]}
+    assert goals.offered_of(free, noon - 3600, noon, noon, segments) == (120.0, 120.0)  # no reason logged: offered (the number is not flattered)
+    assert goals.offered_of(down, noon - 3600, noon, noon, segments) == (0.0, 120.0)  # a logged reason: not offered
+    assert goals.offered_of({"label": "x"}, noon - 3600, noon, noon, segments) is None  # slots unknown: the up-minutes stay
