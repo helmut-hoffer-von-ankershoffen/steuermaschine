@@ -26,6 +26,8 @@ value against week, 5 % band), `target`, `better` (`lower` or `higher`), `met` (
 change; new fields may be added.
 
 `goals[]` (G1 `g1`, G2 `g2`, G3 `g3`): `target`, `stretch` (G1 20 min, G2 5 min), `latest`, `median5`, `median10`, `met`, `stretch_met`, `due`, `samples[]` (`id`, `start`, `end`, `minutes`, `value`, `complete`, `note`), and
+G3 (VM utilization) counts only the slots a host offers: `window_24h[]` and `window_1h[]` rows (per host label, then `total`) carry `utilization` (job VM-minutes over `offered_minutes`: a slot counts while the host's runner service is up and no gate holds it - AC, idle, memory, drain, supervisor down; time with no sample counts as offered unless a reason is logged), `utilization_raw` (over `raw_minutes`, all slots), and `up_minutes`/`job_minutes`/`idle_core_minutes` as before; the hourly samples use the offered figure.
+
 `medians` (`7d`, `30d`, `90d`: median minutes of the complete samples that ended in that range, as far as the kept samples reach; null without one).
 
 `sm status --activity` carries `beads.open_bugs_by_priority` and `beads.bug_history[]` (`date`, `P0` to `P3`): the open bugs per priority at the end of each of the last 90 days, rebuilt from the tracker's created and closed times (current priority for every day).
