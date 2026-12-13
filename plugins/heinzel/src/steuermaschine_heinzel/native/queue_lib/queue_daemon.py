@@ -146,20 +146,25 @@ def unreadable(why: str) -> StateUnreadable:
     return StateUnreadable(text)
 
 
-def load() -> dict:
+def _read_state() -> dict:
+    """The state file as written: empty when there is none, StateUnreadable when it cannot be read as a queue."""
     try:
         text = state_path().read_text()
     except FileNotFoundError:
-        data = {}
+        return {}
     except OSError as error:
         raise unreadable(f"{type(error).__name__}: {error.strerror or error}") from None
-    else:
-        try:
-            data = json.loads(text)
-        except ValueError as error:
-            raise unreadable(f"not JSON: {error}") from None
-        if not isinstance(data, dict) or not isinstance(data.get("items", []), list):
-            raise unreadable("not a queue state object")
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise unreadable(f"not JSON: {error}") from None
+    if not isinstance(data, dict) or not isinstance(data.get("items", []), list):
+        raise unreadable("not a queue state object")
+    return data
+
+
+def load() -> dict:
+    data = _read_state()
     return {"items": data.get("items", []), "last_batch": data.get("last_batch", 0), "blocked": data.get("blocked", ""),
             "batch": data.get("batch", {}), "red_batch": data.get("red_batch", {}), "main_failure": data.get("main_failure", {}), "progress_history": data.get("progress_history", []), "batch_proof": data.get("batch_proof", {}),
             "fix_forward_runs": data.get("fix_forward_runs", {}), "main_reruns": data.get("main_reruns", {}),
