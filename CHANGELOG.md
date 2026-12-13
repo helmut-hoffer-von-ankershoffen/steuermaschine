@@ -11,6 +11,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 - The release follower (`sm daemon train`) records LIVE-OK and closes the release window when its own proof succeeds,
   as `sm mini update` does. Before, the "Mini follow" stage of `sm why VERSION` ran until someone typed that command.
+- The release follower (`sm daemon train`) only proves a release live; it no longer runs `hz system update` and
+  restarts on the Mini over ssh every tick. Each Mac's own automatic updater installs the release. The ssh updates
+  raced that updater, left change gates behind and held it off for six hours at a time.
 
 ### Changed
 

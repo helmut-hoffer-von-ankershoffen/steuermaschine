@@ -3,7 +3,8 @@ status` reads its runs, and the release train's launchd tick only follows an acc
 
 Core's `release-chain.yml` owns the whole chain (cut, candidate, merge, tag, publish, PyPI, compose, acceptance, marker,
 Latest); it completes with the Mini switched off. The Mini follows: when a release with an accepted `acceptance.json`
-is Latest and the Mini has not followed it yet, the tick runs `sm mini update --minimum X` and then the iOS upload
+is Latest and the Mini is not proven on it yet, the tick runs the proof of `sm mini verify --minimum X` (read-only: the
+Mini's own automatic updater installs the release) and then the iOS upload
 (the command at path IOS, once the iOS builder has added it). The local step runner stays behind the hidden `--local` for one release.
 
 Review unit of every command here: this file, `release.py` (the local fallback), `mini.py` (the follow step) and
@@ -254,7 +255,12 @@ def _ios_state(version: str, store_state: dict[str, Any]) -> tuple[Path, dict[st
 
 
 def follow(dry_run: bool, ios: bool = True) -> Follow:
-    """Make the accepted Latest release live on this Mac (every Mac, its own hz); then, with IOS (the driver only), upload it to TestFlight."""
+    """Prove the accepted Latest release live on this Mac (every Mac, its own hz); then, with IOS (the driver only), upload it to TestFlight.
+
+    Only proves: each Mac's hz installs the release with its own automatic updater (owner, 2026-12-13: "the auto updater
+    must work. some external update via ssh must not be necessary"). Running `hz system update` from here raced that
+    updater, left change gates behind and held it off for hours; a Mac that is not live yet is the updater's to finish,
+    and if it never does, that is a Core bug, not something the follower repairs."""
     gh = client()
     version, why = accepted_latest(gh, core_repo())
     if version is None:
@@ -271,18 +277,18 @@ def follow(dry_run: bool, ios: bool = True) -> Follow:
         where = "on TestFlight" if ios_done else "the iOS upload is the driver's"
         return Follow(version=version, live=True, ios=str(upload.get("ios", "")), lines=[f"follow: v{version} is live here; {where}"])
     if dry_run:
-        todo = [step for step, done in (("sm mini update", state.get("live")), ("iOS upload", ios_done or not ios)) if not done]
+        todo = [step for step, done in (("sm mini verify", state.get("live")), ("iOS upload", ios_done or not ios)) if not done]
         return Follow(version=version, live=bool(state.get("live")), ios=str(upload.get("ios", "")), lines=[f"dry-run: would follow v{version}: {', '.join(todo)}"])
     lines: list[str] = []
     if not state.get("live"):
         here = world()
-        proof = mini.update(here, version)
+        proof = mini.verify(here, version)  # read-only: the Mac's own automatic updater installs (never ssh updates)
         mini.reconcile_update(here, proof)  # LIVE-OK is stamped when the follower proves it, not at a later manual command
         lines += proof.render()
         state["live"] = proof.exit_code == 0
         store.save(FOLLOW_KIND, FOLLOW_KEY, state)
         if not state["live"]:
-            return Follow(version=version, exit=1, lines=[*lines, f"follow: v{version} is not live yet; the next tick tries again"])
+            return Follow(version=version, exit=1, lines=[*lines, f"follow: v{version} is not live yet; its automatic update installs it, the next tick proves again"])
     if not ios:
         return Follow(version=version, live=True, ios=str(upload.get("ios", "")), lines=[*lines, f"follow: v{version} is live here; the iOS upload is the driver's"])
     cmd = next((c for c in runtime().commands() if getattr(c, "path", "") == IOS), None)
