@@ -44,8 +44,22 @@ def row(run, sha, conclusion="success", event="push", title=None):
             "displayTitle": title or f"CI batch admission {sha}"}
 
 
-def lane(run, sha, conclusion="success"):
-    return row(run, sha, conclusion, "workflow_dispatch", f"CI macOS main {sha}")
+def lane(run, sha, conclusion="success", status="completed", attempt=1):
+    return {**row(run, sha, conclusion if status == "completed" else None, "workflow_dispatch", f"CI macOS main {sha}"),
+            "status": status, "attempt": attempt}
+
+
+MACOS = [c for c in CELLS if "macos" in c]
+
+
+def lane_jobs(run, sha, failed=""):
+    """49129214943's shape: the macOS cells and the aggregate of the dispatched lane."""
+    return [*(job(c, "failure" if c == failed else "success", run, sha) for c in MACOS), job("CI OK", "failure" if failed else "success", run, sha)]
+
+
+def green_tip(run=49200000000, lane_run=49200000009):
+    """A code tip with its Linux push run and its macOS lane run green."""
+    return [lane(lane_run, TIP), row(run, TIP)], {run: full_run_jobs(run, TIP), lane_run: lane_jobs(lane_run, TIP)}
 
 
 DOCS_COMMIT = {"sha": TIP, "parents": [{"sha": PARENT}], "files": [
@@ -79,13 +93,13 @@ class World:
             return self.commit
         return default
 
-    def q(self):
+    def q(self, tier=False):
         def update(key=None, **fields):
             self.data.update(fields)
 
         return SimpleNamespace(ci_workflow=lambda: "ci.yml", valid_main_run=queue_daemon.valid_main_run,
                                attempt_jobs=queue_daemon.attempt_jobs, core_facts=core_facts, load=lambda: self.data,
-                               update=update, history_state=lambda: self.history)
+                               update=update, history_state=lambda: self.history, MergeTier=lambda: lambda: tier)
 
 
 OLD_PIN = row(44997407130, PINNED, "failure")
@@ -93,11 +107,46 @@ OLD_PIN = row(44997407130, PINNED, "failure")
 
 def test_the_incident_a_docs_only_tip_over_a_full_green_parent_is_green_and_the_old_pin_goes(monkeypatch, real_main_tip):
     runs = [lane(49129214943, TIP), row(49129098266, TIP), lane(49123389752, PARENT), row(49123245946, PARENT)]
-    world = World(monkeypatch, runs, {49129098266: skipped_run_jobs(49129098266), 49123245946: full_run_jobs(49123245946, PARENT)},
-                  pin=OLD_PIN, history="red")
+    jobs = {49129098266: skipped_run_jobs(49129098266), 49123245946: full_run_jobs(49123245946, PARENT),
+            49129214943: lane_jobs(49129214943, TIP), 49123389752: lane_jobs(49123389752, PARENT)}
+    world = World(monkeypatch, runs, jobs, pin=OLD_PIN, history="red")
     assert main_tip.state(world.q()) == "green"
     assert world.data["main_failure"] == {} and not main_tip.unproven()
-    assert "run 49123245946 at 26ba3fa2 (below the docs-only 811d61bb)" in main_tip.LAST[-1].line()
+    line = main_tip.LAST[-1].line()
+    assert "run 49123245946 at 26ba3fa2 (below the docs-only 811d61bb)" in line and "macOS-lane run 49129214943" in line
+
+
+def test_the_incident_with_a_failed_lane_on_the_docs_only_tip_is_red(monkeypatch, real_main_tip):
+    """F2: the docs hop never hides a failed macOS lane on the tip."""
+    runs = [lane(49129214943, TIP, "failure"), row(49129098266, TIP), lane(49123389752, PARENT), row(49123245946, PARENT)]
+    jobs = {49129098266: skipped_run_jobs(49129098266), 49123245946: full_run_jobs(49123245946, PARENT),
+            49129214943: lane_jobs(49129214943, TIP, failed=MACOS[0]), 49123389752: lane_jobs(49123389752, PARENT)}
+    world = World(monkeypatch, runs, jobs, pin=OLD_PIN)
+    assert main_tip.state(world.q()) == "red" and world.data["main_failure"]["databaseId"] == 49129214943
+
+
+@pytest.mark.parametrize("shape", ["pending", "cancelled", "absent"])
+def test_a_green_split_push_without_a_completed_macos_lane_is_not_green(monkeypatch, real_main_tip, shape):
+    """F1, live 2026-12-13: run 49137417099 at 4844d42b 'proves Linux only' while CI macOS main 49137514342 runs."""
+    lanes = {"pending": [lane(49200000009, TIP, status="in_progress")], "cancelled": [lane(49200000009, TIP, "cancelled")], "absent": []}[shape]
+    world = World(monkeypatch, [*lanes, row(49200000000, TIP)], {49200000000: full_run_jobs(49200000000, TIP)}, history="green")
+    assert main_tip.state(world.q()) == "red" and main_tip.unproven()
+    assert "proves Linux only" in main_tip.LAST[-1].reason
+    assert (main_tip.LAST[-1].pending or {}).get("databaseId") == (49200000009 if shape == "pending" else None)
+
+
+def test_a_pinned_macos_lane_failure_stays_until_a_newer_lane_proof(monkeypatch, real_main_tip):
+    pin = lane(49100000005, PARENT, "failure")
+    runs = [lane(49200000009, TIP, status="in_progress"), row(49200000000, TIP), pin]
+    world = World(monkeypatch, runs, {49200000000: full_run_jobs(49200000000, TIP)}, pin=pin, history="red")
+    assert main_tip.state(world.q()) == "red" and world.data["main_failure"] == pin
+
+
+def test_a_lane_that_skipped_a_macos_cell_is_no_proof(monkeypatch, real_main_tip):
+    runs, jobs = green_tip()
+    jobs[49200000009] = [j for j in jobs[49200000009] if j["name"] != MACOS[0]]
+    world = World(monkeypatch, runs, jobs)
+    assert main_tip.state(world.q()) == "red" and main_tip.unproven()
 
 
 def test_a_skipped_only_run_on_a_code_tip_is_no_evidence_and_red(monkeypatch, real_main_tip):
@@ -115,8 +164,8 @@ def test_a_pending_tip_is_red_even_when_the_previous_tip_was_green(monkeypatch, 
 
 
 def test_a_failed_scheduled_run_on_an_older_commit_does_not_decide(monkeypatch, real_main_tip):
-    runs = [row(49200000000, TIP), row(44997407130, PINNED, "failure", "schedule")]
-    world = World(monkeypatch, runs, {49200000000: full_run_jobs(49200000000, TIP)}, pin=OLD_PIN, history="red")
+    runs, jobs = green_tip()
+    world = World(monkeypatch, [*runs, row(44997407130, PINNED, "failure", "schedule")], jobs, pin=OLD_PIN, history="red")
     assert main_tip.state(world.q()) == "green" and world.data["main_failure"] == {}
 
 
@@ -130,23 +179,74 @@ def test_a_failed_cell_on_the_tip_is_red_and_becomes_the_pin(monkeypatch, real_m
 @pytest.mark.parametrize(("newer", "older", "expected"), [("pass", "fail", "green"), ("fail", "pass", "red")])
 def test_the_newest_run_on_the_tip_that_ran_the_cells_decides(monkeypatch, real_main_tip, newer, older, expected):
     shapes = {"pass": lambda r: full_run_jobs(r, TIP), "fail": lambda r: full_run_jobs(r, TIP, failed=LINUX[-1])}
-    runs = [row(49200000002, TIP, "success" if newer == "pass" else "failure", "workflow_dispatch", f"CI {TIP}"),
+    runs = [lane(49200000009, TIP), row(49200000002, TIP, "success" if newer == "pass" else "failure", "workflow_dispatch", f"CI {TIP}"),
             row(49200000001, TIP, "success" if older == "pass" else "failure")]
-    world = World(monkeypatch, runs, {49200000002: shapes[newer](49200000002), 49200000001: shapes[older](49200000001)})
+    world = World(monkeypatch, runs, {49200000002: shapes[newer](49200000002), 49200000001: shapes[older](49200000001),
+                                      49200000009: lane_jobs(49200000009, TIP)})
     assert main_tip.state(world.q()) == expected
 
 
-def test_a_failed_macos_lane_on_the_tip_makes_a_green_split_push_red(monkeypatch, real_main_tip):
-    runs = [lane(49200000001, TIP, "failure"), row(49200000000, TIP)]
-    world = World(monkeypatch, runs, {49200000000: full_run_jobs(49200000000, TIP)})
+def test_a_failed_run_that_is_not_a_pass_is_red_even_with_no_failed_cell(monkeypatch, real_main_tip):
+    """F4: a non-required job failed and the aggregate was cancelled; an older pass on the tip does not decide."""
+    runs, jobs = green_tip(49200000001)
+    bad = [*(job(n, "success", 49200000002) for n in ADMIN), job("Sonar ratings", "failure", 49200000002), job("CI OK", "cancelled", 49200000002)]
+    world = World(monkeypatch, [row(49200000002, TIP, "failure"), *runs], {**jobs, 49200000002: bad})
     assert main_tip.state(world.q()) == "red"
+
+
+@pytest.mark.parametrize(("cell", "expected"), [("timed_out", main_tip.RED), ("cancelled", main_tip.NONE)])
+def test_a_cancelled_newest_run_is_red_after_a_timeout_and_otherwise_no_evidence(monkeypatch, real_main_tip, cell, expected):
+    runs, jobs = green_tip(49200000001)
+    cancelled = [job(LINUX[0], cell, 49200000002), *(job(c, "success", 49200000002) for c in LINUX[1:]), job("CI OK", "cancelled", 49200000002)]
+    world = World(monkeypatch, [row(49200000002, TIP, "cancelled"), *runs], {**jobs, 49200000002: cancelled}, history="green")
+    assert main_tip.state(world.q()) == "red" and main_tip.LAST[-1].state == expected
+
+
+@pytest.mark.parametrize(("event", "tier", "expected"), [("push", True, "green"), ("push", False, "red"), ("schedule", True, "red")])
+def test_a_pass_on_a_rerun_counts_only_on_the_merge_tier_and_never_for_a_schedule(monkeypatch, real_main_tip, event, tier, expected):
+    """F5: attempt 2 of the failed run on the tip."""
+    runs, jobs = green_tip()
+    runs[1] = {**runs[1], "attempt": 2, "event": event}
+    world = World(monkeypatch, runs, jobs, pin=row(49200000000, TIP, "failure"), history="red")
+    assert main_tip.state(world.q(tier=tier)) == expected
+
+
+def test_a_failed_and_a_green_job_of_the_same_name_is_a_failure(monkeypatch, real_main_tip):
+    """N3: jobs are not keyed by name."""
+    runs, jobs = green_tip()
+    jobs[49200000000] = [*jobs[49200000000], job(LINUX[0], "failure", 49200000000)]
+    world = World(monkeypatch, runs, jobs)
+    assert main_tip.state(world.q()) == "red"
+
+
+def test_more_docs_only_commits_than_the_hop_limit_are_no_evidence():
+    shas = [f"{i:040x}" for i in range(1, main_tip.DOCS_HOPS + 3)]
+    runs = [row(100 + i, sha) for i, sha in enumerate(shas)]
+    jobs = {100 + i: skipped_run_jobs(100 + i, sha) for i, sha in enumerate(shas)}
+    last = shas[-1]
+    jobs[100 + len(shas) - 1] = full_run_jobs(100 + len(shas) - 1, last)
+    parents = dict(zip(shas, shas[1:]))
+    split = [{**j, "conclusion": "skipped"} if j["name"] == "Dispatch the coalesced macOS main run" else j for j in jobs[100 + len(shas) - 1]]
+    jobs[100 + len(shas) - 1] = split  # a full run that ran its macOS cells itself is no split run
+    found = main_tip.judge(shas[0], runs, [], lambda r: jobs.get(r["databaseId"]), lambda sha: kit.policy(commit=sha),
+                           lambda sha: parents.get(sha, ""))
+    assert found.state == main_tip.NONE
+    within = main_tip.judge(shas[1], runs, [], lambda r: jobs.get(r["databaseId"]), lambda sha: kit.policy(commit=sha),
+                            lambda sha: parents.get(sha, ""))
+    assert within.state == main_tip.GREEN
+
+
+def test_a_failed_macos_lane_on_the_tip_makes_a_green_split_push_red(monkeypatch, real_main_tip):
+    runs, jobs = green_tip()
+    runs[0] = lane(49200000009, TIP, "failure")
+    world = World(monkeypatch, runs, jobs)
+    assert main_tip.state(world.q()) == "red" and world.data["main_failure"]["databaseId"] == 49200000009
 
 
 @pytest.mark.parametrize("broken", ["tip", "jobs"])
 def test_an_unreadable_tip_or_unreadable_jobs_are_unknown(monkeypatch, real_main_tip, broken):
-    runs = [row(49200000000, TIP)]
-    world = World(monkeypatch, runs, {} if broken == "jobs" else {49200000000: full_run_jobs(49200000000, TIP)},
-                  tip="" if broken == "tip" else TIP)
+    runs, jobs = green_tip()
+    world = World(monkeypatch, runs, {} if broken == "jobs" else jobs, tip="" if broken == "tip" else TIP)
     assert main_tip.state(world.q()) == "unknown"
 
 
