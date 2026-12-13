@@ -5,12 +5,14 @@ Core's queue sat stuck 1h20: run 44997407130 at 791bc5ea (2026-11-22) was pinned
 26ba3fa2 had run every cell green (run 49123245946)."""
 
 import itertools
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import policy_kit as kit
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import auto_arm, core_facts, hzlib, main_tip, queue_daemon
+from steuermaschine_heinzel.native.queue_lib import auto_arm, core_facts, hzlib, main_lanes, main_tip, queue_daemon
 
 CORE = hzlib.CORE
 TIP = "811d61bb82d9ed68727d224af5e8cca66b1df7a0"
@@ -261,3 +263,51 @@ def test_no_evidence_on_the_tip_takes_no_waiver_of_an_old_pin(monkeypatch):
     plain = {"key": "801", "repo": CORE, "pr": "801", "guarded_head": "e" * 40}
     assert auto_arm.main_hold(q, plain).startswith("main's latest run is not green") and "811d61bb" in auto_arm.main_hold(q, plain)
     assert auto_arm.main_hold(q, {**plain, "fixes_main": True}) == ""
+
+
+# --- the real shapes: Core's last 10 main tips as GitHub showed them on 2026-12-13 (read-only `gh run list` and the jobs
+# of every completed run on those commits, Core's release policy at each, and whether each is a docs-only child)
+
+REPLAY = json.loads((Path(__file__).parent / "fixtures" / "queue" / "main-tips-2026-12-13.json").read_text())
+EXPECTED = {
+    "4844d42b": "red: the macOS-lane run 49137514342 at 4844d42b failed",
+    "811d61bb": "green: run 49123245946 at 26ba3fa2 (below the docs-only 811d61bb) ran every required cell green and macOS-lane run 49129214943",
+}
+
+
+def replay(tip, data=REPLAY, tier=False):
+    runs, lanes = main_lanes.split_runs(data["runs"])
+
+    def jobs_of(row):
+        found = data["jobs"].get(str(row["databaseId"]))
+        return None if found is None else [{"name": n, "conclusion": c, "status": "completed"} for n, c in found]
+
+    def policy_of(sha):
+        real = data["policies"].get(sha) or data["policies"][data["tips"][0]]
+        return kit.policy(commit=sha, test_jobs=frozenset(real["test_jobs"]), aggregate=real["aggregate"])
+
+    return main_tip.judge(tip, runs, lanes, jobs_of, policy_of, lambda sha: data["docs_parents"].get(sha, ""), {}, lambda: tier)
+
+
+def test_the_real_policy_names_no_macos_cell_and_the_lane_still_proves_it():
+    """Re-review R1: Core's policy names only the two ubuntu cells; the lane run's own macOS jobs are the macOS cells."""
+    assert not [c for c in REPLAY["policies"][REPLAY["tips"][0]]["test_jobs"] if "macos" in c.lower()]
+
+
+@pytest.mark.parametrize("tip", REPLAY["tips"])
+def test_the_last_10_real_main_tips_are_judged_as_their_ci_says(tip):
+    found = replay(tip)
+    expected = EXPECTED.get(tip[:8], "green: ")
+    assert found.line().removeprefix(f"main's tip {tip[:8]}: ").startswith(expected), found.line()
+
+
+def test_a_lane_green_only_on_its_second_attempt_is_green_with_the_merge_tier_off():
+    """Re-review R2: 26ba3fa2's lane run 49123389752 passed on attempt 2 (attempt 1 failed in Build)."""
+    lane_row = next(r for r in REPLAY["runs"] if r["databaseId"] == 49123389752)
+    assert lane_row["attempt"] == 2 and replay("26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963", tier=False).state == main_tip.GREEN
+
+
+def test_a_lane_that_ran_no_macos_job_is_no_proof():
+    data = json.loads(json.dumps(REPLAY))
+    data["jobs"]["49123389752"] = [[n, "skipped" if "macos" in n.lower() else c] for n, c in data["jobs"]["49123389752"]]
+    assert replay("26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963", data).state == main_tip.NONE

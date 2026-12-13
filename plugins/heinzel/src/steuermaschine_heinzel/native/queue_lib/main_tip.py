@@ -20,10 +20,11 @@ that ends at the tip. The newest completed run on the judged commit that ran the
     the tip, a run's jobs or the policy unreadable   -> UNKNOWN
 
 A split push run proves the Linux side only. The macOS side is proved by the newest completed (not cancelled) run of the
-macOS lane on a commit from the judged one up to the tip: failed is red, green with every macOS cell is the proof, none
-completed yet (pending, cancelled, absent) is NONE. A failed lane run there is red for any run kind. A pinned
-macOS-lane failure is cleared only by a lane proof newer than it. A pass on a later attempt (a rerun) counts only on
-the merge tier (Core ADR 0149) and never for a scheduled run. A failed run on an older commit never decides. There is no
+macOS lane on a commit from the judged one up to the tip (its latest attempt): failed is red, green with every macOS
+cell (named by the policy, or a macOS job the lane run ran: at least one) is the proof, none completed yet (pending,
+cancelled, absent) is NONE. A failed lane run there is red for any run kind. A pinned
+macOS-lane failure is cleared only by a lane proof newer than it. A push or dispatched run's pass on a later attempt (a
+rerun) counts only on the merge tier (Core ADR 0149) and never for a scheduled run. A failed run on an older commit never decides. There is no
 override.
 """
 
@@ -109,15 +110,18 @@ def macos_side(commits: list[str], lane_runs: list[dict[str, Any]], jobs_of: Cal
     jobs = jobs_of(newest)
     if not jobs:
         return UNKNOWN, None, f"the jobs of the macOS-lane run {newest['databaseId']} cannot be read"
-    cells = {n for n in policy.test_jobs if main_lanes.is_macos_cell(n)}
     found = _conclusions(jobs)
+    # The macOS cells are what Core's release policy names, and the macOS jobs the lane run itself ran (Core's policy
+    # names only the Linux cells, 2026-12-13; a macOS job the workflow skips for this event, like "macOS smoke", is not
+    # one). Every one of them must be green, there must be one, and the lane's aggregate must be green (lane_pass).
+    ran = {n for n, cs in found.items() if main_lanes.is_macos_cell(n) and any(c != "skipped" for c in cs)}
+    cells = {n for n in policy.test_jobs if main_lanes.is_macos_cell(n)} | ran
     if any(c in HARD for name in (*cells, policy.aggregate) for c in found.get(name, [])):
         return RED, newest, f"the macOS-lane run {newest['databaseId']} failed a required cell"
     green = {n for n, cs in found.items() if cs and all(c == "success" for c in cs)}
     if not cells or not main_lanes.lane_pass(jobs, policy.aggregate) or not cells <= green:
         return NONE, None, f"the macOS-lane run {newest['databaseId']} did not run every macOS cell green"
-    if not rerun_counts(newest, rerun_ok):
-        return RED, None, f"the macOS-lane run {newest['databaseId']} passed only on a rerun"
+    # the lane's latest attempt counts (a green rerun of the lane is green): the rerun rule is for push runs only
     if main_lanes.is_macos_lane(pinned) and int(pinned.get("databaseId") or 0) > int(newest["databaseId"]):
         return NONE, None, f"the pinned macOS-lane failure {pinned.get('databaseId')} is newer than the lane proof"
     return GREEN, newest, f"macOS-lane run {newest['databaseId']}"
@@ -243,7 +247,32 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
     return judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, q.load().get("main_failure") or {}, tier)
 
 
+MEMO: list[str] = []
+"""The state of the running tick (`begin`..`end` in auto_arm.tick): one verdict per tick, not one per queued PR."""
+ACTIVE: list[bool] = []
+
+
+def begin() -> None:
+    MEMO.clear()
+    ACTIVE[:] = [True]
+
+
+def end() -> None:
+    MEMO.clear()
+    ACTIVE.clear()
+
+
 def state(q: Any) -> str:
+    """The tick's one verdict (MEMO), else `judged`."""
+    if ACTIVE and MEMO:
+        return MEMO[0]
+    found = judged(q)
+    if ACTIVE:
+        MEMO[:] = [found]
+    return found
+
+
+def judged(q: Any) -> str:
     """`queue_daemon.main_state`: "green", "red" or "unknown" from main's tip (module doc), through the queue module Q.
     Green on the tip clears an older pinned failure; a failure on the tip becomes the pin. Without evidence on the tip
     Q's run history (`history_state`) is read, and it can only hold: never green (fail closed)."""

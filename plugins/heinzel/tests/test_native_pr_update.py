@@ -260,3 +260,11 @@ def test_no_requeue_leaves_the_entry_and_an_unqueued_pr_is_not_queued(rt, git, m
     queued(rt, status="needs work", detail="checks x")
     git.on("rev-parse HEAD", HEAD + "\n", MERGE + "\n")
     assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT]).exit_code == 0
+
+
+def test_an_expected_head_that_moved_is_refused_before_any_merge(rt, git):  # noqa: F811
+    """Re-review S1: the queue passes its pin; a commit pushed since is never merged over unread."""
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--expected-head", "c" * 40])
+    assert out.exit_code == 1 and "not the expected head cccccccc" in out.stderr
+    assert not any("merge" in c and "--no-ff" in c for c in git.calls) and not any("push" in c for c in git.calls)
+    assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--expected-head", HEAD]).exit_code == 0

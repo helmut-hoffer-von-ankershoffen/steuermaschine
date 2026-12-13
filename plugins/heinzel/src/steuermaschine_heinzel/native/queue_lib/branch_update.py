@@ -86,7 +86,13 @@ def current(q: Any, now: float) -> dict[str, Any]:
     if not isinstance(record, dict) or not record.get("key"):
         return {}
     row = next((i for i in data["items"] if i["key"] == record["key"]), None)
-    if row is None or row.get("status") != "queued" or now - float(record.get("at") or 0) > UPDATE_SECONDS:
+    late = now - float(record.get("at") or 0) > UPDATE_SECONDS
+    if late and alive(record.get("pid")):  # still running (the push waits for the run lock): never a second one beside it
+        q.edge.raise_alarm(f"queue-update:{record['key']}", "ALERT",
+                           f"the queue's `sm pr update {record.get('pr')}` (pid {record.get('pid')}) still runs after "
+                           f"{UPDATE_SECONDS // 60} min; no other update starts; log: {record.get('log')}")
+        return record
+    if row is None or row.get("status") != "queued" or late:
         q.update(**{KEY: {}})
         return {}
     pinned = row.get("reviewed_head") or row.get("guarded_head")
@@ -162,7 +168,7 @@ def keep(q: Any, item: dict[str, Any], reason: str, *, info: dict[str, Any] | No
     else:
         log = str(statedir.root() / f"branch-update-{key}.log")
         try:
-            pid = spawn([*release_edge.sm(), "pr", "update", str(item["pr"])], log)
+            pid = spawn([*release_edge.sm(), "pr", "update", str(item["pr"]), "--expected-head", pinned], log)
         except OSError as error:
             detail = f"not armed: diverged from main; the update could not start ({error}): {command(item)}"
         else:

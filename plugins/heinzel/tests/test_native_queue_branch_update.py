@@ -27,7 +27,13 @@ def green_main():
 @pytest.fixture
 def spawned(monkeypatch, alarms):
     started = []
-    monkeypatch.setattr(branch_update, "spawn", lambda argv, log: started.append(argv[-3:]) or 4242)
+    def spawn(argv, log):
+        at = argv.index("update")
+        assert argv[at + 2:] == ["--expected-head", HEAD]  # the queue's pin: a commit pushed since is refused (S1)
+        started.append(argv[at - 1:at + 2])
+        return 4242
+
+    monkeypatch.setattr(branch_update, "spawn", spawn)
     monkeypatch.setattr(branch_update, "alive", lambda pid: pid == 4242)
     return started
 
@@ -185,3 +191,18 @@ def test_an_armed_green_pr_gets_the_longer_wait(rt, gh, alarms):  # noqa: F811
     gh.on("pr list", [{"number": 801, "autoMergeRequest": {"x": 1}}]).on("pr view 801", {**PR, "autoMergeRequest": {"x": 1}})
     assert tick(rt).exit_code == 0
     assert not [a for a in alarms if a[0] == "queue-green:801"]
+
+
+def test_an_update_still_running_after_its_window_keeps_the_slot_and_alerts(rt, gh, monkeypatch, spawned, alarms, green_main):  # noqa: F811
+    """Re-review S2: never a second `sm pr update` beside a live one."""
+    queue_one(rt)
+    queue_one(rt, key="802", pr="802")
+    gh.on("pr list", []).on("pr view 802", PR)
+    monkeypatch.setattr(main_plan, "gap", lambda pr, head="": diverged(pr, head))
+    assert tick(rt).exit_code == 0
+    data = state(rt)
+    data["branch_update"]["at"] -= branch_update.UPDATE_SECONDS + 60
+    rt.state_file.write_text(json.dumps(data))
+    assert tick(rt).exit_code == 0
+    assert spawned == [["pr", "update", "801"]] and state(rt)["branch_update"]["key"] == "801"
+    assert any(a[0] == "queue-update:801" and "still runs" in a[2] for a in alarms)

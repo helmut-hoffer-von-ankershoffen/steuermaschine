@@ -334,7 +334,8 @@ def main_hold(q: Any, item: dict[str, Any]) -> str:
     if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
         if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
             return ""
-        return main_red.hold(q, item)  # the operator's recorded main-red override lifts this rule only (main_red.py)
+        why = main_red.hold(q, item)  # the operator's recorded main-red override lifts this rule only (main_red.py)
+        return f"{why} ({q.main_tip.LAST[-1].line()})" if why and q.main_tip.LAST else why
     if state not in ("green", "red"):
         return "main CI evidence is unknown"
     return ""
@@ -588,9 +589,8 @@ def merge_release(q: Any, item: dict[str, Any], candidate: exact_queue.Candidate
         q.update(item["key"], detail="release merge requested; awaiting GitHub read-back")
 
 
-def tick(q: Any) -> None:
-    """Every queued entry once, then the auto-revert of a red Core main. A failure of one never stops the others."""
-    items = q.load()["items"]
+def arm_all(q: Any, items: list[dict[str, Any]]) -> None:
+    """Every queued entry once, and its green-wait alarm. A failure of one never stops the others."""
     for item in [i for i in items if i["status"] == "queued"]:
         seen: dict[str, Any] = {}
         try:
@@ -601,6 +601,16 @@ def tick(q: Any) -> None:
             watch_green(q, item, seen.get("info"), time.time())
         except Exception as error:  # noqa: BLE001 - the alarm is extra; it never stops the arms
             q.log(f"{item['key']}: green-wait alarm failed: {error!r}")
+
+
+def tick(q: Any) -> None:
+    """Every queued entry once, then the auto-revert of a red Core main. A failure of one never stops the others."""
+    items = q.load()["items"]
+    q.main_tip.begin()  # one verdict on main per tick (each queued Core PR asks for it)
+    try:
+        arm_all(q, items)
+    finally:
+        q.main_tip.end()
     for item in [i for i in q.load()["items"] if i["status"] != "queued" and watched(i)]:
         try:
             info = hzlib.ghj("pr", "view", item["pr"], "-R", item["repo"], "--json", "state,headRefOid,statusCheckRollup", default=None)

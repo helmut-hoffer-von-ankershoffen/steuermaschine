@@ -76,3 +76,13 @@ def test_a_failed_cell_on_the_tip_holds_a_plain_pr_and_lets_the_main_fix_through
     rows = {i["key"]: i for i in items(rt)}
     assert rows["801"]["detail"].startswith("not armed: main's latest run is not green")
     assert json.loads(rt.state_file.read_text())["main_failure"]["databaseId"] == 500
+
+
+def test_main_is_judged_once_per_tick_however_many_core_prs_are_queued(rt, gh, real_main_tip):  # noqa: F811
+    """Review N1: one verdict per tick (the ref, the run list and the jobs are read once)."""
+    main_is(gh)
+    gh.on("pr list", []).on("pr merge", "").on("pr view 802", PR).on("pr view 803", PR)
+    for key in ("801", "802", "803"):
+        queue_one(rt, key=key, pr=key)
+    assert tick(rt).exit_code == 0
+    assert sum("git/ref/heads/main" in " ".join(c) for c in gh.calls) == 1
