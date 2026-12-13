@@ -1,5 +1,5 @@
-"""The pull request table: every open pull request of the project's repositories, grouped ready, needs work, held and
-draft, with its failing checks, the age of its head and the action and owner from the reviewed action table.
+"""The pull request table: every open pull request of the project's repositories, grouped ready, needs work, pending, held
+and draft, with its failing checks, the age of its head and the action and owner from the reviewed action table.
 
 Heinzelmännchen knowledge: the advisory `review` check never holds a pull request; neither does a diagnostic
 `Focused ...` run that a hosted dispatch attached to the head.
@@ -15,7 +15,7 @@ from typing import Any
 from ..queue_lib.ruleset import ADVISORY_REVIEW as REVIEW
 
 STALE_HOURS = 6
-GROUPS = ("ready", "needs work", "held", "draft")
+GROUPS = ("ready", "needs work", "pending", "held", "draft")
 HEAD = ["PR", "Summary", "State", "Failing", "Head age", "Action", "Owner"]
 SLOT_NAMES = ("FOCUSED_CI_PLANS", *(f"FOCUSED_CI_PLANS_V2_{i}" for i in range(4)))
 SLOT_LIMITS = {"FOCUSED_CI_PLANS": 48 * 1024, **{f"FOCUSED_CI_PLANS_V2_{i}": 40000 for i in range(4)}}  # the plan and slot maximum of the Core focused plan
@@ -62,7 +62,16 @@ def group_of(pr: dict[str, Any], held: bool, ignore: Container[str] = IGNORE) ->
         return "draft"
     if held or any(label["name"] in ("hold", "do-not-merge") for label in pr["labels"]):
         return "held"
-    return "ready" if pr["mergeStateStatus"] in ("CLEAN", "UNSTABLE") and not failing(pr["statusCheckRollup"], ignore) else "needs work"
+    red = failing(pr["statusCheckRollup"], ignore)
+    if pr["mergeStateStatus"] in ("CLEAN", "UNSTABLE") and not red:
+        return "ready"
+    # BLOCKED or UNKNOWN only because checks still run is nobody's work yet
+    return "pending" if pr["mergeStateStatus"] in ("BLOCKED", "UNKNOWN") and not red and unfinished(pr["statusCheckRollup"]) else "needs work"
+
+
+def unfinished(rollup: list[dict[str, Any]] | None) -> bool:
+    """Whether a check run or a commit status of the rollup still runs or waits."""
+    return any(c.get("state") in ("PENDING", "EXPECTED") if "state" in c else c.get("status") not in (None, "COMPLETED") for c in rollup or [])
 
 
 def rows(prs: dict[str, list[dict[str, Any]]], actions: dict[str, Any], now: datetime, prefixes: dict[str, str],

@@ -176,8 +176,9 @@ def estimate(items: list[dict[str, Any]], merged: list[tuple[float, str]], runs:
         if repo in last and 0 < at - last[repo] <= IDLE_GAP:
             gaps.append((at - last[repo]) / 60)
         last[repo] = at
-    queued = [i for i in items if i.get("status") == "queued"]
-    stats = QueueStats(queued=len(queued), needs_work=sum(i.get("status") == "needs work" for i in items),
+    rows = list({(str(i.get("repo") or ""), str(i.get("pr") or i.get("key"))): i for i in items}.values())  # one row per PR
+    queued = [i for i in rows if i.get("status") == "queued"]
+    stats = QueueStats(queued=len(queued), needs_work=sum(i.get("status") == "needs work" for i in rows),
                        merged_24h=sum(t >= now - DAY for t, _ in week), merged_7d=len(week),
                        queued_to_merged_median_minutes=_median(waited), blockers=list(blockers))
     pr, main, per_run, spans = lanes(runs, now)

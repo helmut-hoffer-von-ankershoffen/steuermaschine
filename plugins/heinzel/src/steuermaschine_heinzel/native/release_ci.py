@@ -202,6 +202,7 @@ def chain_status(gh: Gh, limit: int = 5) -> list[str]:
     rows = [r for r in rows if isinstance(r, dict) and r.get("event") != "pull_request"]
     if not rows:
         return ["CI release chain: no run yet (sm release VERSION dispatches one)"]
+    rows = [r for r in rows if r.get("conclusion") != "skipped"]  # a skipped run did nothing: it says nothing
     active = [r for r in rows if r.get("status") != "completed"]
     lines = []
     for row in active or rows[:1]:

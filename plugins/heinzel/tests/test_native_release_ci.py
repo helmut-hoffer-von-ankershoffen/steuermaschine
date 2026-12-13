@@ -8,6 +8,7 @@ import pytest
 
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
+from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.plugins import stack_of
 from steuermaschine.protocols import Result
@@ -105,6 +106,12 @@ def test_a_dispatch_without_a_new_run_refuses_instead_of_guessing(rt, gh):
     gh.on(WORKFLOW, "")
     out = invoke(rt, ["release", "0.9.54"])
     assert out.exit_code == 1 and "no new run appeared" in out.stderr + out.stdout
+
+
+def test_a_skipped_release_run_is_not_a_line(rt, gh, monkeypatch):
+    monkeypatch.setattr(area, "core_repo", lambda: "example-org/heinzel")
+    gh.on("run list", [{"databaseId": 5, "status": "completed", "conclusion": "skipped", "displayTitle": "Release next"}])
+    assert area.chain_status(Gh(gh, repo="example-org/heinzel")) == []
 
 
 def test_a_bad_version_and_local_dry_run_refuse(rt, gh):

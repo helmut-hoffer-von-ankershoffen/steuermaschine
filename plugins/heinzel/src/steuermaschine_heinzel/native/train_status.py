@@ -31,6 +31,22 @@ def published(gh: Any, repo: str) -> str:
     return str(data.get("tagName") or "").removeprefix("v") if not why and isinstance(data, dict) else ""
 
 
+def running_version(w: Any) -> str:
+    """The Core version installed where the live service runs (there over ssh with the setting mini_host); empty when
+    it cannot be read. Installed is not LIVE-OK: that stays the recorded proof."""
+    from .go_lib.probes import setting
+    from .mini_lib import host as mini_host
+
+    binary = str(setting(w, "mini_cli", "hz"))
+    host = mini_host.host_of(w.settings)
+    try:
+        said = w.sh(mini_host.argv(host, [binary, "--version"]) if host else [binary, "--version"], timeout=20 if host else 10)
+    except (RuntimeError, OSError):
+        return ""
+    found = re.findall(r"^\S+ (\d+\.\d+\.\d+)$", said, re.MULTILINE)
+    return found[0] if len(found) == 1 else ""
+
+
 def status(module: Any) -> Any:
     from . import release_stages
     from .go import world
@@ -60,6 +76,11 @@ def status(module: Any) -> Any:
     flight = next((t.version for t in reversed(tails) if t.state in running and key(t.version) > key(done)), "") or candidate  # an older unfinished one is history
     state = {"phase": "in flight" if flight else "idle", "version": flight, "last_version": tails[-1].version if tails else "",
              "published": latest, "accepted": accepted, "live": live}
+    running_on = running_version(w)
+    if running_on:
+        state["running"] = running_on
     where = f"published {latest or '?'}, accepted {accepted or '-'}, live {live or '-'}" + (f"; in flight: {flight}" if flight else "")
+    if running_on and running_on != live:
+        where += f"; the Mini runs {running_on}"
     return TrainStatus(trains=rows, tails=[line for line in lines if " tail: " in line], tail_rows=tails, candidate=candidate, published=latest,
-                       accepted=accepted, live=live, state=state, train_state=old, lines=[*lines, where])
+                       accepted=accepted, live=live, running=running_on, state=state, train_state=old, lines=[*lines, where])

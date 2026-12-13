@@ -237,7 +237,8 @@ class TrainStatus(Model):
     published: str = Field("", description="Core's Latest GitHub release (one GitHub read), else empty.")
     accepted: str = Field("", description="The newest version whose tail is ACCEPTED (local receipts).")
     live: str = Field("", description="The newest version with LIVE-OK on the Mini (local records).")
-    state: dict[str, Any] = Field({}, description="Where the releases stand now: phase (idle, in flight), version in flight, last_version, published, accepted, live.")
+    running: str = Field("", description="The version installed where the live service runs, read now; empty when unreadable. Installed is not LIVE-OK.")
+    state: dict[str, Any] = Field({}, description="Where the releases stand now: phase (idle, in flight), version in flight, last_version, published, accepted, live, and running when readable.")
     train_state: dict[str, Any] = Field({}, description="The retired release train's state file as it is on disk (history; not the current release).")
     lines: list[str] = []
 
