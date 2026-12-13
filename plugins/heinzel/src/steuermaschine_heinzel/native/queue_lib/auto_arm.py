@@ -16,6 +16,9 @@ One tick, for each queued entry whose `after` PRs merged:
     merge rule not met        -> not armed: checks pending or unreadable wait, any other refusal needs work
     otherwise                 -> `gh pr merge N --squash --auto --match-head-commit PINNED`
 
+Before the entries, the batch queue (`batch_queue.py`) settles its open batch and may form one: up to five plain, ready
+Core PRs in one `batch/*` PR, queued as an entry that passes every rule above; its members are not armed alone.
+
 The Core merge rule checks the required status checks on the pinned head, ancestry from main, and authorization for
 protected paths. An operator-authorized PR uses an immediate merge and revalidates the authorization at the merge
 boundary. The rule is read again every tick on an armed PR: one that no longer meets it is switched off. The red-main hold is the old `gate()`: main's latest run not green or unknown holds all
@@ -528,8 +531,14 @@ def merge_release(q: Any, item: dict[str, Any], candidate: exact_queue.Candidate
 
 def tick(q: Any) -> None:
     """Every queued entry once, then the auto-revert of a red Core main. A failure of one never stops the others."""
+    from . import batch_queue
+
+    batch_queue.tick(q)  # settle the open batch, form the next: its members are armed only as the batch
     items = q.load()["items"]
     for item in [i for i in items if i["status"] == "queued"]:
+        if batch_queue.held_by_batch(item, items):
+            q.edge.clear_alarm(f"queue-green:{item['key']}")
+            continue
         seen: dict[str, Any] = {}
         try:
             one(q, item, items, seen)
@@ -546,6 +555,10 @@ def tick(q: Any) -> None:
                 watch_green(q, item, info, time.time())
         except Exception as error:  # noqa: BLE001 - the alarm is extra; it never stops the arms
             q.log(f"{item['key']}: green-wait alarm failed: {error!r}")
+    try:
+        batch_queue.settle(q)  # a batch that merged in this tick: its members merged, stamped and closed now
+    except Exception as error:  # noqa: BLE001 - the next tick settles it again
+        q.log(f"batch settle failed: {error!r}")
     from . import auto_revert
 
     try:

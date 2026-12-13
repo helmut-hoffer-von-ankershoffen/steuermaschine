@@ -52,6 +52,8 @@ class QueueSettings(BaseModel):
                                                                      "in queue_records_dir.", json_schema_extra=old_variable("HZ_KNOWN_FAILURES"))
     queue_main_batch_publish: bool = Field(False, description="Publish the intent of a batch of two or more core PRs before it merges (the main batch admission).",
                                            json_schema_extra=old_variable("HZ_MAIN_BATCH_PUBLISH", on="1"))
+    queue_batch_max: int = Field(5, ge=0, le=5, description="The most ready Core PRs the queue merges onto main in one batch/* PR and one CI run "
+                                 "(research ci-15min, batch queue); below 2 the batch queue is off and every PR goes alone.")
     queue_interventions_log: Path | None = Field(None, description="The FILE the merge train appends its advisory interventions to. Default: the interventions log of queue_records_dir.",
                                                  json_schema_extra=old_variable("HZ_INTERVENTIONS_LOG"))
     queue_release_flow_dir: Path | None = Field(None, description="The directory of the release flow records and the tag-on-green-main flag file. "

@@ -1,0 +1,332 @@
+"""The batch queue: up to `queue_batch_max` ready Core PRs go onto main in one `batch/*` PR and one CI run.
+
+Design: research/ci-15min.md, "Proposal". Without it every merge makes each other ready PR behind main, so N ready PRs
+cost N times (CI + arm). With it they cost one cycle while the batch is green.
+
+1. A member is a plain queued Core entry: no lane, override, operator authorization, review pin, `after` or full PR
+   obligation; open at its guarded head with its own checks green (`queue_daemon.assess` "ready" and the tools' required
+   checks passed), a conventional title, and no protected path changed (`main_plan.protected_blobs`). Anything else, or
+   anything unreadable, goes alone through the unchanged single-PR path.
+2. A batch forms only while no batch is open, main is green, no merge freeze or open release PR holds Core and no Core PR
+   is armed. GitHub merges each member's guarded head onto a new `batch/*` branch from main's tip (a member that
+   conflicts or adds nothing stays queued alone); with two or more in, one PR opens. Its body has one
+   `Combines #N type(scope): title` line per member: Core's changelog_combines.py writes one release-notes entry each.
+3. The batch PR is a queue entry like any other: the diff guard reads it before it is queued, and `auto_arm.one` applies
+   every rule to it (red or unknown main holds it, freezes, its own checks, the merge rule with ancestry, required checks
+   and a protected verdict over the COMBINED diff). Members are not armed on their own while in a batch.
+4. Merged: each member row is merged with the batch's merge commit, its bead stamped `merged_in: PR #N via #B`, and its
+   PR closed with a comment. A member whose head moved is not closed: it needs work.
+5. Red (checks failed): the batch closes. A first-round batch of four or more is bisected into two halves that batch
+   again once; anything else goes alone. Behind main or conflicted: it closes and its members batch again. Any other
+   refusal: the members go alone.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from typing import Any
+
+from . import auto_arm, bead_stamp, combine_notes, edge, hzlib, main_plan
+
+BRANCH = "batch/"
+MIN_MEMBERS, MAX_MEMBERS = 2, 5
+BISECT_FROM = 4  # a red batch of at least this many members is split in two halves once; smaller ones go alone
+SHA = re.compile(r"[0-9a-f]{40}")
+SUFFIX = re.compile(r" \(#\d+\)$")
+CONVENTIONAL = re.compile(r"^(?P<type>[a-z]+)(?:\([^)]+\))?!?: \S.*$")
+LANES = ("fixes_main", "fix_forward", "diagnostics_main", "safety_fix_main", "mitigation_main", "reviewed_progress_main",
+         "guard_authorization", "override", "reviewed_head", "after")
+FREE = ("against main", "moved", "merge conflicts")  # a refusal that a fresh batch from the new main clears
+
+
+def limit() -> int:
+    """The setting queue_batch_max (default MAX_MEMBERS); below MIN_MEMBERS the batch queue is off."""
+    value = edge.setting("queue_batch_max")
+    return MAX_MEMBERS if value is None else max(0, min(int(value), MAX_MEMBERS))
+
+
+def is_batch(item: dict[str, Any]) -> bool:
+    return bool(item.get("batch_members"))
+
+
+def open_batch(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((i for i in items if is_batch(i) and not i.get("batch_done")), None)
+
+
+def held_by_batch(item: dict[str, Any], items: list[dict[str, Any]]) -> bool:
+    """ITEM is a member of an open batch: the batch merges it, the tick does not arm it alone."""
+    batch = open_batch(items)
+    return bool(batch and item.get("in_batch") == batch["key"])
+
+
+def plain(item: dict[str, Any]) -> str:
+    """Why ITEM goes alone by its queue entry, '' when it may join a batch."""
+    if item.get("repo") != hzlib.CORE or item.get("status") != "queued" or is_batch(item):
+        return "not a queued Core entry"
+    if lane := next((name for name in LANES if item.get(name)), ""):
+        return f"queued with {lane}"
+    pin = item.get("guarded_head") or ""
+    if not SHA.fullmatch(pin):
+        return "no guarded head"
+    if item.get("batch_solo") == pin:
+        return "goes alone after a batch"
+    return ""
+
+
+def member_facts(q: Any, item: dict[str, Any]) -> dict[str, Any] | str:
+    """The facts of a batch member read from GitHub, or why it goes alone. Fail closed: unreadable is alone."""
+    pin = item["guarded_head"]
+    pull = hzlib.ghj("api", f"repos/{hzlib.CORE}/pulls/{item['pr']}", default=None)
+    if not isinstance(pull, dict):
+        return "the PR cannot be read"
+    head, base = (pull.get("head") or {}).get("sha"), (pull.get("base") or {})
+    title = str(pull.get("title") or "")
+    if pull.get("state") != "open" or pull.get("draft") or head != pin or base.get("ref") != "main" or not SHA.fullmatch(str(base.get("sha") or "")):
+        return "not open on main at its guarded head"
+    if not CONVENTIONAL.fullmatch(title) or combine_notes.COMBINE_HINT.search(title):
+        return "its title is no conventional single change"
+    if q.assess(item, hzlib.load("merge_train")) != "ready":
+        return "its checks are not green"
+    info = hzlib.ghj("pr", "view", item["pr"], "-R", hzlib.CORE, "--json", "statusCheckRollup", default=None)
+    passed = {c.get("name") for c in (info or {}).get("statusCheckRollup") or [] if c.get("conclusion") == "SUCCESS"} if isinstance(info, dict) else set()
+    if hzlib.tool_required_checks(hzlib.CORE) - passed:
+        return "a check the tools require has not passed"
+    from . import full_pr
+
+    try:
+        if full_pr.required(pin):
+            return "its local check left the whole suite to PR CI"
+        if protected := main_plan.protected_blobs(item["pr"], pin, base["sha"]):
+            return f"it changes protected paths ({', '.join(sorted(protected)[:3])})"
+    except Exception as error:  # noqa: BLE001 - unreadable evidence never joins a batch
+        return f"its evidence is unreadable: {error}"
+    return {"key": item["key"], "pr": str(item["pr"]), "head": pin, "bead": item.get("bead") or "", "title": title}
+
+
+def blocked(q: Any, items: list[dict[str, Any]]) -> str:
+    """Why no batch forms now, '' when one may."""
+    if limit() < MIN_MEMBERS:
+        return "off"
+    if open_batch(items):
+        return "a batch is open"
+    if sum(not plain(i) for i in items) < MIN_MEMBERS:  # before any GitHub read: a lone PR costs the tick nothing
+        return "fewer than two plain queued Core PRs"
+    if q.main_state() != "green":
+        return "main is not green"
+    if why := auto_arm.freeze_without_candidate(hzlib.CORE):
+        return why
+    if auto_arm.armed_on_github(hzlib.CORE) != []:
+        return "a Core PR is armed or the armed PRs cannot be read"
+    return ""
+
+
+def choose(q: Any, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """The members of the next batch and its round: a bisected group first, else the queue order."""
+    ready = [i for i in items if not plain(i)]  # plain() refuses `after`: no dependency to wait for
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for item in ready:
+        if item.get("batch_group"):
+            groups.setdefault(item["batch_group"], []).append(item)
+    for name, rows in groups.items():
+        found = [f for f in (member_facts(q, r) for r in rows) if isinstance(f, dict)]
+        if len(found) >= MIN_MEMBERS:
+            return found[:limit()], 1
+        for row in rows:  # a half that cannot batch again goes alone: it was in a red batch
+            q.update(row["key"], batch_solo=row["guarded_head"], batch_group=None, detail=f"goes alone: its bisected batch half {name} cannot form")
+    members: list[dict[str, Any]] = []
+    for item in (i for i in ready if not i.get("batch_group")):
+        facts = member_facts(q, item)
+        if isinstance(facts, dict):
+            members.append(facts)
+        if len(members) == limit():
+            break
+    return members, 0
+
+
+def title(members: list[dict[str, Any]]) -> str:
+    kinds = {m["title"].split(":")[0].split("(")[0].rstrip("!") for m in members}
+    kind = "feat" if "feat" in kinds else "fix" if "fix" in kinds else min(kinds)
+    return f"{kind}: combine of {len(members)} queued changes: " + ", ".join(f"#{m['pr']}" for m in members)
+
+
+def body(members: list[dict[str, Any]], base: str, branch: str) -> str:
+    lines = [f"Combines #{m['pr']} {SUFFIX.sub('', m['title'])}" for m in members]
+    heads = [f"- #{m['pr']} at {m['head']}" for m in members]
+    return "\n".join([*lines, "", f"Batch of the queue on main {base} ({branch}); one CI run over the union of the changes.",
+                      "Members at their guarded heads:", *heads])
+
+
+def api(*args: str) -> tuple[int, Any]:
+    code, out = hzlib.gh("api", *args)
+    try:
+        return code, json.loads(out) if out.strip() else {}
+    except ValueError:
+        return code, {}
+
+
+def assemble(q: Any, members: list[dict[str, Any]], base: str) -> tuple[str, str, list[dict[str, Any]]]:
+    """(branch, head, members in) of a new batch branch from BASE with each member's guarded head merged by GitHub."""
+    branch = f"{BRANCH}{base[:8]}-" + "-".join(m["pr"] for m in members)
+    code, _ = api("-X", "POST", f"repos/{hzlib.CORE}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={base}")
+    if code:
+        q.log(f"batch: the branch {branch} cannot be created")
+        return branch, "", []
+    head, went = base, []
+    for member in members:
+        code, merged = api("-X", "POST", f"repos/{hzlib.CORE}/merges", "-f", f"base={branch}", "-f", f"head={member['head']}",
+                           "-f", f"commit_message=Merge #{member['pr']} into {branch}: {member['title']}")
+        sha = merged.get("sha") if isinstance(merged, dict) else None
+        if code or not isinstance(sha, str) or not SHA.fullmatch(sha):
+            why = "adds nothing" if not code else "conflicts with main or an earlier member"
+            q.log(f"batch: #{member['pr']} {why}; it stays queued alone")
+            q.update(member["key"], batch_solo=member["head"])
+            continue
+        head = sha
+        went.append(member)
+    if len(went) < MIN_MEMBERS:
+        api("-X", "DELETE", f"repos/{hzlib.CORE}/git/refs/heads/{branch}")
+        return branch, "", went
+    return branch, head, went
+
+
+def form(q: Any, now: float) -> str:
+    """Open one batch PR and queue it; returns its key, '' when none formed."""
+    items = q.load()["items"]
+    if blocked(q, items):
+        return ""
+    members, round_ = choose(q, items)
+    if len(members) < MIN_MEMBERS:
+        return ""
+    base = main_plan.main_tip()
+    if not SHA.fullmatch(base):
+        return ""
+    branch, head, members = assemble(q, members, base)
+    if not head:
+        return ""
+    name, text = title(members), body(members, base, branch)
+    code, out = hzlib.gh("pr", "create", "-R", hzlib.CORE, "--base", "main", "--head", branch, "--title", name, "--body", text)
+    number = re.search(r"/pull/(\d+)", out or "")
+    if code or not number:
+        q.log(f"batch: the PR of {branch} cannot be opened; its members stay queued alone this tick")
+        api("-X", "DELETE", f"repos/{hzlib.CORE}/git/refs/heads/{branch}")
+        return ""
+    pr = number.group(1)
+    found, _shown = q.guard_findings(hzlib.CORE, pr)
+    problems = combine_notes.problems(name, text)
+    if found is None or found or problems or q.pr_head(hzlib.CORE, pr) != head:
+        why = "the diff guard cannot read it" if found is None else problems[0] if problems else "its head moved" if not found else "the diff guard has findings"
+        close(q, pr, branch, f"not queued: {why}; the members go alone")
+        for member in members:
+            q.update(member["key"], batch_solo=member["head"])
+        return ""
+    row = {"key": pr, "repo": hzlib.CORE, "pr": pr, "after": [], "status": "queued", "detail": "", "reruns": 0, "noted": "",
+           "added": int(now), "reviewed_head": "", "guarded_head": head, "bead": "", "guard_digest": q.findings_digest([]),
+           "batch_members": members, "batch_base": base, "batch_branch": branch, "batch_round": round_}
+    with q.state_lock():
+        data = q.load()
+        data["items"] = [i for i in data["items"] if i["key"] != pr] + [row]
+        for item in data["items"]:
+            if any(item["key"] == m["key"] for m in members):
+                item.update(in_batch=pr, detail=f"in batch #{pr}")
+        q.save(data)
+    q.log(f"batch #{pr}: {', '.join('#' + m['pr'] for m in members)} on main {base[:8]} at {head[:8]}")
+    return pr
+
+
+def close(q: Any, pr: str, branch: str, why: str) -> None:
+    hzlib.gh("pr", "close", pr, "-R", hzlib.CORE, "--comment", f"Batch closed by the queue: {why}")
+    api("-X", "DELETE", f"repos/{hzlib.CORE}/git/refs/heads/{branch}")
+    q.log(f"batch #{pr} closed: {why}")
+
+
+def stamp(bead: str, member: str, batch: str) -> int | None:
+    """The merge stamp of a member's bead: `merged_in: PR #MEMBER via #BATCH sha=... at=...`, label merged-MEMBER."""
+    try:
+        facts = bead_stamp.pr_facts(batch, hzlib.CORE)
+        if not facts or bead_stamp.has_label(bead, f"merged-{member}"):
+            return None
+        sha, at = facts
+        return int(bead_stamp.stamp(bead, f"merged_in: PR #{member} via #{batch} sha={sha[:8]} at={at}", f"merged-{member}"))
+    except Exception:  # noqa: BLE001 - as edge.stamp_merged: the merge is recorded whether or not the stamp worked
+        return None
+
+
+def finish(q: Any, batch: dict[str, Any]) -> None:
+    """The batch merged: each member merged with it, stamped and closed."""
+    info = hzlib.ghj("pr", "view", batch["pr"], "-R", hzlib.CORE, "--json", "mergeCommit", default={}) or {}
+    sha = str((info.get("mergeCommit") or {}).get("oid") or "") if isinstance(info, dict) else ""
+    if not SHA.fullmatch(sha):
+        q.log(f"batch #{batch['pr']}: merged, and its merge commit cannot be read; the next tick reads it again")
+        return
+    rows = {i["key"]: i for i in q.load()["items"]}
+    for member in batch["batch_members"]:
+        row = {**rows.get(member["key"], {}), "key": member["key"], "repo": hzlib.CORE, "pr": member["pr"]}
+        now = hzlib.ghj("pr", "view", member["pr"], "-R", hzlib.CORE, "--json", "state,headRefOid", default={}) or {}
+        if now.get("headRefOid") != member["head"]:
+            q.update(member["key"], in_batch=None)
+            q.stuck_or_merged(row, "needs work", f"batch #{batch['pr']} merged its guarded head {member['head'][:8]}, and its head moved since: ship the rest again")
+            continue
+        q.update(member["key"], merge_sha=sha[:8], in_batch=None)
+        q.stuck_or_merged(row, "merged", f"via batch #{batch['pr']}")
+        if member.get("bead"):
+            stamp(member["bead"], member["pr"], batch["pr"])
+        if now.get("state") == "OPEN":
+            hzlib.gh("pr", "close", member["pr"], "-R", hzlib.CORE, "--comment", f"Merged via #{batch['pr']} at {sha[:9]} (batch of the queue).")
+    q.update(batch["key"], batch_done=True)
+    q.log(f"batch #{batch['pr']}: merged at {sha[:8]}: {', '.join('#' + m['pr'] for m in batch['batch_members'])}")
+
+
+def release(q: Any, batch: dict[str, Any], why: str) -> None:
+    """The batch did not merge: close it and decide per member (module doc, step 5)."""
+    members, detail = batch["batch_members"], str(batch.get("detail") or "")
+    close(q, batch["pr"], batch.get("batch_branch") or "", why)
+    red = detail.startswith("checks ")
+    rows = {i["key"]: i for i in q.load()["items"]}
+    halves = [members[: len(members) // 2], members[len(members) // 2:]] if red and not batch.get("batch_round") and len(members) >= BISECT_FROM else []
+    for member in members:
+        fields: dict[str, Any] = {"in_batch": None}
+        if (rows.get(member["key"]) or {}).get("status") != "queued":
+            pass  # it left the queue (needs work, dropped): only the batch mark goes
+        elif halves:
+            fields.update(batch_group=f"{batch['pr']}{'ab'[member in halves[1]]}", detail=f"batch #{batch['pr']} red: batches again with its half")
+        elif red or not any(word in detail or word in why for word in FREE):
+            fields.update(batch_solo=member["head"], batch_group=None, detail=f"batch #{batch['pr']} did not merge ({why}): goes alone")
+        else:
+            fields.update(detail=f"batch #{batch['pr']} closed ({why}): batches again")
+        q.update(member["key"], **fields)
+    q.update(batch["key"], batch_done=True)
+
+
+def settle(q: Any) -> None:
+    """The open batch, once per tick before the arms: merged, refused, or a member that left it."""
+    batch = open_batch(q.load()["items"])
+    if batch is None:
+        return
+    if batch["status"] == "merged":
+        finish(q, batch)
+        return
+    if batch["status"] != "queued":
+        release(q, batch, str(batch.get("detail") or batch["status"]))
+        return
+    rows = {i["key"]: i for i in q.load()["items"]}
+    for member in batch["batch_members"]:
+        row = rows.get(member["key"])
+        if row is None or row.get("status") != "queued" or row.get("guarded_head") != member["head"]:
+            release(q, batch, f"#{member['pr']} left the queue or was queued again at another head")
+            return
+        now = hzlib.ghj("pr", "view", member["pr"], "-R", hzlib.CORE, "--json", "state,headRefOid", default=None)
+        if isinstance(now, dict) and (now.get("state") != "OPEN" or now.get("headRefOid") != member["head"]):
+            q.stuck_or_merged(row, "needs work", f"head moved from {member['head'][:8]} while in batch #{batch['pr']}; ship it again")
+            release(q, batch, f"#{member['pr']} moved")
+            return
+
+
+def tick(q: Any) -> None:
+    """Settle the open batch, then form a new one. A failure never stops the single-PR arms."""
+    try:
+        settle(q)
+        form(q, time.time())
+    except Exception as error:  # noqa: BLE001 - the batch queue is a shortcut; the single path stays
+        q.log(f"batch queue failed: {error!r}")
