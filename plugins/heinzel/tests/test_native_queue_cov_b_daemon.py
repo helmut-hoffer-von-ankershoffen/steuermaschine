@@ -211,6 +211,10 @@ def test_the_tick_records_whether_the_pinned_failure_holds_merges(monkeypatch, h
     monkeypatch.setattr(qd, "later_main_passes", lambda: False)
     qd.record_pin_hold(1000.0 + qd.PIN_HOLD_SECONDS)
     assert qd.load()["pin_hold"]["holds"] is True
+    monkeypatch.setattr(qd, "later_main_passes", lambda: True)
+    qd.update(main_failure={"databaseId": 8, "cancelled_schedule": {"run": 8}}, pin_hold={})
+    qd.record_pin_hold(1500.0)
+    assert qd.load()["pin_hold"] == {"run": 8, "holds": True, "at": 1500}  # a later green pass waives nothing here
     qd.update(main_failure={})
     qd.record_pin_hold(2000.0)
     assert not qd.load().get("pin_hold")

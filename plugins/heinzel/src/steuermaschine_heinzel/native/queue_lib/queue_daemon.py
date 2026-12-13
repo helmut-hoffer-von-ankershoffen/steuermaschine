@@ -1816,7 +1816,8 @@ def record_pin_hold(now: float) -> None:
     known = data.get("pin_hold") or {}
     if known.get("run") == run and now - known.get("at", 0) < PIN_HOLD_SECONDS:
         return
-    holds = not (main_checkpoint.permits(state_path(), data["main_failure"]) or later_main_passes() or restored_by_rerun())
+    # a cancelled scheduled run's pin grants no checkpoint, descendant or rerun waiver: arming stays held, so say so
+    holds = strict_red_recovery() or not (main_checkpoint.permits(state_path(), data["main_failure"]) or later_main_passes() or restored_by_rerun())
     update(pin_hold={"run": run, "holds": holds, "at": int(now)})
 
 
