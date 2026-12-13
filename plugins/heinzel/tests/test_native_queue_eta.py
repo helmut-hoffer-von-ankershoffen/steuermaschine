@@ -79,6 +79,12 @@ def test_a_blocker_keeps_the_minutes_but_no_clock_time_and_says_so():
     assert "from when the blockers clear" in eta.render(found, stats)[0]
 
 
+def test_one_pull_request_held_under_two_keys_counts_once():
+    twice = [row("2043", "needs work", NOW - 900), {**row("core #2043", "needs work", NOW - 800), "pr": "2043"}]
+    _, stats = eta.estimate(twice, [], [], [], NOW)
+    assert (stats.queued, stats.needs_work) == (0, 1)
+
+
 def test_no_history_gives_no_estimate_and_says_why():
     found, stats = eta.estimate(queued(), [], [], [], NOW)
     assert found.total_minutes is None and found.items == [] and "no history" in found.basis

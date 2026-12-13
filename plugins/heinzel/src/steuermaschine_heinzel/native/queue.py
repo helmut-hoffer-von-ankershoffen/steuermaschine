@@ -226,6 +226,8 @@ clock = time.time
 """Now, for the ETA; a test sets it."""
 RUNNER_JOBS = "status-runner-jobs.json"
 """The runner jobs cache `sm status --runners` keeps; the ETA reads it, never GitHub."""
+PIN_WAIVER_SECONDS = 3600
+"""An older answer of the tick about the pinned failure is not trusted: the pin is reported as holding."""
 
 
 def blockers(module: Any, data: dict[str, Any]) -> list[str]:
@@ -236,7 +238,9 @@ def blockers(module: Any, data: dict[str, Any]) -> list[str]:
     scope = module.hzlib.freeze_scope(statedir.root())
     if scope != "open":
         found.append(f"merge freeze ({scope})")
-    if run := (data.get("main_failure") or {}).get("databaseId"):
+    waived = data.get("pin_hold") or {}  # the tick's answer: a later green pass lets merges through despite the pin
+    fresh = waived.get("holds") is False and clock() - waived.get("at", 0) < PIN_WAIVER_SECONDS
+    if (run := (data.get("main_failure") or {}).get("databaseId")) and not (fresh and waived.get("run") == run):
         found.append(f"main red: pinned failure run {run}")
     if data.get("blocked"):
         found.append(str(data["blocked"]))

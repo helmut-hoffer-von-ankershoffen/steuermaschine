@@ -168,6 +168,14 @@ def test_queue_list_and_why_carry_the_eta_from_the_state_directory_files_only(rt
     assert listed.eta is not None and listed.stats is not None
     assert listed.eta.estimate and listed.eta.pr_ci_runs == 3 and [i.key for i in listed.eta.items] == ["2041", "2042", "plugins #87"]
     assert listed.stats.blockers == ["main red: pinned failure run 900"] and listed.eta.after_blockers
+    for waived, blockers in (({"run": 900, "holds": False, "at": eta_cases.NOW - 60}, []),  # a later pass lets merges through
+                             ({"run": 900, "holds": True, "at": eta_cases.NOW - 60}, listed.stats.blockers),
+                             ({"run": 899, "holds": False, "at": eta_cases.NOW - 60}, listed.stats.blockers),  # another pin
+                             ({"run": 900, "holds": False, "at": eta_cases.NOW - 2 * 3600}, listed.stats.blockers)):  # too old
+        rt.state_file.write_text(json.dumps({**data, "pin_hold": waived}))
+        again = area.QueueList.model_validate(json.loads(invoke(rt, ["--format", "json", "queue", "list", "--active"]).stdout))
+        assert again.stats is not None and again.stats.blockers == blockers, waived
+    rt.state_file.write_text(json.dumps(data))
     calls = len(gh.calls)
     text = invoke(rt, ["queue", "list"]).stdout.splitlines()
     assert len(gh.calls) == calls  # the estimate reads no GitHub

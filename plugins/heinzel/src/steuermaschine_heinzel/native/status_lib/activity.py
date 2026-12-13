@@ -1,7 +1,7 @@
 """`sm status --activity`: what moved today and this week, for a dashboard (the heinzel-sm plugin's Activity tab).
 
 Pull requests: merged and opened today (since local midnight) and this week (the last 7 days), per repository; the open
-ones grouped ready, needs work and held (a draft is counted apart), each with its URL and why it does not merge; and a
+ones grouped ready, needs work, pending (checks still run) and held (a draft is counted apart), each with its URL and why it does not merge; and a
 14-day trend of merges. Beads: opened and closed today and this week, the open ones by priority and by kind, the oldest
 open P0 or P1, per repository (the bead's repo labels, mapped by the setting status_bead_repos), and closed per day.
 
@@ -43,6 +43,7 @@ class RepoPrs(Model):
     opened_week: int = 0
     ready: int = 0
     needs_work: int = 0
+    pending: int = 0
     held: int = 0
     draft: int = 0
 
@@ -51,7 +52,7 @@ class OpenPr(Model):
     repo: str
     number: int
     title: str
-    state: str  # ready | needs work | held | draft
+    state: str  # ready | needs work | pending | held | draft
     why: str = ""  # needs work and held: the reason
     url: str
     age_hours: int
@@ -84,7 +85,7 @@ class PrActivity(Model):
     merged_week: int = 0
     opened_today: int = 0
     opened_week: int = 0
-    open: dict[str, int] = {}  # ready, needs_work, held, draft
+    open: dict[str, int] = {}  # ready, needs_work, pending, held, draft
     repos: list[RepoPrs] = []
     open_list: list[OpenPr] = []
     merged_list: list[MergedPr] = []  # merged in the last 14 days, newest first
@@ -135,9 +136,9 @@ class Activity(Model):
     def render(self) -> list[str]:
         p, b = self.prs, self.beads
         out = [f"PRs    today: {p.merged_today} merged, {p.opened_today} opened   week: {p.merged_week} merged, {p.opened_week} opened   "
-               f"open: {p.open.get('ready', 0)} ready, {p.open.get('needs_work', 0)} needs work, {p.open.get('held', 0)} held, {p.open.get('draft', 0)} draft"]
+               f"open: {p.open.get('ready', 0)} ready, {p.open.get('needs_work', 0)} needs work, {p.open.get('pending', 0)} pending, {p.open.get('held', 0)} held, {p.open.get('draft', 0)} draft"]
         out += [f"  {r.repo}: today {r.merged_today} merged, {r.opened_today} opened; week {r.merged_week} merged, {r.opened_week} opened; "
-                f"open {r.ready} ready, {r.needs_work} needs work, {r.held} held" for r in p.repos]
+                f"open {r.ready} ready, {r.needs_work} needs work, {r.pending} pending, {r.held} held" for r in p.repos]
         urgent = f"   oldest P{b.oldest_urgent.priority}: {b.oldest_urgent.id} ({b.oldest_urgent.age_days:g} d) {b.oldest_urgent.title}" if b.oldest_urgent else ""
         out.append(f"BEADS  today: {b.opened_today} opened, {b.closed_today} closed   week: {b.opened_week} opened, {b.closed_week} closed{urgent}")
         out.append("  open by priority: " + ", ".join(f"{k} {v}" for k, v in b.open_by_priority.items()) + "; by kind: " + ", ".join(f"{k} {v}" for k, v in b.open_by_kind.items()))
@@ -202,6 +203,8 @@ def iso_since(stamp: float) -> str:
 def why_of(row: dict[str, Any]) -> str:
     if row["group"] == "needs work":
         return f"CI red: {row['failing']}" if row["failing"] else f"merge state {row['state']}"
+    if row["group"] == "pending":
+        return "checks still run"
     return "held (hold label or the action table)" if row["group"] == "held" else ""
 
 
@@ -245,7 +248,7 @@ def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, 
             if group != "draft":
                 title = next((str(i.get("title") or "") for i in items if i["number"] == pr["number"]), pr["summary"])
                 found.append(OpenPr(repo=name, number=pr["number"], title=title, state=group, why=why_of(pr), url=f"https://github.com/{name}/pull/{pr['number']}", age_hours=age))
-    order = {"needs work": 0, "held": 1, "ready": 2}
+    order = {"needs work": 0, "held": 1, "ready": 2, "pending": 3}
     found.sort(key=lambda o: (order.get(o.state, 3), -o.age_hours))
     listed_rows = list(rows.values())
     merges = [MergedPr(repo=rows[key].repo, number=int(n["number"]), title=str(n.get("title") or ""), url=str(n.get("url") or ""), merged_at=utc(at))
@@ -254,7 +257,7 @@ def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, 
     merges.sort(key=lambda m: m.merged_at, reverse=True)
     out = PrActivity(merged_list=merges[:MERGED_LISTED], merged_today=sum(r.merged_today for r in listed_rows), merged_week=sum(r.merged_week for r in listed_rows),
                      opened_today=sum(r.opened_today for r in listed_rows), opened_week=sum(r.opened_week for r in listed_rows),
-                     open={k: sum(getattr(r, k) for r in listed_rows) for k in ("ready", "needs_work", "held", "draft")}, repos=listed_rows, open_list=found)
+                     open={k: sum(getattr(r, k) for r in listed_rows) for k in ("ready", "needs_work", "pending", "held", "draft")}, repos=listed_rows, open_list=found)
     return out, per_day, unknown
 
 

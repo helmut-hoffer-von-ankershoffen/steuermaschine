@@ -1,5 +1,5 @@
 """status: the hourly view. The merge gate per repository, the focused slot usage, and every open pull request
-grouped ready, needs work, held and draft. Read-only.
+grouped ready, needs work, pending, held and draft. Read-only.
 
 The gate is in status_lib/gate.py, the table in status_lib/table.py. The slot sizes come from the probe `go` uses.
 """
@@ -80,7 +80,7 @@ class StatusSlots(Model):
 class StatusPr(Model):
     pr: str  # "#390", "plugins #38"
     number: int
-    group: str  # ready | needs work | held | draft
+    group: str  # ready | needs work | pending | held | draft
     summary: str
     state: str  # GitHub's merge state
     failing: str  # failing checks that hold it, comma separated
@@ -349,7 +349,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "sm why NUMBER for one pull request under Needs work.",
     "The first lines are the merge gate: Sonar ratings, coverage, what main requires. `<<< NOT A`, `RED`, `BYPASS` or\n"
     "`NO RULESET` is what to act on. Then `Focused slots`: bytes used per registry variable and about how many heads\n"
-    "still fit. Then the pull requests, grouped Ready, Needs work, Held and Draft. A failing `review` check and a\n"
+    "still fit. Then the pull requests, grouped Ready, Needs work, Pending, Held and Draft. A failing `review` check and a\n"
     "diagnostic `Focused ...` run never put a pull request under Needs work; the checks merge-gate and coverage-floor\n"
     "do only once main requires them. A pull request without a row in the action table prints NO OWNER.\n"
     "--write takes over the hourly update, the handoff and the checkpoint upkeep (the old `doc hour`, `doc handoff`): the\n"
@@ -366,7 +366,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "merges of 7d have a red head CI now; WHY counts the first reason of `sm why PR` per open PR; then one line per open PR.\n"
     "It reads one GitHub search per page, the queue's state file without its lock and main's latest run. Also `sm pr stats`.\n"
     "--activity: today (since local midnight) and this week (the last 7 days): pull requests merged and opened, open ones\n"
-    "ready, needs work and held, with URL and reason; beads opened and closed, open by priority and kind, the oldest open\n"
+    "ready, needs work, pending and held, with URL and reason; beads opened and closed, open by priority and kind, the oldest open\n"
     "P0/P1; per repository (status_stats_repos, else status_pr_repos; bead repo labels via status_bead_repos); and 14 days\n"
     "of merges and closed beads. Two GitHub searches, the open PRs and one tracker read at once; reused for\n"
     "status_activity_cache_seconds (default 60).\n"

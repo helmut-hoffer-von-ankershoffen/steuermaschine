@@ -206,7 +206,11 @@ def test_groups_and_failing_checks():
     assert table.group_of(pr(isDraft=True), False) == "draft" and table.group_of(pr(), True) == "held"
     assert table.group_of(pr(labels=[{"name": "do-not-merge"}]), False) == "held"
     assert table.group_of(pr(statusCheckRollup=red[1:]), False) == "ready" and table.group_of(pr(statusCheckRollup=red), False) == "needs work"
-    assert table.group_of(pr(mergeStateStatus="BLOCKED"), False) == "needs work"
+    assert table.group_of(pr(mergeStateStatus="BLOCKED"), False) == "needs work"  # nothing runs: something is missing
+    for running in ({"status": "IN_PROGRESS", "conclusion": None}, {"state": "PENDING"}):
+        assert table.group_of(pr(mergeStateStatus="BLOCKED", statusCheckRollup=[running]), False) == "pending"
+    assert table.group_of(pr(mergeStateStatus="BLOCKED", statusCheckRollup=[red[0], {"status": "QUEUED"}]), False) == "needs work"
+    assert table.group_of(pr(mergeStateStatus="DIRTY", statusCheckRollup=[{"status": "QUEUED"}]), False) == "needs work"
     gate_red = [{"name": "coverage-floor", "conclusion": "FAILURE"}]
     assert table.group_of(pr(statusCheckRollup=gate_red), False, {"review", "coverage-floor"}) == "ready"
 

@@ -611,6 +611,8 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: 
                                             workflow=str(run.get("name") or ""), branch=str(run.get("head_branch") or ""), pr=run.get("pr"),
                                             actor=str(run.get("actor") or ""), elapsed_minutes=minutes(started, iso(now)),
                                             runner=str(job.get("runner_name") or ""), host=host_of(job.get("runner_name"))))
+            if job.get("conclusion") == "skipped":  # it never ran: not a job, and its zero wait would pull the medians down
+                continue
             s = epoch(started)
             if s is None or s < now - WEEK:
                 continue
@@ -749,7 +751,7 @@ def availability(host: Host, view: RunnersView) -> Host:
         return host
     gate = host.gate
     if gate is not None:
-        if gate.memory == "low":
+        if gate.memory == "low" and (host.slots is None or len(host.vms) < host.slots):  # with every VM up no other one starts
             host.reasons.append("memory: not enough available for another VM")
         if gate.power_gate and gate.ac_power is False:
             host.reasons.append("AC: on battery")

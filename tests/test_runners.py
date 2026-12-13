@@ -153,11 +153,24 @@ def test_without_a_gate_variable_none_is_read():
     assert "Runners: 1 of 1 online, 1 busy\n" in "\n".join(found.render()) + "\n"
 
 
+def test_a_skipped_job_is_no_job_and_does_not_pull_the_wait_down():
+    fake = gh()
+    own = ["self-hosted", "example-mac-ci"]
+    fake.on(f"api repos/{REPO}/actions/runs/11/jobs", {"jobs": [job("unit", own), job("docs", own, conclusion="skipped", started=30 * M)]})
+    clock = fake_providers(commands=fake).clock
+    found = view.collect(Gh(fake, repo=REPO, timeout=12.0, clock=clock), REPO, NOW, None, view.Profile(labels=tuple(LABELS)))
+    day = found.jobs_24h
+    assert (day.total, day.succeeded, [j.job for j in day.jobs]) == (1, 1, ["unit"])
+    assert (found.waits.self_hosted.jobs, found.waits.self_hosted.median_minutes) == (1, 1.0)
+
+
 def test_gates_and_availability_of_one_host():
     host = view.Host(name="h", supervisor="up", vms=[view.HostVm(name="v")])
     view.gates(host, GATE.format(mem="low", pg=1, ac="no", idle="900", label="h", rel=0))
     assert host.gate == view.HostGate(memory="low", power_gate=True, ac_power=False, idle_seconds=900, idle_min_seconds=300, softnet="ok")
     assert view.availability(host, view.RunnersView()).availability == "idle"  # a VM waits for a job: it takes one
+    host.vms = [view.HostVm(name="v"), view.HostVm(name="w")]
+    assert "memory: not enough available for another VM" not in view.availability(host, view.RunnersView()).reasons  # both VMs are up
     host.vms = []
     assert (view.availability(host, view.RunnersView()).availability, host.reasons) == (
         "gated", ["memory: not enough available for another VM", "AC: on battery"])

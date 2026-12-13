@@ -198,6 +198,24 @@ def test_gate_and_red_main_fixes(monkeypatch):
     assert qd.red_main_fixes(fixes) == [fixes[0]]
 
 
+def test_the_tick_records_whether_the_pinned_failure_holds_merges(monkeypatch, home):
+    qd.save({"items": [], "main_failure": {"databaseId": 7}})
+    asked = []
+    monkeypatch.setattr(qd.main_checkpoint, "permits", lambda *a: False)
+    monkeypatch.setattr(qd, "restored_by_rerun", lambda: False)
+    monkeypatch.setattr(qd, "later_main_passes", lambda: asked.append(1) or True)
+    qd.record_pin_hold(1000.0)
+    assert qd.load()["pin_hold"] == {"run": 7, "holds": False, "at": 1000}
+    qd.record_pin_hold(1100.0)
+    assert len(asked) == 1  # kept: main's runs are not read at every tick
+    monkeypatch.setattr(qd, "later_main_passes", lambda: False)
+    qd.record_pin_hold(1000.0 + qd.PIN_HOLD_SECONDS)
+    assert qd.load()["pin_hold"]["holds"] is True
+    qd.update(main_failure={})
+    qd.record_pin_hold(2000.0)
+    assert not qd.load().get("pin_hold")
+
+
 def test_restored_by_rerun_records_once(monkeypatch, home):
     qd.save({"items": []})
     found = {"run": 5, "sha": "abcdef123456", "beads": ["b1"], "jobs": ["j"]}

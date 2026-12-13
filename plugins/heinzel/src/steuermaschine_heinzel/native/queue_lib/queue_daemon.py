@@ -164,6 +164,7 @@ def load() -> dict:
             "batch": data.get("batch", {}), "red_batch": data.get("red_batch", {}), "main_failure": data.get("main_failure", {}), "progress_history": data.get("progress_history", []), "batch_proof": data.get("batch_proof", {}),
             "fix_forward_runs": data.get("fix_forward_runs", {}), "main_reruns": data.get("main_reruns", {}),
             "main_restored": data.get("main_restored", {}), "main_rerun_last": data.get("main_rerun_last", ""),
+            **({"pin_hold": data["pin_hold"]} if data.get("pin_hold") else {}),
             **({"main_proof": data["main_proof"]} if data.get("main_proof") else {}),
             **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
@@ -1799,6 +1800,26 @@ def merge_direct() -> None:
         log(f"direct merge failed: {error!r}")
 
 
+PIN_HOLD_SECONDS = 600
+"""How long the tick's answer whether a pinned failure holds merges is kept before it reads main's runs again."""
+
+
+def record_pin_hold(now: float) -> None:
+    """Keep for `queue list` (local files only) whether the pinned failure holds merges now: a later green pass on a
+    descendant lets them through while the pin stays as evidence."""
+    data = load()
+    run = (data.get("main_failure") or {}).get("databaseId")
+    if not run:
+        if data.get("pin_hold"):
+            update(pin_hold={})
+        return
+    known = data.get("pin_hold") or {}
+    if known.get("run") == run and now - known.get("at", 0) < PIN_HOLD_SECONDS:
+        return
+    holds = not (main_checkpoint.permits(state_path(), data["main_failure"]) or later_main_passes() or restored_by_rerun())
+    update(pin_hold={"run": run, "holds": holds, "at": int(now)})
+
+
 def tick(now: float | None = None) -> None:
     """Run one tick under the runner's queue lock: main's known-flake rerun, the owner asks, then GitHub auto-merge on
     every queued PR and the auto-revert of a red main (auto_arm.py; owner decision 2026-11-22), then the failed-check alarms."""
@@ -1817,6 +1838,10 @@ def tick(now: float | None = None) -> None:
     record_asks(now)
     record_beadlint(now)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
+    try:  # after the arms: main_state may just have pinned or cleared a failure
+        record_pin_hold(now)
+    except Exception as error:  # noqa: BLE001 - a note for readers; it never stops merges
+        log(f"pin-hold check failed: {error!r}")
     try:  # after the arms: they recorded which queued PRs a red main holds
         held_main.tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - a rerun is extra; it never stops merges

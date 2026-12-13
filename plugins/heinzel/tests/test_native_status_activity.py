@@ -88,7 +88,7 @@ def test_pull_requests_today_week_open_states_and_urls(tmp_path):
     assert out.exit_code == 0, out.stdout
     prs = json.loads(out.stdout)["prs"]
     assert (prs["merged_today"], prs["merged_week"], prs["opened_today"], prs["opened_week"]) == (1, 2, 1, 2)
-    assert prs["open"] == {"ready": 1, "needs_work": 2, "held": 1, "draft": 1}
+    assert prs["open"] == {"ready": 1, "needs_work": 2, "pending": 0, "held": 1, "draft": 1}
     core = next(r for r in prs["repos"] if r["repo"] == f"{OWNER}/heinzel")
     assert (core["merged_today"], core["merged_week"], core["ready"], core["needs_work"], core["held"]) == (1, 2, 1, 1, 1)
     assert [r["repo"] for r in prs["repos"]] == [f"{OWNER}/{r}" for r in REPOS]
