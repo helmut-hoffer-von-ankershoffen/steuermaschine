@@ -173,6 +173,7 @@ def load() -> dict:
             **({"pin_hold": data["pin_hold"]} if data.get("pin_hold") else {}),
             **({"main_proof": data["main_proof"]} if data.get("main_proof") else {}),
             **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
+            **({"batch_stop": data["batch_stop"]} if data.get("batch_stop") else {}),  # batch_queue.STOP_STATE: red batches in a row
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
             **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
             **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
@@ -1854,6 +1855,12 @@ def tick(now: float | None = None) -> None:
         log(f"needs-work re-check failed: {error!r}")
     record_asks(now)
     record_beadlint(now)
+    try:  # settle the open batch, form the next (off by default); an import or tick failure never stops the arms
+        from . import batch_queue
+
+        batch_queue.batch_tick(SimpleNamespace(**globals()))
+    except Exception as error:  # noqa: BLE001 - the batch queue is a shortcut; the single path stays
+        log(f"batch queue failed: {error!r}")
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     try:  # after the arms: main_state may just have pinned or cleared a failure
         record_pin_hold(now)
@@ -2459,7 +2466,10 @@ def add(args) -> int:
         queued = [i for i in queued if i["key"] != key]
         queued.append({"key": key, "repo": repo, "pr": number, "after": after, "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": int(time.time()), "fixes_main": bool(getattr(args, "fixes_main", False)), "diagnostics_main": diagnostics, "safety_fix_main": safety_fix, "mitigation_main": mitigation, "mitigation_evidence": evidence, "reviewed_progress_main": progress, "progress_anchor": progress_anchor, "reviewed_head": reviewed_head, "guarded_head": guarded_head, "bead": (getattr(args, "bead", "") or "").strip(),
                        "guard_digest": "" if found is None else findings_digest(found)})
-        if checked_head:
+        if checked_head and (authorization or gate_override or found is None or found):
+            # the operator's head pin stays only where a decision is bound to that head (a guard authorization, an
+            # override, findings or an unreadable diff); a clean plain PR is pinned by its guarded head alone, as a
+            # plain row (the batch queue reads such rows; the check above still refused a moved head)
             queued[-1]["expected_head"] = checked_head
         if authorization and found is not None:  # clean too: the merge rule's protected paths need this pin
             findings = sorted({f[2] for f in found})

@@ -367,7 +367,7 @@ def test_pr_live_pushes_the_checked_sha_once_under_the_run_lock_opens_the_pr_and
     out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
     assert out.exit_code == 0 and out.stdout.splitlines()[-2:] == ["queued 801", "801"], out
     item = json.loads(rt.state_file.read_text())["items"][-1]
-    assert item["expected_head"] == HEAD and not item["reviewed_head"]
+    assert item["guarded_head"] == HEAD and "expected_head" not in item and not item["reviewed_head"]  # plain: the batch queue may take it
     lines = [" ".join(c) for c in gh.calls]
     push = [line for line in lines if "git push" in line]
     assert len(push) == 1 and push[0].endswith(f"-m steuermaschine.app gate run --max-wait 1800 -- git push origin {HEAD}:refs/heads/fix/x")
