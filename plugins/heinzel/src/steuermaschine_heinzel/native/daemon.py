@@ -13,7 +13,7 @@ import os
 import plistlib
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import typer
 from pydantic import BaseModel, Field
@@ -108,7 +108,7 @@ def daemon_tick() -> DaemonTick:
                 continue
             from . import backfill
 
-            result = call(backfill.ci_backfill.__sm_native__, apply=True)
+            result = call(cast(Any, backfill.ci_backfill).__sm_native__, apply=True)
             out.loops[loop] = 0
             out.lines += [f"loop {loop}: exit 0", *(f"  {line}" for line in result.render())]
             continue

@@ -61,6 +61,7 @@ def test_a_waiting_real_job_cancels_queued_backfill_and_frees_vms_newest_first()
     assert got.cancel == [1, 3] and not got.start and "yields" in got.hold
     got = plan.decide(facts(runners=idle(1), real_queued=1, in_flight=flying), LANES, plan.Limits())
     assert got.cancel == [1]  # an idle VM takes the real job: nothing running is cancelled
+    assert plan.yield_to(facts(in_flight=flying)) == []  # no real job waits: nothing yields
 
 
 @pytest.mark.parametrize(("kw", "limits", "said"), [
@@ -139,7 +140,7 @@ def test_apply_starts_through_ci_one_dispatch_and_reuses_the_validation_branch(r
 def test_apply_cancels_backfill_while_a_real_job_waits(rt, scripted, monkeypatch):
     rt.providers.store.save(backfill.KIND, backfill.KEY, {"in_flight": [{"run": 7, "key": "k", "branch": "validation/x", "at": NOW - 60}]})
     scripted.on("actions/runs/7", {"status": "queued"})
-    scripted.on("actions/runs?status=in_progress", {"workflow_runs": [{"id": 9}]})
+    scripted.on("actions/runs?status=in_progress", {"workflow_runs": [{"id": 7}, {"id": 9}]})  # 7 is backfill: not real work
     scripted.on("actions/runs/9/jobs", {"jobs": [{"status": "queued", "labels": ["self-hosted", "heinzel-mac-ci"]}]})
     scripted.on("actions/runs/7/cancel", {})
     monkeypatch.setattr(backfill.driver, "current", lambda: type("F", (), {"drives": True})())
@@ -165,3 +166,74 @@ def test_the_cleanup_deletes_only_moved_validation_branches_it_made(rt, scripted
     doc = json.loads(invoke(rt, ["--format", "json", "ci", "backfill", "--apply"]).stdout)
     assert doc["deleted"] == ["validation/main-oldoldol"]
     assert [w for w in scripted.writes() if "DELETE" in w] == [f"api -X DELETE repos/{queue_tests.CORE}/git/refs/heads/validation/main-oldoldol"]
+
+
+def test_candidate_units_come_from_prs_queued_for_merge(rt, scripted):
+    queue_tests.queue_one(rt)
+    scripted.on("pulls/801", {"state": "open", "head": {"ref": "fix/x", "sha": queue_tests.HEAD}})
+    rt.settings.of("heinzel")["backfill_kinds"] = ["candidate"]
+    doc = json.loads(invoke(rt, ["--format", "json", "ci", "backfill"]).stdout)
+    assert doc["start"] == [f"pr:fix/x:cli@{queue_tests.HEAD[:12]}"]
+
+
+def test_a_finished_run_leaves_flight_and_a_refused_unit_is_tried_again_later(rt, scripted, monkeypatch):
+    from steuermaschine.engine import Refuse
+
+    rt.settings.of("heinzel")["backfill_kinds"] = ["flaky"]
+    rt.settings.of("heinzel")["backfill_tests"] = ["tests/x_test.py::test_a@5%"]
+    rt.providers.store.save(backfill.KIND, backfill.KEY, {"in_flight": [{"run": 5, "key": "old", "branch": "validation/y", "at": NOW - 900}]})
+    scripted.on("actions/runs/5", {"status": "completed", "conclusion": "failure"})
+    seen = []
+
+    def refuse(cmd, **kw):
+        seen.append(kw)
+        raise Refuse("refusing: 5 focused runs already in flight")
+
+    monkeypatch.setattr(backfill, "call", refuse)
+    monkeypatch.setattr(backfill, "_registry", lambda path: path)
+    monkeypatch.setattr(backfill.driver, "current", lambda: type("F", (), {"drives": True})())
+    doc = json.loads(invoke(rt, ["--format", "json", "ci", "backfill", "--apply"]).stdout)
+    assert doc["in_flight"] == [] and doc["started"][0]["refused"].startswith("refusing: 5 focused")
+    assert seen == [{"branch": "main", "throwaway": True, "force": True, "test": ["tests/x_test.py::test_a"], "repeat": 20}]
+    state = rt.providers.store.load(backfill.KIND, backfill.KEY)
+    assert state["results"] == [{"run": 5, "key": "old", "conclusion": "failure"}] and state["done"]["old"] == NOW
+    assert state["done"]["flaky:tests/x_test.py::test_a"] == NOW - 6 * 3600 + backfill.RETRY_SECONDS
+
+
+def test_a_delete_github_refuses_keeps_the_record(rt, scripted, monkeypatch):
+    rt.providers.store.save(backfill.KIND, backfill.KEY, {"made": {"validation/main-oldoldol": {"sha8": "cccccccc"}}})
+    scripted.on("git/ref/heads/validation/main-oldoldol", {"object": {"sha": "c" * 40}})
+    scripted.on("git/refs/heads/validation/main-oldoldol", 422)
+    monkeypatch.setattr(backfill, "call", lambda cmd, **kw: type("D", (), {"run": None, "lines": []})())
+    monkeypatch.setattr(backfill, "_registry", lambda path: path)
+    monkeypatch.setattr(backfill.driver, "current", lambda: type("F", (), {"drives": True})())
+    doc = json.loads(invoke(rt, ["--format", "json", "ci", "backfill", "--apply"]).stdout)
+    assert doc["deleted"] == [] and any(line.startswith("not deleted validation/main-oldoldol") for line in doc["lines"])
+    assert "validation/main-oldoldol" in rt.providers.store.load(backfill.KIND, backfill.KEY)["made"]
+
+
+def test_the_load_per_core_is_read_from_this_host():
+    assert backfill._load_per_core() >= 0.0
+
+
+def test_a_missing_command_or_a_refused_queue_read_gives_no_candidates(monkeypatch):
+    from steuermaschine.engine import Refuse
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine.testing import fake_providers
+
+    with using(NativeRuntime(fake_providers(), {}, None)):
+        with pytest.raises(Refuse, match="sm queue list is not loaded"):
+            backfill._registry("queue list")
+        assert backfill._queued_prs(None) == []  # type: ignore[arg-type]
+    entries = [type("E", (), {"status": "merged", "pr": "1"})(), type("E", (), {"status": "queued", "pr": "x"})()]
+    monkeypatch.setattr(backfill, "_registry", lambda path: path)
+    monkeypatch.setattr(backfill, "call", lambda cmd, **kw: type("L", (), {"entries": entries})())
+    assert backfill._queued_prs(None) == []  # type: ignore[arg-type]
+
+
+def test_no_load_reading_counts_as_no_load(monkeypatch):
+    def broken():
+        raise OSError("no load average")
+
+    monkeypatch.setattr(backfill.os, "getloadavg", broken)
+    assert backfill._load_per_core() == 0.0
