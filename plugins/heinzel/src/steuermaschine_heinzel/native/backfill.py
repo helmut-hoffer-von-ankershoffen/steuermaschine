@@ -219,7 +219,7 @@ def _start(unit: plan.Unit, made: dict[str, Any]) -> Started:
 
 @native("ci backfill", writes=True, help=H(
     "Idle self-hosted VMs run short validating work (flaky repeats, main's e2e lanes, queued PR lanes) that yields to real jobs.",
-    "Use to see what backfill would do now; the daemon tick runs it with --apply when daemon_loops names backfill.",
+    "Use when VMs idle and you want the plan; the daemon tick runs it with --apply when daemon_loops names backfill.",
     "without --apply nothing (GitHub reads only); with --apply starts focused runs through `sm ci one dispatch` (validation "
     "branches), cancels backfill runs while a real job waits, deletes the validation branches it made once their tip moved.",
     "sm ci backfill", "sm ci one status",
