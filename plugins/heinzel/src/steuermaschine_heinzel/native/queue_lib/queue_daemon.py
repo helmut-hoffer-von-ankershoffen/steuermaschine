@@ -177,7 +177,8 @@ def load() -> dict:
             **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
             **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
             **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {}),
-            **({branch_update.KEY: data[branch_update.KEY]} if data.get(branch_update.KEY) else {})}  # the one update in flight
+            **({branch_update.KEY: data[branch_update.KEY]} if data.get(branch_update.KEY) else {}),  # the one update in flight
+            **({branch_update.HISTORY: data[branch_update.HISTORY]} if data.get(branch_update.HISTORY) else {})}
 
 
 def save(data: dict) -> None:
@@ -1271,7 +1272,8 @@ def gate(ready: list[dict], now: float, data: dict) -> str:
         state = main_state()
         if state == "red" and strict_red_recovery():
             return "main CI evidence is unknown"  # the retired serial train never dispatches this recovery
-        if state == "red" and not main_checkpoint.permits(state_path(), data.get("main_failure", {})) and not later_main_passes() and not restored_by_rerun():
+        if state == "red" and (main_tip.unproven() or not main_checkpoint.permits(state_path(), data.get("main_failure", {}))
+                               and not later_main_passes() and not restored_by_rerun()):
             return "main's latest run is not green"
         if state not in ("green", "red"):
             return "main CI evidence is unknown"
