@@ -35,6 +35,9 @@ hold is the only freeze, its receipt shows no candidate yet (no release PR, cand
 release/* PR is open and main is red, a PR that fixes main (the same set the red-main hold admits) is armed.
 Every other PR stays held.
 
+While a batch of the batch queue (`batch_queue.py`, off by default) is open, its members and every other plain queued
+Core PR are not armed alone: the batch merges the members, the others join the next batch.
+
 A queued PR (or one the merge rule took out) whose checks are all green and that is still not merged after
 GREEN_WAIT_SECONDS raises an ALERT `queue-green:KEY` naming what holds it and the command that clears it; it clears when
 the PR merges or closes, or its checks run again or turn red.
@@ -329,6 +332,17 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
 
 def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[str, Any] | None = None) -> None:
     """One queued entry through the rules above; `q` is the queue module (state, log, records). SEEN gets the PR as read."""
+    try:
+        from . import batch_queue
+
+        held = batch_queue.held_by_batch(q, item, items)
+    except Exception as error:  # noqa: BLE001 - a broken batch queue holds nobody; the single path stays
+        q.log(f"{item['key']}: batch hold unreadable: {error!r}")
+        held = ""
+    if held:  # the open batch merges it, or it joins the next one
+        if item.get("detail") != held:
+            q.update(item["key"], detail=held)
+        return
     if not q.deps_met(item, items):
         return
     pinned = item.get("reviewed_head") or item.get("guarded_head") or ""
