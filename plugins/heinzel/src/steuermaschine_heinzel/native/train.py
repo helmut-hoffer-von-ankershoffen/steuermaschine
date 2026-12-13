@@ -172,15 +172,15 @@ class TrainTick(Model):
 
 
 @native("daemon train", writes=True, tick=True, replaces=("hz-train",), help=H(
-    "One tick of the release follower of the release-test Mac: when a newer Core release is accepted, make it live here, then build iOS.",
+    "One tick of the release follower of the release-test Mac: when a newer Core release is accepted, prove it live here, then build iOS.",
     "Use for the launchd job (every 10 minutes); by hand for a single tick only while that job is stopped.",
-    "runs `sm mini update --minimum X` (updates and restarts the live hz on this machine) and the iOS upload of X (to "
+    "runs the read-only proof of `sm mini verify --minimum X` (the Mac's own automatic updater installs X; nothing is updated or restarted from here) and the iOS upload of X (to "
     "TestFlight) once per accepted release; writes what it followed to the store.",
     "sm daemon train", "sm release status",
     "The release itself runs in GitHub Actions (Core's workflow \"Release\", `sm release VERSION`) and needs no\n"
     "machine of ours. It runs on the Mac with the role release-test in config/hosts.toml, driver or not (without\n"
     "such a role: on the driver); elsewhere it says which Mac does. The follower acts only on the Latest release whose acceptance.json says accepted, retries\n"
-    "`sm mini update` every tick until LIVE-OK, then the iOS upload up to 3 times (skipped while its command\n"
+    "the proof every tick until LIVE-OK, then the iOS upload up to 3 times (skipped while its command\n"
     "does not exist yet). Exit 0: done or nothing to do. 1: a step failed, the next tick resumes."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what the tick would do; start and write nothing."),

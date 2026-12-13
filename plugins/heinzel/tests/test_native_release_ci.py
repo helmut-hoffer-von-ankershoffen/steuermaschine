@@ -184,7 +184,7 @@ def test_the_tick_follows_an_accepted_release_once(rt, gh, monkeypatch):
     accepted(gh)
     monkeypatch.setattr(area, "IOS", "release ios-absent")  # the path of a command that does not exist: the follower skips iOS
     updates = []
-    monkeypatch.setattr(area.mini, "update", lambda w, version: updates.append(version) or Proof(live=True))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: updates.append(version) or Proof(live=True))
     out, tick = doc(rt, train_area.TrainTick, "daemon", "train")
     assert out.exit_code == 0 and tick.action == "follow" and tick.version == "0.9.54" and updates == ["0.9.54"]
     assert "LIVE-OK 0.9.54" in tick.lines and any("does not exist yet" in line for line in tick.lines)
@@ -198,7 +198,7 @@ def test_the_tick_stamps_live_ok_and_closes_the_release_window(rt, gh, tmp_path,
     gh.on("release download v0.9.54", json.dumps({"schema": 1, "project": "heinzel", "version": "0.9.54", "accepted": True, "acceptance_run": 7}))
     monkeypatch.setattr(area, "IOS", "release ios-absent")
     proof = area.mini.MiniVerify(target_kind="minimum", live=True, version="0.9.54", acceptance_run=7)
-    monkeypatch.setattr(area.mini, "update", lambda w, version: proof)
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: proof)
     window = release_stages.window_path(tmp_path)
     assert release_stages.open_window("0.9.54", time.time() - 60, tmp_path)
     out, tick = doc(rt, train_area.TrainTick, "daemon", "train")
@@ -211,7 +211,7 @@ def test_the_tick_retries_until_live(rt, gh, monkeypatch):
     accepted(gh)
     monkeypatch.setattr(area, "IOS", "release ios-absent")
     answers = [Proof(live=False), Proof(live=True)]
-    monkeypatch.setattr(area.mini, "update", lambda w, version: answers.pop(0))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: answers.pop(0))
     out, tick = doc(rt, train_area.TrainTick, "daemon", "train")
     assert out.exit_code == 1 and "not live yet" in tick.lines[-1]
     out, tick = doc(rt, train_area.TrainTick, "daemon", "train")
@@ -220,7 +220,7 @@ def test_the_tick_retries_until_live(rt, gh, monkeypatch):
 
 def test_the_tick_runs_ios_after_live_and_stops_after_three_failures(rt, gh, monkeypatch):
     accepted(gh)
-    monkeypatch.setattr(area.mini, "update", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
     monkeypatch.setattr(area, "IOS", "release status")  # any existing command stands in for the iOS upload
     calls = []
 
@@ -236,18 +236,27 @@ def test_the_tick_runs_ios_after_live_and_stops_after_three_failures(rt, gh, mon
     assert calls == [{"version": "0.9.54"}] * 3 and "failed 3 times" in tick.lines[-1]
 
 
+def test_the_tick_only_proves_and_never_updates_or_restarts_a_mac(rt, gh, monkeypatch):
+    accepted(gh)
+    monkeypatch.setattr(area, "IOS", "release ios-absent")
+    monkeypatch.setattr(area.mini, "update", lambda w, version: pytest.fail("the follower updated a Mac; its own updater does"))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=False))
+    out, tick = doc(rt, train_area.TrainTick, "daemon", "train")
+    assert out.exit_code == 1 and "its automatic update installs it" in tick.lines[-1]
+
+
 def test_an_unaccepted_latest_is_not_followed(rt, gh, monkeypatch):
     accepted(gh, ok=False)
-    monkeypatch.setattr(area.mini, "update", lambda w, version: pytest.fail("followed a release without an accepted marker"))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: pytest.fail("followed a release without an accepted marker"))
     out, tick = doc(rt, train_area.TrainTick, "daemon", "train")
     assert out.exit_code == 0 and "no accepted acceptance.json" in tick.lines[0]
 
 
 def test_a_dry_tick_says_what_it_would_follow(rt, gh, monkeypatch):
     accepted(gh)
-    monkeypatch.setattr(area.mini, "update", lambda w, version: pytest.fail("a dry tick updated the Mini"))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: pytest.fail("a dry tick updated the Mini"))
     _, tick = doc(rt, train_area.TrainTick, "daemon", "train", "--dry-run")
-    assert tick.lines == ["dry-run: would follow v0.9.54: sm mini update, iOS upload"]
+    assert tick.lines == ["dry-run: would follow v0.9.54: sm mini verify, iOS upload"]
 
 
 def test_now_without_local_refuses(rt, gh):
@@ -258,14 +267,14 @@ def test_now_without_local_refuses(rt, gh):
 def test_an_unreadable_marker_is_not_followed(rt, gh, monkeypatch):
     gh.on("api repos/helmut-hoffer-von-ankershoffen/heinzel/releases/latest", {"tag_name": "v0.9.54"})
     gh.on("release download v0.9.54", Result(1, "", "release asset not found"))
-    monkeypatch.setattr(area.mini, "update", lambda w, version: pytest.fail("followed without a marker"))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: pytest.fail("followed without a marker"))
     _, tick = doc(rt, train_area.TrainTick, "daemon", "train")
     assert "no accepted acceptance.json" in tick.lines[0]
 
 
 def test_the_tick_records_a_failed_ios_upload_without_crashing(rt, gh, monkeypatch):
     accepted(gh)
-    monkeypatch.setattr(area.mini, "update", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
     out, tick = doc(rt, train_area.TrainTick, "daemon", "train")  # the real `sm release ios`, no Core repository set here
     assert out.exit_code == 1 and tick.lines[-1] == "follow: iOS upload of 0.9.54: failed"
     assert any(line.startswith("IOS NOT-CLEAN 0.9.54: ") and "ios_core_repo" in line for line in tick.lines)
@@ -298,7 +307,7 @@ def follow_here(rt, **kwargs):
 def test_off_the_driver_the_tick_makes_the_release_live_here_and_leaves_ios_to_the_driver(rt, gh, monkeypatch):
     accepted(gh)
     updates = []
-    monkeypatch.setattr(area.mini, "update", lambda w, version: updates.append(version) or Proof(live=True))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: updates.append(version) or Proof(live=True))
     monkeypatch.setattr(area, "call", lambda cmd, **kwargs: pytest.fail("an iOS upload off the driver"))
     first = follow_here(rt, ios=False)
     assert updates == ["0.9.54"] and first.exit == 0 and first.lines[-1] == "follow: v0.9.54 is live here; the iOS upload is the driver's"
@@ -310,7 +319,7 @@ def test_the_ios_record_is_a_state_file_that_moves_with_the_driver_and_takes_ove
     from steuermaschine_heinzel import state as statedir
 
     accepted(gh)
-    monkeypatch.setattr(area.mini, "update", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
     rt.providers.store.save(area.FOLLOW_KIND, area.FOLLOW_KEY, {"version": "0.9.54", "live": True, "ios": "failed", "ios_attempts": 3})
     tick = follow_here(rt)
     assert "failed 3 times" in tick.lines[-1]  # the attempts recorded before the split still count
