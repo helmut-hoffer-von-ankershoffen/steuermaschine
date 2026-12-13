@@ -39,6 +39,21 @@ def test_load_save_update():
         qd.load()
 
 
+@pytest.mark.parametrize("text", ["[]", '{"items": {}}', None])
+def test_a_state_file_that_is_no_queue_is_never_read_as_empty(text):
+    path = qd.state_path()
+    path.mkdir() if text is None else path.write_text(text)
+    with pytest.raises(qd.StateUnreadable):
+        qd.load()
+
+
+def test_load_keeps_an_optional_key_only_when_it_is_set():
+    qd.save({"pin_hold": {"run": 1}, "main_proof": {}, "auto_reverts": []})
+    data = qd.load()
+    assert data["pin_hold"] == {"run": 1}
+    assert "main_proof" not in data and "auto_reverts" not in data
+
+
 def test_log_and_lock(capsys, tmp_path):
     qd.log("hello")
     assert "hello" in capsys.readouterr().out
@@ -211,6 +226,10 @@ def test_the_tick_records_whether_the_pinned_failure_holds_merges(monkeypatch, h
     monkeypatch.setattr(qd, "later_main_passes", lambda: False)
     qd.record_pin_hold(1000.0 + qd.PIN_HOLD_SECONDS)
     assert qd.load()["pin_hold"]["holds"] is True
+    monkeypatch.setattr(qd, "later_main_passes", lambda: True)
+    qd.update(main_failure={"databaseId": 8, "cancelled_schedule": {"run": 8}}, pin_hold={})
+    qd.record_pin_hold(1500.0)
+    assert qd.load()["pin_hold"] == {"run": 8, "holds": True, "at": 1500}  # a later green pass waives nothing here
     qd.update(main_failure={})
     qd.record_pin_hold(2000.0)
     assert not qd.load().get("pin_hold")
