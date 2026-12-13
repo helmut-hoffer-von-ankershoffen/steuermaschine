@@ -546,7 +546,9 @@ view|list`, a GET or a GraphQL query; exit 0 only) from the first answer, and `p
 `sm why` takes about 30 s. The run journals had the same shape on disk: `world_of` loaded each of about 400 runs by
 reading every journal again (54 MB); `JournalStore.states(kind)` reads them in one pass (`sm status --prs` 84 s -> 5 s).
 `sm status --activity` (the dashboard counts) uses two searches, the open PRs, one release list per repository and one tracker read at once, about
-5 s, and keeps a complete answer for `status_activity_cache_seconds`.
+5 s, and keeps a complete answer for `status_activity_cache_seconds`. Releases go back 90 days: a repository with a full
+first page of 100 is read on to that date (at most 10 pages), and those pages are reused for an hour. `releases_cut`
+names the repositories whose list ends before that date.
 
 ### `GitHub`: Forge, CI, and the reader Protocols
 

@@ -7,11 +7,13 @@ open P0 or P1, per repository (the bead's repo labels, mapped by the setting sta
 
 Fast: two GitHub searches (merged in 14 days, opened in 7 days) and the open pull requests of each repository, all at
 the same time, and one read of the bead tracker. The answer is kept for status_activity_cache_seconds (default 60) in
-the state directory, so a dashboard that asks every minute costs GitHub one read a minute.
+the state directory, so a dashboard that asks every minute costs GitHub one read a minute. Published releases go back
+90 days; the pages older than the newest 100 are reused for an hour.
 """
 
 from __future__ import annotations
 
+import contextvars
 import json
 import time
 from collections.abc import Callable
@@ -56,7 +58,10 @@ class OpenPr(Model):
 
 
 MERGED_LISTED = 300  # newest merges listed one by one, enough for two weeks
-RELEASES_READ = 100  # newest GitHub releases read per repository
+RELEASES_PAGE = 100  # GitHub releases per API page
+RELEASE_DAYS = 90  # how far back releases are read
+RELEASE_PAGES = 10  # never more pages of one repository than this
+RELEASES_KEEP = 3600  # how long the older pages are reused
 
 
 class MergedPr(Model):
@@ -123,6 +128,7 @@ class Activity(Model):
     beads: BeadActivity = BeadActivity()
     trend: list[TrendDay] = []
     releases: list[Release] = []  # published GitHub releases of the repositories, newest first
+    releases_cut: list[str] = []  # repositories with older releases than listed inside the last 90 days
     read_at: str = ""  # when GitHub and the tracker were read (UTC); older than now when the answer came from the cache
     unknown: list[str] = []
 
@@ -252,21 +258,71 @@ def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, 
     return out, per_day, unknown
 
 
-def releases(gh: Any, names: list[str]) -> tuple[list[Release], list[str]]:
-    """The published GitHub releases of each repository (drafts left out), newest first, and what could not be read."""
-    with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
-        reads = [pool.submit(gh.try_json, ["api", f"repos/{n}/releases?per_page={RELEASES_READ}"], timeout=30) for n in names]
-    found: list[Release] = []
-    unknown: list[str] = []
-    for name, future in zip(names, reads, strict=True):
-        data, why = future.result()
+def releases(gh: Any, names: list[str], now: float, history: Path, keep: float) -> tuple[list[Release], list[str], list[str]]:
+    """The published releases of each repository (drafts left out), newest first; the repositories whose list does not
+    reach RELEASE_DAYS back; and what could not be read.
+
+    The newest page is read every time. A repository with a full page is read on until a release older than
+    RELEASE_DAYS; those rows are kept in HISTORY and reused for KEEP seconds, so the older pages cost one read a
+    KEEP and not one per call."""
+    try:
+        data = json.loads(history.read_text())
+        kept = {str(n): (float(e["at"]), list(e["rows"]), bool(e["cut"])) for n, e in data.items() if now - float(e["at"]) < keep}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        kept = {}
+
+    def page(name: str, number: int) -> tuple[list[dict[str, Any]], str]:
+        more = f"&page={number}" if number > 1 else ""
+        data, why = gh.try_json(["api", f"repos/{name}/releases?per_page={RELEASES_PAGE}{more}"], timeout=30)
         if why or not isinstance(data, list):
-            unknown.append(f"releases of {name}: {why or 'no list in the answer'}")
-            continue
+            return [], why or "no list in the answer"
+        return [{key: r.get(key) for key in ("tag_name", "published_at", "draft", "html_url")} for r in data if isinstance(r, dict)], ""
+
+    def complete(rows: list[dict[str, Any]]) -> bool:
+        """This page is the last one needed: the list ends on it, or it reaches RELEASE_DAYS back."""
+        return len(rows) < RELEASES_PAGE or any((at := epoch(r.get("published_at"))) is not None and at < now - RELEASE_DAYS * DAY for r in rows)
+
+    def read(name: str) -> tuple[list[dict[str, Any]], float | None, bool, str]:
+        """(the rows, when the older pages were read now, whether the list is cut, why not all)"""
+        newest, why = page(name, 1)
+        if why or complete(newest):
+            return newest, None, False, why
+        if name in kept:
+            (_, older, cut), read_at = kept[name], None
+        else:
+            older, rows, read_at = [], newest, now
+            for number in range(2, RELEASE_PAGES + 1):
+                rows, why = page(name, number)
+                if why:
+                    return newest + older, None, True, why
+                older += rows
+                if complete(rows):
+                    break
+            cut = not complete(rows)
+        # one row per tag: a release published between two page reads moves a row onto the next page
+        by_tag = {r.get("tag_name"): r for r in [*older, *newest]}
+        return list(by_tag.values()), read_at, cut, ""
+
+    with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
+        reads = [pool.submit(contextvars.copy_context().run, read, n) for n in names]
+    found: list[Release] = []
+    cut_names: list[str] = []
+    unknown: list[str] = []
+    store = {name: {"at": at, "rows": rows, "cut": cut} for name, (at, rows, cut) in kept.items()}
+    for name, future in zip(names, reads, strict=True):
+        rows, read_at, cut, why = future.result()
+        if cut:
+            cut_names.append(name)
+        if why:
+            unknown.append(f"releases of {name}: {why}")
+        if read_at is not None:
+            store[name] = {"at": read_at, "rows": rows, "cut": cut}
         found += [Release(repo=name, tag=str(r.get("tag_name") or ""), published_at=utc(at), url=str(r.get("html_url") or ""))
-                  for r in data if isinstance(r, dict) and not r.get("draft") and (at := epoch(r.get("published_at"))) is not None]
+                  for r in rows if not r.get("draft") and (at := epoch(r.get("published_at"))) is not None]
+    if keep > 0:
+        _write(history, store)
     found.sort(key=lambda r: r.published_at, reverse=True)
-    return found, unknown
+    return found, cut_names, unknown
 
 
 # ----------------------------------------------------------------------------- beads
@@ -327,11 +383,16 @@ def cached(path: Path, seconds: float, now: float, read: Callable[[], Activity])
         pass
     found = read()
     if seconds > 0 and not found.unknown:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            partial = path.with_name(f"{path.name}.{time.time_ns()}.partial")
-            partial.write_text(json.dumps({"at": now, "activity": found.model_dump(mode="json")}))
-            partial.replace(path)
-        except OSError:
-            pass
+        _write(path, {"at": now, "activity": found.model_dump(mode="json")})
     return found
+
+
+def _write(path: Path, data: Any) -> None:
+    """DATA as JSON in PATH, whole or not at all; a cache that cannot be written is only slower."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(f"{path.name}.{time.time_ns()}.partial")
+        partial.write_text(json.dumps(data))
+        partial.replace(path)
+    except OSError:
+        pass
