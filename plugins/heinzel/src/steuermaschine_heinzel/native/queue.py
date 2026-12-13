@@ -372,20 +372,23 @@ class QueueBatch(Model):
         return self.lines
 
 
-@native("queue batch", help=H(
+@native("queue batch", writes=True, help=H(
     "What the batch queue would combine into one batch PR now, and why each other queued Core PR goes alone; it starts nothing.",
     "Use when you want to see the batch plan before switching the batch queue on (setting queue_batch_max 2 to 5), or why a PR was not batched.",
-    "nothing (read-only); it reads the queued Core PRs, their checks and main from GitHub.",
+    "no PR, branch, run or merge; it reads the queued Core PRs, their checks and main from GitHub, and reading main may record "
+    "its pinned failure as every queue read does. --resume clears the stop after red batches (queue state).",
     "sm queue batch", "sm self config (queue_batch_max); sm queue why"))
-def queue_batch() -> QueueBatch:
+def queue_batch(resume: bool = typer.Option(False, "--resume", help="Clear the stop that red batches in a row set, after a look at them.")) -> QueueBatch:
     module = _queue()  # first: it sets the records checkout that bead_stamp reads when it is imported
     data = _load(module)
     from .queue_lib import batch_queue
 
+    cleared = batch_queue.resume(module) if resume else ""
     with readmemo.memo():
-        found = batch_queue.plan(module, data["items"], dry=True)
+        found = batch_queue.plan(module, module.load()["items"] if resume else data["items"], dry=True)
+    lines = [*([f"resumed: {cleared}"] if cleared else ["resumed: nothing was stopped"] if resume else []), *found.lines()]
     return QueueBatch(on=found.limit >= batch_queue.MIN_MEMBERS, limit=found.limit, blocked=found.blocked,
-                      members=[m["pr"] for m in found.members], alone=[f"{key}: {why}" for key, why in found.alone], lines=found.lines())
+                      members=[m["pr"] for m in found.members], alone=[f"{key}: {why}" for key, why in found.alone], lines=lines)
 
 
 def _require_prs(module, groups: list[list[str]] | list[str], what: str) -> None:

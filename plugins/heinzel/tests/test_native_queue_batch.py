@@ -5,6 +5,7 @@ queue_daemon's functions (no `assess`: the batch queue reads a member's checks i
 from __future__ import annotations
 
 import contextlib
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,6 +30,9 @@ class Queue:
         self.findings: list[Any] | None = []
         self.head = BATCH_HEAD
         self.extra: dict[str, Any] = {}
+        self.alarms: dict[str, str] = {}
+        self.edge = SimpleNamespace(raise_alarm=lambda key, level, text: self.alarms.__setitem__(key, text),
+                                    clear_alarm=lambda key: self.alarms.pop(key, None))
 
     def load(self) -> dict[str, Any]:
         return {"items": self.items, **self.extra}
@@ -40,7 +44,10 @@ class Queue:
     def state_lock(self):
         yield
 
-    def update(self, key: str, **fields: Any) -> None:
+    def update(self, key: str | None = None, **fields: Any) -> None:
+        if key is None:
+            self.extra.update(fields)
+            return
         for row in self.items:
             if row["key"] == key:
                 row.update(fields)
@@ -71,13 +78,16 @@ class Queue:
 
 
 def entry(pr: str, **fields: Any) -> dict[str, Any]:
-    return {"key": pr, "repo": CORE, "pr": pr, "status": "queued", "detail": "", "after": [], "guarded_head": HEADS[pr], "reviewed_head": "",
-            "bead": f"b{pr}", "guard_digest": "digest", **fields}
+    """A Core row as `sm ship` writes it (the shape of a recorded row of 2026-12-13): the ship pin equals the guarded head."""
+    return {"key": pr, "repo": CORE, "pr": pr, "after": [], "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": 1797185896,
+            "fixes_main": False, "diagnostics_main": "", "safety_fix_main": "", "mitigation_main": "", "mitigation_evidence": "",
+            "reviewed_progress_main": "", "progress_anchor": {}, "reviewed_head": "", "guarded_head": HEADS[pr], "bead": f"b{pr}",
+            "guard_digest": "digest", "expected_head": HEADS[pr], **fields}
 
 
 def pull(pr: str, title: str = "", ref: str = "", base: str = MAIN) -> dict[str, Any]:
-    return {"state": "open", "draft": False, "title": title or f"fix(web): change {pr}", "head": {"sha": HEADS[pr], "ref": ref or f"fix/change-{pr}"},
-            "base": {"ref": "main", "sha": base}}
+    return {"state": "open", "draft": False, "title": title or f"fix(web): change {pr}", "user": {"login": hzlib.OWNER},
+            "head": {"sha": HEADS[pr], "ref": ref or f"fix/change-{pr}", "repo": {"full_name": CORE}}, "base": {"ref": "main", "sha": base}}
 
 
 def checks(pr: str, conclusion: str = "SUCCESS") -> dict[str, Any]:
@@ -93,6 +103,8 @@ def gh(monkeypatch):
         fake.on(f"pr view {pr} -R {CORE} --json headRefOid,statusCheckRollup", checks(pr))
     for pr in ("950", "951", "952"):
         fake.on(f"pr view {pr} -R {CORE} --json state,headRefOid", {"state": "OPEN", "headRefOid": BATCH_HEAD})
+        fake.on(f"pr view {pr} -R {CORE} --json state", {"state": "CLOSED"})  # the read-back after the queue's close
+    fake.on("--disable-auto", "")
     fake.on("git/refs", {}).on("pr create", "https://github.com/x/heinzel/pull/950\n").on("pr close", "")
 
     def gh_call(*args: str) -> tuple[int, str]:
@@ -144,7 +156,7 @@ def test_at_most_five_members_and_a_feature_names_the_batch(gh):
     assert "Combines #903 feat: new thing" in create[create.index("--body") + 1].splitlines()
 
 
-@pytest.mark.parametrize("fields", [{"fixes_main": True}, {"guard_authorization": {"head": "x"}}, {"expected_head": HEADS["902"]},
+@pytest.mark.parametrize("fields", [{"fixes_main": True}, {"guard_authorization": {"head": "x"}}, {"expected_head": "9" * 40},
                                     {"override": {"gate": "main-red"}}, {"reviewed_head": HEADS["902"]}, {"after": ["800"]},
                                     {"diagnostics_main": "why"}, {"repo": "o/other"}, {"guard_digest": "findings past the guard"}])
 def test_a_pr_queued_with_a_guard_flag_lane_or_pin_is_never_batched(gh, fields):
@@ -226,6 +238,7 @@ def test_a_merged_batch_merges_stamps_and_closes_each_member(gh, monkeypatch):
     monkeypatch.setattr(bead_stamp, "has_label", lambda bead, label: False)
     monkeypatch.setattr(bead_stamp, "stamp", lambda bead, line, label, dry=False: stamps.append((bead, line, label)) or 0)
     gh.on("pr view 950 -R", {"mergeCommit": {"oid": MERGED["906"]}})
+    merged(gh)
     q.update("950", status="merged")
     batch_queue.settle_batch(q)
     for pr in ("901", "902"):
@@ -243,6 +256,7 @@ def test_a_member_that_moved_after_its_batch_merged_is_not_closed(gh, monkeypatc
     monkeypatch.setattr(batch_queue, "stamp_member", lambda *a: None)
     gh.on("pr view 950 -R", {"mergeCommit": {"oid": MERGED["906"]}})
     gh.on(f"pr view 902 -R {CORE} --json state,headRefOid", {"state": "OPEN", "headRefOid": "9" * 40})
+    merged(gh)
     q.update("950", status="merged")
     batch_queue.settle_batch(q)
     assert q.row("902")["status"] == "needs work" and "head moved" in q.row("902")["detail"]
@@ -252,9 +266,14 @@ def test_a_member_that_moved_after_its_batch_merged_is_not_closed(gh, monkeypatc
 def test_an_unreadable_merge_commit_waits_for_the_next_tick(gh):
     q = Queue([entry("901"), entry("902")])
     batch_queue.form_batch(q, 0)
+    merged(gh)
     q.update("950", status="merged")
     batch_queue.settle_batch(q)
     assert q.row("901")["status"] == "queued" and not q.row("950").get("batch_done")
+
+
+def merged(gh: FakeGh, pr: str = "950") -> None:
+    gh.on(f"pr view {pr} -R {CORE} --json state,headRefOid", {"state": "MERGED", "headRefOid": BATCH_HEAD})
 
 
 def red(q: Queue, key: str = "950") -> None:
@@ -276,6 +295,10 @@ def test_a_red_batch_of_four_is_bisected_once_then_its_members_go_alone(gh):
     batch_queue.settle_batch(q)
     assert q.row("901")["batch_solo"] == HEADS["901"] and q.row("902")["batch_solo"] == HEADS["902"]
     gh.on("pr create", "https://github.com/x/heinzel/pull/952\n")
+    assert batch_queue.form_batch(q, 0) == ""  # two red batches in a row: the stop rule
+    assert q.extra["batch_stop"]["stopped"] == "2 red batches in a row (#950, #951)" and "queue-batch-stop" in q.alarms
+    assert batch_queue.blocked(q, q.items).startswith("stopped: ")
+    assert batch_queue.resume(q).startswith("2 red") and "queue-batch-stop" not in q.alarms
     assert batch_queue.form_batch(q, 0) == "952" and [m["pr"] for m in q.row("952")["batch_members"]] == ["903", "904"]
 
 
@@ -426,10 +449,12 @@ def test_the_tick_settles_then_forms(gh):
     assert batch_queue.settle_batch(Queue([])) is None
 
 
-def test_a_merge_answer_that_is_not_json_is_read_as_empty(gh):
-    gh.on(f"head={HEADS['901']}", "not json")
+@pytest.mark.parametrize("answer", ["not json", 500, 403, 404])
+def test_a_merge_api_failure_forms_no_batch_and_pins_nobody(gh, answer):
+    gh.on(f"head={HEADS['901']}", answer)
     q = Queue([entry("901"), entry("902")])
-    assert batch_queue.form_batch(q, 0) == "" and q.row("901")["batch_solo"] == HEADS["901"]
+    assert batch_queue.form_batch(q, 0) == "" and all("batch_solo" not in q.row(n) for n in ("901", "902"))
+    assert writes(gh)[-1] == f"api -X DELETE repos/{CORE}/git/refs/heads/batch/{MAIN[:8]}-901-902"
 
 
 def test_a_member_behind_main_joins_and_one_that_diverged_goes_alone_to_the_queues_update(gh):
@@ -528,3 +553,101 @@ def test_the_changelog_needs_core_to_squash_with_the_pr_body(monkeypatch, repo, 
     fake = FakeGh().on(f"api repos/{CORE}", repo)
     monkeypatch.setattr(hzlib, "gh", lambda *args: (lambda r: (r.rc, r.out))(fake.run(["gh", *args])))
     assert batch_queue.squash_body() is ok
+
+
+def test_b1_a_batch_whose_close_fails_is_out_of_every_arm_and_holds_its_members_until_closed(gh, monkeypatch):
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 0)
+    q.items = [r for r in q.items if r["key"] != "902"]  # the operator dropped a member: the batch must never merge now
+    gh.on(f"pr view 950 -R {CORE} --json state", {"state": "OPEN"})  # the close did not take (API error, rate limit)
+    for tick in range(1, 4):
+        batch_queue.settle_batch(q)
+        batch = q.row("950")
+        assert (batch["status"], batch["detail"], batch.get("batch_done")) == ("needs work", "batch closed: #902 left the queue or was queued again at another head", None)
+        assert batch["batch_release"]["tries"] == tick and batch_queue.held_by_batch(q, q.row("901"), q.items) == "in batch #950"
+    assert "queue-batch:950" in q.alarms and sum(w.startswith("pr merge 950") and "--disable-auto" in w for w in writes(gh)) == 3
+    q.deps_met = lambda item, items: (_ for _ in ()).throw(AssertionError("armed"))
+    for row in (q.row("901"), q.row("950")):  # the arms read queued rows only; the member says why it waits
+        if row["status"] == "queued":
+            auto_arm.one(q, row, q.items)
+    gh.on(f"pr view 950 -R {CORE} --json state", {"state": "CLOSED"})
+    batch_queue.settle_batch(q)
+    assert q.row("950")["batch_done"] and q.row("901")["in_batch"] is None and "queue-batch:950" not in q.alarms
+
+
+def test_b1_a_red_decision_survives_a_failed_close(gh):
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 0)
+    red(q)
+    gh.on(f"pr view 950 -R {CORE} --json state", {"state": "OPEN"}, {"state": "CLOSED"})
+    batch_queue.settle_batch(q)
+    assert not q.row("950").get("batch_done") and q.row("950")["batch_release"]["red"] is True
+    batch_queue.settle_batch(q)
+    assert all(q.row(n)["batch_solo"] == HEADS[n] for n in ("901", "902"))
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    ({"user": {"login": "stranger"}}, "auto_queue_authors"), ({"user": None}, "auto_queue_authors"),
+    ({"head": {"sha": HEADS["902"], "ref": "fix/x", "repo": {"full_name": "stranger/heinzel"}}}, "fork"),
+    ({"head": {"sha": HEADS["902"], "ref": "fix/x"}}, "fork"),
+])
+def test_b2_a_member_from_another_author_or_a_fork_is_never_batched(gh, change, why):
+    gh.on(f"repos/{CORE}/pulls/902", {**pull("902"), **change})
+    q = Queue([entry("901"), entry("902"), entry("903")])
+    facts = batch_queue.member_facts(q, q.row("902"))
+    assert isinstance(facts, str) and why in facts
+    assert batch_queue.form_batch(q, 0) == "950" and [m["pr"] for m in q.row("950")["batch_members"]] == ["901", "903"]
+
+
+def test_b3_a_batch_recorded_red_that_github_merged_merges_its_members(gh, monkeypatch):
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 0)
+    monkeypatch.setattr(batch_queue, "stamp_member", lambda *a: None)
+    red(q)
+    merged(gh)
+    gh.on(f"pr view 950 -R {CORE} --json mergeCommit", {"mergeCommit": {"oid": MERGED["906"]}})
+    batch_queue.settle_batch(q)
+    assert [q.row(n)["status"] for n in ("901", "902", "950")] == ["merged", "merged", "merged"]
+    assert all("batch_solo" not in q.row(n) for n in ("901", "902")) and not any(w.startswith("pr close 950") for w in writes(gh))
+
+
+def test_b3_closed_rows_never_drops_an_open_batch_row(gh, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import closed_rows
+
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 0)
+    red(q)
+    merged(gh)
+    gh.on("--json state", {"state": "MERGED"})
+    closed_rows.tick(q)
+    assert q.row("950")["batch_members"] and batch_queue.open_batch(q.items)["key"] == "950"
+
+
+def test_s2_an_unreadable_member_after_the_merge_is_recorded_next_tick(gh, monkeypatch):
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 0)
+    monkeypatch.setattr(batch_queue, "stamp_member", lambda *a: None)
+    merged(gh)
+    gh.on(f"pr view 950 -R {CORE} --json mergeCommit", {"mergeCommit": {"oid": MERGED["906"]}})
+    gh.on(f"pr view 902 -R {CORE} --json state,headRefOid", 502, {"state": "OPEN", "headRefOid": HEADS["902"]})
+    batch_queue.settle_batch(q)
+    assert q.row("901")["status"] == "merged" and q.row("902")["status"] == "queued" and not q.row("950").get("batch_done")
+    batch_queue.settle_batch(q)
+    assert q.row("902")["status"] == "merged" and q.row("950")["batch_done"]
+    assert sum(w.startswith("pr close 901") for w in writes(gh)) == 1
+
+
+def test_s1_an_open_batch_past_its_age_is_released_with_an_alert(gh, monkeypatch):
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 1000)
+    monkeypatch.setattr(batch_queue.time, "time", lambda: 1000 + batch_queue.OPEN_SECONDS - 1)
+    batch_queue.settle_batch(q)
+    assert not q.row("950").get("batch_done")
+    monkeypatch.setattr(batch_queue.time, "time", lambda: 1000 + batch_queue.OPEN_SECONDS + 1)
+    batch_queue.settle_batch(q)
+    assert q.row("950")["batch_done"] and "queue-batch-age:950" in q.alarms and q.row("901")["batch_solo"] == HEADS["901"]
+
+
+def test_a_ship_pin_other_than_the_guarded_head_keeps_a_row_alone():
+    assert batch_queue.plain(entry("901")) == ""
+    assert "expected head" in batch_queue.plain(entry("901", expected_head="9" * 40))
