@@ -51,7 +51,7 @@ RELEASES = [release("v1.2.0", 30 * H - 5 * M), release("v1.1.0", 6 * 86400 - 10 
 def test_the_five_metrics_values_weeks_targets_and_trends():
     got = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=pypi_none)
     by = {m.key: m for m in got.metrics}
-    assert [m.label for m in got.metrics] == ["1", "2", "3", "4", "5", "5b"]
+    assert [m.label for m in got.metrics] == ["1", "1b", "2", "3", "4", "5", "5b"]
     assert (by["open_to_merge"].value, by["open_to_merge"].n) == (60.0, 3) and by["open_to_merge"].met is False
     assert by["open_to_merge"].week == 60.0 and by["open_to_merge"].trend == "flat"
     assert by["green_to_merged"].value == 2.0 and by["green_to_merged"].met is True and by["green_to_merged"].n == 2
@@ -108,7 +108,7 @@ def test_json_text_one_search_and_the_cache(tmp_path):
     out = run(tmp_path, fake, "--format", "json")
     assert out.exit_code == 0, out.stdout
     data = json.loads(out.stdout)
-    assert [m["key"] for m in data["metrics"]][:2] == ["lead", "open_to_merge"] and data["metrics"][0]["target"] == 20.0
+    assert [m["key"] for m in data["metrics"]][:2] == ["lead", "release_lead"] and data["metrics"][0]["target"] == 20.0
     assert sum("graphql" in line for line in fake.lines()) == 1
     asked = len(fake.calls)
     assert run(tmp_path, fake, "--format", "json").stdout == out.stdout and len(fake.calls) == asked
@@ -158,7 +158,7 @@ def test_g2_plugin_merge_to_the_wheel_on_pypi():
     got = metrics.build(plugin, [], CORE, NOW, gate=GATE, plugins_repo=f"{OWNER}/heinzel-plugins", pypi=lambda n, v: ups.get((n, v), ""))
     g2 = got.goals[1]
     assert [(s.id, s.minutes) for s in g2.samples] == [("heinzel-sm 0.4.4 (#9)", 14.0), ("heinzel-sm 0.4.3 (#7)", 6.0)]
-    assert (g2.latest, g2.median5, g2.target, g2.met) == (14.0, 10.0, 10.0, True) and g2.stretch is None
+    assert (g2.latest, g2.median5, g2.target, g2.met) == (14.0, 10.0, 10.0, True) and g2.stretch == 5.0 and g2.stretch_met is False
 
 
 def runner_data():
@@ -230,3 +230,15 @@ def test_runner_names_with_an_impossible_date_and_vms_without_a_start_are_skippe
     assert goals.runner_start("ghr-air-1-20261399-250000") == ("air", None)
     assert goals.vm_intervals({"jobs_24h": {"jobs": [{"runner": "weird", "started": iso(H), "minutes": 5.0}]}, "runners": []}, NOW) == []
     assert goals.minutes_between("2026-12-13T10:00:00Z", "2026-12-13T09:00:00Z") is None
+
+
+def test_the_stable_release_lead_and_the_range_medians_of_the_goals():
+    got = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=pypi_none)
+    stable = {m.key: m for m in got.metrics}["release_lead"]
+    assert stable.target == 60.0 and stable.label == "1b" and stable.unit == "min"
+    assert stable.n == 0 and stable.value is None  # the two merges of the last 24 h are in no release yet
+    assert stable.week == 10.0  # 7 days: #6 -> v1.1.0 in 10 min, #5 -> v1.2.0 in 5 min, #3 -> v1.2.0 in about 42 h
+    ups = {("heinzel", "1.2.0"): iso(30 * H - 2 * M), ("heinzel", "1.1.0"): iso(6 * 86400 - 20 * M)}
+    flight = {"1.2.0": iso(30 * H - 12 * M), "1.1.0": iso(6 * 86400 - 30 * M)}
+    g1 = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=lambda n, v: ups.get((n, v), ""), testflight=lambda v: flight.get(v, "")).goals[0]
+    assert g1.medians["7d"] == 61.0 and g1.medians["30d"] == 61.0 and set(g1.medians) == {"7d", "30d", "90d"}  # 52 and 70 min

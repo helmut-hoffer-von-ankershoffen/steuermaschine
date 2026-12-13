@@ -30,7 +30,8 @@ DUE = "2026-12-15 15:30"
 DUE_AT = "2026-12-15T15:30:00+01:00"  # Europe/Berlin
 SHOWN = 10
 KEPT = 60
-G1_TARGET, G1_STRETCH, G2_TARGET, G3_TARGET = 30.0, 20.0, 10.0, 70.0
+G1_TARGET, G1_STRETCH, G2_TARGET, G2_STRETCH, G3_TARGET = 30.0, 20.0, 10.0, 5.0, 70.0
+RANGES = ((7, "7d"), (30, "30d"), (90, "90d"))
 BERLIN = ZoneInfo("Europe/Berlin")
 WORK_FROM, WORK_TO = time(7), time(23)  # working hours, Europe/Berlin
 RUNNER_NAME = re.compile(r"^ghr-(?P<host>.+)-\d+-(?P<day>\d{8})-(?P<clock>\d{6})$")  # the host's local (Berlin) clock
@@ -71,6 +72,7 @@ class Goal(Model):
     stretch_met: bool | None = None
     due: str = DUE
     due_at: str = DUE_AT
+    medians: dict[str, float | None] = {}  # median minutes of the complete samples that ended within 7, 30 and 90 days (as far as the kept history reaches)
     samples: list[Sample] = []  # the last 10, newest first
     notes: list[str] = []
     window_24h: list[HostUse] = []  # G3: per host, then `total`
@@ -127,7 +129,7 @@ def minutes_between(start: str, end: str) -> float | None:
     return None if a is None or b is None or b < a else (b - a) / 60
 
 
-def summarize(key: str, label: str, title: str, target: float, stretch: float | None, samples: list[Sample], notes: list[str]) -> Goal:
+def summarize(key: str, label: str, title: str, target: float, stretch: float | None, samples: list[Sample], notes: list[str], now: float = 0.0) -> Goal:
     """The goal over SAMPLES (newest first). Complete samples count; with none, the incomplete ones with a time stand in and the note says so."""
     counted = [s for s in samples if s.complete and s.minutes is not None]
     if not counted:
@@ -137,12 +139,14 @@ def summarize(key: str, label: str, title: str, target: float, stretch: float | 
     values = [s.minutes for s in counted if s.minutes is not None]
     m5 = statistics.median(values[:5]) if values else None
     m10 = statistics.median(values[:10]) if values else None
-    return Goal(key=key, label=label, title=title, target=target, stretch=stretch, latest=values[0] if values else None, median5=m5, median10=m10, n=len(values[:10]),
+    medians = {name: statistics.median(v) if (v := [s.minutes for s in counted if s.minutes is not None and (e := parse(s.end)) is not None and e >= now - days * 86400]) else None
+               for days, name in RANGES} if now else {}
+    return Goal(key=key, label=label, title=title, target=target, stretch=stretch, latest=values[0] if values else None, median5=m5, median10=m10, n=len(values[:10]), medians=medians,
                 met=None if m5 is None else m5 <= target, stretch_met=None if m5 is None or stretch is None else m5 <= stretch, samples=samples[:SHOWN], notes=notes)
 
 
 def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str],
-       testflight: Callable[[str], str], find: Callable[[list[dict[str, Any]], str], dict[str, Any] | None], limit: int) -> Goal:
+       testflight: Callable[[str], str], find: Callable[[list[dict[str, Any]], str], dict[str, Any] | None], limit: int, now: float = 0.0) -> Goal:
     for rel in releases[:limit]:
         entry = store.setdefault(rel.tag, {})
         entry.update(published=rel.published_at, order=rel.published_at)
@@ -163,10 +167,10 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
         samples.append(Sample(id=tag, start=str(e.get("start") or ""), end=end, minutes=minutes_between(str(e.get("start") or ""), end), complete=done,
                               note="" if done else ("waiting for " + " and ".join(missing) if missing else "")))
     return summarize("g1", "G1", "request to RC published (signed for Mac and iOS TestFlight)", G1_TARGET, G1_STRETCH, samples,
-                     ["request time not measured yet: the clock starts when the release pull request opens, not when the ticket is created"])
+                     ["request time not measured yet: the clock starts when the release pull request opens, not when the ticket is created"], now)
 
 
-def g2(plugin_prs: list[dict[str, Any]], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str]) -> Goal:
+def g2(plugin_prs: list[dict[str, Any]], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str], now: float = 0.0) -> Goal:
     for node in plugin_prs:
         found = PLUGIN_TITLE.match(str(node.get("title") or ""))
         merged = str(node.get("mergedAt") or "")
@@ -182,8 +186,8 @@ def g2(plugin_prs: list[dict[str, Any]], store: dict[str, dict[str, Any]], pypi:
         end = str(e.get("pypi") or "")
         samples.append(Sample(id=f"{sid} (#{e.get('pr')})", start=str(e.get("start") or ""), end=end, minutes=minutes_between(str(e.get("start") or ""), end),
                               complete=bool(end), note="" if end else "not on PyPI yet"))
-    return summarize("g2", "G2", "plugin merge to installable (wheel on PyPI)", G2_TARGET, None, samples,
-                     ["a plugin pull request is one whose title names the plugin and its release, like `fix(sm): ... (0.4.2)`"])
+    return summarize("g2", "G2", "plugin merge to installable (wheel on PyPI)", G2_TARGET, G2_STRETCH, samples,
+                     ["a plugin pull request is one whose title names the plugin and its release, like `fix(sm): ... (0.4.2)`"], now)
 
 
 # ----------------------------------------------------------------------------- G3: VM utilization

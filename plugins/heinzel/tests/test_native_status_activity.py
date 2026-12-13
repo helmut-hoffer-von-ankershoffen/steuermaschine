@@ -222,3 +222,19 @@ def test_a_list_that_hits_the_page_limit_is_named_as_cut(tmp_path):
     out = run(tmp_path, fake, "--format", "json")
     assert json.loads(out.stdout)["releases_cut"] == [f"{OWNER}/heinzel"]
     assert len(release_tags(out)) == 100 * activity.RELEASE_PAGES
+
+
+def test_open_bugs_per_priority_and_their_history_are_rebuilt_from_created_and_closed_times(tmp_path):
+    fake = world()
+    fake.on("list --status all --json", [bead("b1", priority=1, created=6 * 86400, labels=("bug", "core")), bead("b2", priority=0, created=3 * 86400, labels=("bug", "sm")),
+                                         bead("b3", status="closed", priority=2, created=10 * 86400, closed=2 * 86400, labels=("bug", "core")),
+                                         bead("b4", priority=2, created=4 * 86400, labels=("feature", "core"))])
+    beads = json.loads(run(tmp_path, fake, "--format", "json").stdout)["beads"]
+    assert beads["open_bugs_by_priority"] == {"P0": 1, "P1": 1, "P2": 0, "P3": 0}  # the feature is no bug, the closed bug is not open
+    history = beads["bug_history"]
+    assert len(history) == activity.BUG_DAYS and history[-1]["date"] == activity.day_of(NOW) and "tracker" in beads["bug_history_note"]
+    by_day = {d["date"]: d for d in history}
+    assert (by_day[activity.day_of(NOW)]["P0"], by_day[activity.day_of(NOW)]["P1"], by_day[activity.day_of(NOW)]["P2"]) == (1, 1, 0)
+    assert by_day[activity.day_of(NOW - 8 * 86400)] == {"date": activity.day_of(NOW - 8 * 86400), "P0": 0, "P1": 0, "P2": 1, "P3": 0}  # only the later closed bug exists
+    assert by_day[activity.day_of(NOW - 4 * 86400)]["P1"] == 1 and by_day[activity.day_of(NOW - 4 * 86400)]["P0"] == 0
+    assert by_day[activity.day_of(NOW - 1 * 86400)]["P2"] == 0  # closed 2 days ago
