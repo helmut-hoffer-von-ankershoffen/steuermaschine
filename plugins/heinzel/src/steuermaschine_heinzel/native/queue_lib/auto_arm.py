@@ -304,6 +304,11 @@ def main_hold(q: Any, item: dict[str, Any]) -> str:
     state = q.main_state()
     if state == "red" and q.strict_red_recovery():
         return "" if q.reviewed_red_recovery(item) else f"main is red; only a reviewed fix or measured mitigation is armed{q.pin_text()}"
+    if state == "red" and q.main_tip.unproven():  # nothing on main's tip ran the cells: no waiver of an older pin applies
+        if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
+            return ""
+        why = main_red.hold(q, item)
+        return f"{why} ({q.main_tip.LAST[-1].line()})" if why and q.main_tip.LAST else why
     if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
         if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
             return ""

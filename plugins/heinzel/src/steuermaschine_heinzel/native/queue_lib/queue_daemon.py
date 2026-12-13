@@ -89,6 +89,7 @@ from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
 from . import held_main  # noqa: E402
 from . import main_red, overrides  # noqa: E402
+from . import main_tip  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -602,6 +603,13 @@ class MergeTier:
 
 
 def main_state() -> str:
+    """Main's state from main's current tip first (main_tip, owner 2026-12-13): the newest completed run on the tip that
+    ran the required cells decides; green there clears an older pinned failure, a failure there is the pin. Without
+    evidence on the tip the history below is read, and it can only hold: never green (fail closed)."""
+    return main_tip.state(SimpleNamespace(**globals()))
+
+
+def history_state() -> str:
     """Green, proven red, or unknown from completed main runs; unavailable evidence never authorizes an exception.
 
     Keep the latest completed run and the prior batch's completed runs in scope: a newer green diagnostic run
@@ -2632,6 +2640,10 @@ def why() -> int:
                      "--json", "status,conclusion,databaseId,headSha,attempt,createdAt") or []
     for r in runs[:5]:
         print(f"main run {r.get('databaseId')} {str(r.get('headSha'))[:8]} attempt {r.get('attempt')} {r.get('status')} {r.get('conclusion') or ''}")
+    try:  # what the arms act on: the tip's own evidence (a read; nothing is recorded)
+        print(main_tip.read(SimpleNamespace(**globals())).line())
+    except Exception as error:  # noqa: BLE001 - the diagnosis goes on without it
+        print(f"main's tip: cannot be judged ({error!r}): the arms read it as unknown")
     if pinned := data.get("main_failure"):
         print(f"pinned failure: run {pinned.get('databaseId')} at {str(pinned.get('headSha'))[:8]}; "
               f"later full main pass on a descendant restores progress: {'no: ' + missing if (missing := later_main_gap()) else 'yes'}")

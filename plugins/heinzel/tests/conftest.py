@@ -2,6 +2,9 @@
 
 The merge rule (`queue_lib/main_plan.gap`) needs GitHub and the verdict store; every queue test that is
 not about it sees a PR for which the rule holds. Tests of the check itself request `real_main_plan`.
+
+Main's state is judged from main's tip first (`queue_lib/main_tip`); the queue tests written before it script only main's
+run history, so they read `history_state`, the layer below the tip. Tests of the tip rule request `real_main_tip`.
 """
 
 import tempfile
@@ -50,6 +53,26 @@ def _no_local_notification(monkeypatch):
 def real_main_plan():
     """Opt out of the rule-holds default: the test drives main_plan itself."""
     return main_plan
+
+
+@pytest.fixture
+def real_main_tip():
+    """Opt out of the history-only default: main_state reads main's tip first, as in production."""
+    from steuermaschine_heinzel.native.queue_lib import main_tip
+
+    main_tip.LAST.clear()
+    return main_tip
+
+
+@pytest.fixture(autouse=True)
+def _main_by_history(request, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import main_tip
+
+    main_tip.LAST.clear()
+    if "real_main_tip" not in request.fixturenames:
+        monkeypatch.setattr(main_tip, "state", lambda q: q.history_state())
+    yield
+    main_tip.LAST.clear()
 
 
 @pytest.fixture
