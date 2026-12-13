@@ -227,7 +227,7 @@ def test_more_docs_only_commits_than_the_hop_limit_are_no_evidence():
     jobs[100 + len(shas) - 1] = full_run_jobs(100 + len(shas) - 1, last)
     parents = dict(zip(shas, shas[1:]))
     split = [{**j, "conclusion": "skipped"} if j["name"] == "Dispatch the coalesced macOS main run" else j for j in jobs[100 + len(shas) - 1]]
-    jobs[100 + len(shas) - 1] = split  # a full run that ran its macOS cells itself is no split run
+    jobs[100 + len(shas) - 1] = [*split, *(job(c, "success", 100 + len(shas) - 1, last) for c in MACOS)]  # a full run with its own macOS cells
     found = main_tip.judge(shas[0], runs, [], lambda r: jobs.get(r["databaseId"]), lambda sha: kit.policy(commit=sha),
                            lambda sha: parents.get(sha, ""))
     assert found.state == main_tip.NONE
