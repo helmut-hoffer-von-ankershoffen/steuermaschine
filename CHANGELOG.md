@@ -7,6 +7,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ## v0.0.2 (unreleased)
 
+### Fixed
+
+- The release follower (`sm daemon train`) records LIVE-OK and closes the release window when its own proof succeeds,
+  as `sm mini update` does. Before, the "Mini follow" stage of `sm why VERSION` ran until someone typed that command.
+
 ### Changed
 
 - `sm check` waits in process, first come first served, for a check slot, the load bar and the run lock, up to 540 s,

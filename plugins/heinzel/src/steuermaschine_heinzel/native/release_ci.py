@@ -275,7 +275,9 @@ def follow(dry_run: bool, ios: bool = True) -> Follow:
         return Follow(version=version, live=bool(state.get("live")), ios=str(upload.get("ios", "")), lines=[f"dry-run: would follow v{version}: {', '.join(todo)}"])
     lines: list[str] = []
     if not state.get("live"):
-        proof = mini.update(world(), version)
+        here = world()
+        proof = mini.update(here, version)
+        mini.reconcile_update(here, proof)  # LIVE-OK is stamped when the follower proves it, not at a later manual command
         lines += proof.render()
         state["live"] = proof.exit_code == 0
         store.save(FOLLOW_KIND, FOLLOW_KEY, state)
