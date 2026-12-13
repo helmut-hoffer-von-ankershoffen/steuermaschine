@@ -105,7 +105,21 @@ class RepoBeads(Model):
     closed_today: int = 0
 
 
+BUG_DAYS = 90  # how far back the open-bug history is rebuilt from the tracker's created and closed times
+
+
+class BugDay(Model):
+    date: str  # YYYY-MM-DD, local; the count is at the end of that day (now, for today)
+    P0: int = 0
+    P1: int = 0
+    P2: int = 0
+    P3: int = 0
+
+
 class BeadActivity(Model):
+    open_bugs_by_priority: dict[str, int] = {}  # the open bugs only, by priority
+    bug_history: list[BugDay] = []  # open bugs per priority at the end of each of the last BUG_DAYS days, oldest first, rebuilt from created_at and closed_at
+    bug_history_note: str = "rebuilt from the tracker's created and closed times; a bug's current priority is used for every day; deleted bugs are not counted"
     opened_today: int = 0
     closed_today: int = 0
     opened_week: int = 0
@@ -333,7 +347,8 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
           prefix: str = "") -> tuple[BeadActivity, dict[str, int]]:
     """(the bead part, beads closed per local day) from the tracker's rows (every status)."""
     today, week = midnight(now), now - 7 * DAY
-    out = BeadActivity(open_by_priority={f"P{n}": 0 for n in range(4)})
+    out = BeadActivity(open_by_priority={f"P{n}": 0 for n in range(4)}, open_bugs_by_priority={f"P{n}": 0 for n in range(4)})
+    bugs: list[tuple[float, float | None, int]] = []  # (created, closed or None, priority) of every bug
     per_repo: dict[str, RepoBeads] = {}
     per_day: dict[str, int] = {}
     urgent: list[tuple[float, dict[str, Any]]] = []
@@ -350,6 +365,8 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
         if created:
             out.opened_today += created >= today
             out.opened_week += created >= week
+        if created and kind_of(row) == "bug":
+            bugs.append((created, closed if row.get("status") == "closed" else None, min(int(row["priority"]), 3) if str(row.get("priority", "")).isdigit() else 3))
         if closed:
             out.closed_today += closed >= today
             out.closed_week += closed >= week
@@ -360,6 +377,8 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
         out.open_by_priority[f"P{priority}"] = out.open_by_priority.get(f"P{priority}", 0) + 1
         kind = kind_of(row) or "unknown"
         kinds[kind] = kinds.get(kind, 0) + 1
+        if kind == "bug":
+            out.open_bugs_by_priority[f"P{min(priority, 3)}"] += 1
         if priority <= URGENT and created:
             urgent.append((created, row))
     out.open_by_kind = dict(sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
@@ -368,6 +387,13 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
         out.oldest_urgent = UrgentBead(id=str(row["id"]).removeprefix(prefix), priority=int(row["priority"]), title=str(row.get("title") or ""),
                                        age_days=round((now - created) / DAY, 1))
     out.repos = sorted(per_repo.values(), key=lambda r: r.repo)
+    for back in range(BUG_DAYS - 1, -1, -1):
+        end = min(today - back * DAY + DAY, now)
+        counts = [0, 0, 0, 0]
+        for created, closed, priority in bugs:
+            if created <= end and (closed is None or closed > end):
+                counts[priority] += 1
+        out.bug_history.append(BugDay(date=day_of(end - 1), P0=counts[0], P1=counts[1], P2=counts[2], P3=counts[3]))
     return out, per_day
 
 

@@ -33,7 +33,7 @@ FLAT = 0.05  # a change below 5 % is "flat"
 NOT_MEASURED = ["request (ticket creation) to the release PR", "PyPI upload", "TestFlight upload"]
 
 # targets (the owner's, 13 Dec 2026): minutes, minutes, minutes, runs, per day, per day
-TARGETS = {"lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "merged_per_day": 30.0, "rcs_per_day": 8.0}
+TARGETS = {"lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0, "rcs_per_day": 8.0}
 
 CONTEXTS = """commits(last: 1) { nodes { commit { oid checkSuites(first: 30) { nodes { workflowRun { workflow { name } } } }
   statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion completedAt } } } } } } }"""
@@ -151,7 +151,7 @@ def met(value: float | None, target: float, better: str) -> bool | None:
     return None if value is None else (value <= target if better == "lower" else value >= target)
 
 
-LABELS = {"lead": "1", "open_to_merge": "2", "green_to_merged": "3", "ci_runs": "4", "merged_per_day": "5", "rcs_per_day": "5b"}
+LABELS = {"lead": "1", "release_lead": "1b", "open_to_merge": "2", "green_to_merged": "3", "ci_runs": "4", "merged_per_day": "5", "rcs_per_day": "5b"}
 
 
 def make(key: str, title: str, unit: str, better: str, value: float | None, week: float | None, n: int, **more: Any) -> Metric:
@@ -214,6 +214,11 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
     def mean(values: list[float]) -> float | None:
         return statistics.fmean(values) if values else None
 
+    def released(rows: list[tuple[dict[str, Any], float, float]]) -> list[float]:
+        times = sorted(t for r in mine if (t := prstats.epoch(r.published_at)) is not None)
+        return [(next(t for t in times if t >= at) - at) / 60 for n, at, _ in rows if str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == core_repo.lower()
+                and any(t >= at for t in times)]
+
     core = [n for n in nodes if str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == core_repo.lower()]
     mine = [r for r in releases if r.repo.lower() == core_repo.lower()]
     found = leads(core, mine, gate)
@@ -227,6 +232,8 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
     rcs_week = sum(1 for r in mine if (at := prstats.epoch(r.published_at)) is not None and at >= now - WEEK)
     out = [make("lead", "request to RC published (median of last 10)", "min", "lower", median(totals), median(recent), len(totals),
                 stages=stages, not_measured=NOT_MEASURED, note=note),
+           make("release_lead", "merge to stable release (24 h median)", "min", "lower", median(released(day)), median(released(merged)), len(released(day)),
+                note="a core pull request's merge to the next published core release; pull requests not yet in a release are left out"),
            make("open_to_merge", "PR open to merge (24 h median)", "min", "lower", median(spans(day)), median(spans(merged)), len(day)),
            make("green_to_merged", "green to merged (24 h median)", "min", "lower", median(waits(day)), median(waits(merged)), len(waits(day))),
            make("ci_runs", "CI runs per merged PR (24 h mean)", "runs", "lower", mean(runs(day)), mean(runs(merged)), len(runs(day)),
@@ -235,7 +242,7 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
            make("rcs_per_day", "RCs (core releases) per 24 h", "per day", "higher", float(rcs_day), rcs_week / 7, rcs_day)]
     store = store if store is not None else {"g1": {}, "g2": {}}
     plugins = [n for n in nodes if plugins_repo and str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == plugins_repo.lower()]
-    header = [goals.g1(core, mine, store.setdefault("g1", {}), pypi, testflight, release_pr, LAST_RELEASES),
-              goals.g2(plugins, store.setdefault("g2", {}), pypi),
+    header = [goals.g1(core, mine, store.setdefault("g1", {}), pypi, testflight, release_pr, LAST_RELEASES, now),
+              goals.g2(plugins, store.setdefault("g2", {}), pypi, now),
               goals.g3(runners, now, cores, store.setdefault("g3", {}))]
     return Metrics(goals=header, metrics=out, releases=found, read_at=activity.utc(now), merged_7d=len(merged), unknown=unknown or [])
