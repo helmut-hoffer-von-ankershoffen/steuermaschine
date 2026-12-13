@@ -21,7 +21,7 @@ $SM_STABLE/releases/vX (its own uv venv) beside the live one, migrates the user 
 for one tick (`canary`; only the follower's probe and the coordinator's bin/sm-canary run it). The next run after the tick
 swaps with the release's bin/promote_lib.sh (waits for running admission and release steps, moves state, points
 `current`) and restarts the launchd loops that run the stable `sm`, unless the canary had an exit 70 or a red probe
-(rejected) or a Core release is between its cut and LIVE-OK (the swap waits). For 15 minutes after a swap the tool-stall
+(rejected) or a release driver step holds the release runner's lock (the swap waits). For 15 minutes after a swap the tool-stall
 alarm (two exit 70 within 10 minutes) rolls `current` back to `previous` by bin/rollback and rejects the release. Its own code is the clone ($SM_FOLLOW_CLONE, default ~/Code/steuermaschine-follow)
 checked out at the tag. It never goes forward to a rejected release. bin/rollback (by hand: the fallback, as bin/promote)
 switches to the previous release. Exit 0: live, canary or nothing to do; 1: refused or ALARM (the line says why); 75: wait.
@@ -39,6 +39,7 @@ import os
 import re
 import shlex
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -612,13 +613,13 @@ def follow_once(stable: Path, clone: Path, home: Path, run: Run, api_get: Callab
 # coordinator runs it through STABLE/bin/sm-canary; every builder's `bin/sm` stays on `current` (it is not rewritten
 # before the swap). A stable release's sm appends each of its exit 70 (a tool error) to STABLE/exits.log as
 # `EPOCH RELEASE 70` (steuermaschine.app.record_tool_error). No exit 70 of the canary and a
-# green probe for one tick: the symlink `current` swaps, unless a Core release is between its cut and LIVE-OK (the swap
-# waits; nobody else does). Within WATCH_SECONDS after a swap, STALL_COUNT exit 70 of the new release within
-# STALL_SECONDS (the tool-stall alarm) set `current` back to `previous` by bin/rollback. A canary that fails or a release
-# that is rolled back is rejected: STABLE/rejected/vX, and on GitHub a prerelease that is no longer Latest.
+# green probe for one tick: the symlink `current` swaps, unless a release driver step holds the release runner's lock
+# (the swap waits; nobody else does). A Core release between its cut and LIVE-OK is no reason to wait: sm is internal
+# and must be current on every Mac (owner rule 12-12); a running process tree keeps its release (STEUERMASCHINE_PINNED).
+# Within WATCH_SECONDS after a swap, STALL_COUNT exit 70 of the new release within STALL_SECONDS (the tool-stall alarm)
+# set `current` back to `previous` by bin/rollback. A canary that fails or a release that is rolled back is rejected: STABLE/rejected/vX, and on GitHub a prerelease that is no longer Latest.
 CANARY_SECONDS = int(os.environ.get("SM_CANARY_SECONDS", "300"))  # one follower tick (launchd: every 5 min)
 STALL_COUNT, STALL_SECONDS, WATCH_SECONDS = 2, 600, 900
-WINDOW_MAX_SECONDS = 6 * 3600  # a Core window older than this is stale (an abandoned cut): it holds nothing
 
 
 class Alarm(Refused):
@@ -648,18 +649,49 @@ def stalled(times: list[float]) -> bool:
     return any(times[i + STALL_COUNT - 1] - times[i] <= STALL_SECONDS for i in range(len(times) - STALL_COUNT + 1))
 
 
-def core_window(home: Path, at: float) -> str:
-    """Why the swap waits: a Core release between its cut and LIVE-OK (the release driver writes the window file at the cut
-    and removes it at LIVE-OK, see steuermaschine_heinzel.native.release_stages); "" when none, or when it is stale."""
-    path = Path(os.environ.get("SM_CORE_WINDOW") or home / ".cache" / "sm-core-release-window")
+def release_state(home: Path) -> Path:
+    """The Heinzel project's state directory, where the release runner keeps its locks (steuermaschine.config.state_home
+    / heinzel; the plugin's state.root). SM_RELEASE_STATE overrides it."""
+    if os.environ.get("SM_RELEASE_STATE"):
+        return Path(os.environ["SM_RELEASE_STATE"])
+    if os.environ.get("STEUERMASCHINE_HOME"):
+        return Path(os.environ["STEUERMASCHINE_HOME"]) / "heinzel"
+    return Path(os.environ.get("XDG_STATE_HOME") or home / ".local" / "state") / "steuermaschine" / "heinzel"
+
+
+def flock_held(path: Path) -> bool:
+    """True when another process holds an flock on PATH. Never takes the lock itself: a probe that took it, even for a
+    moment, would make the runner's non-blocking acquire refuse a real release step. macOS answers F_GETLK for flock
+    locks too; Linux lists them in /proc/locks. A lock file that cannot be opened counts as held (fails closed)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        opened = datetime.datetime.strptime(str(data["opened"]), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC).timestamp()
-    except (OSError, ValueError, KeyError, TypeError):
-        return "a Core release window file that cannot be read" if path.exists() else ""
-    if at - opened > WINDOW_MAX_SECONDS:
-        return ""
-    return f"Core v{data.get('version', '?')} is between its cut ({data['opened']}) and LIVE-OK"
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        if sys.platform == "darwin":
+            layout = "qqihh"  # struct flock of macOS: l_start, l_len, l_pid, l_type, l_whence
+            got = fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack(layout, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET))
+            return bool(struct.unpack(layout, got)[3] != fcntl.F_UNLCK)
+        inode = os.fstat(fd).st_ino
+        with open("/proc/locks", encoding="ascii", errors="replace") as table:
+            return any(len(f := line.split()) > 5 and f[1] == "FLOCK" and f[5].rsplit(":", 1)[-1] == str(inode) for line in table)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def release_step(home: Path) -> str:
+    """Why the swap waits: a release driver step (`sm release VERSION`, `sm release resume`, the train's runner) holds
+    the release runner's lock: the global lock release.lock from the freeze to the tag, or the tail lock
+    release/vX.Y.Z.lock of one release's tail (steuermaschine_heinzel.native.release_lib.runner). "" when none does."""
+    state = release_state(home)
+    for lock in [state / "release.lock", *sorted((state / "release").glob("v*.lock"))]:
+        if flock_held(lock):
+            return f"a release driver step holds {lock}"
+    return ""
 
 
 def point(stable: Path, name: str, target: str | None) -> None:
@@ -798,7 +830,7 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
         raise Alarm(f"{tag} REJECTED by its canary tick: {reason}; builders never left {(stable / 'current').resolve().name}; {marked}")
     if at - since < CANARY_SECONDS:
         return f"{tag} is the canary for {int(CANARY_SECONDS - (at - since))}s more; no exit 70 so far"
-    if held := core_window(home, at):
+    if held := release_step(home):
         return f"{tag} passed its canary tick; the swap waits: {held}"
     run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)
     done = subprocess.run(["bash", "-c", SWITCH], check=False,

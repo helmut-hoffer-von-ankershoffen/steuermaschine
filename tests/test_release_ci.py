@@ -3,6 +3,8 @@ are faked; git is a real repository; the switch runs the real bin/promote_lib.sh
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -10,6 +12,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -823,16 +826,78 @@ def test_the_switch_rechecks_installed_bytes_after_waiting_for_idle(follower):
     assert os.readlink(stable / "current") == current
 
 
-def test_no_swap_between_a_core_cut_and_its_live_ok(follower, monkeypatch):
-    stable, clone, home, _cand = follower
-    api_get = to_canary(follower, [])
+def open_core_window(home: Path, version: str = "0.9.89") -> None:
     window = home / ".cache" / "sm-core-release-window"
-    window.parent.mkdir(parents=True)
-    window.write_text(json.dumps({"version": "0.9.56", "opened": rc.now_stamp(T0)}))
-    held = rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
-    assert "the swap waits: Core v0.9.56 is between its cut" in held and os.readlink(stable / "canary") == "releases/v0.0.3"
-    window.write_text(json.dumps({"version": "0.9.56", "opened": rc.now_stamp(T0 - rc.WINDOW_MAX_SECONDS - 1)}))  # stale: holds nothing
+    window.parent.mkdir(parents=True, exist_ok=True)
+    window.write_text(json.dumps({"version": version, "opened": rc.now_stamp(T0)}))
+
+
+@contextlib.contextmanager
+def held_lock(path: Path) -> Iterator[None]:
+    """Another process holds an exclusive flock on PATH, as the release runner does during a step."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+                               "print('held', flush=True)\nsys.stdin.read()", str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        yield
+    finally:
+        holder.communicate("")
+
+
+def test_the_swap_proceeds_while_a_core_release_is_between_its_cut_and_live_ok(follower, monkeypatch, tmp_path):
+    """Owner rule 12-12: sm is internal and current on every Mac; a Core release in flight is no reason to wait."""
+    stable, clone, home, _cand = follower
+    monkeypatch.setenv("SM_RELEASE_STATE", str(tmp_path / "state"))
+    api_get = to_canary(follower, [])
+    open_core_window(home)
+    assert "is live for all" in rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
+    assert os.readlink(stable / "current") == "releases/v0.0.3" and not (stable / "canary").exists()
+
+
+@pytest.mark.parametrize("name", ["release.lock", "release/v0.9.89.lock"])
+def test_the_swap_waits_while_a_release_driver_step_holds_its_lock(follower, monkeypatch, tmp_path, name):
+    stable, clone, home, _cand = follower
+    state = tmp_path / "state"
+    monkeypatch.setenv("SM_RELEASE_STATE", str(state))
+    api_get = to_canary(follower, [])
+    before = os.readlink(stable / "current")
+    with held_lock(state / name):
+        held = rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
+        assert f"the swap waits: a release driver step holds {state / name}" in held
+        assert os.readlink(stable / "current") == before and os.readlink(stable / "canary") == "releases/v0.0.3"
+    assert (state / name).exists() and not rc.flock_held(state / name)  # the probe never took or removed the lock
     assert "is live for all" in rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 600)
+
+
+def test_a_lock_probe_never_takes_the_lock(tmp_path):
+    lock = tmp_path / "release.lock"
+    assert not rc.flock_held(lock) and not lock.exists()  # no lock file: nothing holds it, and none is made
+    lock.write_text("")
+    with lock.open("a") as mine:
+        assert not rc.flock_held(lock)
+        with held_lock(lock):
+            assert rc.flock_held(lock)
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)  # free again: the probe left nothing behind
+
+
+def test_an_older_release_is_never_installed_while_nothing_holds_the_swap(follower, monkeypatch, tmp_path):
+    stable, clone, home, cand = follower
+    monkeypatch.setenv("SM_RELEASE_STATE", str(tmp_path / "state"))
+    open_core_window(home)
+    newer = stable / "releases" / "v0.0.4"
+    newer.mkdir()
+    (newer / "release.json").write_text(json.dumps({"version": "0.0.4", "commit": cand}))
+    (stable / "current").unlink()
+    (stable / "current").symlink_to("releases/v0.0.4")
+    api_get = fake_api(cand, repo=clone, releases=release_assets())
+    calls: list = []
+    with pytest.raises(rc.Refused, match=r"v0\.0\.3 is not newer than the live v0\.0\.4"):
+        rc.follow(stable, clone, home, fake_run(calls), api_get, fake_pypi(), fetcher(), now=T0)
+    assert not (stable / "releases" / "v0.0.3").exists() and not (stable / "canary").exists()
+    assert os.readlink(stable / "current") == "releases/v0.0.4" and not [c for c in calls if c[:2] == ("uv", "pip")]
 
 
 def test_a_canary_that_is_no_longer_latest_is_dropped_not_swapped(follower):
