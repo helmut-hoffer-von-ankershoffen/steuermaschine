@@ -16,9 +16,6 @@ One tick, for each queued entry whose `after` PRs merged:
     merge rule not met        -> not armed: checks pending or unreadable wait, any other refusal needs work
     otherwise                 -> `gh pr merge N --squash --auto --match-head-commit PINNED`
 
-Before the entries, the batch queue (`batch_queue.py`) settles its open batch and may form one: up to five plain, ready
-Core PRs in one `batch/*` PR, queued as an entry that passes every rule above; its members are not armed alone.
-
 The Core merge rule checks the required status checks on the pinned head, ancestry from main, and authorization for
 protected paths. An operator-authorized PR uses an immediate merge and revalidates the authorization at the merge
 boundary. The rule is read again every tick on an armed PR: one that no longer meets it is switched off. The red-main hold is the old `gate()`: main's latest run not green or unknown holds all
@@ -37,6 +34,9 @@ from 13:46 until merged by hand). The owner rule is "scope freezes when the cand
 hold is the only freeze, its receipt shows no candidate yet (no release PR, candidate CI, tag or later step), no
 release/* PR is open and main is red, a PR that fixes main (the same set the red-main hold admits) is armed.
 Every other PR stays held.
+
+While a batch of the batch queue (`batch_queue.py`, off by default) is open, its members and every other plain queued
+Core PR are not armed alone: the batch merges the members, the others join the next batch.
 
 A queued PR (or one the merge rule took out) whose checks are all green and that is still not merged after
 GREEN_WAIT_SECONDS raises an ALERT `queue-green:KEY` naming what holds it and the command that clears it; it clears when
@@ -332,6 +332,12 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
 
 def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[str, Any] | None = None) -> None:
     """One queued entry through the rules above; `q` is the queue module (state, log, records). SEEN gets the PR as read."""
+    from . import batch_queue
+
+    if held := batch_queue.held_by_batch(q, item, items):  # the open batch merges it, or it joins the next one
+        if item.get("detail") != held:
+            q.update(item["key"], detail=held)
+        return
     if not q.deps_met(item, items):
         return
     pinned = item.get("reviewed_head") or item.get("guarded_head") or ""
@@ -531,14 +537,8 @@ def merge_release(q: Any, item: dict[str, Any], candidate: exact_queue.Candidate
 
 def tick(q: Any) -> None:
     """Every queued entry once, then the auto-revert of a red Core main. A failure of one never stops the others."""
-    from . import batch_queue
-
-    batch_queue.batch_tick(q)  # settle the open batch, form the next: its members are armed only as the batch
     items = q.load()["items"]
     for item in [i for i in items if i["status"] == "queued"]:
-        if batch_queue.held_by_batch(item, items):
-            q.edge.clear_alarm(f"queue-green:{item['key']}")
-            continue
         seen: dict[str, Any] = {}
         try:
             one(q, item, items, seen)
@@ -555,10 +555,6 @@ def tick(q: Any) -> None:
                 watch_green(q, item, info, time.time())
         except Exception as error:  # noqa: BLE001 - the alarm is extra; it never stops the arms
             q.log(f"{item['key']}: green-wait alarm failed: {error!r}")
-    try:
-        batch_queue.settle_batch(q)  # a batch that merged in this tick: its members merged, stamped and closed now
-    except Exception as error:  # noqa: BLE001 - the next tick settles it again
-        q.log(f"batch settle failed: {error!r}")
     from . import auto_revert
 
     try:

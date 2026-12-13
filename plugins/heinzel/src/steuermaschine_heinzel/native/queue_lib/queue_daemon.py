@@ -1843,6 +1843,9 @@ def tick(now: float | None = None) -> None:
         log(f"needs-work re-check failed: {error!r}")
     record_asks(now)
     record_beadlint(now)
+    from . import batch_queue
+
+    batch_queue.batch_tick(SimpleNamespace(**globals()))  # settle the open batch, form the next (off by default; never raises)
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     try:  # after the arms: main_state may just have pinned or cleared a failure
         record_pin_hold(now)

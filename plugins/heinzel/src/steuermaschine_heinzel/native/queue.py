@@ -52,8 +52,8 @@ class QueueSettings(BaseModel):
                                                                      "in queue_records_dir.", json_schema_extra=old_variable("HZ_KNOWN_FAILURES"))
     queue_main_batch_publish: bool = Field(False, description="Publish the intent of a batch of two or more core PRs before it merges (the main batch admission).",
                                            json_schema_extra=old_variable("HZ_MAIN_BATCH_PUBLISH", on="1"))
-    queue_batch_max: int = Field(5, ge=0, le=5, description="The most ready Core PRs the queue merges onto main in one batch/* PR and one CI run "
-                                 "(research ci-15min, batch queue); below 2 the batch queue is off and every PR goes alone.")
+    queue_batch_max: int = Field(0, ge=0, le=5, description="The batch queue's switch: the most ready Core PRs the queue merges onto main in one batch/* PR "
+                                 "and one CI run (2 to 5); 0 (default) or 1 is off and every PR goes alone. `sm queue batch` shows what it would combine.")
     queue_interventions_log: Path | None = Field(None, description="The FILE the merge train appends its advisory interventions to. Default: the interventions log of queue_records_dir.",
                                                  json_schema_extra=old_variable("HZ_INTERVENTIONS_LOG"))
     queue_release_flow_dir: Path | None = Field(None, description="The directory of the release flow records and the tag-on-green-main flag file. "
@@ -356,6 +356,36 @@ def queue_why() -> QueueWhy:
     return QueueWhy(queued=queued, merge_freeze=frozen, freeze_holder=holder, held=hold.reason if hold else "", blocked=data.get("blocked") or "",
                     stalls=stalls, stalled_with_green_checks=green, red_main=_red_main(data), verdict=verdict, lines=_translate(lines),
                     eta=found, stats=stats)
+
+
+class QueueBatch(Model):
+    """What the batch queue would combine now; nothing was started."""
+
+    on: bool = Field(description="queue_batch_max is 2 or more: the tick forms batches.")
+    limit: int = 0
+    blocked: str = Field("", description="Why no batch forms now ('' when one would).")
+    members: list[str] = Field([], description="The PRs a tick would combine now, in order.")
+    alone: list[str] = Field([], description="Queued Core PRs that would not join, each with why.")
+    lines: list[str] = []
+
+    def render(self) -> list[str]:
+        return self.lines
+
+
+@native("queue batch", help=H(
+    "What the batch queue would combine into one batch PR now, and why each other queued Core PR goes alone; it starts nothing.",
+    "Use when you want to see the batch plan before switching the batch queue on (setting queue_batch_max 2 to 5), or why a PR was not batched.",
+    "nothing (read-only); it reads the queued Core PRs, their checks and main from GitHub.",
+    "sm queue batch", "sm self config (queue_batch_max); sm queue why"))
+def queue_batch() -> QueueBatch:
+    module = _queue()  # first: it sets the records checkout that bead_stamp reads when it is imported
+    data = _load(module)
+    from .queue_lib import batch_queue
+
+    with readmemo.memo():
+        found = batch_queue.plan(module, data["items"], dry=True)
+    return QueueBatch(on=found.limit >= batch_queue.MIN_MEMBERS, limit=found.limit, blocked=found.blocked,
+                      members=[m["pr"] for m in found.members], alone=[f"{key}: {why}" for key, why in found.alone], lines=found.lines())
 
 
 def _require_prs(module, groups: list[list[str]] | list[str], what: str) -> None:

@@ -76,6 +76,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The batch queue, off by default: with `queue_batch_max` 2 to 5 the queue merges up to that many ready, plain Core PRs
+  onto main in one `batch/*` PR and one CI run. A red batch of three or more is split in two halves once; a member that
+  conflicts with main goes alone. PRs with a guard authorization, expected head, review pin, override, main lane, a
+  protected path or a release branch never join. Each member's bead is stamped `merged_in: PR #N via #B`, and the
+  release notes get one entry per member. `sm queue batch` shows what it would combine now and starts nothing.
 - Bare `sm` lists the commands, grouped, with this Mac's role on top (`THIS MAC  air: runner-ci; driver is mini`, from the new
   hook `sm_banner`); `sm --command-tree` is `sm self tree --json`. The dashboard that bare `sm` printed is `sm next` (`sm go` still
   works). On a Mac that is not the driver `sm next` never names a writing command: it says the driver handles it.
