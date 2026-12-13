@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import test_native_queue_eta as eta_cases
@@ -568,3 +569,23 @@ def test_a_refused_or_failing_check_is_a_log_line(rt, gh, monkeypatch):
     assert "main_proof" not in json.loads(rt.state_file.read_text())  # nothing ran: no attempt is spent
 
 
+
+
+def test_a_pinned_failure_with_a_later_main_pass_is_not_listed_as_a_blocker(monkeypatch):
+    """`queue list` asks the same question as `queue why` (later_main_gap), at most once in five minutes per pinned run."""
+    asked = []
+
+    def gap(text):
+        def read():
+            asked.append(text)
+            return text
+        return read
+
+    monkeypatch.setattr(area, "clock", lambda: 1000.0)
+    area._later_pass.clear()
+    assert area.later_pass(SimpleNamespace(later_main_gap=gap("")), 7) is True
+    assert area.later_pass(SimpleNamespace(later_main_gap=gap("no completed main CI run")), 7) is True and len(asked) == 1  # kept for five minutes
+    monkeypatch.setattr(area, "clock", lambda: 1000.0 + area.LATER_PASS_SECONDS + 1)
+    assert area.later_pass(SimpleNamespace(later_main_gap=gap("no completed main CI run")), 7) is False
+    assert area.later_pass(SimpleNamespace(), 8) is False  # unreadable: the pin stays reported
+    area._later_pass.clear()

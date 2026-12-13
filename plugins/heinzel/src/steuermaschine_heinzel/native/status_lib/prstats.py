@@ -146,12 +146,12 @@ def searches(full: list[str], now: float) -> dict[str, str]:
     return {"open": f"is:pr is:open {repos}", "merged": f"is:pr is:merged merged:>={since} {repos}", "closed": f"is:pr is:closed is:unmerged closed:>={since} {repos}"}
 
 
-def fetch_kind(gh: Any, kind: str, text: str) -> tuple[list[dict[str, Any]], str]:
-    """Every node of one search, page by page; (nodes, why the read stopped)."""
+def fetch_kind(gh: Any, kind: str, text: str, doc: str | None = None) -> tuple[list[dict[str, Any]], str]:
+    """Every node of one search, page by page (with the GraphQL document DOC, else the kind's own); (nodes, why the read stopped)."""
     got: list[dict[str, Any]] = []
     cursor = ""
     for _ in range(MAX_PAGES):
-        argv = ["api", "graphql", "-f", f"query={query(kind)}", "-f", f"q={text}", *(["-f", f"after={cursor}"] if cursor else [])]
+        argv = ["api", "graphql", "-f", f"query={doc or query(kind)}", "-f", f"q={text}", *(["-f", f"after={cursor}"] if cursor else [])]
         data, why_not = gh.try_json(argv, timeout=TIMEOUT, retry=False)
         if why_not:
             return got, f"{kind} pull requests: {why_not}"
