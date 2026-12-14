@@ -27,6 +27,16 @@ SHARDS = ("public", "update", "plugins", "browser")
 LINUX_SHARDS = tuple(f"Acceptance shard (ubuntu-24.04, {name})" for name in SHARDS)
 MAC_SHARDS = tuple(f"Acceptance shard (macos-latest, {name})" for name in SHARDS)
 SHARDED_JOBS = {PINS, *LINUX_SHARDS, *MAC_SHARDS, LINUX, MAC}
+# Core PR 1249: the Linux update shard may hand itself to one second hosted VM when its address lacks anonymous GitHub
+# quota. A tag whose acceptance.yml has that job runs it always (a no-op unless handed over); older tags never do.
+LINUX_UPDATE = LINUX_SHARDS[SHARDS.index("update")]
+SECOND_HOST = "Acceptance shard (ubuntu-24.04, update, second host)"
+SECOND_HOST_KEY = b"\n  second-host:\n"
+HANDOVER = "acceptance-second-host-Linux-update-1"  # the marker names its attempt; capacity binds attempt 1
+PROBE = "Check this host's anonymous GitHub quota for the update case"
+MARKER_UPLOAD = "Upload the hand-over marker"
+HANDED = "Was the update shard handed over?"
+RUN_HARNESS, UPLOAD_SHARD = "Run the acceptance harness", "Upload the shard receipt"
 LINUX_RECEIPT = "acceptance-result-Linux"
 RUN_FIELDS = ("id", "run_attempt", "head_sha", "head_branch", "event", "path", "display_title",
               "status", "conclusion", "workflow_id", "check_suite_id", "created_at")
@@ -71,22 +81,27 @@ def validate_replacement(data: dict[str, Any], run: dict[str, Any], core: str, r
     exact_run(run, core, intent["identity"], intent["marker"], run_id, max(1, run.get("run_attempt") or 1))  # a rerun counts
 
 
-def _receipt_artifact(rows: list[dict[str, Any]], sharded: bool) -> dict[str, Any]:
-    """The one Linux receipt artifact; a sharded run may also hold its shards' receipts, never a Mac verdict."""
+def _receipt_artifact(rows: list[dict[str, Any]], sharded: bool, second_host: bool = False) -> dict[str, Any]:
+    """The one Linux receipt artifact; a sharded run may also hold its shards' receipts, never a Mac verdict.
+
+    With the second-host job, the hand-over marker may also exist, at most once; it is never a receipt.
+    """
     if not sharded:
         remote.require(len(rows) == 1, "expected only the original Linux receipt artifact")
         return rows[0]
     allowed = {LINUX_RECEIPT} | {f"acceptance-shard-{os_name}-{name}" for os_name in ("Linux", "macOS") for name in SHARDS}
+    allowed |= {HANDOVER} if second_host else set()
     names = [row.get("name") for row in rows]
     remote.require(names.count(LINUX_RECEIPT) == 1 and set(names) <= allowed and len(set(names)) == len(names),
                    "expected the Linux receipt and only shard receipts of the original run")
     return next(row for row in rows if row.get("name") == LINUX_RECEIPT)
 
 
-def _original_linux_receipt(rel: Any, run: dict[str, Any], identity: dict[str, Any], sharded: bool = False) -> dict[str, Any]:
+def _original_linux_receipt(rel: Any, run: dict[str, Any], identity: dict[str, Any], sharded: bool = False,
+                            rows: list[dict[str, Any]] | None = None, second_host: bool = False) -> dict[str, Any]:
     run_id = run["id"]
-    rows = remote.paged(f"actions/runs/{run_id}/artifacts", "artifacts")
-    artifact = _receipt_artifact(rows, sharded)
+    rows = remote.paged(f"actions/runs/{run_id}/artifacts", "artifacts") if rows is None else rows
+    artifact = _receipt_artifact(rows, sharded, second_host)
     binding = artifact.get("workflow_run") or {}
     repo = run["repository"]["id"]
     remote.require(
@@ -124,6 +139,41 @@ def _hosted_linux_success(job: dict[str, Any], steps: tuple[str, ...]) -> None:
                        "the original Linux acceptance execution is incomplete")
 
 
+def _steps(job: dict[str, Any], conclusion: str, *names: str) -> bool:
+    """Each named step appears exactly once in the job, with this conclusion."""
+    return all(sum(s.get("name") == name and s.get("conclusion") == conclusion for s in job["steps"]) == 1
+               for name in names)
+
+
+def _has_second_host(commit: str) -> bool:
+    """Whether the tagged acceptance.yml defines the second-host job: the inventory follows the tag, not tolerance."""
+    data = remote.get(f"contents/.github/workflows/{WORKFLOW}?ref={commit}")
+    remote.require(isinstance(data, dict) and data.get("encoding") == "base64" and isinstance(data.get("content"), str)
+                   and data.get("path") == f".github/workflows/{WORKFLOW}", "tagged acceptance workflow unavailable")
+    try:
+        return SECOND_HOST_KEY in base64.b64decode(data["content"])
+    except ValueError as exc:
+        raise remote.InvalidCapacity("tagged acceptance workflow encoding is invalid") from exc
+
+
+def _linux_update(by_name: dict[str, Any], artifacts: list[dict[str, Any]], second_host: bool) -> None:
+    """The Linux update shard ran exactly once: on its first host, or on the second host after a hand-over (XOR)."""
+    first = by_name[LINUX_UPDATE]
+    if not second_host:
+        _hosted_linux_success(first, (RUN_HARNESS, UPLOAD_SHARD))
+        return
+    second = by_name[SECOND_HOST]
+    _hosted_linux_success(first, ())
+    _hosted_linux_success(second, (HANDED,))
+    marked = [row for row in artifacts if row.get("name") == HANDOVER]
+    local = (not marked and _steps(first, "success", RUN_HARNESS, UPLOAD_SHARD)
+             and _steps(second, "skipped", RUN_HARNESS, UPLOAD_SHARD))
+    handed = (len(marked) == 1 and _steps(first, "success", PROBE, MARKER_UPLOAD)
+              and _steps(first, "skipped", RUN_HARNESS, UPLOAD_SHARD)
+              and _steps(second, "success", RUN_HARNESS, UPLOAD_SHARD))
+    remote.require(local != handed, "the Linux update shard did not run exactly once")
+
+
 def _mac_capacity(by_name: dict[str, Any], head: str) -> list[dict[str, Any]]:
     """Sharded: at least one Mac shard never acquired a runner; every other one succeeded; no Mac verdict passed.
 
@@ -155,25 +205,28 @@ def _evidence(rel: Any, identity: dict[str, Any], run_id: int, marker: str) -> d
     jobs = remote.paged(f"{path}/attempts/1/jobs", "jobs")
     names = {job.get("name") for job in jobs}
     sharded = PINS in names
-    expected = SHARDED_JOBS if sharded else {LINUX, MAC}
+    second_host = sharded and _has_second_host(identity["commit"])
+    expected = (SHARDED_JOBS | ({SECOND_HOST} if second_host else set())) if sharded else {LINUX, MAC}
     remote.require(len(jobs) == len(expected) and names == expected,
                    "the original acceptance jobs are incomplete or unexpected")
     by_name = {job["name"]: job for job in jobs}
     for job in jobs:
         remote.job_shape(job, run_id, identity["commit"])
         remote.require(job["run_attempt"] == 1, "acceptance job is not from the original attempt")
+    artifacts = remote.paged(f"{path}/artifacts", "artifacts")
     if sharded:
         for name, steps in ((PINS, ("Pin the release bytes once for every shard",)),
-                            *((name, ("Run the acceptance harness", "Upload the shard receipt")) for name in LINUX_SHARDS),
+                            *((name, (RUN_HARNESS, UPLOAD_SHARD)) for name in LINUX_SHARDS if name != LINUX_UPDATE),
                             (LINUX, ("Reduce the four shard receipts of this OS", "Upload the receipt"))):
             _hosted_linux_success(by_name[name], steps)
+        _linux_update(by_name, artifacts, second_host)
         annotations = _mac_capacity(by_name, identity["commit"])
     else:
         _hosted_linux_success(by_name[LINUX], ("Run the acceptance harness", "Upload the receipt"))
         mac = by_name[MAC]
         annotations = remote.annotations(mac)
         remote.never_acquired(mac, annotations, identity["commit"])
-    linux_receipt = _original_linux_receipt(rel, run, identity, sharded)
+    linux_receipt = _original_linux_receipt(rel, run, identity, sharded, artifacts, second_host)
     latest = remote.get(path)
     exact_run(latest, rel.CORE, identity, marker, run_id, 1)
     bound = {key: run.get(key) for key in RUN_FIELDS}

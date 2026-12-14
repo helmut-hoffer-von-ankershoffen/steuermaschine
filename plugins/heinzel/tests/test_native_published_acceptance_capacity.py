@@ -244,11 +244,28 @@ def test_altered_same_snapshot_intent_and_original_run_are_refused(proof):
         capacity.validate_replacement(state, proof.run, runner.CORE, RUN + 1)
 
 
-def shard(proof, monkeypatch, *, starved=("update",), mac_verdict="failure"):
-    """Turn the fixture into Core's sharded acceptance run: pins, 4+4 shards, one reducer per OS (11 jobs)."""
-    def linux_job(job_id, name, steps):
+def workflow(proof, monkeypatch, text):
+    """The tagged acceptance.yml the inventory is chosen by."""
+    content = {"path": ".github/workflows/acceptance.yml", "encoding": "base64",
+               "content": base64.b64encode(text.encode()).decode()}
+
+    def get(path):
+        if path.startswith("contents/"):
+            assert path == f"contents/.github/workflows/acceptance.yml?ref={HEAD}"
+            return content
+        return proof.run if path.endswith("/attempts/1") else proof.latest
+    monkeypatch.setattr(capacity.remote, "get", get)
+
+
+def shard(proof, monkeypatch, *, starved=("update",), mac_verdict="failure", second_host=None):
+    """Turn the fixture into Core's sharded acceptance run: pins, 4+4 shards, one reducer per OS (11 jobs).
+
+    second_host: None for a tag before Core PR 1249 (no such job), "local" or "handed" for the two shapes after it.
+    """
+    def linux_job(job_id, name, steps, skipped=()):
         return proof.linux | {"id": job_id, "name": name,
-                              "steps": [{"name": step, "status": "completed", "conclusion": "success"} for step in steps]}
+                              "steps": [{"name": step, "status": "completed", "conclusion": "success"} for step in steps]
+                              + [{"name": step, "status": "completed", "conclusion": "skipped"} for step in skipped]}
     jobs = [linux_job(210, capacity.PINS, ("Pin the release bytes once for every shard",))]
     jobs += [linux_job(220 + i, name, ("Run the acceptance harness", "Upload the shard receipt"))
              for i, name in enumerate(capacity.LINUX_SHARDS)]
@@ -265,6 +282,16 @@ def shard(proof, monkeypatch, *, starved=("update",), mac_verdict="failure"):
                              "runner_name": "GitHub Actions 9", "labels": ["ubuntu-24.04"]})
     artifacts = [proof.artifact] + [{"id": 400 + i, "name": f"acceptance-shard-Linux-{part}"}
                                     for i, part in enumerate(capacity.SHARDS)]
+    workflow(proof, monkeypatch, "jobs:\n  shard:\n" + ("  second-host:\n" if second_host else ""))
+    if second_host:
+        run, receipt = (capacity.RUN_HARNESS, capacity.UPLOAD_SHARD), ()
+        first = next(job for job in jobs if job["name"] == capacity.LINUX_UPDATE)
+        if second_host == "handed":
+            first.update(linux_job(first["id"], first["name"], (capacity.PROBE, capacity.MARKER_UPLOAD), run))
+            jobs.append(linux_job(240, capacity.SECOND_HOST, (capacity.HANDED, *run)))
+            artifacts.append({"id": 450, "name": capacity.HANDOVER})
+        else:
+            jobs.append(linux_job(240, capacity.SECOND_HOST, (capacity.HANDED, *receipt), run))
     proof.jobs, proof.artifacts = jobs, artifacts
     monkeypatch.setattr(capacity.remote, "paged", lambda _path, key: proof.jobs if key == "jobs" else proof.artifacts)
     monkeypatch.setattr(capacity.remote, "annotations",
@@ -296,6 +323,62 @@ def test_a_sharded_run_refuses_anything_but_mac_capacity(proof, monkeypatch, cha
     with pytest.raises(capacity.remote.InvalidCapacity, match=error):
         recover(proof)
     assert proof.calls == []
+
+
+@pytest.mark.parametrize("second_host", ["local", "handed"])
+def test_a_second_host_run_is_recovered_when_the_update_shard_ran_exactly_once(proof, monkeypatch, second_host):
+    shard(proof, monkeypatch, second_host=second_host)
+    plan = recover(proof)
+    assert plan["linux_artifact"] == 300 and plan["mac_job"] == 202
+
+
+def _job(proof, name):
+    return next(job for job in proof.jobs if job["name"] == name)
+
+
+def _conclude(job, step, conclusion):
+    for row in job["steps"]:
+        if row["name"] == step:
+            row["conclusion"] = conclusion
+
+
+@pytest.mark.parametrize(
+    ("second_host", "change", "error"),
+    [
+        # both ran: the first host ran the shard and the second ran it again
+        ("local", lambda p: _conclude(_job(p, capacity.SECOND_HOST), capacity.RUN_HARNESS, "success"), "exactly once"),
+        # neither ran: handed over, but the second host skipped the shard
+        ("handed", lambda p: _conclude(_job(p, capacity.SECOND_HOST), capacity.RUN_HARNESS, "skipped"), "exactly once"),
+        # marker without a second run
+        ("local", lambda p: p.artifacts.append({"id": 451, "name": capacity.HANDOVER}), "exactly once"),
+        # second run without a marker
+        ("handed", lambda p: p.artifacts.pop(), "exactly once"),
+        # two markers
+        ("handed", lambda p: p.artifacts.append({"id": 451, "name": capacity.HANDOVER}), "exactly once"),
+        # a marker of another attempt
+        ("handed", lambda p: p.artifacts[-1].update(name="acceptance-second-host-Linux-update-2"), "exactly once"),
+        # the job is missing though the tag defines it
+        ("local", lambda p: p.jobs.remove(_job(p, capacity.SECOND_HOST)), "incomplete or unexpected"),
+        # a Mac second host never exists
+        ("local", lambda p: p.jobs.append(p.linux | {"id": 260, "name": "Acceptance shard (macos-latest, update, second host)"}),
+         "incomplete or unexpected"),
+        # the second host failed
+        ("handed", lambda p: _job(p, capacity.SECOND_HOST).update(conclusion="failure"), "Linux acceptance job"),
+    ],
+)
+def test_a_second_host_run_refuses_any_other_shape(proof, monkeypatch, second_host, change, error):
+    shard(proof, monkeypatch, second_host=second_host)
+    change(proof)
+    with pytest.raises(capacity.remote.InvalidCapacity, match=error):
+        recover(proof)
+    assert proof.calls == []
+
+
+def test_a_tag_without_the_second_host_job_refuses_it_and_its_marker(proof, monkeypatch):
+    shard(proof, monkeypatch, second_host="handed")
+    workflow(proof, monkeypatch, "jobs:\n  shard:\n")
+    with pytest.raises(capacity.remote.InvalidCapacity, match="incomplete or unexpected"):
+        recover(proof)
 
 
 def test_a_mac_shard_that_ran_and_failed_is_a_real_rejection(proof, monkeypatch):
