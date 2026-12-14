@@ -92,7 +92,7 @@ def stage_rows(f: Facts) -> list[Stage]:
     rows.append(Stage(name="Mini follow", start=accepted_end, end=f.live_at, result="LIVE-OK" if f.live_at else ""))
     if f.ios:
         started = datetime.fromtimestamp(float(f.ios["started"]), UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if f.ios.get("started") else ""
-        rows.append(Stage(name="iOS (TestFlight)", start=started, end=str(f.ios.get("at") or ""), result="clean" if f.ios.get("clean") else ("running" if f.ios.get("running") else "NOT-CLEAN")))
+        rows.append(Stage(name="iOS (TestFlight)", start=started, end=ios.finished_at(f.ios), result="clean" if f.ios.get("clean") else ("running" if f.ios.get("running") else "NOT-CLEAN")))
     else:
         rows.append(Stage(name="iOS (TestFlight)"))
     return rows

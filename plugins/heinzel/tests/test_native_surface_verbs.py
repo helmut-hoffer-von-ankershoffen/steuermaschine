@@ -382,7 +382,7 @@ def test_the_driver_writes_its_own_gap_note_for_exit_1_and_70_and_runs_the_ios_s
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
     monkeypatch.setattr(release_drive.journal, "note", lambda text: notes.append(text))
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: [{"tagName": "v0.9.53"}]))
-    monkeypatch.setattr(release_drive.release_ios, "after_accepted", lambda w, v: stages.append(v) or ["IOS-OK"])
+    monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ReleaseRun(action="resume", version="0.9.54", exit=1, stopped="compose failed"))
     release_drive.release_drive(version="0.9.54", absorb=False)
     assert notes == ["sm gap: `sm release 0.9.54` exited 1: compose failed"] and not stages
@@ -396,6 +396,12 @@ def test_the_driver_writes_its_own_gap_note_for_exit_1_and_70_and_runs_the_ios_s
     ok = ReleaseRun(action="resume", version="0.9.54", exit=0, finished=True, accepted=True)
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ok)
     assert release_drive.release_drive(version="0.9.54", absorb=False).ios == ["IOS-OK"] and stages == ["0.9.54"]
+    # The driver asks the resume to start the iOS build at publish (IOS_AT_PUBLISH), also without --live; lines it brings are kept.
+    asked = []
+    built = ReleaseRun(action="resume", version="0.9.54", exit=0, finished=True, accepted=True, ios=["IOS-OK at publish"])
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: asked.append(release_drive.IOS_AT_PUBLISH.get()) or built)
+    assert release_drive.release_drive(version="0.9.54", absorb=False).ios == ["IOS-OK at publish"] and stages == ["0.9.54"]
+    assert asked == [True] and release_drive.IOS_AT_PUBLISH.get() is False
 
 
 def test_status_waits_for_a_promote_only_when_it_writes():

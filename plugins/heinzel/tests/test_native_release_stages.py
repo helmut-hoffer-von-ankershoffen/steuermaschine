@@ -110,11 +110,11 @@ def test_the_driver_holds_the_window_from_an_unfinished_resume_to_live_ok(monkey
     monkeypatch.setattr(st, "open_window", lambda v, now, home=None: seen.append(f"open {v}"))
     monkeypatch.setattr(st, "close_window", lambda v, home=None: seen.append(f"close {v}"))
     monkeypatch.setattr(st, "mark_live", lambda *a: seen.append("live"))
-    monkeypatch.setattr(release, "runner", lambda: object())
+    monkeypatch.setattr(release, "runner", lambda: type("Runner", (), {})())
     monkeypatch.setattr(release.edge, "require_records", lambda: None)  # a records checkout is set elsewhere; alone this test has none
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: before_actions() or (0, [], []))
     monkeypatch.setattr(release, "world", lambda: type("W", (), {"now": lambda self: 1.0, "state_dir": tmp_path})())
-    monkeypatch.setattr(release.release_ios, "after_accepted", lambda w, v: [])
+    monkeypatch.setattr(release.release_ios, "stage", lambda w, v: [])
     monkeypatch.setattr(release.mini, "update", lambda w, v: type("P", (), {"render": lambda self: ["LIVE-OK " + v], "exit_code": 0, "live": True})())
     receipts = {"finished": False}
     monkeypatch.setattr(release, "receipt_of", lambda module, v: ("candidate", dict(receipts)))
@@ -229,7 +229,7 @@ def test_a_withdrawal_closes_the_window_and_clears_what_a_fresh_cut_must_not_fin
     code = {"exit": 0}
     monkeypatch.setattr(release, "runtime", lambda: type("R", (), {"providers": type("P", (), {"store": Store()})()})())
     monkeypatch.setattr(st, "close_window", lambda v, home=None: seen.append(f"close {v}"))
-    monkeypatch.setattr(release, "runner", lambda: object())
+    monkeypatch.setattr(release, "runner", lambda: type("Runner", (), {})())
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: seen.append(" ".join(argv)) or (code["exit"], [], []))
     monkeypatch.setattr(release, "receipt_of", lambda module, v: ("none", {}))
     monkeypatch.setattr(release, "after_drop", lambda v, lines: [*lines, f"note: cut state of {v} archived"])

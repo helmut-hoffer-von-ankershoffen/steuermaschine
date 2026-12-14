@@ -534,7 +534,7 @@ def test_live_runs_the_mini_update_only_after_accepted_and_exits_on_its_proof(tm
     from steuermaschine_heinzel.native import release_ios
 
     tested = []
-    monkeypatch.setattr(release_ios, "after_accepted", lambda w, version: tested.append(version) or [f"IOS NOT-CLEAN {version}: testflight upload exited 70"])
+    monkeypatch.setattr(release_ios, "stage", lambda w, version: tested.append(version) or [f"IOS NOT-CLEAN {version}: testflight upload exited 70"])
     receipt: dict = {}
     monkeypatch.setattr(area, "receipt_of", lambda module, version: ("tail", receipt))
     monkeypatch.setattr(area, "run", lambda module, argv, **kwargs: (0, ["ACCEPTED 0.9.41 (run 7)"], []))
@@ -550,7 +550,7 @@ def test_live_runs_the_mini_update_only_after_accepted_and_exits_on_its_proof(tm
     receipt.update(accepted=False)  # NOT ACCEPTED, unfinished or stopped: the Mini is never touched
     monkeypatch.setattr(area, "run", lambda module, argv, **kwargs: (1, ["NOT ACCEPTED 0.9.41 (run 7)"], []))
     monkeypatch.setattr(mini, "update", lambda *a, **k: pytest.fail("the Mini was touched"))
-    monkeypatch.setattr(release_ios, "after_accepted", lambda *a, **k: pytest.fail("TestFlight was touched"))
+    monkeypatch.setattr(release_ios, "stage", lambda *a, **k: pytest.fail("TestFlight was touched"))
     assert invoke(rt, ["release", "resume", "0.9.41", "--live"]).exit_code == 1
     assert invoke(rt, ["release", "resume", "patch", "--live"]).exit_code == 2
     assert invoke(rt, ["release", "resume", "0.9.41", "--pause", "--live"]).exit_code == 2
@@ -577,3 +577,152 @@ def test_release_resume_refuses_an_unset_records_checkout_before_its_first_step(
         assert seen == [["0.9.41", "--pause"]]
     finally:
         edge._records[:] = saved
+
+
+def test_the_ios_stage_starts_at_publish_beside_the_tail_and_neither_waits_for_the_other(tmp_path, monkeypatch):
+    """Owner decision 2026-12-14: the internal TestFlight build starts when the signed release is published, beside PyPI,
+    compose and acceptance. v0.9.90 waited 38.5 minutes for acceptance and the Mini before its iOS step began."""
+    import threading
+
+    from steuermaschine_heinzel.native import mini, release_ios
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    order: list[str] = []
+    began, go = threading.Event(), threading.Event()
+
+    def testflight(w, version):
+        began.set()
+        assert go.wait(10)  # still building while the tail and the Mini update finish
+        order.append(f"ios {version}")
+        return [f"IOS NOT-CLEAN {version}: testflight upload exited 70"]
+
+    def tail(code, last):
+        def run(module, argv, **kwargs):
+            assert argv[0] == "0.9.41"
+            module.at_published("0.9.41")  # what the runner does after its step `release published`
+            if module.AT_PUBLISHED is not None:
+                assert began.wait(10)  # the build has started before PyPI, compose and acceptance
+            order.append("verdict")
+            if code:  # no Mini update follows: the build may end now, after the verdict
+                go.set()
+            return code, [last], []
+        return run
+
+    def proof(w, minimum=None):
+        order.append("mini")
+        go.set()
+        return mini.MiniVerify(live=True, version=minimum or "")
+    monkeypatch.setattr(release_ios, "stage", testflight)
+    monkeypatch.setattr(mini, "update", proof)
+    receipt = dict(version="0.9.41", finished=True, accepted=True, acceptance_run=7)
+    monkeypatch.setattr(area, "receipt_of", lambda module, version: ("tail", receipt))
+    monkeypatch.setattr(area, "run", tail(0, "ACCEPTED 0.9.41 (run 7)"))
+    out = invoke(rt, ["release", "resume", "0.9.41", "--live"])
+    # A NOT-CLEAN build held neither the verdict nor the Mini update, and leaves the exit code alone; it ran once.
+    assert out.exit_code == 0 and out.stdout.splitlines()[-2:] == ["LIVE-OK 0.9.41", "IOS NOT-CLEAN 0.9.41: testflight upload exited 70"]
+    assert order == ["verdict", "mini", "ios 0.9.41"]
+    # NOT ACCEPTED: the build that started at publish is still reported (an alarm, never an un-publish); the Mini is not touched.
+    order.clear()
+    began.clear()
+    go.clear()
+    receipt.update(accepted=False)
+    monkeypatch.setattr(mini, "update", lambda *a, **k: pytest.fail("the Mini was touched"))
+    monkeypatch.setattr(area, "run", tail(1, "NOT ACCEPTED 0.9.41 (run 7)"))
+    out = invoke(rt, ["release", "resume", "0.9.41", "--live"])
+    assert out.exit_code == 1 and out.stdout.splitlines() == ["NOT ACCEPTED 0.9.41 (run 7)", "IOS NOT-CLEAN 0.9.41: testflight upload exited 70"]
+    assert order == ["verdict", "ios 0.9.41"]
+    # Without --live a plain resume starts no build; `sm release VERSION` (the driver) does, through IOS_AT_PUBLISH.
+    order.clear()
+    began.clear()
+    go.clear()
+    monkeypatch.setattr(release_ios, "stage", lambda *a, **k: pytest.fail("TestFlight was touched"))
+    assert invoke(rt, ["release", "resume", "0.9.41"]).exit_code == 1 and order == ["verdict"]
+    monkeypatch.setattr(release_ios, "stage", testflight)
+    order.clear()
+    go.clear()
+    token = area.IOS_AT_PUBLISH.set(True)
+    try:
+        assert invoke(rt, ["release", "resume", "0.9.41"]).stdout.splitlines()[-1].startswith("IOS NOT-CLEAN 0.9.41") and order == ["verdict", "ios 0.9.41"]
+    finally:
+        area.IOS_AT_PUBLISH.reset(token)
+
+
+def test_the_runner_calls_the_publish_hook_right_after_the_release_is_published_on_both_paths(tmp_path, monkeypatch):
+    import inspect
+
+    from steuermaschine.native import NativeRuntime, using
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        module = area.runner()
+    source = inspect.getsource(module)
+    published = '    step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))\n'
+    # Both release paths: straight after the publish step, before the hosted tail is followed or PyPI is dispatched.
+    assert source.count(published) == 2 == source.count(published + "    at_published(version)\n    if hosted_tail_owns(tag):")
+    seen: list[str] = []
+    receipt: dict = {}
+    module.state = lambda: receipt
+    module.at_published("0.9.41")  # no hook set: nothing happens
+    module.AT_PUBLISHED = seen.append
+    module.at_published("0.9.41")  # the verdict is open: the build starts beside the tail
+    receipt.update(version="0.9.41", finished=True, accepted=True)
+    module.at_published("0.9.41")  # a resume of an accepted release: the step runs again and only verifies its build
+    assert seen == ["0.9.41", "0.9.41"]
+    # A resume of a release already NOT ACCEPTED (or absorbed) must never upload its first build.
+    for verdict in ({"accepted": False}, {"accepted": False, "absorbed_by": "0.9.42"}, {"accepted": None}):
+        receipt.update(finished=True, **verdict)
+        module.at_published("0.9.41")
+    assert seen == ["0.9.41", "0.9.41"]
+
+
+def test_patch_starts_the_ios_stage_at_publish_and_an_error_while_it_runs_is_said_not_silent(tmp_path, monkeypatch):
+    import threading
+
+    from steuermaschine_heinzel.native import release_ios
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    began, go, built = threading.Event(), threading.Event(), []
+
+    def testflight(w, version):
+        began.set()
+        assert go.wait(10)
+        built.append(version)
+        return [f"IOS-OK {version} build 7"]
+
+    def tail(module, argv, **kwargs):
+        assert argv[0] == "patch"
+        module.at_published("0.9.42")  # the runner resolved `patch` to the version it publishes
+        assert began.wait(10)
+        go.set()
+        return 1, ["release v0.9.42"], ["STOPPED: acceptance: timed out"]
+    monkeypatch.setattr(release_ios, "stage", testflight)
+    monkeypatch.setattr(area, "receipt_of", lambda module, version: ("tail", {"version": version}))
+    monkeypatch.setattr(area, "run", tail)
+    token = area.IOS_AT_PUBLISH.set(True)  # as `sm release patch` (the driver) sets it
+    try:
+        out = invoke(rt, ["release", "resume", "patch"])
+        assert out.exit_code == 1 and out.stdout.splitlines() == ["STOPPED: acceptance: timed out", "IOS-OK 0.9.42 build 7"] and built == ["0.9.42"]
+        # The tail raises while the build still runs: the error stands, and one line says what the process now waits for.
+        began.clear()
+        go.clear()
+        said: list[str] = []
+        tell = area.tell_ios_runs
+
+        def telling(testflight):
+            said.append(testflight.still_running())
+            tell(testflight)  # the real one: saying it never replaces the error
+            go.set()
+
+        def broken(module, argv, **kwargs):
+            module.at_published("0.9.42")
+            assert began.wait(10)
+            raise RuntimeError("GitHub answered nonsense")
+        monkeypatch.setattr(area, "tell_ios_runs", telling)
+        monkeypatch.setattr(area, "run", broken)
+        with pytest.raises(RuntimeError, match="GitHub answered nonsense"):
+            invoke(rt, ["release", "resume", "patch"])
+        assert said == ["ios: the TestFlight step of v0.9.42 is still running and this command waits for it; "
+                        "its receipt ios/v0.9.42.json holds the result (sm release status)"]
+    finally:
+        go.set()
+        area.IOS_AT_PUBLISH.reset(token)
