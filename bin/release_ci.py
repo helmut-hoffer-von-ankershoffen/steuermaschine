@@ -659,37 +659,59 @@ def release_state(home: Path) -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or home / ".local" / "state") / "steuermaschine" / "heinzel"
 
 
-def flock_held(path: Path) -> bool:
-    """True when another process holds an flock on PATH. Never takes the lock itself: a probe that took it, even for a
-    moment, would make the runner's non-blocking acquire refuse a real release step. macOS answers F_GETLK for flock
-    locks too; Linux lists them in /proc/locks. A lock file that cannot be opened counts as held (fails closed)."""
+PROC_LOCKS = Path("/proc/locks")  # Linux: the kernel's table of file locks
+UNREADABLE = "unreadable"
+
+
+def flock_held(path: Path) -> bool | str:
+    """True when another process holds an flock on PATH, False when none does, UNREADABLE when the probe cannot tell
+    (the caller waits: it fails closed). Never takes the lock itself: a probe that took it, even for a moment, would make
+    the runner's non-blocking acquire refuse a real release step. macOS answers F_GETLK for flock locks too; Linux lists
+    them in /proc/locks."""
     try:
         fd = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
         return False
     except OSError:
-        return True
+        return UNREADABLE
     try:
-        if sys.platform == "darwin":
-            layout = "qqihh"  # struct flock of macOS: l_start, l_len, l_pid, l_type, l_whence
-            got = fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack(layout, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET))
-            return bool(struct.unpack(layout, got)[3] != fcntl.F_UNLCK)
-        inode = os.fstat(fd).st_ino
-        with open("/proc/locks", encoding="ascii", errors="replace") as table:
-            return any(len(f := line.split()) > 5 and f[1] == "FLOCK" and f[5].rsplit(":", 1)[-1] == str(inode) for line in table)
+        return darwin_held(fd) if sys.platform == "darwin" else proc_held(os.fstat(fd).st_ino)
     except OSError:
-        return True
+        return UNREADABLE
     finally:
         os.close(fd)
+
+
+def darwin_held(fd: int) -> bool:
+    layout = "qqihh"  # struct flock of macOS: l_start, l_len, l_pid, l_type, l_whence
+    got = fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack(layout, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET))
+    return bool(struct.unpack(layout, got)[3] != fcntl.F_UNLCK)
+
+
+def proc_held(inode: int) -> bool:
+    """A line of /proc/locks: `1: FLOCK ADVISORY WRITE PID MAJ:MIN:INODE 0 EOF`. Only the inode is compared: a match on
+    another device makes the swap wait one tick more, never swap early."""
+    with PROC_LOCKS.open(encoding="ascii", errors="replace") as table:
+        return any(len(f := line.split()) > 5 and f[1] == "FLOCK" and f[5].rsplit(":", 1)[-1] == str(inode) for line in table)
 
 
 def release_step(home: Path) -> str:
     """Why the swap waits: a release driver step (`sm release VERSION`, `sm release resume`, the train's runner) holds
     the release runner's lock: the global lock release.lock from the freeze to the tag, or the tail lock
-    release/vX.Y.Z.lock of one release's tail (steuermaschine_heinzel.native.release_lib.runner). "" when none does."""
+    release/vX.Y.Z.lock of one release's tail (steuermaschine_heinzel.native.release_lib.runner). A lock or lock
+    directory that cannot be read also waits (fails closed). "" when nothing holds the swap."""
     state = release_state(home)
-    for lock in [state / "release.lock", *sorted((state / "release").glob("v*.lock"))]:
-        if flock_held(lock):
+    tails = state / "release"
+    try:
+        found = sorted(p for p in tails.iterdir() if p.name.startswith("v") and p.name.endswith(".lock"))
+    except FileNotFoundError:
+        found = []
+    except OSError as exc:
+        return f"the release runner's lock directory {tails} cannot be read ({exc.strerror or exc})"
+    for lock in [state / "release.lock", *found]:
+        if (held := flock_held(lock)) == UNREADABLE:
+            return f"the release runner's lock {lock} cannot be read"
+        if held:
             return f"a release driver step holds {lock}"
     return ""
 

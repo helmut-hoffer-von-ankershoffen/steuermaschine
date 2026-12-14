@@ -866,21 +866,97 @@ def test_the_swap_waits_while_a_release_driver_step_holds_its_lock(follower, mon
         held = rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
         assert f"the swap waits: a release driver step holds {state / name}" in held
         assert os.readlink(stable / "current") == before and os.readlink(stable / "canary") == "releases/v0.0.3"
-    assert (state / name).exists() and not rc.flock_held(state / name)  # the probe never took or removed the lock
+    assert (state / name).exists() and rc.flock_held(state / name) is False  # the probe never took or removed the lock
     assert "is live for all" in rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 600)
 
 
 def test_a_lock_probe_never_takes_the_lock(tmp_path):
     lock = tmp_path / "release.lock"
-    assert not rc.flock_held(lock) and not lock.exists()  # no lock file: nothing holds it, and none is made
+    assert rc.flock_held(lock) is False and not lock.exists()  # no lock file: nothing holds it, and none is made
     lock.write_text("")
     with lock.open("a") as mine:
-        assert not rc.flock_held(lock)
+        assert rc.flock_held(lock) is False
         with held_lock(lock):
-            assert rc.flock_held(lock)
+            assert rc.flock_held(lock) is True
             with pytest.raises(BlockingIOError):
                 fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)  # free again: the probe left nothing behind
+
+
+def unreadable(path: Path) -> bool:
+    """chmod 000 hides PATH from this user (not from root)."""
+    path.chmod(0)
+    return not os.access(path, os.R_OK)
+
+
+@pytest.mark.parametrize("what", ["lock", "directory"])
+def test_the_swap_waits_on_a_lock_it_cannot_read(follower, monkeypatch, tmp_path, what):
+    """Fails closed: a lock the probe cannot open, or a tail-lock directory it cannot list, holds the swap."""
+    stable, clone, home, _cand = follower
+    state = tmp_path / "state"
+    (state / "release").mkdir(parents=True)
+    target = state / "release.lock" if what == "lock" else state / "release"
+    if what == "lock":
+        target.write_text("")
+    monkeypatch.setenv("SM_RELEASE_STATE", str(state))
+    api_get = to_canary(follower, [])
+    before = os.readlink(stable / "current")
+    try:
+        if not unreadable(target):
+            pytest.skip("root reads every file")
+        held = rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
+    finally:
+        target.chmod(0o700)
+    assert f"the swap waits: the release runner's lock {'directory ' if what == 'directory' else ''}{target}" in held
+    assert "cannot be read" in held and os.readlink(stable / "current") == before
+    assert os.readlink(stable / "canary") == "releases/v0.0.3"
+
+
+def test_a_lock_probe_that_fails_counts_as_unreadable(tmp_path, monkeypatch):
+    lock = tmp_path / "release.lock"
+    lock.write_text("")
+
+    def broken(*_args: object) -> bool:
+        raise OSError("probe failed")
+
+    monkeypatch.setattr(rc, "darwin_held", broken)
+    monkeypatch.setattr(rc, "proc_held", broken)
+    assert rc.flock_held(lock) == rc.UNREADABLE
+    assert rc.release_step(tmp_path) == ""  # the default state directory of this home has no locks
+    monkeypatch.setenv("SM_RELEASE_STATE", str(tmp_path))
+    assert rc.release_step(tmp_path) == f"the release runner's lock {lock} cannot be read"
+
+
+def test_the_proc_locks_table_names_a_held_flock(tmp_path, monkeypatch):
+    table = tmp_path / "locks"
+    table.write_text("1: POSIX  ADVISORY  WRITE 10 08:01:77 0 EOF\n2: FLOCK  ADVISORY  WRITE 11 08:01:42 0 EOF\nbroken\n")
+    monkeypatch.setattr(rc, "PROC_LOCKS", table)
+    assert rc.proc_held(42) is True
+    assert rc.proc_held(77) is False  # a POSIX lock is not the runner's flock
+    monkeypatch.setattr(rc, "PROC_LOCKS", tmp_path / "absent")
+    with pytest.raises(OSError):
+        rc.proc_held(42)
+
+
+def test_the_darwin_probe_reads_the_lock_type(tmp_path, monkeypatch):
+    lock = tmp_path / "release.lock"
+    lock.write_text("")
+    for kind, held in ((rc.fcntl.F_WRLCK, True), (rc.fcntl.F_UNLCK, False)):
+        monkeypatch.setattr(rc.sys, "platform", "darwin")
+        monkeypatch.setattr(rc.fcntl, "fcntl", lambda _fd, _cmd, arg, kind=kind: arg[:-4] + rc.struct.pack("hh", kind, 0))
+        assert rc.flock_held(lock) is held
+
+
+def test_the_release_state_follows_the_project_state_directory(tmp_path, monkeypatch):
+    for name in ("SM_RELEASE_STATE", "STEUERMASCHINE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    assert rc.release_state(tmp_path) == tmp_path / ".local" / "state" / "steuermaschine" / "heinzel"
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    assert rc.release_state(tmp_path) == tmp_path / "xdg" / "steuermaschine" / "heinzel"
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(tmp_path / "sm"))
+    assert rc.release_state(tmp_path) == tmp_path / "sm" / "heinzel"
+    monkeypatch.setenv("SM_RELEASE_STATE", str(tmp_path / "own"))
+    assert rc.release_state(tmp_path) == tmp_path / "own"
 
 
 def test_an_older_release_is_never_installed_while_nothing_holds_the_swap(follower, monkeypatch, tmp_path):
