@@ -767,7 +767,7 @@ def test_the_native_command_passes_the_route_under_the_cut_lock_and_allows_live(
 
     monkeypatch.setattr(release, "runtime", lambda: type("R", (), {"providers": type("P", (), {"store": Store()})()})())
     monkeypatch.setattr(queue_edge, "require_records", lambda: seen.append("records"))
-    monkeypatch.setattr(release, "runner", lambda: object())
+    monkeypatch.setattr(release, "runner", lambda: type("Runner", (), {})())
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: seen.append(" ".join(argv)) or (1, [], ["STOPPED: waiting"]))
     monkeypatch.setattr(release, "receipt_of", lambda module, v: ("tail", {}))
     done = release.release_resume(V, **options, live=True)

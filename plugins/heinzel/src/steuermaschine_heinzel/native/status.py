@@ -265,7 +265,7 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
 
     def testflight(version: str) -> str:
         receipt = ios.read_receipt(Path(w.state_dir), version) or {}
-        return str(receipt.get("at") or "") if receipt.get("uploaded") else ""
+        return ios.delivered_at(receipt)  # the END of the step that put the build before testers, not its start
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         nodes = pool.submit(prstats.fetch_kind, w.gh, "merged", searched, metrics.DOC)

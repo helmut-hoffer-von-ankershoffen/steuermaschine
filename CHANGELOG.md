@@ -9,6 +9,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm release VERSION` and `sm release resume VERSION --live` start the iOS step (`sm release ios`, internal TestFlight
+  group only) when the signed GitHub release is published, beside PyPI, compose and acceptance, instead of after
+  ACCEPTED and the Mini update. Neither waits for the other: a NOT-CLEAN build stays an alarm and never holds the
+  verdict or the Mini update. Nothing wider than the internal group is done by this step.
+- The iOS receipt's `at` is the end of the step (new fields `ended` and `delivered`: when testers got the build), not
+  its start, and G1 of `sm status --metrics` stops its clock there. A later verify-only run keeps `delivered`; receipts
+  written before this change are read as before.
 - The merge queue judges Core's main by main's current tip: green only when every required cell, Linux and the macOS
   lane, has a completed green run there (a docs-only tip is judged by its parent). A failure on an older commit no
   longer pins the queue, a run that skipped every cell is no evidence, and no evidence on the tip counts as red.

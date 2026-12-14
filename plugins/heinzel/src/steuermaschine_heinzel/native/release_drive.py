@@ -19,7 +19,7 @@ from . import release_ios
 from .coord_lib import journal
 from .go import world
 from .journal_view import mirrored
-from .release import ReleaseRun, release_resume
+from .release import IOS_AT_PUBLISH, ReleaseRun, release_resume
 
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 GAP_EXITS = (1, 70)  # a refusal or a tool error: the driver writes the `sm gap` note itself
@@ -75,6 +75,7 @@ def release_drive(**options: Any) -> ReleaseRun:
         except Refuse:
             in_flight = ""
         guard(version, rows, in_flight)
+    at_publish = IOS_AT_PUBLISH.set(True)  # the iOS build starts when the release is published, beside the tail
     try:
         done = release_resume(**options)
     except Refuse as refusal:
@@ -84,10 +85,12 @@ def release_drive(**options: Any) -> ReleaseRun:
     except Exception as error:  # a tool error ends with exit 70: the gap is written before it propagates
         gap_note(version, 70, f"{type(error).__name__}: {str(error)[:200]}")
         raise
+    finally:
+        IOS_AT_PUBLISH.reset(at_publish)
     if not isinstance(done, ReleaseRun):  # the train's stand-ins and tests hand back other shapes: nothing to add
         return done
     if done.exit == 0 and done.finished and done.accepted and not done.ios:
-        done.ios = release_ios.after_accepted(world(), done.version)  # the iOS build of the version just released is a tail stage
+        done.ios = release_ios.stage(world(), done.version)  # not started at publish by this call: still a stage of an accepted release
     if done.exit in GAP_EXITS:
         gap_note(version, done.exit, done.stopped or next((line for line in reversed(done.lines) if line.strip()), "no reason shown"))
     return done
@@ -109,5 +112,7 @@ release_drive = native("release drive", writes=True, help=H(
     "sm release 0.9.55 --live", "sm why 0.9.55",
     "VERSION must be X.Y.Z or `patch`, and the release in flight, the latest release or the next patch or minor after it;\n"
     "anything else refuses with exit 2 before anything runs. Every option of `sm release resume` works here.\n"
-    "After ACCEPTED it runs the iOS stage for that version (NOT-CLEAN is an alarm, never an un-publish). Exit 75: a fact is\n"
+    "At publish it starts the iOS stage for that version, internal TestFlight group only (NOT-CLEAN is an alarm, never an\n"
+    "un-publish; it never holds acceptance or the Mini update; not for a release already NOT ACCEPTED). The command\n"
+    "ends only when that step has ended, also after a stop (its line says so). Exit 75: a fact is\n"
     "not true yet (the wheel asset or PyPI), run the same command again. Every exit 1 or 70 writes its own gap note."))(mirrored(release_drive))
