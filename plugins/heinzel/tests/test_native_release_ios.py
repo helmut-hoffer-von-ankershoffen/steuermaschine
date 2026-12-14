@@ -722,7 +722,7 @@ def test_without_a_core_repository_it_is_not_clean_with_a_receipt(tmp_path):
     out = invoke(rt, ["release", "ios", "0.9.53"])
     assert out.exit_code == 1 and "set ios_core_repo (or queue_core_repo)" in out.stdout
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
-        lines = release_ios.after_accepted(world(), "0.9.53")
+        lines = release_ios.stage(world(), "0.9.53")
     assert lines[-1].startswith("IOS NOT-CLEAN 0.9.53: `sm release ios` checks out the release tag")
     assert rules.ios_alarm(ios.latest_receipt(m.state), 0)["key"] == "ios:0.9.53"
 
@@ -801,7 +801,7 @@ def test_the_hook_never_raises_and_records_any_error(tmp_path, monkeypatch):
         raise RuntimeError("xcodebuild vanished")
     monkeypatch.setattr(ios, "publish", broken)
     with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)):
-        lines = release_ios.after_accepted(world(), "0.9.53")
+        lines = release_ios.stage(world(), "0.9.53")
     assert lines == ["IOS NOT-CLEAN 0.9.53: RuntimeError: xcodebuild vanished"]
     assert m.receipt()["clean"] is False and "xcodebuild vanished" in m.receipt()["reason"]
     assert rules.ios_alarm(ios.latest_receipt(m.state), 0)["cls"] == "ALERT"
@@ -838,7 +838,7 @@ def test_after_accepted_ignores_old_verify_only_success_and_leaves_rehearsal_unt
     ios.write_receipt(m.state, ios.IosResult(version=m.version, build="1", clean=True, revision=SHA), 0)
     m.asc.insert(0, row(m.version, 1))
     with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)):
-        output = release_ios.after_accepted(world(), m.version)
+        output = release_ios.stage(world(), m.version)
     assert output[-1].startswith("IOS NOT-CLEAN") and not m.receipt()["clean"]
     assert not m.uploads and not m.notes and not m.archived
 
@@ -892,3 +892,55 @@ def test_failed_verification_can_retry_without_overwriting_the_old_archive(tmp_p
     assert m.run().exit_code == 1 and not m.uploads and not m.notes
     m.fail.clear()
     assert m.run().exit_code == 0 and len(m.archived) == 2 and len(m.uploads) == 1
+
+
+def test_the_receipt_time_is_the_end_of_the_step_and_a_verify_only_run_keeps_when_testers_got_the_build(tmp_path):
+    """G1 stops when testers have the build, not when the step starts (v0.9.90: the receipt said 03:05:49, the step ended 03:12)."""
+    import datetime
+
+    def iso(seconds):
+        return datetime.datetime.fromtimestamp(seconds, datetime.UTC).isoformat(timespec="seconds")
+
+    m = Mini(tmp_path)
+    m.processing = 1  # one wait of 30 seconds for App Store Connect
+    assert m.run().exit_code == 0
+    first = m.receipt()
+    assert first["ended"] - first["started"] == 30 and first["at"] == iso(first["ended"]) != iso(first["started"])
+    assert first["delivered"] == first["at"] == ios.delivered_at(first) == ios.finished_at(first)
+    m.rt.providers.clock.sleep(600)
+    assert m.run().exit_code == 0  # the same build, only verified: the receipt is newer, the delivery time is not
+    again = m.receipt()
+    assert not again["uploaded"] and again["at"] != first["at"] and ios.delivered_at(again) == first["at"] and len(m.uploads) == 1
+    # A receipt from before `ended` existed stays readable: its `at` is the start of the uploading run, as it always was.
+    old = {"version": "0.9.90", "clean": True, "uploaded": True, "at": "2026-12-14T03:05:49+00:00", "started": 1.0, "running": False}
+    assert ios.delivered_at(old) == ios.finished_at(old) == old["at"] and ios.delivered_at(dict(old, uploaded=False)) == ""
+    # Running or NOT-CLEAN: no delivery, and a running step has no end.
+    running = ios.IosResult(version="0.9.91").receipt(5.0) | {"running": True}
+    assert running["at"] == iso(5.0) and "ended" not in running and ios.finished_at(running) == ios.delivered_at(running) == ""
+    ios.write_receipt(m.state, ios.IosResult(version="0.9.92", uploaded=True, reason="stuck"), 5.0, ended=65.0)
+    failed = ios.read_receipt(m.state, "0.9.92")
+    assert failed["at"] == iso(65.0) == ios.finished_at(failed) and ios.delivered_at(failed) == "" and ios.delivered_at(None) == ""
+
+
+def test_the_stage_at_publish_runs_beside_its_caller_and_never_raises(monkeypatch):
+    import threading
+
+    began, go = threading.Event(), threading.Event()
+
+    def slow(w, version):
+        began.set()
+        assert go.wait(10)
+        return [f"IOS-OK {version} build 7"]
+    monkeypatch.setattr(release_ios, "world", lambda: object())
+    monkeypatch.setattr(release_ios, "stage", slow)
+    beside = release_ios.Stage()
+    assert not beside.started
+    beside.start("0.9.91")  # returns while the step still runs
+    beside.start("0.9.91")  # a second publish step in one call starts nothing more
+    assert beside.started and began.wait(10) and beside.thread.is_alive()
+    go.set()
+    assert beside.lines() == ["IOS-OK 0.9.91 build 7"]
+    monkeypatch.setattr(release_ios, "world", lambda: (_ for _ in ()).throw(RuntimeError("no settings")))
+    broken = release_ios.Stage()
+    broken.start("0.9.91")
+    assert not broken.started and broken.lines() == ["ios: not started at publish (RuntimeError: no settings)"]

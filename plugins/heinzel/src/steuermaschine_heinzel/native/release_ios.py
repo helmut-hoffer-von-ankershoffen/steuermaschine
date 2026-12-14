@@ -1,12 +1,17 @@
 """release ios: the iOS app of a Core release on TestFlight, one build per release version (logic: release_lib/ios.py).
 
-`run(world, version)` is the importable step: `sm release resume X --live` calls it after ACCEPTED, beside the Mini
-update. A failure is NOT-CLEAN and an alarm; it never touches the published release.
+`run(world, version)` is the importable step. `sm release resume X --live` starts it when the signed GitHub release is
+published, beside PyPI, compose and acceptance (`Stage`): the build goes to the INTERNAL TestFlight group only, so it
+does not wait for the verdict. Anything wider (an external group, beta review, the App Store) is not done here and
+stays behind ACCEPTED. A failure is NOT-CLEAN and an alarm; it never touches the published release, the verdict or the
+Mini update, and none of those stops it.
 """
 
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import threading
 from pathlib import Path
 
 import typer
@@ -55,7 +60,7 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
     repo = s.get("ios_core_repo") or s.get("queue_core_repo") or w.core
     if not repo:  # NOT-CLEAN with a receipt, not a refusal: the release driver and the follower call this and must go on
         done = ios.IosResult(version=version, reason="`sm release ios` checks out the release tag: set ios_core_repo (or queue_core_repo) in [heinzel]")
-        ios.write_receipt(w.state_dir, done, w.now())
+        ios.write_receipt(w.state_dir, done, w.now())  # started and ended now: nothing ran
         return ReleaseIos(version=version, clean=False, uploaded=done.uploaded, state=done.state, reason=done.reason, lines=done.lines())
     done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or 30) * 60,
                        supersede=supersede, expected_revision=expected_revision)
@@ -65,7 +70,7 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
 
 @native("release ios", writes=True, help=H(
     "Put the iOS app of one Core release on TestFlight and confirm it reached the internal group.",
-    "Use after a release is ACCEPTED when `sm release status` shows ios NOT-CLEAN; `sm release resume X --live` runs it itself.",
+    "Use after a release is published when `sm release status` shows ios NOT-CLEAN; `sm release resume X --live` starts it itself at publish.",
     "checks the tag out in a worktree, archives with xcodebuild, verifies, uploads to App Store Connect, assigns to the internal group, sets What to Test; writes ios/vX.Y.Z.json.",
     "sm release ios 0.9.54", "sm release status",
     "Marketing version: the tag's pyproject version (must equal VERSION). Build number: one above the highest build App Store\n"
@@ -82,8 +87,8 @@ def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The 
     return run(world(), version, supersede=supersede, expected_revision=expected_revision)
 
 
-def after_accepted(w: probes.World, version: str) -> list[str]:
-    """The hook of `sm release resume X --live`: the lines of this step. It never raises: a refusal (no repository set)
+def stage(w: probes.World, version: str) -> list[str]:
+    """The step as `sm release resume X --live` runs it: its lines. It never raises: a refusal (no repository set)
     or any other error is NOT-CLEAN with its reason, written to the receipt so that the alarm `ios:VERSION` holds."""
     try:
         return run(w, version).lines
@@ -92,3 +97,37 @@ def after_accepted(w: probes.World, version: str) -> list[str]:
         with contextlib.suppress(OSError):
             ios.write_receipt(w.state_dir, failed, w.now())
         return failed.lines()
+
+
+class Stage:
+    """The TestFlight step of one driver call, beside the release tail: `start` at publish returns at once (the step
+    runs in its own thread with the caller's context), `lines` waits for it. Neither raises, and the tail between them
+    never waits for it: a NOT-CLEAN build cannot hold PyPI, compose, acceptance or the Mini update, nor they the build."""
+
+    def __init__(self) -> None:
+        self.thread: threading.Thread | None = None
+        self.found: list[str] = []
+
+    @property
+    def started(self) -> bool:
+        return self.thread is not None
+
+    def start(self, version: str) -> None:
+        if self.thread is not None:
+            return
+        try:
+            w, context = world(), contextvars.copy_context()
+        except Exception as exc:  # the release goes on; the fallback after ACCEPTED tries again
+            self.found = [f"ios: not started at publish ({type(exc).__name__}: {str(exc)[:200]})"]
+            return
+
+        def work() -> None:
+            self.found = context.run(stage, w, version)
+
+        self.thread = threading.Thread(target=work, name=f"release-ios-{version}")
+        self.thread.start()
+
+    def lines(self) -> list[str]:
+        if self.thread is not None:
+            self.thread.join()
+        return self.found

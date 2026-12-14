@@ -694,6 +694,16 @@ def release_published(tag: str) -> bool:
     return hzlib.gh("api", f"repos/{CORE}/releases/tags/{tag}", "--jq", ".draft")[1].strip() == "false"
 
 
+AT_PUBLISHED: Callable[[str], None] | None = None
+"""Set by the caller of `main`: called with the version once its signed GitHub release is published, before PyPI,
+compose and acceptance (the driver starts the TestFlight step beside them). It must return at once and never raise."""
+
+
+def at_published(version: str) -> None:
+    if AT_PUBLISHED is not None:
+        AT_PUBLISHED(version)
+
+
 def release_producer_ready(tag: str) -> bool:
     """Wait for the actual manifest producer before requesting PyPI; public verification still authorizes upload."""
     if not release_snapshot.VERSION.fullmatch(tag.removeprefix("v")) or not tag.startswith("v"):
@@ -3218,6 +3228,7 @@ def release_core(
     lift_freeze_at_tag(owned_hold, freeze)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    at_published(version)
     if hosted_tail_owns(tag):
         def release_hold() -> None:
             if owned_hold:
@@ -3537,6 +3548,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    at_published(version)
     if hosted_tail_owns(tag):
         return follow_hosted_tail(version, tag, timeout, replace_run=replace_run)
     compose_beside_pypi(version, tag, timeout)
