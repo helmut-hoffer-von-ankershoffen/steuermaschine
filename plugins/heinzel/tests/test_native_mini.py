@@ -31,7 +31,7 @@ class Mini:
         self.web = {"installed": True, "loaded": True, "ready": True, "port": 8737, "instance": "a" * 32, "version": "0.9.39", "secret": "never shown"}
         self.daemon = {"installed": True, "owned": True, "loaded": True, "paused": False, "version_mismatch": False, "version": "0.9.39",
                        "installed_version": "0.9.39", "last_tick": TICK, "interval_minutes": 5}
-        self.doctor = {"status": "up", "checks": {"system.daemon": [{"name": "last tick", "status": "up"}], "web": [{"name": "http", "status": "degraded"}]}}
+        self.doctor = {"status": "degraded", "checks": {"system.daemon": [{"name": "last tick", "status": "up"}], "web": [{"name": "http", "status": "degraded"}]}}
         self.codes = {"http://127.0.0.1:8737/": "200", REMOTE: "200"}
         self.plugins = [{"distribution": "heinzel-google", "version": "0.9.1", "source_kind": "pypi"}, {"distribution": "other", "version": "1"}]
         self.commands = FakeCommands()
@@ -411,12 +411,17 @@ def test_an_unclosed_receipt_is_answered_by_the_published_acceptance_marker(tmp_
     assert ("acceptance_run=7" in out.stdout) is live
 
 
+
 LOCKED = ("HeinzelError: The keychain (keyring (macOS Keyring)) could not read the credential slack/{}: KeyringError: Can't get "
-          "password from keychain: (-25308, 'Unknown Error'). Unlock the keychain, or set [system.credential] backend = \"environment\".")
+          "password from keychain: (-25308, 'Unknown Error'). Unlock the keychain, or set [system.credential] backend = "
+          "\"environment\" and export HZ_CREDENTIAL_SLACK_TOKEN.")
+STATUS_LINE = "local=200 tail=200 doctor=unverified"
 
 
-def doctor_over_ssh(m):
+def doctor_over_ssh(m, monkeypatch, manager="Background"):
     """The Mini's doctor read over ssh on 2026-12-14 (heinzel-management-i515x), cut to the checks that matter: exit 1."""
+    monkeypatch.setenv("SSH_CONNECTION", "100.64.0.1 50000 100.64.0.2 22")
+    m.commands.on(["launchctl", "managername"], Result(0, f"{manager}\n"))
     m.doctor = {"status": "down", "checks": {
         "ai.access": [{"name": "ai access", "status": "degraded", "detail": "claude-code: not signed in; /Users/someone/.local/bin/claude"}],
         "slack": [{"name": "checks", "status": "down", "detail": LOCKED.format("bot-token")}],
@@ -429,45 +434,92 @@ def doctor_over_ssh(m):
     return m
 
 
-def test_a_keychain_the_ssh_session_cannot_read_is_a_warning_not_a_verdict(tmp_path):
-    """heinzel-management-i515x: credentials and sign-ins are the user's, not the release's; LIVE-OK with WARN lines."""
-    m = doctor_over_ssh(Mini(tmp_path))
+def doctor_unverified(m):
+    lines = not_live(m)
+    assert STATUS_LINE in lines and lines[-1] == "NOT-LIVE: HTTP reachability or doctor health is unverified", lines
+    return lines
+
+
+def test_a_keychain_an_ssh_session_cannot_read_is_a_warning_not_a_verdict(tmp_path, monkeypatch):
+    """heinzel-management-i515x: in an ssh login without a GUI the Slack and credential checks cannot run; LIVE-OK with WARN."""
+    m = doctor_over_ssh(Mini(tmp_path), monkeypatch)
     out = m.run()
     lines = out.stdout.splitlines()
     assert out.exit_code == 0 and lines[-1] == "LIVE-OK 0.9.39" and "local=200 tail=200 doctor=healthy" in lines, out
-    warns = [line for line in lines if line.startswith("WARN  doctor ")]
-    assert [w.split(" (")[0] for w in warns] == ["WARN  doctor ai.access ai access degraded", "WARN  doctor slack checks down",
-                                                 "WARN  doctor system.credential checks down", "WARN  doctor system.doctor process activity degraded",
-                                                 "WARN  doctor system.runner claude-code login degraded"]
-    assert "someone" not in out.stdout
+    warns = [line.split(" (")[0] for line in lines if line.startswith("WARN  doctor ")]
+    assert warns == ["WARN  doctor ai.access ai access degraded", "WARN  doctor slack: none of its checks ran",
+                     "WARN  doctor system.credential: none of its checks ran", "WARN  doctor system.doctor process activity degraded",
+                     "WARN  doctor system.runner claude-code login degraded"]
+    assert "someone" not in out.stdout and ["launchctl", "managername"] in m.commands.calls
 
 
-def test_a_release_fault_beside_the_keychain_stays_not_live(tmp_path):
-    m = doctor_over_ssh(Mini(tmp_path))
+@pytest.mark.parametrize("session", ["gui", "no-ssh", "launchctl-fails"])
+def test_the_keychain_excuse_needs_an_ssh_session_without_a_gui(tmp_path, monkeypatch, session):
+    """In the GUI session -25308 means the item no longer admits the binary (a release fault): NOT-LIVE."""
+    m = doctor_over_ssh(Mini(tmp_path), monkeypatch, manager="Aqua" if session == "gui" else "Background")
+    if session == "no-ssh":
+        monkeypatch.delenv("SSH_CONNECTION")
+    if session == "launchctl-fails":
+        m.commands.on(["launchctl", "managername"], Result(1, ""))
+    lines = doctor_unverified(m)
+    assert not [line for line in lines if "none of its checks ran" in line]
+
+
+def test_a_release_fault_beside_the_keychain_stays_not_live(tmp_path, monkeypatch):
+    m = doctor_over_ssh(Mini(tmp_path), monkeypatch)
     m.doctor["checks"]["system.doctor"][0] = {"name": "installation", "status": "down", "detail": "installation continuity broken"}
-    assert not_live(m)[-2:] == ["local=200 tail=200 doctor=unverified", "NOT-LIVE: HTTP reachability or doctor health is unverified"]
+    doctor_unverified(m)
+
+
+SECOND_ERROR = ("HeinzelError: The keychain (x) could not read the credential slack/a: KeyringError: item not found (-25300, 'x'); "
+                "and socket (-25308, 'y'). Unlock the keychain, or set [system.credential] backend = \"environment\" and export A.")
 
 
 @pytest.mark.parametrize("change", [
-    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token").replace("-25308", "-25300")),  # missing item, not a locked keychain
+    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token").replace("-25308", "-25300")),  # missing item
+    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token").replace("-25308", "-253080")),  # not the whole code
+    lambda d: d["checks"]["slack"][0].update(detail=SECOND_ERROR),  # the first error is another one
+    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token") + " And then: installation broken."),  # trailing text
+    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token").replace("HeinzelError", "RuntimeError")),
+    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token").replace("could not read", "could not store")),
+    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token").replace("slack/", "google/")),  # slack excuses only slack's
+    lambda d: d["checks"]["slack"].append({"name": "auth.test", "status": "down", "detail": "invalid_auth"}),  # another check down
     lambda d: d["checks"]["system.credential"][0].update(name="vault"),  # another check of the group
     lambda d: d["checks"]["system.runner"][0].update(status="down"),  # an excused check, but worse than it may be
     lambda d: d["checks"].update({"google": [{"name": "checks", "status": "down", "detail": LOCKED.format("x")}]}),  # a group not listed
     lambda d: d["checks"]["slack"][0].pop("detail"),
     lambda d: d["checks"]["system.daemon"][1].update(status="degraded"),  # a stale tick
+    lambda d: d["checks"].update({"web": "not a list"}),
+    lambda d: d["checks"]["web"].append("not a check") if "web" in d["checks"] else d["checks"].update({"web": ["not a check"]}),
     lambda d: d.update(status="broken"),
 ])
-def test_only_the_listed_checks_are_excused(tmp_path, change):
-    m = doctor_over_ssh(Mini(tmp_path))
+def test_only_the_listed_checks_are_excused(tmp_path, monkeypatch, change):
+    m = doctor_over_ssh(Mini(tmp_path), monkeypatch)
     change(m.doctor)
-    assert not_live(m)[-1] == "NOT-LIVE: HTTP reachability or doctor health is unverified"
+    doctor_unverified(m)
 
 
-def test_the_doctor_exit_is_judged_by_its_report(tmp_path):
-    m = doctor_over_ssh(Mini(tmp_path))
+def test_the_doctor_exit_and_its_report_must_agree(tmp_path, monkeypatch):
+    m = doctor_over_ssh(Mini(tmp_path), monkeypatch)
+    report = json.dumps(m.doctor)
     m.commands.on(["hz", "system", "doctor"], Result(1, "Traceback"))
     assert not_live(m)[-1] == "NOT-LIVE: doctor returned malformed JSON"
-    m.commands.on(["hz", "system", "doctor"], Result(2, json.dumps(m.doctor)))
+    m.commands.on(["hz", "system", "doctor"], Result(1, ""))
+    assert not_live(m)[-1] == "NOT-LIVE: doctor returned malformed JSON"
+    m.commands.on(["hz", "system", "doctor"], Result(2, report))
     assert not_live(m)[-1] == "NOT-LIVE: hz system doctor --json exited 2"
-    m.commands.on(["hz", "system", "doctor"], Result(0, json.dumps({**m.doctor, "checks": {"system.daemon": [{"name": "last tick", "status": "up"}]}})))
-    assert not_live(m)[-2] == "local=200 tail=200 doctor=unverified"  # down overall with no check down: not believed
+    m.commands.on(["hz", "system", "doctor"], Result(0, report))  # exit 0 with status down
+    doctor_unverified(m)
+    healthy = Mini(tmp_path / "b")
+    healthy.commands.on(["hz", "system", "doctor"], Result(1, json.dumps(healthy.doctor)))  # exit 1 with status up
+    doctor_unverified(healthy)
+    healthy.commands.on(["hz", "system", "doctor"], Result(0, json.dumps({**healthy.doctor, "status": "degraded"})))
+    assert healthy.run().exit_code == 0  # degraded is the worst check: agrees
+    healthy.commands.on(["hz", "system", "doctor"], Result(0, json.dumps({**healthy.doctor, "status": "up"})))
+    m.doctor["status"] = "up"  # status up with excused downs: contradicts its checks
+    m.commands.on(["hz", "system", "doctor"], Result(0, json.dumps(m.doctor)))
+    doctor_unverified(m)
+    m.doctor["status"] = "down"
+    m.doctor["checks"] = {"system.daemon": [{"name": "last tick", "status": "up"}]}  # down with no check down
+    m.commands.on(["hz", "system", "doctor"], Result(1, json.dumps(m.doctor)))
+    doctor_unverified(m)
