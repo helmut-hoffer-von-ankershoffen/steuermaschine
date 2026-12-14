@@ -694,6 +694,22 @@ def release_published(tag: str) -> bool:
     return hzlib.gh("api", f"repos/{CORE}/releases/tags/{tag}", "--jq", ".draft")[1].strip() == "false"
 
 
+AT_PUBLISHED: Callable[[str], None] | None = None
+"""Set by the caller of `main`: called with the version once its signed GitHub release is published, before PyPI,
+compose and acceptance (the driver starts the TestFlight step beside them). It must return at once and never raise."""
+
+
+def at_published(version: str) -> None:
+    """Call the hook while the verdict is open, or for an accepted release (a resume: the step only verifies its build).
+    Never for a release already found NOT ACCEPTED, absorbed or rejected: a resume must not upload its first build."""
+    if AT_PUBLISHED is None:
+        return
+    receipt = state()
+    if receipt.get("finished") and receipt.get("accepted") is not True:
+        return
+    AT_PUBLISHED(version)
+
+
 def release_producer_ready(tag: str) -> bool:
     """Wait for the actual manifest producer before requesting PyPI; public verification still authorizes upload."""
     if not release_snapshot.VERSION.fullmatch(tag.removeprefix("v")) or not tag.startswith("v"):
@@ -3218,6 +3234,7 @@ def release_core(
     lift_freeze_at_tag(owned_hold, freeze)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    at_published(version)
     if hosted_tail_owns(tag):
         def release_hold() -> None:
             if owned_hold:
@@ -3537,6 +3554,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    at_published(version)
     if hosted_tail_owns(tag):
         return follow_hosted_tail(version, tag, timeout, replace_run=replace_run)
     compose_beside_pypi(version, tag, timeout)

@@ -91,6 +91,8 @@ class Metrics(Model):
         out = [f"GOALS  {self.due}"]
         for g in self.goals:
             out.append(g.line())
+            if g.key == "g3":
+                out.append(g.raw_line())
             out += [f"     {n}" for n in g.notes]
             out += [f"     {'-' if s.minutes is None else f'{s.minutes:.1f}':>7} {'%' if g.key == 'g3' else 'min'}  {s.start[:16] or '-':<16} -> {s.end[:16] or '-':<16}  {s.id}"
                     + (f"  ({s.note})" if s.note else "") if g.key != "g3" else
@@ -98,7 +100,9 @@ class Metrics(Model):
             if g.key == "g3":
                 for u in g.window_24h:
                     pct = "-" if u.utilization is None else f"{u.utilization:.0f}"
-                    out.append(f"     {u.host:<10} 24 h: {pct}% of {u.up_minutes:.0f} VM-min up, idle {u.idle_core_minutes:.0f} core-min")
+                    raw = "-" if u.utilization_raw is None else f"{u.utilization_raw:.0f}"
+                    out.append(f"     {u.host:<10} 24 h: {pct}% of {u.offered_minutes:.0f} VM-min offered (raw {raw}% of {u.raw_minutes:.0f} all slots; {u.up_minutes:.0f} up), "
+                               f"idle {u.idle_core_minutes:.0f} core-min")
         out.append("METRICS")
         for m in self.metrics:
             out.append(f"{m.label}. {m.line()}")

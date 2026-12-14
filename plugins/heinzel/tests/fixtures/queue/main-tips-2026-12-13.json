@@ -1,0 +1,4642 @@
+{
+"tips": [
+"4844d42ba503c3e8e786d81e05ccbf43f8a49277",
+"811d61bb82d9ed68727d224af5e8cca66b1df7a0",
+"26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963",
+"a5c4a08252486bcce073323c7896422c2b970893",
+"95ff08c28611ae5a07b13f03eca0928736b3addf",
+"970ff21408ee629397ab2ca015b0cb471d4d1e2d",
+"c1144db75c6d9b142986950ea21dece408757f72",
+"7e6092cec6a8f4abdde55ea3f98e88de7e6bf3a9",
+"4189a2cd5267af564af80db622e111a24a184ad9",
+"2bfae706fa8b6c85b38a22dcd0e6a3c9cf38fc58"
+],
+"runs": [
+{
+"attempt": 1,
+"conclusion": "failure",
+"databaseId": 49137514342,
+"displayTitle": "CI macOS main 4844d42ba503c3e8e786d81e05ccbf43f8a49277",
+"event": "workflow_dispatch",
+"headSha": "4844d42ba503c3e8e786d81e05ccbf43f8a49277",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49137417099,
+"displayTitle": "CI batch admission 4844d42ba503c3e8e786d81e05ccbf43f8a49277",
+"event": "push",
+"headSha": "4844d42ba503c3e8e786d81e05ccbf43f8a49277",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49129214943,
+"displayTitle": "CI macOS main 811d61bb82d9ed68727d224af5e8cca66b1df7a0",
+"event": "workflow_dispatch",
+"headSha": "811d61bb82d9ed68727d224af5e8cca66b1df7a0",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49129098266,
+"displayTitle": "CI batch admission 811d61bb82d9ed68727d224af5e8cca66b1df7a0",
+"event": "push",
+"headSha": "811d61bb82d9ed68727d224af5e8cca66b1df7a0",
+"status": "completed"
+},
+{
+"attempt": 2,
+"conclusion": "success",
+"databaseId": 49123389752,
+"displayTitle": "CI macOS main 26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963",
+"event": "workflow_dispatch",
+"headSha": "26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49123245946,
+"displayTitle": "CI batch admission 26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963",
+"event": "push",
+"headSha": "26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963",
+"status": "completed"
+},
+{
+"attempt": 2,
+"conclusion": "success",
+"databaseId": 49117495532,
+"displayTitle": "CI macOS main a5c4a08252486bcce073323c7896422c2b970893",
+"event": "workflow_dispatch",
+"headSha": "a5c4a08252486bcce073323c7896422c2b970893",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49117391144,
+"displayTitle": "CI batch admission a5c4a08252486bcce073323c7896422c2b970893",
+"event": "push",
+"headSha": "a5c4a08252486bcce073323c7896422c2b970893",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49112643360,
+"displayTitle": "CI macOS main 95ff08c28611ae5a07b13f03eca0928736b3addf",
+"event": "workflow_dispatch",
+"headSha": "95ff08c28611ae5a07b13f03eca0928736b3addf",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49112546643,
+"displayTitle": "CI batch admission 95ff08c28611ae5a07b13f03eca0928736b3addf",
+"event": "push",
+"headSha": "95ff08c28611ae5a07b13f03eca0928736b3addf",
+"status": "completed"
+},
+{
+"attempt": 2,
+"conclusion": "success",
+"databaseId": 49101001287,
+"displayTitle": "CI macOS main 970ff21408ee629397ab2ca015b0cb471d4d1e2d",
+"event": "workflow_dispatch",
+"headSha": "970ff21408ee629397ab2ca015b0cb471d4d1e2d",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49100921216,
+"displayTitle": "CI batch admission 970ff21408ee629397ab2ca015b0cb471d4d1e2d",
+"event": "push",
+"headSha": "970ff21408ee629397ab2ca015b0cb471d4d1e2d",
+"status": "completed"
+},
+{
+"attempt": 2,
+"conclusion": "success",
+"databaseId": 49095010112,
+"displayTitle": "CI macOS main c1144db75c6d9b142986950ea21dece408757f72",
+"event": "workflow_dispatch",
+"headSha": "c1144db75c6d9b142986950ea21dece408757f72",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49094915926,
+"displayTitle": "CI batch admission c1144db75c6d9b142986950ea21dece408757f72",
+"event": "push",
+"headSha": "c1144db75c6d9b142986950ea21dece408757f72",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49092117032,
+"displayTitle": "CI macOS main 7e6092cec6a8f4abdde55ea3f98e88de7e6bf3a9",
+"event": "workflow_dispatch",
+"headSha": "7e6092cec6a8f4abdde55ea3f98e88de7e6bf3a9",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49091572055,
+"displayTitle": "CI batch admission 7e6092cec6a8f4abdde55ea3f98e88de7e6bf3a9",
+"event": "push",
+"headSha": "7e6092cec6a8f4abdde55ea3f98e88de7e6bf3a9",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49087348447,
+"displayTitle": "CI macOS main 4189a2cd5267af564af80db622e111a24a184ad9",
+"event": "workflow_dispatch",
+"headSha": "4189a2cd5267af564af80db622e111a24a184ad9",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49087261766,
+"displayTitle": "CI batch admission 4189a2cd5267af564af80db622e111a24a184ad9",
+"event": "push",
+"headSha": "4189a2cd5267af564af80db622e111a24a184ad9",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49077972336,
+"displayTitle": "CI macOS main 2bfae706fa8b6c85b38a22dcd0e6a3c9cf38fc58",
+"event": "workflow_dispatch",
+"headSha": "2bfae706fa8b6c85b38a22dcd0e6a3c9cf38fc58",
+"status": "completed"
+},
+{
+"attempt": 1,
+"conclusion": "success",
+"databaseId": 49077895248,
+"displayTitle": "CI batch admission 2bfae706fa8b6c85b38a22dcd0e6a3c9cf38fc58",
+"event": "push",
+"headSha": "2bfae706fa8b6c85b38a22dcd0e6a3c9cf38fc58",
+"status": "completed"
+}
+],
+"jobs": {
+"49137514342": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"failure"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"CI OK",
+"failure"
+]
+],
+"49137417099": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49129214943": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49129098266": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"Quarantine plan",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Build",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49123389752": [
+[
+"Dependency review",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Main batch admission",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49123245946": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49117495532": [
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49117391144": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49112643360": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49112546643": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49101001287": [
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"Main batch admission",
+"success"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49100921216": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49095010112": [
+[
+"Conventional commits",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch admission",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49094915926": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49092117032": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49091572055": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49087348447": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49087261766": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49077972336": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"macOS web end-to-end",
+"success"
+],
+[
+"macOS apps and CLI end-to-end",
+"success"
+],
+[
+"macOS tests",
+"success"
+],
+[
+"Dependency audit",
+"skipped"
+],
+[
+"Lint, contracts and types",
+"skipped"
+],
+[
+"Electron (${{ matrix.os }})",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"skipped"
+],
+[
+"Sonar ratings",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Coverage tests (${{ matrix.part }})",
+"skipped"
+],
+[
+"Optional source plugins",
+"skipped"
+],
+[
+"Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+"skipped"
+],
+[
+"Performance tests",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"make setup (${{ matrix.os }})",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+"skipped"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"Plugin SDK candidate",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Plugin template",
+"skipped"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"skipped"
+],
+[
+"Consumer (${{ matrix.name }})",
+"skipped"
+],
+[
+"Coverage",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Public contract consumers",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Build",
+"success"
+],
+[
+"CI OK",
+"success"
+]
+],
+"49077895248": [
+[
+"Main batch admission",
+"success"
+],
+[
+"Dependency review",
+"skipped"
+],
+[
+"Stop after commits failure",
+"skipped"
+],
+[
+"Conventional commits",
+"skipped"
+],
+[
+"Stop after dependency-review failure",
+"skipped"
+],
+[
+"Changed paths",
+"success"
+],
+[
+"Secret scan",
+"success"
+],
+[
+"Quarantine registry",
+"success"
+],
+[
+"Main batch delegated to ${{ needs.admission.outputs.run }}",
+"skipped"
+],
+[
+"Dispatch the coalesced macOS main run",
+"success"
+],
+[
+"Lint, contracts and types",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"success"
+],
+[
+"Test (ubuntu-24.04, Python 3.15, unit)",
+"success"
+],
+[
+"make setup (ubuntu-24.04-arm)",
+"success"
+],
+[
+"make setup (ubuntu-24.04)",
+"success"
+],
+[
+"Dependency audit",
+"success"
+],
+[
+"Sonar ratings",
+"success"
+],
+[
+"Plugin template",
+"success"
+],
+[
+"Plugin SDK candidate",
+"success"
+],
+[
+"Quarantine plan",
+"success"
+],
+[
+"Coverage tests (integration-1)",
+"success"
+],
+[
+"Performance tests",
+"success"
+],
+[
+"End-to-end web-1 (ubuntu-24.04)",
+"success"
+],
+[
+"Optional source plugins",
+"success"
+],
+[
+"End-to-end supervised (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-4 (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end cli (ubuntu-24.04)",
+"success"
+],
+[
+"Electron (ubuntu-24.04)",
+"success"
+],
+[
+"End-to-end web-3 (ubuntu-24.04)",
+"success"
+],
+[
+"Coverage tests (integration-2)",
+"success"
+],
+[
+"Coverage tests (unit)",
+"success"
+],
+[
+"End-to-end web-2 (ubuntu-24.04)",
+"success"
+],
+[
+"Build",
+"success"
+],
+[
+"Main batch focused scope (${{ needs.admission.outputs.base }})",
+"skipped"
+],
+[
+"macOS tests",
+"skipped"
+],
+[
+"macOS apps and CLI end-to-end",
+"skipped"
+],
+[
+"Release candidate source",
+"skipped"
+],
+[
+"macOS smoke",
+"skipped"
+],
+[
+"Focused tests (${{ matrix.lane }})",
+"skipped"
+],
+[
+"Browser journey (Xvfb)",
+"skipped"
+],
+[
+"macOS web end-to-end",
+"skipped"
+],
+[
+"Site tests",
+"skipped"
+],
+[
+"Quarantine (${{ matrix.os }})",
+"skipped"
+],
+[
+"Stop after audit failure",
+"skipped"
+],
+[
+"Public contract consumers",
+"success"
+],
+[
+"Upgrade in place (published to candidate, Linux)",
+"success"
+],
+[
+"Stop after setup failure",
+"skipped"
+],
+[
+"Source plugin (${{ matrix.name }})",
+"skipped"
+],
+[
+"Consumer (heinzel-clock)",
+"success"
+],
+[
+"Consumer (heinzel-resource)",
+"success"
+],
+[
+"Consumer (heinzel-google)",
+"success"
+],
+[
+"Consumer (heinzel-zoom)",
+"success"
+],
+[
+"Consumer (heinzel-github)",
+"success"
+],
+[
+"Consumer (heinzel-atlassian)",
+"success"
+],
+[
+"Consumer (heinzel-theme)",
+"success"
+],
+[
+"Consumer (heinzel-slack)",
+"success"
+],
+[
+"Consumer (heinzel-issues)",
+"success"
+],
+[
+"Consumer (heinzel-tailscale)",
+"success"
+],
+[
+"Consumer (heinzel-example)",
+"success"
+],
+[
+"Consumer (heinzel-weather)",
+"success"
+],
+[
+"Stop after secrets failure",
+"skipped"
+],
+[
+"Coverage",
+"success"
+],
+[
+"Coverage floor",
+"skipped"
+],
+[
+"Stop after lint failure",
+"skipped"
+],
+[
+"CI OK",
+"success"
+]
+]
+},
+"policies": {
+"4844d42ba503c3e8e786d81e05ccbf43f8a49277": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"811d61bb82d9ed68727d224af5e8cca66b1df7a0": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"a5c4a08252486bcce073323c7896422c2b970893": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"95ff08c28611ae5a07b13f03eca0928736b3addf": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"970ff21408ee629397ab2ca015b0cb471d4d1e2d": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"c1144db75c6d9b142986950ea21dece408757f72": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"7e6092cec6a8f4abdde55ea3f98e88de7e6bf3a9": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"4189a2cd5267af564af80db622e111a24a184ad9": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+},
+"2bfae706fa8b6c85b38a22dcd0e6a3c9cf38fc58": {
+"test_jobs": [
+"Test (ubuntu-24.04, Python 3.15, integration)",
+"Test (ubuntu-24.04, Python 3.15, unit)"
+],
+"aggregate": "CI OK"
+}
+},
+"docs_parents": {
+"4844d42ba503c3e8e786d81e05ccbf43f8a49277": "",
+"811d61bb82d9ed68727d224af5e8cca66b1df7a0": "26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963",
+"26ba3fa2fdf1685c8d180a2e99da3eff1ddb6963": "",
+"a5c4a08252486bcce073323c7896422c2b970893": "",
+"95ff08c28611ae5a07b13f03eca0928736b3addf": "",
+"970ff21408ee629397ab2ca015b0cb471d4d1e2d": "",
+"c1144db75c6d9b142986950ea21dece408757f72": "",
+"7e6092cec6a8f4abdde55ea3f98e88de7e6bf3a9": "",
+"4189a2cd5267af564af80db622e111a24a184ad9": "",
+"2bfae706fa8b6c85b38a22dcd0e6a3c9cf38fc58": ""
+}
+}

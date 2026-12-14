@@ -74,6 +74,7 @@ class IosResult:
     beta: str = ""  # the internal beta state last seen (IN_BETA_TESTING: testers can install it)
     notes: bool = False  # the What to Test text was set from the release notes
     reason: str = ""
+    delivered: str = ""  # when testers got this build: the end of the run that found it clean first (kept by later verify-only runs)
     steps: list[str] = field(default_factory=list)
 
     def lines(self) -> list[str]:
@@ -84,11 +85,14 @@ class IosResult:
             out.append(f"IOS NOT-CLEAN {self.version}: {self.reason}")
         return out
 
-    def receipt(self, started: float) -> dict[str, Any]:
-        stamp = datetime.datetime.fromtimestamp(started, datetime.UTC).isoformat(timespec="seconds")
+    def receipt(self, started: float, ended: float | None = None) -> dict[str, Any]:
+        """`at` is the END of the step (`ended`: App Store Connect processing and the group check are over) once it
+        has one; while the step runs it is the start. `started` is always the start. Receipts written before `ended`
+        existed carry the start in `at` (see `finished_at`)."""
+        stamp = datetime.datetime.fromtimestamp(started if ended is None else ended, datetime.UTC).isoformat(timespec="seconds")
         return {"version": self.version, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
                 "state": self.state, "in_group": self.in_group, "beta": self.beta, "notes": self.notes, "reason": self.reason,
-                "at": stamp, "started": started}
+                "at": stamp, "started": started, **({} if ended is None else {"ended": ended}), **({"delivered": self.delivered} if self.delivered else {})}
 
 
 # ----------------------------------------------------------------------------- receipts
@@ -171,12 +175,35 @@ def retry(data: dict[str, Any]) -> str:
     return f"sm release ios {data.get('version')}"
 
 
-def write_receipt(state_dir: Path, result: IosResult, started: float, running: bool = False) -> None:
+def finished_at(data: dict[str, Any] | None) -> str:
+    """When the step ended, as the receipt's ISO stamp; empty while it runs or without a receipt. A receipt from before
+    `ended` existed has only its start time: that is returned, so old releases keep the figure they had."""
+    if not data or data.get("running"):
+        return ""
+    return str(data.get("at") or "")
+
+
+def delivered_at(data: dict[str, Any] | None) -> str:
+    """When testers got the build (the clock of G1): the end of the run that first found it processed and in the internal
+    group. Empty while the step runs and for a NOT-CLEAN one. A receipt from before `ended` existed says only when its
+    uploading run started: that is returned, as before."""
+    if not data or data.get("running"):
+        return ""
+    if "ended" not in data:
+        return str(data.get("at") or "") if data.get("uploaded") else ""
+    return str(data.get("delivered") or "") if data.get("clean") else ""
+
+
+def write_receipt(state_dir: Path, result: IosResult, started: float, running: bool = False, ended: float | None = None) -> None:
+    """A running receipt carries the start; a final one (`running` false) its end: `ended`, else `started` for a step
+    that failed before it began."""
+    if not running and ended is None:
+        ended = started
     folder = receipt_dir(state_dir)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"v{result.version}.json"
     partial = target.with_suffix(".json.partial")
-    partial.write_text(json.dumps({**result.receipt(started), "running": running}, indent=2) + "\n")
+    partial.write_text(json.dumps({**result.receipt(started, ended), "running": running}, indent=2) + "\n")
     partial.replace(target)
 
 
@@ -556,6 +583,7 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
     base = work_root / f"v{version}"
     checkout, work = base / "src", base / "work"
     started = w.now()
+    before = read_receipt(w.state_dir, version)
     write_receipt(w.state_dir, result, started, running=True)
     try:
         result.revision = commit_of(w, core_repo, version)
@@ -587,7 +615,11 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         drop_checkout(w, core_repo, checkout)
         if result.clean:
             shutil.rmtree(work, ignore_errors=True)  # a failed run keeps its archive and logs for the person who looks
-        write_receipt(w.state_dir, result, started)
+        ended = w.now()
+        if result.clean:  # a later run that only verifies the same build keeps the time testers got it
+            same = before is not None and before.get("clean") is True and before.get("build") == result.build and before.get("revision") == result.revision
+            result.delivered = (delivered_at(before) if same else "") or datetime.datetime.fromtimestamp(ended, datetime.UTC).isoformat(timespec="seconds")
+        write_receipt(w.state_dir, result, started, ended=ended)
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
     return result

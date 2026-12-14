@@ -56,7 +56,15 @@ def test_the_wait_is_bounded_and_then_refuses(world, capsys):
 def test_a_short_sha_of_the_head_is_resolved(world):
     world["heads"] = [NEW]
     assert add("--expected-head", NEW[:8]) == 0
-    assert qd.load()["items"][0]["expected_head"] == NEW
+    row = qd.load()["items"][0]
+    assert row["guarded_head"] == NEW and "expected_head" not in row  # a clean plain PR: the guarded head is its pin
+
+
+def test_the_ship_pin_stays_where_an_operator_decision_is_bound_to_the_head(world):
+    world["heads"] = [NEW]
+    assert add("--expected-head", NEW, "--authorize-guard", "operator triage") == 0
+    row = qd.load()["items"][0]
+    assert row["expected_head"] == NEW and row["guard_authorization"]["head"] == NEW
 
 
 @pytest.mark.parametrize("commits, prefix, said", [

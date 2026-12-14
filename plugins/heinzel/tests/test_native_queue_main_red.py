@@ -51,7 +51,7 @@ def test_the_prs_own_checks_still_hold_under_the_override(rt, gh):  # noqa: F811
 
 def test_the_merge_rule_still_holds_under_the_override(rt, gh, monkeypatch):  # noqa: F811
     gh.on("run list", RED_MAIN).on("pr list", []).on("pr merge", "")
-    reason = "merge rule: #801 (e9c94381) is diverged against main 11111111: update the branch and let CI test it again"
+    reason = "merge rule: #801 (e9c94381): no verdict is recorded: changed protected paths .github/workflows/ci.yml"
     monkeypatch.setattr(main_plan, "gap", lambda pr, head="": reason)
     queue_one(rt, override=record())
     assert tick(rt).exit_code == 0

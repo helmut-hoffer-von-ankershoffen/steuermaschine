@@ -2,7 +2,7 @@
 
 G1  request to RC published: from the release pull request's opening (the ticket's creation time is not recorded for a
     release, so the request time is not measured yet) to the LATEST of the GitHub release, the PyPI upload and the
-    TestFlight upload. An RC counts as signed for Mac and iOS only when all three happened: the published release is the
+    end of the TestFlight step (the iOS receipt's `at`: processed and in the internal group). An RC counts as signed for Mac and iOS only when all three happened: the published release is the
     signed Mac build, the iOS receipt says TestFlight has the build. Hard target 30 minutes, stretch 20.
 G2  plugin merge to installable: a merged pull request of the plugins repository whose title names a plugin and its
     release (`fix(sm): ... (0.4.2)`) to the upload of that wheel on PyPI (`upload_time_iso_8601`). Target 10 minutes.
@@ -55,6 +55,9 @@ class HostUse(Model):
     job_minutes: float = 0.0  # VM-minutes in a job
     utilization: float | None = None  # job / up, 0..100 percent; None: no VM was up
     idle_core_minutes: float = 0.0
+    offered_minutes: float = 0.0  # VM-minutes the host offered (a slot counts while its runner service is up and no gate holds it); `utilization` is job / this
+    raw_minutes: float = 0.0  # VM-minutes of all its slots, offered or not
+    utilization_raw: float | None = None  # job / raw_minutes, 0..100 percent; None: no slots known
 
 
 class Goal(Model):
@@ -78,6 +81,12 @@ class Goal(Model):
     window_24h: list[HostUse] = []  # G3: per host, then `total`
     window_1h: list[HostUse] = []
 
+    def raw_line(self) -> str:
+        """G3's second line: the same job minutes over all slots, offered or not."""
+        total, hour = (self.window_24h or [HostUse(host="total")])[-1], (self.window_1h or [HostUse(host="total")])[-1]
+        day, last = ("-" if v is None else f"{v:.1f}" for v in (total.utilization_raw, hour.utilization_raw))
+        return f"{self.label} raw, all slots (offered or not): last 24 h {day}%, last 1 h {last}%"
+
     def line(self) -> str:
         def show(v: float | None) -> str:
             return "-" if v is None else f"{v:.1f}"
@@ -86,7 +95,7 @@ class Goal(Model):
         if self.key == "g3":
             total, hour = (self.window_24h or [HostUse(host="total")])[-1], (self.window_1h or [HostUse(host="total")])[-1]
             return (f"{self.label} {self.title}: last 24 h {show(total.utilization)}%, last 1 h {show(hour.utilization)}%, hourly median of last 5 {show(self.median5)}%, "
-                    f"of last 10 {show(self.median10)}%  idle {total.idle_core_minutes:.0f} core-min (24 h)  target >= {self.target:g}%  {mark}   due {self.due}")
+                    f"of last 10 {show(self.median10)}%  idle {total.idle_core_minutes:.0f} core-min offered (24 h)  target >= {self.target:g}%  {mark}   due {self.due}")
         stretch = f" (stretch <= {self.stretch:g}: {'met' if self.stretch_met else 'not met'})" if self.stretch is not None and self.met is not None else ""
         return (f"{self.label} {self.title}: latest {show(self.latest)}, median of last 5 {show(self.median5)}, of last 10 {show(self.median10)} min "
                 f"(n={self.n})  target <= {self.target:g}{stretch}  {mark}   due {self.due}")
@@ -242,40 +251,89 @@ def vm_intervals(runners: dict[str, Any], now: float) -> list[tuple[str, float, 
     return out
 
 
-def utilization(vms: list[tuple[str, float, float, list[tuple[float, float]]]], start: float, end: float, cores: int) -> list[HostUse]:
-    """Per host and in total: VM-minutes in a job over VM-minutes up, inside [START, END] and the working hours."""
+def offered_of(host: dict[str, Any], start: float, end: float, now: float, segments: list[tuple[float, float]]) -> tuple[float, float] | None:
+    """(offered, raw) VM-minutes of one host in [START, END] inside the working hours: from its 15-minute history points
+    (`available` open slots and all `slots`). Time without a point counts as offered at the host's slots, unless a reason is
+    logged for it: the host's supervisor is down or it could not be read now (the stretch after its newest point). None:
+    no slot count known (the host was not read), the caller keeps its VMs' up-minutes."""
+    end = min(end, now)
+    slots = host.get("slots")
+    stamped = [(parse(str(p.get("at") or "")), p) for p in host.get("history") or []]
+    points = sorted(((a, p) for a, p in stamped if a is not None), key=lambda ap: ap[0])
+    if slots is None and not points:
+        return None
+    base = float(slots if slots is not None else points[-1][1].get("slots") or 0)
+    held = bool(host.get("reasons")) and host.get("availability") == "offline"
+    offered = raw = 0.0
+    covered = start
+    for a, p in points:
+        b = a + 900
+        if b <= start or a >= end:
+            continue
+        gap = clipped(covered, max(covered, min(a, end)), segments)  # no sample before this point: no reason logged, so offered
+        offered, raw = offered + gap * base, raw + gap * base
+        m = clipped(max(a, start), min(b, end), segments)
+        offered, raw = offered + m * float(p.get("available") or 0), raw + m * float(p.get("slots") or 0)
+        covered = max(covered, min(b, end))
+    tail = clipped(covered, end, segments) if end > covered else 0.0
+    offered, raw = offered + (0.0 if held else tail * base), raw + tail * base
+    return offered, raw
+
+
+def utilization(vms: list[tuple[str, float, float, list[tuple[float, float]]]], start: float, end: float, cores: int,
+                hosts: list[dict[str, Any]] | None = None, now: float | None = None) -> list[HostUse]:
+    """Per host and in total: VM-minutes in a job over the VM-minutes the host OFFERED (and over all its slots), inside [START, END]
+    and the working hours. A host that was not read offers what its VMs were up."""
     segments = working_segments(start, end)
     per: dict[str, list[float]] = {}
     for host, a, b, jobs in vms:
         cell = per.setdefault(host, [0.0, 0.0])
         cell[0] += clipped(a, b, segments)
         cell[1] += sum(clipped(x, y, segments) for x, y in jobs)
-    rows = [HostUse(host=h, up_minutes=round(u, 1), job_minutes=round(j, 1), utilization=round(100 * j / u, 1) if u > 0 else None,
-                    idle_core_minutes=round(max(0.0, u - j) * cores, 1)) for h, (u, j) in sorted(per.items())]
-    up, job = sum(r.up_minutes for r in rows), sum(r.job_minutes for r in rows)
-    return [*rows, HostUse(host="total", up_minutes=round(up, 1), job_minutes=round(job, 1), utilization=round(100 * job / up, 1) if up > 0 else None,
+    known: dict[str, tuple[float, float]] = {}
+    for entry in hosts or []:
+        label = str(entry.get("label") or entry.get("name") or "")
+        found = offered_of(entry, start, end, now if now is not None else end, segments) if label else None
+        if found is not None:
+            known[label] = found
+            per.setdefault(label, [0.0, 0.0])
+    rows = []
+    for name, (u, j) in sorted(per.items()):
+        offered, raw = known.get(name, (u, u))
+        offered = max(offered, j)  # a job ran: the slot was offered
+        raw = max(raw, offered)
+        rows.append(HostUse(host=name, up_minutes=round(u, 1), job_minutes=round(j, 1), offered_minutes=round(offered, 1), raw_minutes=round(raw, 1),
+                            utilization=round(100 * j / offered, 1) if offered > 0 else None,
+                            utilization_raw=round(100 * j / raw, 1) if raw > 0 else None, idle_core_minutes=round(max(0.0, offered - j) * cores, 1)))
+    up, job, off, raw = (sum(getattr(r, f) for r in rows) for f in ("up_minutes", "job_minutes", "offered_minutes", "raw_minutes"))
+    return [*rows, HostUse(host="total", up_minutes=round(up, 1), job_minutes=round(job, 1), offered_minutes=round(off, 1), raw_minutes=round(raw, 1),
+                           utilization=round(100 * job / off, 1) if off > 0 else None, utilization_raw=round(100 * job / raw, 1) if raw > 0 else None,
                            idle_core_minutes=round(sum(r.idle_core_minutes for r in rows), 1))]
 
 
 def g3(runners: dict[str, Any] | None, now: float, cores: int, store: dict[str, dict[str, Any]]) -> Goal:
     """VM utilization (G3): the runners view's jobs and runners; the finished working hours are kept as hourly samples."""
-    notes = [f"working hours 07:00-23:00 Europe/Berlin only; idle core-minutes at {cores} cores per VM (setting status_vm_cores); a VM is up from its runner's creation to its last job's end"]
+    notes = [f"working hours 07:00-23:00 Europe/Berlin only; idle core-minutes at {cores} cores per VM (setting status_vm_cores); "
+             "a slot is offered while its host's runner service is up and no gate (AC, idle, memory, drain, offline) holds it, and counts as offered "
+             "where no reason is logged; raw = all slots; a VM is up from its runner's creation to its last job's end"]
     if runners is None:
-        return summarize("g3", "G3", "VM utilization (VM-minutes in a job / VM-minutes up)", G3_TARGET, None, [], [*notes, "the runners view could not be read"])
+        return summarize("g3", "G3", "VM utilization (VM-minutes in a job / VM-minutes offered)", G3_TARGET, None, [], [*notes, "the runners view could not be read"])
     vms = vm_intervals(runners, now)
+    hosts = list(runners.get("hosts") or [])
     hour = int(now // 3600) * 3600
     for k in range(1, 25):  # the last 24 finished hours: recorded once, never replaced
         start = hour - k * 3600
-        total = utilization(vms, start, start + 3600, cores)[-1]
-        if total.utilization is not None and total.up_minutes > 0:
-            store.setdefault(stamp(start), {"order": stamp(start), "up": total.up_minutes, "job": total.job_minutes, "value": total.utilization})
+        total = utilization(vms, start, start + 3600, cores, hosts, now)[-1]
+        if total.utilization is not None and total.offered_minutes > 0:
+            store.setdefault(stamp(start), {"order": stamp(start), "up": total.offered_minutes, "job": total.job_minutes,
+                                            "value": total.utilization, "raw": total.utilization_raw})
     samples = [Sample(id=f"hour {datetime.fromtimestamp(parse(k) or 0, BERLIN):%a %H:00}", start=k, end=stamp((parse(k) or 0) + 3600), minutes=e.get("up"), value=e.get("value"),
-                      complete=True, note=f"{e.get('job')} of {e.get('up')} VM-minutes in a job")
+                      complete=True, note=f"{e.get('job')} of {e.get('up')} VM-minutes in a job" + (f"; raw {e['raw']}%" if e.get("raw") is not None else ""))
                for k, e in sorted(store.items(), key=lambda kv: str(kv[1].get("order") or ""), reverse=True)]
-    day, last = utilization(vms, now - 86400, now, cores), utilization(vms, now - 3600, now, cores)
+    day, last = utilization(vms, now - 86400, now, cores, hosts, now), utilization(vms, now - 3600, now, cores, hosts, now)
     values = [s.value for s in samples if s.value is not None]
     total = day[-1]
-    goal = Goal(key="g3", label="G3", title="VM utilization (VM-minutes in a job / VM-minutes up)", unit="%", target=G3_TARGET, latest=total.utilization,
+    goal = Goal(key="g3", label="G3", title="VM utilization (VM-minutes in a job / VM-minutes offered)", unit="%", target=G3_TARGET, latest=total.utilization,
                 median5=statistics.median(values[:5]) if values else None, median10=statistics.median(values[:10]) if values else None, n=len(values[:10]),
                 met=None if total.utilization is None else total.utilization >= G3_TARGET, samples=samples[:SHOWN],
                 notes=[*notes, "latest is the last 24 h; the medians are of the finished working hours"], window_24h=day, window_1h=last)

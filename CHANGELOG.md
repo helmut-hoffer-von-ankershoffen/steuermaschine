@@ -9,6 +9,22 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm release VERSION` and `sm release resume VERSION --live` start the iOS step (`sm release ios`, internal TestFlight
+  group only) when the signed GitHub release is published, beside PyPI, compose and acceptance, instead of after
+  ACCEPTED and the Mini update. Neither waits for the other: a NOT-CLEAN build stays an alarm and never holds the
+  verdict or the Mini update. Nothing wider than the internal group is done by this step.
+- The iOS receipt's `at` is the end of the step (new fields `ended` and `delivered`: when testers got the build), not
+  its start, and G1 of `sm status --metrics` stops its clock there. A later verify-only run keeps `delivered`; receipts
+  written before this change are read as before.
+- The merge queue judges Core's main by main's current tip: green only when every required cell, Linux and the macOS
+  lane, has a completed green run there (a docs-only tip is judged by its parent). A failure on an older commit no
+  longer pins the queue, a run that skipped every cell is no evidence, and no evidence on the tip counts as red.
+- A queued PR that diverged from main stays queued with its flags: the queue runs `sm pr update N` for it, one update
+  at a time, only on a green tip with no Core PR armed, once per head and at most twice an hour; a failed update raises
+  an ALERT instead of a retry. Before, the PR fell out of the queue and waited for someone to queue it again.
+- A green queued PR that the queue does not arm raises an ALERT after 10 minutes (was 15), with the reason and the
+  command that clears it.
+
 - The release follower (`sm daemon train`) records LIVE-OK and closes the release window when its own proof succeeds,
   as `sm mini update` does. Before, the "Mini follow" stage of `sm why VERSION` ran until someone typed that command.
 - The release follower (`sm daemon train`) only proves a release live; it no longer runs `hz system update` and
@@ -76,6 +92,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The batch queue, off by default: with `queue_batch_max` 2 to 5 the queue merges up to that many ready, plain Core PRs
+  onto main in one `batch/*` PR and one CI run. A red batch of three or more is split in two halves once; a member that
+  conflicts with main goes alone. PRs with a guard authorization, expected head, review pin, override, main lane, a
+  protected path or a release branch never join. Each member's bead is stamped `merged_in: PR #N via #B`, and the
+  release notes get one entry per member. `sm queue batch` shows what it would combine now and starts nothing. `sm queue add` keeps the `--expected-head`
+  pin on a row only where a guard authorization, an override or diff guard findings are bound to that head.
 - Bare `sm` lists the commands, grouped, with this Mac's role on top (`THIS MAC  air: runner-ci; driver is mini`, from the new
   hook `sm_banner`); `sm --command-tree` is `sm self tree --json`. The dashboard that bare `sm` printed is `sm next` (`sm go` still
   works). On a Mac that is not the driver `sm next` never names a writing command: it says the driver handles it.
