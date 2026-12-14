@@ -203,7 +203,7 @@ def published_acceptance(w: probes.World, version: str, tail: dict[str, Any] | N
 # `slack checks down` and `system.credential checks down` mean the whole module's checks did not run: its health
 # provider raised (Core's doctor writes one `checks` row then). That is excused only for Core's exact keychain read
 # sentence with errSecInteractionNotAllowed (-25308) and only when the doctor itself ran in a session without a GUI
-# (an ssh login: SSH_CONNECTION in its environment and `launchctl managername` not Aqua), where the login keychain
+# (an ssh login: SSH_CONNECTION in its environment and `/bin/launchctl managername` exactly Background), where the login keychain
 # cannot be unlocked. In the GUI session -25308 means the item's access no longer admits the binary: NOT-LIVE.
 def keychain_locked(service: str) -> str:
     """Core's sentence (credential `_service._fail`) for a read of SERVICE/NAME that failed with -25308, whole."""
@@ -219,6 +219,7 @@ NOT_ABOUT_THE_RELEASE: tuple[tuple[str, str, str, str, bool], ...] = (
     ("system.runner", "claude-code login", "degraded", r"[^\n]*", False),
     ("system.doctor", "process activity", "degraded", r"[^\n]*", False),
 )
+LAUNCHCTL = "/bin/launchctl"  # the session question: by absolute path, never through PATH
 DOCTOR_WARN_SHOWN = 160  # one excused check's detail in its WARN line
 STATUSES = ("up", "degraded", "down")  # better to worse; the report's status is the worst of its checks
 
@@ -347,11 +348,13 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
         return str(ran(*argv, timeout=timeout).out)
 
     def without_gui() -> bool:
-        """The doctor runs in this ssh login (its environment has SSH_CONNECTION) and that session has no GUI."""
+        """The doctor runs in this ssh login (its environment has SSH_CONNECTION) and that session has no GUI: the
+        system's own launchctl (never one found on PATH, where the release's bin folder comes first) answers exactly
+        Background. Anything else (Aqua, LoginWindow, empty, a failure) is a session that may have a GUI."""
         if not env.get("SSH_CONNECTION"):
             return False
-        manager = commands.run(["launchctl", "managername"], timeout=READ_SECONDS, env=env)
-        return manager.rc == 0 and manager.out.strip() not in ("", "Aqua")
+        manager = commands.run([LAUNCHCTL, "managername"], timeout=READ_SECONDS, env=env)
+        return manager.rc == 0 and manager.out.strip() == "Background"
 
     def http_code(url: str) -> str:
         return command("curl", "--disable", "--silent", "--noproxy", "*", "--max-time", "8", "--output", os.devnull, "--write-out", "%{http_code}", url).strip()

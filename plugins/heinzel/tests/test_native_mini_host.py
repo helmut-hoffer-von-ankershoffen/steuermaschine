@@ -5,7 +5,7 @@ the updater's state file) run there read-only. No process starts, no network: ss
 import json
 from types import SimpleNamespace
 
-from test_native_mini import Mini, update_run
+from test_native_mini import Mini, not_in_an_ssh_login, update_run  # noqa: F401 (the autouse fixture)
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
