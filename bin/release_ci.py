@@ -21,7 +21,8 @@ $SM_STABLE/releases/vX (its own uv venv) beside the live one, migrates the user 
 for one tick (`canary`; only the follower's probe and the coordinator's bin/sm-canary run it). The next run after the tick
 swaps with the release's bin/promote_lib.sh (waits for running admission and release steps, moves state, points
 `current`) and restarts the launchd loops that run the stable `sm`, unless the canary had an exit 70 or a red probe
-(rejected) or a release driver step holds the release runner's lock (the swap waits). For 15 minutes after a swap the tool-stall
+(rejected) or a release driver step holds the release runner's lock, or a release driver or its Mini/iOS tail runs (the swap
+waits; alarm after 6 h or when it cannot tell). For 15 minutes after a swap the tool-stall
 alarm (two exit 70 within 10 minutes) rolls `current` back to `previous` by bin/rollback and rejects the release. Its own code is the clone ($SM_FOLLOW_CLONE, default ~/Code/steuermaschine-follow)
 checked out at the tag. It never goes forward to a rejected release. bin/rollback (by hand: the fallback, as bin/promote)
 switches to the previous release. Exit 0: live, canary or nothing to do; 1: refused or ALARM (the line says why); 75: wait.
@@ -362,7 +363,12 @@ trap clear_switch_pending EXIT
 wait_idle 1800 15 >/dev/null || { echo "follow: an admission or release step still runs after 30 min" >&2; exit 75; }
 "$VERIFIER_PYTHON" -I "$STABLE/bin/verify_canary.py" "$REL" "$SEAL" || { echo "follow: canary environment changed before the switch" >&2; exit 1; }
 live=""; [ -x "$STABLE/current/venv/bin/steuermaschine" ] && live="$(cd "$STABLE/current" && pwd -P)"
-migrate_state_to "$REL/venv/bin/steuermaschine" "$REL/user-config.toml" "${live:+$live/venv/bin/steuermaschine}" "${live:+$live/user-config.toml}" >&2 || exit 1
+moved="$(mktemp)" || exit 1
+migrate_state_to "$REL/venv/bin/steuermaschine" "$REL/user-config.toml" "${live:+$live/venv/bin/steuermaschine}" "${live:+$live/user-config.toml}" > "$moved" 2>&1
+code=$?; cat "$moved" >&2
+# a write command (it holds the writers' lock shared) still runs after migrate-state's wait: a wait, not a failure
+if [ "$code" != 0 ]; then grep -q "a write command still runs" "$moved" && { rm -f "$moved"; exit 75; }; rm -f "$moved"; exit 1; fi
+rm -f "$moved"
 install_launcher "$STABLE" || exit 1
 point_current "$STABLE" "$ID" || exit 1
 mkdir -p "$HOME/.local/bin" && ln -sfn "$STABLE/bin/sm" "$HOME/.local/bin/sm"
@@ -649,14 +655,53 @@ def stalled(times: list[float]) -> bool:
     return any(times[i + STALL_COUNT - 1] - times[i] <= STALL_SECONDS for i in range(len(times) - STALL_COUNT + 1))
 
 
-def release_state(home: Path) -> Path:
-    """The Heinzel project's state directory, where the release runner keeps its locks (steuermaschine.config.state_home
-    / heinzel; the plugin's state.root). SM_RELEASE_STATE overrides it."""
+HOLD_ALARM_SECONDS = 6 * 3600  # a swap held this long alarms every tick (the old Core window limit); it still never swaps
+HELD = "swap-held.json"  # STABLE/swap-held.json: {tag, since} of the hold that keeps the canary from swapping
+PS = ("ps", "-axo", "pid=,command=")
+# The release driver and its tail, as `ps` lines: `sm release drive|resume|cut|run|admit|train|patch|ios|X.Y.Z`, `sm mini
+# update`, the train's `sm daemon train --run`, the scripted release driver of the old tools. After the runner frees
+# release.lock and vX.lock, the same driver process still updates the Mini and waits for the iOS/TestFlight step
+# (release.py), holding no lock.
+DRIVER = re.compile(r"(^|[\s/])(steuermaschine|sm|sm-dev)( --format[ =][a-z]+)? "
+                    r"(release (drive|resume|cut|run|admit|train|patch|ios|[0-9]+\.[0-9]+\.[0-9]+)|mini update|daemon train --run)( |$)"
+                    r"|(^|[\s/])hz-release( |$)")
+
+
+def release_state(stable: Path) -> Path | str:
+    """The Heinzel project's state directory, where the release runner keeps its locks, as the LIVE release names it
+    (`current/venv/bin/steuermaschine --format json self config` -> home, as bin/promote reads it): the follower's own
+    launchd environment may differ from the runner's. A str: why it cannot be told (the swap waits). Only an install
+    whose `current` has no venv (no wheel release has run here) falls back to the default path. SM_RELEASE_STATE
+    overrides it (tests, an operator)."""
     if os.environ.get("SM_RELEASE_STATE"):
         return Path(os.environ["SM_RELEASE_STATE"])
-    if os.environ.get("STEUERMASCHINE_HOME"):
-        return Path(os.environ["STEUERMASCHINE_HOME"]) / "heinzel"
-    return Path(os.environ.get("XDG_STATE_HOME") or home / ".local" / "state") / "steuermaschine" / "heinzel"
+    live = stable / "current"
+    exe = live / "venv" / "bin" / "steuermaschine"
+    if not exe.exists():
+        return Path.home() / ".local" / "state" / "steuermaschine" / "heinzel"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("STEUERMASCHINE_PINNED", None)
+    if (live / "user-config.toml").is_file():
+        env["STEUERMASCHINE_USER_CONFIG"] = str(live / "user-config.toml")
+    try:
+        done = subprocess.run([str(exe), "--format", "json", "self", "config"], capture_output=True, text=True, env=env, check=False, timeout=120)
+        home = json.loads(done.stdout).get("home") if done.returncode == 0 else None
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        home = None
+    if not isinstance(home, str) or not home:
+        return f"the live release does not name its state directory ({exe} --format json self config)"
+    return Path(home)
+
+
+def driver_processes() -> list[str] | None:
+    """The running release driver and tail commands (`ps` lines, at most 3); None when the processes cannot be listed."""
+    try:
+        done = subprocess.run(PS, capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    return [line.strip() for line in done.stdout.splitlines() if DRIVER.search(line)][:3]
 
 
 PROC_LOCKS = Path("/proc/locks")  # Linux: the kernel's table of file locks
@@ -690,30 +735,62 @@ def darwin_held(fd: int) -> bool:
 
 def proc_held(inode: int) -> bool:
     """A line of /proc/locks: `1: FLOCK ADVISORY WRITE PID MAJ:MIN:INODE 0 EOF`. Only the inode is compared: a match on
-    another device makes the swap wait one tick more, never swap early."""
+    another device makes the swap wait one tick more, never swap early. On overlayfs /proc/locks names the inode of the
+    underlying file, which can differ from st_ino and read as not held: the follower runs under launchd on macOS only."""
     with PROC_LOCKS.open(encoding="ascii", errors="replace") as table:
         return any(len(f := line.split()) > 5 and f[1] == "FLOCK" and f[5].rsplit(":", 1)[-1] == str(inode) for line in table)
 
 
-def release_step(home: Path) -> str:
-    """Why the swap waits: a release driver step (`sm release VERSION`, `sm release resume`, the train's runner) holds
-    the release runner's lock: the global lock release.lock from the freeze to the tag, or the tail lock
-    release/vX.Y.Z.lock of one release's tail (steuermaschine_heinzel.native.release_lib.runner). A lock or lock
-    directory that cannot be read also waits (fails closed). "" when nothing holds the swap."""
-    state = release_state(home)
+def release_step(stable: Path) -> tuple[str, bool]:
+    """Why the swap waits, and whether that is never a normal state (alarm on the first tick). It waits while a release
+    driver step holds the release runner's lock (the global release.lock from the freeze to the tag, the tail lock
+    release/vX.Y.Z.lock of one release's tail; steuermaschine_heinzel.native.release_lib.runner), while a release driver
+    or its Mini/iOS tail runs without a lock (DRIVER), and whenever it cannot tell: a state directory the live release
+    cannot name or that does not exist, a lock or lock directory it cannot read, processes it cannot list. ("", False)
+    when nothing holds the swap. Quiet: nothing is written and switch-pending is not set."""
+    state = release_state(stable)
+    if isinstance(state, str):
+        return state, True
+    if not state.is_dir():
+        return f"the release runner's state directory {state} does not exist (cannot tell whether a release step runs)", True
     tails = state / "release"
     try:
         found = sorted(p for p in tails.iterdir() if p.name.startswith("v") and p.name.endswith(".lock"))
     except FileNotFoundError:
         found = []
     except OSError as exc:
-        return f"the release runner's lock directory {tails} cannot be read ({exc.strerror or exc})"
+        return f"the release runner's lock directory {tails} cannot be read ({exc.strerror or exc})", True
     for lock in [state / "release.lock", *found]:
         if (held := flock_held(lock)) == UNREADABLE:
-            return f"the release runner's lock {lock} cannot be read"
+            return f"the release runner's lock {lock} cannot be read", True
         if held:
-            return f"a release driver step holds {lock}"
-    return ""
+            return f"a release driver step holds {lock}", False
+    drivers = driver_processes()
+    if drivers is None:
+        return "the running processes cannot be listed (cannot tell whether a release driver runs)", True
+    if drivers:
+        return f"a release driver or its Mini/iOS tail runs: {'; '.join(drivers)}", False
+    return "", False
+
+
+def hold(stable: Path, tag: str, why: str, blind: bool, at: float) -> str:
+    """The swap of TAG waits for WHY; STABLE/swap-held.json keeps since when. Fails closed but loud: Alarm (no swap) on
+    the first tick when the follower cannot tell (BLIND), and on every tick once one hold lasted HOLD_ALARM_SECONDS."""
+    path = stable / HELD
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        since = float(meta["since"]) if meta.get("tag") == tag else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        since = None
+    if since is None or not 0 <= since <= at:
+        since = at
+        path.write_text(json.dumps({"tag": tag, "since": int(at), "at": now_stamp(at)}) + "\n", encoding="utf-8")
+    line = f"{tag} passed its canary tick; the swap waits: {why}"
+    if blind:
+        raise Alarm(f"{line}; the follower cannot tell whether a release step runs, so it does not swap (fix the cause)")
+    if at - since >= HOLD_ALARM_SECONDS:
+        raise Alarm(f"{line}; held for {int((at - since) // 3600)}h since {now_stamp(since)}: no swap (a hung release step?)")
+    return line
 
 
 def point(stable: Path, name: str, target: str | None) -> None:
@@ -785,7 +862,7 @@ def restart_loops(home: Path, run: Run) -> int:
     uid = os.getuid()
     labels = loops(home)
     for label in labels:
-        run("launchctl", "kickstart", "-k", f"gui/{uid}/{label}", check=False)
+        run("launchctl", "kickstart", f"gui/{uid}/{label}", check=False)  # no -k: a tick that runs is never killed mid-step
     return len(labels)
 
 
@@ -852,17 +929,19 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
         raise Alarm(f"{tag} REJECTED by its canary tick: {reason}; builders never left {(stable / 'current').resolve().name}; {marked}")
     if at - since < CANARY_SECONDS:
         return f"{tag} is the canary for {int(CANARY_SECONDS - (at - since))}s more; no exit 70 so far"
-    if held := release_step(home):
-        return f"{tag} passed its canary tick; the swap waits: {held}"
+    why, blind = release_step(stable)
+    if why:
+        return hold(stable, tag, why, blind, at)
     run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)
     done = subprocess.run(["bash", "-c", SWITCH], check=False,
                           env=lib_env(clone, stable, home, REL=str(rel), ID=rel.name, VERIFIER_PYTHON=sys.executable, SEAL=meta["environment"]))
     if done.returncode == 75:
-        raise Wait(f"{tag}: a write step still runs; the next run swaps")
+        raise Wait(hold(stable, tag, "a write step still runs (the switch waited for it); the next run swaps", False, at))
     if done.returncode != 0:
         raise Refused(f"the swap to {tag} failed with exit {done.returncode}; the lines above say why")
     point(stable, "canary", None)
     (stable / "canary.json").unlink(missing_ok=True)
+    (stable / HELD).unlink(missing_ok=True)
     (stable / "swapped.json").write_text(json.dumps({"tag": tag, "release": rel.name, "since": int(at), "at": now_stamp(at)}) + "\n", encoding="utf-8")
     (rel / "live-at").write_text(now_stamp(at) + "\n", encoding="utf-8")  # the stage `Mini live` of the release's timings
     return f"{tag} passed its canary tick and is live for all from the PyPI wheels; restarted {restart_loops(home, run)} loop(s)"
