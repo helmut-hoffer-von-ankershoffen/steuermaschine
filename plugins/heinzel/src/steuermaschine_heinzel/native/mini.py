@@ -196,18 +196,51 @@ def published_acceptance(w: probes.World, version: str, tail: dict[str, Any] | N
     return run
 
 
-def doctor_ok(report: dict[str, Any]) -> bool:
+# The doctor checks that are about the user's credentials and sign-ins, not about the release, and that an ssh session
+# (no GUI login, keychain locked to it) cannot read: (group, check name, status they may have, detail they must match).
+# Only these may be not up without failing the proof; each is shown as a WARN line. Everything else stays as before
+# (fail-closed): any other check down, a malformed report, or a stale daemon tick is not healthy. Keychain reads are
+# excused only for errSecInteractionNotAllowed (-25308, "no user interaction possible"), never for a missing item.
+KEYCHAIN_LOCKED = r"HeinzelError: The keychain \(.*\) could not read the credential [a-z0-9_.-]+/[a-z0-9_.-]+: KeyringError: .*\(-25308, .*"
+NOT_ABOUT_THE_RELEASE: tuple[tuple[str, str, str, str], ...] = (
+    ("system.credential", "checks", "down", KEYCHAIN_LOCKED),
+    ("slack", "checks", "down", KEYCHAIN_LOCKED),
+    ("ai.access", "ai access", "degraded", r".*"),
+    ("system.runner", "claude-code login", "degraded", r".*"),
+    ("system.doctor", "process activity", "degraded", r".*"),
+)
+DOCTOR_WARN_SHOWN = 160  # one excused check's detail in its WARN line
+
+
+def excused(group: str, check: dict[str, Any]) -> bool:
+    detail = check.get("detail")
+    return any(group == g and check.get("name") == name and check.get("status") == status
+               and isinstance(detail, str) and re.fullmatch(pattern, detail, re.DOTALL) is not None
+               for g, name, status, pattern in NOT_ABOUT_THE_RELEASE)
+
+
+def doctor_verdict(report: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Healthy, and the WARN lines of the excused checks (NOT_ABOUT_THE_RELEASE) that were not up."""
     checks = report.get("checks")
-    if not isinstance(checks, dict) or report.get("status") not in ("up", "degraded"):
-        return False
-    for group in checks.values():
-        if not isinstance(group, list) or any(
-            not isinstance(check, dict) or not isinstance(check.get("name"), str)
-            or check.get("status") not in ("up", "degraded") for check in group
-        ):
-            return False
+    if not isinstance(checks, dict) or report.get("status") not in ("up", "degraded", "down"):
+        return False, []
+    warns: list[str] = []
+    for group, items in checks.items():
+        if not isinstance(items, list):
+            return False, []
+        for check in items:
+            if not isinstance(check, dict) or not isinstance(check.get("name"), str) or check.get("status") not in ("up", "degraded", "down"):
+                return False, []
+            if check["status"] != "up" and excused(group, check):
+                detail = one_line(str(check.get("detail")), DOCTOR_WARN_SHOWN)
+                warns.append(f"doctor {group} {check['name']} {check['status']} (not about the release): {detail}")
+            elif check["status"] == "down":
+                return False, []
+    worst = [c["status"] for g in checks.values() for c in g]
+    if report["status"] == "down" and "down" not in worst:
+        return False, []  # the overall status names a fault the checks do not show
     freshness = [check["status"] for check in checks.get("system.daemon", []) if check["name"] == "last tick"]
-    return freshness == ["up"]
+    return freshness == ["up"], warns
 
 
 def fresh_tick(value: object, interval: object, now: float) -> bool:
@@ -229,7 +262,12 @@ def status_problem(status: dict[str, Any]) -> str:
     problem = status.get("problem")
     if not isinstance(problem, str):
         return ""
-    return re.sub(r"(?:/Users|/home)/[^/\s`'\"]+", "~", " ".join(problem.split()))[:PROBLEM_SHOWN]
+    return one_line(problem, PROBLEM_SHOWN)
+
+
+def one_line(text: str, limit: int) -> str:
+    """TEXT on one line, without a home path, cut at LIMIT."""
+    return re.sub(r"(?:/Users|/home)/[^/\s`'\"]+", "~", " ".join(text.split()))[:limit]
 
 
 def problem_command(problem: str, cli: str) -> str:
@@ -271,14 +309,17 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
     remote = s.get("mini_remote_url")
     out = MiniVerify(target_kind="minimum" if minimum else "latest")
     commands = cast(Commands, w.commands)
+    doctor_warnings: list[str] = []
 
-    def command(*argv: str, timeout: float = READ_SECONDS) -> str:
+    def command(*argv: str, timeout: float = READ_SECONDS, report_rc: int = 0) -> str:
+        """The output; an exit code other than 0 is Unverified, except REPORT_RC (the doctor's own "something is down",
+        exit 1, still with its full JSON report, judged check by check)."""
         res = commands.run(list(argv), timeout=timeout, env=env)
         if res.rc == 124:
             raise Unverified(f"{' '.join(argv)} timed out after {timeout:g} s")
         if res.rc == 127:
             raise Unverified(f"{' '.join(argv)} unavailable")
-        if res.rc:
+        if res.rc and res.rc != report_rc:
             raise Unverified(f"{' '.join(argv)} exited {res.rc}")
         return res.out
 
@@ -327,7 +368,8 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
                              + (f": {out.problem}" if out.problem else ""))
         local = http_code(f"http://127.0.0.1:{port}/")
         tail = http_code(str(remote)) if remote else ""
-        healthy = doctor_ok(object_data(command(cli_name, "system", "doctor", "--json", timeout=DOCTOR_SECONDS), "doctor"))
+        doctor_report = object_data(command(cli_name, "system", "doctor", "--json", timeout=DOCTOR_SECONDS, report_rc=1), "doctor")
+        healthy, doctor_warnings = doctor_verdict(doctor_report)
         out.local, out.remote, out.doctor = ("200" if local == "200" else "unverified"), ("200" if tail == "200" else "unverified"), ("healthy" if healthy else "unverified")
         if not remote:
             raise Unverified("the remote URL is not configured (setting mini_remote_url), so reachability for users is unverified")
@@ -342,7 +384,7 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
         out.live, out.version = True, cli
     except Unverified as exc:
         out.reason = str(exc)
-    out.warnings = serve.warnings(w.commands, port, out.cli, os.getpid(), env)
+    out.warnings = [*doctor_warnings, *serve.warnings(w.commands, port, out.cli, os.getpid(), env)]
     return out
 
 
@@ -420,7 +462,9 @@ def reconcile_update(w: probes.World, proof: MiniVerify) -> None:
     "that version or a newer accepted one. An unclosed receipt is answered by the release's published acceptance marker.\n"
     "The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
     "Proof: the installed version, its acceptance receipt, web and daemon owned, loaded, ready and on that version with a\n"
-    "fresh daemon tick, HTTP 200 locally and at the remote URL, and a healthy doctor.\n"
+    "fresh daemon tick, HTTP 200 locally and at the remote URL, and a healthy doctor. Doctor checks about the user's\n"
+    "credentials and sign-ins that an ssh session cannot read (a locked keychain, Claude Code not signed in, process\n"
+    "activity) do not fail it; each is a WARN line. Any other doctor check down fails it.\n"
     "With the setting mini_host (the live service runs on another Mac), the host's own sm makes the same proof there over\n"
     "ssh (setting mini_host_sm) and this command prints its report; an unreachable host is a refusal (exit 1, on stderr) and nothing is checked."))
 def mini_verify(minimum: str | None = typer.Option(None, "--minimum", metavar="X.Y.Z", help="Accept this version or a newer accepted one.")) -> MiniVerify:

@@ -409,3 +409,65 @@ def test_an_unclosed_receipt_is_answered_by_the_published_acceptance_marker(tmp_
     out = m.run("--minimum", "0.9.39")
     assert (out.exit_code == 0) is live, out
     assert ("acceptance_run=7" in out.stdout) is live
+
+
+LOCKED = ("HeinzelError: The keychain (keyring (macOS Keyring)) could not read the credential slack/{}: KeyringError: Can't get "
+          "password from keychain: (-25308, 'Unknown Error'). Unlock the keychain, or set [system.credential] backend = \"environment\".")
+
+
+def doctor_over_ssh(m):
+    """The Mini's doctor read over ssh on 2026-12-14 (heinzel-management-i515x), cut to the checks that matter: exit 1."""
+    m.doctor = {"status": "down", "checks": {
+        "ai.access": [{"name": "ai access", "status": "degraded", "detail": "claude-code: not signed in; /Users/someone/.local/bin/claude"}],
+        "slack": [{"name": "checks", "status": "down", "detail": LOCKED.format("bot-token")}],
+        "system.credential": [{"name": "checks", "status": "down", "detail": LOCKED.format("app-token")}],
+        "system.daemon": [{"name": "daemon", "status": "up"}, {"name": "last tick", "status": "up"}],
+        "system.doctor": [{"name": "installation", "status": "up"}, {"name": "release", "status": "up"},
+                          {"name": "process activity", "status": "degraded", "detail": "daemon uses 54% of one core: job hm:verdicts 25%"}],
+        "system.runner": [{"name": "claude-code login", "status": "degraded", "detail": "Claude Code isn't logged in"}]}}
+    m.commands.on(["hz", "system", "doctor"], lambda argv: Result(1 if m.doctor["status"] == "down" else 0, json.dumps(m.doctor)))
+    return m
+
+
+def test_a_keychain_the_ssh_session_cannot_read_is_a_warning_not_a_verdict(tmp_path):
+    """heinzel-management-i515x: credentials and sign-ins are the user's, not the release's; LIVE-OK with WARN lines."""
+    m = doctor_over_ssh(Mini(tmp_path))
+    out = m.run()
+    lines = out.stdout.splitlines()
+    assert out.exit_code == 0 and lines[-1] == "LIVE-OK 0.9.39" and "local=200 tail=200 doctor=healthy" in lines, out
+    warns = [line for line in lines if line.startswith("WARN  doctor ")]
+    assert [w.split(" (")[0] for w in warns] == ["WARN  doctor ai.access ai access degraded", "WARN  doctor slack checks down",
+                                                 "WARN  doctor system.credential checks down", "WARN  doctor system.doctor process activity degraded",
+                                                 "WARN  doctor system.runner claude-code login degraded"]
+    assert "someone" not in out.stdout
+
+
+def test_a_release_fault_beside_the_keychain_stays_not_live(tmp_path):
+    m = doctor_over_ssh(Mini(tmp_path))
+    m.doctor["checks"]["system.doctor"][0] = {"name": "installation", "status": "down", "detail": "installation continuity broken"}
+    assert not_live(m)[-2:] == ["local=200 tail=200 doctor=unverified", "NOT-LIVE: HTTP reachability or doctor health is unverified"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["checks"]["slack"][0].update(detail=LOCKED.format("bot-token").replace("-25308", "-25300")),  # missing item, not a locked keychain
+    lambda d: d["checks"]["system.credential"][0].update(name="vault"),  # another check of the group
+    lambda d: d["checks"]["system.runner"][0].update(status="down"),  # an excused check, but worse than it may be
+    lambda d: d["checks"].update({"google": [{"name": "checks", "status": "down", "detail": LOCKED.format("x")}]}),  # a group not listed
+    lambda d: d["checks"]["slack"][0].pop("detail"),
+    lambda d: d["checks"]["system.daemon"][1].update(status="degraded"),  # a stale tick
+    lambda d: d.update(status="broken"),
+])
+def test_only_the_listed_checks_are_excused(tmp_path, change):
+    m = doctor_over_ssh(Mini(tmp_path))
+    change(m.doctor)
+    assert not_live(m)[-1] == "NOT-LIVE: HTTP reachability or doctor health is unverified"
+
+
+def test_the_doctor_exit_is_judged_by_its_report(tmp_path):
+    m = doctor_over_ssh(Mini(tmp_path))
+    m.commands.on(["hz", "system", "doctor"], Result(1, "Traceback"))
+    assert not_live(m)[-1] == "NOT-LIVE: doctor returned malformed JSON"
+    m.commands.on(["hz", "system", "doctor"], Result(2, json.dumps(m.doctor)))
+    assert not_live(m)[-1] == "NOT-LIVE: hz system doctor --json exited 2"
+    m.commands.on(["hz", "system", "doctor"], Result(0, json.dumps({**m.doctor, "checks": {"system.daemon": [{"name": "last tick", "status": "up"}]}})))
+    assert not_live(m)[-2] == "local=200 tail=200 doctor=unverified"  # down overall with no check down: not believed
