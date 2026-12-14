@@ -20,6 +20,13 @@ TICK = "2027-01-15T07:58:00+00:00"  # two minutes before NOW
 REMOTE = "https://mini.example.ts.net/"
 
 
+@pytest.fixture(autouse=True)
+def not_in_an_ssh_login(monkeypatch):
+    """No test inherits the ssh login of the machine that runs it (a CI runner started over ssh has SSH_CONNECTION):
+    `sm mini verify` asks for the session only there. Tests of the ssh path set it themselves."""
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+
+
 class Mini:
     """The scripted Mini: change an attribute to break one piece of evidence."""
 
@@ -421,7 +428,7 @@ STATUS_LINE = "local=200 tail=200 doctor=unverified"
 def doctor_over_ssh(m, monkeypatch, manager="Background"):
     """The Mini's doctor read over ssh on 2026-12-14 (heinzel-management-i515x), cut to the checks that matter: exit 1."""
     monkeypatch.setenv("SSH_CONNECTION", "100.64.0.1 50000 100.64.0.2 22")
-    m.commands.on(["launchctl", "managername"], Result(0, f"{manager}\n"))
+    m.commands.on([mini.LAUNCHCTL, "managername"], Result(0, f"{manager}\n"))
     m.doctor = {"status": "down", "checks": {
         "ai.access": [{"name": "ai access", "status": "degraded", "detail": "claude-code: not signed in; /Users/someone/.local/bin/claude"}],
         "slack": [{"name": "checks", "status": "down", "detail": LOCKED.format("bot-token")}],
@@ -450,19 +457,45 @@ def test_a_keychain_an_ssh_session_cannot_read_is_a_warning_not_a_verdict(tmp_pa
     assert warns == ["WARN  doctor ai.access ai access degraded", "WARN  doctor slack: none of its checks ran",
                      "WARN  doctor system.credential: none of its checks ran", "WARN  doctor system.doctor process activity degraded",
                      "WARN  doctor system.runner claude-code login degraded"]
-    assert "someone" not in out.stdout and ["launchctl", "managername"] in m.commands.calls
+    assert "someone" not in out.stdout and ["/bin/launchctl", "managername"] in m.commands.calls
 
 
-@pytest.mark.parametrize("session", ["gui", "no-ssh", "launchctl-fails"])
+@pytest.mark.parametrize("session", ["gui", "login-window", "system", "other-text", "no-ssh", "empty-ssh", "launchctl-fails",
+                                     "launchctl-timeout", "launchctl-empty"])
 def test_the_keychain_excuse_needs_an_ssh_session_without_a_gui(tmp_path, monkeypatch, session):
-    """In the GUI session -25308 means the item no longer admits the binary (a release fault): NOT-LIVE."""
-    m = doctor_over_ssh(Mini(tmp_path), monkeypatch, manager="Aqua" if session == "gui" else "Background")
+    """In the GUI session -25308 means the item no longer admits the binary (a release fault): NOT-LIVE. Only an ssh
+    login whose system launchctl answers exactly Background excuses it; every other answer fails closed."""
+    manager = {"gui": "Aqua", "login-window": "LoginWindow", "system": "System", "other-text": "Background\nAqua"}.get(session, "Background")
+    m = doctor_over_ssh(Mini(tmp_path), monkeypatch, manager=manager)
     if session == "no-ssh":
         monkeypatch.delenv("SSH_CONNECTION")
+    if session == "empty-ssh":
+        monkeypatch.setenv("SSH_CONNECTION", "")
     if session == "launchctl-fails":
-        m.commands.on(["launchctl", "managername"], Result(1, ""))
+        m.commands.on([mini.LAUNCHCTL, "managername"], Result(1, ""))
+    if session == "launchctl-timeout":
+        m.commands.on([mini.LAUNCHCTL, "managername"], Result(124, "Background\n"))
+    if session == "launchctl-empty":
+        m.commands.on([mini.LAUNCHCTL, "managername"], Result(0, ""))
     lines = doctor_unverified(m)
     assert not [line for line in lines if "none of its checks ran" in line]
+    probes = [a for a in m.commands.calls if a[1:] == ["managername"]]
+    # the system's launchctl by absolute path, never one on PATH (the release's bin folder comes first there)
+    assert probes == ([] if session in ("no-ssh", "empty-ssh") else [["/bin/launchctl", "managername"]])
+
+
+def test_the_session_is_asked_only_in_a_local_ssh_login(tmp_path, monkeypatch):
+    """Without SSH_CONNECTION (a plain local run, as on any CI runner) launchctl is never asked; with mini_host set the
+    host's own sm decides there, so this machine asks nothing even inside an ssh login."""
+    m = Mini(tmp_path)
+    assert m.run().exit_code == 0
+    assert not [a for a in m.commands.calls if "launchctl" in a[0]]
+    monkeypatch.setenv("SSH_CONNECTION", "100.64.0.1 50000 100.64.0.2 22")
+    here = Mini(tmp_path / "here")
+    here.rt.settings.update({"mini_host": "live.example"})
+    here.commands.on(["ssh"], lambda argv: Result(0, "", "") if argv[-1] == "true" else Result(255, "", "Connection reset by peer"))
+    assert here.run().exit_code == 1
+    assert {a[0] for a in here.commands.calls} == {"ssh"}
 
 
 def test_a_release_fault_beside_the_keychain_stays_not_live(tmp_path, monkeypatch):
@@ -516,6 +549,7 @@ def test_the_doctor_exit_and_its_report_must_agree(tmp_path, monkeypatch):
     healthy.commands.on(["hz", "system", "doctor"], Result(0, json.dumps({**healthy.doctor, "status": "degraded"})))
     assert healthy.run().exit_code == 0  # degraded is the worst check: agrees
     healthy.commands.on(["hz", "system", "doctor"], Result(0, json.dumps({**healthy.doctor, "status": "up"})))
+    doctor_unverified(healthy)  # status up beside a degraded check: contradicts its checks
     m.doctor["status"] = "up"  # status up with excused downs: contradicts its checks
     m.commands.on(["hz", "system", "doctor"], Result(0, json.dumps(m.doctor)))
     doctor_unverified(m)
