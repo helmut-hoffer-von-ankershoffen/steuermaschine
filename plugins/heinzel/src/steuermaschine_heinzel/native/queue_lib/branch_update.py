@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
@@ -129,11 +128,12 @@ def log_of(q: Any, item: dict[str, Any]) -> str:
 
 def spawn(argv: list[str], log: str) -> int:
     """Start ARGV detached (its own session, output to LOG); its pid. Tests replace this."""
+    from pathlib import Path
+
+    from steuermaschine import background
     from steuermaschine.config import child_environment
 
-    with open(log, "ab") as out:  # the child keeps its own copy of the descriptor
-        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                start_new_session=True, env=child_environment()).pid
+    return background.spawn_detached(argv, child_environment(), "", Path(log))
 
 
 def keep(q: Any, item: dict[str, Any], reason: str, *, info: dict[str, Any] | None = None,
