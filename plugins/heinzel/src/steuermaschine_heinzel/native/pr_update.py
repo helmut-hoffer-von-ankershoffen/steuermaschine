@@ -109,7 +109,8 @@ def find_worktree(rt: Any, clone: Path, branch: str, number: int) -> Path:
     return target
 
 
-def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, push: bool, requeue_after: bool = True) -> PrUpdated:
+def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, push: bool, requeue_after: bool = True,
+           expected_head: str = "") -> PrUpdated:
     run = rt.providers.commands.run
     info = hzlib.ghj("pr", "view", str(number), "-R", repo, "--json", "state,headRefName,headRefOid,isCrossRepository", default=None)
     if not isinstance(info, dict) or not info.get("state"):
@@ -121,6 +122,9 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     branch, head = str(info.get("headRefName") or ""), str(info.get("headRefOid") or "")
     if not branch or not SHA.fullmatch(head):
         raise Refuse(f"{repo}#{number}: its branch or head cannot be read", "sm why " + str(number), code=1)
+    if expected_head and head != expected_head:  # the queue's pin: a commit pushed since is never merged over unread
+        raise Refuse(f"{repo}#{number} is at {head[:8]}, not the expected head {expected_head[:8]}: nothing was merged or pushed",
+                     "sm why " + str(number), code=1)
     where = Path(worktree).expanduser() if worktree else find_worktree(rt, main_clone(rt, word), branch, number)
     out = PrUpdated(repo=repo, number=number, branch=branch, worktree=str(where), before=head)
 
@@ -274,6 +278,7 @@ def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pu
               repo: str | None = typer.Option(None, "--repo", metavar="REPO", help="The repository: core, plugins, acme, sf, sm or OWNER/NAME (default: Core)."),
               worktree: str | None = typer.Option(None, "--worktree", metavar="PATH", help="The worktree with the PR's branch checked out; default: found or added beside the main clone."),
               no_push: bool = typer.Option(False, "--no-push", help="Only make the local merge commit; push it yourself."),
-              no_requeue: bool = typer.Option(False, "--no-requeue", help="Leave a queued PR's entry at the old head (the loop then reports the moved head).")) -> PrUpdated:
+              no_requeue: bool = typer.Option(False, "--no-requeue", help="Leave a queued PR's entry at the old head (the loop then reports the moved head)."),
+              expected_head: str = typer.Option("", "--expected-head", metavar="SHA", help="Refuse unless the PR's head is exactly this commit (the queue passes its pin).")) -> PrUpdated:
     full, word = resolve_repo(repo)
-    return update(runtime(), full, word, number, worktree, not no_push, not no_requeue)
+    return update(runtime(), full, word, number, worktree, not no_push, not no_requeue, expected_head.strip())
