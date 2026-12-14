@@ -700,8 +700,14 @@ compose and acceptance (the driver starts the TestFlight step beside them). It m
 
 
 def at_published(version: str) -> None:
-    if AT_PUBLISHED is not None:
-        AT_PUBLISHED(version)
+    """Call the hook while the verdict is open, or for an accepted release (a resume: the step only verifies its build).
+    Never for a release already found NOT ACCEPTED, absorbed or rejected: a resume must not upload its first build."""
+    if AT_PUBLISHED is None:
+        return
+    receipt = state()
+    if receipt.get("finished") and receipt.get("accepted") is not True:
+        return
+    AT_PUBLISHED(version)
 
 
 def release_producer_ready(tag: str) -> bool:

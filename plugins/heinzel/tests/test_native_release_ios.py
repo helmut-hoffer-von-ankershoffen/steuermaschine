@@ -944,3 +944,9 @@ def test_the_stage_at_publish_runs_beside_its_caller_and_never_raises(monkeypatc
     broken = release_ios.Stage()
     broken.start("0.9.91")
     assert not broken.started and broken.lines() == ["ios: not started at publish (RuntimeError: no settings)"]
+    # Whatever `stage` lets through (it catches every Exception) ends as a NOT-CLEAN line, never as a lost thread.
+    monkeypatch.setattr(release_ios, "world", lambda: object())
+    monkeypatch.setattr(release_ios, "stage", lambda w, version: (_ for _ in ()).throw(SystemExit(3)))
+    died = release_ios.Stage()
+    died.start("0.9.91")
+    assert died.lines() == ["IOS NOT-CLEAN 0.9.91: the TestFlight step died (SystemExit: 3); sm release ios 0.9.91"]

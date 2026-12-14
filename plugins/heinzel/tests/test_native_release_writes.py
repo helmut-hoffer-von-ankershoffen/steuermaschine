@@ -660,7 +660,69 @@ def test_the_runner_calls_the_publish_hook_right_after_the_release_is_published_
     # Both release paths: straight after the publish step, before the hosted tail is followed or PyPI is dispatched.
     assert source.count(published) == 2 == source.count(published + "    at_published(version)\n    if hosted_tail_owns(tag):")
     seen: list[str] = []
+    receipt: dict = {}
+    module.state = lambda: receipt
     module.at_published("0.9.41")  # no hook set: nothing happens
     module.AT_PUBLISHED = seen.append
-    module.at_published("0.9.41")
-    assert seen == ["0.9.41"]
+    module.at_published("0.9.41")  # the verdict is open: the build starts beside the tail
+    receipt.update(version="0.9.41", finished=True, accepted=True)
+    module.at_published("0.9.41")  # a resume of an accepted release: the step runs again and only verifies its build
+    assert seen == ["0.9.41", "0.9.41"]
+    # A resume of a release already NOT ACCEPTED (or absorbed) must never upload its first build.
+    for verdict in ({"accepted": False}, {"accepted": False, "absorbed_by": "0.9.42"}, {"accepted": None}):
+        receipt.update(finished=True, **verdict)
+        module.at_published("0.9.41")
+    assert seen == ["0.9.41", "0.9.41"]
+
+
+def test_patch_starts_the_ios_stage_at_publish_and_an_error_while_it_runs_is_said_not_silent(tmp_path, monkeypatch):
+    import threading
+
+    from steuermaschine_heinzel.native import release_ios
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    began, go, built = threading.Event(), threading.Event(), []
+
+    def testflight(w, version):
+        began.set()
+        assert go.wait(10)
+        built.append(version)
+        return [f"IOS-OK {version} build 7"]
+
+    def tail(module, argv, **kwargs):
+        assert argv[0] == "patch"
+        module.at_published("0.9.42")  # the runner resolved `patch` to the version it publishes
+        assert began.wait(10)
+        go.set()
+        return 1, ["release v0.9.42"], ["STOPPED: acceptance: timed out"]
+    monkeypatch.setattr(release_ios, "stage", testflight)
+    monkeypatch.setattr(area, "receipt_of", lambda module, version: ("tail", {"version": version}))
+    monkeypatch.setattr(area, "run", tail)
+    token = area.IOS_AT_PUBLISH.set(True)  # as `sm release patch` (the driver) sets it
+    try:
+        out = invoke(rt, ["release", "resume", "patch"])
+        assert out.exit_code == 1 and out.stdout.splitlines() == ["STOPPED: acceptance: timed out", "IOS-OK 0.9.42 build 7"] and built == ["0.9.42"]
+        # The tail raises while the build still runs: the error stands, and one line says what the process now waits for.
+        began.clear()
+        go.clear()
+        said: list[str] = []
+        tell = area.tell_ios_runs
+
+        def telling(testflight):
+            said.append(testflight.still_running())
+            tell(testflight)  # the real one: saying it never replaces the error
+            go.set()
+
+        def broken(module, argv, **kwargs):
+            module.at_published("0.9.42")
+            assert began.wait(10)
+            raise RuntimeError("GitHub answered nonsense")
+        monkeypatch.setattr(area, "tell_ios_runs", telling)
+        monkeypatch.setattr(area, "run", broken)
+        with pytest.raises(RuntimeError, match="GitHub answered nonsense"):
+            invoke(rt, ["release", "resume", "patch"])
+        assert said == ["ios: the TestFlight step of v0.9.42 is still running and this command waits for it; "
+                        "its receipt ios/v0.9.42.json holds the result (sm release status)"]
+    finally:
+        go.set()
+        area.IOS_AT_PUBLISH.reset(token)

@@ -185,6 +185,14 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
                       lines=lines + [line for line in errors if not line.startswith("STOPPED: ")])
 
 
+def tell_ios_runs(testflight: release_ios.Stage) -> None:
+    """The release call ends with an error while the TestFlight step it started still runs: say so, and never let
+    saying it replace the error."""
+    with contextlib.suppress(Exception):
+        if line := testflight.still_running():
+            runtime().say(line)
+
+
 @native("release resume", writes=True, replaces=("hz-release",), help=H(
     "Take one core release through its steps; every step is checked first, so the same command continues where it stopped.",
     "Use when a release is due, stopped or paused; the release train calls it for every cut.",
@@ -293,8 +301,8 @@ def release_resume(
     exact = publishing and bool(EXACT.fullmatch(version))
     opened = False
     testflight = release_ios.Stage()
-    if exact and (live or IOS_AT_PUBLISH.get()):  # the internal TestFlight build starts at publish, beside the tail
-        module.AT_PUBLISHED = testflight.start
+    if publishing and (live or IOS_AT_PUBLISH.get()):  # the internal TestFlight build starts at publish, beside the tail;
+        module.AT_PUBLISHED = testflight.start  # the hook gets the resolved version, so `patch` starts it too
 
     def protect_release_window() -> None:
         nonlocal opened
@@ -307,9 +315,11 @@ def release_resume(
         with cut:
             code, lines, errors = run(module, argv, before_actions=protect_release_window)
     except Busy:
+        tell_ios_runs(testflight)
         raise Refuse(f"`sm release cut {version}` is advancing and holds its lock: nothing was {'withdrawn' if action == 'withdraw' else 'changed'}. Run the same command again when it has stopped",
                      f"sm release resume {version} --{action} --reason ...", code=WAITING) from None
     except BaseException:  # a refused combination ran nothing: it leaves no window behind
+        tell_ios_runs(testflight)
         if opened:
             release_stages.close_window(version)
         raise

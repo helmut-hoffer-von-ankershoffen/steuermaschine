@@ -113,5 +113,6 @@ release_drive = native("release drive", writes=True, help=H(
     "VERSION must be X.Y.Z or `patch`, and the release in flight, the latest release or the next patch or minor after it;\n"
     "anything else refuses with exit 2 before anything runs. Every option of `sm release resume` works here.\n"
     "At publish it starts the iOS stage for that version, internal TestFlight group only (NOT-CLEAN is an alarm, never an\n"
-    "un-publish; it never holds acceptance or the Mini update). Exit 75: a fact is\n"
+    "un-publish; it never holds acceptance or the Mini update; not for a release already NOT ACCEPTED). The command\n"
+    "ends only when that step has ended, also after a stop (its line says so). Exit 75: a fact is\n"
     "not true yet (the wheel asset or PyPI), run the same command again. Every exit 1 or 70 writes its own gap note."))(mirrored(release_drive))

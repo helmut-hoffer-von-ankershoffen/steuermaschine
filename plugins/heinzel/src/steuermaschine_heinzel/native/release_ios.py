@@ -107,6 +107,7 @@ class Stage:
     def __init__(self) -> None:
         self.thread: threading.Thread | None = None
         self.found: list[str] = []
+        self.version = ""
 
     @property
     def started(self) -> bool:
@@ -122,7 +123,12 @@ class Stage:
             return
 
         def work() -> None:
-            self.found = context.run(stage, w, version)
+            try:
+                self.found = context.run(stage, w, version)
+            except BaseException as exc:  # `stage` catches every Exception: this is the rest, said and never lost
+                self.found = [f"IOS NOT-CLEAN {version}: the TestFlight step died ({type(exc).__name__}: {str(exc)[:200]}); sm release ios {version}"]
+
+        self.version = version
 
         self.thread = threading.Thread(target=work, name=f"release-ios-{version}")
         self.thread.start()
@@ -131,3 +137,11 @@ class Stage:
         if self.thread is not None:
             self.thread.join()
         return self.found
+
+    def still_running(self) -> str:
+        """For a caller that stops with an error while the step runs: the line to say, so that the wait at the end of
+        the process (the thread is not a daemon: an upload is never cut off) is not silent. Empty when nothing runs."""
+        if self.thread is None or not self.thread.is_alive():
+            return ""
+        return (f"ios: the TestFlight step of v{self.version} is still running and this command waits for it; "
+                f"its receipt ios/v{self.version}.json holds the result (sm release status)")
