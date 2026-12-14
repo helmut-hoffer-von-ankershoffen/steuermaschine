@@ -902,8 +902,7 @@ def test_the_swap_waits_on_a_lock_it_cannot_read(follower, monkeypatch, tmp_path
     api_get = to_canary(follower, [])
     before = os.readlink(stable / "current")
     try:
-        if not unreadable(target):
-            pytest.skip("root reads every file")
+        assert unreadable(target), "run as a user without root: chmod 000 must hide the lock"
         held = rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
     finally:
         target.chmod(0o700)
