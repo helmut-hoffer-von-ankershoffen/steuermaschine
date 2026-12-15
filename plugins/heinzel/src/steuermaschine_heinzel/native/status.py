@@ -289,15 +289,8 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
 
 
 def this_mac() -> list[rc.Mac]:
-    """This Mac's Core version as its follower recorded it (read only); the update channel is not reported to sm yet."""
-    from .release_ci import FOLLOW_KEY, FOLLOW_KIND
-
     found = driver.this_host()
-    state = runtime().providers.store.load(FOLLOW_KIND, FOLLOW_KEY) or {}
-    if not state.get("version"):
-        return []
-    return [rc.Mac(host=found.name if found else "this Mac", version=str(state["version"]), live=bool(state.get("live")),
-                   source="this Mac's follower record; hz does not report its update channel to sm yet, the other Macs are not read")]
+    return rc.this_mac(runtime().providers.store, found.name if found else "")
 
 
 def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: float, testflight: Any, problems: list[str]) -> rc.RcView | None:

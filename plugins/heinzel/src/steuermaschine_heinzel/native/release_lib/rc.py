@@ -39,6 +39,7 @@ RELEASE_BRANCHES, TAGS = "refs/heads/release/*", "refs/tags/v*"
 PACKAGE = "heinzel"
 G1_TARGET, G1_STRETCH = 30.0, 20.0
 REQUEST_KIND, REQUEST_KEY = "release.rc", "requests"
+FOLLOW_KIND, FOLLOW_KEY = "release.follow", "core"  # the store record of what this Mac's follower proved live (`release_ci.follow`)
 REQUESTS_KEPT = 20
 REQUEST_WINDOW = 3 * 3600  # a request counts for an RC created at most this long after it
 
@@ -221,7 +222,7 @@ class RcPlan(Model):
                f"  version    {self.version or '?'} (next stable, N from the tags)",
                f"  base       {self.base_rule}",
                f"  publishes  {'; '.join(self.publishes)}",
-               "READINESS (read only; sm changes no setting)",
+               "READINESS (read only; no setting is changed here)",
                *[f"  {c.line()}" for c in self.checks]]
         return out + self.lines
 
@@ -321,6 +322,15 @@ class RcView(Model):
         out += [f"     {c.line()}" for c in self.checks]
         out += [f"     Mac {m.host}: {m.version or '?'}{' live' if m.live else ''}, channel {m.channel} ({m.source})" for m in self.macs]
         return out + [f"UNKNOWN  {u}" for u in self.unknown]
+
+
+def this_mac(store: Any, host: str) -> list[Mac]:
+    """This Mac's Core version as its follower recorded it (read only); hz does not report its update channel to sm yet."""
+    state = store.load(FOLLOW_KIND, FOLLOW_KEY) or {}
+    if not state.get("version"):
+        return []
+    return [Mac(host=host or "this Mac", version=str(state["version"]), live=bool(state.get("live")),
+                source="this Mac's follower record; hz does not report its update channel to sm yet, the other Macs are not read")]
 
 
 def _asset(assets: list[dict[str, Any]], name: str) -> dict[str, Any] | None:

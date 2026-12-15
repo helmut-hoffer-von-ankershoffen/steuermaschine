@@ -96,19 +96,21 @@ def checkout_repo() -> str | None:
 
 def release_candidate(version: str) -> rc.RcView:
     """`sm why X.Y.ZrcN`: that RC's stages and G1 (read only); not published: Core's readiness for it."""
+    from . import driver
     from .release_ci import client
     from .release_lib import ios
     from .release_lib.binding import core_repo
-    from .status import this_mac
     from .status_lib import goals
 
     w, repo = world(), core_repo()
+    host = driver.this_host()
+    macs = rc.this_mac(runtime().providers.store, host.name if host else "")
     requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
     found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests)
     if found is None:
         checks, _ = rc.readiness(client(), repo)
-        return rc.RcView(checks=checks, macs=this_mac(), unknown=[f"v{version} is not published: {why}"])
-    return rc.RcView(newest=found, macs=this_mac())
+        return rc.RcView(checks=checks, macs=macs, unknown=[f"v{version} is not published: {why}"])
+    return rc.RcView(newest=found, macs=macs)
 
 
 def pull_request(number: int, url: str = "") -> PullRequestWhy:

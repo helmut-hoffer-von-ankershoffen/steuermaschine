@@ -107,7 +107,7 @@ def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_noth
     assert found.lines[-1].startswith("NOT-READY: Core's cut job is not built") and "RELEASE_CHANNELS" in found.lines[-1]
     assert not any("workflow" in line and "run" in line.split() for line in gh.lines()) and gh.writes() == []
     text = invoke(rt, ["release", "rc"]).stdout
-    assert text.startswith("RC PLAN") and "MISSING  variable RELEASE_CHANNELS: unset -> owner setting" in text and "sm changes no setting" in text
+    assert text.startswith("RC PLAN") and "MISSING  variable RELEASE_CHANNELS: unset -> owner setting" in text and "no setting is changed here" in text
 
 
 def test_an_unreadable_setting_is_unknown_and_does_not_block_but_core_missing_does(rt, gh):
@@ -284,3 +284,13 @@ def test_readiness_edges_unreadable_ruleset_bad_workflow_bytes_variable_errors_a
     gh.on(f"repos/{REPO}/compare/{SHA}...main", 502)
     sha, on_main, why = rc.resolve(client(gh), REPO, "main")
     assert (sha, on_main) == (SHA, False) and why
+
+
+def test_this_mac_is_the_follower_record_and_the_channel_stays_unknown():
+    from steuermaschine.testing import fake_providers
+
+    store = fake_providers().store
+    assert rc.this_mac(store, "mini") == []
+    store.save(rc.FOLLOW_KIND, rc.FOLLOW_KEY, {"version": "0.9.97", "live": True})
+    (mac,) = rc.this_mac(store, "")
+    assert (mac.host, mac.version, mac.live, mac.channel) == ("this Mac", "0.9.97", True, "unknown") and "not read" in mac.source

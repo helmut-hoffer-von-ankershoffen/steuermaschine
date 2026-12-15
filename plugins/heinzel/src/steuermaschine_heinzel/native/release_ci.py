@@ -30,6 +30,7 @@ from steuermaschine.native import call, native, runtime
 from .. import state as statedir
 from . import mini
 from .go import world
+from .release_lib import rc
 from .release_lib.binding import core_repo
 from .release_lib.ios_acceptance import accepted_latest
 
@@ -236,7 +237,7 @@ class Follow(Model):
         return self.exit
 
 
-FOLLOW_KIND, FOLLOW_KEY = "release.follow", "core"  # the store record of what the Mini followed
+FOLLOW_KIND, FOLLOW_KEY = rc.FOLLOW_KIND, rc.FOLLOW_KEY  # the store record of what the Mini followed
 
 
 IOS_FILE = "ios-upload.json"
