@@ -186,8 +186,9 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
 
 
 def tell_ios_runs(testflight: release_ios.Stage) -> None:
-    """The release call ends with an error while the TestFlight step it started still runs: say so, and never let
-    saying it replace the error."""
+    """The release call ends with an error while the TestFlight step it started still runs: a step still waiting for
+    the publish stops; say so, and never let saying it replace the error."""
+    testflight.release_ended()
     with contextlib.suppress(Exception):
         if line := testflight.still_running():
             runtime().say(line)
@@ -203,8 +204,9 @@ def tell_ios_runs(testflight: release_ios.Stage) -> None:
     "published, PyPI, compose, acceptance, verdict. Exit 0: ACCEPTED. Exit 1: stopped (the line says why) or NOT ACCEPTED.\n"
     "VERSION is X.Y.Z, `patch` (the unfinished release, else the next patch) or `migrate-legacy`.\n"
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
-    "It also starts `sm release ios VERSION` when the signed release is published, beside PyPI, compose and acceptance\n"
-    "(internal TestFlight group only): a TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish, and it\n"
+    "It also starts `sm release ios VERSION` when the tag exists (archive and upload of the tag's commit while the Mac\n"
+    "release is signed); the build is confirmed (internal TestFlight group only) once the signed release is published and\n"
+    "the tag still names that commit. A TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish, and it\n"
     "never holds the verdict or the Mini update.\n"
     "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut,\n"
     "--withdraw, --replace-tag.\n"
@@ -301,8 +303,9 @@ def release_resume(
     exact = publishing and bool(EXACT.fullmatch(version))
     opened = False
     testflight = release_ios.Stage()
-    if publishing and (live or IOS_AT_PUBLISH.get()):  # the internal TestFlight build starts at publish, beside the tail;
-        module.AT_PUBLISHED = testflight.start  # the hook gets the resolved version, so `patch` starts it too
+    if publishing and (live or IOS_AT_PUBLISH.get()):  # the internal TestFlight build starts at the tag, beside signing;
+        module.AT_TAGGED = testflight.start  # the hooks get the resolved version, so `patch` starts it too
+        module.AT_PUBLISHED = testflight.at_published  # confirming the build waits for the published release
 
     def protect_release_window() -> None:
         nonlocal opened

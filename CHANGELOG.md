@@ -9,6 +9,20 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- The iOS step of `sm release VERSION` / `sm release resume VERSION --live` starts when the release tag exists on its
+  merge commit, not at the publish (about 9 minutes earlier): it archives and uploads the tag's commit while the Mac
+  release is signed, then waits; processing, the internal group and What to Test are confirmed only once the signed
+  release is published and origin's tag still peels to the archived commit. A release this call does not publish, or a
+  tag moved or deleted meanwhile, leaves the build NOT-CLEAN (a later `sm release ios` resumes or supersedes it as
+  before). The step marks no release. The internal group takes builds by itself (only the owner's devices; owner
+  decision 2026-12-15): until the publish confirms it, the receipt, `sm release status` and `sm why` say "build N of an
+  unpublished tag, internal group only". While waiting the step reads App Store Connect only (the listing time and
+  the ASC ID). `--replace-tag` treats such an unconfirmed build of the old tag as no release surface: it records it
+  under `tag_replacement.original.ios_unconfirmed` and marks the receipt NOT-CLEAN, superseded (the receipt is kept
+  under `ios/history/`, the submission ledger untouched). New setting `ios_publish_wait_minutes` (45, from the tag);
+  the stuck alarm counts each part (build, wait, confirm) on its own. A failing TestFlight hook never stops a release.
+- The iOS receipt records `phases` (lock, checkout, archive, upload, wait for publish, ASC listing, processing VALID,
+  internal group, What to Test) and `sm why VERSION` shows one `ios` row per phase under the iOS row.
 - `sm release VERSION` and `sm release resume VERSION --live` start the iOS step (`sm release ios`, internal TestFlight
   group only) when the signed GitHub release is published, beside PyPI, compose and acceptance, instead of after
   ACCEPTED and the Mini update. Neither waits for the other: a NOT-CLEAN build stays an alarm and never holds the
