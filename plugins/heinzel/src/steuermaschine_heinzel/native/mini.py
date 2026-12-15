@@ -29,8 +29,9 @@ from steuermaschine.protocols import Commands
 from . import release_stages, updater_hold
 from .go import world
 from .go_lib import probes
+from .mini_lib import gui, serve
 from .mini_lib import host as mini_host
-from .mini_lib import serve
+from .mini_lib import marker as stale
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 PLUGINS_SHOWN = ("heinzel-google", "heinzel-github", "heinzel-slack")
@@ -51,6 +52,12 @@ class MiniSettings(BaseModel):
     mini_host_sm: str = Field("sm", description="The sm command on mini_host, found on that host's PATH with its ~/.local/bin and "
                                                 "/opt/homebrew/bin first; a path starting with `~/` is in that host's home.")
     mini_update_wait_seconds: int = Field(180, description="How long `sm mini update` waits after the restart for the served version to equal the installed one.")
+    mini_state_dir: Path | None = Field(None, description="The product's state folder (it holds daemon/mutation-pending.json). Unset: the folder above "
+                                                          "mini_update_state's; both unset: `sm mini update` never looks at a stale marker.")
+    mini_web_job: str = Field("io.github.helmut-hoffer-von-ankershoffen.heinzel.web",
+                              description="The launchd label of the supervised web server; the only job `sm mini update` restarts to clear a stale marker it owns.")
+    mini_stale_marker_minutes: int = Field(30, description="How old a mutation marker of the web server must be before `sm mini update` counts it as stale.")
+    mini_marker_wait_seconds: int = Field(120, description="How long `sm mini update` waits after that restart for the product's recovery to archive the marker.")
 
 
 class Unverified(Exception):
@@ -347,15 +354,6 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
     def command(*argv: str, timeout: float = READ_SECONDS) -> str:
         return str(ran(*argv, timeout=timeout).out)
 
-    def without_gui() -> bool:
-        """The doctor runs in this ssh login (its environment has SSH_CONNECTION) and that session has no GUI: the
-        system's own launchctl (never one found on PATH, where the release's bin folder comes first) answers exactly
-        Background. Anything else (Aqua, LoginWindow, empty, a failure) is a session that may have a GUI."""
-        if not env.get("SSH_CONNECTION"):
-            return False
-        manager = commands.run([LAUNCHCTL, "managername"], timeout=READ_SECONDS, env=env)
-        return manager.rc == 0 and manager.out.strip() == "Background"
-
     def http_code(url: str) -> str:
         return command("curl", "--disable", "--silent", "--noproxy", "*", "--max-time", "8", "--output", os.devnull, "--write-out", "%{http_code}", url).strip()
 
@@ -402,7 +400,7 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
         local = http_code(f"http://127.0.0.1:{port}/")
         tail = http_code(str(remote)) if remote else ""
         doctor = ran(cli_name, "system", "doctor", "--json", timeout=DOCTOR_SECONDS, report_rc=1)
-        healthy, doctor_warnings = doctor_verdict(object_data(doctor.out, "doctor"), doctor.rc, without_gui())
+        healthy, doctor_warnings = doctor_verdict(object_data(doctor.out, "doctor"), doctor.rc, no_gui_session(commands, env))
         out.local, out.remote, out.doctor = ("200" if local == "200" else "unverified"), ("200" if tail == "200" else "unverified"), ("healthy" if healthy else "unverified")
         if not remote:
             raise Unverified("the remote URL is not configured (setting mini_remote_url), so reachability for users is unverified")
@@ -421,12 +419,122 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
     return out
 
 
+UPDATE_SECONDS = 900
+REPO_REFUSAL = re.compile(r"^Can[\u2019']t read the repository of ([a-z0-9][a-z0-9._-]*): (.+?)\.?$", re.MULTILINE)
+GITHUB_REFUSED = "GitHub refused access"
+
+
+def no_gui_session(commands: Any, env: dict[str, str]) -> bool:
+    """This is an ssh login (SSH_CONNECTION) whose session has no GUI: the system's launchctl answers exactly Background.
+    The login keychain cannot be read here; anything else may be a GUI session."""
+    if not env.get("SSH_CONNECTION"):
+        return False
+    manager = commands.run([LAUNCHCTL, "managername"], timeout=READ_SECONDS, env=env)
+    return bool(manager.rc == 0 and manager.out.strip() == "Background")
+
+
+def credentials_only(output: str) -> list[str]:
+    """The plugins whose repository the product could not read, when every such refusal is GitHub refusing access (in a
+    session without the keychain: no credentials); empty when there is none, or any other refusal (network, missing
+    repository, anything else) is among them: those keep their own words."""
+    found = REPO_REFUSAL.findall(output)
+    if not found or any(not why.startswith(GITHUB_REFUSED) for _, why in found):
+        return []
+    return sorted({name for name, _ in found})
+
+
+class Updater:
+    """`sm mini update`'s product commands, each printed as one step: in the GUI login session when this is an ssh login
+    without one (the keychain is readable only there), else right here."""
+
+    def __init__(self, w: probes.World, cli_name: str, env: dict[str, str]) -> None:
+        self.w, self.cli, self.env = w, cli_name, env
+        self.commands: Any = w.commands
+        self.steps: list[str] = []
+        self.no_gui = no_gui_session(self.commands, env)
+        self.gui = gui.Gui(self.commands, w.clock, w.state_dir / "mini-update")
+        self.gui_refused = ""  # why the GUI session could not run it (then it ran here)
+
+    def run(self, *words: str, timeout: float = UPDATE_SECONDS) -> Any:
+        argv = [self.cli, *words]
+        if self.no_gui and not self.gui_refused:
+            try:
+                done = self.gui.run(argv, self.env, timeout)
+                self.steps.append(f"{' '.join(argv)}: ran in the GUI login session ({self.gui.domain}), exit {done.rc}")
+                return done
+            except gui.NoGui as why:
+                self.gui_refused = str(why)
+                self.steps.append(f"the GUI login session could not run it ({why}); running it in this ssh session")
+        done = self.commands.run(argv, timeout=timeout, env=self.env)
+        return done
+
+    def kickstart(self, label: str) -> Any:
+        return self.commands.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], timeout=60)
+
+
+def update_refusal(u: Updater, done: Any) -> str:
+    """NOT-LIVE's reason for a failed product update; a keychain-only refusal in a session without it says so plainly."""
+    names = credentials_only(f"{done.out}\n{done.err}") if u.no_gui and u.gui_refused else []
+    if names:
+        return (f"credentials unavailable here: this ssh session has no GUI, so the keychain cannot be read and the private "
+                f"repositories of {', '.join(names)} could not be checked (the product said GitHub refused access). Nothing "
+                f"was updated and no check was skipped; the GUI login session could not run it: {u.gui_refused}")
+    tail = (done.err or done.out).strip().splitlines()[-1:] or [""]
+    return f"{u.cli} system update exited {done.rc}: {tail[0][:160]}"
+
+
+def clear_stale_marker(u: Updater, s: dict[str, Any]) -> str:
+    """When the product's state folder is known and its mutation marker is an old one the running supervised web server
+    owns, restart that web job (launchctl kickstart -k, the job the product installed) so its recovery archives the
+    marker, then `hz system doctor fix --yes` if it is still there. Returns NOT-LIVE's reason, "" to go on. Every
+    step is printed; a marker of any other owner is left to the product."""
+    folder = stale.state_dir(s)
+    if folder is None:
+        return ""
+    path = folder / stale.MARKER
+    if not stale.present(path):
+        return ""
+    found = stale.owner(path, u.w.now())
+    if found is None:
+        u.steps.append("mutation marker present but not the product's exact record: left to the product")
+        return ""
+    label = str(s.get("mini_web_job") or MiniSettings.model_fields["mini_web_job"].default)
+    minutes = int(s.get("mini_stale_marker_minutes") or MiniSettings.model_fields["mini_stale_marker_minutes"].default)
+    why = stale.stale_web_owner(u.commands, found, f"gui/{os.getuid()}/{label}", minutes * 60, u.env)
+    if why:
+        u.steps.append(f"mutation marker of pid {found.pid} left to the product: {why}")
+        return ""
+    u.steps.append(f"stale mutation marker ({int(found.age // 60)} min old) owned by the supervised web server pid {found.pid}: restarting {label}")
+    kicked = u.kickstart(label)
+    if kicked.rc:
+        return f"launchctl kickstart -k {label} exited {kicked.rc}; the stale mutation marker stays"
+    u.steps.append(f"kickstarted {label}")
+    wait = int(s.get("mini_marker_wait_seconds") or MiniSettings.model_fields["mini_marker_wait_seconds"].default)
+    deadline = u.w.now() + wait
+    clock: Any = u.w.clock
+    while stale.alive(u.commands, found.pid, u.env) and u.w.now() < deadline:
+        clock.sleep(5)
+    if stale.alive(u.commands, found.pid, u.env):
+        return f"the web server pid {found.pid} still runs after the restart; the stale mutation marker stays"
+    u.steps.append(f"the marker's owner pid {found.pid} ended")
+    while stale.present(path) and u.w.now() < deadline:
+        clock.sleep(5)
+    if stale.present(path):
+        fixed = u.run("system", "doctor", "fix", "--yes", timeout=DOCTOR_SECONDS * 2)
+        u.steps.append(f"{u.cli} system doctor fix --yes: exit {fixed.rc}")
+        if stale.present(path):
+            return "the stale mutation marker remained after the web restart and `hz system doctor fix --yes`; nothing was updated"
+    u.steps.append("the product's recovery archived the stale mutation marker")
+    return ""
+
+
 def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
-    """Make the proof hold: nothing when it holds already. Else the supported `hz system update --channel stable --yes`,
-    then, when the proof still fails, `launchctl kickstart -k` of both jobs, then the proof again until the version
-    served on the port equals the installed one and the rest holds (or the wait ends). An installed version older than
-    --minimum after the update (the stable channel does not offer it yet) restarts nothing. With the setting mini_host, the
-    host's own sm does all of it there."""
+    """Make the proof hold: nothing when it holds already. Else: a stale mutation marker of the supervised web server is
+    cleared (clear_stale_marker); the supported `hz system update --channel stable --yes` runs, in the GUI login session
+    when this is an ssh login without one; when the proof still fails, `launchctl kickstart -k` of both jobs, then the
+    proof again until the version served on the port equals the installed one and the rest holds (or the wait ends). An
+    installed version older than --minimum after the update (the stable channel does not offer it yet) restarts nothing.
+    With the setting mini_host, the host's own sm does all of it there."""
     if mini_host.host_of(w.settings):
         return on_host(w, "update", minimum)
     before = verify(w, minimum)
@@ -434,19 +542,20 @@ def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
         return before.model_copy(update={"updated": ["nothing to do: already live"]})
     s = w.settings or {}
     cli_name, env = product(s)
-    commands: Any = w.commands
-    done = commands.run([cli_name, "system", "update", "--channel", "stable", "--yes"], timeout=900, env=env)
+    u = Updater(w, cli_name, env)
+    if blocked := clear_stale_marker(u, s):
+        return before.model_copy(update={"reason": blocked, "updated": u.steps})
+    done = u.run("system", "update", "--channel", "stable", "--yes")
     if done.rc:
-        tail = (done.err or done.out).strip().splitlines()[-1:] or [""]
-        return before.model_copy(update={"reason": f"{cli_name} system update exited {done.rc}: {tail[0][:160]}", "updated": []})
-    steps = [f"{cli_name} system update --channel stable --yes: ok"]
+        return before.model_copy(update={"reason": update_refusal(u, done), "updated": u.steps})
+    steps = [*u.steps, f"{cli_name} system update --channel stable --yes: ok"]
     after = verify(w, minimum)
     if after.live:
         return after.model_copy(update={"updated": steps})
     if after.cli and minimum and version_key(after.cli) < version_key(minimum):
         return after.model_copy(update={"updated": [*steps, f"the stable channel does not offer v{minimum} yet; nothing restarted"]})
     for job in s.get("mini_jobs") or MiniSettings.model_fields["mini_jobs"].default:
-        kicked = commands.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{job}"], timeout=60)
+        kicked = u.kickstart(job)
         if kicked.rc:
             return after.model_copy(update={"reason": f"launchctl kickstart -k {job} exited {kicked.rc}", "updated": steps})
         steps.append(f"kickstarted {job}")
@@ -522,8 +631,15 @@ def reachable(w: probes.World, command: str) -> None:
 @native("mini update", writes=True, help=H(
     "Bring the Mini to a healthy, accepted Core release and prove it (LIVE-OK).",
     "Use after a release is accepted, when `sm mini verify` says NOT-LIVE; `sm release resume VERSION --live` runs it itself.",
-    "runs `hz system update --channel stable --yes` and restarts web and daemon jobs if needed; records LIVE-OK and closes its matching release window after checking public acceptance.",
+    "runs `hz system update --channel stable --yes` (from an ssh login without a GUI: as a one-shot launchd job in the GUI login session); "
+    "restarts the web job to clear a stale mutation marker it owns, and web and daemon jobs if needed; records LIVE-OK and closes its matching release window after checking public acceptance.",
     "sm mini update --minimum 0.9.53", "sm work sweep   (after LIVE-OK)",
+    "In an ssh login without a GUI the keychain cannot be read, so private plugin repositories look refused: the update runs\n"
+    "in the GUI login session instead. When no GUI session can run it and the only refusals are GitHub refusing access, the\n"
+    "reason says `credentials unavailable here`; nothing is skipped and it stays NOT-LIVE. Any other refusal keeps its words.\n"
+    "A daemon/mutation-pending.json older than mini_stale_marker_minutes whose owner is the running supervised web server\n"
+    "(same boot, the web job's launchd pid, `ui serve --supervised`) is cleared by `launchctl kickstart -k` of that job and\n"
+    "the product's own recovery (then `hz system doctor fix --yes`); any other marker is left to the product.\n"
     "The restart happens only when the proof still fails after the update and the installed version is not older than\n"
     "--minimum. Then it waits (setting mini_update_wait_seconds) until the version served on the port equals the\n"
     "installed one and the whole proof of `sm mini verify` holds. The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
