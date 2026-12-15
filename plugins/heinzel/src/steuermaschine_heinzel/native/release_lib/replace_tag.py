@@ -199,11 +199,12 @@ def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> 
     if unconfirmed := ios.unconfirmed_build(root, version, commit):
         original["ios_unconfirmed"] = unconfirmed  # the build of the old tag that never saw its release published
     record = {"schema": 1, "reason": reason, "recorded_at": r.now_iso(), "original": original}
+    if unconfirmed:  # marked before the record: a rerun after a failed marking finds the receipt unmarked and marks it then
+        what = f"build {unconfirmed['build']}" if unconfirmed["build"] else "the step (it stopped before any upload; no build exists)"
+        ios.mark_superseded(root, version, f"superseded by --replace-tag of {tag}: {what} of the old tag commit {commit[:12]} was never confirmed"
+                                           + (f" ({ios.UNPUBLISHED})" if unconfirmed["build"] else ""))
+        r.hzlib.say(f"ok   iOS receipt of the old tag marked NOT-CLEAN, superseded ({what}); its receipt and any submission kept")
     r.remember(**{FIELD: record})
-    if unconfirmed:
-        ios.mark_superseded(root, version, f"superseded by --replace-tag of {tag}: build {unconfirmed['build'] or '?'} of the old tag commit "
-                                           f"{commit[:12]} was never confirmed ({ios.UNPUBLISHED})")
-        r.hzlib.say(f"ok   iOS build {unconfirmed['build'] or '?'} of the old tag marked NOT-CLEAN, superseded; its receipt and submission kept")
     r.hzlib.say(f"ok   recorded the original tag object {obj}, commit {commit}, failed run {failed['id']} and the reason")
     return record
 

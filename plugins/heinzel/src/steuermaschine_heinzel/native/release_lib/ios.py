@@ -658,9 +658,15 @@ def unconfirmed_build(state_dir: Path, version: str, commit: str) -> dict[str, s
     upload of that commit (or none); None for anything else (a published, clean, running or foreign build). Such a build
     is no release surface: `--replace-tag` may replace the tag and supersedes it (`mark_superseded`)."""
     data = read_receipt(state_dir, version)
-    if not data or data.get("running") or data.get("clean") or not unconfirmed(data) or data.get("revision") != commit:
+    if not data or data.get("running") or data.get("clean"):
         return None
     path = submission_path(state_dir, version)
+    phases = data.get("phases") if isinstance(data.get("phases"), dict) else {}
+    never_uploaded = not data.get("uploaded") and "upload_start" not in phases and not path.exists()  # the ledger is written before any upload
+    if never_uploaded and "published" not in phases and data.get("revision") in ("", commit):
+        return {"build": "", "revision": commit, "asc_id": ""}  # it stopped before any upload (checkout, inventory, archive): no build exists
+    if not unconfirmed(data) or data.get("revision") != commit:
+        return None
     try:
         sub = json.loads(path.read_text()) if path.exists() else {}
     except (OSError, ValueError):
@@ -675,6 +681,8 @@ def mark_superseded(state_dir: Path, version: str, why: str) -> None:
     is not touched (a later run of the new tag names its build and ASC ID to supersede)."""
     target = receipt_dir(state_dir) / f"v{version}.json"
     data = json.loads(target.read_text())
+    if data.get("superseded"):
+        return  # marked already (a rerun): idempotent
     kept = receipt_dir(state_dir) / "history" / f"v{version}-build{data.get('build') or 'none'}.json"
     if not kept.exists():
         save_submission(kept, data)

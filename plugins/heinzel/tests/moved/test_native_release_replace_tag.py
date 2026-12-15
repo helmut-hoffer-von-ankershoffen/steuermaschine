@@ -804,14 +804,14 @@ def test_the_release_checkout_tag_is_force_fetched_to_the_replacement_in_real_gi
         rt.sync_local_tag(rel, V)
 
 
-def at_tag_receipt(revision=OLD, published=False, running=False, sub_revision=OLD, status="submitted"):
+def at_tag_receipt(revision=OLD, published=False, running=False, sub_revision=OLD, status="submitted", clean=False):
     """What the iOS step started at the tag leaves when the publish never came (zh04n): an uploaded, unconfirmed build."""
     root = rt.statedir.root()
     phases = {"lock": "2026-12-15T10:00:00+00:00", "upload_end": "2026-12-15T10:02:00+00:00", "publish_wait": "2026-12-15T10:02:01+00:00",
               **({"published": "2026-12-15T10:09:00+00:00"} if published else {})}
     path = rt.ios.receipt_dir(root) / f"v{V}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": V, "clean": False, "build": "40", "revision": revision, "uploaded": True, "running": running,
+    path.write_text(json.dumps({"version": V, "clean": clean, "build": "40", "revision": revision, "uploaded": True, "running": running,
                                 "reason": "the release v1.2.3 was not published by this release call", "phases": phases}))
     sub = rt.ios.submission_path(root, V)
     sub.parent.mkdir(parents=True, exist_ok=True)
@@ -831,7 +831,9 @@ def test_an_unconfirmed_ios_build_of_the_old_tag_is_superseded_not_a_refusal(rel
     kept = rt.ios.receipt_dir(rt.statedir.root()) / "history" / f"v{V}-build40.json"
     assert json.loads(kept.read_text())["reason"] == "the release v1.2.3 was not published by this release call"  # evidence kept
     assert sub.read_text() == before  # the submission ledger is untouched
-    assert "iOS build 40 of the old tag marked NOT-CLEAN, superseded" in capsys.readouterr().out
+    assert "iOS receipt of the old tag marked NOT-CLEAN, superseded (build 40)" in capsys.readouterr().out
+    rt.ios.mark_superseded(rt.statedir.root(), V, "again")  # a rerun marks nothing twice
+    assert json.loads(path.read_text()) == data
 
 
 @pytest.mark.parametrize("change", [
@@ -840,8 +842,36 @@ def test_an_unconfirmed_ios_build_of_the_old_tag_is_superseded_not_a_refusal(rel
     {"revision": OTHER},  # a build of another commit than the tag
     {"sub_revision": OTHER},
     {"status": "submitting"},  # an uncertain upload
+    {"clean": True},  # a confirmed build
 ])
 def test_any_other_ios_build_still_refuses_the_replacement(rel, capsys, change):
     path, _ = at_tag_receipt(**change)
     before = path.read_text()
     assert replace(rel) == 1 and "an iOS build" in capsys.readouterr().err and record(rel) is None and path.read_text() == before
+
+
+@pytest.mark.parametrize("revision", [OLD, ""])  # "": the step stopped before it read the tag's commit
+def test_a_tag_time_step_that_stopped_before_any_upload_is_no_ios_build(rel, capsys, revision):
+    """Delta review D1 of PR 206: the archive of a broken tagged commit fails with its Mac publication; no build exists."""
+    root = rt.statedir.root()
+    path = rt.ios.receipt_dir(root) / f"v{V}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": V, "clean": False, "build": "", "revision": revision, "uploaded": False, "running": False,
+                                "reason": "code error, fix forward", "phases": {"lock": "x", "checkout": "y", "archive_start": "z"}}))
+    assert replace(rel) == 0
+    assert record(rel)["original"]["ios_unconfirmed"] == {"build": "", "revision": OLD, "asc_id": ""}
+    data = json.loads(path.read_text())
+    assert data["superseded"].startswith("superseded by --replace-tag of v1.2.3: the step (it stopped before any upload; no build exists)")
+    assert not rt.ios.submission_path(root, V).exists()
+
+
+def test_a_step_that_stopped_after_its_submission_was_written_still_refuses(rel, capsys):
+    root = rt.statedir.root()
+    path = rt.ios.receipt_dir(root) / f"v{V}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": V, "clean": False, "build": "40", "revision": OLD, "uploaded": False, "running": False,
+                                "reason": "testflight upload exited 70", "phases": {"lock": "x", "upload_start": "y"}}))
+    sub = rt.ios.submission_path(root, V)
+    sub.parent.mkdir(parents=True, exist_ok=True)
+    sub.write_text(json.dumps({"version": V, "revision": OLD, "build": "40", "status": "submitting"}))
+    assert replace(rel) == 1 and "an iOS build" in capsys.readouterr().err and record(rel) is None
