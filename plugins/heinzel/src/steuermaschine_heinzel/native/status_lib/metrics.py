@@ -23,6 +23,7 @@ from typing import Any
 
 from steuermaschine.models import Model
 
+from ..release_lib import rc as rc_names
 from ..release_lib.rc import RcView
 from . import activity, goals, prstats
 from .goals import Goal
@@ -237,7 +238,9 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
                 and any(t >= at for t in times)]
 
     core = [n for n in nodes if str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == core_repo.lower()]
-    mine = [r for r in releases if r.repo.lower() == core_repo.lower()]
+    ours = [r for r in releases if r.repo.lower() == core_repo.lower()]
+    mine = [r for r in ours if rc_names.FINAL.fullmatch(r.tag)]  # the full releases: an RC (X.Y.ZrcN), an app mirror or an edge tag is none
+    cut = [r for r in ours if rc_names.FINAL.fullmatch(r.tag) or rc_names.is_rc(r.tag)]  # full releases and release candidates
     found = leads(core, mine, gate)
     totals = [lead.total_minutes for lead in found if lead.total_minutes is not None]
     recent = [lead.total_minutes for lead in found if lead.total_minutes is not None and (prstats.epoch(lead.published_at) or 0) >= now - WEEK]
@@ -245,8 +248,8 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
     stages = [Stage(name=name, minutes=median([s.minutes for lead in found for s in lead.stages if s.name == name and s.minutes is not None])) for name in stage_names]
     note = (f"{len(found)} of the last {min(len(mine), LAST_RELEASES)} releases have a release pull request in the 7-day search; clock: release PR opened to GitHub release published"
             if mine else "no published release of the core repository in the answer")
-    rcs_day = sum(1 for r in mine if (at := prstats.epoch(r.published_at)) is not None and at >= now - DAY)
-    rcs_week = sum(1 for r in mine if (at := prstats.epoch(r.published_at)) is not None and at >= now - WEEK)
+    rcs_day = sum(1 for r in cut if (at := prstats.epoch(r.published_at)) is not None and at >= now - DAY)
+    rcs_week = sum(1 for r in cut if (at := prstats.epoch(r.published_at)) is not None and at >= now - WEEK)
     out = [make("lead", "request to RC published (median of last 10)", "min", "lower", median(totals), median(recent), len(totals),
                 stages=stages, not_measured=NOT_MEASURED, note=note),
            make("release_lead", "merge to stable release (24 h median)", "min", "lower", median(released(day)), median(released(merged)), len(released(day)),
@@ -256,7 +259,8 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
            make("ci_runs", "CI runs per merged PR (24 h mean)", "runs", "lower", mean(runs(day)), mean(runs(merged)), len(runs(day)),
                 note="counts the CI check suites of the merged head; a rerun inside one suite is not visible to the GraphQL read, so this is a lower bound"),
            make("merged_per_day", "merged PRs per 24 h", "per day", "higher", float(len(day)), len(merged) / 7, len(day)),
-           make("rcs_per_day", "RCs (core releases) per 24 h", "per day", "higher", float(rcs_day), rcs_week / 7, rcs_day),
+           make("rcs_per_day", "RCs (core releases) per 24 h", "per day", "higher", float(rcs_day), rcs_week / 7, rcs_day,
+                note="published core versions: full releases X.Y.Z and release candidates X.Y.ZrcN; app mirrors and edge builds are not counted"),
            *([rc_metric(rc)] if rc is not None else [])]
     store = store if store is not None else {"g1": {}, "g2": {}}
     plugins = [n for n in nodes if plugins_repo and str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == plugins_repo.lower()]

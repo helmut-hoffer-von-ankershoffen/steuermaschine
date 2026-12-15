@@ -176,17 +176,15 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
 
 
 def blocking(checks: list[Check]) -> list[Check]:
-    return [c for c in checks if c.state == MISSING]
-
-
-def core_side_missing(checks: list[Check]) -> bool:
-    return any(c.state != OK for c in checks if c.name.startswith("Core: "))
+    """Everything that is not ok blocks a dispatch: a setting that cannot be read is not in place (fail closed)."""
+    return [c for c in checks if c.state != OK]
 
 
 def summary(checks: list[Check]) -> str:
-    """One sentence: what is missing first, Core before the owner."""
-    missing = blocking(checks)
-    if not missing:
+    """One sentence: what is missing first, Core before the owner, then what could not be read."""
+    missing = [c for c in checks if c.state == MISSING]
+    unread = [c for c in checks if c.state not in (OK, MISSING)]
+    if not missing and not unread:
         return "nothing missing that sm can read"
     core = [c for c in missing if c.name.startswith("Core: ")]
     owner = [c for c in missing if not c.name.startswith("Core: ")]
@@ -195,6 +193,8 @@ def summary(checks: list[Check]) -> str:
         parts.append("Core's cut job is not built (PRs C1, C2: " + ", ".join(c.name.removeprefix("Core: ").removesuffix(" on main") for c in core) + ")")
     if owner:
         parts.append("owner settings missing: " + ", ".join(c.name for c in owner))
+    if unread:
+        parts.append("cannot read the setting " + ", ".join(f"{c.name} ({c.detail})" for c in unread))
     return "; ".join(parts)
 
 
@@ -219,7 +219,7 @@ class RcPlan(Model):
         out = ["RC PLAN",
                f"  commit     {self.commit or '?'}" + (" (main's head)" if not self.requested else f" (requested {self.requested})")
                + ("" if self.on_main else "  NOT ON MAIN"),
-               f"  version    {self.version or '?'} (next stable, N from the tags)",
+               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the RC)",
                f"  base       {self.base_rule}",
                f"  publishes  {'; '.join(self.publishes)}",
                "READINESS (read only; no setting is changed here)",
@@ -251,10 +251,39 @@ def tags(gh: Any, repo: str) -> tuple[list[str], str]:
     return [line.strip().removeprefix("refs/tags/") for line in done.out.splitlines() if line.strip()], ""
 
 
+def _children(lines: list[str], start: int, end: int) -> list[tuple[int, str]]:
+    """(index, key) of the direct children of the block lines[start:end]: the lines at its smallest indent."""
+    depth = min((_indent(lines[i]) for i in range(start, end)), default=0)
+    return [(i, lines[i].strip().split(":", 1)[0].strip("'\" ")) for i in range(start, end) if _indent(lines[i]) == depth]
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _block(lines: list[str], at: int) -> int:
+    """The end (exclusive) of the block under lines[at]: the next line indented no deeper than it."""
+    end = at + 1
+    while end < len(lines) and _indent(lines[end]) > _indent(lines[at]):
+        end += 1
+    return end
+
+
 def takes_commit(workflow: str) -> bool:
-    """The cut workflow declares a dispatch input `commit`."""
-    rest = workflow.partition("workflow_dispatch:")[2]
-    return bool(rest) and re.search(r"^\s+inputs:\s*$(?:\n\s+.*)*?\n\s+commit:\s*$", rest, re.MULTILINE) is not None
+    """The cut workflow declares a dispatch input `commit` (`on.workflow_dispatch.inputs.commit`). One pass over the
+    lines by indentation, linear in the size of the text; comments and blank lines are skipped."""
+    lines = [line.rstrip() for line in workflow.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    start, end = 0, len(lines)
+    for name in ("on", "workflow_dispatch", "inputs", "commit"):
+        found = next((i for i, key in _children(lines, start, end) if key == name), None)
+        if found is None:
+            return False
+        if name == "commit":
+            return True
+        start, end = found + 1, _block(lines, found)
+        if start >= end:
+            return False
+    return False  # pragma: no cover - the loop returns at `commit`
 
 
 # ----------------------------------------------------------------------------- the RC view
@@ -296,6 +325,9 @@ class Mac(Model):
 
 class RcView(Model):
     newest: Rc | None = None
+    tried: str = ""  # the RC tag that was to be shown but could not be read ("" when none was)
+    absent: bool = False  # `tried` does not exist (404)
+    why: str = ""  # why `tried` could not be read
     published_7d: int = 0  # RC tags among the core releases of the last 7 days
     checks: list[Check] = []  # only when no RC is published yet, or for `sm release rc`
     macs: list[Mac] = []
@@ -304,6 +336,8 @@ class RcView(Model):
     unknown: list[str] = []
 
     def headline(self) -> str:
+        if self.newest is None and self.tried:
+            return f"{self.tried}: no such release" if self.absent else f"newest {self.tried} could not be read: {self.why}"
         if self.newest is None:
             return f"No release candidates published yet: {summary(self.checks) if self.checks else 'readiness not read'}"
         rc = self.newest
@@ -381,10 +415,10 @@ def _epoch(text: Any) -> float | None:
 
 
 def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]]) -> tuple[Rc | None, str]:
-    """The RC of TAG with its stages and G1, or (None, why)."""
-    release, why = gh.try_json(["api", f"repos/{repo}/releases/tags/{tag}"])
+    """The RC of TAG with its stages and G1, or (None, why); why says `not found` when GitHub answered 404."""
+    release, why, absent = _api(gh, f"repos/{repo}/releases/tags/{tag}")
     if not isinstance(release, dict):
-        return None, f"{tag}: {why or 'no release'}"
+        return None, "not found" if absent else (why or "no answer")
     version = tag.removeprefix("v")
     found = stages(gh, repo, release, version, pypi, testflight)
     created = str(release.get("created_at") or "")
@@ -410,4 +444,6 @@ def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, py
         checks, _ = readiness(gh, repo)
         return RcView(checks=checks, macs=macs)
     newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests)
-    return RcView(newest=newest, published_7d=week, macs=macs, unknown=[why] if why else [])
+    if newest is None:  # it is in the release list, so it is published: never "none published yet"
+        return RcView(tried=rcs[0][0], why=why, published_7d=week, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
+    return RcView(newest=newest, published_7d=week, macs=macs)

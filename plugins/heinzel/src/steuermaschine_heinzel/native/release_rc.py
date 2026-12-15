@@ -41,8 +41,8 @@ def record_request(commit: str, at: float) -> None:
     "COMMIT: a commit on main (default: main's head); Core's cut job takes the newest tested base at or before it.\n"
     "The version is X.Y.ZrcN: X.Y.Z the next stable, N from the tags. READINESS lists, read only, Core's cut job on main\n"
     "and each owner setting (the deploy key secret, the release/* and v* rulesets, the signing environments' tag rule,\n"
-    "the variables); `MISSING` names the Core pull request or the owner setting. Exit 75 NOT-READY: something is\n"
-    "missing, nothing was dispatched; 0: dispatched (or --dry-run with everything ready); 2: COMMIT is not on main."))
+    "the variables); `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
+    "Exit 75 NOT-READY: something is missing or unreadable (fail closed), nothing was dispatched; 0: dispatched (or --dry-run with everything ready); 2: COMMIT is not on main."))
 def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A commit on Core's main; default: main's head."),
                dry_run: bool = typer.Option(False, "--dry-run", help="Print the plan and the readiness; dispatch nothing.")) -> rc.RcPlan:
     gh, repo = client(), core_repo()
@@ -56,10 +56,9 @@ def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A comm
     plan = rc.RcPlan(commit=sha, requested=commit, on_main=True, version=rc.next_rc(found) if not why else "", checks=checks)
     if why:
         plan.lines.append(f"UNKNOWN  the tags could not be read ({why}); Core's cut job numbers the RC itself")
-    missing = rc.blocking(checks)
-    if missing or rc.core_side_missing(checks):
+    if rc.blocking(checks):  # missing or unreadable: fail closed
         plan.exit = WAITING
-        plan.lines.append(f"NOT-READY: {rc.summary(checks) if missing else 'Core cut job unreadable'}; nothing dispatched")
+        plan.lines.append(f"NOT-READY: {rc.summary(checks)}; nothing dispatched")
         return plan
     plan.ready = True
     if dry_run:

@@ -83,6 +83,7 @@ def test_the_next_rc_counts_from_the_tags():
     assert rc.next_rc(["v0.9.97", "v0.9.98rc1", "v0.9.98rc2"]) == "0.9.98rc3"
     assert rc.next_rc(["v0.9.97", "v0.9.98rc4", "v0.10.0rc1"]) == "0.10.0rc2"
     assert rc.key("0.9.98rc1") < rc.key("0.9.98") < rc.key("0.9.99rc1") and rc.is_rc("v0.9.98rc1") and not rc.is_rc("0.9.98")
+    assert not rc.is_rc("app-v0.9.98rc1") and not rc.is_rc("0.9.98rc1.dev1")
     with pytest.raises(ValueError):
         rc.key("0.9.98.dev1")
 
@@ -110,20 +111,29 @@ def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_noth
     assert text.startswith("RC PLAN") and "MISSING  variable RELEASE_CHANNELS: unset -> owner setting" in text and "no setting is changed here" in text
 
 
-def test_an_unreadable_setting_is_unknown_and_does_not_block_but_core_missing_does(rt, gh):
+def test_unreadable_settings_fail_closed_and_are_named(rt, gh):
     ready(gh)
     gh.on("environments/release/secrets", 403)
     out, found = plan(rt, "--dry-run")
-    assert out.exit_code == 0 and found.ready and not found.dispatched and found.lines[-1] == "READY: --dry-run, nothing dispatched"
-    assert next(c for c in found.checks if c.name == "secret RELEASE_DEPLOY_KEY").state == rc.UNKNOWN
+    assert out.exit_code == 75 and not found.ready and next(c for c in found.checks if c.name == "secret RELEASE_DEPLOY_KEY").state == rc.UNKNOWN
+    assert "cannot read the setting secret RELEASE_DEPLOY_KEY" in found.lines[-1]
+    for needle in ("actions/variables/RELEASE_CHANNELS", "actions/variables/HEINZEL_IOS_TESTFLIGHT", "environments/release/secrets",
+                   f"repos/{REPO}/rulesets", "deployment-branch-policies"):
+        gh.on(needle, 500)
+    out, found = plan(rt)
+    assert out.exit_code == 75 and not found.dispatched and found.lines[-1].startswith("NOT-READY: cannot read the setting variable RELEASE_CHANNELS")
+    assert not [c for c in gh.calls if c[1:3] == ["workflow", "run"]] and rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) is None
     gh.on(f"repos/{REPO}/contents/scripts/release_cut.py", 500)
     out, found = plan(rt, "--dry-run")
-    assert out.exit_code == 75 and found.lines[-1] == "NOT-READY: Core cut job unreadable; nothing dispatched"
+    assert out.exit_code == 75 and "cannot read the setting Core: scripts/release_cut.py on main" in found.lines[-1]
 
 
 def test_ready_dispatches_the_cut_on_main_with_the_commit_and_records_the_request(rt, gh):
     ready(gh)
     gh.on(f"repos/{REPO}/commits/abc", {"sha": SHA})
+    out, found = plan(rt, "--dry-run")
+    assert out.exit_code == 0 and found.ready and not found.dispatched and found.lines[-1] == "READY: --dry-run, nothing dispatched"
+    assert not [c for c in gh.calls if c[1:3] == ["workflow", "run"]]
     out, found = plan(rt, "abc")
     assert out.exit_code == 0 and found.dispatched and found.requested == "abc" and found.lines[-1].startswith("DISPATCHED candidate.yml")
     sent = next(c for c in gh.calls if c[1:3] == ["workflow", "run"])
@@ -153,6 +163,7 @@ def test_a_commit_off_main_or_unknown_refuses_and_a_failed_dispatch_says_so(rt, 
     gh.on("workflow run candidate.yml", 422)
     out, _ = plan(rt)
     assert out.exit_code == 1 and "dispatching candidate.yml failed" in out.stdout + out.stderr
+    assert rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) is None  # a request counts only once dispatched
 
 
 def test_unreadable_tags_leave_the_version_to_the_cut_job(rt, gh):
@@ -230,7 +241,7 @@ def test_stage_edge_cases_draft_final_unreadable_attestation_and_missing_release
     found = rc.stages(client(gh), REPO, rc_release(draft=True, assets=[]), "0.9.98rc1", times(""), times(""))
     assert found[0].done is False and found[0].at == "" and found[1].detail == "no wheel with a digest on the release"
     missing, why = rc.one(client(gh), REPO, "v0.9.98rc9", times(""), times(""), [])
-    assert missing is None and why.startswith("v0.9.98rc9:")
+    assert missing is None and why.startswith("no fake answer")
     assert rc.requested_at([{"at": "bad"}, {"at": iso(5 * 3600)}], NOW) == "" and rc.requested_at([], None) == ""
 
 
@@ -276,7 +287,9 @@ def test_readiness_edges_unreadable_ruleset_bad_workflow_bytes_variable_errors_a
     assert by["ruleset refs/tags/v*"].state == rc.UNKNOWN and by["variable RELEASE_CHANNELS"].state == rc.UNKNOWN
     assert by["secret RELEASE_DEPLOY_KEY"].state == rc.MISSING and by["secret RELEASE_DEPLOY_KEY"].detail == "no environment release"
     assert by["variable HEINZEL_IOS_TESTFLIGHT"].state == rc.MISSING and by["variable HEINZEL_IOS_TESTFLIGHT"].detail == "false"
-    assert rc.summary(checks) == "owner settings missing: secret RELEASE_DEPLOY_KEY, variable HEINZEL_IOS_TESTFLIGHT"
+    assert rc.summary(checks) == ("owner settings missing: secret RELEASE_DEPLOY_KEY, variable HEINZEL_IOS_TESTFLIGHT; cannot read the setting "
+                                  f"variable RELEASE_CHANNELS ({by['variable RELEASE_CHANNELS'].detail}), ruleset refs/heads/release/* "
+                                  f"({by['ruleset refs/heads/release/*'].detail}), ruleset refs/tags/v* ({by['ruleset refs/tags/v*'].detail})")
     assert rc.Check(name="x", state=rc.OK, detail="d", needs="n").line() == "ok       x: d"
     gh.on("actions/variables/RELEASE_CHANNELS", {"value": "stable"})
     assert next(c for c in rc.readiness(client(gh), REPO)[0] if c.name == "variable RELEASE_CHANNELS").detail == "is 'stable'"
@@ -294,3 +307,43 @@ def test_this_mac_is_the_follower_record_and_the_channel_stays_unknown():
     store.save(rc.FOLLOW_KIND, rc.FOLLOW_KEY, {"version": "0.9.97", "live": True})
     (mac,) = rc.this_mac(store, "")
     assert (mac.host, mac.version, mac.live, mac.channel) == ("this Mac", "0.9.97", True, "unknown") and "not read" in mac.source
+
+
+def test_takes_commit_walks_the_dispatch_inputs_by_indentation_in_linear_time():
+    import time
+
+    inputs = "".join(f"      input{i}:\n        description: the input {i}\n\n        required: false\n" for i in range(12))
+    steps = "".join(f"      - run: echo {i}\n        env:\n          commit: x\n" for i in range(12))
+    big = f"name: Cut\non:\n  workflow_dispatch:\n    inputs:\n{inputs}jobs:\n  cut:\n    steps:\n{steps}"
+    hostile = "on:\n  workflow_dispatch:\n    inputs:\n" + " \n" * 5000 + "    x" * 2000
+    began = time.perf_counter()
+    assert not rc.takes_commit(big) and not rc.takes_commit(hostile)  # a `commit:` of a job step is no input
+    assert time.perf_counter() - began < 1.0
+    assert rc.takes_commit(big.replace("      input3:", "      commit:")) and rc.takes_commit('"on":\n  workflow_dispatch:\n    inputs:\n      # c\n      commit:\n')
+    assert not rc.takes_commit("on: [push, workflow_dispatch]\n") and not rc.takes_commit("on:\n  workflow_dispatch:\njobs: {}\n") and not rc.takes_commit("")
+
+
+def test_a_published_rc_that_cannot_be_read_is_never_none_published():
+    gh = FakeGh()
+    gh.on("releases/tags/v0.9.98rc1", 502)
+    view = rc.view(client(gh), REPO, [("v0.9.98rc1", iso(600)), ("app-v0.9.98rc2", iso(60))], NOW, times(""), times(""), [], [])
+    assert view.newest is None and view.tried == "v0.9.98rc1" and not view.checks
+    assert view.headline().startswith("newest v0.9.98rc1 could not be read:") and "No release candidates" not in view.headline()
+    assert view.unknown and view.unknown[0].startswith("release candidates: cannot read releases")
+    assert "could not be read" in metrics.rc_metric(view).note
+    gh.on("releases/tags/v0.9.98rc1", 404)
+    found, why = rc.one(client(gh), REPO, "v0.9.98rc1", times(""), times(""), [])
+    assert found is None and why == "not found"
+    assert rc.RcView(tried="v0.9.98rc5", absent=True).headline() == "v0.9.98rc5: no such release"
+
+
+def test_rc_rows_stay_out_of_the_full_release_series():
+    from test_native_status_metrics import GATE, NODES, RELEASES, release
+
+    with_rc = [release("v0.9.98rc1", 60), release("app-v1.2.0", 90), *RELEASES]
+    plain, mixed = (metrics.build(NODES, rows, REPO, NOW, gate=GATE, pypi=lambda *_: "") for rows in (RELEASES, with_rc))
+    by = {m.key: m for m in mixed.metrics}
+    assert [r.tag for r in mixed.releases] == [r.tag for r in plain.releases]
+    assert [s.id for s in mixed.goals[0].samples] == [s.id for s in plain.goals[0].samples] and "v0.9.98rc1" not in {s.id for s in mixed.goals[0].samples}
+    assert by["release_lead"].value == {m.key: m for m in plain.metrics}["release_lead"].value
+    assert by["rcs_per_day"].value == {m.key: m for m in plain.metrics}["rcs_per_day"].value + 1 and "release candidates" in by["rcs_per_day"].note

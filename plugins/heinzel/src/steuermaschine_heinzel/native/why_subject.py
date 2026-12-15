@@ -108,8 +108,7 @@ def release_candidate(version: str) -> rc.RcView:
     requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
     found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests)
     if found is None:
-        checks, _ = rc.readiness(client(), repo)
-        return rc.RcView(checks=checks, macs=macs, unknown=[f"v{version} is not published: {why}"])
+        return rc.RcView(tried=f"v{version}", absent=why == "not found", why=why, macs=macs)
     return rc.RcView(newest=found, macs=macs)
 
 
