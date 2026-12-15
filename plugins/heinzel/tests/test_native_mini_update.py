@@ -69,6 +69,12 @@ class Launchd:
         return Result(0, "")
 
 
+@pytest.fixture(autouse=True)
+def not_over_ssh(monkeypatch):
+    """The host's own login decides nothing: a CI runner reached over ssh has SSH_CONNECTION set; over_ssh sets it."""
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+
+
 def over_ssh(m, monkeypatch, **launchd):
     monkeypatch.setenv("SSH_CONNECTION", SSH)
     return Launchd(m, **launchd)
