@@ -24,7 +24,10 @@ LABEL = "dev.steuermaschine.mini-update"
 POLL_SECONDS = 5
 ASK_SECONDS = 12
 KEPT_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
-EXIT = re.compile(r"^\s*last exit code = (-?\d+)\s*$", re.MULTILINE)
+EXIT = re.compile(r"^\s*last exit code = (-?\d+)\b", re.MULTILINE)
+RUNS = re.compile(r"^\s*runs = ([1-9]\d*)\s*$", re.MULTILINE)
+SIGNAL = re.compile(r"^\s*(last terminating signal = [^\n]*)$", re.MULTILINE)
+ENDED_WITHOUT_CODE = 1
 
 
 class NoGui(Exception):
@@ -58,7 +61,8 @@ class Gui:
             path.unlink(missing_ok=True)
         path = self.folder / f"{LABEL}.plist"
         job = {"Label": LABEL, "ProgramArguments": ["/usr/bin/env", *argv],
-               "EnvironmentVariables": {key: env[key] for key in KEPT_ENV if env.get(key)},
+               # the profile's HZ_* folders go along: without them hz would update the default installation of HOME
+               "EnvironmentVariables": {key: value for key, value in env.items() if value and (key in KEPT_ENV or key.startswith("HZ_"))},
                "StandardOutPath": str(out), "StandardErrorPath": str(err),
                "RunAtLoad": True, "KeepAlive": False, "AbandonProcessGroup": True, "ProcessType": "Interactive"}
         path.write_bytes(plistlib.dumps(job))
@@ -76,22 +80,33 @@ class Gui:
         plist = self.plist(argv, env)
         boot = self.ask("bootstrap", self.domain, str(plist))
         if boot.rc:
+            plist.unlink(missing_ok=True)
             said = (boot.err or boot.out).strip().splitlines()
             raise NoGui(f"launchctl bootstrap {self.domain} exited {boot.rc}" + (f": {said[-1][:160]}" if said else ""))
         deadline = self.clock.now() + timeout
-        while True:
-            state = self.ask("print", self.target)
-            ended = EXIT.search(state.out) if state.rc == 0 and "state = running" not in state.out else None
-            if ended or self.clock.now() >= deadline:
-                break
+        while (ended := self.ended(self.ask("print", self.target))) is None and self.clock.now() < deadline:
             self.clock.sleep(POLL_SECONDS)
         if ended is None:
-            return Result(124, "", f"still running in the GUI session after {timeout:g} s; left running, not stopped")
+            return Result(124, "", f"still running in the GUI session after {timeout:g} s; left running, not stopped "
+                                   f"(look: launchctl print {self.target})")
+        code, note = ended
         self.ask("bootout", self.target)
-        code = int(ended.group(1))
         out, err = (self.read(self.folder / name) for name in ("update.out", "update.err"))
         plist.unlink(missing_ok=True)
-        return Result(code, out, err)
+        return Result(code, out, f"{err.rstrip()}\n{note}".strip() if note else err)
+
+    @staticmethod
+    def ended(state: Result) -> tuple[int, str] | None:
+        """(exit code, note) once the job has run and is no longer running; None while it runs or has not started. A
+        job ended by a signal, or without a readable exit code, failed (ENDED_WITHOUT_CODE) and says how."""
+        if state.rc or "state = running" in state.out:
+            return None
+        if found := EXIT.search(state.out):
+            return int(found.group(1)), ""
+        if RUNS.search(state.out):
+            signal = SIGNAL.search(state.out)
+            return ENDED_WITHOUT_CODE, f"the GUI-session job ended without an exit code: {signal.group(1).strip() if signal else 'no reason given'}"
+        return None
 
     @staticmethod
     def read(path: Path) -> str:

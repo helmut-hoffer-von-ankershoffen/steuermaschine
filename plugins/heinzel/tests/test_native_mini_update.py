@@ -12,6 +12,7 @@ from test_native_mini import NOW, Mini, hung_web_after_update, update_run
 
 from steuermaschine.protocols import Result
 from steuermaschine_heinzel.native.mini_lib import gui
+from steuermaschine_heinzel.native.mini_lib import marker as stale
 
 SSH = "100.64.0.1 50000 100.64.0.2 22"
 REFUSED = ("Can't read the repository of heinzel-hm: GitHub refused access (the repository is private, or this account "
@@ -29,8 +30,8 @@ SERVE = "/opt/hz/python -m heinzel ui serve --no-browser --port 8737 --supervise
 class Launchd:
     """The user's gui/UID domain: a bootstrapped one-shot job runs its program through the scripted commands."""
 
-    def __init__(self, m, *, bootstrap=0, finishes=True):
-        self.m, self.bootstrap_rc, self.finishes = m, bootstrap, finishes
+    def __init__(self, m, *, bootstrap=0, finishes=True, ended=None):
+        self.m, self.bootstrap_rc, self.finishes, self.ended = m, bootstrap, finishes, ended
         self.code: int | None = None
         self.loaded = False
         self.jobs: list[dict] = []
@@ -57,6 +58,8 @@ class Launchd:
     def print(self, argv):
         if not self.loaded:
             return Result(113, "", "Could not find service\n")
+        if self.ended is not None:
+            return Result(0, self.ended)
         if self.code is None:
             return Result(0, "\tstate = running\n\tlast exit code = (never exited)\n")
         return Result(0, f"\tstate = not running\n\truns = 1\n\tlast exit code = {self.code}\n")
@@ -171,7 +174,7 @@ def test_a_gui_session_ssh_login_runs_here(tmp_path, monkeypatch):
 class Stale:
     """The Mini of 2026-12-15: the web server pid 74917 owns a mutation marker it left at a failed apply."""
 
-    def __init__(self, m, tmp_path, *, age=3600.0, boot=BOOT, web_pid=PID, command=SERVE, archived_by_restart=True, fixed=True):
+    def __init__(self, m, tmp_path, *, age=3600.0, boot=BOOT, web_pid=PID, command=SERVE, archived_by_restart=True, fixed=True, lock=0):
         self.m, self.alive = m, True
         self.folder = tmp_path / "hz"
         self.path = self.folder / "daemon" / "mutation-pending.json"
@@ -179,6 +182,10 @@ class Stale:
         self.path.write_text(json.dumps({"token": "a" * 64, "pid": PID, "boot": BOOT}, indent=2) + "\n")
         os.utime(self.path, (NOW - age, NOW - age))
         m.rt.settings["mini_state_dir"] = str(self.folder)
+        self.lock = self.folder / stale.LIFECYCLE_LOCK
+        self.lock.write_text("")
+        c0 = m.commands
+        c0.on([stale.LOCKF], Result(lock, ""))
         self.archived_by_restart, self.fixed = archived_by_restart, fixed
         c = m.commands
         c.on(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], Result(0, boot + "\n"))
@@ -213,10 +220,12 @@ def test_a_stale_marker_of_the_web_server_is_cleared_by_its_restart_then_the_upd
         f"update: stale mutation marker (60 min old) owned by the supervised web server pid {PID}: restarting {WEB}",
         f"update: kickstarted {WEB}",
         f"update: the marker's owner pid {PID} ended",
-        "update: the product's recovery archived the stale mutation marker",
+        "update: the stale mutation marker is gone (taken by the product's recovery)",
         "update: hz system update --channel stable --yes: ok"]
-    order = [a[:3] for a in m.commands.calls if a[:2] in (["launchctl", "kickstart"], ["hz", "system"]) and a[2] in ("-k", "update")]
-    assert order[:2] == [["launchctl", "kickstart", "-k"], ["hz", "system", "update"]]
+    order = [a[:3] for a in m.commands.calls if a[:2] in ([gui.LAUNCHCTL, "kickstart"], ["hz", "system"]) and a[2] in ("-k", "update")]
+    assert order[:2] == [[gui.LAUNCHCTL, "kickstart", "-k"], ["hz", "system", "update"]]
+    [probe] = calls(m, stale.LOCKF)
+    assert probe == [stale.LOCKF, "-k", "-n", "-s", "-t", "0", str(tmp_path / "hz" / stale.LIFECYCLE_LOCK), "/usr/bin/true"]
     assert not calls(m, "hz", "system", "doctor", "fix")
 
 
@@ -262,7 +271,7 @@ def test_any_other_marker_is_left_to_the_product(tmp_path, change, why):
     out = update_run(m, "--minimum", "0.9.40")
     assert f"update: mutation marker of pid {PID} left to the product: " in out.stdout and why in out.stdout, out
     assert last(out) == "NOT-LIVE: hz system update exited 1: Another installation change requires recovery."
-    assert not calls(m, "launchctl", "kickstart") and s.path.exists()
+    assert not calls(m, gui.LAUNCHCTL, "kickstart") and s.path.exists()
 
 
 @pytest.mark.parametrize("content", ['{"pid": 74917}\n', "not json", '{"token": "' + "a" * 64 + '", "pid": 1}\n',
@@ -274,7 +283,7 @@ def test_a_marker_not_in_the_products_exact_form_is_left_alone(tmp_path, content
     s.path.write_text(content)
     out = update_run(m, "--minimum", "0.9.40")
     assert "update: mutation marker present but not the product's exact record: left to the product" in out.stdout
-    assert not calls(m, "launchctl", "kickstart") and not calls(m, "/bin/ps", "-p")
+    assert not calls(m, gui.LAUNCHCTL, "kickstart") and not calls(m, "/bin/ps", "-p")
 
 
 def test_without_a_known_state_folder_no_marker_is_read(tmp_path):
@@ -287,3 +296,87 @@ def test_without_a_known_state_folder_no_marker_is_read(tmp_path):
     m.rt.settings["mini_update_state"] = str(s.folder / "web" / "auto-update.json")  # the folder above the updater's file
     out = update_run(m, "--minimum", "0.9.40")
     assert "stale mutation marker (60 min old)" in out.stdout
+
+
+# ----------------------------------------------------------------------------- review of PR 205: fail closed
+@pytest.mark.parametrize(("lock", "why"), [(75, "holds the lifecycle lock right now"), (66, "lockf exited 66"),
+                                           ("missing", "is missing or not a regular file"), ("link", "is missing or not a regular file")])
+def test_a_held_missing_or_unreadable_lifecycle_lock_leaves_the_marker(tmp_path, lock, why):
+    """A change that still runs after 30 min holds Core's lifecycle lock: the web server is never restarted under it."""
+    m = Mini(tmp_path)
+    m.commands.on(["hz", "system", "update"], Result(1, "", "Another installation change requires recovery.\n"))
+    s = Stale(m, tmp_path, lock=lock if isinstance(lock, int) else 0)
+    if lock == "missing":
+        s.lock.unlink()
+    if lock == "link":
+        s.lock.unlink()
+        s.lock.symlink_to(s.path)
+    out = update_run(m, "--minimum", "0.9.40")
+    assert f"update: mutation marker of pid {PID} left to the product: " in out.stdout and why in out.stdout, out
+    assert not calls(m, gui.LAUNCHCTL, "kickstart") and s.path.exists() and s.alive
+    assert bool(calls(m, stale.LOCKF)) is isinstance(lock, int)
+
+
+@pytest.mark.parametrize("break_", ["sysctl-fails", "print-fails", "symlink", "exactly-30-min-is-stale", "inexact-bytes"])
+def test_more_evidence_that_must_hold(tmp_path, break_):
+    m = Mini(tmp_path)
+    m.commands.on(["hz", "system", "update"], Result(1, "", "busy\n"))
+    s = Stale(m, tmp_path, age=1800.0 if break_ == "exactly-30-min-is-stale" else 3600.0)
+    if break_ == "sysctl-fails":
+        m.commands.on(["/usr/sbin/sysctl"], Result(1, ""))
+    if break_ == "print-fails":
+        m.commands.on([gui.LAUNCHCTL, "print", f"gui/{os.getuid()}/{WEB}"], Result(113, f"\tpid = {PID}\n"))
+    if break_ == "symlink":
+        real = s.path.with_name("real.json")
+        s.path.rename(real)
+        s.path.symlink_to(real)
+    if break_ == "inexact-bytes":
+        s.path.write_text(json.dumps({"token": "a" * 64, "pid": PID, "boot": BOOT}) + "\n")
+        os.utime(s.path, (NOW - 3600, NOW - 3600))
+    out = update_run(m, "--minimum", "0.9.40")
+    kicked = bool(calls(m, gui.LAUNCHCTL, "kickstart"))
+    assert kicked is (break_ == "exactly-30-min-is-stale"), out
+
+
+def test_an_unreadable_ps_counts_as_alive(tmp_path):
+    m = Mini(tmp_path)
+    Stale(m, tmp_path)
+    m.commands.on(["/bin/ps", "-p", str(PID), "-o", "pid="], Result(2, "", "ps: unreadable"))
+    out = update_run(m, "--minimum", "0.9.40")
+    assert last(out) == f"NOT-LIVE: the web server pid {PID} still runs after the restart; the stale mutation marker stays"
+    assert not calls(m, "hz", "system", "update")
+
+
+def test_after_the_gui_session_refused_once_it_is_not_asked_again(tmp_path, monkeypatch):
+    m = Mini(tmp_path)
+    hung_web_after_update(m)
+    Stale(m, tmp_path, archived_by_restart=False)
+    over_ssh(m, monkeypatch, bootstrap=5)
+    out = update_run(m, "--minimum", "0.9.40")
+    assert out.exit_code == 0, out
+    assert len(calls(m, gui.LAUNCHCTL, "bootstrap")) == 1
+    assert calls(m, "hz", "system", "doctor", "fix", "--yes") and calls(m, "hz", "system", "update")
+    assert not list((m.state / "mini-update").glob("*.plist"))  # a refused bootstrap leaves no plist
+
+
+@pytest.mark.parametrize(("printed", "rc", "said"), [
+    ("\tstate = not running\n\truns = 1\n\tlast terminating signal = Killed: 9\n", 1, "ended without an exit code: last terminating signal = Killed: 9"),
+    ("\tstate = not running\n\truns = 1\n", 1, "ended without an exit code: no reason given"),
+    ("\tstate = not running\n\truns = 1\n\tlast exit code = 78: EX_CONFIG\n", 78, ""),
+])
+def test_a_job_ended_by_a_signal_or_a_named_code_fails_at_once(tmp_path, monkeypatch, printed, rc, said):
+    m = Mini(tmp_path)
+    d = over_ssh(m, monkeypatch, finishes=False, ended=printed)
+    out = update_run(m, "--minimum", "0.9.40")
+    assert out.exit_code == 1 and last(out).startswith(f"NOT-LIVE: hz system update exited {rc}"), out
+    assert said in last(out) and m.rt.providers.clock.t < NOW + 60
+    assert calls(m, gui.LAUNCHCTL, "bootout", TARGET) and d.jobs
+
+
+def test_the_profile_folders_go_into_the_gui_job(tmp_path, monkeypatch):
+    m = Mini(tmp_path)
+    hung_web_after_update(m)
+    monkeypatch.setenv("HZ_CONFIG_DIR", "/private/tmp/profile/config")
+    d = over_ssh(m, monkeypatch)
+    assert update_run(m, "--minimum", "0.9.40").exit_code == 0
+    assert d.jobs[0]["EnvironmentVariables"]["HZ_CONFIG_DIR"] == "/private/tmp/profile/config"

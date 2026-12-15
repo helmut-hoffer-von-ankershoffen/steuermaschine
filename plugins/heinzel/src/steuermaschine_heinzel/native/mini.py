@@ -469,7 +469,7 @@ class Updater:
         return done
 
     def kickstart(self, label: str) -> Any:
-        return self.commands.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], timeout=60)
+        return self.commands.run([LAUNCHCTL, "kickstart", "-k", f"gui/{os.getuid()}/{label}"], timeout=60)
 
 
 def update_refusal(u: Updater, done: Any) -> str:
@@ -477,8 +477,8 @@ def update_refusal(u: Updater, done: Any) -> str:
     names = credentials_only(f"{done.out}\n{done.err}") if u.no_gui and u.gui_refused else []
     if names:
         return (f"credentials unavailable here: this ssh session has no GUI, so the keychain cannot be read and the private "
-                f"repositories of {', '.join(names)} could not be checked (the product said GitHub refused access). Nothing "
-                f"was updated and no check was skipped; the GUI login session could not run it: {u.gui_refused}")
+                f"repositories of {', '.join(names)} could not be checked (the product said GitHub refused access). The "
+                f"update refused and no check was skipped; the GUI login session could not run it: {u.gui_refused}")
     tail = (done.err or done.out).strip().splitlines()[-1:] or [""]
     return f"{u.cli} system update exited {done.rc}: {tail[0][:160]}"
 
@@ -500,7 +500,7 @@ def clear_stale_marker(u: Updater, s: dict[str, Any]) -> str:
         return ""
     label = str(s.get("mini_web_job") or MiniSettings.model_fields["mini_web_job"].default)
     minutes = int(s.get("mini_stale_marker_minutes") or MiniSettings.model_fields["mini_stale_marker_minutes"].default)
-    why = stale.stale_web_owner(u.commands, found, f"gui/{os.getuid()}/{label}", minutes * 60, u.env)
+    why = stale.stale_web_owner(u.commands, found, f"gui/{os.getuid()}/{label}", minutes * 60, u.env, folder / stale.LIFECYCLE_LOCK)
     if why:
         u.steps.append(f"mutation marker of pid {found.pid} left to the product: {why}")
         return ""
@@ -524,7 +524,7 @@ def clear_stale_marker(u: Updater, s: dict[str, Any]) -> str:
         u.steps.append(f"{u.cli} system doctor fix --yes: exit {fixed.rc}")
         if stale.present(path):
             return "the stale mutation marker remained after the web restart and `hz system doctor fix --yes`; nothing was updated"
-    u.steps.append("the product's recovery archived the stale mutation marker")
+    u.steps.append("the stale mutation marker is gone (taken by the product's recovery)")
     return ""
 
 
@@ -638,7 +638,8 @@ def reachable(w: probes.World, command: str) -> None:
     "in the GUI login session instead. When no GUI session can run it and the only refusals are GitHub refusing access, the\n"
     "reason says `credentials unavailable here`; nothing is skipped and it stays NOT-LIVE. Any other refusal keeps its words.\n"
     "A daemon/mutation-pending.json older than mini_stale_marker_minutes whose owner is the running supervised web server\n"
-    "(same boot, the web job's launchd pid, `ui serve --supervised`) is cleared by `launchctl kickstart -k` of that job and\n"
+    "(same boot, the web job's launchd pid, `ui serve --supervised`, Core's daemon/lifecycle.lock free right now) is cleared\n"
+    "by `launchctl kickstart -k` of that job and\n"
     "the product's own recovery (then `hz system doctor fix --yes`); any other marker is left to the product.\n"
     "The restart happens only when the proof still fails after the update and the installed version is not older than\n"
     "--minimum. Then it waits (setting mini_update_wait_seconds) until the version served on the port equals the\n"
