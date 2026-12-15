@@ -344,7 +344,7 @@ def guard_tails(version: str) -> None:
             raise Stop(f"release {other} is past its tag and unfinished; never cut {version} below it")
 
 
-def previous_release(version: str) -> tuple[str, dict] | None:
+def previous_release(version: str) -> tuple[str, dict[str, Any]] | None:
     """The newest release below `version` that has a tail receipt (or a finished legacy receipt), else None."""
     previous = [(other, data) for other, data in tail_receipts() if vkey(other) < vkey(version)]
     legacy = legacy_finished_receipt()  # pre-handoff hz-release: a missing `accepted` is NOT accepted
@@ -373,7 +373,7 @@ TAIL_RUN_WINDOW = "100"
 PREVIOUS_CHECK_EVERY = 300  # seconds between two live reads of the previous release's hosted tail while N+1 waits
 
 
-def hosted_tail_exhausted(version: str, data: dict) -> tuple[bool, str, dict]:
+def hosted_tail_exhausted(version: str, data: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """(exhausted, why not, evidence): True only when the receipt AND GitHub both show a published release whose hosted
     tail ended without a verdict after using its run cap. Any doubt or API error answers False (fail closed)."""
     if data.get("version") != version or data.get("hosted_tail") is not True:
