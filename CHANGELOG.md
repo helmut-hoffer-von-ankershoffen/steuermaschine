@@ -9,6 +9,14 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- The iOS step of `sm release VERSION` / `sm release resume VERSION --live` starts when the release tag exists on its
+  merge commit, not at the publish (about 9 minutes earlier): it archives and uploads the tag's commit while the Mac
+  release is signed, then waits; processing, the internal group and What to Test are confirmed only once the signed
+  release is published and origin's tag still peels to the archived commit. A release this call does not publish, or a
+  tag moved or deleted meanwhile, leaves the build NOT-CLEAN (a later `sm release ios` resumes or supersedes it as
+  before). The step marks no release. New setting `ios_publish_wait_minutes` (90).
+- The iOS receipt records `phases` (lock, checkout, archive, upload, wait for publish, ASC listing, processing VALID,
+  internal group, What to Test) and `sm why VERSION` shows one `ios` row per phase under the iOS row.
 - `sm release VERSION` and `sm release resume VERSION --live` start the iOS step (`sm release ios`, internal TestFlight
   group only) when the signed GitHub release is published, beside PyPI, compose and acceptance, instead of after
   ACCEPTED and the Mini update. Neither waits for the other: a NOT-CLEAN build stays an alarm and never holds the

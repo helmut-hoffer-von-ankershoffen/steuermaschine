@@ -778,20 +778,30 @@ def release_published(tag: str) -> bool:
     return hzlib.gh("api", f"repos/{CORE}/releases/tags/{tag}", "--jq", ".draft")[1].strip() == "false"
 
 
+AT_TAGGED: Callable[[str], None] | None = None
+"""Set by the caller of `main`: called with the version once its tag exists on the release's merge commit, before the
+signed release is published (the driver starts the TestFlight archive and upload of the tag's commit beside signing).
+It must return at once and never raise."""
 AT_PUBLISHED: Callable[[str], None] | None = None
 """Set by the caller of `main`: called with the version once its signed GitHub release is published, before PyPI,
-compose and acceptance (the driver starts the TestFlight step beside them). It must return at once and never raise."""
+compose and acceptance (the TestFlight step confirms its build from then on). It must return at once and never raise."""
+
+
+def hook_allowed() -> bool:
+    """A TestFlight hook fires while the verdict is open, or for an accepted release (a resume: the step only verifies
+    its build). Never for a release already found NOT ACCEPTED, absorbed or rejected: a resume must not upload its first build."""
+    receipt = state()
+    return not (receipt.get("finished") and receipt.get("accepted") is not True)
+
+
+def at_tagged(version: str) -> None:
+    if AT_TAGGED is not None and hook_allowed():
+        AT_TAGGED(version)
 
 
 def at_published(version: str) -> None:
-    """Call the hook while the verdict is open, or for an accepted release (a resume: the step only verifies its build).
-    Never for a release already found NOT ACCEPTED, absorbed or rejected: a resume must not upload its first build."""
-    if AT_PUBLISHED is None:
-        return
-    receipt = state()
-    if receipt.get("finished") and receipt.get("accepted") is not True:
-        return
-    AT_PUBLISHED(version)
+    if AT_PUBLISHED is not None and hook_allowed():
+        AT_PUBLISHED(version)
 
 
 def release_producer_ready(tag: str) -> bool:
@@ -3316,7 +3326,8 @@ def release_core(
         step("base lanes green", lambda: has_tag(CORE, tag) or base_lanes_green(tag), None, timeout)
         step("release PR merged", lambda: has_tag(CORE, tag) or bool((p := release_pr(tag)) and p["state"] == "MERGED"), lambda: merge_release_pr(tag, composite_run) if composite_run else merge_release_pr(tag), timeout)
         step("tag", lambda: has_tag(CORE, tag), None, timeout)
-    lift_freeze_at_tag(owned_hold, freeze)
+    at_tagged(version)
+    lift_freeze_at_tag(owned_hold, freeze)  # at_tagged: both branches have the tag (the exact queue proved it is the reviewed merge)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
     at_published(version)
@@ -3638,6 +3649,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     step("previous release accepted", lambda: tagged() or previous_accepted(version), announce,
          timeout if wait_previous is None else wait_previous, check_previous)
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
+    at_tagged(version)
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
     at_published(version)

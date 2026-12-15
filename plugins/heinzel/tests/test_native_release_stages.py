@@ -301,3 +301,15 @@ def test_no_hosted_tail_run_leaves_the_stages_empty(tmp_path):
         rows = {r.name: r for r in st.gather(world, "0.9.83", {}, persist=False)}
         assert all(not rows[n].start and not rows[n].result for n in ("PyPI", "compose", "acceptance"))
     assert st.hosted_stages({"jobs": [part("Publish Core and compose v1", "13:00:00", "13:01:00", steps=[])]})["pypi"] is None
+
+
+def test_the_ios_row_has_one_row_per_receipt_phase():
+    """zh04n: 0.9.95's 17 minutes before its submission file was written are explained by the phases next time."""
+    phases = {"requested": "2026-11-22T05:00:00+00:00", "lock": "2026-11-22T05:00:00+00:00", "checkout": "2026-11-22T05:00:05+00:00",
+              "archive_start": "2026-11-22T05:00:06+00:00", "archive_end": "2026-11-22T05:01:06+00:00", "upload_start": "2026-11-22T05:01:10+00:00",
+              "upload_end": "2026-11-22T05:02:10+00:00", "listed": "2026-11-22T05:17:10+00:00"}
+    rows = {r.name: r for r in st.stage_rows(st.Facts(**{**FACTS.__dict__, "ios": {**FACTS.ios, "phases": phases}}))}
+    assert rows["  ios archive"].seconds == 60 and rows["  ios ASC listing"].seconds == 15 * 60 and rows["  ios lock wait"].seconds == 0
+    assert rows["  ios ASC listing"].start == "2026-11-22T05:02:10Z" and rows["  ios ASC processing"].end == "" and "  ios notes" not in rows
+    assert any(line.startswith("  ios ASC listing") and "15m00s" in line for line in st.render(list(rows.values())))
+    assert not any(name.startswith("  ios ") for name in (r.name for r in st.stage_rows(FACTS)))  # an old receipt: no phase rows

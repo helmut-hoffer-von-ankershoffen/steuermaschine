@@ -65,6 +65,11 @@ class Facts:
     ios: dict[str, Any] | None  # the iOS receipt: started, at, clean
 
 
+def zulu(value: str) -> str:
+    """A receipt's ISO stamp (`+00:00`) as the rows write theirs (`Z`); empty stays empty."""
+    return value.replace("+00:00", "Z") if value else ""
+
+
 def stamp(value: Any) -> str:
     """A GitHub time, empty for the zero time `gh` prints for what has not happened."""
     return "" if str(value or "").startswith("0001-") else str(value or "")
@@ -93,6 +98,7 @@ def stage_rows(f: Facts) -> list[Stage]:
     if f.ios:
         started = datetime.fromtimestamp(float(f.ios["started"]), UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if f.ios.get("started") else ""
         rows.append(Stage(name="iOS (TestFlight)", start=started, end=ios.finished_at(f.ios), result="clean" if f.ios.get("clean") else ("running" if f.ios.get("running") else "NOT-CLEAN")))
+        rows += [Stage(name=f"  ios {name}", start=zulu(start), end=zulu(end)) for name, start, end in ios.phase_spans(f.ios)]
     else:
         rows.append(Stage(name="iOS (TestFlight)"))
     return rows

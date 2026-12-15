@@ -27,6 +27,7 @@ import re
 import shutil
 import tempfile
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,12 @@ CONFIRM_POLL_SECONDS = 30
 GROUP_PROPAGATION_SECONDS = 120  # observed window between VALID and automatic group membership
 BETA_OK = "IN_BETA_TESTING"
 BETA_BAD = ("MISSING_EXPORT_COMPLIANCE", "PROCESSING_EXCEPTION", "EXPIRED", "INVALID")
+PHASES = ("requested", "lock", "checkout", "archive_start", "archive_end", "upload_start", "upload_end", "publish_wait", "published",
+          "listed", "valid", "group", "notes")
+"""The phase stamps of a receipt (`phases`, ISO UTC), in order: the lock asked for and held, the release worktree ready,
+xcodebuild archive, the upload, the wait for the signed Mac release (a step started at the tag), App Store Connect listing
+the build, processing VALID, the internal group with IN_BETA_TESTING, What to Test set. A stage a run skips (a resume of a
+submitted build has no archive) has no stamp."""
 STUCK_SECONDS = 3600  # a receipt still `running` this long after its start: the step died or hangs
 ARCHIVE_LOG = "xcodebuild-archive.log"  # the whole archive output, kept in the work directory of the version
 COMPILE_ERROR = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>[0-9]+)(?::[0-9]+)?: (?:fatal )?error: (?P<message>.+)$")
@@ -76,6 +83,7 @@ class IosResult:
     reason: str = ""
     delivered: str = ""  # when testers got this build: the end of the run that found it clean first (kept by later verify-only runs)
     steps: list[str] = field(default_factory=list)
+    phases: dict[str, str] = field(default_factory=dict)  # PHASES: when each one was reached, ISO UTC
 
     def lines(self) -> list[str]:
         out = [f"ios: {step}" for step in self.steps]
@@ -92,7 +100,12 @@ class IosResult:
         stamp = datetime.datetime.fromtimestamp(started if ended is None else ended, datetime.UTC).isoformat(timespec="seconds")
         return {"version": self.version, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
                 "state": self.state, "in_group": self.in_group, "beta": self.beta, "notes": self.notes, "reason": self.reason,
-                "at": stamp, "started": started, **({} if ended is None else {"ended": ended}), **({"delivered": self.delivered} if self.delivered else {})}
+                "at": stamp, "started": started, **({} if ended is None else {"ended": ended}), **({"delivered": self.delivered} if self.delivered else {}),
+                **({"phases": dict(self.phases)} if self.phases else {})}
+
+
+def iso(seconds: float) -> str:
+    return datetime.datetime.fromtimestamp(seconds, datetime.UTC).isoformat(timespec="seconds")
 
 
 # ----------------------------------------------------------------------------- receipts
@@ -175,6 +188,25 @@ def retry(data: dict[str, Any]) -> str:
     return f"sm release ios {data.get('version')}"
 
 
+PHASE_SPANS = (("lock wait", "requested", "lock"), ("checkout", "lock", "checkout"), ("archive", "archive_start", "archive_end"),
+               ("verify", "archive_end", "upload_start"), ("upload", "upload_start", "upload_end"), ("wait for publish", "publish_wait", "published"),
+               ("ASC listing", "upload_end", "listed"), ("ASC processing", "listed", "valid"), ("internal group", "valid", "group"),
+               ("What to Test", "group", "notes"))
+
+
+def phase_spans(data: dict[str, Any] | None) -> list[tuple[str, str, str]]:
+    """(name, start, end) of each phase the receipt stamped, for the iOS rows of `sm why VERSION`; a phase that began
+    and has no end yet (the step runs or stopped there) has an empty end. A receipt without phases has none."""
+    phases = (data or {}).get("phases")
+    if not isinstance(phases, dict):
+        return []
+    found = []
+    for name, first, last in PHASE_SPANS:
+        if start := str(phases.get(first) or ""):
+            found.append((name, start, str(phases.get(last) or "")))
+    return found
+
+
 def finished_at(data: dict[str, Any] | None) -> str:
     """When the step ended, as the receipt's ISO stamp; empty while it runs or without a receipt. A receipt from before
     `ended` existed has only its start time: that is returned, so old releases keep the figure they had."""
@@ -205,6 +237,13 @@ def write_receipt(state_dir: Path, result: IosResult, started: float, running: b
     partial = target.with_suffix(".json.partial")
     partial.write_text(json.dumps({**result.receipt(started, ended), "running": running}, indent=2) + "\n")
     partial.replace(target)
+
+
+def stamp_phase(w: Any, result: IosResult, started: float, name: str) -> None:
+    if name in result.phases:
+        return
+    result.phases[name] = iso(w.now())
+    write_receipt(w.state_dir, result, started, running=True)
 
 
 # ----------------------------------------------------------------------------- App Store Connect, through the tag's tool
@@ -251,6 +290,11 @@ class Context:
     result: IosResult
     tool: Path | None = None  # the testflight tool; None: the tag's
     asc_id: str = ""
+    started: float = 0.0  # the start of the step: the running receipt keeps it
+
+    def phase(self, name: str) -> None:
+        """Stamp PHASE `name` once (the first time it is reached) and show it in the running receipt."""
+        stamp_phase(self.w, self.result, self.started, name)
 
     def run(self, argv: list[str], timeout: float, what: str, cwd: Path | None = None) -> str:
         res = self.w.commands.run(argv, cwd=str(cwd or self.checkout), timeout=timeout, env=self.env)
@@ -355,11 +399,13 @@ def compile_errors(text: str, limit: int = ERRORS_SHOWN) -> list[str]:
 def archive_app(ctx: Context, argv: list[str]) -> None:
     """xcodebuild archive with its whole output kept in the work directory. A compile error is deterministic: the
     reason names the errors and says to fix forward, never to run it again."""
+    ctx.phase("archive_start")
     res = ctx.w.commands.run(argv, cwd=str(ctx.checkout), timeout=3600, env=ctx.env)
     text = "\n".join(part for part in (res.out or "", res.err or "") if part)
     log = ctx.work / ARCHIVE_LOG
     log.write_text(text)
     if not res.rc:
+        ctx.phase("archive_end")
         return
     where = f"log: ios/work/v{ctx.version}/work/{ARCHIVE_LOG} in the state directory"
     if errors := compile_errors(text):
@@ -402,9 +448,11 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
                                 "executable_sha256": hashlib.sha256((bundle / executable).read_bytes()).hexdigest()}
     record.update(status="submitting", artifacts=digests)
     save_submission(path, record)
+    ctx.phase("upload_start")
     ctx.testflight("upload", str(archive), "--plist", str(plist), "--export-path", str(ctx.work / "export"), timeout=1800)
     record["status"] = "submitted"
     save_submission(path, record)
+    ctx.phase("upload_end")
     r.uploaded = True
     r.steps.append(f"uploaded build {build}")
 
@@ -423,6 +471,7 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
             raise IosFailed("ASC build number identifies another or ambiguous version")
         row = matches[0] if matches and matches[0]["short"] == ctx.version else None
         if row:
+            ctx.phase("listed")
             if record.get("asc_id", row["id"]) != row["id"]:
                 raise IosFailed("ASC build ID differs from the submitted build receipt")
             if "asc_id" not in record:
@@ -437,7 +486,9 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
             raise IosFailed(f"build {build} is expired")
         now = ctx.w.now()
         if row and row["state"] in DONE_STATES:
+            ctx.phase("valid")
             if row["in_group"] and beta_ready(ctx, build):
+                ctx.phase("group")
                 return
             if not row["in_group"] and not assignment_attempted:
                 if assign_after is None:
@@ -481,6 +532,7 @@ def set_notes(ctx: Context, build: str) -> None:
     notes.write_text(f"Heinzel {ctx.version}\n\n{res.out.strip()}\n")
     ctx.asc_build("notes", build, str(notes))
     ctx.result.notes = True
+    ctx.phase("notes")
     ctx.result.steps.append(f"What to Test set from the v{ctx.version} release notes")
 
 
@@ -566,13 +618,32 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
     return build, path, record
 
 
-def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds: int = 1800, *, supersede: str = "", expected_revision: str = "") -> IosResult:
-    """The whole step; never raises for a failure: the result (and its receipt) says why."""
+def held_for_publish(ctx: Context, core_repo: Path, gate: Callable[[], str], record: dict[str, Any]) -> None:
+    """A step started at the tag: the uploaded build waits for the signed Mac release, then is proved to be its source
+    before anything confirms it. `gate` returns "" once the release is published, else why it never will be in this call.
+    Origin's tag must still peel to the commit this build was archived from (a tag deleted or moved after the upload:
+    the build is not the release, NOT-CLEAN, and a later run supersedes it as for a replaced tag)."""
+    ctx.phase("publish_wait")
+    if reason := gate():
+        raise IosFailed(f"{reason}; build {ctx.result.build} is uploaded and not confirmed")
+    ctx.phase("published")
+    now = remote_tag_commit(ctx.w, core_repo, ctx.version)
+    if now != ctx.result.revision or record.get("revision") != ctx.result.revision:
+        raise IosFailed(f"at publish origin's v{ctx.version} is {now[:12]}, but build {ctx.result.build} was archived from "
+                        f"{str(record.get('revision') or ctx.result.revision)[:12]}: it is not the release, nothing confirmed")
+    ctx.result.steps.append(f"release v{ctx.version} published at {now[:12]}, the commit of build {ctx.result.build}")
+
+
+def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds: int = 1800, *, supersede: str = "", expected_revision: str = "",
+            gate: Callable[[], str] | None = None) -> IosResult:
+    """The whole step; never raises for a failure: the result (and its receipt) says why. `gate`: the step started at
+    the tag (`held_for_publish`): archive and upload run at once, confirming waits for the published release."""
     result = IosResult(version=version)
     if not VERSION.fullmatch(version):
         result.reason = "VERSION must be X.Y.Z"
         return result
     work_root.mkdir(parents=True, exist_ok=True)
+    requested = w.now()
     lock = (work_root / "ios.lock").open("w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -583,6 +654,7 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
     base = work_root / f"v{version}"
     checkout, work = base / "src", base / "work"
     started = w.now()
+    result.phases.update(requested=iso(requested), lock=iso(started))  # the lock is never waited for: held or NOT-CLEAN at once
     before = read_receipt(w.state_dir, version)
     write_receipt(w.state_dir, result, started, running=True)
     try:
@@ -596,14 +668,17 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         if supersede or prior.get("superseded_id"):
             require_replacement_authority(w, version, result.revision, core_repo)
         fresh_checkout(w, core_repo, checkout, result.revision)
+        stamp_phase(w, result, started, "checkout")
         work.mkdir(parents=True, exist_ok=True)
         developer = w.settings.get("ios_developer_dir")
         env = child_environment(DEVELOPER_DIR=str(Path(str(developer)).expanduser())) if developer else child_environment()
         ctx = Context(w=w, version=version, checkout=checkout, work=work, env=env, result=result,
-                      tool=tool_of(w, core_repo, w.settings.get("ios_tool_ref"), work))
+                      tool=tool_of(w, core_repo, w.settings.get("ios_tool_ref"), work), started=started)
         marketing, options = tag_facts(ctx)
         build, path, record = source_build(ctx, marketing, options, supersede)
         result.build = build
+        if gate is not None:
+            held_for_publish(ctx, core_repo, gate, record)
         confirm(ctx, build, wait_seconds, path, record)
         set_notes(ctx, build)
         result.clean = True
