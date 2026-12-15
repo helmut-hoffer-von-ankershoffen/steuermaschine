@@ -802,3 +802,46 @@ def test_the_release_checkout_tag_is_force_fetched_to_the_replacement_in_real_gi
     rel.remember(**{rt.FIELD: rel.state()[rt.FIELD] | {"replaced": {"tag_object": OBJ, "commit": merge}}})
     with pytest.raises(rel.Stop, match="not the verified replacement"):
         rt.sync_local_tag(rel, V)
+
+
+def at_tag_receipt(revision=OLD, published=False, running=False, sub_revision=OLD, status="submitted"):
+    """What the iOS step started at the tag leaves when the publish never came (zh04n): an uploaded, unconfirmed build."""
+    root = rt.statedir.root()
+    phases = {"lock": "2026-12-15T10:00:00+00:00", "upload_end": "2026-12-15T10:02:00+00:00", "publish_wait": "2026-12-15T10:02:01+00:00",
+              **({"published": "2026-12-15T10:09:00+00:00"} if published else {})}
+    path = rt.ios.receipt_dir(root) / f"v{V}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": V, "clean": False, "build": "40", "revision": revision, "uploaded": True, "running": running,
+                                "reason": "the release v1.2.3 was not published by this release call", "phases": phases}))
+    sub = rt.ios.submission_path(root, V)
+    sub.parent.mkdir(parents=True, exist_ok=True)
+    sub.write_text(json.dumps({"app": "a", "version": V, "revision": sub_revision, "build": "40", "status": status, "asc_id": "asc-40"}))
+    return path, sub
+
+
+def test_an_unconfirmed_ios_build_of_the_old_tag_is_superseded_not_a_refusal(rel, capsys):
+    """Review B1 of PR 206: the step now starts at the tag, so every failed publication has an iOS receipt."""
+    path, sub = at_tag_receipt()
+    before = sub.read_text()
+    assert replace(rel) == 0
+    assert record(rel)["original"]["ios_unconfirmed"] == {"build": "40", "revision": OLD, "asc_id": "asc-40"}
+    data = json.loads(path.read_text())
+    assert data["clean"] is False and data["running"] is False and data["superseded"].startswith("superseded by --replace-tag of v1.2.3: build 40")
+    assert "of an unpublished tag, internal group only" in data["reason"] and "(was: the release v1.2.3 was not published" in data["reason"]
+    kept = rt.ios.receipt_dir(rt.statedir.root()) / "history" / f"v{V}-build40.json"
+    assert json.loads(kept.read_text())["reason"] == "the release v1.2.3 was not published by this release call"  # evidence kept
+    assert sub.read_text() == before  # the submission ledger is untouched
+    assert "iOS build 40 of the old tag marked NOT-CLEAN, superseded" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", [
+    {"published": True},  # its release was published once: a real surface
+    {"running": True},  # the step still runs
+    {"revision": OTHER},  # a build of another commit than the tag
+    {"sub_revision": OTHER},
+    {"status": "submitting"},  # an uncertain upload
+])
+def test_any_other_ios_build_still_refuses_the_replacement(rel, capsys, change):
+    path, _ = at_tag_receipt(**change)
+    before = path.read_text()
+    assert replace(rel) == 1 and "an iOS build" in capsys.readouterr().err and record(rel) is None and path.read_text() == before

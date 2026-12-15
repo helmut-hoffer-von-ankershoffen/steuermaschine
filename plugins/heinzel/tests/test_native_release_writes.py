@@ -592,7 +592,7 @@ def test_the_ios_stage_starts_at_publish_beside_the_tail_and_neither_waits_for_t
 
     def testflight(w, version, gate):
         began.set()
-        assert gate() == ""  # the runner said the release is published: the build may be confirmed
+        assert gate(30) == ""  # the runner said the release is published: the build may be confirmed
         assert go.wait(10)  # still building while the tail and the Mini update finish
         order.append(f"ios {version}")
         return [f"IOS NOT-CLEAN {version}: testflight upload exited 70"]
@@ -768,7 +768,9 @@ def test_the_ios_stage_starts_at_the_tag_and_a_release_not_published_stops_it_no
 
     def testflight(w, version, gate):
         began.set()
-        gates.append(gate())
+        while (reason := gate(0.01)) is None:
+            pass
+        gates.append(reason)
         return [f"IOS NOT-CLEAN {version}: {gates[-1]}"] if gates[-1] else [f"IOS-OK {version} build 7"]
 
     def stops_after_the_tag(module, argv, **kwargs):
@@ -797,3 +799,47 @@ def test_the_ios_stage_starts_at_the_tag_and_a_release_not_published_stops_it_no
     monkeypatch.setattr(area, "run", lambda module, argv, **kwargs: (1, [], ["STOPPED: release PR merged: timed out"]))
     out = invoke(rt, ["release", "resume", "0.9.41", "--live"])
     assert out.exit_code == 1 and not any("IOS" in line for line in out.stdout.splitlines())
+
+
+def test_a_release_call_that_raises_after_the_tag_stops_the_waiting_ios_step_at_once(tmp_path, monkeypatch):
+    """Review S4 of PR 206: without `release_ended` in tell_ios_runs the step would wait for a publish that never comes."""
+    import threading
+    import time
+
+    from steuermaschine_heinzel.native import release_ios
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    began, stopped, reasons = threading.Event(), threading.Event(), []
+
+    def testflight(w, version, gate):
+        began.set()
+        while (reason := gate(0.05)) is None:
+            pass
+        reasons.append((reason, time.monotonic()))
+        stopped.set()
+        return [f"IOS NOT-CLEAN {version}: {reason}"]
+
+    def broken(module, argv, **kwargs):
+        module.at_tagged("0.9.41")
+        assert began.wait(10)
+        raise RuntimeError("GitHub answered nonsense")
+    monkeypatch.setattr(release_ios, "stage", testflight)
+    monkeypatch.setattr(area, "receipt_of", lambda module, version: ("tail", {"version": version}))
+    monkeypatch.setattr(area, "run", broken)
+    raised = time.monotonic()
+    with pytest.raises(RuntimeError, match="GitHub answered nonsense"):
+        invoke(rt, ["release", "resume", "0.9.41", "--live"])
+    assert stopped.wait(10) and reasons[0][0] == "the release v0.9.41 was not published by this release call; sm release ios 0.9.41 once it is"
+    assert reasons[0][1] - raised < 5  # promptly, not after ios_publish_wait_minutes
+
+
+def test_a_tag_hook_that_raises_never_stops_the_release(tmp_path, monkeypatch, capsys):
+    from steuermaschine.native import NativeRuntime, using
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        module = area.runner()
+    module.state = dict
+    module.AT_TAGGED = lambda version: (_ for _ in ()).throw(RuntimeError("no thread"))
+    module.at_tagged("0.9.41")  # said, not raised: the freeze is lifted right after it
+    assert "ios: the TestFlight step was not started at the tag (RuntimeError: no thread); the release goes on" in capsys.readouterr().out

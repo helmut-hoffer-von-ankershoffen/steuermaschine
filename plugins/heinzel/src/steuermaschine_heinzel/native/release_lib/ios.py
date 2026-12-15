@@ -171,6 +171,8 @@ def summary(data: dict[str, Any] | None) -> str:
     """One line for `sm release status` and `sm why`; empty before the first run."""
     if not data:
         return ""
+    if data.get("running") and unconfirmed(data) and data.get("build"):
+        return f"ios: v{data.get('version')} TestFlight build {data.get('build')} {UNPUBLISHED}, waiting for the publish since {data['phases']['publish_wait']}"
     if data.get("running"):
         return f"ios: v{data.get('version')} TestFlight step running since {data.get('at')}"
     if data.get("clean"):
@@ -471,13 +473,7 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
             raise IosFailed("ASC build number identifies another or ambiguous version")
         row = matches[0] if matches and matches[0]["short"] == ctx.version else None
         if row:
-            ctx.phase("listed")
-            if record.get("asc_id", row["id"]) != row["id"]:
-                raise IosFailed("ASC build ID differs from the submitted build receipt")
-            if "asc_id" not in record:
-                record["asc_id"] = row["id"]
-                save_submission(path, record)
-            ctx.asc_id = row["id"]
+            listed(ctx, row, path, record)
         r.state = row["state"] if row else "NOT-LISTED"
         r.in_group = bool(row and row["in_group"])
         if row and row["state"] in BAD_STATES:
@@ -511,6 +507,30 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
                 raise IosFailed(f"{assignment_refusal}; build {build} did not appear in the group before the deadline")
             raise IosFailed(f"build {build} is {where} after {wait_seconds // 60} min; run the same command again")
         clock.sleep(min(CONFIRM_POLL_SECONDS, remaining))
+
+
+def listed(ctx: Context, row: dict[str, Any], path: Path, record: dict[str, Any]) -> None:
+    """App Store Connect lists the build with its marketing version: stamp it and pin its ASC ID in the ledger."""
+    ctx.phase("listed")
+    if record.get("asc_id", row["id"]) != row["id"]:
+        raise IosFailed("ASC build ID differs from the submitted build receipt")
+    if "asc_id" not in record:
+        record["asc_id"] = row["id"]
+        save_submission(path, record)
+    ctx.asc_id = row["id"]
+
+
+def watch_listing(ctx: Context, build: str, path: Path, record: dict[str, Any]) -> None:
+    """While the step waits for the publish: one read-only status read, so that `listed` is Apple's listing time and the
+    ledger knows the ASC ID of a build whose release never comes (a supersede names it). A failed read is not a failure."""
+    if "listed" in ctx.result.phases:
+        return
+    try:
+        rows = [x for x in ctx.rows(build) if x["build"] == build and x["short"] == ctx.version]
+    except IosFailed:
+        return
+    if len(rows) == 1:
+        listed(ctx, rows[0], path, record)
 
 
 def beta_ready(ctx: Context, build: str) -> bool:
@@ -618,24 +638,76 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
     return build, path, record
 
 
-def held_for_publish(ctx: Context, core_repo: Path, gate: Callable[[], str], record: dict[str, Any]) -> None:
-    """A step started at the tag: the uploaded build waits for the signed Mac release, then is proved to be its source
-    before anything confirms it. `gate` returns "" once the release is published, else why it never will be in this call.
-    Origin's tag must still peel to the commit this build was archived from (a tag deleted or moved after the upload:
-    the build is not the release, NOT-CLEAN, and a later run supersedes it as for a replaced tag)."""
+Gate = Callable[[float], "str | None"]
+"""The wait of a step started at the tag: called with at most how long to wait now; "" once the release is published,
+a reason when it never will be in this call, None while it is still awaited."""
+UNPUBLISHED = "of an unpublished tag, internal group only"
+"""Owner decision 2026-12-15 (zh04n): the internal group takes builds by itself and holds only the owner's devices, so a
+build of a tag that is not (yet) published may reach it; it is said, never gated or hidden."""
+
+
+def unconfirmed(data: dict[str, Any] | None) -> bool:
+    """A receipt of a step started at the tag that has not seen its release published: its build (if uploaded) is one
+    of an unpublished tag, in the internal group at most."""
+    phases = (data or {}).get("phases")
+    return isinstance(phases, dict) and "publish_wait" in phases and "published" not in phases
+
+
+def unconfirmed_build(state_dir: Path, version: str, commit: str) -> dict[str, str] | None:
+    """The build of an ended step that started at the tag COMMIT and never saw its release published, with a certain
+    upload of that commit (or none); None for anything else (a published, clean, running or foreign build). Such a build
+    is no release surface: `--replace-tag` may replace the tag and supersedes it (`mark_superseded`)."""
+    data = read_receipt(state_dir, version)
+    if not data or data.get("running") or data.get("clean") or not unconfirmed(data) or data.get("revision") != commit:
+        return None
+    path = submission_path(state_dir, version)
+    try:
+        sub = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(sub, dict) or (sub and (sub.get("revision") != commit or sub.get("status") != "submitted")):
+        return None
+    return {"build": str(data.get("build") or ""), "revision": commit, "asc_id": str(sub.get("asc_id") or "")}
+
+
+def mark_superseded(state_dir: Path, version: str, why: str) -> None:
+    """NOT-CLEAN and superseded, evidence kept: the receipt as it was goes to ios/history/ first, the submission ledger
+    is not touched (a later run of the new tag names its build and ASC ID to supersede)."""
+    target = receipt_dir(state_dir) / f"v{version}.json"
+    data = json.loads(target.read_text())
+    kept = receipt_dir(state_dir) / "history" / f"v{version}-build{data.get('build') or 'none'}.json"
+    if not kept.exists():
+        save_submission(kept, data)
+    data.update(clean=False, running=False, superseded=why, reason=f"{why} (was: {str(data.get('reason') or '')[:300]})")
+    partial = target.with_suffix(".json.partial")
+    partial.write_text(json.dumps(data, indent=2) + "\n")
+    partial.replace(target)
+
+
+def held_for_publish(ctx: Context, core_repo: Path, gate: Gate, path: Path, record: dict[str, Any]) -> None:
+    """A step started at the tag: the uploaded build waits for the signed Mac release (reading App Store Connect only),
+    then is proved to be its source before anything confirms it. Origin's tag must still peel to the commit this build
+    was archived from (a tag deleted or moved after the upload: the build is not the release, NOT-CLEAN, and a later
+    run supersedes it as for a replaced tag)."""
     ctx.phase("publish_wait")
-    if reason := gate():
-        raise IosFailed(f"{reason}; build {ctx.result.build} is uploaded and not confirmed")
+    build = ctx.result.build
+    while (reason := gate(CONFIRM_POLL_SECONDS)) is None:
+        watch_listing(ctx, build, path, record)
+    if reason:
+        raise IosFailed(f"{reason}; build {build} {UNPUBLISHED}, uploaded and not confirmed")
     ctx.phase("published")
-    now = remote_tag_commit(ctx.w, core_repo, ctx.version)
+    try:
+        now = remote_tag_commit(ctx.w, core_repo, ctx.version)
+    except IosFailed:
+        raise IosFailed(f"at publish origin's v{ctx.version} is unreadable (deleted?); build {build} {UNPUBLISHED}, not confirmed") from None
     if now != ctx.result.revision or record.get("revision") != ctx.result.revision:
-        raise IosFailed(f"at publish origin's v{ctx.version} is {now[:12]}, but build {ctx.result.build} was archived from "
-                        f"{str(record.get('revision') or ctx.result.revision)[:12]}: it is not the release, nothing confirmed")
-    ctx.result.steps.append(f"release v{ctx.version} published at {now[:12]}, the commit of build {ctx.result.build}")
+        raise IosFailed(f"at publish origin's v{ctx.version} is {now[:12]}, but build {build} was archived from "
+                        f"{str(record.get('revision') or ctx.result.revision)[:12]}: it is not the release (a build of a moved tag, internal group only), nothing confirmed")
+    ctx.result.steps.append(f"release v{ctx.version} published at {now[:12]}, the commit of build {build}")
 
 
 def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds: int = 1800, *, supersede: str = "", expected_revision: str = "",
-            gate: Callable[[], str] | None = None) -> IosResult:
+            gate: Gate | None = None) -> IosResult:
     """The whole step; never raises for a failure: the result (and its receipt) says why. `gate`: the step started at
     the tag (`held_for_publish`): archive and upload run at once, confirming waits for the published release."""
     result = IosResult(version=version)
@@ -677,8 +749,12 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         marketing, options = tag_facts(ctx)
         build, path, record = source_build(ctx, marketing, options, supersede)
         result.build = build
+        if before and before.get("build") == build and before.get("revision") == result.revision and isinstance(before.get("phases"), dict):
+            kept = {k: str(before["phases"][k]) for k in ("archive_start", "archive_end", "upload_start", "upload_end") if before["phases"].get(k)}
+            merged = {**kept, **result.phases}  # a resume keeps when its build was archived and uploaded
+            result.phases = {k: merged[k] for k in PHASES if k in merged}
         if gate is not None:
-            held_for_publish(ctx, core_repo, gate, record)
+            held_for_publish(ctx, core_repo, gate, path, record)
         confirm(ctx, build, wait_seconds, path, record)
         set_notes(ctx, build)
         result.clean = True

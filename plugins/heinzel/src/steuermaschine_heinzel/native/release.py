@@ -317,7 +317,6 @@ def release_resume(
     try:
         with cut:
             code, lines, errors = run(module, argv, before_actions=protect_release_window)
-        testflight.release_ended()  # a step whose release this call did not publish stops NOT-CLEAN, not after the Mini update
     except Busy:
         tell_ios_runs(testflight)
         raise Refuse(f"`sm release cut {version}` is advancing and holds its lock: nothing was {'withdrawn' if action == 'withdraw' else 'changed'}. Run the same command again when it has stopped",

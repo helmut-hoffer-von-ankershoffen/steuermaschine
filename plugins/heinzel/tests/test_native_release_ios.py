@@ -943,7 +943,7 @@ def test_the_stage_at_publish_runs_beside_its_caller_and_never_raises(monkeypatc
     monkeypatch.setattr(release_ios, "world", lambda: (_ for _ in ()).throw(RuntimeError("no settings")))
     broken = release_ios.Stage()
     broken.start("0.9.91")
-    assert not broken.started and broken.lines() == ["ios: not started at the tag (RuntimeError: no settings)"]
+    assert not broken.started and broken.lines() == ["ios: not started (RuntimeError: no settings)"]
     # Whatever `stage` lets through (it catches every Exception) ends as a NOT-CLEAN line, never as a lost thread.
     monkeypatch.setattr(release_ios, "world", lambda: object())
     monkeypatch.setattr(release_ios, "stage", lambda w, version, gate: (_ for _ in ()).throw(SystemExit(3)))
@@ -970,7 +970,8 @@ def test_a_step_started_at_the_tag_uploads_the_tag_commit_at_once_and_confirms_o
     m = Mini(tmp_path)
     seen = {}
 
-    def published():
+    def published(seconds):
+        assert seconds == ios.CONFIRM_POLL_SECONDS
         seen.update(uploads=len(m.uploads), confirming=len(confirming(m)), receipt=m.receipt())
         return ""
     done = at_tag(m, published)
@@ -987,13 +988,13 @@ def test_a_step_started_at_the_tag_uploads_the_tag_commit_at_once_and_confirms_o
 
 
 @pytest.mark.parametrize(("fault", "reason"), [
-    ("moved", f"at publish origin's v0.9.53 is bbbbbbbbbbbb, but build 32 was archived from {SHA[:12]}: it is not the release, nothing confirmed"),
-    ("deleted", "cannot read origin's tag v0.9.53 (git ls-remote exited 2)"),
+    ("moved", f"at publish origin's v0.9.53 is bbbbbbbbbbbb, but build 32 was archived from {SHA[:12]}: it is not the release (a build of a moved tag, internal group only), nothing confirmed"),
+    ("deleted", "at publish origin's v0.9.53 is unreadable (deleted?); build 32 of an unpublished tag, internal group only, not confirmed"),
 ])
 def test_a_tag_moved_or_deleted_after_the_upload_is_refused_at_publish(tmp_path, fault, reason):
     m = Mini(tmp_path)
 
-    def published():
+    def published(seconds):
         if fault == "moved":
             m.remote_tag = "b" * 40
         else:
@@ -1011,10 +1012,10 @@ def test_a_tag_moved_or_deleted_after_the_upload_is_refused_at_publish(tmp_path,
 
 def test_a_release_never_published_leaves_its_uploaded_build_not_clean_and_a_later_run_resumes_it(tmp_path):
     m = Mini(tmp_path)
-    done = at_tag(m, lambda: "the release v0.9.53 was not published by this release call; sm release ios 0.9.53 once it is")
+    done = at_tag(m, lambda seconds: "the release v0.9.53 was not published by this release call; sm release ios 0.9.53 once it is")
     assert not done.clean and confirming(m) == [] and len(m.uploads) == 1
     assert done.reason == ("the release v0.9.53 was not published by this release call; sm release ios 0.9.53 once it is; "
-                           "build 32 is uploaded and not confirmed")
+                           "build 32 of an unpublished tag, internal group only, uploaded and not confirmed")
     assert "published" not in m.receipt()["phases"] and not m.receipt()["running"]
     out = m.run()  # after the publish: the same build of the same commit is resumed, never uploaded again
     assert out.exit_code == 0 and len(m.uploads) == 1 and "ios: resuming verified 0.9.53 (32) at aaaaaaaaaaaa" in out.stdout
@@ -1023,7 +1024,7 @@ def test_a_release_never_published_leaves_its_uploaded_build_not_clean_and_a_lat
 def test_a_failure_before_the_publish_never_waits_for_it(tmp_path):
     m = Mini(tmp_path)
     m.fail.update(archive=Result(65, "", "error: signing\n"))
-    done = at_tag(m, lambda: pytest.fail("a failed archive waited for the publish"))
+    done = at_tag(m, lambda seconds: pytest.fail("a failed archive waited for the publish"))
     assert not done.clean and "xcodebuild archive exited 65" in done.reason and m.uploads == []
     assert {"archive_start", "checkout", "lock"} <= set(m.receipt()["phases"]) and "archive_end" not in m.receipt()["phases"]
 
@@ -1036,7 +1037,9 @@ def test_the_stage_gate_opens_at_publish_and_stops_when_the_release_call_ends(mo
 
     def step(w, version, gate):
         waiting.set()
-        said.append(gate())
+        while (reason := gate(0.01)) is None:
+            pass
+        said.append(reason)
         return [f"step {version}"]
     monkeypatch.setattr(release_ios, "stage", step)
     published = release_ios.Stage()
@@ -1053,7 +1056,9 @@ def test_the_stage_gate_opens_at_publish_and_stops_when_the_release_call_ends(mo
     late = release_ios.Stage()  # a resume past the tag and the publish: the publish hook starts it, and it does not wait
     late.at_published("0.9.95")
     assert late.started and late.lines() == ["step 0.9.95"] and said[-1] == ""
-    assert release_ios.Stage().wait_published("0.9.95", 0.01) == "the release v0.9.95 was not published within 0 min of its tag; sm release ios 0.9.95 once it is"
+    import time
+    assert release_ios.Stage().wait_published("0.9.95", time.monotonic() + 60, 0.01) is None  # still awaited: the step reads ASC meanwhile
+    assert release_ios.Stage().wait_published("0.9.95", time.monotonic(), 30) == "the release v0.9.95 was not published in time after its tag; sm release ios 0.9.95 once it is"
 
 
 def test_phase_spans_name_each_stamped_phase_for_why():
@@ -1065,3 +1070,44 @@ def test_phase_spans_name_each_stamped_phase_for_why():
     assert spans["ASC listing"] == ("2026-12-15T10:19:16+00:00", "2026-12-15T10:34:28+00:00")
     assert spans["internal group"] == ("2026-12-15T10:36:00+00:00", "") and "wait for publish" not in spans and "What to Test" not in spans
     assert ios.phase_spans(None) == ios.phase_spans({"phases": "x"}) == []
+
+
+def test_the_wait_for_the_publish_reads_the_asc_listing_and_says_the_build_is_of_an_unpublished_tag(tmp_path):
+    m = Mini(tmp_path)
+    m.processing = 3
+    answers, seen = [None, None, ""], []
+
+    def gate(seconds):
+        seen.append((ios.summary(m.receipt()), dict(m.receipt()["phases"])))
+        return answers.pop(0)
+    done = at_tag(m, gate)
+    assert done.clean, done.lines
+    # While waiting: Apple's listing is stamped and the ASC ID pinned, nothing confirming is called.
+    assert seen[0][0].startswith("ios: v0.9.53 TestFlight build 32 of an unpublished tag, internal group only, waiting for the publish since ")
+    assert "listed" in seen[1][1] and "published" not in seen[2][1]
+    assert json.loads(ios.submission_path(m.state, "0.9.53").read_text())["asc_id"] == "x32"
+    assert ios.summary(m.receipt()).startswith("ios: v0.9.53 TestFlight build 32") and "unpublished" not in ios.summary(m.receipt())
+    # A later verify-only run keeps the archive and upload stamps of the same build.
+    archived = m.receipt()["phases"]["archive_start"]
+    assert m.run().exit_code == 0 and m.receipt()["phases"]["archive_start"] == archived and "publish_wait" not in m.receipt()["phases"]
+
+
+def test_a_healthy_wait_for_the_publish_is_not_stuck(tmp_path):
+    start = 1_797_329_837.0
+    iso = ios.iso
+    running = {"version": "0.9.95", "clean": False, "running": True, "at": iso(start), "build": "71",
+               "phases": {"lock": iso(start), "publish_wait": iso(start + 300)}}
+    assert rules.ios_alarm(running, start + 3600 + 200) is None  # 58 min of waiting for signing is not a hang
+    assert rules.ios_alarm(running, start + 300 + 3600)["key"] == "ios:0.9.95:stuck"
+    running["phases"]["published"] = iso(start + 3000)
+    assert rules.ios_alarm(running, start + 3000 + 3599) is None and rules.ios_alarm(running, start + 3000 + 3600)["key"] == "ios:0.9.95:stuck"
+    assert release_ios.PUBLISH_WAIT_MINUTES * 60 < ios.STUCK_SECONDS
+
+
+def test_the_tag_hook_never_raises(monkeypatch):
+    class Broken:
+        settings = {"ios_publish_wait_minutes": "forty"}
+    monkeypatch.setattr(release_ios, "world", Broken)
+    stage = release_ios.Stage()
+    stage.start("0.9.95")  # a bad setting: said, never raised into the release
+    assert not stage.started and stage.lines()[0].startswith("ios: not started (ValueError: ")

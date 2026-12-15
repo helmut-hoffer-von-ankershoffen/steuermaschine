@@ -794,14 +794,21 @@ def hook_allowed() -> bool:
     return not (receipt.get("finished") and receipt.get("accepted") is not True)
 
 
+def call_hook(hook: Callable[[str], None] | None, version: str, where: str) -> None:
+    """A TestFlight hook never stops the release (the tag hook runs before the merge freeze lifts): any error is said."""
+    try:
+        if hook is not None and hook_allowed():
+            hook(version)
+    except Exception as exc:  # the release goes on; the iOS step is retried after publish or ACCEPTED
+        hzlib.say(f"ios: the TestFlight step was not started {where} ({type(exc).__name__}: {str(exc)[:200]}); the release goes on")
+
+
 def at_tagged(version: str) -> None:
-    if AT_TAGGED is not None and hook_allowed():
-        AT_TAGGED(version)
+    call_hook(AT_TAGGED, version, "at the tag")
 
 
 def at_published(version: str) -> None:
-    if AT_PUBLISHED is not None and hook_allowed():
-        AT_PUBLISHED(version)
+    call_hook(AT_PUBLISHED, version, "at the publish")
 
 
 def release_producer_ready(tag: str) -> bool:
