@@ -19,6 +19,7 @@ sm --format json status --metrics
 | 3 `green_to_merged` | median minutes from `CI OK` completion to `mergedAt`, merges of 24 h | <= 2 |
 | 4 `ci_runs` | mean CI check suites per merged head, merges of 24 h (a lower bound: a rerun inside one suite is not visible) | <= 1.3 |
 | 5 `merged_per_day`, 5b `rcs_per_day` | merged PRs and published core releases in 24 h | >= 30, >= 8 |
+| 6 `rc_g1` | G1 of the newest release candidate (`X.Y.ZrcN`): minutes from its request (`sm release rc` records it), else its release's creation, to the last of its five stages; `stages` per stage; `note` the RC headline (`No release candidates published yet: ...` with what is missing) | <= 30 |
 
 Each metric has `value`, `week` (the same over 7 days; per day for 5), `trend` (`better`, `worse`, `flat`, `unknown`:
 value against week, 5 % band), `target`, `better` (`lower` or `higher`), `met` (null when not computable), `n`, `unit`,
@@ -27,6 +28,8 @@ change; new fields may be added.
 
 `goals[]` (G1 `g1`, G2 `g2`, G3 `g3`): `target`, `stretch` (G1 20 min, G2 5 min), `latest`, `median5`, `median10`, `met`, `stretch_met`, `due`, `samples[]` (`id`, `start`, `end`, `minutes`, `value`, `complete`, `note`), and
 G3 (VM utilization) counts only the slots a host offers: `window_24h[]` and `window_1h[]` rows (per host label, then `total`) carry `utilization` (job VM-minutes over `offered_minutes`: a slot counts while the host's runner service is up and no gate holds it - AC, idle, memory, drain, supervisor down; time with no sample counts as offered unless a reason is logged), `utilization_raw` (over `raw_minutes`, all slots), and `up_minutes`/`job_minutes`/`idle_core_minutes` as before; the hourly samples use the offered figure.
+
+`rc` (null when not read): `newest` (null before the first RC: `tag`, `version`, `start`, `start_kind`, `end`, `minutes`, `published`, `accepted`, `met`, `stretch_met`, `stages[]` with `name`, `done`, `at`, `detail`; PUBLISHED when the pre-release is public, the wheel attested, the signed and notarized Mac app on it, the wheel on PyPI and the TestFlight upload accepted), `published_7d`, `checks[]` (only without an RC: Core's cut job and each owner setting, `state` `ok`, `missing` or `unknown`, with `needs`), `macs[]` (`host`, `version`, `live`, `channel`: this Mac's follower record; the channel is `unknown` until hz reports it). Bare `sm status` prints its headline from the last answer.
 
 `medians` (`7d`, `30d`, `90d`: median minutes of the complete samples that ended in that range, as far as the kept samples reach; null without one).
 
