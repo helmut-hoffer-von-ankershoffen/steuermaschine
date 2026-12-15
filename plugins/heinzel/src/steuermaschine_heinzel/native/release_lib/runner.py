@@ -344,21 +344,96 @@ def guard_tails(version: str) -> None:
             raise Stop(f"release {other} is past its tag and unfinished; never cut {version} below it")
 
 
-def previous_accepted(version: str) -> bool:
-    """N+1's merge publishes it, so it waits for N's verdict: ok when N is ACCEPTED or explicitly absorbed."""
+def previous_release(version: str) -> tuple[str, dict] | None:
+    """The newest release below `version` that has a tail receipt (or a finished legacy receipt), else None."""
     previous = [(other, data) for other, data in tail_receipts() if vkey(other) < vkey(version)]
     legacy = legacy_finished_receipt()  # pre-handoff hz-release: a missing `accepted` is NOT accepted
     if legacy and vkey(legacy["version"]) < vkey(version) and legacy["version"] not in {v for v, _ in previous}:
         previous = sorted(previous + [(legacy["version"], legacy)], key=lambda item: vkey(item[0]))
-    if not previous:
+    return previous[-1] if previous else None
+
+
+def previous_accepted(version: str) -> bool:
+    """N+1's merge publishes it, so it waits for N's verdict: ok when N is ACCEPTED or explicitly absorbed."""
+    found = previous_release(version)
+    if found is None:
         return True
-    other, data = previous[-1]
+    other, data = found
     if not data.get("finished"):
         return False
     if data.get("accepted") is True or data.get("absorbed_by"):
         return True
     raise Stop(f"previous release {other} NOT ACCEPTED (run {data.get('acceptance_run')}): fix forward and "
                f"sm release resume {other} --absorb --reason ..., or sm release train clear")
+
+
+TAIL_RUN_CAP = 3
+"""Core's Release tail dispatches itself again after a failure only while a version has fewer than this many runs."""
+TAIL_RUN_WINDOW = "100"
+PREVIOUS_CHECK_EVERY = 300  # seconds between two live reads of the previous release's hosted tail while N+1 waits
+
+
+def hosted_tail_exhausted(version: str, data: dict) -> tuple[bool, str, dict]:
+    """(exhausted, why not, evidence): True only when the receipt AND GitHub both show a published release whose hosted
+    tail ended without a verdict after using its run cap. Any doubt or API error answers False (fail closed)."""
+    if data.get("version") != version or data.get("hosted_tail") is not True:
+        return False, "its receipt is not a hosted-tail receipt", {}
+    if data.get("finished") or "accepted" in data or data.get("absorbed_by"):
+        return False, "its receipt already holds a verdict", {}
+    rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", HOSTED_TAIL, "-L", TAIL_RUN_WINDOW, "--json",
+                     "databaseId,status,conclusion,displayTitle,createdAt", default=None)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return False, "the hosted tail run list is unreadable", {}
+    mine = [row for row in rows if row.get("displayTitle") == f"Release tail v{version}"]
+    if any(type(row.get("databaseId")) is not int for row in mine):
+        return False, "a hosted tail run has no run ID", {}
+    if any(row.get("status") != "completed" for row in mine):
+        return False, "its hosted tail is running", {}
+    if len(mine) < TAIL_RUN_CAP:
+        return False, f"its hosted tail has runs left ({len(mine)} of {TAIL_RUN_CAP})", {}
+    if any(row.get("conclusion") == "success" for row in mine):
+        return False, f"a hosted tail run succeeded: sm release resume {version} records its verdict", {}
+    release = hzlib.ghj("api", f"repos/{CORE}/releases/tags/v{version}", default=None)
+    if not isinstance(release, dict) or release.get("draft") is not False or not isinstance(release.get("assets"), list):
+        return False, f"the GitHub release v{version} is unreadable or not published", {}
+    names = [asset.get("name") if isinstance(asset, dict) else None for asset in release["assets"]]
+    if None in names or ACCEPTANCE_ASSET in names:
+        return False, f"the release v{version} carries a verdict marker: sm release resume {version} records it", {}
+    if not pypi_has("heinzel", version):
+        return False, f"heinzel {version} is not on PyPI", {}
+    runs_seen = sorted(mine, key=lambda row: str(row.get("createdAt") or ""))
+    return True, "", {"runs": [row["databaseId"] for row in runs_seen],
+                      "conclusions": [row.get("conclusion") for row in runs_seen], "cap": TAIL_RUN_CAP, "checked_at": now_iso()}
+
+
+def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]:
+    """(announce, check) for the `previous release accepted` wait: one line naming the release waited for and what it
+    needs; a check that stops at once when that release's hosted tail is exhausted and so can never finish by itself."""
+    last = {"at": 0.0}
+
+    def announce() -> None:
+        found = previous_release(version)
+        if found is not None:
+            other = found[0]
+            hzlib.say(f"wait previous release {other}: {version} merges only after {other} is ACCEPTED or absorbed "
+                      f"(sm why {other}; polling every {POLL}s)")
+
+    def check() -> None:
+        if time.time() - last["at"] < PREVIOUS_CHECK_EVERY:
+            return
+        last["at"] = time.time()
+        found = previous_release(version)
+        if found is None or found[1].get("finished") or found[1].get("hosted_tail") is not True:
+            return
+        other, data = found
+        exhausted, _, evidence = hosted_tail_exhausted(other, data)
+        if exhausted:
+            raise Stop(f"previous release {other}: its hosted tail used all {TAIL_RUN_CAP} runs "
+                       f"({', '.join(str(run) for run in evidence['runs'])}) and ended without a verdict; it never "
+                       f"finishes by itself. Fix the cause and {tail_again(other)}; or, if {other} can never be accepted, "
+                       f"sm release resume {other} --absorb --reason \"fixed in {version} by #PR\"; then sm release resume {version}")
+
+    return announce, check
 
 
 def newest_core_tag() -> tuple[int, str]:
@@ -420,10 +495,19 @@ def absorb_release(version: str, reason: str) -> int:
     if data.get("version") != version:
         raise Stop("tail receipt version does not match")
     if not data.get("finished"):
-        if not never_published(version):
-            raise Stop(f"release {version} is unfinished: wait for its verdict before absorbing it")
-        remember(finished=True, accepted=False, never_published=True)
-        data = state()
+        if never_published(version):
+            remember(finished=True, accepted=False, never_published=True)
+            data = state()
+        else:
+            exhausted, why, evidence = hosted_tail_exhausted(version, data)
+            if not exhausted:
+                raise Stop(f"release {version} is unfinished ({why}): wait for its verdict before absorbing it")
+            by = absorber_version(version)  # before any write: a refusal leaves the receipt as it was
+            remember(finished=True, accepted=False, hosted_tail_exhausted=evidence,
+                     absorbed_by=by, absorb_reason=reason, absorbed_at=now_iso())
+            hzlib.say(f"ABSORBED {version} by {by}: {reason} (hosted tail exhausted: runs "
+                      f"{', '.join(str(run) for run in evidence['runs'])}, no verdict)")
+            return 0
     if data.get("accepted") is True:
         raise Stop(f"release {version} is ACCEPTED: nothing to absorb")
     if data.get("absorbed_by"):
@@ -3222,8 +3306,9 @@ def release_core(
         step("main tip green", lambda: has_tag(CORE, tag) or main_tip_green(), None, timeout)
     # Open first so the candidate CI runs while the previous release's tail is judged; the merge publishes.
     step("release PR open", lambda: has_tag(CORE, tag) or bool(release_pr(tag)), lambda: open_release_pr(tag, bump, intro), timeout)
-    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_accepted(version), None,
-         timeout if wait_previous is None else wait_previous)
+    announce, check_previous = previous_gate(version)
+    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_accepted(version), announce,
+         timeout if wait_previous is None else wait_previous, check_previous)
     if reviewed_queue:
         exact_queue_release(version, tag, timeout)
     else:
@@ -3549,8 +3634,9 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     step("candidate verified", lambda: tagged() or candidate_verified(version), None, timeout)
     # Before the tag (review 2026-11-08 CHANGE 1): publish.yml holds the tag as a pre-release, promoted after ACCEPTED
     # (core ADR 0114); N+1 is tagged only after N is ACCEPTED or absorbed. Main is never held by it.
-    step("previous release accepted", lambda: tagged() or previous_accepted(version), None,
-         timeout if wait_previous is None else wait_previous)
+    announce, check_previous = previous_gate(version)
+    step("previous release accepted", lambda: tagged() or previous_accepted(version), announce,
+         timeout if wait_previous is None else wait_previous, check_previous)
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
