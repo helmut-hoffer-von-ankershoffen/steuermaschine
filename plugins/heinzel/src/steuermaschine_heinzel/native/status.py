@@ -28,6 +28,7 @@ from steuermaschine.native import native, runtime
 from . import driver
 from .go import world
 from .go_lib import legacy, probes
+from .release_lib import rc
 from .status_lib import activity, gate, goals, metrics, owner, prstats, prtable, table
 
 DEFAULT_REPOS = {"heinzel": "", "heinzel-plugins": "plugins ", "heinzel-acme": "acme "}
@@ -104,6 +105,7 @@ class Status(Model):
     unknown: list[str] = []  # what could not be read, with the reason
     this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
     rate_limit: runners.RateLimit | None = None  # the shared GitHub account's remaining budget
+    rc: str = ""  # the release candidates in one line, from the last `sm status --metrics`
     read_only: bool = True
     written: list[str] = []  # `--write`: what was moved and written
     view: str = Field("table", exclude=True)  # table | markdown | stale
@@ -117,7 +119,7 @@ class Status(Model):
             return [f"{r.pr}  unchanged {table.age(r.updated, now)}  {r.owner}  {r.summary}" for r in self.stale] + unknown
         markdown = self.view == "markdown"
         head = [self.this_host.line(), ""] if self.this_host and not markdown else []
-        lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else [])
+        lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else []) + ([self.rc] if self.rc else [])
         out = [*head, "**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
         out += table.render([p.model_dump() for p in self.prs], markdown).split("\n")
         while out and not out[-1]:
@@ -274,15 +276,46 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
         found, why_merged = nodes.result()
         releases, _, why_releases = published.result()
         runners_data = runners_view.result()
+    rc_view = collect_rc(w, core[0], [(r.tag, r.published_at) for r in releases if r.repo.lower() == core[0].lower()], now, testflight, problems)
     samples = Path(w.state_dir) / "status-metrics-samples.json"
     store = goals.load(samples)
     found_metrics = metrics.build(found, releases, core[0], now, [u for u in (why_merged, *why_releases, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
-                                  cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight)
+                                  cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view)
     goals.save(samples, store)
     if keep > 0 and not found_metrics.unknown:
         activity._write(path, {"at": now, "metrics": found_metrics.model_dump(mode="json")})
     return found_metrics
+
+
+def this_mac() -> list[rc.Mac]:
+    found = driver.this_host()
+    return rc.this_mac(runtime().providers.store, found.name if found else "")
+
+
+def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: float, testflight: Any, problems: list[str]) -> rc.RcView | None:
+    """The RC view of `sm status --metrics`: the newest published RC, or Core's readiness for the first one."""
+    requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
+    try:
+        return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests, this_mac())
+    except Exception as error:  # the other figures stand without it
+        problems.append(f"release candidates: {error}")
+        return None
+
+
+def rc_line(state_dir: Path) -> str:
+    """Bare `sm status`: the RC headline of the last `sm status --metrics` answer (no read of its own); "" before the first."""
+    try:
+        saved = json.loads((state_dir / "status-metrics.json").read_text())
+        found = (saved.get("metrics") or {}).get("rc")
+    except (OSError, ValueError, AttributeError):
+        found = None
+    if not isinstance(found, dict):
+        return ""
+    try:
+        return f"RC  {rc.RcView.model_validate(found).headline()}  (sm status --metrics)"
+    except ValueError:
+        return ""
 
 
 def collect_activity(w: probes.World) -> activity.Activity:
@@ -396,7 +429,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     rows = table.rows(prs, actions, now, prefixes, ignored)
     return Status(gate=gate_rows, slots=usage, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
                   no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host(),
-                  rate_limit=runners.rate_limit(w.gh))
+                  rate_limit=runners.rate_limit(w.gh), rc=rc_line(Path(w.state_dir)) if view != "stale" else "")
 
 
 @native("status", writes=True, writes_if="write", replaces=("hz-status",), help=H(
@@ -429,7 +462,9 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "published; bead creation, PyPI and TestFlight uploads are marked not measured yet), target <= 20 min; (2) PR open to merge,\n"
     "24 h median, <= 15 min; (3) green to merged, <= 2 min; (4) CI runs per merged PR, <= 1.3; (5) merged PRs and core releases\n"
     "per 24 h, >= 30 and >= 8. One search of the PRs merged in 7 days and the `--activity` release read, kept for\n"
-    "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md.\n"
+    "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md. Then (6) the newest release candidate:\n"
+    "its stages to published (public pre-release, wheel attested, Mac app signed and notarized, PyPI, TestFlight) and\n"
+    "its G1 clock, or `No release candidates published yet` with what is missing; bare `sm status` shows its headline.\n"
     "--activity: today (since local midnight) and this week (the last 7 days): pull requests merged and opened, open ones\n"
     "ready, needs work, pending and held, with URL and reason; beads opened and closed, open by priority and kind, the oldest open\n"
     "P0/P1; per repository (status_stats_repos, else status_pr_repos; bead repo labels via status_bead_repos); and 14 days\n"

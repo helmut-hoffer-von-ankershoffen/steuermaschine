@@ -30,6 +30,7 @@ from steuermaschine.native import call, native, runtime
 from .. import state as statedir
 from . import mini
 from .go import world
+from .release_lib import rc
 from .release_lib.binding import core_repo
 from .release_lib.ios_acceptance import accepted_latest
 
@@ -161,6 +162,8 @@ def release_run(
 
     if version in ("next", "patch"):
         version = "next"
+    elif re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+", version):
+        raise Refuse(f"{version} is a release candidate: Core's cut job numbers and cuts RCs", "sm release rc", code=2)
     elif not EXACT.fullmatch(version):
         guard(version, None, "")  # refuses a non-version with the driver's own words
     if local:
@@ -234,7 +237,7 @@ class Follow(Model):
         return self.exit
 
 
-FOLLOW_KIND, FOLLOW_KEY = "release.follow", "core"  # the store record of what the Mini followed
+FOLLOW_KIND, FOLLOW_KEY = rc.FOLLOW_KIND, rc.FOLLOW_KEY  # the store record of what the Mini followed
 
 
 IOS_FILE = "ios-upload.json"
