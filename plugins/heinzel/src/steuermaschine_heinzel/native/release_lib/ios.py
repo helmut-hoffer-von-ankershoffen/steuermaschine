@@ -661,7 +661,8 @@ def unconfirmed_build(state_dir: Path, version: str, commit: str) -> dict[str, s
     if not data or data.get("running") or data.get("clean"):
         return None
     path = submission_path(state_dir, version)
-    phases = data.get("phases") if isinstance(data.get("phases"), dict) else {}
+    raw = data.get("phases")
+    phases: dict[str, Any] = raw if isinstance(raw, dict) else {}
     never_uploaded = not data.get("uploaded") and "upload_start" not in phases and not path.exists()  # the ledger is written before any upload
     if never_uploaded and "published" not in phases and data.get("revision") in ("", commit):
         return {"build": "", "revision": commit, "asc_id": ""}  # it stopped before any upload (checkout, inventory, archive): no build exists

@@ -234,7 +234,8 @@ def ios_alarm(receipt: dict | None, now: float, stuck: int = 3600) -> dict | Non
     version = receipt.get("version")
     if receipt.get("running"):
         started = stamp(receipt.get("at"))
-        phases = receipt.get("phases") if isinstance(receipt.get("phases"), dict) else {}
+        raw = receipt.get("phases")
+        phases: dict[str, object] = raw if isinstance(raw, dict) else {}
         since = stamp(phases.get("published") or phases.get("publish_wait")) or started
         if started is None or since is None or now - since < stuck:
             return None
