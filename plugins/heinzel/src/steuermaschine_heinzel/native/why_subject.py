@@ -31,13 +31,14 @@ from .ci_read import CiWhy
 from .go import world
 from .queue import QueueWhy
 from .queue_lib import core_facts
+from .release_lib import rc
 from .release_read import ReleaseStatus
 from .tasks_lib import beads
 from .tasks_lib.beads import TaskShown
 from .why import PullRequestWhy, explain
 
 RUN_IDS = 100000  # a number at or above this is a run id, below it a pull request
-VERSION = re.compile(r"v?(\d+\.\d+\.\d+)")
+VERSION = re.compile(rf"v?({rc.VERSION})")  # a stable version or a release candidate X.Y.ZrcN
 PR_URL = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[/?#]\S*)?")
 
 
@@ -91,6 +92,23 @@ def checkout_repo() -> str | None:
 
     found = repos.repo_of_checkout(runtime().providers.commands)
     return found if found and found.lower() != world().repo.lower() else None
+
+
+def release_candidate(version: str) -> rc.RcView:
+    """`sm why X.Y.ZrcN`: that RC's stages and G1 (read only); not published: Core's readiness for it."""
+    from .release_ci import client
+    from .release_lib import ios
+    from .release_lib.binding import core_repo
+    from .status import this_mac
+    from .status_lib import goals
+
+    w, repo = world(), core_repo()
+    requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
+    found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests)
+    if found is None:
+        checks, _ = rc.readiness(client(), repo)
+        return rc.RcView(checks=checks, macs=this_mac(), unknown=[f"v{version} is not published: {why}"])
+    return rc.RcView(newest=found, macs=this_mac())
 
 
 def pull_request(number: int, url: str = "") -> PullRequestWhy:
@@ -164,13 +182,14 @@ def now() -> WhyNow:
     "the command on the WHY or NEXT line it prints",
     "SUBJECT: a number under 100000 is a pull request of the repository of the current checkout (plugins, acme, sf), else of\n"
     "the core repository; `plugins 141` (or `sm 139`) names that repository's PR from anywhere; a larger number is a run id; X.Y.Z a version;\n"
+    "X.Y.ZrcN a release candidate (its stages to published and its G1 clock);\n"
     "`main` the main branch; a full GitHub PR URL that pull request in the repository it names; a word with a slash a branch\n"
     "(its pull request); any other word a bead. Without SUBJECT: why the merge queue does not merge, and the release in\n"
     "flight. A pull request with a red required check also shows the CI cause; a red merge gate of a core PR also shows\n"
     "Sonar's verdict."))
 def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A PR number, a version, a run id, `main`, a branch or a bead; none: the queue and the release."),
         number: str | None = typer.Argument(None, metavar="[N]", help="With a repository word as SUBJECT (plugins, acme, sf): that repository's PR N.")
-        ) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
+        ) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown | rc.RcView:
     with readmemo.memo():  # read-only: a GitHub read asked twice is answered once
         try:
             return answer(subject, number)
@@ -180,7 +199,7 @@ def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A 
             raise
 
 
-def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown:
+def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown | rc.RcView:
     if isinstance(number, str):  # a direct call passes no second word
         from .queue_lib import hzlib
 
@@ -198,6 +217,8 @@ def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | 
     if what == "version":
         found = VERSION.fullmatch(str(subject))
         version = found.group(1) if found else str(subject)
+        if rc.is_rc(version):
+            return release_candidate(version)
         status = release_read.release_status(line=False)
         if status.version == version and status.phase == release_read.REVIEWED_PHASE:
             return WhyRelease(version=version, status=status)

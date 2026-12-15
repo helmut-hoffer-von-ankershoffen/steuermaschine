@@ -1,0 +1,286 @@
+"""`sm release rc` and the RC view (`sm status --metrics`, bare `sm status`, `sm why X.Y.ZrcN`). GitHub is `FakeGh`;
+nothing is dispatched unless Core's side and every owner setting read ready, and no setting is ever written."""
+
+import base64
+import json
+from pathlib import Path
+
+import pytest
+from test_native_release_ci import make
+from test_native_status_metrics import NOW, iso
+from test_native_status_metrics import run as run_metrics
+from test_native_status_metrics import world as metrics_world
+
+from steuermaschine.github import Gh
+from steuermaschine.github.testing import FakeGh
+from steuermaschine.testing import invoke
+from steuermaschine_heinzel.native import status as status_area
+from steuermaschine_heinzel.native import why_subject
+from steuermaschine_heinzel.native.release_lib import rc
+from steuermaschine_heinzel.native.status_lib import metrics
+
+REPO = "helmut-hoffer-von-ankershoffen/heinzel"
+SHA = "a" * 40
+WORKFLOW = """name: Candidate
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: the requested commit
+        required: false
+jobs: {}
+"""
+
+
+def content(text):
+    return {"content": base64.b64encode(text.encode()).decode()}
+
+
+def not_ready(gh):
+    gh.on(f"repos/{REPO}/commits/main", {"sha": SHA})
+    gh.on(f"repos/{REPO}/compare/{SHA}...main", {"status": "identical"})
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.96\nrefs/tags/v0.9.97\n")
+    gh.on(f"repos/{REPO}/contents/", 404)
+    gh.on("actions/variables/", 404)
+    gh.on("environments/release/secrets", {"total_count": 0, "secrets": []})
+    gh.on(f"repos/{REPO}/rulesets", [])
+    gh.on("deployment-branch-policies", {"branch_policies": [{"name": "main", "type": "branch"}]})
+
+
+def ready(gh, workflow=WORKFLOW):
+    not_ready(gh)
+    gh.on(f"repos/{REPO}/contents/.github/workflows/candidate.yml", content(workflow))
+    gh.on(f"repos/{REPO}/contents/scripts/release_cut.py", content("# cut"))
+    gh.on("actions/variables/RELEASE_CHANNELS", {"name": "RELEASE_CHANNELS", "value": "edge"})
+    gh.on("actions/variables/HEINZEL_IOS_TESTFLIGHT", {"name": "HEINZEL_IOS_TESTFLIGHT", "value": "true"})
+    gh.on("environments/release/secrets", {"secrets": [{"name": "RELEASE_DEPLOY_KEY"}]})
+    gh.on(f"repos/{REPO}/rulesets", [{"id": 1, "enforcement": "active"}, {"id": 2, "enforcement": "active"}, {"id": 3, "enforcement": "disabled"}])
+    gh.on(f"repos/{REPO}/rulesets/1", {"conditions": {"ref_name": {"include": [rc.RELEASE_BRANCHES]}}})
+    gh.on(f"repos/{REPO}/rulesets/2", {"conditions": {"ref_name": {"include": [rc.TAGS]}}})
+    gh.on("deployment-branch-policies", {"branch_policies": [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}]})
+    gh.on("workflow run candidate.yml", "")
+
+
+@pytest.fixture
+def gh():
+    return FakeGh()
+
+
+@pytest.fixture
+def rt(tmp_path, monkeypatch, gh):
+    return make(tmp_path, monkeypatch, gh)
+
+
+def plan(rt, *args):
+    out = invoke(rt, ["--format", "json", "release", "rc", *args])
+    return out, (rc.RcPlan.model_validate(json.loads(out.stdout)) if out.exit_code in (0, 75) else None)
+
+
+# ----------------------------------------------------------------------------- names
+def test_the_next_rc_counts_from_the_tags():
+    assert rc.next_rc([]) == "0.0.1rc1"
+    assert rc.next_rc(["v0.9.96", "v0.9.97", "app-v0.9.97", "v0.9.97rc1"]) == "0.9.98rc1"  # an RC of a released version is spent
+    assert rc.next_rc(["v0.9.97", "v0.9.98rc1", "v0.9.98rc2"]) == "0.9.98rc3"
+    assert rc.next_rc(["v0.9.97", "v0.9.98rc4", "v0.10.0rc1"]) == "0.10.0rc2"
+    assert rc.key("0.9.98rc1") < rc.key("0.9.98") < rc.key("0.9.99rc1") and rc.is_rc("v0.9.98rc1") and not rc.is_rc("0.9.98")
+    with pytest.raises(ValueError):
+        rc.key("0.9.98.dev1")
+
+
+def test_rc_versions_are_versions_for_sm_why_and_refused_by_the_stable_release(rt, gh):
+    assert why_subject.kind("0.9.98rc1") == "version" and why_subject.kind("v0.9.98rc12") == "version" and why_subject.kind("0.9.98") == "version"
+    assert why_subject.kind("0.9.98rc") == "bead"
+    out = invoke(rt, ["release", "0.9.98rc1"])
+    assert out.exit_code == 2 and "sm release rc" in out.stdout + out.stderr and gh.calls == []
+
+
+# ----------------------------------------------------------------------------- sm release rc
+def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_nothing(rt, gh):
+    not_ready(gh)
+    out, found = plan(rt)
+    assert out.exit_code == 75 and found is not None and not found.dispatched and not found.ready
+    assert found.commit == SHA and found.version == "0.9.98rc1" and found.on_main
+    missing = {c.name for c in found.checks if c.state == rc.MISSING}
+    assert {"Core: .github/workflows/candidate.yml on main", "Core: scripts/release_cut.py on main", "variable RELEASE_CHANNELS",
+            "secret RELEASE_DEPLOY_KEY", "ruleset refs/heads/release/*", "ruleset refs/tags/v*", "environment macos-developer-id admits tag v*",
+            "environment app-store-connect admits tag v*", "variable HEINZEL_IOS_TESTFLIGHT"} == missing
+    assert found.lines[-1].startswith("NOT-READY: Core's cut job is not built") and "RELEASE_CHANNELS" in found.lines[-1]
+    assert not any("workflow" in line and "run" in line.split() for line in gh.lines()) and gh.writes() == []
+    text = invoke(rt, ["release", "rc"]).stdout
+    assert text.startswith("RC PLAN") and "MISSING  variable RELEASE_CHANNELS: unset -> owner setting" in text and "sm changes no setting" in text
+
+
+def test_an_unreadable_setting_is_unknown_and_does_not_block_but_core_missing_does(rt, gh):
+    ready(gh)
+    gh.on("environments/release/secrets", 403)
+    out, found = plan(rt, "--dry-run")
+    assert out.exit_code == 0 and found.ready and not found.dispatched and found.lines[-1] == "READY: --dry-run, nothing dispatched"
+    assert next(c for c in found.checks if c.name == "secret RELEASE_DEPLOY_KEY").state == rc.UNKNOWN
+    gh.on(f"repos/{REPO}/contents/scripts/release_cut.py", 500)
+    out, found = plan(rt, "--dry-run")
+    assert out.exit_code == 75 and found.lines[-1] == "NOT-READY: Core cut job unreadable; nothing dispatched"
+
+
+def test_ready_dispatches_the_cut_on_main_with_the_commit_and_records_the_request(rt, gh):
+    ready(gh)
+    gh.on(f"repos/{REPO}/commits/abc", {"sha": SHA})
+    out, found = plan(rt, "abc")
+    assert out.exit_code == 0 and found.dispatched and found.requested == "abc" and found.lines[-1].startswith("DISPATCHED candidate.yml")
+    sent = next(c for c in gh.calls if c[1:3] == ["workflow", "run"])
+    assert sent[sent.index("--ref") + 1] == "main" and f"commit={SHA}" in sent
+    stored = rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)
+    assert stored["requests"][0]["commit"] == SHA and stored["requests"][0]["at"].endswith("Z")
+    assert not [line for line in gh.lines() if "variable set" in line or "-X " in line]  # no setting is ever written
+
+
+def test_main_head_dispatches_without_inputs_and_a_commit_needs_the_input(rt, gh):
+    ready(gh, workflow="on:\n  workflow_dispatch:\njobs: {}\n")
+    out, found = plan(rt)
+    sent = next(c for c in gh.calls if c[1:3] == ["workflow", "run"])
+    assert out.exit_code == 0 and found.dispatched and "-f" not in sent
+    gh.on(f"repos/{REPO}/commits/abc", {"sha": SHA})
+    out, _ = plan(rt, "abc")
+    assert out.exit_code == 2 and "takes no input `commit`" in out.stdout + out.stderr
+
+
+def test_a_commit_off_main_or_unknown_refuses_and_a_failed_dispatch_says_so(rt, gh):
+    ready(gh)
+    gh.on(f"repos/{REPO}/commits/side", {"sha": "b" * 40})
+    gh.on(f"repos/{REPO}/compare/{'b' * 40}...main", {"status": "diverged"})
+    assert plan(rt, "side")[0].exit_code == 2
+    gh.on(f"repos/{REPO}/commits/nope", 404)
+    assert plan(rt, "nope")[0].exit_code == 2
+    gh.on("workflow run candidate.yml", 422)
+    out, _ = plan(rt)
+    assert out.exit_code == 1 and "dispatching candidate.yml failed" in out.stdout + out.stderr
+
+
+def test_unreadable_tags_leave_the_version_to_the_cut_job(rt, gh):
+    not_ready(gh)
+    gh.on("git/matching-refs/tags/v", 502)
+    out, found = plan(rt)
+    assert out.exit_code == 75 and found.version == "" and any(line.startswith("UNKNOWN  the tags could not be read") for line in found.lines)
+
+
+def test_takes_commit_reads_only_the_dispatch_inputs():
+    assert rc.takes_commit(WORKFLOW)
+    assert not rc.takes_commit("on:\n  push:\n    inputs:\n      commit:\n")
+    assert not rc.takes_commit("on:\n  workflow_dispatch:\n    inputs:\n      version:\n")
+
+
+# ----------------------------------------------------------------------------- the RC view
+def rc_release(tag="v0.9.98rc1", created=None, draft=False, prerelease=True, assets=None):
+    version = tag.removeprefix("v")
+    return {"tag_name": tag, "html_url": "u", "draft": draft, "prerelease": prerelease, "created_at": created or iso(30 * 60),
+            "published_at": iso(20 * 60),
+            "assets": assets if assets is not None else [
+                {"name": f"heinzel-{version}-py3-none-any.whl", "digest": "sha256:" + "c" * 64, "updated_at": iso(22 * 60)},
+                {"name": f"heinzel-desktop-swift-{version}-darwin-arm64.tar.gz", "updated_at": iso(21 * 60)},
+                {"name": "acceptance.json"}]}
+
+
+def client(fake):
+    return Gh(fake, repo=REPO)
+
+
+def times(at):
+    return lambda *_: at
+
+
+def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
+    gh = FakeGh()
+    gh.on(f"repos/{REPO}/releases/tags/v0.9.98rc1", rc_release())
+    gh.on("attestations/sha256:", {"attestations": [{"bundle": {}}]})
+    requests = [{"at": iso(45 * 60), "commit": SHA}, {"at": iso(10 * 3600), "commit": SHA}]
+    view = rc.view(client(gh), REPO, [("v0.9.97", iso(3600)), ("v0.9.98rc1", iso(20 * 60)), ("v0.9.97rc1", iso(9 * 86400))], NOW,
+                   times(iso(19 * 60)), times(iso(18 * 60)), requests, [rc.Mac(host="mini", version="0.9.97", live=True, source="follow")])
+    newest = view.newest
+    assert newest.tag == "v0.9.98rc1" and newest.published and [s.done for s in newest.stages] == [True] * 5
+    assert newest.start == iso(45 * 60) and newest.start_kind == "request" and newest.end == iso(18 * 60) and newest.minutes == 27.0
+    assert newest.met is True and newest.stretch_met is False and newest.accepted is True and view.published_7d == 1
+    head = view.headline()
+    assert head == "newest v0.9.98rc1: published; G1 27.0 min (from the request)  G1 MET; accepted"
+    text = view.render()
+    assert text[0].startswith("RELEASE CANDIDATES  newest") and any("done     wheel attested" in line for line in text)
+    assert any("Mac mini: 0.9.97 live, channel unknown" in line for line in text)
+    row = metrics.rc_metric(view)
+    assert (row.label, row.value, row.met, row.note) == ("6", 27.0, True, head)
+    assert [s.name for s in row.stages][-1] == "TestFlight upload accepted" and row.stages[-1].minutes == 27.0
+
+
+def test_an_rc_missing_a_stage_is_not_published_and_has_no_g1():
+    gh = FakeGh()
+    gh.on("releases/tags/v0.9.98rc2", rc_release("v0.9.98rc2", assets=[{"name": "heinzel-0.9.98rc2-py3-none-any.whl", "digest": "sha256:" + "d" * 64}]))
+    gh.on("attestations/sha256:", 404)
+    found, why = rc.one(client(gh), REPO, "v0.9.98rc2", times(""), times(""), [])
+    assert why == "" and not found.published and found.minutes is None and found.met is None and found.accepted is False
+    assert found.start_kind.startswith("release's creation") and found.start == found.created_at
+    by = {s.name: s for s in found.stages}
+    assert by["GitHub pre-release public"].done and by["wheel attested"].done is False and by["wheel attested"].detail == "no attestation"
+    assert by["Mac app signed and notarized"].done is False and by["PyPI"].detail == "not on PyPI"
+    head = rc.RcView(newest=found).headline()
+    assert "not published yet: wheel attested, Mac app signed and notarized, PyPI, TestFlight upload accepted" in head and "G1 -" in head
+
+
+def test_stage_edge_cases_draft_final_unreadable_attestation_and_missing_release():
+    gh = FakeGh()
+    gh.on("attestations/sha256:", 502)
+    found = rc.stages(client(gh), REPO, rc_release(prerelease=False), "0.9.98rc1", times(""), times(""))
+    assert found[0].done is False and found[0].detail == "published, but not marked a pre-release" and found[1].done is None
+    found = rc.stages(client(gh), REPO, rc_release(draft=True, assets=[]), "0.9.98rc1", times(""), times(""))
+    assert found[0].done is False and found[0].at == "" and found[1].detail == "no wheel with a digest on the release"
+    missing, why = rc.one(client(gh), REPO, "v0.9.98rc9", times(""), times(""), [])
+    assert missing is None and why.startswith("v0.9.98rc9:")
+    assert rc.requested_at([{"at": "bad"}, {"at": iso(5 * 3600)}], NOW) == "" and rc.requested_at([], None) == ""
+
+
+def test_no_rc_yet_says_so_and_names_what_is_missing():
+    gh = FakeGh()
+    not_ready(gh)
+    view = rc.view(client(gh), REPO, [("v0.9.97", iso(3600)), ("app-v0.9.97", iso(3600))], NOW, times(""), times(""), [], [])
+    assert view.newest is None and view.published_7d == 0
+    assert view.headline().startswith("No release candidates published yet: Core's cut job is not built (PRs C1, C2")
+    assert "owner settings missing: variable RELEASE_CHANNELS, secret RELEASE_DEPLOY_KEY" in view.headline()
+    assert rc.RcView().headline() == "No release candidates published yet: readiness not read"
+    assert rc.summary([]) == "nothing missing that sm can read"
+    row = metrics.rc_metric(view)
+    assert row.value is None and row.met is None and row.stages == [] and row.note.startswith("No release candidates")
+
+
+def test_status_metrics_carries_the_rc_view_and_bare_status_its_headline(tmp_path):
+    fake = metrics_world()
+    not_ready(fake)
+    out = run_metrics(tmp_path, fake, "--format", "json")
+    data = json.loads(out.stdout)
+    assert out.exit_code == 0 and data["rc"]["newest"] is None and data["metrics"][-1]["key"] == "rc_g1"
+    assert data["metrics"][-1]["note"].startswith("No release candidates published yet")
+    text = run_metrics(tmp_path, fake, status_metrics_cache_seconds=0).stdout
+    assert "\nRELEASE CANDIDATES  No release candidates published yet" in text and "6. release candidate" in text
+    state = next(Path(tmp_path).rglob("status-metrics.json")).parent
+    assert status_area.rc_line(state).startswith("RC  No release candidates published yet") and status_area.rc_line(tmp_path / "none") == ""
+    (state / "status-metrics.json").write_text(json.dumps({"metrics": {"rc": {"newest": "broken"}}}))
+    assert status_area.rc_line(state) == ""
+
+
+def test_readiness_edges_unreadable_ruleset_bad_workflow_bytes_variable_errors_and_compare():
+    gh = FakeGh()
+    ready(gh)
+    gh.on(f"repos/{REPO}/rulesets/2", 502)
+    gh.on(f"repos/{REPO}/contents/.github/workflows/candidate.yml", {"content": "!!not base64!!"})
+    gh.on("actions/variables/RELEASE_CHANNELS", 502)
+    gh.on("actions/variables/HEINZEL_IOS_TESTFLIGHT", {"value": "false"})
+    gh.on("environments/release/secrets", 404)
+    checks, workflow = rc.readiness(client(gh), REPO)
+    by = {c.name: c for c in checks}
+    assert workflow == "" and by["Core: .github/workflows/candidate.yml on main"].state == rc.OK
+    assert by["ruleset refs/tags/v*"].state == rc.UNKNOWN and by["variable RELEASE_CHANNELS"].state == rc.UNKNOWN
+    assert by["secret RELEASE_DEPLOY_KEY"].state == rc.MISSING and by["secret RELEASE_DEPLOY_KEY"].detail == "no environment release"
+    assert by["variable HEINZEL_IOS_TESTFLIGHT"].state == rc.MISSING and by["variable HEINZEL_IOS_TESTFLIGHT"].detail == "false"
+    assert rc.summary(checks) == "owner settings missing: secret RELEASE_DEPLOY_KEY, variable HEINZEL_IOS_TESTFLIGHT"
+    assert rc.Check(name="x", state=rc.OK, detail="d", needs="n").line() == "ok       x: d"
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": "stable"})
+    assert next(c for c in rc.readiness(client(gh), REPO)[0] if c.name == "variable RELEASE_CHANNELS").detail == "is 'stable'"
+    gh.on(f"repos/{REPO}/commits/main", {"sha": SHA})
+    gh.on(f"repos/{REPO}/compare/{SHA}...main", 502)
+    sha, on_main, why = rc.resolve(client(gh), REPO, "main")
+    assert (sha, on_main) == (SHA, False) and why

@@ -32,7 +32,7 @@ SURFACE = Surface(
     visible=(
         "next", "check", "ship", "why", "status", "note",
         "review", "review next", "review verdict", "review sonar", "review approve-gate",
-        "release", "release plugin", "release drive",
+        "release", "release plugin", "release drive", "release rc",
         "work", "work add", "work list", "work show", "work note", "work done", "work brief", "work refill", "work sweep",
         "work set", "work triage", "work confirm", "work verify", "work lint", "work schema", "work backfill", "work stats",
         "mini", "mini verify", "mini update",
@@ -46,7 +46,8 @@ SURFACE = Surface(
         "sm release 0.9.55", "sm why 0.9.55 while it runs; the Mini follows an accepted release by itself",
         "VERSION is X.Y.Z or `next` (the release in flight, else the next patch), and the release in flight, the latest\n"
         "release or the next patch or minor after it. --dry-run checks the cut and the tail and publishes nothing.\n"
-        "`sm release plugin NAME` releases one plugin whose version on main is not published yet.")),),
+        "`sm release plugin NAME` releases one plugin whose version on main is not published yet.\n"
+        "`sm release rc [COMMIT]` requests a release candidate X.Y.ZrcN on the PR-tested base (NOT-READY names what is missing).")),),
     rules=("  WORKTREE        a git worktree of one change on its own branch; PR a pull request number of the core repository.",),
 )
 

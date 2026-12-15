@@ -161,6 +161,8 @@ def release_run(
 
     if version in ("next", "patch"):
         version = "next"
+    elif re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+", version):
+        raise Refuse(f"{version} is a release candidate: Core's cut job numbers and cuts RCs", "sm release rc", code=2)
     elif not EXACT.fullmatch(version):
         guard(version, None, "")  # refuses a non-version with the driver's own words
     if local:
