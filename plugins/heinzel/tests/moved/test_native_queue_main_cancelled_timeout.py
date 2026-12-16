@@ -399,6 +399,18 @@ def test_a_required_job_timeout_of_the_push_run_is_red_not_no_evidence(e2e_timeo
     assert e2e_timeout["state"].read_bytes() == e2e_timeout["before"]  # red evidence; the pin is kept as it was
 
 
+@pytest.mark.parametrize(("event", "expected"), [("schedule", "red"), ("workflow_dispatch", "unknown"), ("pull_request", "unknown")])
+def test_a_scheduled_run_of_the_tip_with_the_same_job_timeout_is_red_too(e2e_timeout, event, expected):
+    """Bead vzuep: run 49842211973 (schedule, 2026-12-16 16:10 UTC) at 4584dfd3 timed out End-to-end web-1 after the
+    push run 49811094525 did; only the event differed, and main stayed 'unknown'. A dispatch keeps its own narrow proof."""
+    e2e_timeout["responses"]["run"]["event"] = event
+    e2e_timeout["rows"][1]["event"] = event
+    q = e2e_timeout["queue"]
+    assert q.main_state() == expected and not q.main_is_green()
+    assert (q.main_red_jobs() == {"run": RUN, "sha": SHA, "jobs": [WEB]}) is (expected == "red")
+    assert e2e_timeout["state"].read_bytes() == e2e_timeout["before"]
+
+
 @pytest.mark.parametrize("damage", ["no log", "two required jobs", "failure, not cancelled", "no exit", "a second failing step",
                                     "under the limit", "not a timeout", "limit of 0", "another failed job", "aggregate green"])
 def test_an_unproven_push_job_timeout_stays_unknown(e2e_timeout, damage):

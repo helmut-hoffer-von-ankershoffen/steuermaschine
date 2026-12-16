@@ -499,7 +499,7 @@ def latest_required_timeout(runs: list[dict]) -> dict:
 
     Cancellation alone is inconclusive. This narrow required-job shape is red evidence,
     never a green result, a rerun authorization or a replacement for the historical pin.
-    A push run's job other than the secret scan counts only with the provider's exact timeout annotations, a run time of
+    A push or scheduled run's job other than the secret scan counts only with the provider's exact timeout annotations, a run time of
     at least the stated limit, and an aggregate log naming exactly one required job ended cancelled (bead vzuep). The
     macOS-lane run the push run dispatches is no evidence for it either way.
     """
@@ -525,7 +525,8 @@ def latest_required_timeout(runs: list[dict]) -> dict:
         return {}
     event = run.get("event")
     dispatch = event == "workflow_dispatch"
-    if event != "push" and not (dispatch and run.get("display_title") == f"CI {sha}"):
+    # a scheduled run of main's tip is judged like its push run (bead vzuep: 49842211973 at 4584dfd3 timed out the same job)
+    if event not in ("push", "schedule") and not (dispatch and run.get("display_title") == f"CI {sha}"):
         return {}
     policy = core_facts.safe(sha)
     if policy is None or run.get("path") != policy.workflow:
