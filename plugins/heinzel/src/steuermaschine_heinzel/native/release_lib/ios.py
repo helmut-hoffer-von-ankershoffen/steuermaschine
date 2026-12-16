@@ -628,8 +628,10 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
         known = submissions[path]
         if (known["revision"] != ctx.result.revision or known["version"] != ctx.version or known["status"] != "submitted"
                 or not verified_digests(known.get("artifacts"))):
-            hint = (f"; build {known['build']} is from {str(known['revision'])[:12]}, not the tag's commit {ctx.result.revision[:12]}: "
-                    f"supersede it with sm release ios {marketing} --supersede-build-id {known['asc_id']} --expected-revision {ctx.result.revision}"
+            fix = (f"supersede it with sm release ios {ctx.version} --supersede-build-id {known.get('asc_id')} --expected-revision {ctx.result.revision}"
+                   if ctx.version == marketing else  # a pre-release never has the replacement authority (snapshot refuses it)
+                   "a replaced candidate tag is not superseded: cut the next candidate")
+            hint = (f"; build {known['build']} is from {str(known['revision'])[:12]}, not the tag's commit {ctx.result.revision[:12]}: {fix}"
                     if known.get("revision") != ctx.result.revision and known.get("status") == "submitted" and known.get("asc_id") else "")
             raise IosFailed(f"existing submission has different source or an uncertain upload; reconcile it before retrying{hint}")
         if supersede and known.get("superseded_id") != supersede:
@@ -644,15 +646,13 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
         raise IosFailed("another release has an uncertain upload; reconcile it before allocating")
     if any(not row["short"] and not row["expired"] for row in builds.values()):
         raise IosFailed("ASC has a build without a marketing version; wait for its identity before allocating")
-    candidates = earlier_candidates(submissions, path, ctx.version)
-    mine = [r for r in builds_of([dict(row, id=key) for key, row in builds.items()], marketing) if r["build"] not in candidates]
+    candidates = earlier_candidates(submissions, path, ctx.version, builds)
+    mine = [r for r in builds_of([dict(row, id=key) for key, row in builds.items()], marketing) if r["id"] not in candidates]
     if mine and all(r["state"] in BAD_STATES for r in mine):
         raise IosFailed(f"every build of {marketing} in App Store Connect failed processing ({', '.join(r['build'] for r in mine)}); a person decides")
     if (mine or supersede) and (len(mine) != 1 or mine[0]["id"] != supersede):
         raise IosFailed("existing build has no verified source receipt; explicitly supersede its exact ASC ID and pin the release revision")
-    build = str(highest + 1)
-    if any(int(build) <= int(number) for number in candidates):  # never: `highest` counts every ledger entry; said, not assumed
-        raise IosFailed(f"build {build} would not be above the release candidates' builds {', '.join(sorted(candidates))}")
+    build = str(highest + 1)  # above every ASC and ledger build: a final never reuses its candidates' numbers
     record = {"app": app, "version": ctx.version, "revision": ctx.result.revision, "build": build}
     if supersede:
         record["superseded_id"] = supersede
@@ -661,18 +661,25 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
     return build, path, record
 
 
-def earlier_candidates(submissions: dict[Path, dict[str, Any]], path: Path, version: str) -> set[str]:
-    """The build numbers of the certain uploads of earlier release candidates of VERSION's marketing version (0.9.99rc1
+def earlier_candidates(submissions: dict[Path, dict[str, Any]], path: Path, version: str, builds: dict[str, Any]) -> set[str]:
+    """The ASC build IDs of the certain uploads of earlier release candidates of VERSION's marketing version (0.9.99rc1
     for 0.9.99rc2 or 0.9.99): App Store Connect lists them under the same X.Y.Z, and their own ledger binds them to their
-    source, so they are not unbound builds of VERSION. Anything else under that X.Y.Z (a later candidate, a final before a
-    candidate, an uncertain upload) stays unbound and refuses allocation."""
+    source, so they are not unbound builds of VERSION. A candidate's ledger counts only when it is as good as one this tool
+    would resume: submitted, verified artifact digests, and its recorded asc_id the one ASC row of its build number under
+    this X.Y.Z. Anything else under that X.Y.Z (a later candidate, a final before a candidate, an uncertain, unlisted,
+    forged or contradicted receipt) stays unbound and refuses allocation; a candidate uploaded but never listed is run once
+    more so that it is confirmed."""
     marketing, mine = marketing_of(version), vtuple(version)
     found = set()
     for item, known in submissions.items():
         other = str(known.get("version") or "")
-        if (item != path and VERSION.fullmatch(other) and other != marketing_of(other) and marketing_of(other) == marketing
-                and vtuple(other) < mine and known.get("status") == "submitted" and item.name == f"v{other}.json"):
-            found.add(str(known["build"]))
+        if not (item != path and VERSION.fullmatch(other) and other != marketing_of(other) and marketing_of(other) == marketing
+                and vtuple(other) < mine and known.get("status") == "submitted" and item.name == f"v{other}.json"
+                and verified_digests(known.get("artifacts"))):
+            continue
+        rows = [key for key, row in builds.items() if isinstance(row, dict) and row.get("build") == str(known.get("build"))]
+        if len(rows) == 1 and builds[rows[0]].get("short") == marketing and known.get("asc_id") == rows[0]:
+            found.add(rows[0])
     return found
 
 

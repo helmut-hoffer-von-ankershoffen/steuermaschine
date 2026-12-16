@@ -1222,3 +1222,46 @@ def test_a_latest_release_candidate_is_never_accepted_latest():
         def run(self, argv):  # pragma: no cover - never reached
             raise AssertionError(argv)
     assert accepted_latest(Gh(), "o/r") == (None, "no readable Latest release (v0.9.99rc1)")
+
+
+@pytest.mark.parametrize("forgery", ["bare", "no-asc-id", "no-digests", "asc-id-contradicted", "build-twice"])
+def test_a_candidates_ledger_exempts_its_build_only_when_bound_by_digests_and_asc_id(tmp_path, forgery):
+    """R1: a ledger exempts an earlier candidate's build only by its verified ASC ID; a forged or foreign receipt fails closed."""
+    m = rc_then_final(tmp_path, "0.9.99rc1")  # genuine rc1: build 32, asc_id x32, digests
+    path = m.state / "ios" / "submissions" / "v0.9.99rc1.json"
+    known = json.loads(path.read_text())
+    if forgery == "bare":  # a foreign build 40 and a forged rc2 ledger for it with only status submitted
+        m.asc.insert(0, row("0.9.99", 40))
+        forged = m.state / "ios" / "submissions" / "v0.9.99rc2.json"
+        forged.write_text(json.dumps({"app": "test-app", "version": "0.9.99rc2", "revision": "c" * 40, "build": "40", "status": "submitted"}))
+    elif forgery == "no-asc-id":
+        known.pop("asc_id")
+    elif forgery == "no-digests":
+        known.pop("artifacts")
+    elif forgery == "asc-id-contradicted":  # ASC lists build 32 of 0.9.99 under another ID than the ledger records
+        m.asc = [line.replace("id=x32", "id=y32") for line in m.asc]
+    else:
+        m.asc.insert(0, row("0.9.99", 32).replace("id=x32", "id=z32"))
+    path.write_text(json.dumps(known))
+    m.version, m.marketing, m.pyproject = "0.9.99", "0.9.99", "0.9.99"
+    assert m.run().exit_code == 1 and "no verified source receipt" in m.receipt()["reason"]
+    assert len(m.uploads) == 1 and len(m.archived) == 1
+
+
+def test_a_replaced_candidate_tag_names_the_candidate_and_the_next_candidate_not_a_supersede(tmp_path):
+    """R2: the hint for a replaced rc tag never names the final, and never a supersede (a pre-release has no authority)."""
+    old = "e" * 40
+    m = Mini(tmp_path, version="0.9.99rc1")
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, old + "\n"))
+    m.remote_tag = old
+    assert m.run().exit_code == 0
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, SHA + "\n"))
+    m.remote_tag = SHA
+    assert m.run().exit_code == 1
+    reason = m.receipt()["reason"]
+    assert reason.endswith("build 32 is from eeeeeeeeeeee, not the tag's commit aaaaaaaaaaaa: a replaced candidate tag is not superseded: cut the next candidate")
+    assert "0.9.99 " not in reason and "--supersede-build-id" not in reason
+    m.version, m.pyproject = "0.9.99rc2", "0.9.99rc2"  # the next candidate: rc1's ledger (old revision) still binds build 32
+    out = m.run()
+    assert out.exit_code == 0, out.stdout
+    assert m.receipt()["build"] == "33" and len(m.uploads) == 2
