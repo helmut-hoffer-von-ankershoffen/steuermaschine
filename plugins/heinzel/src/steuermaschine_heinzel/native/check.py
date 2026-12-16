@@ -53,6 +53,9 @@ class CheckSettings(BaseModel):
     validate_priority: Literal["utility", "background"] = Field("utility", description="How politely runs on the validation host are scheduled, "
                                                                 "always with nice 10: utility (taskpolicy -c utility: below the host's interactive work, all "
                                                                 "cores) or background (taskpolicy -b: efficiency cores and throttled I/O, much slower).")
+    check_low_priority: Literal["auto", "on", "off"] = Field("auto", description="Whether the commands a local `sm check` starts (tests, lint, "
+                                                              "types, installs) run under `taskpolicy -c utility`, below runner VMs: auto = only where "
+                                                              "`tart` is on PATH (never on hosted runners or in VM guests). No taskpolicy: they run as is.")
     validate_wheels: Path | None = Field(None, description="The folder of the sm wheels installed on the validation host to run `sm check` there; "
                                                            "none: the wheels of the stable release this sm runs from.")
 
@@ -436,6 +439,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         done = remote_check(rt, wt, host, ref, forwarded, sel)
         if done is not None:
             return settle(rt, done, ref, default, reason)
+    # The one start of every process this local check runs (tests, lint, types, installs, git): below the runner VMs.
+    providers.commands = slots.Clamped.of(providers.commands, slots.clamp(str(rt.settings.get("check_low_priority") or "auto")))
     c = bound(rt, wt, ref, allow_full, full or allow_full, reason)
     hint = rerun_hint(wt)
     clock = providers.clock

@@ -16,7 +16,11 @@ the run queues in the run lock the run gives its slot back (`Lease.release`) and
 40 test files is left to CI, and that receipt says so. There is no simulator slot: sm check starts none.
 A granted run lowers its own priority with `nice` (10): the checks of builders never starve the live services of the machine,
 and every child process inherits it. macOS `taskpolicy -b` is not used: it confines a run to the efficiency cores, so
-Core's timed guards (120 s sessions, 5 s tests) then fail on time with nothing broken.
+Core's timed guards (120 s sessions, 5 s tests) then fail on time with nothing broken (measured again for ckj3b: a
+one-file Core head ran out of the 90 s budget 3 times of 3, exit 75, against 38-61 s READY without it).
+On a host that runs runner VMs (`tart` on PATH) every command the check starts (pytest, ruff, pyright, uv sync,
+playwright, git, ...) runs under `taskpolicy -c utility` (`Clamped`, installed once by `sm check` on its process runner): a QoS clamp below normal priority (pri 20 vs the VMs' 31) on
+all cores, so the VMs keep their CPUs and the budget holds (`clamp`; setting `check_low_priority`: auto, on or off).
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import contextlib
 import fcntl
 import itertools
 import os
+import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -106,6 +111,43 @@ def lower_priority(commands: Any) -> None:
         return
     with contextlib.suppress(OSError):
         os.nice(10)
+
+
+def clamp(mode: str = "auto", which: Callable[[str], str | None] | None = None) -> list[str]:
+    """The prefix that starts a check's command below the runner VMs, or none. auto: only where VMs run (`tart` on
+    PATH): never on a hosted runner, in a VM guest or off macOS. Fails open: without taskpolicy the command runs as is.
+    taskpolicy execs the command in its own process, so exit codes, signals and timeouts reach it unchanged."""
+    if which is None:
+        if environment().pytest_current_test:  # a test's fake runner never sees the real host's tools
+            return []
+        which = shutil.which
+    if mode == "off" or (mode != "on" and not which("tart")):
+        return []
+    found = which("taskpolicy")
+    return [found, "-c", "utility"] if found else []
+
+
+class Clamped:
+    """A process runner that starts every command behind `prefix` (`clamp`); everything else is the wrapped runner's."""
+
+    def __init__(self, commands: Any, prefix: list[str]) -> None:
+        self.commands, self.prefix = commands, list(prefix)
+
+    @classmethod
+    def of(cls, commands: Any, prefix: list[str]) -> Any:
+        return cls(commands, prefix) if prefix and not isinstance(commands, cls) else commands
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.commands, name)
+
+    def run(self, argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        return self.commands.run([*self.prefix, *argv], *args, **kwargs)
+
+    def run_bytes(self, argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        return self.commands.run_bytes([*self.prefix, *argv], *args, **kwargs)
+
+    def passthrough(self, argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        return self.commands.passthrough([*self.prefix, *argv], *args, **kwargs)
 
 
 def over(load: float, limit: float) -> str:

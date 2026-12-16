@@ -3,6 +3,9 @@ comes from (the checkout's selector and hook, never a list in sm), and the recei
 No network, no real git, uv or node; the lock files live under tmp_path."""
 
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from shlex import split
 
@@ -385,6 +388,83 @@ def test_the_priority_is_lowered_to_background_on_a_grant_only(tmp_path, monkeyp
     with slots.pool(tmp_path, load=lambda: 99.0, wait=0.0, demote=lambda: slots.lower_priority(commands)):
         pass
     assert not niced  # a deferred run is never demoted: it runs nothing
+
+
+def _which(*found):
+    return lambda name: f"/usr/sbin/{name}" if name in found else None
+
+
+def test_the_clamp_applies_only_where_runner_vms_run_unless_set():
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    utility = ["/usr/sbin/taskpolicy", "-c", "utility"]
+    assert slots.clamp("auto", _which("tart", "taskpolicy")) == utility
+    assert slots.clamp("auto", _which("taskpolicy")) == []  # a hosted runner or a VM guest: no tart
+    assert slots.clamp("on", _which("taskpolicy")) == utility
+    assert slots.clamp("off", _which("tart", "taskpolicy")) == []
+    assert slots.clamp("on", _which("tart")) == []  # fails open: no taskpolicy (not macOS), the command runs as is
+    assert slots.clamp() == []  # under pytest without an injected lookup: never the real host's tools
+    assert check.CheckSettings().check_low_priority == "auto"
+
+
+def test_the_clamped_runner_prefixes_every_start_and_keeps_its_exit_code():
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    class Spawner:
+        calls: list = []
+        name = "fake"
+
+        def run(self, argv, cwd=None, timeout=None, env=None):
+            self.calls.append(("run", argv, cwd, timeout))
+            return Result(3, "out", "err")
+
+        def run_bytes(self, argv, cwd, timeout, env, *, input=None):
+            self.calls.append(("bytes", argv, cwd, timeout))
+            return 4, b""
+
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            self.calls.append(("pass", argv, cwd, timeout))
+            return 5
+
+    utility, inner = ["/usr/sbin/taskpolicy", "-c", "utility"], Spawner()
+    runner = slots.Clamped.of(inner, utility)
+    assert runner.run(["uv", "run", "pytest"], cwd="/wt", timeout=150).rc == 3
+    assert runner.run_bytes(["git", "show"], "/wt", 30, {}) == (4, b"")
+    assert runner.passthrough(["make", "lint"], timeout=60) == 5 and runner.name == "fake"
+    assert Spawner.calls == [("run", [*utility, "uv", "run", "pytest"], "/wt", 150), ("bytes", [*utility, "git", "show"], "/wt", 30),
+                             ("pass", [*utility, "make", "lint"], None, 60)]
+    assert slots.Clamped.of(inner, []) is inner and slots.Clamped.of(runner, utility) is runner  # off: untouched; never twice
+
+
+def test_a_check_on_a_vm_host_starts_its_commands_clamped(core, rt, monkeypatch):  # noqa: F811
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.setattr(slots, "clamp", lambda mode="auto", which=None: ["/usr/sbin/taskpolicy", "-c", "utility"] if mode == "auto" else [])
+    machine = src_change(core)
+    found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
+    assert found.ready
+    for needle in ("uv run ruff", "uv run mypy", "uv run pytest", "git rev-parse"):  # lint, types, the focused tests and git alike
+        started = [argv for argv, _, _ in machine.ran(needle)]
+        assert started and all(argv[:3] == ["/usr/sbin/taskpolicy", "-c", "utility"] for argv in started), needle
+
+
+def test_a_check_with_the_setting_off_starts_its_commands_as_they_are(core, rt, monkeypatch):  # noqa: F811
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.setenv("SM_HEINZEL__CHECK_LOW_PRIORITY", "off")
+    monkeypatch.setattr(slots, "clamp", lambda mode="auto", which=None: ["/usr/sbin/taskpolicy", "-c", "utility"] if mode == "auto" else [])
+    machine = src_change(core)
+    assert report(invoke(rt(machine), ["--format", "json", "check", str(core)])).ready
+    assert not [call for call in machine.calls if "taskpolicy" in call[0][0]]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or shutil.which("taskpolicy") is None, reason="macOS taskpolicy only")
+def test_the_utility_clamp_execs_the_command_and_keeps_its_exit_code_on_macos():
+    """The real tool: the command runs in taskpolicy's own process (no wrapper to time out or signal) below normal priority."""
+    done = subprocess.run(["taskpolicy", "-c", "utility", "sh", "-c", "ps -o pri= -p $$; ps -o comm= -p $PPID; exit 7"],
+                          capture_output=True, text=True, timeout=30, check=False)
+    pri, parent = done.stdout.split("\n")[:2]
+    assert done.returncode == 7 and int(pri) < 31 and "taskpolicy" not in parent
 
 
 def test_a_check_with_all_four_slots_held_exits_75_runs_nothing_and_is_never_ready(core, rt, tmp_path):  # noqa: F811
