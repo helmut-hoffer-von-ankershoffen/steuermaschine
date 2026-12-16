@@ -8,6 +8,7 @@ from test_native_status import FIXTURE, runtime_for
 
 from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
+from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native.status_lib import activity
 
@@ -256,3 +257,38 @@ def test_bugs_in_progress_count_as_not_closed_and_are_split_by_status(tmp_path):
     by_day = {d["date"]: d for d in beads["bug_history"]}
     assert by_day[activity.day_of(NOW - 2 * 86400)]["opened"] == 2 and by_day[activity.day_of(NOW - 1 * 86400)]["closed"] == 1
     assert sum(d["opened"] for d in beads["bug_history"]) == 4 and sum(d["closed"] for d in beads["bug_history"]) == 1
+
+
+def test_an_unread_tracker_sends_no_bug_counts_so_an_older_reader_shows_none(tmp_path):
+    fake = world()
+    fake.on("list --status all --json", 1)
+    beads = json.loads(run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=0).stdout)["beads"]
+    assert beads["read"] is False and beads["open_bugs_by_priority"] == {} and beads["bugs_by_status"] == {}
+    assert "bug" not in beads["open_by_kind"]  # heinzel-sm 0.4.5 falls back to this count: absent, it says "not yet"
+
+
+def test_an_empty_tracker_list_is_unknown_not_zero(tmp_path):
+    fake = world()
+    fake.on("list --status all --json", [])
+    data = json.loads(run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=0).stdout)
+    assert data["beads"]["read"] is False and any(u.startswith("beads: ") and "empty list" in u for u in data["unknown"])
+
+
+def test_a_warning_on_the_trackers_stderr_does_not_break_the_list(tmp_path):
+    fake = world()
+    rows = [bead("w1", status="in_progress", priority=0, labels=("bug", "core"))]
+    fake.on("list --status all --json", Result(0, json.dumps(rows), "warning: the database lock was busy, retried"))
+    data = json.loads(run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=0).stdout)
+    assert data["unknown"] == [] and data["beads"]["open_bugs_by_priority"]["P0"] == 1
+
+
+def test_a_cache_of_an_sm_before_contract_2_is_read_again(tmp_path):
+    old = activity.Activity(read_at="then").model_dump(mode="json")
+    del old["beads"]["contract"]
+    path = tmp_path / "status-activity.json"
+    path.write_text(json.dumps({"at": NOW, "activity": old}))
+    fresh = activity.Activity(read_at="now")
+    assert activity.cached(path, 60, NOW, lambda: fresh) is fresh
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"at": NOW, "activity": fresh.model_dump(mode="json")}))
+    assert activity.cached(current, 60, NOW, lambda: activity.Activity(read_at="never")).read_at == "now"

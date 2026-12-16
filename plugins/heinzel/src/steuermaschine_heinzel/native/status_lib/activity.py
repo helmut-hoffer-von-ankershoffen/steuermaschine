@@ -122,7 +122,7 @@ class BugDay(Model):
 class BeadActivity(Model):
     contract: int = BEADS_CONTRACT  # docs/status-activity.md; absent in answers before version 2
     tracker: str = "beads"  # the tracker every bead figure comes from
-    read: bool = True  # False: the tracker could not be read (the reason is in `unknown`) and every bead figure is 0, not a count
+    read: bool = True  # False: the tracker could not be read (the reason is in `unknown`): every bead figure is 0, not a count, and the bug counts are empty
     open_bugs_by_priority: dict[str, int] = {}  # the bugs not closed (open, in_progress or blocked), by priority
     bugs_by_status: dict[str, dict[str, int]] = {}  # the same bugs split by status: {"open": {"P0": n, ...}, "in_progress": {...}, "blocked": {...}}
     bug_history: list[BugDay] = []  # open bugs per priority at the end of each of the last BUG_DAYS days, oldest first, rebuilt from created_at and closed_at
@@ -408,6 +408,13 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
     return out, per_day
 
 
+def unread(part: BeadActivity) -> BeadActivity:
+    """PART of a tracker that could not be read: `read` false and no bug counts, so a reader that ignores `read` (heinzel-sm
+    0.4.5 and older) says "not counted" instead of a row of zeros."""
+    kinds = {kind: n for kind, n in part.open_by_kind.items() if kind != "bug"}
+    return part.model_copy(update={"read": False, "open_bugs_by_priority": {}, "bugs_by_status": {}, "open_by_kind": kinds})
+
+
 def trend(now: float, merged: dict[str, int], closed: dict[str, int]) -> list[TrendDay]:
     return [TrendDay(date=day, merged=merged.get(day, 0), beads_closed=closed.get(day, 0)) for day in days(now)]
 
@@ -417,7 +424,8 @@ def cached(path: Path, seconds: float, now: float, read: Callable[[], Activity])
     """The answer in PATH when it is younger than SECONDS and complete, else READ() (kept in PATH when complete)."""
     try:
         data = json.loads(path.read_text())
-        if seconds > 0 and now - float(data.get("at", 0)) < seconds:
+        # an answer of an sm before contract 2 has no `beads.contract`: its new fields would read as zeros, so it is read again
+        if seconds > 0 and now - float(data.get("at", 0)) < seconds and "contract" in data["activity"].get("beads", {}):
             return Activity.model_validate(data["activity"])
     except (OSError, ValueError, KeyError, TypeError):
         pass

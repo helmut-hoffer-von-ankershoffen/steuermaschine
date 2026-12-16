@@ -13,6 +13,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   names it (`beads.tracker`), splits the bugs not closed by status (`beads.bugs_by_status`: open, in progress, blocked)
   and counts the bugs opened and closed per day in `beads.bug_history`. The bead part is versioned
   (`beads.contract` 2, docs/status-activity.md).
+- An unread tracker (or one that answers no bead at all) sends no bug counts, so an older reader shows none instead of
+  zeros; a cached answer of an older sm is read again; the tracker's bead list is parsed from stdout alone, so a
+  warning bd prints on stderr no longer makes the list unreadable.
 - The iOS step of `sm release VERSION` / `sm release resume VERSION --live` starts when the release tag exists on its
   merge commit, not at the publish (about 9 minutes earlier): it archives and uploads the tag's commit while the Mac
   release is signed, then waits; processing, the internal group and What to Test are confirmed only once the signed
