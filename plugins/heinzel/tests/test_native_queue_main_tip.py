@@ -78,7 +78,7 @@ class World:
     def __init__(self, monkeypatch, runs, jobs, *, tip=TIP, commit=DOCS_COMMIT, pin=None, history="green"):
         self.runs, self.jobs, self.tip, self.commit = runs, jobs, tip, commit
         self.data = {"items": [], "main_failure": pin or {}, "red_batch": {}}
-        self.history = history
+        self.history, self.logged = history, []
         monkeypatch.setattr(hzlib, "ghj", self.ghj)
         monkeypatch.setattr(hzlib, "prefetch", lambda *a, **k: None)
 
@@ -90,7 +90,8 @@ class World:
             return {"ref": "refs/heads/main", "object": {"sha": self.tip, "type": "commit"}} if self.tip else default
         if "/jobs" in path:
             run = int(path.split("/actions/runs/")[1].split("/")[0])
-            found = self.jobs.get(run)
+            attempt = int(path.split("/attempts/")[1].split("/")[0]) if "/attempts/" in path else 0
+            found = self.jobs.get((run, attempt), self.jobs.get(run))
             return {"total_count": len(found), "jobs": found} if found is not None else default
         if f"commits/{TIP}" in path:
             return self.commit
@@ -102,7 +103,8 @@ class World:
 
         return SimpleNamespace(ci_workflow=lambda: "ci.yml", valid_main_run=queue_daemon.valid_main_run,
                                attempt_jobs=queue_daemon.attempt_jobs, core_facts=core_facts, load=lambda: self.data,
-                               update=update, history_state=lambda: self.history, MergeTier=lambda: lambda: tier)
+                               update=update, history_state=lambda: self.history, MergeTier=lambda: lambda: tier,
+                               log=self.logged.append)
 
 
 OLD_PIN = row(44997407130, PINNED, "failure")
@@ -205,57 +207,122 @@ def test_a_cancelled_newest_run_is_red_after_a_timeout_and_otherwise_no_evidence
     assert main_tip.state(world.q()) == "red" and main_tip.LAST[-1].state == expected
 
 
-@pytest.mark.parametrize(("event", "tier", "expected"), [("push", True, "green"), ("push", False, "red"), ("schedule", True, "red")])
-def test_a_pass_on_a_rerun_counts_only_on_the_merge_tier_and_never_for_a_schedule(monkeypatch, real_main_tip, event, tier, expected):
+@pytest.mark.parametrize(("event", "tier", "expected"), [
+    ("push", True, "green"), ("push", False, "green"),  # owner rule 12-02: a push run's latest attempt decides
+    ("workflow_dispatch", True, "green"), ("workflow_dispatch", False, "red"),  # unchanged: a dispatched rerun on the tier only
+    ("schedule", True, "red"), ("schedule", False, "red"),  # unchanged (sm PR 214): a scheduled rerun never counts
+])
+def test_a_pass_on_a_rerun_counts_for_a_push_run_and_for_a_dispatch_only_on_the_merge_tier(monkeypatch, real_main_tip, event, tier, expected):
     """F5: attempt 2 of the failed run on the tip."""
     runs, jobs = green_tip()
     runs[1] = {**runs[1], "attempt": 2, "event": event}
     world = World(monkeypatch, runs, jobs, pin=row(49200000000, TIP, "failure"), history="red")
     assert main_tip.state(world.q(tier=tier)) == expected
+    assert (world.data["main_failure"] == {}) is (expected == "green")
+
+
+RUN, LANE_RUN = 49886498431, 49886704954
+WEB = "End-to-end web-1 (ubuntu-24.04)"
 
 
 def rerun_pass_tip():
-    """Bead vzuep (2026-12-16, 35f4347d): the split push run 49768049060 green on attempt 2 only, beside a NEWER macOS-lane
-    run 49768265758 green on attempt 1."""
-    runs, jobs = green_tip(49768049060, 49768265758)
+    """Bead jg9x3 (2026-12-16, c7da0e64): the split push run 49886498431 failed web-1 on attempt 1 and passed on attempt 2,
+    beside a NEWER macOS-lane run 49886704954 green on attempt 1."""
+    runs, jobs = green_tip(RUN, LANE_RUN)
     runs[1] = {**runs[1], "attempt": 2}
+    first = [*full_run_jobs(RUN, TIP), job(WEB, "failure", RUN)]
+    jobs[(RUN, 1)] = [{**j, "conclusion": "failure"} if j["name"] == "CI OK" else j for j in first]
     return runs, jobs
+
+
+def judge_of(runs, jobs, tier=False):
+    def earlier(r):
+        return "; ".join(f"attempt {n} failed {', '.join(j['name'] for j in jobs[(r['databaseId'], n)] if j['conclusion'] == 'failure' and j['name'] != 'CI OK')}"
+                         for n in range(1, r["attempt"]))
+    return main_tip.judge(TIP, *main_lanes.split_runs(runs), lambda r: jobs.get(r["databaseId"]), lambda sha: kit.policy(commit=sha),
+                          lambda sha: "", rerun_ok=lambda: tier, earlier=earlier)
+
+
+def cancelled_jobs(run, cell):
+    return [job(LINUX[0], cell, run), *(job(c, "success", run) for c in LINUX[1:]), job("CI OK", "cancelled", run)]
 
 
 @pytest.mark.parametrize(("case", "expected"), [
     ("red", main_tip.RED),  # a failed first-attempt run on the tip
-    ("rerun-pass", main_tip.RED),  # the incident: a newer first-attempt macOS-lane success proves the macOS side only
-    ("newer-first-attempt-push", main_tip.GREEN),  # a newer push run green on attempt 1 decides
+    ("rerun-pass", main_tip.GREEN),  # the incident: green on attempt 2 is green (rule 12-02), attempt 1 is evidence
+    ("latest-attempt-failed", main_tip.RED),  # attempt 2 failed too
+    ("rerun-in-progress", main_tip.NONE),  # attempt 2 still running: no evidence (red for the caller)
+    ("rerun-cancelled-timeout", main_tip.RED),  # attempt 2 cancelled after a required cell timed out
+    ("rerun-cancelled", main_tip.NONE),  # attempt 2 cancelled without a timeout proof: no evidence
+    ("newer-first-attempt-push", main_tip.GREEN),  # a newer push run green on attempt 1 decides, without evidence
     ("newer-push-failed", main_tip.RED),
     ("lane-failed", main_tip.RED),
-    ("in-progress", main_tip.RED),  # a run on the tip still running proves nothing: the rerun pass still decides
+    ("newer-in-progress", main_tip.GREEN),  # a newer run still running proves nothing: the completed rerun pass decides
     ("in-progress-only", main_tip.NONE),
+    ("macos-lane-only", main_tip.NONE),  # the dispatched macOS-lane run never stands in for the Linux push run
+    ("dispatch-rerun-off-tier", main_tip.RED),  # unchanged: a dispatched full run's rerun counts on the merge tier only
     ("none", main_tip.NONE),
 ])
-def test_a_rerun_pass_stays_red_off_the_merge_tier_and_names_its_way_out(case, expected):
+def test_a_push_run_is_judged_by_its_latest_attempt_and_the_first_attempt_failure_is_evidence(case, expected):
     runs, jobs = rerun_pass_tip()
     if case == "red":
         runs[1] = {**runs[1], "attempt": 1, "conclusion": "failure"}
-        jobs[49768049060] = full_run_jobs(49768049060, TIP, failed=LINUX[0])
-    elif case.startswith("newer"):
+        jobs[RUN] = full_run_jobs(RUN, TIP, failed=LINUX[0])
+    elif case == "latest-attempt-failed":
+        runs[1] = {**runs[1], "conclusion": "failure"}
+        jobs[RUN] = full_run_jobs(RUN, TIP, failed=LINUX[0])
+    elif case == "rerun-in-progress":
+        runs[1] = {**runs[1], "status": "in_progress", "conclusion": None}
+    elif case.startswith("rerun-cancelled"):
+        runs[1] = {**runs[1], "conclusion": "cancelled"}
+        jobs[RUN] = cancelled_jobs(RUN, "timed_out" if case.endswith("timeout") else "cancelled")
+    elif case.startswith("newer-") and case != "newer-in-progress":
         failed = LINUX[0] if case == "newer-push-failed" else ""
-        runs.insert(0, row(49800000000, TIP, "failure" if failed else "success"))
-        jobs[49800000000] = full_run_jobs(49800000000, TIP, failed=failed)
+        runs.insert(0, row(49900000000, TIP, "failure" if failed else "success"))
+        jobs[49900000000] = full_run_jobs(49900000000, TIP, failed=failed)
     elif case == "lane-failed":
-        runs.insert(0, lane(49800000009, TIP, "failure"))
-    elif case.startswith("in-progress"):
-        runs.insert(0, {**row(49800000000, TIP), "status": "in_progress", "conclusion": None})
+        runs.insert(0, lane(49900000009, TIP, "failure"))
+    elif case in ("newer-in-progress", "in-progress-only"):
+        runs.insert(0, {**row(49900000000, TIP), "status": "in_progress", "conclusion": None})
         if case == "in-progress-only":
             runs = runs[:1]
+    elif case == "macos-lane-only":
+        runs = runs[:1]
+    elif case == "dispatch-rerun-off-tier":
+        runs[1] = {**runs[1], "event": "workflow_dispatch"}
     elif case == "none":
         runs = []
-    found = main_tip.judge(TIP, *main_lanes.split_runs(runs), lambda r: jobs.get(r["databaseId"]),
-                           lambda sha: kit.policy(commit=sha), lambda sha: "")
+    found = judge_of(runs, jobs)
     assert found.state == expected, found.line()
-    if case in ("rerun-pass", "in-progress"):
+    if case in ("rerun-pass", "newer-in-progress"):
+        assert found.run is not None and found.run["databaseId"] == RUN and found.evidence == f"attempt 1 failed {WEB}"
+        assert (f"ran every required cell green on attempt 2 (rule 12-02: the latest attempt counts; evidence, not a block: run {RUN} "
+                f"attempt 1 failed {WEB}; a flake gets a flaky bead) and macOS-lane run {LANE_RUN}") in found.line()
+        assert "passed only on a rerun" not in found.line()
+    elif case == "newer-first-attempt-push":
+        assert found.run["databaseId"] == 49900000000 and found.evidence == "" and "on attempt" not in found.reason
+    if case == "dispatch-rerun-off-tier":
         assert "passed only on a rerun (attempt 2)" in found.reason and "--override main-red" in found.reason and found.run is None
+        assert judge_of(runs, jobs, tier=True).state == main_tip.GREEN
     if case == "in-progress-only":
-        assert found.pending and found.pending["databaseId"] == 49800000000
+        assert found.pending and found.pending["databaseId"] == 49900000000
+    if case == "rerun-in-progress":
+        assert found.pending and found.pending["databaseId"] == RUN
+
+
+def test_the_incident_rerun_pass_arms_through_main_state_and_records_its_evidence_once(monkeypatch, real_main_tip):
+    """End to end through `read`: the earlier attempt's jobs come from GitHub's attempts/1 listing (job 49886498431)."""
+    runs, jobs = rerun_pass_tip()
+    world = World(monkeypatch, runs, {**jobs, (RUN, 2): jobs[RUN]}, history="red")
+    assert main_tip.state(world.q()) == "green"
+    assert main_tip.LAST[-1].evidence == f"attempt 1 failed {WEB}"
+    assert world.data["main_rerun_green"] == {"run": RUN, "sha": TIP, "attempt": 2, "evidence": f"attempt 1 failed {WEB}"}
+    assert world.logged == [f"main green on attempt 2 of run {RUN} at {TIP[:8]} (rule 12-02); evidence: attempt 1 failed {WEB}"]
+    assert main_tip.state(world.q()) == "green" and len(world.logged) == 1  # recorded once per run
+    del world.jobs[(RUN, 1)], world.jobs[RUN]  # attempt 1 unreadable: still green (evidence only), and it says so
+    world.data["main_rerun_green"] = {}
+    assert main_tip.state(world.q()) == "green"
+    assert "attempt 1: its jobs cannot be read" in main_tip.LAST[-1].line()
 
 
 def test_a_failed_and_a_green_job_of_the_same_name_is_a_failure(monkeypatch, real_main_tip):
