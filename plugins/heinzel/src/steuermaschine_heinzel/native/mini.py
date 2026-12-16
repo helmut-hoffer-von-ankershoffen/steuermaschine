@@ -34,6 +34,10 @@ from .mini_lib import host as mini_host
 from .mini_lib import marker as stale
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
+RC_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*"
+CHANNEL = "stable"
+"""The update channel of the live Mini (`hz system update --channel stable`). It stays stable: a release candidate is
+never offered there, so `sm release drive X.Y.ZrcN` runs without --live and nothing hands an rc to the Mini (bead 9z155)."""
 PLUGINS_SHOWN = ("heinzel-google", "heinzel-github", "heinzel-slack")
 READ_SECONDS = 12  # one status read or URL
 DOCTOR_SECONDS = 90  # the whole doctor runs every check: about 24 s on a Mini at load 20
@@ -144,8 +148,11 @@ PLUGIN_STAMP = re.compile(r"plugin-heinzel-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+\.[0-9
 def core_receipt(data: dict[str, Any]) -> dict[str, Any]:
     """The core part of the global release receipt. Plugin dispatch stamps (written there by an older `sm release
     plugin`) are not core evidence: a receipt of only those counts as absent, so the proof comes from the tail receipts
-    alone. Any other key without an exact version is a broken core receipt and stays NOT-LIVE."""
+    alone, and so does the receipt of a release candidate X.Y.ZrcN. Any other key without an exact version is a broken
+    core receipt and stays NOT-LIVE."""
     core = {key: value for key, value in data.items() if not PLUGIN_STAMP.fullmatch(key)}
+    if core and re.fullmatch(RC_VERSION, str(core.get("version"))):
+        return {}  # a release candidate's receipt is no evidence for the Mini (it never runs an rc): as absent
     if core and not re.fullmatch(VERSION, str(core.get("version"))):
         raise Unverified("global release receipt has no exact version")
     return core
@@ -528,6 +535,16 @@ def clear_stale_marker(u: Updater, s: dict[str, Any]) -> str:
     return ""
 
 
+def follows(version: str) -> bool:
+    """Whether the live Mini may be brought to `version`: any final, a release candidate only on the edge channel."""
+    return CHANNEL == "edge" or not re.fullmatch(RC_VERSION, version)
+
+
+def rc_reason(version: str) -> str:
+    return (f"v{version} is a release candidate and the Mini follows the {CHANNEL} channel, which never offers one: "
+            "an rc is never made live on the Mini (run its release without --live)")
+
+
 def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
     """Make the proof hold: nothing when it holds already. Else: a stale mutation marker of the supervised web server is
     cleared (clear_stale_marker); the supported `hz system update --channel stable --yes` runs, in the GUI login session
@@ -535,6 +552,8 @@ def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
     proof again until the version served on the port equals the installed one and the rest holds (or the wait ends). An
     installed version older than --minimum after the update (the stable channel does not offer it yet) restarts nothing.
     With the setting mini_host, the host's own sm does all of it there."""
+    if minimum and not follows(minimum):  # before the host hop: nothing runs, nothing restarts
+        return MiniVerify(target=minimum, target_kind="minimum", reason=rc_reason(minimum))
     if mini_host.host_of(w.settings):
         return on_host(w, "update", minimum)
     before = verify(w, minimum)

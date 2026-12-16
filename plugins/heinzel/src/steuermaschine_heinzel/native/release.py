@@ -35,11 +35,12 @@ from steuermaschine.protocols import Busy
 from . import mini, release_ios, release_stages, release_window
 from .go import world
 from .queue_lib import edge, hzlib, overrides
+from .release_lib import versions
 from .release_lib.binding import moved
 from .release_lib.names import translate
 from .release_lib.tag_plugin import TagRelease
 
-EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN
 IOS_AT_PUBLISH: contextvars.ContextVar[bool] = contextvars.ContextVar("release_ios_at_publish", default=False)
 """Set by `sm release VERSION` (release_drive): start the TestFlight step at publish without --live too."""
 STEP = re.compile(r"^ok {3}(?P<name>.+?)(?P<already> \(already\))?$")
@@ -65,6 +66,14 @@ CUT_STEPS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("acceptance", (), ("pinned_snapshot", "acceptance_step")),
     ("verdict", ("verdict",), ("publish_acceptance", "promote_release", "remember")),
 )
+
+
+def final_only(hook: Callable[[str], None]) -> Callable[[str], None]:
+    """The TestFlight stage takes a final only until `sm release ios` takes a release candidate: an rc starts none."""
+    def call(version: str) -> None:
+        if not versions.is_rc(version):
+            hook(version)
+    return call
 
 
 class Progress(io.TextIOBase):
@@ -173,7 +182,7 @@ def closing(lines: list[str], stopped: str) -> list[str]:
 
 def outcome(module, action: str, version: str, code: int, lines: list[str], errors: list[str]) -> ReleaseRun:
     for line in lines:
-        if not EXACT.fullmatch(version) and (found := re.fullmatch(r"release v([0-9.]+)", line)):
+        if not EXACT.fullmatch(version) and (found := re.fullmatch(r"release v([0-9.]+(?:rc[1-9][0-9]*)?)", line)):
             version = found[1]
     stands, receipt = receipt_of(module, version) if EXACT.fullmatch(version) else ("none", {})
     stopped = next((line.removeprefix("STOPPED: ") for line in errors if line.startswith("STOPPED: ")), "")
@@ -202,7 +211,8 @@ def tell_ios_runs(testflight: release_ios.Stage) -> None:
     "sm release status   (after ACCEPTED: sm release verify VERSION, then sm release after VERSION)",
     "Steps: freeze, main gate, release PR open, previous release accepted, release PR merged, tag, freeze lifted, release\n"
     "published, PyPI, compose, acceptance, verdict. Exit 0: ACCEPTED. Exit 1: stopped (the line says why) or NOT ACCEPTED.\n"
-    "VERSION is X.Y.Z, `patch` (the unfinished release, else the next patch) or `migrate-legacy`.\n"
+    "VERSION is X.Y.Z, X.Y.ZrcN, `patch` (the unfinished release, else the next patch) or `migrate-legacy`. A release\n"
+    "candidate X.Y.ZrcN stays a pre-release: never promoted, never Latest, and never with --live (the Mini follows stable).\n"
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
     "It also starts `sm release ios VERSION` when the tag exists (archive and upload of the tag's commit while the Mac\n"
     "release is signed); the build is confirmed (internal TestFlight group only) once the signed release is published and\n"
@@ -297,6 +307,8 @@ def release_resume(
     publishing = action in ("resume", "replace-tag")  # both end in the normal tail of an exact release
     if live and (not publishing or not EXACT.fullmatch(version)):
         raise Refuse("--live goes with resuming an exact X.Y.Z only", "sm release resume 0.9.53 --live", code=2)
+    if live and not mini.follows(version):  # before anything runs: an rc is never handed to the live Mini
+        raise Refuse(mini.rc_reason(version), f"sm release resume {version}", code=2)
     module = runner()
     if publishing:  # its candidate gate reads the known failures and beads of the records checkout
         edge.require_records()
@@ -304,8 +316,8 @@ def release_resume(
     opened = False
     testflight = release_ios.Stage()
     if publishing and (live or IOS_AT_PUBLISH.get()):  # the internal TestFlight build starts at the tag, beside signing;
-        module.AT_TAGGED = testflight.start  # the hooks get the resolved version, so `patch` starts it too
-        module.AT_PUBLISHED = testflight.at_published  # confirming the build waits for the published release
+        module.AT_TAGGED = final_only(testflight.start)  # the hooks get the resolved version, so `patch` starts it too
+        module.AT_PUBLISHED = final_only(testflight.at_published)  # confirming the build waits for the published release
 
     def protect_release_window() -> None:
         nonlocal opened

@@ -20,7 +20,7 @@ MODE = "reviewed-release-queue"
 KIND = "exact-release-candidate"
 SHA = re.compile(r"[a-f0-9]{40}")
 TOKEN = re.compile(r"[a-f0-9]{32}")
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?")  # final or release candidate
 
 
 class ExactReleaseError(ValueError):

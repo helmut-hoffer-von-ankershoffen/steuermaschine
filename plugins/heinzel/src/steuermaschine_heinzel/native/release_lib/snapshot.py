@@ -12,15 +12,21 @@ SHA = re.compile(r"[a-f0-9]{64}")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 APPROVED_ACCEPTANCE_SHA256 = 'cfd716d8934d6204dbe5da62f756f9c76e88b7a493871b33ab96a0822f41fefe'
 
-VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?")  # final or release candidate
+RC = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)rc[1-9][0-9]*")
 
 
 class InvalidSnapshot(ValueError):
     pass
 
 
-def asset_digest(release: dict, filename: str) -> str:
-    """Fail closed on a missing, duplicate, unpublished, or unhashed release asset."""
+def asset_digest(release: dict, filename: str, candidate: bool = False) -> str:
+    """Fail closed on a missing, duplicate, unpublished, or unhashed release asset. A final release must be published
+    and final; a release candidate (`candidate`) must be published and a pre-release, never final."""
+    if candidate:
+        if release.get("draft") is not False or release.get("prerelease") is not True:
+            raise InvalidSnapshot("release candidate is not published as a pre-release")
+        return _provider_digest(release, filename)
     if release.get("draft") is not False or release.get("prerelease") is not False:
         raise InvalidSnapshot("release is not published and final")
     return _provider_digest(release, filename)
@@ -50,6 +56,8 @@ def core_wheel_digest(release: dict, version: str) -> str:
     if not VERSION.fullmatch(version) or release.get("tag_name") != f"v{version}":
         raise InvalidSnapshot("release tag differs from the requested version")
     wheel = f"heinzel-{version}-py3-none-any.whl"
+    if RC.fullmatch(version):  # a release candidate is published as a pre-release and stays one
+        return asset_digest(release, wheel, candidate=True)
     if release.get("draft") is not False or release.get("prerelease") is not True:
         return asset_digest(release, wheel)
     for name in HELD_ASSETS:
@@ -70,7 +78,8 @@ def fetch_profile(url: str) -> bytes:
 
 def validate_profile(content: bytes, version: str, core_digest: str, app: dict) -> str:
     """Bind every artifact to its published profile and the selected Core wheel."""
-    profile_digest = asset_digest(app, "standard.json")
+    candidate = RC.fullmatch(version) is not None  # a release candidate's app is a pre-release, never final
+    profile_digest = asset_digest(app, "standard.json", candidate)
     if hashlib.sha256(content).hexdigest() != profile_digest:
         raise InvalidSnapshot("profile bytes differ from the provider digest")
     try:
@@ -90,7 +99,7 @@ def validate_profile(content: bytes, version: str, core_digest: str, app: dict) 
         names.add(name)
         if artifact.get("url") != f"https://github.com/{hzlib.PLUGINS}/releases/download/app-v{version}/{filename}":
             raise InvalidSnapshot("profile artifact is outside the pinned app release")
-        if digest != asset_digest(app, filename):
+        if digest != asset_digest(app, filename, candidate):
             raise InvalidSnapshot("profile artifact differs from the published asset")
         if name == "heinzel" and (artifact.get("version") != version or digest != core_digest):
             raise InvalidSnapshot("profile selects a different Core wheel")
