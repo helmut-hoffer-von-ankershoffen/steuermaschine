@@ -1,8 +1,8 @@
 """`sm release VERSION`: the release driver behind the visible verb. It takes every option of `sm release resume`
 (the same function runs) and refuses first what is surely a typo: a VERSION that is no version, or one that is neither
 the release in flight, the latest release, nor the next patch or minor after it. A release candidate X.Y.ZrcN is taken
-only for the next patch or minor after the latest FINAL release, with N one above its highest rc tag (else 1). The release train calls
-`sm release resume` itself, so its runs never pass this guard; its `daemon train` tick brings the journals up to date.
+only for the next patch or minor after the latest FINAL release, with N one above its highest rc GitHub release
+(else 1). The release train calls `sm release resume` itself, so its runs never pass this guard; its `daemon train` tick brings the journals up to date.
 After a run the subject journals follow the working files (journal_view.mirrored)."""
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from .coord_lib import journal
 from .go import world
 from .journal_view import mirrored
 from .release import IOS_AT_PUBLISH, ReleaseRun, release_resume
+from .release_lib import versions
 
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 RC = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)rc([1-9][0-9]*)")  # one spelling only: never rc0, RC1, rc01, X.Yrc1, .devN
@@ -44,7 +45,8 @@ def allowed(latest: str, in_flight: str) -> list[str]:
 
 
 def next_rc(base: str, rows: list[dict[str, Any]]) -> int:
-    """N of the next release candidate of `base` X.Y.Z: one above its highest rc tag, else 1."""
+    """N of the next release candidate of `base` X.Y.Z: one above its highest rc among the GitHub releases read (the
+    last 10), else 1. An rc tagged but never published is not counted: naming it again resumes it."""
     found = [int(m[4]) for r in rows if (m := RC.fullmatch(str(r.get("tagName", "")).removeprefix("v"))) and ".".join(m.groups()[:3]) == base]
     return max(found, default=0) + 1
 
@@ -117,7 +119,7 @@ def release_drive(**options: Any) -> ReleaseRun:
         IOS_AT_PUBLISH.reset(at_publish)
     if not isinstance(done, ReleaseRun):  # the train's stand-ins and tests hand back other shapes: nothing to add
         return done
-    if done.exit == 0 and done.finished and done.accepted and not done.ios:
+    if done.exit == 0 and done.finished and done.accepted and not done.ios and not versions.is_rc(done.version):  # iOS: finals only, for now
         done.ios = release_ios.stage(world(), done.version)  # not started at publish by this call: still a stage of an accepted release
     if done.exit in GAP_EXITS:
         gap_note(version, done.exit, done.stopped or next((line for line in reversed(done.lines) if line.strip()), "no reason shown"))
@@ -140,7 +142,7 @@ release_drive = native("release drive", writes=True, help=H(
     "sm release 0.9.55 --live", "sm why 0.9.55",
     "VERSION must be X.Y.Z or `patch`, and the release in flight, the latest release or the next patch or minor after it;\n"
     "or a release candidate X.Y.ZrcN of the next patch or minor after the latest final release, N one above its highest\n"
-    "rc tag (else 1): it stays a pre-release, never Latest, and never runs with --live (the Mini follows stable).\n"
+    "rc GitHub release (else 1): it stays a pre-release, never Latest, and never runs with --live (the Mini follows stable).\n"
     "Anything else refuses with exit 2 before anything runs. Every option of `sm release resume` works here.\n"
     "At publish it starts the iOS stage for that version, internal TestFlight group only (NOT-CLEAN is an alarm, never an\n"
     "un-publish; it never holds acceptance or the Mini update; not for a release already NOT ACCEPTED). The command\n"

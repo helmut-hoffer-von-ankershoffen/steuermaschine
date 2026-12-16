@@ -658,8 +658,10 @@ def test_the_runner_calls_the_publish_hook_right_after_the_release_is_published_
         module = area.runner()
     source = inspect.getsource(module)
     published = '    step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))\n'
-    # Both release paths: straight after the publish step, before the hosted tail is followed or PyPI is dispatched.
-    assert source.count(published) == 2 == source.count(published + "    at_published(version)\n    if hosted_tail_owns(tag):")
+    # Both release paths: straight after the publish step (and the release candidate's pre-release check, a no-op for a
+    # final), before the hosted tail is followed or PyPI is dispatched.
+    checked = "    require_rc_prerelease(version)\n"
+    assert source.count(published) == 2 == source.count(published + checked + "    at_published(version)\n    if hosted_tail_owns(tag):")
     seen: list[str] = []
     receipt: dict = {}
     module.state = lambda: receipt

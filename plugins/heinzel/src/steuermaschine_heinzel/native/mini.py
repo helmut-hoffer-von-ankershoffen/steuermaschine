@@ -37,7 +37,7 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 RC_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*"
 CHANNEL = "stable"
 """The update channel of the live Mini (`hz system update --channel stable`). It stays stable: a release candidate is
-never offered there, so `sm release VERSIONrcN` runs without --live and nothing hands an rc to the Mini (bead 9z155)."""
+never offered there, so `sm release drive X.Y.ZrcN` runs without --live and nothing hands an rc to the Mini (bead 9z155)."""
 PLUGINS_SHOWN = ("heinzel-google", "heinzel-github", "heinzel-slack")
 READ_SECONDS = 12  # one status read or URL
 DOCTOR_SECONDS = 90  # the whole doctor runs every check: about 24 s on a Mini at load 20
@@ -148,8 +148,11 @@ PLUGIN_STAMP = re.compile(r"plugin-heinzel-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]+\.[0-9
 def core_receipt(data: dict[str, Any]) -> dict[str, Any]:
     """The core part of the global release receipt. Plugin dispatch stamps (written there by an older `sm release
     plugin`) are not core evidence: a receipt of only those counts as absent, so the proof comes from the tail receipts
-    alone. Any other key without an exact version is a broken core receipt and stays NOT-LIVE."""
+    alone, and so does the receipt of a release candidate X.Y.ZrcN. Any other key without an exact version is a broken
+    core receipt and stays NOT-LIVE."""
     core = {key: value for key, value in data.items() if not PLUGIN_STAMP.fullmatch(key)}
+    if core and re.fullmatch(RC_VERSION, str(core.get("version"))):
+        return {}  # a release candidate's receipt is no evidence for the Mini (it never runs an rc): as absent
     if core and not re.fullmatch(VERSION, str(core.get("version"))):
         raise Unverified("global release receipt has no exact version")
     return core

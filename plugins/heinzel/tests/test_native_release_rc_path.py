@@ -193,3 +193,30 @@ def test_versions_order_and_base():
     assert versions.is_rc("0.10.0rc12") and not versions.is_rc("0.9.99") and not versions.is_rc("0.9.99rc0") and not versions.is_rc(None)
     with pytest.raises(ValueError):
         versions.key("not a version")
+
+
+def test_the_drivers_rc_receipt_is_no_evidence_for_the_mini_and_breaks_nothing():
+    assert mini.core_receipt({"version": "0.9.99rc1", "freeze_token": "0" * 32}) == {}
+    assert mini.core_receipt({"version": "0.9.98", "accepted": True}) == {"version": "0.9.98", "accepted": True}
+    for bad in ("0.9.99rc0", "0.9.99RC1", "x"):
+        with pytest.raises(mini.Unverified, match="no exact version"):
+            mini.core_receipt({"version": bad})
+
+
+# ----------------------------------------------------------------------------- iOS: finals only until it takes an rc
+def test_the_testflight_hooks_skip_an_rc():
+    started = []
+    hook = release.final_only(started.append)
+    hook("0.9.99rc1")
+    hook("0.9.99")
+    assert started == ["0.9.99"]
+
+
+def test_an_accepted_rc_drive_starts_no_ios_stage(monkeypatch):
+    stages = []
+    done = release.ReleaseRun(action="resume", version="0.9.99rc3", exit=0, finished=True, accepted=True)
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: done)
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC))
+    monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
+    assert release_drive.release_drive(version="0.9.99rc3", absorb=False).ios == [] and stages == []
