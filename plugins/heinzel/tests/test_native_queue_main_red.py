@@ -215,19 +215,31 @@ def test_why_shows_the_recorded_override_and_the_advice(advisor, monkeypatch):
     assert "ended (the head moved)" in moved[0] and "advice:" in moved[1]
 
 
-def test_main_failure_reads_the_attempt_that_failed_of_a_rerun_pass(monkeypatch):
-    """Bead vzuep: the jobs of a run green only on a rerun are read from attempt 1, where they failed; the latest attempt
-    shows them green and would make every failing job look unrelated."""
-    q = SimpleNamespace(main_red_jobs=lambda: {"run": 5, "sha": "e" * 40, "attempt": 1, "jobs": ["E2E web-4"]})
+def test_main_failure_reads_the_attempts_that_failed_of_a_rerun_pass(monkeypatch):
+    """Bead vzuep: the jobs of a run green only on a rerun are read from the attempts where they failed; the latest
+    attempt shows them green and would make every failing job look unrelated."""
+    q = SimpleNamespace(main_red_jobs=lambda: {"run": 5, "sha": "e" * 40, "attempts": {"1": ["E2E web-4"], "2": ["Unit"]},
+                                               "jobs": ["E2E web-4", "Unit"]})
     paths: list[str] = []
+    web, unit = {"name": "E2E web-4", "conclusion": "failure", "id": 1}, {"name": "Unit", "conclusion": "failure", "id": 3}
 
     def ghj(*args, default=None):
         paths.append(args[1])
-        return {"jobs": [{"name": "E2E web-4", "conclusion": "failure", "id": 1}, {"name": "Lint", "conclusion": "success", "id": 2}]}
+        jobs = {"1": [web, {**unit, "conclusion": "success"}], "2": [{**web, "conclusion": "success"}, unit]}
+        attempt = args[1].split("/attempts/")[1].split("/")[0] if "/attempts/" in args[1] else "1"
+        return {"jobs": [*jobs[attempt], {"name": "Lint", "conclusion": "success", "id": 2}]}
 
     monkeypatch.setattr(hzlib, "ghj", ghj)
     found = main_red.main_failure(q)
-    assert paths == [f"repos/{hzlib.CORE}/actions/runs/5/attempts/1/jobs?per_page=100"]
-    assert found == {"run": 5, "sha": "e" * 40, "attempt": 1, "jobs": [{"name": "E2E web-4", "conclusion": "failure", "id": 1}]}
+    assert paths == [f"repos/{hzlib.CORE}/actions/runs/5/attempts/{n}/jobs?per_page=100" for n in (1, 2)]
+    assert found["jobs"] == [web, unit] and found["attempts"] == {"1": ["E2E web-4"], "2": ["Unit"]}
     q.main_red_jobs = lambda: {"run": 6, "sha": "e" * 40, "jobs": ["E2E web-4"]}
     assert main_red.main_failure(q)["run"] == 6 and paths[-1].endswith("runs/6/jobs?per_page=100")
+
+
+def test_the_override_line_says_a_rerun_pass_failed_on_an_earlier_attempt():
+    item = {"key": "801", "repo": CORE, "pr": 801, "reviewed_head": HEAD}
+    entry = overrides.entry(overrides.QUEUE, "main-red", REASON, repo=CORE, pr=801, head=HEAD, main_run=5,
+                            main_failed_jobs=["E2E web-4"], main_attempts={"1": ["E2E web-4"]})
+    assert "main run 5 (attempt 1; green on the rerun) failed: E2E web-4" in main_red.override_line(item, entry)
+    assert "main run 501 failed: E2E" in main_red.override_line(item, record())

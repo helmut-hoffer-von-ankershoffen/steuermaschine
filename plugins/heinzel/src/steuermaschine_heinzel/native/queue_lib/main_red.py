@@ -16,8 +16,10 @@ green, no failing main job touched the PR's diff, every failing main job is infr
 bead, or a test that passed on main's previous green run at a commit the PR includes, and no main fix is ready. It
 recommends; the coordinator runs the command it prints. It never arms or merges anything.
 
-A main run green only on a rerun is red off the merge tier (main_tip.py); its failure is its attempt-1 failed jobs
-(`main_red_jobs` names them with "attempt": 1, bead vzuep), so the override and its advice apply to it like any red run.
+A main run on the tip green only on a rerun that does not count (off the merge tier, main_tip.py) is red; its failure is
+the failed jobs of its earlier attempts (`main_red_jobs` names them under "attempts", bead vzuep), so the override and its
+advice apply to it like any red run. No limit counts how often the same job failed a first attempt: repeated overrides
+on the same flake are possible and only the operator's reason, the PR's own checks and the merge rule bound them.
 
 `q` is the queue module (state, log, readers).
 """
@@ -147,15 +149,19 @@ def main_failure(q: Any) -> dict[str, Any]:
     red = q.main_red_jobs()
     if not red or not red.get("jobs"):
         return {}
-    # a run green only on a rerun is red by its attempt-1 failures: read that attempt's jobs, not the latest (green) one
-    path = f"attempts/{red['attempt']}/jobs" if red.get("attempt") else "jobs"
-    payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{red['run']}/{path}?per_page=100", default=None)
-    jobs = payload.get("jobs") if isinstance(payload, dict) else None
-    if not isinstance(jobs, list):
-        return {}
-    names = set(red["jobs"])
-    failed = [j for j in jobs if isinstance(j, dict) and j.get("name") in names]
-    return {"run": red["run"], "sha": red["sha"], "jobs": failed, **({"attempt": red["attempt"]} if red.get("attempt") else {})} if failed else {}
+    # a run green only on a rerun is red by the failures of its earlier attempts: read those attempts' jobs, not the
+    # latest (green) one
+    wanted = red.get("attempts") or {"": red["jobs"]}
+    failed: list[dict[str, Any]] = []
+    for attempt, names in wanted.items():
+        path = f"attempts/{attempt}/jobs" if attempt else "jobs"
+        payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{red['run']}/{path}?per_page=100", default=None)
+        jobs = payload.get("jobs") if isinstance(payload, dict) else None
+        if not isinstance(jobs, list):
+            return {}
+        failed += [j for j in jobs if isinstance(j, dict) and j.get("name") in set(names)]
+    extra = {"attempts": red["attempts"]} if red.get("attempts") else {}
+    return {"run": red["run"], "sha": red["sha"], "jobs": failed, **extra} if failed else {}
 
 
 def previous_green(q: Any, run: int) -> str:
@@ -324,7 +330,9 @@ def override_line(item: dict[str, Any], record: dict[str, Any]) -> str:
     ids: dict[str, Any] = found if isinstance(found, dict) else {}
     main_red = record.get("gate") == GATE
     state = "ended (the head moved)" if main_red and not record_applies(item) else "applies"
-    main = f"; main run {ids.get('main_run')} failed: {', '.join(ids.get('main_failed_jobs') or []) or '?'}" if main_red else ""
+    attempts = ids.get("main_attempts")
+    rerun = f" (attempt {', '.join(attempts)}; green on the rerun)" if isinstance(attempts, dict) and attempts else ""
+    main = f"; main run {ids.get('main_run')}{rerun} failed: {', '.join(ids.get('main_failed_jobs') or []) or '?'}" if main_red else ""
     return (f"item {item['key']}: OVERRIDE {record['gate']} at {str(ids.get('head'))[:8]} since {record.get('at')}, {state}: "
             f"{record.get('reason')}{main}")
 
