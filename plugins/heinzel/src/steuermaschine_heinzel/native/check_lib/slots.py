@@ -25,7 +25,8 @@ all cores. It is not strict priority: under saturation a default-priority proces
 one (review of sm PR 216), so a clamped check on a busy host runs about 3 times slower. The local budget then says so
 ("slow under the clamp") and exits 75 as for any loaded machine, never a failure of the tree. A command that cannot start
 (missing or not executable) is started as is, so its 127/126 stays a usage error (`runlock.failure_class`).
-Setting `check_low_priority`: auto, on or off; `sm check` prints one line with the state.
+Setting `check_low_priority`: auto, on or off; `sm check` prints one line with the state. Not clamped: `sm check
+--push-hook` (Core's hard 120 s / 300 s limits, no exit-75 budget) and the plugins check (no budget).
 """
 
 from __future__ import annotations

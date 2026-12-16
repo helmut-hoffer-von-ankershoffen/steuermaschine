@@ -410,12 +410,6 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Refuse("--pytest-exact cannot be combined with --allow-full or --full", usage, code=USAGE)
     reason = lock.force_reason(rerun_flaky, usage, "--rerun-flaky")
     wt = _preflight.core_worktree(worktree or Path.cwd(), usage)
-    # The one start of every process a check runs here (tests, lint, types, installs, git; the push hook and the plugins
-    # check too): below the runner VMs. Replaced for the rest of this command only; nothing calls `check` in process.
-    mode = str(rt.settings.get("check_low_priority") or "auto")
-    prefix = slots.clamp(mode)
-    providers.commands = slots.Clamped.of(providers.commands, prefix)
-    rt.say(slots.state(prefix, mode))
     if push_hook:
         if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
             raise Refuse("--push-hook takes only --base and --local: the hook's own script decides what runs", usage, code=USAGE)
@@ -433,6 +427,13 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if pytest_exact:
             raise Refuse("--pytest-exact applies to Core checks", usage, code=USAGE)
         return plugins_check(rt, target)
+    # The one start of every process a Core check runs here (tests, lint, types, installs, git): below the runner VMs.
+    # Only here, where the budget turns the clamp's slowdown into exit 75: the push hook (Core's hard 120 s / 300 s
+    # limits) and the plugins check (no budget) stay unclamped. Replaced for the rest of this command only.
+    mode = str(rt.settings.get("check_low_priority") or "auto")
+    prefix = slots.clamp(mode)
+    providers.commands = slots.Clamped.of(providers.commands, prefix)
+    rt.say(slots.state(prefix, mode))
     default = str(_preflight.setting(rt, "preflight_base"))
     ref = base or default
     extra, web_tests = extra_tests(sel)
