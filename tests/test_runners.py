@@ -197,6 +197,30 @@ def test_sizes_and_the_last_24_hours_from_the_samples():
     assert view.host_command(PROFILE).startswith("SAMPLE_TAIL=1500 ")
 
 
+def test_host_cpu_busy_and_memory_pressure_ride_on_the_same_quarter_hours():
+    def sample(ago, **extra):
+        return {"ts": iso(ago), "slots": 2, "vms": 2, "busy": 1, "gate": "open", "cores": 10, **extra}
+
+    start = int(NOW) // 900 * 900
+    host = view.Host(name="h")
+    view.sizes_and_history(host, [sample(NOW - start + 1800, load1=5.0, pressure=1), sample(NOW - start + 1740, load1=20.0, pressure=2),
+                                  sample(NOW - start, cpu_idle=70.0, pressure=4), sample(NOW - start - 60, cpu_idle=10.0, pressure=1)])
+    older, newer = host.history
+    assert (older.cpu_busy, older.cpu_from, older.pressure_warn, older.pressure_critical) == (75.0, "load", 0.5, 0.0)  # 50 % and 200 % capped
+    assert (newer.cpu_busy, newer.cpu_from, newer.pressure_warn, newer.pressure_critical) == (60.0, "idle", 0.0, 0.5)
+    usage = host.usage
+    assert usage is not None and (usage.samples, usage.cpu_from, usage.cpu_busy_avg, usage.cpu_busy_p95) == (4, "mixed", 67.5, 100.0)
+    assert (usage.pressure_normal, usage.pressure_warn, usage.pressure_critical) == (0.5, 0.25, 0.25)
+    assert usage.line() == ("24 h: 2.0 slots open, 2.0 VMs up, 1.0 in a job; CPU busy (partly from load) avg 68 %, p95 100 %; "
+                            "memory pressure normal 50 %, warn 25 %, critical 25 %")
+    bare = view.Host(name="b")
+    view.sizes_and_history(bare, [sample(60)])  # an old sampler: neither CPU nor pressure
+    assert (bare.history[0].cpu_busy, bare.history[0].pressure_warn) == (None, None)
+    assert bare.usage is not None and bare.usage.line() == "24 h: 2.0 slots open, 2.0 VMs up, 1.0 in a job"
+    shown = view.RunnersView(hosts=[host], host=host).render_hosts()
+    assert shown[0].startswith("h ") and shown[1].strip().startswith("24 h: 2.0 slots open") and "critical 25 %" in shown[1]
+
+
 def test_labels_decide_what_counts():
     own = PROFILE.labels
     assert view.label_of({"labels": ["self-hosted", "example-mac-ci"]}, own) == "example-mac-ci"
