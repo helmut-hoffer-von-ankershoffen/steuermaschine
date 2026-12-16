@@ -2,13 +2,16 @@
 
 `publish(world, version)` is the importable step (`sm release ios` and `sm release resume X --live` use it). It reads
 every Heinzel fact from the reviewed source at the release tag, never from a copy here:
-- the marketing version is the `version` in the tag's pyproject.toml (it must equal VERSION);
+- the tag's pyproject.toml `version` must equal VERSION. The marketing version is VERSION without a release candidate's
+  `rcN` (Apple takes three integers only): 0.9.99rc1 and 0.9.99 both upload as 0.9.99, tag, receipt and ledger stay
+  per VERSION, and each upload gets a new, strictly higher build number;
 - HEINZEL_SOURCE_REVISION is the tag's commit, and the local tag must peel to the commit origin's tag peels to;
 - the signing team and the provisioning profile of each bundle come from the tag's
   apple/distribution/ExportOptions-testflight.plist;
 - App Store Connect identity comes from the tag's apple/scripts/testflight. The tagged helper uploads the archive.
   The installed ASC client verifies the inventory and internal group and handles exact build-ID operations.
-The build number is the next one above the highest build App Store Connect holds for the app (monotonic, from ASC).
+The build number is the next one above the highest build App Store Connect or the ledger holds for the app (monotonic):
+a final after a release candidate of the same X.Y.Z never reuses the candidate's build number.
 
 Reuse requires a durable record of an upload from the verified release source. Every call writes the receipt ios/vX.Y.Z.json in the state directory: `clean` true only
 when the build is VALID, unexpired and in the internal group. A false `clean` is an alarm (alarm_lib.rules.ios_alarm);
@@ -37,7 +40,16 @@ from steuermaschine.config import child_environment
 from . import ios_inventory
 from .ios_acceptance import require_replacement_authority
 
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")
+"""A release version: final X.Y.Z or release candidate X.Y.ZrcN (N >= 1, no leading zero; never RC1, rc0, rc01 or .dev)."""
+RECEIPT = re.compile(r"v(?P<version>[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?)\.json")
+
+
+def marketing_of(version: str) -> str:
+    """The TestFlight marketing version of release VERSION: X.Y.Z (a candidate's rcN is never sent to Apple)."""
+    if not VERSION.fullmatch(version):
+        raise ValueError(f"not a release version: {version!r}")
+    return version.split("rc", 1)[0]
 ROW = re.compile(r"^(?P<short>\S+) \((?P<build>[0-9]+)\) (?P<state>[A-Z_]+) expired=(?P<expired>True|False) (?P<group>in-group|NOT-in-group) id=(?P<id>\S+)$")
 TESTFLIGHT = "apple/scripts/testflight"
 VERIFIER = "apple/scripts/widget_configuration.py"
@@ -128,23 +140,25 @@ def read_receipt(state_dir: Path, version: str) -> dict[str, Any] | None:
 def latest_receipt(state_dir: Path) -> dict[str, Any] | None:
     """The receipt of the highest version; None when there is none."""
     try:
-        names = [p.name[1:-5] for p in receipt_dir(state_dir).iterdir() if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+\.json", p.name)]
+        names = [p.name[1:-5] for p in receipt_dir(state_dir).iterdir() if RECEIPT.fullmatch(p.name)]
     except OSError:
         return None
-    for version in sorted(names, key=lambda v: tuple(map(int, v.split("."))), reverse=True):
+    for version in sorted(names, key=vtuple, reverse=True):
         if (data := read_receipt(state_dir, version)) is not None:
             return data
     return None
 
 
 def vtuple(version: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in version.split("."))
+    """The order of release versions: X.Y.ZrcN below X.Y.Z, candidates by N (0.9.99rc1 < 0.9.99rc2 < 0.9.99 < 0.9.100)."""
+    final, _, rc = version.partition("rc")
+    return (*(int(x) for x in final.split(".")), 0, int(rc)) if rc else (*(int(x) for x in final.split(".")), 1, 0)
 
 
 def all_receipts(state_dir: Path) -> list[dict[str, Any]]:
     """Every receipt, the highest version first."""
     try:
-        names = [p.name[1:-5] for p in receipt_dir(state_dir).iterdir() if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+\.json", p.name)]
+        names = [p.name[1:-5] for p in receipt_dir(state_dir).iterdir() if RECEIPT.fullmatch(p.name)]
     except OSError:
         return []
     found = (read_receipt(state_dir, v) for v in sorted(names, key=vtuple, reverse=True))
@@ -285,7 +299,7 @@ def internal_group_refusal(text: str) -> bool:
 @dataclass
 class Context:
     w: Any
-    version: str
+    version: str  # the release version: X.Y.Z or X.Y.ZrcN (tag, receipt, ledger)
     checkout: Path  # the clean release worktree
     work: Path  # archive and export, outside the worktree
     env: dict[str, str]
@@ -293,6 +307,11 @@ class Context:
     tool: Path | None = None  # the testflight tool; None: the tag's
     asc_id: str = ""
     started: float = 0.0  # the start of the step: the running receipt keeps it
+
+    @property
+    def marketing(self) -> str:
+        """What App Store Connect knows: X.Y.Z, also for a release candidate."""
+        return marketing_of(self.version)
 
     def phase(self, name: str) -> None:
         """Stamp PHASE `name` once (the first time it is reached) and show it in the running receipt."""
@@ -330,7 +349,7 @@ class Context:
     def asc_build(self, action: str, build: str, *args: str) -> str:
         if not self.asc_id:
             raise IosFailed("TestFlight action needs a verified ASC build ID")
-        return self.asc(action, build, self.version, self.asc_id, *args)
+        return self.asc(action, build, self.marketing, self.asc_id, *args)
 
     def rows(self, build: str) -> list[dict[str, Any]]:
         return parse_status(self.asc("status", build))
@@ -342,11 +361,12 @@ def builds_of(rows: list[dict[str, Any]], version: str) -> list[dict[str, Any]]:
 
 # ----------------------------------------------------------------------------- the step
 def tag_facts(ctx: Context) -> tuple[str, dict[str, Any]]:
-    """The marketing version of the tag's pyproject and the tag's export options; refuses a mismatch."""
+    """The marketing version (X.Y.Z of the tag's pyproject version) and the tag's export options; refuses a mismatch."""
     project = tomllib.loads((ctx.checkout / "pyproject.toml").read_text())
-    marketing = str(project.get("project", {}).get("version") or "")
-    if marketing != ctx.version:
-        raise IosFailed(f"pyproject.toml at v{ctx.version} says version {marketing or '?'}, not {ctx.version}")
+    tagged = str(project.get("project", {}).get("version") or "")
+    if tagged != ctx.version:
+        raise IosFailed(f"pyproject.toml at v{ctx.version} says version {tagged or '?'}, not {ctx.version}")
+    marketing = ctx.marketing
     options = plistlib.loads((ctx.checkout / EXPORT_OPTIONS).read_bytes())
     if not isinstance(options, dict) or not isinstance(options.get("provisioningProfiles"), dict) or not options.get("teamID"):
         raise IosFailed(f"{EXPORT_OPTIONS} at v{ctx.version} names no team or provisioning profiles")
@@ -469,9 +489,9 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
     assign_after: float | None = None
     while True:
         matches = [x for x in ctx.rows(build) if x["build"] == build]
-        if len(matches) > 1 or (matches and matches[0]["short"] not in ("None", ctx.version)):
+        if len(matches) > 1 or (matches and matches[0]["short"] not in ("None", ctx.marketing)):
             raise IosFailed("ASC build number identifies another or ambiguous version")
-        row = matches[0] if matches and matches[0]["short"] == ctx.version else None
+        row = matches[0] if matches and matches[0]["short"] == ctx.marketing else None
         if row:
             listed(ctx, row, path, record)
         r.state = row["state"] if row else "NOT-LISTED"
@@ -526,7 +546,7 @@ def watch_listing(ctx: Context, build: str, path: Path, record: dict[str, Any]) 
     if "listed" in ctx.result.phases:
         return
     try:
-        rows = [x for x in ctx.rows(build) if x["build"] == build and x["short"] == ctx.version]
+        rows = [x for x in ctx.rows(build) if x["build"] == build and x["short"] == ctx.marketing]
     except IosFailed:
         return
     if len(rows) == 1:
@@ -568,14 +588,14 @@ def tool_of(w: Any, core_repo: Path, ref: str | None, work: Path) -> Path | None
     return tool
 
 
-def stale_superseded(known: dict[str, Any], builds: dict[str, Any], marketing: str, supersede: str, revision: str) -> bool:
+def stale_superseded(known: dict[str, Any], builds: dict[str, Any], version: str, supersede: str, revision: str) -> bool:
     """A certain upload of this version from another revision (a replaced tag, 0.9.83 build 58), and --supersede-build-id
     names exactly its recorded ASC build, which App Store Connect still lists as that build of this version. The caller
     has bound --expected-revision to the tag's commit and checked the replacement authority."""
     row = builds.get(supersede)
-    return (known.get("revision") != revision and known.get("version") == marketing and known.get("status") == "submitted"
+    return (known.get("revision") != revision and known.get("version") == version and known.get("status") == "submitted"
             and known.get("asc_id") == supersede and isinstance(row, dict) and row.get("build") == known.get("build")
-            and row.get("short") == marketing)
+            and row.get("short") == marketing_of(version))
 
 
 def keep_history(path: Path, known: dict[str, Any]) -> None:
@@ -593,23 +613,25 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
     app, builds = inventory["app"], inventory["builds"]
     if not isinstance(app, str) or not app or not isinstance(builds, dict):
         raise IosFailed("malformed ASC inventory")
-    path = submission_path(ctx.w.state_dir, marketing)
+    path = submission_path(ctx.w.state_dir, ctx.version)  # per release version: a candidate's ledger is never the final's
     highest = max((int(row["build"]) for row in builds.values()), default=0)
     submissions = {item: json.loads(item.read_text()) for item in path.parent.glob("v*.json")}
     for known in submissions.values():
         if known["app"] != app:
             raise IosFailed("submission ledger belongs to a different app")
         highest = max(highest, int(known["build"]))
-    if path in submissions and supersede and stale_superseded(submissions[path], builds, marketing, supersede, ctx.result.revision):
+    if path in submissions and supersede and stale_superseded(submissions[path], builds, ctx.version, supersede, ctx.result.revision):
         known = submissions.pop(path)
         keep_history(path, known)
         ctx.result.steps.append(f"superseding build {known['build']} of {str(known['revision'])[:12]}, not the tag's commit; its receipt kept as history")
     if path in submissions:
         known = submissions[path]
-        if (known["revision"] != ctx.result.revision or known["version"] != marketing or known["status"] != "submitted"
+        if (known["revision"] != ctx.result.revision or known["version"] != ctx.version or known["status"] != "submitted"
                 or not verified_digests(known.get("artifacts"))):
-            hint = (f"; build {known['build']} is from {str(known['revision'])[:12]}, not the tag's commit {ctx.result.revision[:12]}: "
-                    f"supersede it with sm release ios {marketing} --supersede-build-id {known['asc_id']} --expected-revision {ctx.result.revision}"
+            fix = (f"supersede it with sm release ios {ctx.version} --supersede-build-id {known.get('asc_id')} --expected-revision {ctx.result.revision}"
+                   if ctx.version == marketing else  # a pre-release never has the replacement authority (snapshot refuses it)
+                   "a replaced candidate tag is not superseded: cut the next candidate")
+            hint = (f"; build {known['build']} is from {str(known['revision'])[:12]}, not the tag's commit {ctx.result.revision[:12]}: {fix}"
                     if known.get("revision") != ctx.result.revision and known.get("status") == "submitted" and known.get("asc_id") else "")
             raise IosFailed(f"existing submission has different source or an uncertain upload; reconcile it before retrying{hint}")
         if supersede and known.get("superseded_id") != supersede:
@@ -624,18 +646,41 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
         raise IosFailed("another release has an uncertain upload; reconcile it before allocating")
     if any(not row["short"] and not row["expired"] for row in builds.values()):
         raise IosFailed("ASC has a build without a marketing version; wait for its identity before allocating")
-    mine = builds_of([dict(row, id=key) for key, row in builds.items()], marketing)
+    candidates = earlier_candidates(submissions, path, ctx.version, builds)
+    mine = [r for r in builds_of([dict(row, id=key) for key, row in builds.items()], marketing) if r["id"] not in candidates]
     if mine and all(r["state"] in BAD_STATES for r in mine):
         raise IosFailed(f"every build of {marketing} in App Store Connect failed processing ({', '.join(r['build'] for r in mine)}); a person decides")
     if (mine or supersede) and (len(mine) != 1 or mine[0]["id"] != supersede):
         raise IosFailed("existing build has no verified source receipt; explicitly supersede its exact ASC ID and pin the release revision")
-    build = str(highest + 1)
-    record = {"app": app, "version": marketing, "revision": ctx.result.revision, "build": build}
+    build = str(highest + 1)  # above every ASC and ledger build: a final never reuses its candidates' numbers
+    record = {"app": app, "version": ctx.version, "revision": ctx.result.revision, "build": build}
     if supersede:
         record["superseded_id"] = supersede
     ctx.result.build = build
     build_and_upload(ctx, marketing, options, build, path, record)
     return build, path, record
+
+
+def earlier_candidates(submissions: dict[Path, dict[str, Any]], path: Path, version: str, builds: dict[str, Any]) -> set[str]:
+    """The ASC build IDs of the certain uploads of earlier release candidates of VERSION's marketing version (0.9.99rc1
+    for 0.9.99rc2 or 0.9.99): App Store Connect lists them under the same X.Y.Z, and their own ledger binds them to their
+    source, so they are not unbound builds of VERSION. A candidate's ledger counts only when it is as good as one this tool
+    would resume: submitted, verified artifact digests, and its recorded asc_id the one ASC row of its build number under
+    this X.Y.Z. Anything else under that X.Y.Z (a later candidate, a final before a candidate, an uncertain, unlisted,
+    forged or contradicted receipt) stays unbound and refuses allocation; a candidate uploaded but never listed is run once
+    more so that it is confirmed."""
+    marketing, mine = marketing_of(version), vtuple(version)
+    found = set()
+    for item, known in submissions.items():
+        other = str(known.get("version") or "")
+        if not (item != path and VERSION.fullmatch(other) and other != marketing_of(other) and marketing_of(other) == marketing
+                and vtuple(other) < mine and known.get("status") == "submitted" and item.name == f"v{other}.json"
+                and verified_digests(known.get("artifacts"))):
+            continue
+        rows = [key for key, row in builds.items() if isinstance(row, dict) and row.get("build") == str(known.get("build"))]
+        if len(rows) == 1 and builds[rows[0]].get("short") == marketing and known.get("asc_id") == rows[0]:
+            found.add(rows[0])
+    return found
 
 
 Gate = Callable[[float], "str | None"]
@@ -721,7 +766,7 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
     the tag (`held_for_publish`): archive and upload run at once, confirming waits for the published release."""
     result = IosResult(version=version)
     if not VERSION.fullmatch(version):
-        result.reason = "VERSION must be X.Y.Z"
+        result.reason = "VERSION must be X.Y.Z or X.Y.ZrcN"
         return result
     work_root.mkdir(parents=True, exist_ok=True)
     requested = w.now()

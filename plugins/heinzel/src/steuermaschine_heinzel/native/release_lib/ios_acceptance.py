@@ -18,7 +18,8 @@ def accepted_marker(marker: Any, version: str) -> bool:
 
 
 def accepted_latest(gh: Any, repo: str) -> tuple[str | None, str]:
-    """(the version of REPO's Latest release when its acceptance.json says accepted, why not)."""
+    """(the version of REPO's Latest release when its acceptance.json says accepted, why not). Final X.Y.Z only: a release
+    candidate is a pre-release and never Latest, so a Latest vX.Y.ZrcN is a mistake the follower must not act on."""
     tag, why = gh.try_json(["api", f"repos/{repo}/releases/latest"])
     name = tag.get("tag_name", "") if isinstance(tag, dict) else ""
     if not name.startswith("v") or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name[1:]):

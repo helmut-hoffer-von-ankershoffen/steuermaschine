@@ -60,6 +60,7 @@ class Mini:
         self.state = tmp_path / "state"
         self.active.append(self)
         self.version = version
+        self.marketing = version.split("rc")[0]  # what Apple sees: X.Y.Z, also for a release candidate
         self.pyproject = version
         self.asc: list[str] = [row("0.1.0", 31), row("0.1.0", 30)]
         self.processing = 0  # status reads that still say PROCESSING after the upload
@@ -118,13 +119,13 @@ class Mini:
         if verb in {"beta", "notes", "assign"}:
             assert argv[:1] == ASC_CALL
             number, version, identifier = argv[3:6]
-            assert version == self.version and identifier == f"x{number}"
+            assert version == self.marketing and identifier == f"x{number}"
         if verb in self.fail:
             return self.fail[verb]
         if verb == "upload":
             self.uploads.append(argv)
             build = self.archived[-1][-1]
-            self.asc.insert(0, row(self.version, build, "PROCESSING", "NOT-in-group"))
+            self.asc.insert(0, row(self.marketing, build, "PROCESSING", "NOT-in-group"))
             return Result(0)
         if verb == "beta":
             state = self.beta.pop(0) if len(self.beta) > 1 else self.beta[0]
@@ -155,7 +156,7 @@ class Mini:
         ext.mkdir(parents=True)
         for bundle in (app, ext):
             (bundle / "fixture").write_bytes(b"signed executable fixture")
-            (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": self.archive_version or self.version,
+            (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": self.archive_version or self.marketing,
                                                                 "CFBundleExecutable": "fixture", "CFBundleVersion": build}))
         return Result(0)
 
@@ -709,7 +710,7 @@ def test_refusals_and_the_lock(tmp_path):
         fcntl.flock(held, fcntl.LOCK_EX)
         out = m.run()
     assert out.exit_code == 1 and "holds the lock" in out.stdout
-    assert ios.publish(m.rt.providers, "bad", tmp_path, tmp_path).reason == "VERSION must be X.Y.Z"
+    assert ios.publish(m.rt.providers, "bad", tmp_path, tmp_path).reason == "VERSION must be X.Y.Z or X.Y.ZrcN"
 
 
 def test_without_a_core_repository_it_is_not_clean_with_a_receipt(tmp_path):
@@ -1111,3 +1112,156 @@ def test_the_tag_hook_never_raises(monkeypatch):
     stage = release_ios.Stage()
     stage.start("0.9.95")  # a bad setting: said, never raised into the release
     assert not stage.started and stage.lines()[0].startswith("ios: not started (ValueError: ")
+
+
+# ----------------------------------------------------------------------------- release candidates (9z155)
+def rc_then_final(tmp_path, final="0.9.99", *candidates):
+    """Release candidates of FINAL, then FINAL, on one Mini and one App Store Connect: each a clean `sm release ios`."""
+    m = Mini(tmp_path, version=candidates[0] if candidates else final)
+    for version in [*candidates, final]:
+        m.version, m.marketing, m.pyproject = version, version.split("rc")[0], version
+        out = m.run()
+        assert out.exit_code == 0, out.stdout
+    return m
+
+
+def test_a_release_candidate_uploads_its_marketing_version_and_keeps_its_own_names(tmp_path):
+    m = rc_then_final(tmp_path, "0.9.99rc1")  # the candidate alone: marketing 0.9.99
+    config, build = m.archived[0]
+    assert build == "32" and "MARKETING_VERSION = 0.9.99\n" in config and "rc" not in config
+    assert all("rc1" not in arg for call in m.commands.calls if call[:1] == ASC_CALL for arg in call[3:5])  # Apple never sees rcN
+    assert m.notes == ["Heinzel 0.9.99rc1\n\n- Faster chats\n"]
+    assert m.receipt()["version"] == "0.9.99rc1" and m.receipt()["clean"]
+    ledger = json.loads((m.state / "ios" / "submissions" / "v0.9.99rc1.json").read_text())
+    assert ledger["version"] == "0.9.99rc1" and ledger["build"] == "32"
+    assert not (m.state / "ios" / "submissions" / "v0.9.99.json").exists()
+
+
+def test_rc_tag_pyproject_and_archive_must_agree(tmp_path):
+    m = Mini(tmp_path, version="0.9.99rc1")
+    m.pyproject = "0.9.99"  # the tag says the final: not this candidate
+    assert m.run().exit_code == 1 and "says version 0.9.99, not 0.9.99rc1" in m.receipt()["reason"]
+    m.pyproject, m.archive_version = "0.9.99rc1", "0.9.99rc1"  # an archive that carries rcN as CFBundleShortVersionString
+    assert m.run().exit_code == 1 and "the archive says version 0.9.99rc1, not 0.9.99" in m.receipt()["reason"] and not m.uploads
+
+
+def test_a_final_after_its_release_candidates_gets_a_strictly_higher_build_never_a_reuse(tmp_path):
+    m = rc_then_final(tmp_path, "0.9.99", "0.9.99rc1", "0.9.99rc2")
+    builds = [int(build) for _, build in m.archived]
+    assert builds == [32, 33, 34] and len(m.uploads) == 3  # rc1, rc2, final: three uploads, each above the one before
+    receipts = {v: ios.read_receipt(m.state, v) for v in ("0.9.99rc1", "0.9.99rc2", "0.9.99")}
+    assert [receipts[v]["build"] for v in receipts] == ["32", "33", "34"] and all(r["clean"] for r in receipts.values())
+    assert ios.latest_receipt(m.state)["version"] == "0.9.99"
+    shorts = [line.split(" (")[0] for line in m.asc]
+    assert shorts.count("0.9.99") == 3  # App Store Connect holds all three under the one marketing version
+
+
+def test_a_final_resumes_its_own_submission_never_a_candidates(tmp_path):
+    m = rc_then_final(tmp_path, "0.9.99", "0.9.99rc1")
+    m.commands.calls.clear()
+    assert m.run().exit_code == 0 and m.receipt()["build"] == "33" and len(m.uploads) == 2  # verify only, no third upload
+
+
+@pytest.mark.parametrize("ledger", ["uncertain", "later", "foreign-name"])
+def test_a_build_of_the_same_marketing_version_not_bound_to_an_earlier_candidate_refuses(tmp_path, ledger):
+    m = rc_then_final(tmp_path, "0.9.99rc1")
+    path = m.state / "ios" / "submissions" / "v0.9.99rc1.json"
+    known = json.loads(path.read_text())
+    if ledger == "uncertain":
+        known["status"] = "submitting"
+    elif ledger == "later":
+        known["version"] = "0.9.99rc3"
+        path.unlink()
+        path = path.with_name("v0.9.99rc3.json")
+    else:
+        path.unlink()
+        path = path.with_name("v0.9.99rc9.json")  # the file name and the recorded version disagree
+    path.write_text(json.dumps(known))
+    m.version, m.marketing, m.pyproject = "0.9.99rc2", "0.9.99", "0.9.99rc2"
+    assert m.run().exit_code == 1 and len(m.uploads) == 1
+    assert ("uncertain upload" if ledger == "uncertain" else "no verified source receipt") in m.receipt()["reason"]
+
+
+def test_an_rc_after_its_final_refuses_the_finals_build_as_unbound(tmp_path):
+    m = rc_then_final(tmp_path, "0.9.99")
+    m.version, m.pyproject = "0.9.99rc1", "0.9.99rc1"
+    assert m.run().exit_code == 1 and "no verified source receipt" in m.receipt()["reason"] and len(m.uploads) == 1
+
+
+@pytest.mark.parametrize("version", ["0.9.99rc0", "0.9.99RC1", "0.9.99rc01", "0.9.99.dev1", "0.9.99-rc1", "0.9.99rc", "0.9.99a1", "v0.9.99rc1"])
+def test_malformed_versions_fail_closed(tmp_path, version):
+    m = Mini(tmp_path)
+    assert m.run(version).exit_code == 2 and not m.commands.calls
+    assert ios.publish(m.rt.providers, version, tmp_path, tmp_path).reason == "VERSION must be X.Y.Z or X.Y.ZrcN"
+    with pytest.raises(ValueError):
+        ios.marketing_of(version)
+
+
+def test_version_order_and_marketing():
+    assert ios.marketing_of("0.9.99rc12") == "0.9.99" and ios.marketing_of("0.9.99") == "0.9.99"
+    order = ["0.9.98", "0.9.99rc1", "0.9.99rc2", "0.9.99rc10", "0.9.99", "0.9.100rc1", "0.9.100"]
+    assert sorted(reversed(order), key=ios.vtuple) == order
+    assert ios.vtuple("0.9.53") == (0, 9, 53, 1, 0)
+
+
+def test_an_rc_not_clean_is_superseded_by_its_final(tmp_path):
+    state = tmp_path / "state"
+    ios.write_receipt(state, ios.IosResult(version="0.9.99rc1", reason="stuck"), 1.0)
+    ios.write_receipt(state, ios.IosResult(version="0.9.99", build="33", clean=True, beta="IN_BETA_TESTING"), 2.0)
+    assert ios.superseded_line(state) == "ios: v0.9.99rc1 NOT-CLEAN superseded by v0.9.99 build 33"
+    assert ios.latest_receipt(state)["version"] == "0.9.99"
+
+
+def test_a_latest_release_candidate_is_never_accepted_latest():
+    from steuermaschine_heinzel.native.release_lib.ios_acceptance import accepted_latest
+
+    class Gh:
+        def try_json(self, argv):
+            return {"tag_name": "v0.9.99rc1"}, ""
+
+        def run(self, argv):  # pragma: no cover - never reached
+            raise AssertionError(argv)
+    assert accepted_latest(Gh(), "o/r") == (None, "no readable Latest release (v0.9.99rc1)")
+
+
+@pytest.mark.parametrize("forgery", ["bare", "no-asc-id", "no-digests", "asc-id-contradicted", "build-twice"])
+def test_a_candidates_ledger_exempts_its_build_only_when_bound_by_digests_and_asc_id(tmp_path, forgery):
+    """R1: a ledger exempts an earlier candidate's build only by its verified ASC ID; a forged or foreign receipt fails closed."""
+    m = rc_then_final(tmp_path, "0.9.99rc1")  # genuine rc1: build 32, asc_id x32, digests
+    path = m.state / "ios" / "submissions" / "v0.9.99rc1.json"
+    known = json.loads(path.read_text())
+    if forgery == "bare":  # a foreign build 40 and a forged rc2 ledger for it with only status submitted
+        m.asc.insert(0, row("0.9.99", 40))
+        forged = m.state / "ios" / "submissions" / "v0.9.99rc2.json"
+        forged.write_text(json.dumps({"app": "test-app", "version": "0.9.99rc2", "revision": "c" * 40, "build": "40", "status": "submitted"}))
+    elif forgery == "no-asc-id":
+        known.pop("asc_id")
+    elif forgery == "no-digests":
+        known.pop("artifacts")
+    elif forgery == "asc-id-contradicted":  # ASC lists build 32 of 0.9.99 under another ID than the ledger records
+        m.asc = [line.replace("id=x32", "id=y32") for line in m.asc]
+    else:
+        m.asc.insert(0, row("0.9.99", 32).replace("id=x32", "id=z32"))
+    path.write_text(json.dumps(known))
+    m.version, m.marketing, m.pyproject = "0.9.99", "0.9.99", "0.9.99"
+    assert m.run().exit_code == 1 and "no verified source receipt" in m.receipt()["reason"]
+    assert len(m.uploads) == 1 and len(m.archived) == 1
+
+
+def test_a_replaced_candidate_tag_names_the_candidate_and_the_next_candidate_not_a_supersede(tmp_path):
+    """R2: the hint for a replaced rc tag never names the final, and never a supersede (a pre-release has no authority)."""
+    old = "e" * 40
+    m = Mini(tmp_path, version="0.9.99rc1")
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, old + "\n"))
+    m.remote_tag = old
+    assert m.run().exit_code == 0
+    m.commands.on(["git", "-C", str(tmp_path / "core"), "rev-parse"], lambda argv: Result(0, SHA + "\n"))
+    m.remote_tag = SHA
+    assert m.run().exit_code == 1
+    reason = m.receipt()["reason"]
+    assert reason.endswith("build 32 is from eeeeeeeeeeee, not the tag's commit aaaaaaaaaaaa: a replaced candidate tag is not superseded: cut the next candidate")
+    assert "0.9.99 " not in reason and "--supersede-build-id" not in reason
+    m.version, m.pyproject = "0.9.99rc2", "0.9.99rc2"  # the next candidate: rc1's ledger (old revision) still binds build 32
+    out = m.run()
+    assert out.exit_code == 0, out.stdout
+    assert m.receipt()["build"] == "33" and len(m.uploads) == 2
