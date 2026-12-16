@@ -251,6 +251,39 @@ def test_main_red_jobs_uses_latest_red_run_then_the_pin(tool, lib, home, monkeyp
     assert q.main_red_jobs()["run"] == 3
 
 
+def test_main_red_jobs_names_the_attempt_1_failures_of_a_run_green_only_on_a_rerun(tool, lib, home, monkeypatch):
+    """Bead vzuep (2026-12-16, run 49768049060): main's newest push run passed only on attempt 2, main_tip holds main red,
+    and the override found no failing run to name. Attempt 1's failed jobs are the failure; never a green main."""
+    monkeypatch.setenv("HZ_QUEUE_STATE", str(statedir.root() / "queue.json"))
+    q = tool("hz-queue")
+    sha = "e" * 40
+    lane = {"status": "completed", "conclusion": "success", "databaseId": 9, "headSha": sha, "attempt": 1,
+            "displayTitle": f"CI macOS main {sha}", "event": "workflow_dispatch"}
+    push = {"status": "completed", "conclusion": "success", "databaseId": 5, "headSha": sha, "attempt": 2, "displayTitle": "CI batch admission"}
+    first = [{"name": "CI OK", "conclusion": "failure", "status": "completed"}, {"name": "E2E web-4", "conclusion": "failure", "status": "completed"},
+             {"name": "Lint", "conclusion": "success", "status": "completed"}]
+    reads: list[str] = []
+
+    def ghj(*a, default=None):
+        if a[0] == "run":
+            return [lane, push]
+        reads.append(a[1])
+        return {"total_count": len(first), "jobs": first} if a[1].endswith("runs/5/attempts/1/jobs?per_page=100") else default
+
+    monkeypatch.setattr(lib, "ghj", ghj)
+    assert q.main_red_jobs() == {"run": 5, "sha": sha, "attempt": 1, "jobs": ["E2E web-4"]}
+    first[1]["status"] = "in_progress"  # an incomplete attempt 1 names nothing: no override (fails closed)
+    assert q.main_red_jobs() == {}
+    first[1].update(status="completed", conclusion="success")  # attempt 1 failed nothing but the aggregate
+    assert q.main_red_jobs() == {}
+    first[1]["conclusion"] = "failure"
+    push["attempt"] = 1  # a first-attempt green run: nothing failed, nothing is named
+    assert q.main_red_jobs() == {}
+    push.update(attempt=2, conclusion="failure")  # a red latest attempt is read as before, from the run's latest jobs
+    assert q.main_red_jobs() == {}  # (the stub answers attempt 1 only)
+    assert reads[-1].endswith("runs/5/jobs?per_page=100")
+
+
 def test_without_for_a_known_failing_job_proposes_the_line_and_queues_nothing(q, monkeypatch, capsys):
     """4sl: the KNOWN registry proposes --for; the operator must still pass it (no silent attribution)."""
     monkeypatch.setattr(q, "main_red_jobs", lambda: {**RED, "jobs": ["End-to-end web-2 (ubuntu-24.04)", "Lint, contracts and types"]})

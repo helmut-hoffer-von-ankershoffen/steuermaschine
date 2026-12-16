@@ -213,3 +213,21 @@ def test_why_shows_the_recorded_override_and_the_advice(advisor, monkeypatch):
                      "main run 501 failed: E2E"]
     moved = main_red.why_lines(advisor, overridden | {"guarded_head": "c" * 40})
     assert "ended (the head moved)" in moved[0] and "advice:" in moved[1]
+
+
+def test_main_failure_reads_the_attempt_that_failed_of_a_rerun_pass(monkeypatch):
+    """Bead vzuep: the jobs of a run green only on a rerun are read from attempt 1, where they failed; the latest attempt
+    shows them green and would make every failing job look unrelated."""
+    q = SimpleNamespace(main_red_jobs=lambda: {"run": 5, "sha": "e" * 40, "attempt": 1, "jobs": ["E2E web-4"]})
+    paths: list[str] = []
+
+    def ghj(*args, default=None):
+        paths.append(args[1])
+        return {"jobs": [{"name": "E2E web-4", "conclusion": "failure", "id": 1}, {"name": "Lint", "conclusion": "success", "id": 2}]}
+
+    monkeypatch.setattr(hzlib, "ghj", ghj)
+    found = main_red.main_failure(q)
+    assert paths == [f"repos/{hzlib.CORE}/actions/runs/5/attempts/1/jobs?per_page=100"]
+    assert found == {"run": 5, "sha": "e" * 40, "attempt": 1, "jobs": [{"name": "E2E web-4", "conclusion": "failure", "id": 1}]}
+    q.main_red_jobs = lambda: {"run": 6, "sha": "e" * 40, "jobs": ["E2E web-4"]}
+    assert main_red.main_failure(q)["run"] == 6 and paths[-1].endswith("runs/6/jobs?per_page=100")

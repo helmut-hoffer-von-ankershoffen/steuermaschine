@@ -1390,7 +1390,7 @@ def main_red_jobs() -> dict:
     elif (pinned := load().get("main_failure")) and valid_main_run(pinned):
         run = pinned
     else:
-        return {}
+        return rerun_pass_failure(done[0]) if done else {}
     payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{run['databaseId']}/jobs?per_page=100", default={}) or {}
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
     if not isinstance(jobs, list) or not jobs:
@@ -1398,6 +1398,22 @@ def main_red_jobs() -> dict:
     failed = [j["name"] for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"] != aggregate()
               and j.get("conclusion") in ("failure", "timed_out", "cancelled", "startup_failure")]
     return {"run": run["databaseId"], "sha": run["headSha"], "jobs": failed} if failed else {}
+
+
+def rerun_pass_failure(row: dict) -> dict:
+    """Bead vzuep: main's newest completed push run ROW passed only on a rerun (attempt > 1), which main_tip judges red
+    off the merge tier. Its attempt-1 failed jobs are what holds the queue: {"run", "sha", "attempt": 1, "jobs"} so the
+    main-red override and its advice can read them; {} when ROW is no such run or attempt 1 cannot be read (fails closed:
+    no override then). This only names the failure; it never makes main green."""
+    attempt = row.get("attempt")
+    if row.get("conclusion") != "success" or type(attempt) is not int or attempt < 2:
+        return {}
+    first = attempt_jobs(row["databaseId"], 1)
+    if first is None or any(j.get("status") != "completed" for j in first):
+        return {}
+    failed = [j["name"] for j in first if j["name"] != aggregate()
+              and j.get("conclusion") in ("failure", "timed_out", "cancelled", "startup_failure")]
+    return {"run": row["databaseId"], "sha": row["headSha"], "attempt": 1, "jobs": failed} if failed else {}
 
 
 def names_bead(text: str, bead: str) -> bool:
@@ -2489,7 +2505,8 @@ def add(args) -> int:
                 queued.pop()
                 refused += 1
                 continue
-            main_facts = {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"])}
+            main_facts = {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"]),
+                          **({"main_attempt": red["attempt"]} if red.get("attempt") else {})}
             try:
                 advice = main_red.advise(SimpleNamespace(**globals()), queued[-1])
             except Exception as error:  # noqa: BLE001 - the advice is evidence; an unreadable one is recorded as such
