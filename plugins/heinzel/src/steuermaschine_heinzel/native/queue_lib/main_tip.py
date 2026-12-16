@@ -24,8 +24,10 @@ macOS lane on a commit from the judged one up to the tip (its latest attempt): f
 cell (named by the policy, or a macOS job the lane run ran: at least one) is the proof, none completed yet (pending,
 cancelled, absent) is NONE. A failed lane run there is red for any run kind. A pinned
 macOS-lane failure is cleared only by a lane proof newer than it. A push or dispatched run's pass on a later attempt (a
-rerun) counts only on the merge tier (Core ADR 0149) and never for a scheduled run. A failed run on an older commit never decides. There is no
-override.
+rerun) counts only on the merge tier (Core ADR 0149) and never for a scheduled run: off it, a rerun pass is red (it hides a
+flake) and the macOS-lane run beside it, even a newer first-attempt one, proves the macOS side only. A failed run on an
+older commit never decides. Nothing here is overridden: the way out of a rerun-pass red (RERUN_WAY_OUT) is a fresh
+first-attempt run, a fix of main, or the operator's main-red override (main_red.py), which reads the attempt-1 failures.
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ from . import main_lanes
 
 GREEN, RED, NONE, UNKNOWN = "green", "red", "none", "unknown"
 DOCS_HOPS = 3  # docs-only commits on top of the last commit whose run ran the cells
+RERUN_WAY_OUT = ("a first-attempt green main run clears it (the next merge starts one); meanwhile a PR that fixes main, "
+                 "or `--override main-red` for a PR off the publication path (`sm queue why` advises)")
 HARD = ("failure", "timed_out", "startup_failure")
 OK = ("success", "skipped", "neutral")
 
@@ -174,7 +178,8 @@ def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
             if kind == "none":
                 return none(f"run {row['databaseId']} at {sha[:8]}{via} did not run every required cell")
             if not rerun_counts(row, rerun_ok):
-                return TipVerdict(RED, f"run {row['databaseId']} at {sha[:8]}{via} passed only on a rerun", tip)
+                return TipVerdict(RED, f"run {row['databaseId']} at {sha[:8]}{via} passed only on a rerun (attempt {row.get('attempt')}): "
+                                       f"{RERUN_WAY_OUT}", tip)
             lane, lane_run, lane_why = macos_side(commits, lane_runs, jobs_of, policy, pinned, rerun_ok,
                                                   needed=main_lanes.is_split_push(jobs))
             if lane == GREEN:

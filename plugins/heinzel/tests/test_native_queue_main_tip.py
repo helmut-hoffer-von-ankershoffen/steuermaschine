@@ -214,6 +214,50 @@ def test_a_pass_on_a_rerun_counts_only_on_the_merge_tier_and_never_for_a_schedul
     assert main_tip.state(world.q(tier=tier)) == expected
 
 
+def rerun_pass_tip():
+    """Bead vzuep (2026-12-16, 35f4347d): the split push run 49768049060 green on attempt 2 only, beside a NEWER macOS-lane
+    run 49768265758 green on attempt 1."""
+    runs, jobs = green_tip(49768049060, 49768265758)
+    runs[1] = {**runs[1], "attempt": 2}
+    return runs, jobs
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("red", main_tip.RED),  # a failed first-attempt run on the tip
+    ("rerun-pass", main_tip.RED),  # the incident: a newer first-attempt macOS-lane success proves the macOS side only
+    ("newer-first-attempt-push", main_tip.GREEN),  # a newer push run green on attempt 1 decides
+    ("newer-push-failed", main_tip.RED),
+    ("lane-failed", main_tip.RED),
+    ("in-progress", main_tip.RED),  # a run on the tip still running proves nothing: the rerun pass still decides
+    ("in-progress-only", main_tip.NONE),
+    ("none", main_tip.NONE),
+])
+def test_a_rerun_pass_stays_red_off_the_merge_tier_and_names_its_way_out(case, expected):
+    runs, jobs = rerun_pass_tip()
+    if case == "red":
+        runs[1] = {**runs[1], "attempt": 1, "conclusion": "failure"}
+        jobs[49768049060] = full_run_jobs(49768049060, TIP, failed=LINUX[0])
+    elif case.startswith("newer"):
+        failed = LINUX[0] if case == "newer-push-failed" else ""
+        runs.insert(0, row(49800000000, TIP, "failure" if failed else "success"))
+        jobs[49800000000] = full_run_jobs(49800000000, TIP, failed=failed)
+    elif case == "lane-failed":
+        runs.insert(0, lane(49800000009, TIP, "failure"))
+    elif case.startswith("in-progress"):
+        runs.insert(0, {**row(49800000000, TIP), "status": "in_progress", "conclusion": None})
+        if case == "in-progress-only":
+            runs = runs[:1]
+    elif case == "none":
+        runs = []
+    found = main_tip.judge(TIP, *main_lanes.split_runs(runs), lambda r: jobs.get(r["databaseId"]),
+                           lambda sha: kit.policy(commit=sha), lambda sha: "")
+    assert found.state == expected, found.line()
+    if case in ("rerun-pass", "in-progress"):
+        assert "passed only on a rerun (attempt 2)" in found.reason and "--override main-red" in found.reason and found.run is None
+    if case == "in-progress-only":
+        assert found.pending and found.pending["databaseId"] == 49800000000
+
+
 def test_a_failed_and_a_green_job_of_the_same_name_is_a_failure(monkeypatch, real_main_tip):
     """N3: jobs are not keyed by name."""
     runs, jobs = green_tip()

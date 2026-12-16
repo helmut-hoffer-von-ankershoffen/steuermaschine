@@ -251,6 +251,101 @@ def test_main_red_jobs_uses_latest_red_run_then_the_pin(tool, lib, home, monkeyp
     assert q.main_red_jobs()["run"] == 3
 
 
+class RerunWorld:
+    """GitHub for bead vzuep (2026-12-16, run 49768049060 at 35f4347d): main's newest push run passed only on attempt 2,
+    beside a newer first-attempt macOS-lane run. `gh run list` answers ONLY the fields named after --json, as gh does."""
+
+    def __init__(self, lib, monkeypatch, sha="e" * 40):
+        self.sha, self.tip, self.tier, self.reads = sha, sha, False, []
+        self.lane = {"status": "completed", "conclusion": "success", "databaseId": 9, "headSha": sha, "attempt": 1,
+                     "displayTitle": f"CI macOS main {sha}", "event": "workflow_dispatch"}
+        self.push = {"status": "completed", "conclusion": "success", "databaseId": 5, "headSha": sha, "attempt": 2,
+                     "displayTitle": "CI batch admission", "event": "push"}
+        self.attempts = {1: [self.job("CI OK", "failure", 1), self.job("E2E web-4", "failure", 1), self.job("Lint", "success", 1)]}
+        self.run = {"id": 5, "run_attempt": 2, "head_sha": sha, "status": "completed", "conclusion": "success"}
+        monkeypatch.setattr(lib, "ghj", self.ghj)
+        monkeypatch.setattr(lib, "merge_tier", lambda: self.tier)
+
+    def job(self, name, conclusion, attempt, status="completed"):
+        return {"name": name, "conclusion": conclusion, "status": status, "run_id": 5, "run_attempt": attempt, "head_sha": self.sha}
+
+    def ghj(self, *a, default=None):
+        if a[0] == "run":
+            fields = a[a.index("--json") + 1].split(",")
+            return [{k: r[k] for k in fields if k in r} for r in (self.lane, self.push)]
+        path = a[1]
+        self.reads.append(path)
+        if path.endswith("git/ref/heads/main"):
+            return {"object": {"sha": self.tip}}
+        if path.endswith("actions/runs/5"):
+            return self.run
+        for number, jobs in self.attempts.items():
+            if path.endswith(f"runs/5/attempts/{number}/jobs?per_page=100"):
+                return {"total_count": len(jobs), "jobs": jobs}
+        return default
+
+
+def test_main_red_jobs_names_the_earlier_attempts_failures_of_a_run_green_only_on_a_rerun(tool, lib, home, monkeypatch):
+    """Bead vzuep: main_tip holds main red by a rerun pass and the override found no failing run to name. The failed jobs
+    of the earlier attempts are the failure; nothing here makes main green."""
+    monkeypatch.setenv("HZ_QUEUE_STATE", str(statedir.root() / "queue.json"))
+    q = tool("hz-queue")
+    w = RerunWorld(lib, monkeypatch)
+    named = {"run": 5, "sha": w.sha, "attempts": {"1": ["E2E web-4"]}, "jobs": ["E2E web-4"]}
+    assert q.main_red_jobs() == named
+    assert q.main_red_facts(named) == {"main_run": 5, "main_sha": w.sha, "main_failed_jobs": ["E2E web-4"], "main_attempts": {"1": ["E2E web-4"]}}
+    w.attempts[1][1]["conclusion"] = "cancelled"  # a cancelled or lost attempt-1 job is a failure too
+    assert q.main_red_jobs()["jobs"] == ["E2E web-4"]
+    w.attempts[1][1]["conclusion"] = "failure"
+
+    w.tier = True  # the merge tier counts the rerun: main is green, nothing is named red
+    assert q.main_red_jobs() == {}
+    w.push["event"] = "schedule"  # a scheduled run's rerun never counts
+    assert q.main_red_jobs() == named
+    w.tier, w.push["event"] = False, "push"
+
+    w.push["attempt"] = w.run["run_attempt"] = 3  # a pass on attempt 3 names attempt 2's failures too
+    w.attempts[2] = [w.job("CI OK", "failure", 2), w.job("Unit", "timed_out", 2), w.job("E2E web-4", "success", 2)]
+    assert q.main_red_jobs() == {**named, "attempts": {"1": ["E2E web-4"], "2": ["Unit"]}, "jobs": ["E2E web-4", "Unit"]}
+    del w.attempts[2]  # an unreadable earlier attempt names nothing (fails closed)
+    assert q.main_red_jobs() == {}
+    w.push["attempt"] = w.run["run_attempt"] = 2
+
+
+@pytest.mark.parametrize("change", ["incomplete", "unbound job", "other attempt", "only the aggregate", "first attempt",
+                                    "cancelled rerun", "run mismatch", "older commit"])
+def test_main_red_jobs_names_nothing_unless_the_rerun_pass_is_proven(tool, lib, home, monkeypatch, change):
+    monkeypatch.setenv("HZ_QUEUE_STATE", str(statedir.root() / "queue.json"))
+    q = tool("hz-queue")
+    w = RerunWorld(lib, monkeypatch)
+    web = w.attempts[1][1]
+    if change == "incomplete":
+        web["status"] = "in_progress"
+    elif change == "unbound job":
+        web["run_id"] = 6
+    elif change == "other attempt":
+        web["run_attempt"] = 2
+    elif change == "only the aggregate":
+        web["conclusion"] = "success"
+    elif change == "first attempt":
+        w.push["attempt"] = 1
+    elif change == "cancelled rerun":
+        w.push["conclusion"] = "cancelled"
+    elif change == "run mismatch":
+        w.run["head_sha"] = "f" * 40
+    elif change == "older commit":
+        w.tip = "f" * 40  # main's tip moved on: this rerun pass is not what main_tip judges
+    assert q.main_red_jobs() == {}
+
+
+def test_a_red_latest_run_is_still_read_from_its_latest_jobs(tool, lib, home, monkeypatch):
+    monkeypatch.setenv("HZ_QUEUE_STATE", str(statedir.root() / "queue.json"))
+    q = tool("hz-queue")
+    w = RerunWorld(lib, monkeypatch)
+    w.push["conclusion"] = "failure"
+    assert q.main_red_jobs() == {} and w.reads[-1].endswith("runs/5/jobs?per_page=100")
+
+
 def test_without_for_a_known_failing_job_proposes_the_line_and_queues_nothing(q, monkeypatch, capsys):
     """4sl: the KNOWN registry proposes --for; the operator must still pass it (no silent attribution)."""
     monkeypatch.setattr(q, "main_red_jobs", lambda: {**RED, "jobs": ["End-to-end web-2 (ubuntu-24.04)", "Lint, contracts and types"]})

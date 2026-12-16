@@ -1375,7 +1375,7 @@ def main_red_jobs() -> dict:
     """The red main run that holds the queue and its failed jobs: the latest completed main run when it failed, else the
     pinned failure run. {"run": id, "sha": ..., "jobs": [names]} or {} when it cannot be proven."""
     runs = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", ci_workflow(), "--branch", "main", "-L", "10",
-                     "--json", "status,conclusion,databaseId,headSha,displayTitle", default=None)
+                     "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event", default=None)
     if not isinstance(runs, list) or not all(valid_main_run(r) for r in runs):
         return {}
     runs, lane_runs = main_lanes.split_runs(runs)
@@ -1390,7 +1390,7 @@ def main_red_jobs() -> dict:
     elif (pinned := load().get("main_failure")) and valid_main_run(pinned):
         run = pinned
     else:
-        return {}
+        return rerun_pass_failure(done[0]) if done else {}
     payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{run['databaseId']}/jobs?per_page=100", default={}) or {}
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
     if not isinstance(jobs, list) or not jobs:
@@ -1398,6 +1398,46 @@ def main_red_jobs() -> dict:
     failed = [j["name"] for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"] != aggregate()
               and j.get("conclusion") in ("failure", "timed_out", "cancelled", "startup_failure")]
     return {"run": run["databaseId"], "sha": run["headSha"], "jobs": failed} if failed else {}
+
+
+def main_red_facts(red: dict[str, Any]) -> dict[str, Any]:
+    """The audit identities of a main-red override: the red run, its commit, its failed jobs and, for a run green only on
+    a rerun, the earlier attempts that failed them."""
+    return {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"]),
+            **({"main_attempts": red["attempts"]} if red.get("attempts") else {})}
+
+
+def rerun_pass_failure(row: dict[str, Any]) -> dict[str, Any]:
+    """Bead vzuep: main's newest completed push run ROW is main's tip and passed only on a rerun (attempt > 1) that does
+    not count (off the merge tier, or a scheduled run: main_tip judges it red). Its failed jobs of every earlier attempt
+    hold the queue: {"run", "sha", "attempts": {"1": [names], ...}, "jobs": [union]} so the main-red override and its
+    advice can read them. {} when ROW is no such run, the rerun counts (main is green), or the tip, the run or any earlier
+    attempt cannot be read and bound to the run (fails closed: no override then). It never makes main green."""
+    run_id, attempt, sha = row.get("databaseId"), row.get("attempt"), row.get("headSha")
+    if row.get("conclusion") != "success" or type(attempt) is not int or attempt < 2 or type(run_id) is not int:
+        return {}
+    if main_tip.rerun_counts(row, MergeTier()):
+        return {}  # the merge tier counts this rerun: main is green, nothing is red to name
+    ref = hzlib.ghj("api", f"repos/{hzlib.CORE}/git/ref/heads/main", default=None)
+    obj = ref.get("object") if isinstance(ref, dict) else None
+    if not isinstance(obj, dict) or obj.get("sha") != sha:
+        return {}  # only the run main_tip judges on the tip; an older commit's rerun pass names nothing
+    run = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{run_id}", default=None)
+    if (not isinstance(run, dict) or (run.get("id"), run.get("run_attempt"), run.get("head_sha"), run.get("status"), run.get("conclusion"))
+            != (run_id, attempt, sha, "completed", "success")):
+        return {}
+    attempts: dict[str, list[str]] = {}
+    for number in range(1, attempt):
+        jobs = attempt_jobs(run_id, number)
+        if jobs is None or any((j.get("run_id"), j.get("run_attempt"), j.get("head_sha"), j.get("status")) != (run_id, number, sha, "completed")
+                               or not isinstance(j.get("conclusion"), str) for j in jobs):
+            return {}
+        if failed := [j["name"] for j in jobs if j["name"] != aggregate() and j["conclusion"] in ("failure", "timed_out", "cancelled", "startup_failure")]:
+            attempts[str(number)] = failed
+    if not attempts:
+        return {}
+    union = list(dict.fromkeys(name for names in attempts.values() for name in names))
+    return {"run": run_id, "sha": sha, "attempts": attempts, "jobs": union}
 
 
 def names_bead(text: str, bead: str) -> bool:
@@ -2489,7 +2529,7 @@ def add(args) -> int:
                 queued.pop()
                 refused += 1
                 continue
-            main_facts = {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"])}
+            main_facts = main_red_facts(red)
             try:
                 advice = main_red.advise(SimpleNamespace(**globals()), queued[-1])
             except Exception as error:  # noqa: BLE001 - the advice is evidence; an unreadable one is recorded as such
