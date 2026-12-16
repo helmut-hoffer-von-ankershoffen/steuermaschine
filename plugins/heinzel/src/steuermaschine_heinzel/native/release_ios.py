@@ -81,17 +81,18 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
     "Use after a release is published when `sm release status` shows ios NOT-CLEAN; `sm release resume X --live` starts it itself at publish.",
     "checks the tag out in a worktree, archives with xcodebuild, verifies, uploads to App Store Connect, assigns to the internal group, sets What to Test; writes ios/vX.Y.Z.json.",
     "sm release ios 0.9.54", "sm release status",
-    "Marketing version: the tag's pyproject version (must equal VERSION). Build number: one above the highest build App Store\n"
-    "Connect holds. HEINZEL_SOURCE_REVISION: the tag's commit. Signing: the tag's ExportOptions-testflight.plist.\n"
+    "Marketing version: the tag's pyproject version (must equal VERSION) without a candidate's rcN: 0.9.99rc1 uploads as 0.9.99.\n"
+    "Build number: one above the highest build App Store Connect or the ledger holds, so a final after its candidate gets a higher one.\n"
+    "HEINZEL_SOURCE_REVISION: the tag's commit. Signing: the tag's ExportOptions-testflight.plist.\n"
     "Done means VALID, in the internal group, internal beta state IN_BETA_TESTING, and What to Test set from the tag's GitHub\n"
     "release notes. Processing longer than ios_wait_minutes (30), an invalid binary or a bad beta state is NOT-CLEAN and an alarm.\n"
     "Retries resume a verified submission. A pre-existing unbound build requires an explicit replacement pinned to its ASC ID and the tag revision.\n"
     "The last line is `IOS-OK X.Y.Z build N ...` (exit 0) or `IOS NOT-CLEAN X.Y.Z: reason` (exit 1)."))
-def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z; its tag vX.Y.Z must exist."),
+def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z or release candidate X.Y.ZrcN; its tag vVERSION must exist."),
         supersede: str = typer.Option("", "--supersede-build-id", help="Replace one existing build for VERSION by ASC ID: an unbound one, or the one a receipt from another revision records (a replaced tag)."),
         expected_revision: str = typer.Option("", "--expected-revision", help="Required final tag commit when replacing an unbound build.")) -> ReleaseIos:
     if not ios.VERSION.fullmatch(version):
-        raise Refuse("VERSION must be an exact X.Y.Z", "sm release ios 0.9.54", code=2)
+        raise Refuse("VERSION must be an exact X.Y.Z or X.Y.ZrcN", "sm release ios 0.9.54", code=2)
     return run(world(), version, supersede=supersede, expected_revision=expected_revision)
 
 
