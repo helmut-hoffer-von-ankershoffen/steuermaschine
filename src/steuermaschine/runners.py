@@ -183,6 +183,36 @@ class HostPoint(Model):
     available: float = 0.0  # of those, open for a job: all while no gate holds, else the ones already up
     used: float = 0.0  # VMs up
     busy: float = 0.0  # VMs running a job
+    cpu_busy: float | None = None  # the host's CPU busy %, mean of the samples; None: no sample records it
+    cpu_from: str = ""  # idle (the sampler's CPU idle %) | load (1-minute load per core, capped at 100, from older samples)
+    pressure_warn: float | None = None  # share of the samples (0 to 1) at macOS memory pressure warn; None: not recorded
+    pressure_critical: float | None = None  # share at critical; the rest is normal
+
+
+class HostUsage(Model):
+    """The host itself over the window of its history, from every sample in it (not the quarter-hour means)."""
+
+    samples: int = 0
+    slots_open: float = 0.0  # mean VM slots open for a job
+    vms_up: float = 0.0
+    vms_busy: float = 0.0  # mean VMs in a job
+    cpu_busy_avg: float | None = None  # CPU busy %, mean; None: no sample records CPU
+    cpu_busy_p95: float | None = None
+    cpu_from: str = ""  # idle | load | mixed (load before the sampler recorded idle)
+    pressure_normal: float | None = None  # shares of the samples, 0 to 1; None: no sample records the pressure level
+    pressure_warn: float | None = None
+    pressure_critical: float | None = None
+
+    def line(self) -> str:
+        """`24 h: 2.0 slots open, ...; CPU busy avg 23 %, p95 61 %; memory pressure normal 48 %, warn 52 %, critical 0 %`."""
+        out = f"24 h: {self.slots_open:.1f} slots open, {self.vms_up:.1f} VMs up, {self.vms_busy:.1f} in a job"
+        if self.cpu_busy_avg is not None:
+            source = {"load": " (from load)", "mixed": " (partly from load)"}.get(self.cpu_from, "")
+            out += f"; CPU busy{source} avg {self.cpu_busy_avg:.0f} %, p95 {self.cpu_busy_p95:.0f} %"
+        if self.pressure_normal is not None:
+            out += "; memory pressure " + ", ".join(f"{word} {(share or 0) * 100:.0f} %" for word, share in
+                                                   (("normal", self.pressure_normal), ("warn", self.pressure_warn), ("critical", self.pressure_critical)))
+        return out
 
 
 class Host(Model):
@@ -212,6 +242,7 @@ class Host(Model):
     vm_cpu: int | None = None  # cores of one VM
     vm_mem_gb: float | None = None  # memory of one VM
     history: list[HostPoint] = []  # the last 24 h, oldest first
+    usage: HostUsage | None = None  # the same 24 h in numbers: slots, CPU busy, memory pressure; None without samples
 
 
 class RateLimit(Model):
@@ -288,6 +319,8 @@ class RunnersView(Model):
             state = host_state(host, [j for j in self.jobs_now if names.get(j.host) == host.name])
             vms = f", VMs {' '.join(shown_golden(v.golden) for v in host.vms)}" if host.vms else ""
             out.append(f"{host.name:<{width}}  {roles:<11}  {slots}  {state} · image {shown_golden(host.golden)}{vms}")
+            if host.usage is not None:
+                out.append(f"{'':<{width}}  {host.usage.line()}")
         out.append(f"Latest VM image: {shown_golden(self.golden_latest)}")
         out.append("")
         out.append("Running now:" + ("" if self.jobs_now else " nothing"))
@@ -425,8 +458,13 @@ def host_of(runner_name: str | None) -> str:
 
 
 def p90(values: list[float]) -> float:
+    return quantile(values, 0.9)
+
+
+def quantile(values: list[float], share: float) -> float:
+    """Nearest rank: the value at round(share * (n - 1)) of the sorted values."""
     ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, round(0.9 * (len(ordered) - 1)))]
+    return ordered[min(len(ordered) - 1, round(share * (len(ordered) - 1)))]
 
 
 # ----------------------------------------------------------------------------- GitHub reads
@@ -651,7 +689,7 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: 
 
 
 # ----------------------------------------------------------------------------- VM hosts
-def read_host(sh: Any, name: str, ssh_host: str, profile: Profile | None = None) -> Host:
+def read_host(sh: Any, name: str, ssh_host: str, profile: Profile | None = None, now: float | None = None) -> Host:
     """One read-only call of the supervisor's `runner-status --host-json` and `df`: over SSH, or here for `localhost`."""
     command = host_command(profile or Profile())
     argv = ["/bin/sh", "-c", command] if ssh_host in LOCAL else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_host, command]
@@ -662,7 +700,7 @@ def read_host(sh: Any, name: str, ssh_host: str, profile: Profile | None = None)
         host = Host(name=name, vms=[HostVm(**v) for v in data.get("vms") or []], disk_gb=None if free is None else round(free, 1),
                     vm_disk_gb=data.get("disk_gb"), supervisor="up" if data.get("supervisor") == "up" else "down",
                     ledger_tail=list(data.get("ledger_tail") or [])[-10:])
-        sizes_and_history(host, list(data.get("samples") or []))
+        sizes_and_history(host, list(data.get("samples") or []), now)
         if found := next((line for line in lines[1:] if line.startswith("gate ")), None):
             gates(host, found)
         return host
@@ -670,7 +708,10 @@ def read_host(sh: Any, name: str, ssh_host: str, profile: Profile | None = None)
         return Host(name=name, error=str(error)[:200])
 
 
-def sizes_and_history(host: Host, samples: list[dict[str, Any]]) -> None:
+STALE_SAMPLE = 900  # seconds: a newest sample older than this means the host's sampler stopped
+
+
+def sizes_and_history(host: Host, samples: list[dict[str, Any]], now: float | None = None) -> None:
     """The host's sizes from its newest sample, and its VM slots over the 24 h before it, in quarter hours."""
     timed = sorted(((at, s) for s in samples if (at := epoch(s.get("ts"))) is not None), key=lambda pair: pair[0])
     if not timed:
@@ -680,15 +721,74 @@ def sizes_and_history(host: Host, samples: list[dict[str, Any]]) -> None:
     host.mem_gb = None if newest.get("mem_mb") is None else round(newest["mem_mb"] / 1024, 1)
     host.vm_mem_gb = None if newest.get("vm_mem_mb") is None else round(newest["vm_mem_mb"] / 1024, 1)
     points: dict[int, list[tuple[float, float, float, float]]] = {}
+    loads: dict[int, list[dict[str, Any]]] = {}
     for at, s in timed:
         if at <= end - DAY:
             continue
         slots, used = s.get("slots") or 0, s.get("vms") or 0
         row = (slots, slots if s.get("gate", "open") == "open" else min(used, slots), used, s.get("busy") or 0)
         points.setdefault(int(at) // BUCKET * BUCKET, []).append(row)
+        loads.setdefault(int(at) // BUCKET * BUCKET, []).append(s)
     for start, rows in sorted(points.items()):
         slots, available, used, busy = (round(sum(column) / len(rows), 2) for column in zip(*rows, strict=True))
-        host.history.append(HostPoint(at=iso(start), slots=slots, available=available, used=used, busy=busy))
+        cpu, source = cpu_of(loads[start])
+        warn, critical = pressure_of(loads[start])
+        host.history.append(HostPoint(at=iso(start), slots=slots, available=available, used=used, busy=busy,
+                                      cpu_busy=None if cpu is None else round(statistics.fmean(cpu), 1), cpu_from=source,
+                                      pressure_warn=warn, pressure_critical=critical))
+    age = (time.time() if now is None else now) - end
+    if age > STALE_SAMPLE:  # old numbers must not read as the last 24 h
+        host.warnings.append(f"sampler: newest sample {age / 60:.0f} min old; no 24 h figures")
+        return
+    host.usage = usage_of([s for at, s in timed if at > end - DAY])
+
+
+def cpu_busy(sample: dict[str, Any]) -> tuple[float | None, str]:
+    """One sample's CPU busy %: 100 - its idle %, or (older samples) its 1-minute load per core, capped at 100."""
+    idle, load, cores = sample.get("cpu_idle"), sample.get("load1"), sample.get("cores")
+    if isinstance(idle, int | float):
+        return max(0.0, min(100.0, 100.0 - idle)), "idle"
+    if isinstance(load, int | float) and isinstance(cores, int) and cores > 0:
+        return min(100.0, 100.0 * load / cores), "load"
+    return None, ""
+
+
+def cpu_of(samples: list[dict[str, Any]]) -> tuple[list[float] | None, str]:
+    """The CPU busy % of the samples that record it and where it came from: idle, load or mixed; None: none records it."""
+    read = [(value, source) for value, source in map(cpu_busy, samples) if value is not None]
+    if not read:
+        return None, ""
+    sources = {source for _, source in read}
+    return [value for value, _ in read], sources.pop() if len(sources) == 1 else "mixed"
+
+
+PRESSURE_WARN, PRESSURE_CRITICAL = 2, 4  # kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
+
+
+def pressure_of(samples: list[dict[str, Any]]) -> tuple[float | None, float | None]:
+    """Shares (0 to 1) of the samples at memory pressure warn and at critical; None: no sample records the level."""
+    levels = [s["pressure"] for s in samples if isinstance(s.get("pressure"), int)]
+    if not levels:
+        return None, None
+    return (round(sum(1 for v in levels if PRESSURE_WARN <= v < PRESSURE_CRITICAL) / len(levels), 3),
+            round(sum(1 for v in levels if v >= PRESSURE_CRITICAL) / len(levels), 3))
+
+
+def usage_of(samples: list[dict[str, Any]]) -> HostUsage | None:
+    """The window's slots, CPU busy (mean and p95) and memory pressure shares, over every sample in it."""
+    if not samples:
+        return None
+    slots = [(s.get("slots") or 0, s.get("vms") or 0) for s in samples]
+    usage = HostUsage(samples=len(samples), slots_open=round(statistics.fmean(n if s.get("gate", "open") == "open" else min(u, n)
+                                                                              for s, (n, u) in zip(samples, slots, strict=True)), 2),
+                      vms_up=round(statistics.fmean(u for _, u in slots), 2), vms_busy=round(statistics.fmean(s.get("busy") or 0 for s in samples), 2))
+    cpu, usage.cpu_from = cpu_of(samples)
+    if cpu:
+        usage.cpu_busy_avg, usage.cpu_busy_p95 = round(statistics.fmean(cpu), 1), round(quantile(cpu, 0.95), 1)
+    warn, critical = pressure_of(samples)
+    if warn is not None and critical is not None:
+        usage.pressure_warn, usage.pressure_critical, usage.pressure_normal = warn, critical, max(0.0, round(1 - warn - critical, 3))
+    return usage
 
 
 def _int(text: str) -> int | None:
@@ -805,7 +905,7 @@ def gather(gh: Any, sh: Any, repo: str, now: float, *, cache: Path | None, profi
     names = hosts or [name for name, entry in listed.items() if set(entry.roles) & set(RUNNER_ROLES)]
     if names:
         with ThreadPoolExecutor(max_workers=len(names)) as pool:
-            view.hosts = list(pool.map(lambda name: read_host(sh, name, destination(name), profile), names))
+            view.hosts = list(pool.map(lambda name: read_host(sh, name, destination(name), profile, now), names))
         for host in view.hosts:
             host.roles = list(listed[host.name].roles) if host.name in listed else []
             availability(host, view)
