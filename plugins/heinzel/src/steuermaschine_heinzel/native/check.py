@@ -55,7 +55,10 @@ class CheckSettings(BaseModel):
                                                                 "cores) or background (taskpolicy -b: efficiency cores and throttled I/O, much slower).")
     check_low_priority: Literal["auto", "on", "off"] = Field("auto", description="Whether the commands a local `sm check` starts (tests, lint, "
                                                               "types, installs) run under `taskpolicy -c utility`, below runner VMs: auto = only where "
-                                                              "`tart` is on PATH (never on hosted runners or in VM guests). No taskpolicy: they run as is.")
+                                                              "tart is installed (/opt/homebrew/bin, /usr/local/bin, PATH) or the gh-vm-runner folder "
+                                                              "exists; never on hosted runners or in VM guests. No taskpolicy: they run as is. Cost: "
+                                                              "under saturation the VMs get about 3.5 times the CPU per process, so a check on a busy "
+                                                              "host runs about 3 times slower; the budget then names the clamp (exit 75, not a failure).")
     validate_wheels: Path | None = Field(None, description="The folder of the sm wheels installed on the validation host to run `sm check` there; "
                                                            "none: the wheels of the stable release this sm runs from.")
 
@@ -407,6 +410,12 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Refuse("--pytest-exact cannot be combined with --allow-full or --full", usage, code=USAGE)
     reason = lock.force_reason(rerun_flaky, usage, "--rerun-flaky")
     wt = _preflight.core_worktree(worktree or Path.cwd(), usage)
+    # The one start of every process a check runs here (tests, lint, types, installs, git; the push hook and the plugins
+    # check too): below the runner VMs. Replaced for the rest of this command only; nothing calls `check` in process.
+    mode = str(rt.settings.get("check_low_priority") or "auto")
+    prefix = slots.clamp(mode)
+    providers.commands = slots.Clamped.of(providers.commands, prefix)
+    rt.say(slots.state(prefix, mode))
     if push_hook:
         if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
             raise Refuse("--push-hook takes only --base and --local: the hook's own script decides what runs", usage, code=USAGE)
@@ -439,8 +448,6 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         done = remote_check(rt, wt, host, ref, forwarded, sel)
         if done is not None:
             return settle(rt, done, ref, default, reason)
-    # The one start of every process this local check runs (tests, lint, types, installs, git): below the runner VMs.
-    providers.commands = slots.Clamped.of(providers.commands, slots.clamp(str(rt.settings.get("check_low_priority") or "auto")))
     c = bound(rt, wt, ref, allow_full, full or allow_full, reason)
     hint = rerun_hint(wt)
     clock = providers.clock
@@ -450,7 +457,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if lease := grant.lease:
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
                 seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS
-                c.budget = budget.Budget(clock.now, seconds=seconds)
+                c.budget = budget.Budget(clock.now, seconds=seconds, note=slots.SLOW if prefix else "")
                 lease.queued_for = c.budget.credit
                 c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
                                       cheap.FAST_SECONDS)
