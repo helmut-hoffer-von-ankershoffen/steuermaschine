@@ -98,9 +98,16 @@ def arm_values(config: str, hostname: str) -> dict[str, str]:
     return {}
 
 
-def read(commands: Any, checkout: Path) -> Source:
-    """Fetch, resolve origin/main and read the runner folder and the hosts file from that commit. Refuses a checkout
-    whose runner folder differs from origin/main and any read that fails or does not prove its bytes."""
+def github_slug(url: str) -> str:
+    """OWNER/NAME of a GitHub remote URL (https, ssh or scp form), lower case; "" for any other host."""
+    found = re.fullmatch(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/\s]+/[^/\s]+?)(?:\.git)?/?", url.strip())
+    return found[1].lower() if found else ""
+
+
+def read(commands: Any, checkout: Path, repo: str) -> Source:
+    """Check that the checkout's origin is `repo` (the management repository), fetch, resolve origin/main and read the
+    runner folder and the hosts file from that commit. Refuses another origin, a checkout whose runner folder differs
+    from origin/main and any read that fails or does not prove its bytes."""
     where = str(checkout)
 
     def git(*args: str, ok: tuple[int, ...] = (0,)) -> Any:
@@ -110,6 +117,10 @@ def read(commands: Any, checkout: Path) -> Source:
             raise Refuse(f"management checkout: git {' '.join(args[:2])} failed ({reason}); nothing was read or changed", f"git -C {where} status")
         return res
 
+    origin = git("remote", "get-url", "origin").out.strip()
+    if not repo or github_slug(origin) != repo.lower():
+        raise Refuse(f"management checkout {where}: its origin is {origin or 'unset'}, not the management repository {repo or '(setting runners_source_repo unset)'}; "
+                     "nothing was read or changed", "sm self config")
     git("fetch", "-q", "origin", "main")
     sha = git("rev-parse", "--verify", "origin/main^{commit}").out.strip()
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
