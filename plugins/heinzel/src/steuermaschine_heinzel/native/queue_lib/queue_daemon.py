@@ -499,6 +499,9 @@ def latest_required_timeout(runs: list[dict]) -> dict:
 
     Cancellation alone is inconclusive. This narrow required-job shape is red evidence,
     never a green result, a rerun authorization or a replacement for the historical pin.
+    A push run's job other than the secret scan counts only with the provider's exact timeout annotations, a run time of
+    at least the stated limit, and an aggregate log naming exactly one required job ended cancelled (bead vzuep). The
+    macOS-lane run the push run dispatches is no evidence for it either way.
     """
     if not runs or not valid_main_run(runs[0]):
         return {}
@@ -535,8 +538,14 @@ def latest_required_timeout(runs: list[dict]) -> dict:
                    != (run_id, 1, sha, "completed") for j in jobs)
             or len({j["id"] for j in jobs}) != len(jobs) or len({j["name"] for j in jobs}) != len(jobs)):
         return {}
-    name, minutes = ("Plugin template", 10) if dispatch else ("Secret scan", 3)
     bad = {j["name"]: j for j in jobs if j.get("conclusion") not in {"success", "skipped", "neutral"}}
+    name, minutes = ("Plugin template", 10) if dispatch else ("Secret scan", 3)
+    others = sorted(set(bad) - {policy.aggregate})
+    if not dispatch and len(others) == 1 and others[0] != name:
+        # bead vzuep (4584dfd3, 2026-12-16): another job of the push run hit its own job timeout (GitHub reports it
+        # "cancelled"); its limit is read from the provider's annotations, and the aggregate's log must say that exactly
+        # one required job ended cancelled (below). 0: the limit is not known yet.
+        name, minutes = others[0], 0
     if set(bad) != {name, policy.aggregate} or bad[policy.aggregate].get("conclusion") != "failure":
         return {}
     job = bad[name]
@@ -562,6 +571,7 @@ def latest_required_timeout(runs: list[dict]) -> dict:
             return {}
         if dispatch and [step.get("name") for step in steps if step.get("conclusion") == "cancelled"] != ["Run make template-test AUDIT=1"]:
             return {}
+        elapsed = (completed - started).total_seconds()
     except (KeyError, TypeError, ValueError):
         return {}
     check = hzlib.ghj("api", f"{prefix}/check-runs/{job['id']}", default=None)
@@ -578,12 +588,14 @@ def latest_required_timeout(runs: list[dict]) -> dict:
             or not all(isinstance(a, dict) and a.get("annotation_level") == "failure" and a.get("path") == ".github"
                        and a.get("blob_href") == f"https://github.com/{hzlib.CORE}/blob/{sha}/.github"
                        and a.get("title") == "" and isinstance(a.get("message"), str) for a in annotations)
-            or {a.get("message") for a in annotations}
-            != {f"The job has exceeded the maximum execution time of {minutes}m0s", "The operation was canceled."}):
+            or not (limit := provider_timeout(annotations, minutes)) or elapsed < limit * 60):
         return {}
     if dispatch:
         if (not full_dispatch_template_timeout(policy, jobs, aggregate_job, run_id, sha)
                 or hzlib.ghj("api", f"{prefix}/git/ref/heads/main", default=None) != tip):
+            return {}
+    elif minutes == 0:
+        if not aggregate_names_one_cancelled(aggregate_job):
             return {}
     else:
         steps = aggregate_job.get("steps")
@@ -591,6 +603,44 @@ def latest_required_timeout(runs: list[dict]) -> dict:
                 or not any(s.get("name") == "Fail if any required job failed" and s.get("conclusion") == "failure" for s in steps)):
             return {}
     return {"run": run_id, "sha": sha, "jobs": [name]}
+
+
+REQUIRED_CANCELLED = re.compile(r"##\[error\]Required job [a-z][a-z0-9_-]* ended with cancelled")
+
+
+def aggregate_names_one_cancelled(job: dict[str, Any]) -> bool:
+    """The aggregate failed by its one required-jobs step only, and its log names exactly one required job, ended with
+    cancelled, then the exit: the timed-out job was required, and nothing else failed. Unreadable: False."""
+    from . import main_capacity
+
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+        return False
+    failed = [s for s in steps if s.get("conclusion") not in ("success", "skipped")]
+    if (len(failed) != 1 or not str(failed[0].get("name") or "").startswith("Fail if any required job failed")
+            or failed[0].get("conclusion") != "failure" or type(job.get("id")) is not int):
+        return False
+    try:
+        raw = main_capacity.read_aggregate_log(job["id"])
+        text = raw.decode() if isinstance(raw, bytes) and 0 < len(raw) <= main_capacity.MAX_LOG_BYTES else ""
+    except (ValueError, OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return False
+    lines = [main_capacity.TIMESTAMP.sub("", line, count=1) for line in text.splitlines() if main_capacity.TIMESTAMP.match(line)]
+    errors = [line for line in lines if line.startswith("##[error]")]
+    return len(errors) == 2 and bool(REQUIRED_CANCELLED.fullmatch(errors[0])) and errors[1] == main_capacity.EXIT
+
+
+TIMEOUT_TEXT = re.compile(r"The job has exceeded the maximum execution time of ([1-9][0-9]{0,3})m0s")
+
+
+def provider_timeout(annotations: list[dict], minutes: int) -> int:
+    """The job limit in minutes the two provider annotations of a timed-out job state, exactly: MINUTES when it is known
+    (> 0), else read from the message; 0 when the annotations are not exactly that pair."""
+    messages = {a.get("message") for a in annotations}
+    found = [int(m.group(1)) for text in messages if isinstance(text, str) and (m := TIMEOUT_TEXT.fullmatch(text))]
+    if len(found) != 1 or messages != {f"The job has exceeded the maximum execution time of {found[0]}m0s", "The operation was canceled."}:
+        return 0
+    return found[0] if minutes in (0, found[0]) else 0
 
 
 class MergeTier:
