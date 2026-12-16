@@ -1400,21 +1400,21 @@ def main_red_jobs() -> dict:
     return {"run": run["databaseId"], "sha": run["headSha"], "jobs": failed} if failed else {}
 
 
-def main_red_facts(red: dict) -> dict:
+def main_red_facts(red: dict[str, Any]) -> dict[str, Any]:
     """The audit identities of a main-red override: the red run, its commit, its failed jobs and, for a run green only on
     a rerun, the earlier attempts that failed them."""
     return {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"]),
             **({"main_attempts": red["attempts"]} if red.get("attempts") else {})}
 
 
-def rerun_pass_failure(row: dict) -> dict:
+def rerun_pass_failure(row: dict[str, Any]) -> dict[str, Any]:
     """Bead vzuep: main's newest completed push run ROW is main's tip and passed only on a rerun (attempt > 1) that does
     not count (off the merge tier, or a scheduled run: main_tip judges it red). Its failed jobs of every earlier attempt
     hold the queue: {"run", "sha", "attempts": {"1": [names], ...}, "jobs": [union]} so the main-red override and its
     advice can read them. {} when ROW is no such run, the rerun counts (main is green), or the tip, the run or any earlier
     attempt cannot be read and bound to the run (fails closed: no override then). It never makes main green."""
     run_id, attempt, sha = row.get("databaseId"), row.get("attempt"), row.get("headSha")
-    if row.get("conclusion") != "success" or type(attempt) is not int or attempt < 2:
+    if row.get("conclusion") != "success" or type(attempt) is not int or attempt < 2 or type(run_id) is not int:
         return {}
     if main_tip.rerun_counts(row, MergeTier()):
         return {}  # the merge tier counts this rerun: main is green, nothing is red to name
