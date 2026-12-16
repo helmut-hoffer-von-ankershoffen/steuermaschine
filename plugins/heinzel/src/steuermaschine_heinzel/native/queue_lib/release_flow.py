@@ -20,7 +20,7 @@ from ... import state as statedir  # the plugin's state paths
 
 FLAG = "HZ_RELEASE_TAG_ON_MAIN"  # the old variable of the setting queue_release_tag_on_main
 TAG_ON_MAIN, RELEASE_PR = "tag-on-main", "release-pr"
-EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN
 
 
 class FlowError(Exception):
@@ -44,7 +44,7 @@ def flag_on() -> bool:
 
 def sidecar(version: str) -> Path:
     if not EXACT_VERSION.fullmatch(version or ""):
-        raise FlowError("release flow needs an exact version X.Y.Z")
+        raise FlowError("release flow needs an exact version X.Y.Z or X.Y.ZrcN")
     return flow_dir() / f"v{version}.json"
 
 

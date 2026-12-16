@@ -828,12 +828,14 @@ name = "steuermaschine-heinzel"
 version = "0.0.1"
 source = { editable = "plugins/heinzel" }
 dependencies = [
+    { name = "packaging" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "steuermaschine" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "packaging", specifier = ">=24" },
     { name = "pyjwt", extras = ["crypto"] },
     { name = "steuermaschine", editable = "." },
 ]

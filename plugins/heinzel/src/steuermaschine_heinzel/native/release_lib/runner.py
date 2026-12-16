@@ -95,6 +95,7 @@ from . import (
     base_lanes,
     compose_dependency,
     edge,  # moved: siblings are imported relatively, no sys.path entry
+    versions,
 )
 from . import candidate_capacity as release_candidate_capacity
 from . import candidate_policy as release_candidate_policy
@@ -135,7 +136,8 @@ class Stop(Exception):
 RECEIPT_OVERRIDE: Path | None = None
 GLOBAL_LOCK = None  # open file object holding the global release lock (main)
 TAIL_LOCK: tuple[str, object] | None = None  # (version, open file object holding vX.Y.Z.lock)
-EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+FINAL_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+EXACT_VERSION = re.compile(FINAL_VERSION.pattern + versions.RC_SUFFIX)  # a final X.Y.Z or a release candidate X.Y.ZrcN
 
 
 def global_receipt() -> Path:
@@ -171,8 +173,9 @@ def tail_lock(version: str) -> Path:
     return tail_dir() / f"v{version}.lock"
 
 
-def vkey(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
+def vkey(version: str) -> versions.Version:
+    """PEP 440 order (X.Y.ZrcN below X.Y.Z); never int() per part, which crashes on `99rc1`."""
+    return versions.key(version)
 
 
 def acquire_global_lock() -> None:
@@ -441,8 +444,8 @@ def newest_core_tag() -> tuple[int, str]:
     ADR 0114), so a held or absorbed N is never cut again; edge-v/app-v tags and drafts never count."""
     code, out = hzlib.gh("api", f"repos/{CORE}/releases?per_page=30", "--jq",
                          "[.[] | select(.draft | not) | .tag_name] | .[]")
-    tags = [t for t in out.split() if t.startswith("v") and EXACT_VERSION.fullmatch(t[1:])] if code == 0 else []
-    if tags:
+    tags = [t for t in out.split() if t.startswith("v") and FINAL_VERSION.fullmatch(t[1:])] if code == 0 else []
+    if tags:  # a release candidate is never the latest core release: the next patch after it is its final
         return 0, max(tags, key=lambda t: vkey(t[1:]))
     return hzlib.gh("api", f"repos/{CORE}/releases/latest", "--jq", ".tag_name")
 
@@ -453,15 +456,18 @@ def absorber_version(version: str) -> str:
     if isinstance(prs, list):
         found = sorted((p["headRefName"].removeprefix("release/v") for p in prs if isinstance(p, dict)
                         and str(p.get("headRefName", "")).startswith("release/v")
-                        and EXACT_VERSION.fullmatch(p["headRefName"].removeprefix("release/v"))), key=vkey)
+                        and FINAL_VERSION.fullmatch(p["headRefName"].removeprefix("release/v"))), key=vkey)
         above = [v for v in found if vkey(v) > vkey(version)]
         if above:
             return above[0]
     code, out = newest_core_tag()
     latest = out.strip().removeprefix("v")
-    if code != 0 or not EXACT_VERSION.fullmatch(latest):
+    if code != 0 or not FINAL_VERSION.fullmatch(latest):
         raise Stop("cannot determine the absorbing release (no open release PR, latest release unreadable)")
-    major, minor, patch = vkey(max(latest, version, key=vkey))
+    top = max(latest, version, key=vkey)
+    if versions.is_rc(top):  # an absorbed release candidate is absorbed by its final
+        return versions.base(top)
+    major, minor, patch = vkey(top).release
     return f"{major}.{minor}.{patch + 1}"
 
 
@@ -897,12 +903,14 @@ def has_tag(repo: str, tag: str) -> bool:
 
 def used_through(published: tuple[int, ...]) -> tuple[int, ...]:
     """The newest version already used up: a tagged, never published and absorbed one is never cut again either."""
-    skipped = [vkey(v) for v, data in tail_receipts() if data.get("never_published") and data.get("absorbed_by")]
+    skipped = [tuple(vkey(v).release) for v, data in tail_receipts()
+               if not versions.is_rc(v) and data.get("never_published") and data.get("absorbed_by")]  # an rc never uses up its final
     return max([published, *skipped])
 
 
 def next_version(request: str) -> tuple[str, str]:
-    """-> (X.Y.Z, bump kind for release.sh)."""
+    """-> (X.Y.Z, bump kind for release.sh); for a release candidate X.Y.ZrcN -> (X.Y.ZrcN, X.Y.ZrcN): release.sh takes
+    the exact version, and only an rc of the next patch or minor after the latest final release is valid."""
     code, out = newest_core_tag()
     current = tuple(int(p) for p in out.strip().lstrip("v").split("."))
     if code != 0 or len(current) != 3:
@@ -910,10 +918,14 @@ def next_version(request: str) -> tuple[str, str]:
     if request == "patch":
         pending = state().get("version")
         if pending and not state().get("finished"):
-            return pending, "patch"
+            return pending, pending if versions.is_rc(pending) else "patch"
         current = used_through(current)
         return ".".join(map(str, (*current[:2], current[2] + 1))), "patch"
     current = used_through(current)
+    if versions.is_rc(request):
+        if tuple(vkey(request).release) not in ((current[0], current[1], current[2] + 1), (current[0], current[1] + 1, 0)):
+            raise Stop(f"{request} is no release candidate of the next patch or minor after {'.'.join(map(str, current))}")
+        return request, request
     wanted = tuple(int(p) for p in request.split("."))
     kinds = {(current[0], current[1], current[2] + 1): "patch", (current[0], current[1] + 1, 0): "minor", (current[0] + 1, 0, 0): "major"}
     if wanted == current:  # resuming after the tag exists
@@ -1813,6 +1825,8 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
     an explicit version would compose nothing for a held core. A final core keeps the explicit dispatch.
     """
     app = f"app-v{version}"
+    app_held = versions.is_rc(version)  # a release candidate's app is published as a pre-release and never finalized
+
     def dependency_call(function, *args):
         try:
             return function(*args, remember)
@@ -1822,7 +1836,7 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
     def released() -> bool:
         if intent := state().get("compose_dependency"):
             app_release = published_release(PLUGINS, app)
-            return bool(app_release and app_release.get("prerelease") is False and dependency_call(compose_dependency.recovered, intent))
+            return bool(app_release and app_release.get("prerelease") is app_held and dependency_call(compose_dependency.recovered, intent))
         guard = state().get("compose_replacement_guard")
         if guard:
             run = ours(PLUGINS, "compose.yml", "compose")
@@ -1836,7 +1850,7 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
                                           "created": run.get("createdAt"), "at": now_iso()})
             if run.get("status") != "completed" or run.get("conclusion") != "success":
                 return False
-        return bool((r := published_release(PLUGINS, app)) and r.get("prerelease") is False)
+        return bool((r := published_release(PLUGINS, app)) and r.get("prerelease") is app_held)
 
     def held() -> bool:
         core = published_release(CORE, f"v{version}")
@@ -1892,7 +1906,7 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
         if (intent := state().get("compose_dependency")) and not dependency_call(compose_dependency.recovered, intent):
             return
         run = ours(PLUGINS, "compose.yml", "compose")
-        if (run and run["status"] == "completed" and not state().get("compose_finalize") and not compose_busy()
+        if (not app_held and run and run["status"] == "completed" and not state().get("compose_finalize") and not compose_busy()
                 and (r := published_release(PLUGINS, app)) and r.get("prerelease") is True):
             dispatch(PLUGINS, "compose.yml", "main", "compose_finalize")  # once; the schedule also finalizes
 
@@ -3689,7 +3703,7 @@ def newest_final_tag() -> str | None:
                          "[.[] | select((.draft | not) and (.prerelease | not)) | .tag_name] | .[]")
     if code != 0:
         raise Stop("promote: cannot read the published final releases")
-    tags = [t for t in out.split() if t.startswith("v") and EXACT_VERSION.fullmatch(t[1:])]
+    tags = [t for t in out.split() if t.startswith("v") and FINAL_VERSION.fullmatch(t[1:])]
     return max(tags, key=lambda t: vkey(t[1:])) if tags else None
 
 
@@ -3711,6 +3725,12 @@ def promote_release(version: str) -> None:
     before = hold()
     if not isinstance(before, dict) or before.get("tag_name") != tag or before.get("draft") is not False:
         raise Stop(f"promote: {tag} is no published release; the stable channel keeps it held")
+    if versions.is_rc(version):  # a release candidate is never final and never Latest: edge takes it, stable never
+        if before.get("prerelease") is not True:
+            raise Stop(f"promote: {tag} is a release candidate but not a pre-release; the stable channel may offer it: "
+                       f"make it a pre-release (gh release edit {tag} --prerelease --latest=false -R {CORE}), then rerun sm release resume {version}")
+        hzlib.say(f"ok   promote {tag}: release candidate; it stays a pre-release, never Latest")
+        return
     if before.get("prerelease") is False:
         # Core's Publish creates a final release that is not Latest (the updater offers releases/latest): the
         # accepted release becomes Latest here, never behind a newer one.
@@ -3722,7 +3742,7 @@ def promote_release(version: str) -> None:
         if latest == tag:
             hzlib.say(f"ok   promote {tag}: already final and Latest")
             return
-        if latest.startswith("v") and EXACT_VERSION.fullmatch(latest[1:]) and vkey(latest[1:]) > vkey(version):
+        if latest.startswith("v") and FINAL_VERSION.fullmatch(latest[1:]) and vkey(latest[1:]) > vkey(version):
             hzlib.say(f"ok   promote {tag}: final; {latest} is newer and stays Latest")
             return
         code, _ = hzlib.gh("release", "edit", tag, "--latest", "-R", CORE)
