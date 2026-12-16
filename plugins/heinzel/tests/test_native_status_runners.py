@@ -4,6 +4,7 @@ contract of docs/status-runners.md."""
 
 import json
 import socket
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -120,7 +121,8 @@ def test_each_host_is_read_once_over_ssh_or_locally(tmp_path):
     out, fake = run(tmp_path, "--format", "json", "status", "--runners", "--host", "mini-pro", "--host", "mini",
                     status_runner_hosts={"mini-pro": "vm-host", "mini": "localhost"})
     data = json.loads(out.stdout)
-    pro = {"name": "mini-pro", "vms": [{**v, "golden": None} for v in HOST["vms"]], "disk_gb": 170.0, "vm_disk_gb": 61.2, "supervisor": "up", "ledger_tail": HOST["ledger_tail"], "error": ""}
+    pro = {"name": "mini-pro", "vms": [{**v, "golden": None, "image": ""} for v in HOST["vms"]],
+           "disk_gb": 170.0, "vm_disk_gb": 61.2, "supervisor": "up", "ledger_tail": HOST["ledger_tail"], "error": ""}
     mini = {"name": "mini", "vms": [], "disk_gb": None, "vm_disk_gb": 0.0, "supervisor": "down", "ledger_tail": [], "error": ""}
     assert [{k: h[k] for k in pro} for h in data["hosts"]] == [pro, mini]  # the first contract's fields, unchanged
     assert [h["availability"] for h in data["hosts"]] == ["busy", "offline"]  # its VM runs a job; an older host without the gate line
@@ -300,3 +302,23 @@ def test_image_versions_of_hosts_and_vms_and_the_latest_and_unknown_stays_unknow
     assert "image v9, VMs v8 ?" in text and "Latest VM image: v9" in text
     data = view.model_dump(mode="json")
     assert data["golden_latest"] == 9 and data["hosts"][1]["golden"] is None and data["hosts"][0]["vms"][1]["golden"] is None
+
+
+def test_image_fill_stamps_of_hosts_and_vms_the_latest_fill_and_a_stale_one(tmp_path):
+    fresh = time.strftime("%Y%m%dT%H%MZ", time.gmtime(time.time() - 3600))
+    old = time.strftime("%Y%m%dT%H%MZ", time.gmtime(time.time() - 50 * 3600))
+    vms = [{"name": "a", "golden": 9, "image": f"v9@{fresh}"}, {"name": "b", "golden": 9, "image": ""}]
+    answers = iter([json.dumps({"vms": vms, "supervisor": "up", "image": f"v9@{fresh}"}) + "\n1\ngate slots=2 label=mini-pro golden=9\n",
+                    json.dumps({"vms": [], "supervisor": "up", "image": f"v9@{old}"}) + "\n1\ngate slots=2 label=air golden=9\n",
+                    json.dumps({"vms": [], "supervisor": "up"}) + "\n1\ngate slots=2 label=mini golden=9\n"])
+    pro, air, mini = (runners.read_host(lambda *a, **k: next(answers), name, "localhost") for name in ("pro", "air", "mini"))
+    assert (pro.image, [v.image for v in pro.vms], air.image, mini.image) == (f"v9@{fresh}", [f"v9@{fresh}", ""], f"v9@{old}", "")
+    text = "\n".join(runners.RunnersView(hosts=[pro, air, mini], host=pro, golden_latest=9).render_hosts())
+    day, hm = f"{fresh[4:6]}-{fresh[6:8]}", f"{fresh[9:11]}:{fresh[11:13]}"
+    assert f"image v9@{day} {hm}, VMs v9@{day} v9" in text  # an unstamped VM shows its version only
+    assert f"image v9@{old[4:6]}-{old[6:8]} {old[9:11]}:{old[11:13]} stale" in text  # two days without a refresh
+    assert f"Latest VM image: v9@{day} {hm}" in text
+    lines = [ln for ln in text.splitlines() if ln.startswith("mini ")]
+    assert lines and lines[0].endswith("image v9")  # not stamped yet: as before
+    assert runners.shown_image(10, f"v9@{fresh}") == "v10"  # a stamp of another version is not this image's fill
+    assert runners.shown_image(None, "garbage") == "?" and runners.latest_fill([mini], 9) == ""
