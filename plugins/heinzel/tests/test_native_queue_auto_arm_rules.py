@@ -156,7 +156,7 @@ def test_release_candidate_stays_queued_while_merging_checks_are_pending(rt, gh,
 
     candidate = exact_queue.Candidate("0.9.55", "1" * 32, 801, HEAD, MAIN, "3" * 40, 42)
     queue_one(rt, reviewed_head=HEAD)
-    pending = {"name": "extra", "status": "IN_PROGRESS", "conclusion": ""}
+    pending = {"name": "coverage-floor", "status": "IN_PROGRESS", "conclusion": "", "startedAt": "2026-11-12T21:00:00Z"}  # required by the ruleset
     gh.on("pr view 801", {**PR, "statusCheckRollup": [*PR["statusCheckRollup"], pending]})
     monkeypatch.setattr(exact_queue, "queue_candidate", lambda _: candidate)
     monkeypatch.setattr(exact_queue, "verify_open", lambda _: pytest.fail("merge-time proof ran before checks settled"))
@@ -411,15 +411,15 @@ def test_an_armed_pr_that_falls_behind_main_is_switched_off_again(rt, gh, monkey
 
 
 PLUGINS = "helmut-hoffer-von-ankershoffen/heinzel-plugins"
-RED_CHECK = [{"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "completedAt": "2026-11-12T20:00:00Z"}]
+RED_CHECK = [{"name": "coverage-floor", "status": "COMPLETED", "conclusion": "FAILURE", "completedAt": "2026-11-12T20:00:00Z"}]
 
 
 def test_a_failing_check_stops_the_arm_in_every_repository(rt, gh):  # noqa: F811
-    """Gate review of 4ef48f7, findings 1 and 3: the train's check rule applies to plugins too and to checks the ruleset does not name."""
+    """Gate review of 4ef48f7, findings 1 and 3: the train's check rule applies to plugins too and to every required check (a non-required one only informs, vx90y)."""
     queue_one(rt, key="plugins #801", repo=PLUGINS)
     gh.on("pr list", []).on("pr merge", "").on("pr view 801", {**PR, "statusCheckRollup": PR["statusCheckRollup"] + RED_CHECK})
     assert tick(rt).exit_code == 0
-    assert not merges(gh) and items(rt)[-1]["status"] == "needs work" and "lint" in items(rt)[-1]["detail"]
+    assert not merges(gh) and items(rt)[-1]["status"] == "needs work" and "coverage-floor" in items(rt)[-1]["detail"]
 
 
 def test_checks_the_tools_require_are_demanded_before_the_arm(rt, gh, monkeypatch):  # noqa: F811

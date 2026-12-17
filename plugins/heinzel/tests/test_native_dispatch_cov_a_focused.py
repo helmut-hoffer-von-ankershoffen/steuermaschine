@@ -293,6 +293,41 @@ def test_cmd_rerun_refuses_a_job_outside_the_required_contexts(f, monkeypatch, d
     assert not started
 
 
+@pytest.fixture
+def docs_not_required(monkeypatch):
+    """Core's policy and ruleset as of vx90y: 'Build the site' (docs.yml) is required by neither."""
+    import policy_kit as kit
+
+    from steuermaschine_heinzel.native.queue_lib import core_facts
+
+    monkeypatch.setattr(core_facts, "at", lambda commit: kit.policy(commit=commit, required_contexts=frozenset({"CI OK"})))
+    monkeypatch.setattr(f_hzlib(), "required_checks", lambda repo: frozenset({"CI OK", "SonarCloud Code Analysis"}))
+
+
+def f_hzlib():
+    from steuermaschine_heinzel.native.queue_lib import hzlib
+
+    return hzlib
+
+
+def test_cmd_rerun_names_why_a_non_required_red_check_is_refused(f, monkeypatch, docs_not_required):
+    """The queue does not hold a PR on it (hzlib.non_blocking), so rerun refuses it with that cause: one required set."""
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
+    with pytest.raises(SystemExit, match="not a required check of Core's policy or ruleset; the queue does not hold a PR on it"):
+        f.cmd_rerun(args(target="987654"))
+    assert not started
+    assert f_hzlib().non_blocking("Build the site", f_hzlib().advisory_checks("o/r"))
+
+
+def test_cmd_rerun_allows_what_the_ruleset_requires_even_when_the_policy_does_not(f, monkeypatch, docs_not_required):
+    """A check the ruleset requires holds the queue, so it is rerunnable although Core's policy file does not list it."""
+    monkeypatch.setattr(f_hzlib(), "required_checks", lambda repo: frozenset({"CI OK", "Build the site"}))
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
+    assert f.cmd_rerun(args(target="987654")) == 0
+    assert started[0][0][0]["name"] == "Build the site"
+    assert not f_hzlib().non_blocking("Build the site", f_hzlib().advisory_checks("o/r"))
+
+
 def test_cmd_rerun_refuses_the_merge_gate_and_another_head(f, monkeypatch, docs_required):
     started = rerun_world(f, monkeypatch, run=run_row(path=".github/workflows/merge-gate.yml@fix/x"), jobs=[job("merge-gate")])
     with pytest.raises(SystemExit, match="merge-gate"):

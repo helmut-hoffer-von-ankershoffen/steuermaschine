@@ -46,7 +46,7 @@ def test_the_prs_own_checks_still_hold_under_the_override(rt, gh):  # noqa: F811
     gh.on("pr view 801", {**PR, "statusCheckRollup": PR["statusCheckRollup"] + RED_CHECK})
     queue_one(rt, override=record())
     assert tick(rt).exit_code == 0
-    assert not merges(gh) and items(rt)[-1]["status"] == "needs work" and "lint" in items(rt)[-1]["detail"]
+    assert not merges(gh) and items(rt)[-1]["status"] == "needs work" and "coverage-floor" in items(rt)[-1]["detail"]
 
 
 def test_the_merge_rule_still_holds_under_the_override(rt, gh, monkeypatch):  # noqa: F811

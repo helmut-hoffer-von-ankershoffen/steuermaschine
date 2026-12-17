@@ -39,7 +39,7 @@ from steuermaschine.defaults import SystemClock
 from steuermaschine.github import Gh, GitHub
 from steuermaschine.protocols import Busy
 
-from ..queue_lib import core_facts, runner_lost
+from ..queue_lib import core_facts, hzlib, runner_lost
 from . import rules as c
 
 LOCK = "heinzel.dispatch.admission"
@@ -428,16 +428,20 @@ def cmd_repeats(a):
 
 def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -> str | None:
     """None when a rerun of `targets` in `run` is allowed: a CI run, or a run of another workflow whose every target
-    job is a required context of Core's policy at main. The merge-gate workflow is never re-run (6wws)."""
+    job is a required context of Core's policy at main or of the ruleset of main: the set the queue holds a PR on
+    (hzlib.non_blocking), so a check that is not required neither holds the queue nor needs a rerun (vx90y). The
+    merge-gate workflow is never re-run (6wws)."""
     path = workflow_path(run)
     if path == core_facts.ci_path():
         return None
     policy = core_facts.at_main()
     if path == policy.judge_workflow:
         return f"refusing: run {run['id']} is the merge-gate workflow; it is never re-run here"
-    outside = [j["name"] for j in targets if j["name"] not in policy.required_contexts]
+    required = policy.required_contexts | (hzlib.required_checks(R) or frozenset())
+    outside = [j["name"] for j in targets if j["name"] not in required]
     if outside:
-        return f"refusing: run {run['id']} ({path}): {', '.join(outside)[:120]} is not a required check of Core's policy"
+        return (f"refusing: run {run['id']} ({path}): {', '.join(outside)[:120]} is not a required check of Core's policy "
+                "or ruleset; the queue does not hold a PR on it and GitHub's ruleset decides the merge")
     return None
 
 
