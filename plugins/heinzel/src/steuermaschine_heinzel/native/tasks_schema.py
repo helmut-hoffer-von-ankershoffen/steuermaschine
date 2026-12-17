@@ -64,6 +64,7 @@ def beads_schema(export: str = typer.Option("", "--export", metavar="PATH", help
     "Reads one `bd list --json` and the core's release tags. --summary prints the counts per rule and the ten worst\n"
     "beads, and nothing when the counts did not change since the last --summary. --since DATE checks only beads\n"
     "created on or after DATE. --errors drops the warnings. Rules: " + ", ".join(schema.RULES) + "."))
+@sync.synced_write_if("fix")
 def beads_lint(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", help="Only these beads."),
                rule: str = typer.Option("", "--rule", metavar="NAME[,NAME]", help="Only these rules."),
                since: str = typer.Option("", "--since", metavar="DATE", help="Only beads created on or after DATE (YYYY-MM-DD)."),
@@ -83,6 +84,7 @@ def beads_lint(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", h
     "sm work backfill --apply; then sm work lint --summary",
     "Prints how many beads would change and the count per field (+label, -label, key, inferred:key). Guessed values are\n"
     "named in the metadata key `inferred`. Description and priority are never changed."))
+@sync.synced_write_if("apply")
 def beads_backfill(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", help="Only these beads."),
                    apply: bool = typer.Option(False, "--apply", help="Write.")) -> fields.Backfill:
     return fields.backfill(fields.Schema(runtime()), apply, list(ids or []))

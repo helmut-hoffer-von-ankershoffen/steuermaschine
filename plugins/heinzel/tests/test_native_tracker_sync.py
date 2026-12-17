@@ -124,6 +124,9 @@ def test_offline_the_write_lands_locally_is_queued_and_a_later_read_pushes_it(tm
     c.on(["bd", "dolt", "pull"], ok("Pulled\n"))
     c.on(["bd", "dolt", "push"], ok("Pushed\n"))
     c.calls.clear()
+    shown = invoke(rt, ["work", "show", "abc"])  # within the read interval of the failed attempt: no pull, the queue is said
+    assert shown.exit_code == 0 and "pull" not in verbs(c) and "1 write(s)" in shown.stderr
+    rt.providers.clock.t += 301
     assert invoke(rt, ["work", "show", "abc"]).exit_code == 0
     assert [v for v in verbs(c) if v in ("pull", "kv set", "commit", "push")] == ["pull", "kv set", "commit", "push"]
     assert sync.SyncState.model_validate(rt.providers.store.load(sync.STATE_KIND, sync.STATE_KEY)).queued == 0
@@ -274,8 +277,8 @@ def test_real_a_conflict_stops_and_keeps_both_sides(two_macs):
     bd(b, "update", first, "--title", "The title as the Mini wrote it")  # written outside sm: not pushed
     with pytest.raises(Refuse) as stopped, mini.write():
         pytest.fail("the write ran past a conflict")
-    assert "tracker sync stopped" in stopped.value.message and f"1 bead(s) changed on both sides: {first}" in stopped.value.message
-    assert stopped.value.next_cmd.endswith("dolt diff main origin/main issues")
+    assert "tracker sync stopped" in stopped.value.message and f"1 row(s) changed on both sides: issues {first}" in stopped.value.message
+    assert stopped.value.next_cmd.endswith("dolt diff main origin/main")
     assert "Mini wrote it" in bd(b, "show", first, "--json")  # the Mini's side is still there
     pro_side = real(a, "pro")
     pro_side.sync()
@@ -297,29 +300,265 @@ def test_real_edits_of_different_beads_on_both_macs_merge_without_a_stop(two_mac
     assert second in listed and "pro note" in bd(a, "show", first, "--json")
 
 
-def test_a_bead_changed_on_both_sides_stops_before_bd_pulls(tmp_path):
+def embedded(tmp_path: Path) -> Path:
     db = tmp_path / ".beads" / "embeddeddolt" / "tt"
     (db / ".dolt").mkdir(parents=True)
     (tmp_path / ".beads" / "metadata.json").write_text(json.dumps({"dolt_database": "tt"}))
+    return db
+
+
+H = {k: (k[0] * 32) for k in ("ours", "theirs", "base")}  # three distinct well-formed commit hashes ("ooo...", "ttt...", "bbb...")
+
+
+def dolt_world(heads=None, conflicts=(), after=None, tables=("issues",)) -> FakeCommands:
+    """bd plus a scripted dolt: heads before the pull, the rows both sides changed, the heads after the pull."""
     c = world()
+    seen = {"pulled": False}
+
+    def pull(argv):
+        seen["pulled"] = True
+        return ok("Pulled")
+
+    def sql(argv):
+        q = argv[-1]
+        if "hashof('main')" in q:
+            return ok({"rows": [(after if seen["pulled"] and after else heads or H)]})
+        if "dolt_status" in q:
+            return ok({"rows": []})
+        if "dolt_diff_summary" in q:
+            return ok({"rows": [{"t": t} for t in tables]})
+        if "information_schema" in q:
+            return ok({"rows": [{"c": "id", "pk": 1}, {"c": "title", "pk": 0}, {"c": "row_lock", "pk": 0}]})
+        if "dolt_log" in q:
+            return ok({"rows": [{"n": 0}]})
+        return ok({"rows": [{"k": k} for k in conflicts]})
+
+    c.on(["bd", "dolt", "pull"], pull)
     c.on(["dolt", "fetch"], ok(""))
-    c.on(["dolt", "sql"], lambda argv: ok({"rows": [{"base": "b1", "theirs": "t1"}]}) if "dolt_merge_base" in argv[-1] else ok({"rows": [{"id": "tt-abc"}]}))
+    c.on(["dolt", "reset"], ok(""))
+    c.on(["dolt", "sql"], sql)
+    return c
+
+
+def test_a_row_changed_on_both_sides_stops_before_bd_pulls(tmp_path):
+    db = embedded(tmp_path)
+    c = dolt_world(conflicts=["tt-abc"])
     s = sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="mini")
     with pytest.raises(Refuse) as stopped, s.write():
         pytest.fail("wrote past a conflict")
-    assert "1 bead(s) changed on both sides: tt-abc" in stopped.value.message and stopped.value.next_cmd == f"cd {db} && dolt diff main origin/main issues"
+    assert "1 row(s) changed on both sides: issues tt-abc" in stopped.value.message and stopped.value.next_cmd == f"cd {db} && dolt diff main origin/main"
     assert not any(call[:3] == ["bd", "dolt", "pull"] for call in c.calls)
-    query = next(call[-1] for call in c.calls if call[:2] == ["dolt", "sql"] and "dolt_diff" in call[-1])
-    assert "'WORKING'" in query and "o.to_title <=> t.to_title" in query and "row_lock" not in query
-    c.on(["dolt", "sql"], lambda argv: ok({"rows": [{"base": "t1", "theirs": "t1"}]}))  # the remote has nothing new
-    with s.write():
+    query = next(call[-1] for call in c.calls if call[:2] == ["dolt", "sql"] and "join dolt_diff" in call[-1])
+    assert f"dolt_diff('{H['base']}', '{H['ours']}', 'issues')" in query and f"dolt_diff('{H['base']}', '{H['theirs']}', 'issues')" in query
+    assert "o.`to_title` <=> t.`to_title`" in query and "row_lock" not in query  # bookkeeping is not content
+
+
+def test_every_table_both_sides_changed_is_checked_not_only_issues(tmp_path):
+    embedded(tmp_path)
+    c = dolt_world(conflicts=["7"], tables=("comments", "labels", "issues", "config"))
+    s = sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="mini")
+    with pytest.raises(Refuse, match=r"4 row\(s\) changed on both sides: comments 7, config 7, issues 7, labels 7"), s.write():
+        pass
+    checked = [call[-1] for call in c.calls if call[:2] == ["dolt", "sql"] and "join dolt_diff" in call[-1]]
+    assert len(checked) == 4 and any("'comments')" in q for q in checked) and any("'labels')" in q for q in checked)
+
+
+def test_nothing_new_on_the_remote_or_no_overlap_pulls(tmp_path):
+    embedded(tmp_path)
+    same = {"ours": H["ours"], "theirs": H["base"], "base": H["base"]}
+    c = dolt_world(heads=same)
+    with sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="mini").write():
+        pass
+    assert any(call[:3] == ["bd", "dolt", "pull"] for call in c.calls) and not any("join dolt_diff" in call[-1] for call in c.calls)
+    c = dolt_world()  # the remote has new commits, but no row changed on both sides
+    with sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="mini").write():
         pass
     assert any(call[:3] == ["bd", "dolt", "pull"] for call in c.calls)
-    c.on(["dolt", "sql"], lambda argv: Result(1, "", "boom"))
-    with pytest.raises(Refuse, match="cannot compare"), s.write():
+
+
+def test_unreadable_heads_or_diffs_stop_unknown_is_not_clean(tmp_path):
+    embedded(tmp_path)
+    c = dolt_world()
+    c.on(["dolt", "sql"], Result(1, "", "boom"))
+    with pytest.raises(Refuse, match="cannot compare"), sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="m").write():
         pass
+    c = dolt_world(tables=("bad table;",))
+    with pytest.raises(Refuse, match="cannot compare"), sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="m").write():
+        pass
+
+
+def test_uncommitted_bd_writes_are_committed_before_the_check(tmp_path):
+    embedded(tmp_path)
+    c = dolt_world()
+    inner = c.rules[-1][1]
+    c.on(["dolt", "sql"], lambda argv: ok({"rows": [{"table_name": "config"}]}) if "dolt_status" in argv[-1] else inner(argv))
+    with sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="m").write():
+        pass
+    seen = [call[:3] for call in c.calls]
+    assert seen.index(["bd", "dolt", "commit"]) < seen.index(["bd", "dolt", "pull"])
+
+
+def test_a_remote_that_moved_during_the_pull_is_checked_and_a_conflict_undoes_the_pull(tmp_path):
+    embedded(tmp_path)
+    moved = {"ours": "m" * 32, "theirs": "n" * 32, "base": H["base"]}
+    c = dolt_world(after=moved)  # no conflict before the pull; after it, the new remote commits clash
+    calls = {"n": 0}
+    inner = c.rules[-1][1]
+
+    def sql(argv):
+        if "join dolt_diff" in argv[-1]:
+            calls["n"] += 1
+            return ok({"rows": [] if calls["n"] == 1 else [{"k": "tt-abc"}]})
+        return inner(argv)
+
+    c.on(["dolt", "sql"], sql)
+    s = sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="m")
+    with pytest.raises(Refuse, match="the remote moved during the pull; the pull was undone"), s.write():
+        pass
+    assert ["dolt", "reset", "--hard", H["ours"]] in c.calls
+    late = [call[-1] for call in c.calls if "join dolt_diff" in call[-1]][1]
+    assert f"dolt_diff('{H['theirs']}', '{'n' * 32}', 'issues')" in late  # only what the remote added after the check
+    c2 = dolt_world(after={"ours": "m" * 32, "theirs": H["theirs"], "base": H["base"]})  # the remote did not move: no second check
+    with sync.TrackerSync(c2, FakeClock(NOW), tmp_path, {}, MemoryStore(), mac="m").write():
+        pass
+    assert len([call for call in c2.calls if "join dolt_diff" in call[-1]]) == 1 and not any(call[:2] == ["dolt", "reset"] for call in c2.calls)
+
+
+def test_offline_reads_make_one_quick_attempt_and_back_off(tmp_path):
+    embedded(tmp_path)
+    c = dolt_world()
     c.on(["dolt", "fetch"], Result(1, "", "could not resolve host"))
+    rt = app_runtime(tmp_path, c, coord_tracker_dir=tmp_path, coord_tracker_sync_read_minutes=5)
+    for _ in range(3):
+        done = invoke(rt, ["work", "list", "all"])
+        assert done.exit_code == 0 and "as of its last pull" in done.stderr
+    fetches = [call for call in c.calls if call[:2] == ["dolt", "fetch"]]
+    assert len(fetches) == 1 and not rt.providers.clock.slept  # one attempt, no backoff sleep, then no retry within 5 minutes
+    rt.providers.clock.t += 301
+    invoke(rt, ["work", "list", "all"])
+    assert len([call for call in c.calls if call[:2] == ["dolt", "fetch"]]) == 2
+
+
+def test_a_read_never_waits_for_the_lock(tmp_path):
+    c = world()
+    rt = app_runtime(tmp_path, c)
+    rt.providers.store.held.add(sync.LOCK_NAME)
+    done = invoke(rt, ["work", "list", "all"])
+    assert done.exit_code == 0 and "another sm command is syncing" in done.stderr
+    assert "pull" not in verbs(c) and not rt.providers.clock.slept
+
+
+def test_the_queue_count_is_saved_before_the_writes(tmp_path):
+    store = MemoryStore()
+    s = sync.TrackerSync(world(), FakeClock(NOW), tmp_path, {}, store, mac="m")
+    with pytest.raises(KeyboardInterrupt), s.write():
+        assert sync.SyncState.model_validate(store.load(sync.STATE_KIND, sync.STATE_KEY)).queued == 1  # saved before the command writes
+        raise KeyboardInterrupt
+
+
+def test_commits_the_remote_lacks_count_as_queued_even_without_a_saved_count(tmp_path):
+    embedded(tmp_path)
+    c = dolt_world()
+    inner = c.rules[-1][1]
+    c.on(["dolt", "sql"], lambda argv: ok({"rows": [{"n": 2}]}) if "dolt_log" in argv[-1] else inner(argv))
+    store = MemoryStore()
+    store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pulled_at=NOW - 60).model_dump())
+    view = sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, store, mac="pro").view()
+    assert view.queued == 2
     c.calls.clear()
-    with s.write():
-        pass  # offline: the write goes to this copy only
-    assert [call[:2] for call in c.calls].count(["dolt", "fetch"]) == 3 and not any(call[:3] == ["bd", "dolt", "pull"] for call in c.calls)
+    sync.TrackerSync(c, FakeClock(NOW + 600), tmp_path, {}, store, mac="pro").fresh()  # a read pushes them
+    assert any(call[:3] == ["bd", "dolt", "push"] for call in c.calls)
+
+
+def test_stamp_lint_fix_and_backfill_apply_are_synced_their_dry_runs_are_not(tmp_path):
+    from steuermaschine_heinzel.native import coord, tasks_schema
+
+    for fn in (coord.beads_stamp, coord.beads_stamp_released, tasks_schema.beads_lint, tasks_schema.beads_backfill):
+        assert fn.__wrapped__ is not None  # wrapped by the sync session
+    c = world()
+    invoke(app_runtime(tmp_path, c), ["work", "lint", "--fix"])
+    assert "pull" in verbs(c) and "push" in verbs(c)
+    for args in (["work", "lint"], ["work", "backfill"], ["work", "stamp-released", "--dry-run"]):
+        c = world()
+        invoke(app_runtime(tmp_path / args[1], c), args)
+        assert "pull" not in verbs(c), args
+    c = world()
+    invoke(app_runtime(tmp_path / "bf", c), ["work", "backfill", "--apply"])
+    assert "pull" in verbs(c)
+    c = world()
+    invoke(app_runtime(tmp_path / "st", c), ["work", "stamp-released"])
+    assert "pull" in verbs(c)
+
+
+@needs_bd
+def test_real_the_same_edit_on_both_macs_does_not_stop(two_macs):
+    a, b, first = two_macs
+    pro, mini = real(a, "pro"), real(b, "mini")
+    mini.sync()
+    with pro.write():
+        bd(a, "update", first, "--title", "The same title on both Macs")
+    bd(b, "update", first, "--title", "The same title on both Macs")
+    mini.sync()  # no Refuse: only bookkeeping differs
+    assert "The same title on both Macs" in bd(b, "show", first, "--json")
+
+
+@needs_bd
+def test_real_offline_a_write_is_queued_and_pushed_when_the_remote_is_back(two_macs, tmp_path):
+    a, b, first = two_macs
+    remote, away = tmp_path / "remote", tmp_path / "remote-away"
+    store = MemoryStore()
+    pro = real(a, "pro", store)
+    remote.rename(away)
+    with pro.write():
+        bd(a, "update", first, "--append-notes", "written offline")
+    assert sync.SyncState.model_validate(store.load(sync.STATE_KIND, sync.STATE_KEY)).queued == 1
+    assert pro.ahead() and pro.ahead() >= 1
+    away.rename(remote)
+    real(a, "pro", store).sync()
+    assert sync.SyncState.model_validate(store.load(sync.STATE_KIND, sync.STATE_KEY)).queued == 0
+    mini = real(b, "mini")
+    mini.sync()
+    assert "written offline" in bd(b, "show", first, "--json")
+
+
+@needs_bd
+def test_real_a_push_behind_the_remote_pulls_and_pushes_again(two_macs):
+    a, b, first = two_macs
+    pro, mini = real(a, "pro"), real(b, "mini")
+    mini.sync()
+    second = json.loads(bd(b, "create", "A bead the Mini pushes first", "--json"))["id"]
+    bd(b, "dolt", "push")
+    bd(a, "update", first, "--append-notes", "pro writes behind the remote")
+    state = sync.SyncState()
+    assert pro.push(state).ok  # rejected first (the Mini pushed), then pulled and pushed
+    mini.sync()
+    assert "pro writes behind the remote" in bd(b, "show", first, "--json") and second in bd(a, "list", "--json", "--limit", "0")
+
+
+def test_two_holders_of_the_real_file_lock(tmp_path):
+    import threading
+
+    from steuermaschine.defaults import FileStore
+
+    store = FileStore(tmp_path / "state")
+    held, release = threading.Event(), threading.Event()
+
+    def writer() -> None:
+        with store.lock(sync.LOCK_NAME):
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=writer)
+    t.start()
+    held.wait(10)
+    try:
+        c = world()
+        said: list[str] = []
+        s = sync.TrackerSync(c, FakeClock(NOW), tmp_path, {}, store, mac="m", say=said.append)
+        s.fresh()  # the read does not wait
+        assert any("another sm command is syncing" in x for x in said) and "pull" not in verbs(c)
+        with pytest.raises(Wait), s.write():  # the write waits its bounded time, then exit 75
+            pass
+    finally:
+        release.set()
+        t.join()

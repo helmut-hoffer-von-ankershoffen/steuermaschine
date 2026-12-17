@@ -14,6 +14,7 @@ from steuermaschine.native import Group, native
 
 from .coord_lib import journal
 from .coord_lib.base import CoordSettings
+from .tasks_lib import sync
 
 __all__ = ["CoordSettings"]
 
@@ -47,6 +48,7 @@ def note(text: list[str] = typer.Argument(..., metavar="TEXT", help="What happen
     "sm work sweep   (the evidence table)",
     "Refuses (exit 1) while the pull request is not merged or the release is not published; nothing is written then.\n"
     "Idempotent: a bead that carries the label is left alone. The id may be the short suffix."))
+@sync.synced_write
 def beads_stamp(bead: str = typer.Argument(..., metavar="BEAD", help="The bead id, full or the short suffix."),
                 merged: int | None = typer.Option(None, "--merged", metavar="PR", help="The merged pull request."),
                 released: str | None = typer.Option(None, "--released", metavar="VERSION", help="The published version, with or without the leading v."),
@@ -68,6 +70,7 @@ def beads_stamp(bead: str = typer.Argument(..., metavar="BEAD", help="The bead i
     "sm work sweep",
     "A bead qualifies when it is open, labelled merged-N, not labelled released-*, and the merge commit of N is\n"
     "contained in a release tag vX.Y.Z whose release is published; the earliest such tag is stamped."))
+@sync.synced_write
 def beads_stamp_released(version: str | None = typer.Option(None, "--version", metavar="VERSION", help="Only beads whose earliest release is this version."),
                          dry_run: bool = typer.Option(False, "--dry-run", help="Print what would be stamped; write nothing.")) -> journal.StampSweep:
     return journal.stamp_released(version, dry_run)
