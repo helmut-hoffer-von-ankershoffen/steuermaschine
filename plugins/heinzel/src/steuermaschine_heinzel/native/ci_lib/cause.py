@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..queue_lib import core_facts
+from ..queue_lib import core_facts, setup_failure
 
 TOOLS = ("gitleaks", "actionlint", "pnpm", "electron", "uv", "gh", "vhs", "ttyd", "jq", "tools wheel")
 NET = re.compile(r"download failed|HTTP (?:error )?5\d\d|\b5\d\d (?:Server|Bad|Service|Gateway)|read timed out|timed out|Connection reset|curl: \(\d+\)", re.I)
@@ -69,6 +69,7 @@ def split_log(text: str) -> dict[tuple[str, str], list[str]]:
     return logs
 
 
+PART = "Coverage tests"  # the jobs the Coverage and Coverage floor jobs repeat
 UNNAMED_STEP = "UNKNOWN STEP"  # what the step column of a failed-step log says when the log does not name the steps
 HOSTED_ONLY = (
     (re.compile(r"scoped coverage below the \d+% report threshold"), "scoped coverage under the floor (a hosted-only gate): cover the changed lines; sm head preflight shows it before admission"),
@@ -85,6 +86,10 @@ def classify_jobs(jobs: list[dict], logs: dict[tuple[str, str], list[str]]) -> d
     for j in failed:
         if j["name"] == core_facts.aggregate() and len(failed) > 1:
             out[j["name"]] = ("AGGREGATE", None)
+            continue
+        parts = [p["name"] for p in failed if p["name"].startswith(PART)]
+        if parts and j["name"] not in parts and setup_failure.derived("\n".join(line for (job, _), lines in logs.items() if job == j["name"] for line in lines)):
+            out[j["name"]] = ("AGGREGATE", "repeats " + ", ".join(parts))  # the Coverage job and the Coverage floor repeat a failed part
             continue
         fsteps = [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"] or [""]
         whole = logs.get((j["name"], UNNAMED_STEP), [])
