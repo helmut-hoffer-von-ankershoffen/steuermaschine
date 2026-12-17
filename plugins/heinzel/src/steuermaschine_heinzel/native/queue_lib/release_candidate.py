@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 REPOSITORY = "helmut-hoffer-von-ankershoffen/heinzel"
 ARTIFACT = "release-candidate-source"
 PROOF_FILE = "release-candidate.json"
-VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?")
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?")  # NOSONAR: [0-9] keeps ASCII-only digits, identical to Core scripts/release_candidate.py
 """A release PR's version: the final X.Y.Z or its release candidate X.Y.ZrcN (N from 1, no leading zero), as Core's."""
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_JOBS = 1000
