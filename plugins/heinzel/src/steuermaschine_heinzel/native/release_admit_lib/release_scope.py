@@ -10,7 +10,9 @@ import json
 import re
 import tomllib
 
-VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
+VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?')
+"""A Core release version: the final X.Y.Z or its release candidate X.Y.ZrcN (N from 1, no leading zero), as Core's."""
+FINAL = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
 PLUGIN = 'agent-skills/.claude-plugin/plugin.json'
 ACCEPTANCE = 'scripts/acceptance/run_acceptance.py'
 SCOPE = frozenset({'CHANGELOG.md', PLUGIN, 'copier.yml', 'pyproject.toml', ACCEPTANCE, 'uv.lock'})
@@ -103,9 +105,18 @@ def generated_metadata(read, old, version):
         return (f'heinzel_version:\n  type: str\n  default: "{value}" # bumped by the release process\n'
                 '  when: false').encode()
 
+    # New plugin templates name the last FINAL release: an rc leaves the default alone, the next final bumps it
+    # (the release driver's own rule, release_lib/runner.py _verify_release_generated_files).
     previous_copier = read('base', 'copier.yml')
-    require(previous_copier.count(copier_row(old)) == 1
-            and previous_copier.replace(copier_row(old), copier_row(version), 1) == read('head', 'copier.yml'),
+    copier_from = old
+    if not FINAL.fullmatch(old):
+        found = re.findall(rb'heinzel_version:\n  type: str\n  default: "([0-9.]+)" # bumped by the release process\n  when: false',
+                           previous_copier)
+        require(len(found) == 1 and FINAL.fullmatch(found[0].decode()), 'copier needs one final Core version default')
+        copier_from = found[0].decode()
+    copier_to = version if FINAL.fullmatch(version) else copier_from
+    require(previous_copier.count(copier_row(copier_from)) == 1
+            and previous_copier.replace(copier_row(copier_from), copier_row(copier_to), 1) == read('head', 'copier.yml'),
             'copier changed beyond its generated Core version')
 
     before, after = (read(side, ACCEPTANCE) for side in ('base', 'head'))

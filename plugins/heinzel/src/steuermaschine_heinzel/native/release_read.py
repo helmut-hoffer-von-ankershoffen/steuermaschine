@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 CANDIDATE_RULE = ("rerun rule: the latest attempt of the one full candidate run counts; rerun failed jobs "
                   "(`gh run rerun RUN --failed`) instead of recutting")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN
 REVIEWED_PHASE = "reviewed queue"
 
 

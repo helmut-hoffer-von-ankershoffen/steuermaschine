@@ -33,7 +33,7 @@ from steuermaschine.github.forge import ACTIVE
 
 WAITING = frozenset(ACTIVE) - {"in_progress"}
 
-VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?")  # final or release candidate
 BEAD_SUFFIX = re.compile(r"[a-z0-9]{2,6}")
 
 
