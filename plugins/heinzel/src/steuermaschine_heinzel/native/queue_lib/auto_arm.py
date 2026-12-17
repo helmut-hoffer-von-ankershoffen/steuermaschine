@@ -355,6 +355,12 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
         if q.plan_guard(item, lambda: q.authorization_current(item), refusal)():
             return "", False
         reason = refusal[0] if refusal else "operator guard authorization changed or is unreadable; reassess and requeue"
+        auth = item["guard_authorization"]
+        # main moved under an authorization bound to the PR's own change (bead u4fit): when the head is the authorized
+        # one and only behind main, the queue updates it (`sm pr update` re-checks the own diff)
+        if (not refusal and branch_update.carried(item) and q.pr_head(item["repo"], item["pr"]) == auth.get("head") == pinned
+                and branch_update.diverged(gap := main_plan.gap(item["pr"], pinned))):
+            reason = gap
     else:
         reason = main_plan.gap(item["pr"], pinned)
     return reason, bool(reason) and ("required checks not green" in reason or "cannot" in reason)

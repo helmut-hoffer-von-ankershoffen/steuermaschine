@@ -1764,7 +1764,7 @@ def repin_base_merges(item: dict[str, Any], pinned: str) -> str:
     parent is on main, the PR's diff against main is byte-identical at both heads (the same files, each with the same
     status and blob), and the diff guard, run again on the new head, reads it: PASS, or for a reviewed PR exactly the
     findings recorded when it was queued (their digest). Anything else keeps the pin, and the train refuses the moved head as before. An operator guard authorization
-    is bound to its head and never moves."""
+    never moves here: `sm pr update` carries it to its own merge of main only while the PR's own diff is unchanged."""
     repo, number = item["repo"], item["pr"]
     if item.get("guard_authorization") or item.get("expected_head"):
         return pinned
@@ -2327,6 +2327,30 @@ def findings_digest(found: list) -> str:
     return hashlib.sha256(json.dumps(sorted(found), separators=(",", ":")).encode()).hexdigest()
 
 
+OWN_DIFF_FILES = 300  # GitHub's compare lists at most 300 files: a longer list is never read as the whole change
+HUNK = re.compile(r"^@@ [^@]* @@.*$", re.M)
+
+
+def own_diff_digest(repo: str, head: str) -> str:
+    """The digest of HEAD's own change: its diff against the merge base with main (`git diff $(merge-base main HEAD)..HEAD`),
+    per file its name, former name, status and patch with the hunk headers' line numbers dropped (as `git patch-id`).
+    A merge of main that only moves the PR's lines or touches other files keeps it; a new commit, or a conflict
+    resolution that changes the PR's own lines, changes it. '' when the change cannot be read whole (fail closed)."""
+    if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        return ""
+    diff = hzlib.ghj("api", f"repos/{repo}/compare/main...{head}", default={}) or {}
+    files = diff.get("files") if isinstance(diff, dict) else None
+    if not isinstance(files, list) or not files or len(files) >= OWN_DIFF_FILES or not all(isinstance(f, dict) for f in files):
+        return ""
+    rows = []
+    for f in files:
+        patch = f.get("patch")
+        # no patch (a binary file, or one too large to show): its bytes stand for it, so any change of it counts
+        body = HUNK.sub("@@", patch) if isinstance(patch, str) else f"blob {f.get('sha')}"
+        rows.append([str(f.get("filename")), str(f.get("previous_filename") or ""), str(f.get("status")), body])
+    return hashlib.sha256(json.dumps(sorted(rows), separators=(",", ":")).encode()).hexdigest()
+
+
 def authorization_current(item: dict) -> bool:
     repo, pr = item["repo"], item["pr"]
     auth = item["guard_authorization"]
@@ -2570,7 +2594,10 @@ def add(args) -> int:
             queued[-1]["expected_head"] = checked_head
         if authorization and found is not None:  # clean too: the merge rule's protected paths need this pin
             findings = sorted({f[2] for f in found})
-            queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings}
+            # own_diff: the PR's own change the operator read; the queue may merge main into the branch and carry the
+            # authorization only while it is unchanged ('' when unreadable: the authorization then stays bound to the head)
+            queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings,
+                                                 "own_diff": own_diff_digest(repo, guarded_head)}
             hzlib.note(f"sm queue: {key} at {checked_head}; operator authorized (diff guard findings: {', '.join(findings) or 'none'}): {authorization.strip()}")
         main_facts: dict[str, Any] = {}
         advice = None

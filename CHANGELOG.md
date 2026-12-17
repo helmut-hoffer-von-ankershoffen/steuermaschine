@@ -15,6 +15,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- An operator guard authorization (`sm queue add N --expected-head SHA --authorize-guard R`) is bound to the PR's own
+  change, not its head: it records the digest of the PR's diff against its merge base with main. When main moves, the
+  queue updates the PR itself (`sm pr update`), which carries the authorization to its merge only while that digest and
+  the diff guard's findings are unchanged; a new commit or a conflict resolution that changes the PR's lines drops it
+  (bead u4fit). Authorizations recorded before stay bound to their head.
 - The TestFlight confirmation reads App Store Connect every 15 s (was 30), asks the internal group for the build at
   the first VALID read (no 120 s grace) and logs each change of state, group and internal beta state with its time in
   the receipt (`polls`), so a slow leg of G1 names its cause (bead gxtue). App Store Connect not answering (429, 5xx,
