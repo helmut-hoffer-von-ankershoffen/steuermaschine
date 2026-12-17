@@ -361,3 +361,23 @@ def test_signature_entries_are_valid_and_leave_name_entries_intact(tmp_path):
     with pytest.raises(ValueError):
         known_failures.known_entries(str(path), strict=True)
     assert known_failures.known_entries(str(path)) == []
+
+
+def _log(job, step, name):
+    return [f"{job}\t{step}\t{line}" for line in text(name).splitlines()]
+
+
+def test_coverage_and_floor_repeat_the_failed_part_and_are_not_an_unknown_cause():
+    """Real jobs of the red run of 2026-12-16: only the part's log holds a test; the two jobs behind it say what they repeat."""
+    jobs = [{"name": n, "conclusion": "failure", "steps": [{"name": "s", "conclusion": "failure"}]} for n in ("Coverage tests (unit)", "Coverage", "Coverage floor")]
+    lines = [*_log("Coverage tests (unit)", "s", "coverage-tests-unit-2026-12-16.log"), *_log("Coverage", "s", "coverage-2026-12-16.log"),
+             *_log("Coverage floor", "s", "coverage-floor-2026-12-16.log")]
+    got = c.classify_jobs(jobs, c.split_log("\n".join(lines)))
+    assert got["Coverage tests (unit)"][0] == "TEST"
+    assert got["Coverage"] == ("AGGREGATE", "repeats Coverage tests (unit)") and got["Coverage floor"] == got["Coverage"]
+    assert c.verdict(got, 1)[0] == "run 1: not all download, no rerun -> Coverage tests (unit)=TEST"
+
+
+def test_a_coverage_job_with_no_failed_part_stays_unknown():
+    jobs = [{"name": "Coverage", "conclusion": "failure", "steps": [{"name": "s", "conclusion": "failure"}]}]
+    assert c.classify_jobs(jobs, c.split_log("\n".join(_log("Coverage", "s", "coverage-2026-12-16.log"))))["Coverage"] == ("UNKNOWN", None)

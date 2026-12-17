@@ -133,7 +133,7 @@ def test_every_bound_source_exists_and_the_validator_is_the_reviewed_file():
     present = {"release_admit.py", *(f"release_admit_lib/{p.name}" for p in (NATIVE / "release_admit_lib").glob("*.py") if p.name != "__init__.py")}
     assert listed == present, "a module of the route is not bound into the transaction"
     # the semantic validator is byte-identical to the operator's reviewed file; release packets pin this digest
-    assert hashlib.sha256((NATIVE / focused_release.VALIDATOR).read_bytes()).hexdigest().startswith("bc4ab4261e9fcf9a")
+    assert hashlib.sha256((NATIVE / focused_release.VALIDATOR).read_bytes()).hexdigest().startswith("6670c2de9c55af12")
 
 
 # ----------------------------------------------------------------------------- isolated start

@@ -15,6 +15,27 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- An operator guard authorization (`sm queue add N --expected-head SHA --authorize-guard R`) is bound to the PR's own
+  change, not its head: it records the digest of the PR's diff against its merge base with main, read by Git
+  (`git diff --no-renames --full-index --binary`, mode lines included; only hunk line numbers and index blob names are
+  normalized). When main moves, the queue updates the PR itself (`sm pr update`), which carries the authorization to
+  its merge only while that digest and the diff guard's findings are unchanged; a new commit, a mode change, a rename,
+  a binary change or a conflict resolution that changes the PR's lines drops it (bead u4fit). Authorizations recorded
+  before have no digest: the queue does not update them, and `sm pr update` drops them instead of carrying them.
+- The TestFlight confirmation reads App Store Connect every 15 s (was 30), asks the internal group for the build at
+  the first VALID read (no 120 s grace) and logs each change of state, group and internal beta state with its time in
+  the receipt (`polls`), so a slow leg of G1 names its cause (bead gxtue). App Store Connect not answering (429, 5xx,
+  timeout) is waited out with a back-off within the bound instead of ending the step NOT-CLEAN; `ios_wait_minutes`
+  is 120 (was 30: Apple took 70 min for 0.9.99rc1), and the stuck alarm and the follower's "running elsewhere" follow it.
+- A release candidate X.Y.ZrcN gets its iOS build (bead muuat): the driver's follower (`sm daemon train`) starts the
+  TestFlight step of the newest candidate at its tag and confirms it once the pre-release is published (3 attempts);
+  `sm release VERSION` no longer skips a candidate. TestFlight gets X.Y.Z with the next build number (a later final
+  gets a higher one), internal group only. The receipt records `marketing`; `sm release ios`, `sm why` and the RC
+  view of `sm status --metrics` show `X.Y.ZrcN = TestFlight X.Y.Z (N)`; the archive carries `HEINZEL_RELEASE_VERSION`
+  so the app shows the full version (Core: Info.plist `HeinzelReleaseVersion`).
+  `sm release rc` no longer requires `HEINZEL_IOS_TESTFLIGHT` or the app-store-connect environment (that variable
+  would turn on Core's own final upload beside sm's). A step running elsewhere or a wait for the publish uses no
+  attempt; the candidate's step runs only on the driver (`ios=drives`), an error in it keeps the Latest's result.
 - The queue updates a queued sm, plugins or other non-Core PR whose checks are green and that is only BEHIND main
   (`sm pr update N --repo WORD`, queued again at the new head with its flags) instead of holding it as "checks not
   settled": once per PR per main tip, at most 2 updates in flight, never on a red PR; a failed update takes the row

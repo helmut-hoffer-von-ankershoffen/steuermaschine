@@ -24,7 +24,7 @@ SIZE_TEXT = re.compile(r"\bsize:\s*(xs|s|m|l|xl)\b", re.I)
 REPO_TEXT = re.compile(r"[\[(](core|plugin|plugins|sm|apple|desktop|site|management)[\])]", re.I)
 MERGED = re.compile(r"PR #\d+ merged|merged_in: PR #\d+")
 MERGED_AT = re.compile(r"merged_in: PR #\d+ sha=\w+ at=(\S+)")
-RELEASED = re.compile(r"released_in: v(\d+\.\d+\.\d+)")
+RELEASED = re.compile(r"released_in: v(\d+\.\d+\.\d+)(?![\w.])")  # finals only: an rc releases nothing
 OPEN_PR = re.compile(r"PR #(\d+) (open|merged|closed)")
 
 

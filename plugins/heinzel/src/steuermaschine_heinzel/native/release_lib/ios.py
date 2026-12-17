@@ -50,15 +50,37 @@ def marketing_of(version: str) -> str:
     if not VERSION.fullmatch(version):
         raise ValueError(f"not a release version: {version!r}")
     return version.split("rc", 1)[0]
+
+
+def testflight_name(version: str, build: str) -> str:
+    """What App Store Connect calls the build of release VERSION: `0.9.99 (61)`; empty without a build or a valid VERSION."""
+    return f"{marketing_of(version)} ({build})" if build and VERSION.fullmatch(version) else ""
+
+
+def mapping(data: dict[str, Any] | None) -> str:
+    """The receipt's release version as TestFlight knows it: `0.9.99rc1 = TestFlight 0.9.99 (61)`; empty before a build."""
+    version, build = str((data or {}).get("version") or ""), str((data or {}).get("build") or "")
+    name = testflight_name(version, build)
+    return f"{version} = TestFlight {name}" if name else ""
 ROW = re.compile(r"^(?P<short>\S+) \((?P<build>[0-9]+)\) (?P<state>[A-Z_]+) expired=(?P<expired>True|False) (?P<group>in-group|NOT-in-group) id=(?P<id>\S+)$")
 TESTFLIGHT = "apple/scripts/testflight"
 VERIFIER = "apple/scripts/widget_configuration.py"
 EXPORT_OPTIONS = "apple/distribution/ExportOptions-testflight.plist"
+RELEASE_KEY = "HeinzelReleaseVersion"  # the app's Info.plist: the full release version it shows (0.9.99rc1)
 PROJECT = "apple/Heinzel.xcodeproj"
 DONE_STATES = ("VALID",)
 BAD_STATES = ("FAILED", "INVALID")
-CONFIRM_POLL_SECONDS = 30
-GROUP_PROPAGATION_SECONDS = 120  # observed window between VALID and automatic group membership
+CONFIRM_POLL_SECONDS = 15  # App Store Connect is read this often while the build is confirmed (G1: testers get it within one poll)
+CONFIRM_WAIT_MINUTES = 120  # the default bound of the confirmation (ios_wait_minutes): Apple took 70 min after the upload for 0.9.99rc1
+CONFIRM_STUCK_MARGIN = 900  # a confirmation still `running` this long past its bound: it died or hangs
+BACKOFF_SECONDS = 15  # the first wait after App Store Connect did not answer (5xx, timeout); doubled per failed read, at most BACKOFF_MAX
+RATE_LIMITED_SECONDS = 60  # the first wait after HTTP 429; doubled per failed read, at most BACKOFF_MAX
+BACKOFF_MAX = 300
+UNAVAILABLE = re.compile(r"request failed(?:: HTTP (?P<code>429|5[0-9]{2}))?$|request deadline exhausted$")
+"""An App Store Connect read that may answer on the next try: a rate limit, a server error, a timeout or no connection
+(release_lib/ios_inventory.py). Any other refusal (401, 403, 404, a 422 other than the known group refusal) stays final."""
+NOTES_WAIT_SECONDS = 600  # how long What to Test is retried while App Store Connect does not answer
+POLLS_KEPT = 200  # the newest state changes a receipt keeps (`polls`); 30 minutes of 15-second polls that all change is 120
 BETA_OK = "IN_BETA_TESTING"
 BETA_BAD = ("MISSING_EXPORT_COMPLIANCE", "PROCESSING_EXCEPTION", "EXPIRED", "INVALID")
 PHASES = ("requested", "lock", "checkout", "archive_start", "archive_end", "upload_start", "upload_end", "publish_wait", "published",
@@ -81,6 +103,54 @@ class GroupAssignmentRefused(IosFailed):
     """The exact ASC internal-group refusal that requires a fresh membership read."""
 
 
+class AscUnavailable(IosFailed):
+    """App Store Connect did not answer this time (UNAVAILABLE): the confirmation waits and reads again within its bound."""
+
+    def __init__(self, message: str, rate_limited: bool) -> None:
+        super().__init__(message)
+        self.rate_limited = rate_limited
+
+
+def backoff(error: AscUnavailable, failures: int) -> int:
+    """Seconds to wait after the FAILURES-th failed read in a row: doubling, longer after a rate limit, at most BACKOFF_MAX."""
+    first = RATE_LIMITED_SECONDS if error.rate_limited else BACKOFF_SECONDS
+    return int(min(BACKOFF_MAX, first * 2 ** min(failures - 1, 8)))
+
+
+def confirm_minutes(w: Any) -> int:
+    """The bound of the confirmation on this Mac: the setting ios_wait_minutes, else CONFIRM_WAIT_MINUTES."""
+    try:
+        return int((getattr(w, "settings", None) or {}).get("ios_wait_minutes") or CONFIRM_WAIT_MINUTES)
+    except (TypeError, ValueError):
+        return CONFIRM_WAIT_MINUTES
+
+
+def running_now(receipt: dict[str, Any], now: float, stuck: int = STUCK_SECONDS, confirm_minutes: int = CONFIRM_WAIT_MINUTES) -> bool:
+    """The receipt of a step that runs now: `running` and its current part (stuck_part) not past its limit."""
+    if not receipt.get("running"):
+        return False
+    part, limit = stuck_part(receipt, stuck, confirm_minutes)
+    try:
+        since = datetime.datetime.fromisoformat(part).timestamp() if part else float(receipt.get("started") or 0)
+    except (TypeError, ValueError):
+        return False
+    return now - since < limit
+
+
+def stuck_part(receipt: dict[str, Any], stuck: int = STUCK_SECONDS, confirm_minutes: int = CONFIRM_WAIT_MINUTES) -> tuple[str, int]:
+    """The stamp the current part of a running step counts from and its limit in seconds: the confirmation after the
+    publish (its bound plus CONFIRM_STUCK_MARGIN), the wait for the publish (`stuck`), else the whole run from its start
+    (archive, upload and a confirmation without a gate: `stuck` plus the bound). Never below `stuck`."""
+    raw = receipt.get("phases")
+    phases: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    confirm = 60 * int(confirm_minutes or CONFIRM_WAIT_MINUTES)
+    if phases.get("published"):
+        return str(phases["published"]), max(stuck, confirm + CONFIRM_STUCK_MARGIN)
+    if phases.get("publish_wait"):
+        return str(phases["publish_wait"]), stuck
+    return str(receipt.get("at") or ""), stuck + confirm
+
+
 @dataclass
 class IosResult:
     version: str
@@ -96,11 +166,13 @@ class IosResult:
     delivered: str = ""  # when testers got this build: the end of the run that found it clean first (kept by later verify-only runs)
     steps: list[str] = field(default_factory=list)
     phases: dict[str, str] = field(default_factory=dict)  # PHASES: when each one was reached, ISO UTC
+    polls: list[dict[str, Any]] = field(default_factory=list)  # each change of (state, in_group, beta) a confirmation read: {at, state, in_group, beta}
 
     def lines(self) -> list[str]:
         out = [f"ios: {step}" for step in self.steps]
         if self.clean:
-            out.append(f"IOS-OK {self.version} build {self.build} {self.beta} in the internal TestFlight group")
+            shown = "" if self.version == marketing_of(self.version) else f" (TestFlight {testflight_name(self.version, self.build)})"
+            out.append(f"IOS-OK {self.version} build {self.build}{shown} {self.beta} in the internal TestFlight group")
         else:
             out.append(f"IOS NOT-CLEAN {self.version}: {self.reason}")
         return out
@@ -110,10 +182,11 @@ class IosResult:
         has one; while the step runs it is the start. `started` is always the start. Receipts written before `ended`
         existed carry the start in `at` (see `finished_at`)."""
         stamp = datetime.datetime.fromtimestamp(started if ended is None else ended, datetime.UTC).isoformat(timespec="seconds")
-        return {"version": self.version, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
+        marketing = {"marketing": marketing_of(self.version)} if VERSION.fullmatch(self.version) else {}  # the rc -> TestFlight mapping
+        return {"version": self.version, **marketing, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
                 "state": self.state, "in_group": self.in_group, "beta": self.beta, "notes": self.notes, "reason": self.reason,
                 "at": stamp, "started": started, **({} if ended is None else {"ended": ended}), **({"delivered": self.delivered} if self.delivered else {}),
-                **({"phases": dict(self.phases)} if self.phases else {})}
+                **({"phases": dict(self.phases)} if self.phases else {}), **({"polls": list(self.polls)} if self.polls else {})}
 
 
 def iso(seconds: float) -> str:
@@ -190,7 +263,9 @@ def summary(data: dict[str, Any] | None) -> str:
     if data.get("running"):
         return f"ios: v{data.get('version')} TestFlight step running since {data.get('at')}"
     if data.get("clean"):
-        return f"ios: v{data.get('version')} TestFlight build {data.get('build')} {data.get('beta') or data.get('state')}, in the internal group"
+        name = testflight_name(str(data.get("version") or ""), str(data.get("build") or ""))
+        shown = f" ({name})" if name and data.get("version") != marketing_of(str(data.get("version"))) else ""
+        return f"ios: v{data.get('version')} TestFlight build {data.get('build')}{shown} {data.get('beta') or data.get('state')}, in the internal group"
     return f"ios: v{data.get('version')} NOT-CLEAN: {str(data.get('reason') or '?')[:REASON_SHOWN]}; {retry(data)}"
 
 
@@ -343,8 +418,12 @@ class Context:
         try:
             return ios_inventory.invoke(tag_tool, action, *args, timeout=timeout)
         except ios_inventory.AscRequestError as exc:
-            error = GroupAssignmentRefused if action == "assign" and internal_group_refusal(str(exc)) else IosFailed
-            raise error(f"testflight {action} failed: {exc}") from exc
+            text = str(exc).strip()
+            if action == "assign" and internal_group_refusal(text):
+                raise GroupAssignmentRefused(f"testflight {action} failed: {exc}") from exc
+            if found := UNAVAILABLE.search(text):
+                raise AscUnavailable(f"testflight {action} failed: {exc}", found["code"] == "429") from exc
+            raise IosFailed(f"testflight {action} failed: {exc}") from exc
 
     def asc_build(self, action: str, build: str, *args: str) -> str:
         if not self.asc_id:
@@ -373,13 +452,15 @@ def tag_facts(ctx: Context) -> tuple[str, dict[str, Any]]:
     return marketing, options
 
 
-def signing_xcconfig(options: dict[str, Any], marketing: str, build: str, revision: str) -> str:
-    """Manual App Store signing as in the tag's export options: one profile per bundle identifier."""
+def signing_xcconfig(options: dict[str, Any], marketing: str, build: str, revision: str, release: str = "") -> str:
+    """Manual App Store signing as in the tag's export options: one profile per bundle identifier. RELEASE (the release
+    version, X.Y.ZrcN for a candidate) goes to HEINZEL_RELEASE_VERSION, which the app shows (Info.plist HeinzelReleaseVersion)."""
     lines = ["CODE_SIGN_STYLE = Manual", f"DEVELOPMENT_TEAM = {options['teamID']}", "CODE_SIGN_IDENTITY = Apple Distribution"]
     for bundle, profile in sorted(options["provisioningProfiles"].items()):
         lines.append(f"HZ_PROFILE_{re.sub(r'[^A-Za-z0-9]', '_', str(bundle))} = {profile}")
     lines += ["PROVISIONING_PROFILE_SPECIFIER = $(HZ_PROFILE_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier))",
-              f"MARKETING_VERSION = {marketing}", f"CURRENT_PROJECT_VERSION = {build}", f"HEINZEL_SOURCE_REVISION = {revision}"]
+              f"MARKETING_VERSION = {marketing}", f"CURRENT_PROJECT_VERSION = {build}", f"HEINZEL_SOURCE_REVISION = {revision}",
+              f"HEINZEL_RELEASE_VERSION = {release or marketing}"]
     return "\n".join(lines) + "\n"
 
 
@@ -444,7 +525,7 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
     if archive.exists():  # preserve signing diagnostics from an earlier failure before submission
         archive = Path(tempfile.mkdtemp(prefix="retry-", dir=ctx.work)) / archive.name
     config = ctx.work / "signing.xcconfig"
-    config.write_text(signing_xcconfig(options, marketing, build, r.revision))
+    config.write_text(signing_xcconfig(options, marketing, build, r.revision, ctx.version))
     archive_app(ctx, ["xcodebuild", "archive", "-project", str(ctx.checkout / PROJECT), "-scheme", "Heinzel", "-configuration", "Release",
                       "-destination", "generic/platform=iOS", "-archivePath", str(archive), "-derivedDataPath", str(ctx.work / "derived"),
                       "-xcconfig", str(config), "-quiet"])
@@ -452,6 +533,8 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
     info = plistlib.loads((archive / "Products/Applications/Heinzel.app/Info.plist").read_bytes())
     if info.get("CFBundleShortVersionString") != marketing:
         raise IosFailed(f"the archive says version {info.get('CFBundleShortVersionString')}, not {marketing}")
+    if RELEASE_KEY in info and info[RELEASE_KEY] != ctx.version:  # tags before the app showed it have no such key
+        raise IosFailed(f"the archive says release {info[RELEASE_KEY]!r}, not {ctx.version}")
     ctx.run(["uv", "run", "--quiet", "--no-project", "--python", "3.12", "python", str(ctx.checkout / VERIFIER), "archive", str(archive),
              "--build", build, "--revision", r.revision], 300, "widget_configuration.py archive")
     r.steps.append("archive verified (widget_configuration.py archive)")
@@ -479,54 +562,108 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
     r.steps.append(f"uploaded build {build}")
 
 
+@dataclass
+class Confirmation:
+    """What one confirmation remembers between its reads."""
+    deadline: float
+    assigned: bool = False  # the group was asked (once; a read App Store Connect did not answer does not count)
+    refusal: GroupAssignmentRefused | None = None
+    failures: int = 0  # reads in a row App Store Connect did not answer
+
+
 def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dict[str, Any]) -> None:
-    """Confirm TestFlight readiness, giving automatic group membership a bounded grace period after VALID."""
+    """Confirm TestFlight readiness: read App Store Connect every CONFIRM_POLL_SECONDS until VALID, in the internal
+    group and IN_BETA_TESTING, at most `wait_seconds`. The group is asked for the build at the first VALID read (once;
+    a group that takes its builds by itself makes that a no-op). A read App Store Connect does not answer (429, 5xx,
+    timeout) is waited out with a back-off within the same bound; any other error ends it. Each change of what a read
+    saw goes into the receipt."""
     r = ctx.result
     clock: Any = ctx.w.clock
-    deadline = ctx.w.now() + wait_seconds
-    assignment_attempted = False
-    assignment_refusal: GroupAssignmentRefused | None = None
-    assign_after: float | None = None
+    c = Confirmation(deadline=ctx.w.now() + wait_seconds)
     while True:
-        matches = [x for x in ctx.rows(build) if x["build"] == build]
-        if len(matches) > 1 or (matches and matches[0]["short"] not in ("None", ctx.marketing)):
-            raise IosFailed("ASC build number identifies another or ambiguous version")
-        row = matches[0] if matches and matches[0]["short"] == ctx.marketing else None
-        if row:
-            listed(ctx, row, path, record)
-        r.state = row["state"] if row else "NOT-LISTED"
-        r.in_group = bool(row and row["in_group"])
-        if row and row["state"] in BAD_STATES:
-            raise IosFailed(f"App Store Connect processing of build {build} ended {row['state']}")
-        if row and row["expired"]:
-            raise IosFailed(f"build {build} is expired")
-        now = ctx.w.now()
-        if row and row["state"] in DONE_STATES:
-            ctx.phase("valid")
-            if row["in_group"] and beta_ready(ctx, build):
-                ctx.phase("group")
-                return
-            if not row["in_group"] and not assignment_attempted:
-                if assign_after is None:
-                    assign_after = now + GROUP_PROPAGATION_SECONDS
-                elif assign_after <= now < deadline:
-                    assignment_attempted = True
-                    try:
-                        added = ctx.asc_build("assign", build)
-                    except GroupAssignmentRefused as exc:
-                        assignment_refusal = exc
-                    else:
-                        if added:  # empty: already a member, or the group takes its builds by itself
-                            r.steps.append(f"assigned build {build} to the internal group")
-                    if ctx.w.now() < deadline:
-                        continue  # re-read ASC after either the assignment or the known refusal
-        remaining = deadline - ctx.w.now()
+        try:
+            outcome = confirm_read(ctx, build, path, record, c)
+        except AscUnavailable as exc:
+            c.failures += 1
+            poll_seen(ctx, error=str(exc)[-120:])
+            remaining = c.deadline - ctx.w.now()
+            if remaining <= 0:
+                raise IosFailed(f"{exc}; App Store Connect did not answer {c.failures} read(s) in a row until the end of {wait_seconds // 60} min") from exc
+            clock.sleep(min(backoff(exc, c.failures), remaining))
+            continue
+        c.failures = 0
+        if outcome == "done":
+            return
+        if outcome == "again":
+            continue
+        remaining = c.deadline - ctx.w.now()
         if remaining <= 0:
             where = f"{r.state}, beta {r.beta or '?'}" if r.in_group else f"{r.state}{', not in the internal group' if r.state == 'VALID' else ''}"
-            if assignment_refusal and not r.in_group:
-                raise IosFailed(f"{assignment_refusal}; build {build} did not appear in the group before the deadline")
+            if c.refusal and not r.in_group:
+                raise IosFailed(f"{c.refusal}; build {build} did not appear in the group before the deadline")
             raise IosFailed(f"build {build} is {where} after {wait_seconds // 60} min; run the same command again")
         clock.sleep(min(CONFIRM_POLL_SECONDS, remaining))
+
+
+def confirm_read(ctx: Context, build: str, path: Path, record: dict[str, Any], c: Confirmation) -> str:
+    """One read of the confirmation: "done" (testers can install it), "again" (read at once: the group was just asked)
+    or "wait" (the next poll). Raises IosFailed for a final state, AscUnavailable for a read to repeat."""
+    r = ctx.result
+    matches = [x for x in ctx.rows(build) if x["build"] == build]
+    if len(matches) > 1 or (matches and matches[0]["short"] not in ("None", ctx.marketing)):
+        raise IosFailed("ASC build number identifies another or ambiguous version")
+    row = matches[0] if matches and matches[0]["short"] == ctx.marketing else None
+    if row:
+        listed(ctx, row, path, record)
+    r.state = row["state"] if row else "NOT-LISTED"
+    r.in_group = bool(row and row["in_group"])
+    if not r.in_group:
+        r.beta = ""
+    if row and row["state"] in BAD_STATES:
+        poll_seen(ctx)
+        raise IosFailed(f"App Store Connect processing of build {build} ended {row['state']}")
+    if row and row["expired"]:
+        poll_seen(ctx)
+        raise IosFailed(f"build {build} is expired")
+    if row and row["state"] in DONE_STATES:
+        ctx.phase("valid")
+        if row["in_group"]:
+            try:
+                ready = beta_ready(ctx, build)
+            except AscUnavailable:
+                raise
+            except IosFailed:
+                poll_seen(ctx)  # the bad beta state is in the log before the stop
+                raise
+            poll_seen(ctx)
+            if ready:
+                ctx.phase("group")
+                return "done"
+            return "wait"
+        if not c.assigned and ctx.w.now() < c.deadline:
+            poll_seen(ctx)
+            try:
+                added = ctx.asc_build("assign", build)
+            except GroupAssignmentRefused as exc:
+                c.refusal = exc
+            else:
+                if added:  # empty: already a member, or the group takes its builds by itself
+                    r.steps.append(f"assigned build {build} to the internal group")
+            c.assigned = True
+            return "again" if ctx.w.now() < c.deadline else "wait"  # re-read ASC at once after the assignment or the known refusal
+    poll_seen(ctx)
+    return "wait"
+
+
+def poll_seen(ctx: Context, error: str = "") -> None:
+    """Log what this confirmation read saw (with ERROR: that App Store Connect did not answer) when it differs from the
+    last logged read (G1: where the wait for testers goes), and show it in the running receipt; the newest POLLS_KEPT are kept."""
+    r = ctx.result
+    seen: dict[str, Any] = {"state": r.state, "in_group": r.in_group, "beta": r.beta, **({"error": error} if error else {})}
+    if r.polls and {k: v for k, v in r.polls[-1].items() if k != "at"} == seen:
+        return
+    r.polls = [*r.polls, {"at": iso(ctx.w.now()), **seen}][-POLLS_KEPT:]
+    write_receipt(ctx.w.state_dir, r, ctx.started, running=True)
 
 
 def listed(ctx: Context, row: dict[str, Any], path: Path, record: dict[str, Any]) -> None:
@@ -570,7 +707,18 @@ def set_notes(ctx: Context, build: str) -> None:
         raise IosFailed(f"the release notes of v{ctx.version} are unreadable (gh release view exited {res.rc})")
     notes = ctx.work / "what-to-test.txt"
     notes.write_text(f"Heinzel {ctx.version}\n\n{res.out.strip()}\n")
-    ctx.asc_build("notes", build, str(notes))
+    until = ctx.w.now() + NOTES_WAIT_SECONDS
+    failures = 0
+    while True:
+        try:
+            ctx.asc_build("notes", build, str(notes))
+            break
+        except AscUnavailable as exc:  # testers have the build already: What to Test is retried briefly, then NOT-CLEAN
+            failures += 1
+            remaining = until - ctx.w.now()
+            if remaining <= 0:
+                raise IosFailed(f"{exc}; What to Test not set after {failures} tries") from exc
+            ctx.w.clock.sleep(min(backoff(exc, failures), remaining))
     ctx.result.notes = True
     ctx.phase("notes")
     ctx.result.steps.append(f"What to Test set from the v{ctx.version} release notes")

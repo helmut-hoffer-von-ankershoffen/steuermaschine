@@ -39,7 +39,7 @@ from steuermaschine.defaults import SystemClock
 from steuermaschine.github import Gh, GitHub
 from steuermaschine.protocols import Busy
 
-from ..queue_lib import core_facts
+from ..queue_lib import core_facts, hzlib, runner_lost
 from . import rules as c
 
 LOCK = "heinzel.dispatch.admission"
@@ -99,8 +99,8 @@ def fail_log(rid, tail: int = 25, limit: int = 4) -> str:
 
 POLL, MAX_WAIT = 30, 45 * 60
 EXACT_RUNNER_PATH = "scripts/focused_job.py"
-EXACT_RUNNER_SHA256 = "1b48073d99191d455ef3991a0242f61c7d33b92c39c1f48bea6673396eec4ca1"
-EXACT_WORKFLOW_BLOB = "e0d31fc6ead62eaf0792f876c9a3e00dcc79f0b2"
+EXACT_RUNNER_SHA256 = "5e8fa99a491bbe97aa4e2aac3a00fdc35962430a4a14aed25a303e4df89c68c8"
+EXACT_WORKFLOW_BLOB = "6e900a5cf0272051fef57397a7b3f9a1fd4d0e56"
 
 
 def gh(*a, ok=False, timeout=60):
@@ -428,17 +428,47 @@ def cmd_repeats(a):
 
 def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -> str | None:
     """None when a rerun of `targets` in `run` is allowed: a CI run, or a run of another workflow whose every target
-    job is a required context of Core's policy at main. The merge-gate workflow is never re-run (6wws)."""
+    job is a required context of Core's policy at main or, for a run on a PR head only, a check the queue holds the PR
+    on when red (hzlib.non_blocking: any red check, required or not; vx90y). Runs on main, release/* or a throwaway
+    branch stay required-only, also with --force or the merge tier. The merge-gate workflow is never re-run (6wws)."""
     path = workflow_path(run)
     if path == core_facts.ci_path():
         return None
     policy = core_facts.at_main()
     if path == policy.judge_workflow:
         return f"refusing: run {run['id']} is the merge-gate workflow; it is never re-run here"
-    outside = [j["name"] for j in targets if j["name"] not in policy.required_contexts]
+    branch = str(run.get("head_branch") or "")
+    pr_head = bool(branch) and not c.protected(branch) and not branch.startswith(c.THROWAWAY_PREFIXES)
+    advisory = hzlib.advisory_checks(R)  # the queue holds a PR only on a PR head: main, release/* and throwaway runs get required-only
+    outside = [j["name"] for j in targets if j["name"] not in policy.required_contexts
+               and not (pr_head and not hzlib.non_blocking(j["name"], advisory))]
     if outside:
-        return f"refusing: run {run['id']} ({path}): {', '.join(outside)[:120]} is not a required check of Core's policy"
+        return (f"refusing: run {run['id']} ({path}): {', '.join(outside)[:120]} is not a required check of Core's policy "
+                "and the queue does not hold a PR on it")
     return None
+
+
+def lost_read(path: str) -> Any:
+    """One REST read for the runner-lost classifier; None when it fails (no evidence)."""
+    result = Gh(EDGE.commands, repo=R, timeout=60).run(["api", path], retry=False)
+    if result.rc:
+        return None
+    try:
+        return json.loads(result.out or "null")
+    except json.JSONDecodeError:
+        return None
+
+
+def runner_lost_only(run: dict[str, Any], job: str | None = None) -> bool:
+    """RUN (finished, attempt 1) failed only by jobs whose self-hosted runner was lost (runner_lost.py), and JOB, when
+    named, is one of them: such a main run is rerun without --force, once (bead iu93k). Anything unreadable: False."""
+    if run.get("status") != "completed" or run.get("run_attempt") != runner_lost.ONCE:
+        return False
+    jobs = runner_lost.attempt_jobs(R, run["id"], runner_lost.ONCE, lost_read)
+    found = runner_lost.run_lost(jobs or [], R, lost_read, core_facts.aggregate())
+    if found:
+        out(f"run {run['id']}: {runner_lost.summary(found)}")
+    return bool(found) and (job is None or job in found)
 
 
 def cmd_rerun(a):
@@ -460,7 +490,9 @@ def cmd_rerun(a):
         if run["head_branch"] != branch or run.get("head_sha") != pr["headRefOid"]:
             raise SystemExit(f"refusing: run {rid} does not match the PR branch and head")
     # Merge tier (Core ADR 0149): a rerun of a red main run is a valid repair; release/* keeps the first-attempt rule.
-    if why := c.branch_refusal(branch, a.force or (branch == "main" and getattr(a, "merge_tier", lambda: False)())):
+    # A main run red only by lost self-hosted runners is rerun once without --force (bead iu93k).
+    if why := c.branch_refusal(branch, a.force or (branch == "main" and (getattr(a, "merge_tier", lambda: False)()
+                                                                         or runner_lost_only(run, a.job)))):
         raise SystemExit(why)
     if run.get("status") != "completed":
         raise SystemExit(f"run {rid} is still {run.get('status')}: GitHub re-runs jobs only of a finished run (sm ci one watch {rid})")
@@ -519,7 +551,8 @@ def exact_capability(branch, head):
 
     workflow = f".github/workflows/{c.WORKFLOW}"
     if exact_file_blob(workflow, head) != EXACT_WORKFLOW_BLOB:
-        raise SystemExit("refusing: focused workflow blob differs from the reviewed version")
+        raise SystemExit("refusing: focused workflow blob differs from the reviewed version (the pin in sm is stale when Core's main "
+                         "changed it: review that change, then refresh with `bin/focused_pin.py --write` in the steuermaschine checkout)")
     runner_blob = exact_file_blob(EXACT_RUNNER_PATH, head)
     runner = ghj("api", f"repos/{R}/git/blobs/{runner_blob}")
     if (not isinstance(runner, dict) or runner.get("sha") != runner_blob
@@ -530,7 +563,8 @@ def exact_capability(branch, head):
     except ValueError as err:
         raise SystemExit("refusing: malformed focused runner contents") from err
     if hashlib.sha256(raw).hexdigest() != EXACT_RUNNER_SHA256:
-        raise SystemExit("refusing: focused runner digest differs from the reviewed version")
+        raise SystemExit("refusing: focused runner digest differs from the reviewed version (refresh the pin after review with "
+                         "`bin/focused_pin.py --write` in the steuermaschine checkout)")
 
     # Dispatch only accepts a named ref. Read it last and verify the actual run after GitHub resolves it.
     ref = ghj("api", f"repos/{R}/git/ref/heads/{branch}")

@@ -182,3 +182,10 @@ def test_unreadable_tracker_forge_and_cli_give_an_empty_table(tmp_path):
     with using(native_runtime(tmp_path, world(beads=[BEAD]))):
         assert hs.sweep(None, True, propose=True, verify=lambda cli: cli).proposals[0].startswith("bd close")
         assert hs.sweep(None, True, propose=True, verify=lambda cli: cli).model_copy(update={"proposals": []}).render() == ["no class A candidates"]
+
+
+@pytest.mark.parametrize(("out", "want"), [("hz 0.9.99rc1\n", "0.9.99rc1"), ("hz 0.9.99\n", "0.9.99"), ("hz 0.9.99rc0\n", None)])
+def test_the_inventory_version_reads_an_rc_whole(tmp_path, out, want):
+    """`hz 0.9.99rc1` is the rc, never cut down to 0.9.99 (whose LIVE-OK it would then wrongly ask for)."""
+    assert hs.World(native_runtime(tmp_path, world(version=out))).inventory_version() == want
+    assert hs.verified_live_version("0.9.99rc1") is None

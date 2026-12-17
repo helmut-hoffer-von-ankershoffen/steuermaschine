@@ -106,7 +106,8 @@ def release_candidate(version: str) -> rc.RcView:
     host = driver.this_host()
     macs = rc.this_mac(runtime().providers.store, host.name if host else "")
     requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
-    found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests)
+    found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests,
+                        lambda v: ios.mapping(ios.read_receipt(w.state_dir, v)))
     if found is None:
         return rc.RcView(tried=f"v{version}", absent=why == "not found", why=why, macs=macs)
     return rc.RcView(newest=found, macs=macs)

@@ -211,6 +211,9 @@ def test_install_loads_the_agent_and_says_when_launchd_refuses(rt, gh, tmp_path,
     doc = json.loads(done.stdout)
     assert doc["loaded"] and (tmp_path / "Library" / "LaunchAgents" / "sm.daemon.plist").exists()
     assert "installed" in "\n".join(doc["lines"])
+    import plistlib
+    env = plistlib.loads((tmp_path / "Library" / "LaunchAgents" / "sm.daemon.plist").read_bytes())["EnvironmentVariables"]
+    assert env["HOME"] == str(tmp_path) and env["PATH"].split(":")[:2] == [f"{tmp_path}/.local/bin", "/opt/homebrew/bin"]
     refused = invoke(rt, ["daemon", "install"])
     assert refused.exit_code == 1 and "Bootstrap failed" in refused.stderr
 
@@ -220,7 +223,7 @@ def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, 
 
     hosts.write_text(HOSTS.replace('roles = ["runner-ci"]', 'roles = ["runner-ci", "release-test"]'))
     followed = []
-    monkeypatch.setattr(release_ci, "follow", lambda dry_run: followed.append(socket.gethostname()) or release_ci.Follow(lines=["followed"]))
+    monkeypatch.setattr(release_ci, "follow", lambda dry_run, ios=True: followed.append((socket.gethostname(), ios)) or release_ci.Follow(lines=["followed"]))
     rt.settings.of("heinzel")["daemon_loops"] = ["train"]
     gh.on("pull --ff-only", "")
     tick = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)  # this Mac: build-b, not the driver
@@ -229,4 +232,4 @@ def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, 
     out = json.loads(invoke(rt, ["--format", "json", "daemon", "train"]).stdout)
     assert out["lines"] == [f"the release follower runs on build-b (role release-test in {hosts}); not on build-a"]
     assert json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)["loops"] == {}
-    assert followed == ["Build-B.local"]
+    assert followed == [("Build-B.local", False)]  # the release-test Mac proves live; the iOS uploads stay the driver's
