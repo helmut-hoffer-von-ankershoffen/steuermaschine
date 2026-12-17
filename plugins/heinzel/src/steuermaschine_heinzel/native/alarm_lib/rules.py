@@ -229,12 +229,15 @@ def ios_alarm(receipt: dict | None, now: float, stuck: int = 3600, confirm_minut
     step still running `stuck` seconds into its current part is an ALERT too (it died or hangs). A step started at the
     tag has three parts: build and upload (from its start), the wait for the publish (`publish_wait`, at most
     ios_publish_wait_minutes, below `stuck`) and the confirmation (from `published`, bounded by ios_wait_minutes
-    CONFIRM_MINUTES: stuck past that bound plus a margin; ios.stuck_part)."""
+    CONFIRM_MINUTES: stuck past that bound plus a margin; ios.stuck_part). A running step whose heartbeat is older than
+    ios.HEARTBEAT_STALE died: an ALERT at once."""
     if not receipt or receipt.get("clean") is True:
         return None
     version = receipt.get("version")
     if receipt.get("running"):
         started = stamp(receipt.get("at"))
+        if ios.dead(receipt, now):  # its process stopped beating: it died, whatever part it was in
+            return alarm("ALERT", f"ios:{version}:stuck", f"IOS v{version} TestFlight step died: no heartbeat since {receipt.get('heartbeat')}; sm release ios {version}")
         part, limit = ios.stuck_part(receipt, stuck, confirm_minutes)
         since = stamp(part) or started
         if started is None or since is None or now - since < limit:

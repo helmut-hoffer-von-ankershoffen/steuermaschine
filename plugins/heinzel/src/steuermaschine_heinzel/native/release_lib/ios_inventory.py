@@ -1,7 +1,10 @@
 """Read complete App Store Connect inventory and operate on a verified build UUID."""
 
 import ast
+import datetime
+import email.utils
 import json
+import math
 import os
 import re
 import time
@@ -25,6 +28,7 @@ RESOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 BUILD_UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\Z")
 GROUP_POST = re.compile(r"/v1/betaGroups/[A-Za-z0-9_-]{1,100}/relationships/builds\Z")
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+RETRY_AFTER_MAX = 24 * 3600  # a larger Retry-After is read as this; the caller cuts every wait to its own bound
 GROUP_REFUSAL = {
     "code": "ENTITY_UNPROCESSABLE",
     "title": "Builds cannot be assigned to this internal group.",
@@ -112,7 +116,25 @@ def request_failure(error: HTTPError, method: str, path: str) -> AscRequestError
             if matches:
                 payload = json.dumps({"errors": [GROUP_REFUSAL]}, separators=(",", ":"))
                 return AscRequestError(f"POST {path}: HTTP 422 {payload}")
-    return AscRequestError(f"ASC {method} request failed: HTTP {error.code}")
+    after = retry_after(error.headers.get("Retry-After") if error.headers is not None else None, time.time()) if error.code == 429 or 500 <= error.code < 600 else 0
+    return AscRequestError(f"ASC {method} request failed: HTTP {error.code}{f'; retry after {after} s' if after else ''}")
+
+
+def retry_after(value: str | None, now: float) -> int:
+    """Seconds App Store Connect asks to wait (HTTP Retry-After: delay seconds or an HTTP date), whole and rounded up,
+    at most RETRY_AFTER_MAX; 0 for none, a past date or anything unreadable."""
+    text = (value or "").strip()
+    if not text:
+        return 0
+    if text.isdigit():
+        return min(RETRY_AFTER_MAX, int(text))
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return 0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.UTC)
+    return max(0, min(RETRY_AFTER_MAX, math.ceil(when.timestamp() - now)))
 
 
 class Call(Protocol):
