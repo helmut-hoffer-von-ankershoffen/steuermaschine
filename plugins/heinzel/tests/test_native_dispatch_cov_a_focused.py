@@ -313,8 +313,30 @@ def test_cmd_rerun_allows_a_non_required_red_check_that_holds_the_pr(f, monkeypa
 
 def test_cmd_rerun_refuses_a_name_that_is_not_a_check_of_the_run(f, monkeypatch, docs_not_required):
     started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="no job named like"):
         f.cmd_rerun(args(target="987654", job="Link check"))
+    assert not started
+
+
+@pytest.mark.parametrize("name", ["review", "Claude review", "Test (macos-15)"])
+def test_cmd_rerun_refuses_the_advisory_and_macos_names_of_another_workflow(f, monkeypatch, docs_not_required, name):
+    """The advisory set is read: the review and macOS names never hold the queue, so they are not rerunnable here."""
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job(name)])
+    with pytest.raises(SystemExit, match="the queue does not hold a PR on it"):
+        f.cmd_rerun(args(target="987654", job=name))
+    assert not started
+
+
+@pytest.mark.parametrize("branch", ["main", "release/0.9.99", "validation/x-web-1-aaaa"])
+@pytest.mark.parametrize("force", [False, True])
+def test_cmd_rerun_keeps_other_workflows_required_only_off_a_pr_head(f, monkeypatch, docs_not_required, branch, force):
+    """Release/acceptance runs on main (also with --force) stay refused for a job only the queue would hold on a PR head."""
+    started = rerun_world(f, monkeypatch, run=run_row(branch=branch, path=f".github/workflows/release-tail.yml@{branch}"),
+                          jobs=[job("Acceptance shard (ubuntu)")])
+    monkeypatch.setattr(f, "ghj", lambda *a, ok=False: {"headRefName": branch, "headRefOid": HEAD} if a[0] == "pr" else [])
+    cause = "not a required check of Core's policy" if force or not f.c.protected(branch) else "main or a release candidate"
+    with pytest.raises(SystemExit, match=cause):
+        f.cmd_rerun(args(target="987654", job="Acceptance shard (ubuntu)", force=force))
     assert not started
 
 

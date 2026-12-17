@@ -428,16 +428,20 @@ def cmd_repeats(a):
 
 def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -> str | None:
     """None when a rerun of `targets` in `run` is allowed: a CI run, or a run of another workflow whose every target
-    job is a required context of Core's policy at main or a check the queue holds a PR on when red (hzlib.non_blocking:
-    any red check, required or not, so it must be rerunnable; vx90y). The merge-gate workflow is never re-run (6wws)."""
+    job is a required context of Core's policy at main or, for a run on a PR head only, a check the queue holds the PR
+    on when red (hzlib.non_blocking: any red check, required or not; vx90y). Runs on main, release/* or a throwaway
+    branch stay required-only, also with --force or the merge tier. The merge-gate workflow is never re-run (6wws)."""
     path = workflow_path(run)
     if path == core_facts.ci_path():
         return None
     policy = core_facts.at_main()
     if path == policy.judge_workflow:
         return f"refusing: run {run['id']} is the merge-gate workflow; it is never re-run here"
-    advisory = hzlib.advisory_checks(R)
-    outside = [j["name"] for j in targets if j["name"] not in policy.required_contexts and hzlib.non_blocking(j["name"], advisory)]
+    branch = str(run.get("head_branch") or "")
+    pr_head = bool(branch) and not c.protected(branch) and not branch.startswith(c.THROWAWAY_PREFIXES)
+    advisory = hzlib.advisory_checks(R)  # the queue holds a PR only on a PR head: main, release/* and throwaway runs get required-only
+    outside = [j["name"] for j in targets if j["name"] not in policy.required_contexts
+               and not (pr_head and not hzlib.non_blocking(j["name"], advisory))]
     if outside:
         return (f"refusing: run {run['id']} ({path}): {', '.join(outside)[:120]} is not a required check of Core's policy "
                 "and the queue does not hold a PR on it")
