@@ -8,6 +8,12 @@ A run qualifies when EVERY job of its latest attempt that did not pass, the aggr
   acquired: GitHub keeps such a job queued for hours (the macOS arm64 shortage, 2026-12-09);
 - for a queued PR's run only: its tool download failed in setup, so no test ran, or it only repeats such a job
   (setup_failure.py). Main and release PRs keep their first attempt.
+- on main only (both repositories; also while a release candidate holds main, bead iu93k): a job whose self-hosted runner
+  lost communication with GitHub (runner_lost.py: no failed step, a self-hosted runner, and GitHub's annotation; never
+  a missing log alone). Such a run is rerun ONCE: only its attempt 1 and only when nothing was rerun for it before; a
+  second loss is never rerun. A run red only by lost runners is rerun although a release is active (the release waits
+  on exactly that run); a lost runner beside a never-acquired job keeps the release guard. The queue log, the note and
+  the audit line name each runner and the time.
 At most LIMIT reruns per run id; each is recorded in the queue state BEFORE the request is sent, so an attempt is never
 asked for twice, whatever the outcome, and written to the audit log overrides.jsonl (gate `infra-rerun`). Anything else,
 or anything unreadable, changes nothing. A release/* branch (the candidate's first-attempt rule) and main during a
@@ -29,7 +35,7 @@ from datetime import datetime
 from typing import Any
 
 from ..release_lib import candidate_capacity
-from . import core_facts, edge, hzlib, main_lanes, overrides, setup_failure
+from . import core_facts, edge, hzlib, main_lanes, overrides, runner_lost, setup_failure
 
 LIMIT = 2
 SETTLE_SECONDS = 600  # GitHub may still show the old failed checks this long after a request
@@ -100,14 +106,21 @@ def _log(job: dict[str, Any], repo: str = hzlib.CORE) -> str:
     return log if code == 0 else ""
 
 
-def _infra(job: dict[str, Any], setup: bool, repo: str = hzlib.CORE, stale: tuple[str, ...] = ()) -> str:
+def _api(path: str) -> Any:
+    return hzlib.ghj("api", path, default=None)
+
+
+def _infra(job: dict[str, Any], setup: bool, repo: str = hzlib.CORE, stale: tuple[str, ...] = (), lost: bool = False) -> str:
     """Why JOB, which did not pass, says nothing about the code: "never acquired", "queued past the limit" (a job this
-    module cancelled, STALE, that never ran a step), "download failed in setup" (Core, only with SETUP), "derived" (the
-    coverage floor repeating its Coverage job), or "" for anything else or unreadable."""
+    module cancelled, STALE, that never ran a step), "runner-lost (runner R lost at T)" (only with LOST: main),
+    "download failed in setup" (Core, only with SETUP), "derived" (the coverage floor repeating its Coverage job), or ""
+    for anything else or unreadable."""
     if job.get("name") in stale and job.get("conclusion") == "cancelled" and job.get("steps") == []:
         return "queued past the limit"
     if _not_acquired(job, repo):
         return "never acquired"
+    if lost and (evidence := runner_lost.job_lost(job, repo, _api)):
+        return f"{runner_lost.CAUSE} ({evidence})"
     if repo != hzlib.CORE or not setup or job.get("conclusion") != "failure" or str(job.get("name")).startswith(FOCUSED):
         return ""
     log = _log(job)
@@ -144,7 +157,7 @@ def _aggregates(repo: str, jobs: list[dict[str, Any]], infra: dict[str, str]) ->
     return {str(job["name"]) for job in jobs if job.get("name") in required and ended and _stamp(job.get("started_at")) >= ended}
 
 
-def infra_jobs(q: Any, run_id: int, attempt: int, sha: str, setup: bool, repo: str = hzlib.CORE) -> dict[str, str]:
+def infra_jobs(q: Any, run_id: int, attempt: int, sha: str, setup: bool, repo: str = hzlib.CORE, lost: bool = False) -> dict[str, str]:
     """{name: why} of the jobs that did not pass, when EVERY one of them is infrastructure; {} otherwise."""
     jobs = _jobs(q, repo, run_id, attempt)
     if not jobs or any(job.get("status") != "completed" or job.get("head_sha") != sha for job in jobs):
@@ -156,7 +169,7 @@ def infra_jobs(q: Any, run_id: int, attempt: int, sha: str, setup: bool, repo: s
     for job in jobs:
         if job["name"] == aggregate or job.get("conclusion") in PASSED:
             continue
-        why = _infra(job, setup, repo, stale)
+        why = _infra(job, setup, repo, stale, lost)
         if not why and repo != hzlib.CORE:
             later.append(job)  # perhaps the aggregate: judged once the infrastructure jobs are known
             continue
@@ -182,9 +195,23 @@ def _record(q: Any, line: str, repo: str, run_id: int, sha: str, attempt: int) -
         q.log(f"infra-rerun audit log not written: {error!r}")
 
 
+def is_lost(why: str) -> bool:
+    return why.startswith(runner_lost.CAUSE)
+
+
+def lost_refusal(jobs: dict[str, str], attempt: int, attempts: list[int], guard: Callable[[], str]) -> str:
+    """Why a run whose failed jobs JOBS include a lost runner is not rerun now, or '' (module doc: once per run)."""
+    if attempt != runner_lost.ONCE or attempts:
+        return f"{runner_lost.CAUSE} again at attempt {attempt}: never rerun a second time"
+    if not all(is_lost(why) for why in jobs.values()):
+        return guard()  # a lost runner beside another infrastructure cause keeps the release guard
+    return ""
+
+
 def request(q: Any, run_id: int, sha: str, what: str, guard: Callable[[], str] = lambda: "", setup: bool = False,
-            repo: str = hzlib.CORE) -> bool:
-    """Send one rerun of RUN_ID when it qualifies. True while a rerun of this run is sent and its result is not in."""
+            repo: str = hzlib.CORE, lost: bool = False) -> bool:
+    """Send one rerun of RUN_ID when it qualifies. True while a rerun of this run is sent and its result is not in.
+    LOST: a job whose self-hosted runner was lost qualifies too (main only), once per run."""
     records = q.load().get(STATE, {})
     record = records.get(str(run_id), {"attempts": [], "at": 0})
     attempts = record.get("attempts") or []
@@ -199,11 +226,17 @@ def request(q: Any, run_id: int, sha: str, what: str, guard: Callable[[], str] =
         return recent
     if len(attempts) >= LIMIT or run.get("conclusion") not in RED:
         return False
-    jobs = infra_jobs(q, run_id, attempt, sha, setup, repo)
-    if not jobs or guard():
+    jobs = infra_jobs(q, run_id, attempt, sha, setup, repo, lost)
+    if not jobs:
         return False
+    if any(is_lost(why) for why in jobs.values()):
+        if lost_refusal(jobs, attempt, attempts, guard):
+            return False
+    elif guard():
+        return False
+    evidence = {name: why for name, why in jobs.items() if is_lost(why)}
     q.update(**{STATE: {**records, str(run_id): {**record, "attempts": [*attempts, attempt], "sha": sha, "at": int(time.time()),
-                                                  "repo": repo, "what": what}}})
+                                                  "repo": repo, "what": what, **({"runner_lost": evidence} if evidence else {})}}})
     code, _ = hzlib.gh("run", "rerun", str(run_id), "--failed", "-R", repo)
     outcome = "requested" if code == 0 else f"request outcome uncertain (exit {code}), not sent again"
     reasons = "; ".join(f"{why}: {', '.join(name for name, other in jobs.items() if other == why)}" for why in dict.fromkeys(jobs.values()))
@@ -270,7 +303,8 @@ def main_runs(q: Any, repo: str = hzlib.CORE) -> None:
             continue
         newest = stream[0]
         if (newest["status"] == "completed" and newest["conclusion"] in RED) or newest["status"] != "completed":
-            request(q, newest["databaseId"], newest["headSha"], "main", q.release_active if repo == hzlib.CORE else (lambda: ""), repo=repo)
+            request(q, newest["databaseId"], newest["headSha"], "main", q.release_active if repo == hzlib.CORE else (lambda: ""), repo=repo,
+                    lost=True)
 
 
 def _pr_runs(repo: str, head: str) -> list[dict[str, Any]] | None:

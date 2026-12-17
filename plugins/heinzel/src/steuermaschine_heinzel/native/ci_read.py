@@ -33,6 +33,7 @@ from .go_lib import probes
 from .queue_lib import (
     core_facts,
     known_failures,  # the registry reader of the queue slice: one copy
+    runner_lost,
 )
 from .why import PullRequestWhy, explain
 
@@ -52,6 +53,8 @@ TRAPS = {
     "known": "KNOWN is a reviewed registry entry with a deadline, not a licence: one rerun of that job, no code change, no builder message.",
     "test": "Read every failure before the head changes; a rerun of a TEST failure hides it. No flakiness is accepted.",
     "unknown": "An UNKNOWN cause is never rerun: read the log first.",
+    "runner_lost": "runner-lost is read from GitHub's annotation on a self-hosted runner, never from a missing log: main and a release "
+                   "candidate get ONE automatic rerun per run (sm queue why); a second loss is never rerun: the runner host needs a look.",
     "merge_rerun": "Merge tier (Core ADR 0149): a rerun of a red PR or main run is a valid repair, and a pass after it is filed as a "
                    "flaky bead (sm ci flake-ledger). Read the log when it fails again; release/* keeps the first-attempt rule.",
     "blocked": "BLOCKED with every check green: merge-gate and coverage-floor are attached by SHA to another check suite. "
@@ -74,7 +77,7 @@ class CiSettings(BaseModel):
 class FailedJob(Model):
     name: str
     steps: list[str] = []  # the failed steps
-    cause: str  # DOWNLOAD | BROWSER_SETUP_TIMEOUT | TEST | UNKNOWN | AGGREGATE (repeats the failures of the other jobs)
+    cause: str  # DOWNLOAD | BROWSER_SETUP_TIMEOUT | TEST | UNKNOWN | runner-lost | AGGREGATE (repeats the failures of the other jobs)
     source: str = ""  # the tool or subsystem, when identified
     known: str = ""  # the bead of a known-failure registry entry that matches the job
 
@@ -165,7 +168,7 @@ class FailLog(Model):
         out: list[str] = []
         for run in self.runs:
             out += [f"## run {run.run}: {', '.join(sorted(set(run.checks)))[:150] or run.workflow}  ({run.log_bytes} bytes of failed steps; all of it: sm ci faillog {run.run} --raw)"]
-            out += [f"UNKNOWN  {run.unknown}"] if run.unknown else run.log
+            out += [*[line for line in run.log if line.startswith(runner_lost.CAUSE.upper())], f"UNKNOWN  {run.unknown}"] if run.unknown else run.log
         out += [f"UNKNOWN  {u}" for u in self.unknown]
         return out + ([f"verify with: {self.next}   (hosted-only failure; do not push-and-wait for full CI)"] if self.next else [])
 
@@ -203,6 +206,7 @@ def read_run(w: probes.World, run: int | str, checks: list[str] | None = None, k
         return base.model_copy(update={"verdict": f"run {run}: {text}"})
     text, why = failed_log(w, run)
     classes = cause.classify_jobs(jobs, cause.split_log(text))
+    classes.update(lost_classes(w, failed, classes))
     line, rerun = cause.verdict(classes, run)
     tests = list(dict.fromkeys(logs.failing_tests(text)))
     rows = [FailedJob(name=j["name"], steps=[s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"], cause=classes[j["name"]][0],
@@ -211,6 +215,39 @@ def read_run(w: probes.World, run: int | str, checks: list[str] | None = None, k
     bead = known_failures.known_bead(tests, known) if tests else known_failures.signature_bead(text, signatures)
     return base.model_copy(update={"verdict": line, "rerun_is_next": rerun, "jobs": rows, "tests": tests, "known": bead or "", "hint": cause.hosted_only_hint(text),
                                    "log": logs.condense(logs.clean(text), k, tail) if text else [], "log_bytes": len(text.encode()), "unknown": why})
+
+
+def api_reader(w: probes.World) -> runner_lost.Api:
+    """One REST read of a full path for the runner-lost classifier; None when it fails."""
+    def read(path: str) -> Any:
+        data, why = w.gh.try_json(["api", path], timeout=30)
+        return None if why else data
+    return read
+
+
+def lost_classes(w: probes.World, failed: list[dict[str, Any]], classes: dict[str, tuple[str, str | None]]) -> dict[str, tuple[str, str | None]]:
+    """{job: (runner-lost, 'runner R lost at T')} for the failed jobs classed UNKNOWN whose REST job and check-run
+    annotations prove a lost self-hosted runner (runner_lost.py); a job that cannot be read stays UNKNOWN."""
+    read = api_reader(w)
+    found: dict[str, tuple[str, str | None]] = {}
+    for job in failed:
+        name, number = job.get("name"), job.get("databaseId")
+        if classes.get(str(name), ("",))[0] != "UNKNOWN" or type(number) is not int:
+            continue
+        rest = read(f"repos/{w.repo}/actions/jobs/{number}")
+        if isinstance(rest, dict) and rest.get("id") == number and (evidence := runner_lost.job_lost(rest, w.repo, read)):
+            found[str(name)] = (runner_lost.CAUSE, evidence)
+    return found
+
+
+def lost_lines(w: probes.World, run: int | str) -> list[str]:
+    """`sm ci faillog`: one line per failed job of RUN that lost its self-hosted runner (it has no log to condense)."""
+    info, why = w.gh.try_json(["run", "view", str(run), "-R", w.repo, "--json", "jobs"], timeout=30)
+    if why or not isinstance(info, dict):
+        return []
+    failed = [j for j in info.get("jobs") or [] if isinstance(j, dict) and j.get("conclusion") == "failure"]
+    found = lost_classes(w, failed, {str(j.get("name")): ("UNKNOWN", None) for j in failed})
+    return [f"{runner_lost.CAUSE.upper()}  {name}: {evidence} (GitHub: {runner_lost.MESSAGE})" for name, (_, evidence) in found.items()]
 
 
 def rollup_of(w: probes.World, number: int) -> tuple[list[dict[str, Any]], str]:
@@ -239,6 +276,10 @@ def decide(target: int, kind: str, runs: list[RunFailure], gates: list[str], pen
         hint = next((r.hint for r in runs if r.hint), "")
         if hint:
             return f"{label}: {hint.split(':')[0]} -> {names}", f"sm ci faillog {first_run.run}", TRAPS["test"]
+        if all(j.cause == runner_lost.CAUSE for _, j in jobs):
+            return (f"{label}: every failed job lost its self-hosted runner ({runner_lost.CAUSE}) -> {names}",
+                    f"sm queue why   (main or a release candidate: rerun once by itself; by hand: sm ci one rerun {target} --wait)",
+                    TRAPS["runner_lost"])
         if "UNKNOWN" in kinds:
             return f"{label}: {len(jobs)} failed job(s), cause not identified for at least one -> {names}", f"sm ci faillog {first_run.run}", TRAPS["unknown"]
         if rerun_repairs:
@@ -322,7 +363,8 @@ TARGET = typer.Argument(..., metavar="PR|RUN", help="A pull request number of th
     "sm ci why 795            (a run: sm ci why 43301234567)",
     "the command on the NEXT line, after reading the TRAP line.",
     "Each failed job is classed DOWNLOAD (a pinned tool fetch failed), BROWSER_SETUP_TIMEOUT (the browser dependency\n"
-    "install timed out), TEST or UNKNOWN. `[KNOWN bead]` marks a job or test in the reviewed registry of known failures.\n"
+    "install timed out), TEST, runner-lost (no failed step, a self-hosted runner, and GitHub's lost-communication\n"
+    "annotation; the runner and the time are named) or UNKNOWN. `[KNOWN bead]` marks a job or test in the reviewed registry of known failures.\n"
     "The aggregate job of the run repeats its real failures. The merge-gate workflow's checks are judged by their\n"
     "own check suite, not by a job of the CI run: they are listed on GATE lines and have no log; a red one is traced to the\n"
     "head's Merge gate run (sm ci merge-gate rejudge PR re-runs it after a reviewed Sonar closure). A cancelled job is a deferral or a superseded\n"
@@ -370,6 +412,7 @@ def ci_faillog(target: int | None = typer.Argument(None, metavar="PR|RUN", help=
     for run, names in by_run.items():
         text, why = failed_log(w, run)
         log = logs.condense(logs.clean(text), k, tail) if not why else []
+        log = [*lost_lines(w, run), *log]
         runs.append(RunFailure(run=int(run), checks=names, log=log, log_bytes=len(text.encode()), unknown=why))
     job = faillog.rerun_job([n for names in by_run.values() for n in names])
     hint = "" if no_hint else f"sm ci one rerun {target}" + (f' --job "{job}"' if job else "") + " --wait"

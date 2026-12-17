@@ -39,7 +39,7 @@ from steuermaschine.defaults import SystemClock
 from steuermaschine.github import Gh, GitHub
 from steuermaschine.protocols import Busy
 
-from ..queue_lib import core_facts
+from ..queue_lib import core_facts, runner_lost
 from . import rules as c
 
 LOCK = "heinzel.dispatch.admission"
@@ -441,6 +441,26 @@ def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -
     return None
 
 
+def lost_read(path):
+    """One REST read for the runner-lost classifier; None when it fails (no evidence)."""
+    try:
+        return ghj("api", path)
+    except SystemExit:
+        return None
+
+
+def runner_lost_only(run, job=None):
+    """RUN (finished, attempt 1) failed only by jobs whose self-hosted runner was lost (runner_lost.py), and JOB, when
+    named, is one of them: such a main run is rerun without --force, once (bead iu93k). Anything unreadable: False."""
+    if run.get("status") != "completed" or run.get("run_attempt") != runner_lost.ONCE:
+        return False
+    jobs = runner_lost.attempt_jobs(R, run["id"], runner_lost.ONCE, lost_read)
+    found = runner_lost.run_lost(jobs or [], R, lost_read, core_facts.aggregate())
+    if found:
+        out(f"run {run['id']}: {runner_lost.summary(found)}")
+    return bool(found) and (job is None or job in found)
+
+
 def cmd_rerun(a):
     n = int(a.target)
     workflow = getattr(a, "workflow", None) or "CI"
@@ -460,7 +480,9 @@ def cmd_rerun(a):
         if run["head_branch"] != branch or run.get("head_sha") != pr["headRefOid"]:
             raise SystemExit(f"refusing: run {rid} does not match the PR branch and head")
     # Merge tier (Core ADR 0149): a rerun of a red main run is a valid repair; release/* keeps the first-attempt rule.
-    if why := c.branch_refusal(branch, a.force or (branch == "main" and getattr(a, "merge_tier", lambda: False)())):
+    # A main run red only by lost self-hosted runners is rerun once without --force (bead iu93k).
+    if why := c.branch_refusal(branch, a.force or (branch == "main" and (getattr(a, "merge_tier", lambda: False)()
+                                                                         or runner_lost_only(run, a.job)))):
         raise SystemExit(why)
     if run.get("status") != "completed":
         raise SystemExit(f"run {rid} is still {run.get('status')}: GitHub re-runs jobs only of a finished run (sm ci one watch {rid})")

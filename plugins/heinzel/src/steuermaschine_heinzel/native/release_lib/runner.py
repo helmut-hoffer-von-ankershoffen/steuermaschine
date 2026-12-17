@@ -89,6 +89,7 @@ from ..queue_lib import (
     overrides,
     release_candidate,
     release_flow,
+    runner_lost,
 )
 from . import acceptance_capacity as release_acceptance_capacity
 from . import (
@@ -1588,6 +1589,31 @@ def require_fresh_prices() -> None:
         raise Stop(f"Core's AI price review window ended {until:%Y-%m-%d %H:%M} UTC: refresh {PRICE_SOURCE} on main first")
 
 
+def runner_lost_text(run_id: int) -> str:
+    """For a red main run of the tip: when every failed job of its latest attempt lost its self-hosted runner
+    (runner_lost.py), the cause with each runner and time, and what happened: at attempt 1 the failed jobs are rerun ONCE
+    now (no --force, bead iu93k); a later attempt is never rerun. '' when that is not proven (the ordinary STOPPED)."""
+    def read(path: str) -> Any:
+        return hzlib.ghj("api", path, default=None)
+
+    run = read(f"repos/{CORE}/actions/runs/{run_id}")
+    if not isinstance(run, dict) or run.get("id") != run_id or run.get("status") != "completed" or type(run.get("run_attempt")) is not int:
+        return ""
+    attempt = run["run_attempt"]
+    found = runner_lost.run_lost(runner_lost.attempt_jobs(CORE, run_id, attempt, read) or [], CORE, read, core_facts.aggregate())
+    if not found:
+        return ""
+    cause = runner_lost.summary(found)
+    if attempt != runner_lost.ONCE:
+        return (f"{cause}; lost again at attempt {attempt}: never rerun a second time. Check the runner host (sm self runners), "
+                "then rerun by hand (sm ci one rerun RUN --force)")
+    code, _ = hzlib.gh("api", "--method", "POST", f"repos/{CORE}/actions/runs/{run_id}/rerun-failed-jobs")
+    done = (f"the rerun of its failed jobs was started (attempt {attempt + 1}, once per run)" if code == 0
+            else f"the rerun request failed (exit {code}); the queue reruns it once (sm queue why)")
+    hzlib.note(f"sm release: main run {run_id} {cause}; {done}")
+    return f"{cause}; {done}. Run the same command again once it is green"
+
+
 def main_tip_green() -> bool:
     tip = hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
     # The dispatched macOS lane (main_lanes) is no proof for main's push run: judge the push runs, refuse a red lane at the tip.
@@ -1597,11 +1623,13 @@ def main_tip_green() -> bool:
         return False
     red_lane = next((r for r in lanes if r["headSha"] == tip and r["status"] == "completed" and r["conclusion"] != "success"), None)
     if red_lane and not (red_lane["conclusion"] == "failure" and hzlib.only_never_started_macos_jobs_failed(CORE, red_lane["databaseId"])):
-        raise Stop(f"main tip {tip[:8]} macOS lane is {red_lane['conclusion']} (run {red_lane['databaseId']}); fix main first")
+        lost = runner_lost_text(red_lane["databaseId"]) if red_lane["conclusion"] == "failure" else ""
+        raise Stop(f"main tip {tip[:8]} macOS lane is {red_lane['conclusion']} (run {red_lane['databaseId']}); "
+                   + (lost or "fix main first"))
     if latest and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "failure":
         if hzlib.only_never_started_macos_jobs_failed(CORE, latest[0]["databaseId"]):
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
-        raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); fix main first")
+        raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); " + (runner_lost_text(latest[0]["databaseId"]) or "fix main first"))
     return bool(latest) and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success"
 
 
@@ -1661,7 +1689,8 @@ def main_candidate_gate(version: str) -> bool:
             else:
                 hzlib.say(f"main gate (train path): exact candidate verified (run {evidence['run_id']})")
                 return True
-        raise Stop(f"main gate (train path) refused: {gate['why']}")
+        lost = runner_lost_text(gate["run"]) if type(gate.get("run")) is int else ""
+        raise Stop(f"main gate (train path) refused: {gate['why']}" + (f"; {lost}" if lost else ""))
     memo.write_text(json.dumps({"version": version, "kind": gate["kind"], "why": gate["why"], "run": gate["run"], "at": now_iso()}))
     hzlib.say(f"main gate (train path, candidate is the gate): {gate['why']}")
     return True
