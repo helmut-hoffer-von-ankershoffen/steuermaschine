@@ -7,13 +7,18 @@ it UNKNOWN, nothing reran it, and a release stood still for 5 hours.
 A job is runner-lost only when ALL of this is read, never from a missing log alone (fails closed):
 - it completed with conclusion `failure` and none of its steps failed (the step that ran was cancelled);
 - it ran on a self-hosted runner (`self-hosted` among its labels, a runner name): a hosted runner is GitHub's own;
-- its check-run annotations, bound to the same job id, are readable, and every one at level `failure` is GitHub's
-  lost-communication message (at least one).
+- its check-run annotations, bound to the same job id, are readable and fewer than 100, and every one at level
+  `failure` is exactly the row GitHub writes for it (at least one): the whole lost-communication text, path `.github`,
+  line 1, no title. The API cannot show who wrote a row; a workflow that prints the same row reaches this state only by
+  really killing its runner (no failed step, no other failure row), which writes the real row anyway.
 The evidence names the runner and the time the job ended. `run_lost` holds a run's failed jobs: every job that did not
 pass, the aggregate aside, must be runner-lost, else nothing is (a real failure beside a lost runner is never rerun).
 
-The once-per-run bound is shared by its two users (the queue's infra rerun, unacquired.py, and the release driver's main
-gate): a rerun is sent only for attempt 1 of a run; a second loss on the rerun is reported, never rerun.
+The once-per-run bound is shared by its users (the queue's infra rerun, unacquired.py; the release driver's main gates;
+`sm ci one rerun` on main): a rerun is sent only for attempt 1 of a run; a second loss on the rerun is reported, never
+rerun. Only main runs are rerun this way, also while a release candidate holds main; a release/* run keeps its own
+first-attempt rule. "Once" is sm's bound only: Core's own `.github/workflows/release-rerun.yml` (ADR 0172) may rerun a
+stray failure of at most two main jobs once more, while attempts < 3, so a main run can reach attempt 3, never more.
 """
 
 from __future__ import annotations
@@ -23,6 +28,8 @@ from typing import Any
 
 CAUSE = "runner-lost"
 MESSAGE = "The self-hosted runner lost communication with the server."
+TEXT = (f"{MESSAGE} Verify the machine is running and has a healthy network connection. Anything in your workflow that "
+        "terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.")
 PASSED = ("success", "skipped", "neutral")
 ONCE = 1  # the only run attempt whose runner-lost jobs are rerun
 
@@ -42,10 +49,15 @@ def lost(job: dict[str, Any], annotations: list[dict[str, Any]] | None) -> str:
     """'runner NAME lost at TIME' when JOB is runner-lost by these ANNOTATIONS; '' otherwise or when they are None."""
     if annotations is None or not shape(job):
         return ""
-    failures = [row.get("message") for row in annotations if isinstance(row, dict) and row.get("annotation_level") == "failure"]
-    if not failures or not all(isinstance(message, str) and message.startswith(MESSAGE) for message in failures):
+    failures = [row for row in annotations if isinstance(row, dict) and row.get("annotation_level") == "failure"]
+    if not failures or not all(github_row(row) for row in failures):
         return ""
     return f"runner {job['runner_name']} lost at {job.get('completed_at') or 'an unknown time'}"
+
+
+def github_row(row: dict[str, Any]) -> bool:
+    """ROW is the annotation GitHub writes for a lost runner, field for field."""
+    return row.get("message") == TEXT and row.get("path") == ".github" and row.get("start_line") == 1 and not row.get("title")
 
 
 def read_annotations(job: dict[str, Any], repo: str, api: Api) -> list[dict[str, Any]] | None:

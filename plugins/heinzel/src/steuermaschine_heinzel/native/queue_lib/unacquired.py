@@ -11,9 +11,10 @@ A run qualifies when EVERY job of its latest attempt that did not pass, the aggr
 - on main only (both repositories; also while a release candidate holds main, bead iu93k): a job whose self-hosted runner
   lost communication with GitHub (runner_lost.py: no failed step, a self-hosted runner, and GitHub's annotation; never
   a missing log alone). Such a run is rerun ONCE: only its attempt 1 and only when nothing was rerun for it before; a
-  second loss is never rerun. A run red only by lost runners is rerun although a release is active (the release waits
-  on exactly that run); a lost runner beside a never-acquired job keeps the release guard. The queue log, the note and
-  the audit line name each runner and the time.
+  second loss is never rerun (logged and remembered once). Only main's own runs count (a push or dispatch on main of
+  the repository, never a fork's branch named main). A run red only by lost runners is rerun although a release is
+  active (the release waits on exactly that run); a lost runner beside a never-acquired job keeps the release guard.
+  The queue log, the note, the audit line and `sm queue why` name each runner and the time.
 At most LIMIT reruns per run id; each is recorded in the queue state BEFORE the request is sent, so an attempt is never
 asked for twice, whatever the outcome, and written to the audit log overrides.jsonl (gate `infra-rerun`). Anything else,
 or anything unreadable, changes nothing. A release/* branch (the candidate's first-attempt rule) and main during a
@@ -199,13 +200,29 @@ def is_lost(why: str) -> bool:
     return why.startswith(runner_lost.CAUSE)
 
 
-def lost_refusal(jobs: dict[str, str], attempt: int, attempts: list[int], guard: Callable[[], str]) -> str:
-    """Why a run whose failed jobs JOBS include a lost runner is not rerun now, or '' (module doc: once per run)."""
-    if attempt != runner_lost.ONCE or attempts:
-        return f"{runner_lost.CAUSE} again at attempt {attempt}: never rerun a second time"
-    if not all(is_lost(why) for why in jobs.values()):
-        return guard()  # a lost runner beside another infrastructure cause keeps the release guard
-    return ""
+def lost_again(attempt: int, attempts: list[int]) -> bool:
+    """A lost runner at this ATTEMPT is never rerun: it is not attempt 1, or this run was rerun before (once per run)."""
+    return attempt != runner_lost.ONCE or bool(attempts)
+
+
+def main_origin(run: dict[str, Any], repo: str) -> bool:
+    """RUN is main's own: a push or dispatch on main of REPO itself, never a fork's branch that is named main."""
+    head = run.get("head_repository")
+    return (run.get("event") in ("push", "workflow_dispatch") and run.get("head_branch") == "main"
+            and isinstance(head, dict) and head.get("full_name") == repo)
+
+
+def refuse_lost(q: Any, records: dict[str, Any], record: dict[str, Any], run_id: int, attempt: int, jobs: dict[str, str],
+                repo: str, sha: str, what: str) -> None:
+    """Remember, once, that ATTEMPT of RUN_ID lost its runners again and is not rerun: logged and audited; later ticks stop
+    before reading its jobs."""
+    evidence = {name: why for name, why in jobs.items() if is_lost(why)}
+    q.update(**{STATE: {**records, str(run_id): {**record, "sha": sha, "repo": repo, "what": what,
+                                                  "lost_refused": {"attempt": attempt, "at": int(time.time()), "jobs": evidence}}}})
+    where = "" if repo == hzlib.CORE else f"{repo.split('/')[-1]} "
+    reasons = "; ".join(f"{name} ({why})" for name, why in evidence.items())
+    _record(q, f"infra-rerun refused: {where}{what} run {run_id} at {sha[:8]}, {runner_lost.CAUSE} again at attempt {attempt}: "
+               f"{reasons}; never rerun a second time: check the runner host (sm self runners)", repo, run_id, sha, attempt)
 
 
 def request(q: Any, run_id: int, sha: str, what: str, guard: Callable[[], str] = lambda: "", setup: bool = False,
@@ -226,12 +243,17 @@ def request(q: Any, run_id: int, sha: str, what: str, guard: Callable[[], str] =
         return recent
     if len(attempts) >= LIMIT or run.get("conclusion") not in RED:
         return False
-    jobs = infra_jobs(q, run_id, attempt, sha, setup, repo, lost)
+    if (record.get("lost_refused") or {}).get("attempt") == attempt:
+        return False  # refused once already: this attempt's jobs are final
+    jobs = infra_jobs(q, run_id, attempt, sha, setup, repo, lost and main_origin(run, repo))
     if not jobs:
         return False
     if any(is_lost(why) for why in jobs.values()):
-        if lost_refusal(jobs, attempt, attempts, guard):
+        if lost_again(attempt, attempts):
+            refuse_lost(q, records, record, run_id, attempt, jobs, repo, sha, what)
             return False
+        if not all(is_lost(why) for why in jobs.values()) and guard():
+            return False  # a lost runner beside another infrastructure cause keeps the release guard
     elif guard():
         return False
     evidence = {name: why for name, why in jobs.items() if is_lost(why)}
@@ -278,13 +300,17 @@ def why_lines(q: Any, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     lines = []
     for run_id, record in sorted((q.load().get(STATE) or {}).items()):
-        stale, at = record.get("stale") or {}, max(int(record.get("at") or 0), int((record.get("stale") or {}).get("at") or 0))
+        refused = record.get("lost_refused") or {}
+        stale, at = record.get("stale") or {}, max(int(record.get("at") or 0), int((record.get("stale") or {}).get("at") or 0),
+                                                     int(refused.get("at") or 0))
         if now - at > SHOWN_SECONDS:
             continue
         repo = str(record.get("repo") or hzlib.CORE)
         where = f"{'' if repo == hzlib.CORE else repo.split('/')[-1] + ' '}{record.get('what') or 'run'}"
         done = [f"cancelled after a queue wait ({', '.join(stale.get('jobs') or [])})"] if stale else []
         done += [f"reran attempt {a}" for a in record.get("attempts") or []]
+        done += [f"{why}: {name}" for name, why in (record.get("runner_lost") or {}).items()]
+        done += [f"{runner_lost.CAUSE} again at attempt {refused.get('attempt')}, not rerun: " + ", ".join(refused.get("jobs") or {})] if refused else []
         lines.append(f"infra-rerun: {where} run {run_id} at {str(record.get('sha') or '')[:8]}: {'; '.join(done) or 'nothing sent'} "
                      f"({int((now - at) / 60)} min ago; automatic, at most {LIMIT} reruns per run: no rerun by hand)")
     return lines

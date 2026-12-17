@@ -53,8 +53,9 @@ TRAPS = {
     "known": "KNOWN is a reviewed registry entry with a deadline, not a licence: one rerun of that job, no code change, no builder message.",
     "test": "Read every failure before the head changes; a rerun of a TEST failure hides it. No flakiness is accepted.",
     "unknown": "An UNKNOWN cause is never rerun: read the log first.",
-    "runner_lost": "runner-lost is read from GitHub's annotation on a self-hosted runner, never from a missing log: main and a release "
-                   "candidate get ONE automatic rerun per run (sm queue why); a second loss is never rerun: the runner host needs a look.",
+    "runner_lost": "runner-lost is read from GitHub's annotation on a self-hosted runner, never from a missing log: a main run (also "
+                   "while a release candidate holds main) gets ONE automatic rerun (sm queue why); a release/* or PR run gets none; "
+                   "a second loss is never rerun: the runner host needs a look.",
     "merge_rerun": "Merge tier (Core ADR 0149): a rerun of a red PR or main run is a valid repair, and a pass after it is filed as a "
                    "flaky bead (sm ci flake-ledger). Read the log when it fails again; release/* keeps the first-attempt rule.",
     "blocked": "BLOCKED with every check green: merge-gate and coverage-floor are attached by SHA to another check suite. "
@@ -278,7 +279,7 @@ def decide(target: int, kind: str, runs: list[RunFailure], gates: list[str], pen
             return f"{label}: {hint.split(':')[0]} -> {names}", f"sm ci faillog {first_run.run}", TRAPS["test"]
         if all(j.cause == runner_lost.CAUSE for _, j in jobs):
             return (f"{label}: every failed job lost its self-hosted runner ({runner_lost.CAUSE}) -> {names}",
-                    f"sm queue why   (main or a release candidate: rerun once by itself; by hand: sm ci one rerun {target} --wait)",
+                    f"sm queue why   (a main run is rerun once by itself; by hand on main: sm ci one rerun {target} --wait)",
                     TRAPS["runner_lost"])
         if "UNKNOWN" in kinds:
             return f"{label}: {len(jobs)} failed job(s), cause not identified for at least one -> {names}", f"sm ci faillog {first_run.run}", TRAPS["unknown"]

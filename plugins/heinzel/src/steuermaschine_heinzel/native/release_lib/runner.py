@@ -1610,7 +1610,12 @@ def runner_lost_text(run_id: int) -> str:
     code, _ = hzlib.gh("api", "--method", "POST", f"repos/{CORE}/actions/runs/{run_id}/rerun-failed-jobs")
     done = (f"the rerun of its failed jobs was started (attempt {attempt + 1}, once per run)" if code == 0
             else f"the rerun request failed (exit {code}); the queue reruns it once (sm queue why)")
-    hzlib.note(f"sm release: main run {run_id} {cause}; {done}")
+    line = f"sm release: main run {run_id} {cause}; {done}"
+    hzlib.note(line)
+    try:  # beside the queue's own infra reruns; the queue state is the queue's (GitHub's attempt number is the shared bound)
+        overrides.audit(overrides.entry("sm release", "infra-rerun", line, repo=CORE, run=run_id, head=run.get("head_sha"), attempt=attempt))
+    except OSError as error:
+        hzlib.say(f"infra-rerun audit log not written: {error!r}")
     return f"{cause}; {done}. Run the same command again once it is green"
 
 
