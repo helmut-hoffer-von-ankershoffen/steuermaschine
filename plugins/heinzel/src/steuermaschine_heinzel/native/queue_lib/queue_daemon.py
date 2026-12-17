@@ -1014,7 +1014,7 @@ def known_registry() -> list:
     return hz_digest.load_known(str(edge.setting("queue_known_failures_file") or KNOWN_FILE))
 
 
-FAILED_TEST = re.compile(r"^(?:\S+Z )?FAILED (tests/\S+?)(?: - |$)", re.MULTILINE)
+FAILED_TEST = re.compile(r"^(?:\S+Z )?[ \t]*FAILED (tests/\S+?)(?: - |$)", re.MULTILINE)
 
 
 def failed_tests(job: dict) -> list[str]:

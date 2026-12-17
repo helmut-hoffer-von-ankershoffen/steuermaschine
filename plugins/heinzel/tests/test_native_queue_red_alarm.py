@@ -98,3 +98,40 @@ def test_an_unreadable_log_is_read_again_and_a_rerun_under_way_is_silent(hub, mo
     hub.logs[1] = "FAILED tests/b_test.py::test_b\n"
     red_alarm.tick(hub.q())
     assert "unit [tests/b_test.py::test_b]" in hub.alarms["queue-red:5"]
+
+
+def fixture(name):
+    from pathlib import Path
+    return (Path(__file__).parent / "fixtures" / "ci" / name).read_text()
+
+
+def test_a_red_coverage_tests_part_names_its_indented_failed_tests_and_the_downstream_jobs_repeat_it(hub):
+    """Real jobs of a red run (2026-12-16): the part log indents its FAILED lines; Coverage and Coverage floor have no test."""
+    hub.view["statusCheckRollup"] = [check("Coverage tests (unit)", job=11), check("Coverage", job=12), check("Coverage floor", job=13)]
+    hub.logs = {11: fixture("coverage-tests-unit-2026-12-16.log"), 12: fixture("coverage-2026-12-16.log"), 13: fixture("coverage-floor-2026-12-16.log")}
+    red_alarm.tick(hub.q())
+    part = "tests/unit/scripts_test.py::test_scripts_declare_their_dependencies_or_why_they_need_the_project[bounded_attempt.py]"
+    other = "tests/unit/scripts_test.py::test_callers_run_scripts_the_way_they_declare[Makefile]"
+    text = hub.alarms["queue-red:5"]
+    assert f"Coverage tests (unit) [{part}, {other}]" in text
+    assert f"Coverage [repeats Coverage tests (unit): {part}, {other}]" in text
+    assert f"Coverage floor [repeats Coverage tests (unit): {part}, {other}]" in text
+    assert "no failing test" not in text
+
+
+def test_a_coverage_job_without_a_failed_part_in_the_round_says_it_repeats_the_parts(hub):
+    hub.view["statusCheckRollup"] = [check("Coverage", job=12)]
+    hub.logs = {12: fixture("coverage-2026-12-16.log")}
+    red_alarm.tick(hub.q())
+    assert "Coverage [repeats the Coverage tests parts]" in hub.alarms["queue-red:5"]
+
+
+def test_a_second_failed_part_is_counted(hub):
+    hub.view["statusCheckRollup"] = [check("Coverage tests (unit)", job=11), check("Coverage tests (integration-2)", job=14), check("Coverage", job=12)]
+    hub.logs = {11: fixture("coverage-tests-unit-2026-12-16.log"), 12: fixture("coverage-2026-12-16.log"),
+                14: fixture("coverage-tests-integration-2-2026-12-15.log")}
+    red_alarm.tick(hub.q())
+    text = hub.alarms["queue-red:5"]
+    test = "tests/integration/startup_adoption_real_uv_test.py::test_an_unproven_tool_still_holds_the_automatic_update"
+    assert f"Coverage tests (integration-2) [{test}]" in text
+    assert f"Coverage [repeats Coverage tests (integration-2): {test}; 1 more part(s) failed]" in text

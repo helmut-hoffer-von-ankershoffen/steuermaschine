@@ -44,6 +44,10 @@
    "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/900/jobs?per_page=100",
    "--jq",
    "[.jobs[]|{name, conclusion, runner: .runner_name, steps: (.steps|length)}]"
+  ],
+  [
+   "api",
+   "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/900"
   ]
  ],
  "gh_rules": {

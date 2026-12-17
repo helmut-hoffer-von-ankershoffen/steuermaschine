@@ -221,7 +221,7 @@ def probe_queue(w: World) -> dict[str, Any]:
 
 def probe_train(w: World) -> dict[str, Any]:
     """One line per active train and per release tail, from their state files; `running` from the process list."""
-    running = {m[1] for _, _, cmd in _processes_or_none(w) if (m := re.search(r"-train run (\d+\.\d+\.\d+)", cmd))}
+    running = {m[1] for _, _, cmd in _processes_or_none(w) if (m := re.search(r"-train run (\d+\.\d+\.\d+(?:rc[1-9]\d*)?)(?![\w.])", cmd))}
     trains = [f"train v{t['version']}: {t.get('phase')} ({'running' if t.get('version') in running else 'idle'}, attempts {t.get('attempts', 0)})"
               + (f": {t['reason']}" if t.get("reason") else "") for t in _source(w).active_trains()]
     tails, active_tail = [], None

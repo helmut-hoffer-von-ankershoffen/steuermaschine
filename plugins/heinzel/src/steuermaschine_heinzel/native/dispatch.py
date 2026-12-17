@@ -191,7 +191,7 @@ CI_ONE = Group("ci one", H(
     "The workflow must be on main and on the branch (merge origin/main). A start whose outcome is unknown is never retried:\n"
     "it leaves a .pending file that must be reconciled by hand first."))
 def ci_one_dispatch(branch: str = typer.Argument(..., metavar="BRANCH", help="The branch to test (it must be on the remote)."),
-                    suite: str | None = typer.Option(None, "--suite", metavar="LANE", help="One e2e lane: cli, supervised, web-1 or web-2."),
+                    suite: str | None = typer.Option(None, "--suite", metavar="LANE", help="One e2e lane: cli, supervised, web-1, web-2, web-3 or web-4 (once, as CI runs it)."),
                     test: list[str] | None = typer.Option(None, "--test", metavar="ID", help="A test id (repeatable, at most 10)."),
                     kind: str | None = typer.Option(None, "--kind", help="e2e, pytest or vitest; inferred from the ids."),
                     os_name: str = typer.Option("macos-latest", "--os", help="macos-latest or ubuntu-24.04."),
@@ -222,7 +222,8 @@ def ci_one_dispatch(branch: str = typer.Argument(..., metavar="BRANCH", help="Th
     "Runs of the CI workflow, or of another workflow when every job re-run is a required check of Core's policy (never the\n"
     "merge-gate); the run must be finished and the receipt names the workflow. The same capacity guards as dispatch apply. With Core's merge tier at\n"
     "main (ADR 0149) a rerun of a red PR or main run is a valid repair (a pass is filed as a flake): main needs no --force;\n"
-    "release/* always does."))
+    "release/* always does. A main run whose every failed job lost its self-hosted runner (runner-lost: GitHub's annotation,\n"
+    "`sm why RUN`) needs no --force either, at attempt 1 only (--job then takes the exact name); a second loss needs it."))
 def ci_one_rerun(target: int = typer.Argument(..., metavar="PR|RUN", help="A PR number, or a run id."),
                  job: str | None = typer.Option(None, "--job", metavar="NAME", help="Only this job: its exact name or a unique part."),
                  workflow: str = typer.Option("CI", "--workflow", metavar="NAME", help="For a PR: the workflow whose newest run is re-run (default CI)."),

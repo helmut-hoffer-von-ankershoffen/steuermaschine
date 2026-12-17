@@ -1,0 +1,15 @@
+2026-12-15T22:07:07.8105006Z   SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:98: Requires native SwiftUI and WebKit
+2026-12-15T22:07:07.8105420Z   SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:117: Requires native SwiftUI and WebKit
+2026-12-15T22:07:07.8105830Z   SKIPPED [3] tests/integration/apple_workspace_switch_pages_test.py:121: Requires native SwiftUI and WebKit
+2026-12-15T22:07:07.8106247Z   SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:139: Requires native SwiftUI and WebKit
+2026-12-15T22:07:07.8106671Z   SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:176: Requires native SwiftUI and WebKit
+2026-12-15T22:07:07.8107111Z   SKIPPED [1] tests/integration/plugin_scaffold_test.py:138: could not import 'copier': No module named 'copier'
+2026-12-15T22:07:07.8107519Z   SKIPPED [1] tests/integration/web_security_test.py:175: the web app isn't built (make web-build)
+2026-12-15T22:07:07.8107982Z   SKIPPED [1] tests/integration/web_widget_apple_contract_test.py:27: Set HZ_WIDGET_FENCED_HARNESS to the separately built native test harness
+2026-12-15T22:07:07.8108480Z   SKIPPED [1] tests/integration/web_widget_apple_contract_test.py:86: Set HZ_WIDGET_FENCED_HARNESS to the separately built native test harness
+2026-12-15T22:07:07.8108994Z   SKIPPED [1] tests/integration/web_widget_apple_contract_test.py:159: Native harness, enrollment source and Node are required for the cross-check
+2026-12-15T22:07:07.8109678Z   FAILED tests/integration/startup_adoption_real_uv_test.py::test_an_unproven_tool_still_holds_the_automatic_update - AssertionError: Regex pattern did not match.
+2026-12-15T22:07:07.8110101Z     Expected regex: 'cannot be verified for automatic recovery'
+2026-12-15T22:07:07.8110597Z     Actual message: "hz can't confirm the installed tool is the one it last verified, so an automatic update can't stage its recovery. Run `hz system doctor fix`: it names the repair; automatic updates resume after it."
+2026-12-15T22:07:07.8111076Z   1 failed, 1272 passed, 50 skipped in 304.41s (0:05:04)
+2026-12-15T22:07:07.8594934Z - coverage cancelled

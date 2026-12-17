@@ -18,11 +18,11 @@ import typer
 from pydantic import BaseModel, Field
 
 from steuermaschine import journal as core_journal
+from steuermaschine import runners
 from steuermaschine.engine import Refuse
 from steuermaschine.github.sonar import Sonar, urllib_fetch
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine import runners
 from steuermaschine.native import native, runtime
 
 from . import driver
@@ -106,6 +106,7 @@ class Status(Model):
     this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
     rate_limit: runners.RateLimit | None = None  # the shared GitHub account's remaining budget
     rc: str = ""  # the release candidates in one line, from the last `sm status --metrics`
+    tracker: list[str] = []  # the tracker's sync per Mac (TRACKER, or ALARM past coord_tracker_sync_alarm_minutes)
     read_only: bool = True
     written: list[str] = []  # `--write`: what was moved and written
     view: str = Field("table", exclude=True)  # table | markdown | stale
@@ -118,7 +119,8 @@ class Status(Model):
             now = datetime.fromtimestamp(self.now, UTC)
             return [f"{r.pr}  unchanged {table.age(r.updated, now)}  {r.owner}  {r.summary}" for r in self.stale] + unknown
         markdown = self.view == "markdown"
-        head = [self.this_host.line(), ""] if self.this_host and not markdown else []
+        head = ([self.this_host.line()] if self.this_host else []) + self.tracker
+        head = [*head, ""] if head and not markdown else []
         lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else []) + ([self.rc] if self.rc else [])
         out = [*head, "**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
         out += table.render([p.model_dump() for p in self.prs], markdown).split("\n")
@@ -295,9 +297,12 @@ def this_mac() -> list[rc.Mac]:
 
 def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: float, testflight: Any, problems: list[str]) -> rc.RcView | None:
     """The RC view of `sm status --metrics`: the newest published RC, or Core's readiness for the first one."""
+    from .release_lib import ios
+
     requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
     try:
-        return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests, this_mac())
+        return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests, this_mac(),
+                       lambda version: ios.mapping(ios.read_receipt(Path(w.state_dir), version)))
     except Exception as error:  # the other figures stand without it
         problems.append(f"release candidates: {error}")
         return None
@@ -399,6 +404,18 @@ def collect_owner(w: probes.World, since: str) -> owner.OwnerUpdate:
                              decisions_source=source, unknown=unknown)
 
 
+def tracker_sync() -> list[str]:
+    """The tracker's sync per Mac (local reads only: the kv rows of this Mac's copy, and its sync state); nothing when no
+    tracker is configured."""
+    from .tasks_lib import sync
+
+    try:
+        found = sync.TrackerSync.of(runtime())
+    except Refuse:
+        return []
+    return found.view().lines()
+
+
 def collect(w: probes.World, view: str = "table", check: bool = False) -> Status:
     s = w.settings
     fetch = getattr(runtime().providers, "extra", {}).get("http_fetch") or urllib_fetch  # the one HTTP GET function; a test injects a fake
@@ -432,7 +449,8 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     rows = table.rows(prs, actions, now, prefixes, ignored)
     return Status(gate=gate_rows, slots=usage, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
                   no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host(),
-                  rate_limit=runners.rate_limit(w.gh), rc=rc_line(Path(w.state_dir)) if view != "stale" else "")
+                  rate_limit=runners.rate_limit(w.gh), rc=rc_line(Path(w.state_dir)) if view != "stale" else "",
+                  tracker=tracker_sync() if view != "stale" else [])
 
 
 @native("status", writes=True, writes_if="write", replaces=("hz-status",), help=H(

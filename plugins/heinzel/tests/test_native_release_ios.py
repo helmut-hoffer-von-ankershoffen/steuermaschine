@@ -70,6 +70,7 @@ class Mini:
         self.verified = 0
         self.fail: dict[str, Result] = {}
         self.archive_version: str | None = None
+        self.archive_release: str | bool | None = None  # HeinzelReleaseVersion: None = what the xcconfig says, False = absent (an older tag)
         self.beta = ["IN_BETA_TESTING"]  # the internal beta states read in turn (the last one stays)
         self.notes: list[str] = []
         self.release_notes = Result(0, "- Faster chats\n")
@@ -156,8 +157,10 @@ class Mini:
         ext.mkdir(parents=True)
         for bundle in (app, ext):
             (bundle / "fixture").write_bytes(b"signed executable fixture")
+            release = next((line.split(" = ")[1] for line in config.splitlines() if line.startswith("HEINZEL_RELEASE_VERSION")), "")
+            shown = {} if self.archive_release is False else {"HeinzelReleaseVersion": self.archive_release or release}
             (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": self.archive_version or self.marketing,
-                                                                "CFBundleExecutable": "fixture", "CFBundleVersion": build}))
+                                                                "CFBundleExecutable": "fixture", "CFBundleVersion": build, **shown}))
         return Result(0)
 
     def verify(self, argv):
@@ -186,7 +189,7 @@ def test_builds_the_next_number_verifies_uploads_and_confirms_the_group(tmp_path
     receipt = m.receipt()
     assert receipt["clean"] and receipt["build"] == "32" and receipt["uploaded"] and receipt["revision"] == SHA and receipt["in_group"]
     assert receipt["running"] is False and receipt["notes"] and receipt["beta"] == "IN_BETA_TESTING"
-    assert m.rt.providers.clock.slept == [30]
+    assert m.rt.providers.clock.slept == [15]
     assert not (m.state / "ios" / "work" / "v0.9.53" / "src").exists()
 
 
@@ -439,12 +442,13 @@ def test_a_version_already_in_app_store_connect_is_only_verified(tmp_path):
     assert not any(call[:2] == ["xcodebuild", "archive"] for call in m.commands.calls)
 
 
-def test_assigns_a_valid_build_outside_the_group(tmp_path):
+def test_assigns_a_valid_build_outside_the_group_at_the_first_valid_read(tmp_path):
+    """0.9.99rc1 (gxtue): a VALID build outside the group is assigned at once, never after a grace; no wait in between."""
     m = Mini(tmp_path)
     m.auto_group = False
     out = m.run()
     assert out.exit_code == 0 and "ios: assigned build 32 to the internal group" in out.stdout
-    assert m.rt.providers.clock.slept == [30] * 4
+    assert m.rt.providers.clock.slept == []
 
 
 def test_automatic_group_membership_catches_up_after_valid(tmp_path):
@@ -458,6 +462,8 @@ def test_automatic_group_membership_catches_up_after_valid(tmp_path):
         nonlocal stale_reads
         verb = flight_verb(argv)
         verbs.append(verb)
+        if verb == "assign":  # the group takes its builds by itself: nothing to add, the listing lags
+            return Result(0, "")
         result = m.testflight(argv)
         if verb == "status" and f"{m.version} (32) VALID expired=False NOT-in-group" in result.out:
             stale_reads += 1
@@ -467,15 +473,15 @@ def test_automatic_group_membership_catches_up_after_valid(tmp_path):
     m.on_testflight(propagate)
     out = m.run()
     assert out.exit_code == 0
-    assert "assign" not in verbs
+    assert verbs.count("assign") == 1 and verbs.index("assign") == verbs.index("status") + 1  # at the first VALID read
     assert verbs.count("upload") == 1 and verbs.count("beta") == 2
-    assert m.rt.providers.clock.slept == [30] * 5
+    assert m.rt.providers.clock.slept == [15] * 4
     receipt = m.receipt()
     assert receipt["clean"] and receipt["in_group"] and receipt["beta"] == "IN_BETA_TESTING" and receipt["notes"]
     assert m.notes == ["Heinzel 0.9.53\n\n- Faster chats\n"]
 
 
-def test_the_assignment_grace_does_not_extend_the_confirmation_deadline(tmp_path):
+def test_a_first_valid_read_after_the_deadline_assigns_nothing(tmp_path):
     m = Mini(tmp_path, ios_wait_minutes=1)
     m.auto_group = False
     clock = m.rt.providers.clock
@@ -483,24 +489,24 @@ def test_the_assignment_grace_does_not_extend_the_confirmation_deadline(tmp_path
     def late_status(argv):
         result = m.testflight(argv)
         if flight_verb(argv) == "status" and not m.rt.providers.clock.slept and "(32) VALID" in result.out:
-            clock.sleep(55)  # first VALID row arrives five seconds before confirmation ends
+            clock.sleep(60)  # the first VALID row arrives when the confirmation ends
         return result
 
     m.on_testflight(late_status)
     out = m.run()
     assert out.exit_code == 1 and "not in the internal group" in out.stdout
-    assert "assigned build" not in out.stdout
-    assert not m.notes and clock.slept == [55, 5]
+    assert "assigned build" not in out.stdout and not any(c[:2] == [*ASC_CALL, "assign"] for c in m.commands.calls)
+    assert not m.notes and clock.slept == [60]
 
 
-def test_unrelated_assignment_errors_still_fail_after_the_grace(tmp_path):
+def test_unrelated_assignment_errors_fail_at_once(tmp_path):
     m = Mini(tmp_path)
     m.auto_group = False
     m.fail["assign"] = Result(1, "", "GET /v1/apps/demo/betaGroups: HTTP 403 forbidden")
     out = m.run()
     assert out.exit_code == 1 and "HTTP 403 forbidden" in out.stdout
     assert not m.notes and not m.receipt()["clean"]
-    assert m.rt.providers.clock.slept == [30] * 4
+    assert m.rt.providers.clock.slept == []
 
 
 def test_a_group_that_takes_its_builds_by_itself_is_waited_for(tmp_path):
@@ -625,8 +631,8 @@ def test_the_remote_tag_is_read_with_its_peeled_commit_in_real_git(tmp_path):
     (lambda m: m.fail.update(verify=Result(1, "", "Widget configuration check failed: x")), "widget_configuration.py archive exited 1"),
     (lambda m: m.fail.update(upload=Result(70, "", "denied")), "testflight upload exited 70: denied"),
     (lambda m: m.asc.insert(0, row("0.9.53", 32, "FAILED", "NOT-in-group")), "every build of 0.9.53 in App Store Connect failed processing (32)"),
-    (lambda m: setattr(m, "processing", 10_000), "build 32 is PROCESSING after 30 min; run the same command again"),
-    (lambda m: setattr(m, "beta", ["READY_FOR_BETA_SUBMISSION"]), "build 32 is VALID, beta READY_FOR_BETA_SUBMISSION after 30 min"),
+    (lambda m: setattr(m, "processing", 10_000), "build 32 is PROCESSING after 120 min; run the same command again"),
+    (lambda m: setattr(m, "beta", ["READY_FOR_BETA_SUBMISSION"]), "build 32 is VALID, beta READY_FOR_BETA_SUBMISSION after 120 min"),
     (lambda m: setattr(m, "beta", ["MISSING_EXPORT_COMPLIANCE"]), "build 32 beta state is MISSING_EXPORT_COMPLIANCE"),
     (lambda m: setattr(m, "release_notes", Result(1, "", "not found")), "the release notes of v0.9.53 are unreadable (gh release view exited 1)"),
     (lambda m: m.fail.update(notes=Result(2, "", "notes unavailable")), "testflight notes failed: notes unavailable"),
@@ -743,8 +749,10 @@ def test_summary_and_latest_receipt(tmp_path):
     assert rules.ios_alarm({"version": "0.9.9", "clean": True}, 0) is None and rules.ios_alarm(None, 0) is None
     running = {"version": "0.9.9", "clean": False, "running": True, "at": "2026-11-21T10:00:00+00:00"}
     start = 1_795_255_200.0  # 2026-11-21T10:00:00Z
-    assert rules.ios_alarm(running, start + 3599) is None
-    assert rules.ios_alarm(running, start + 3600)["key"] == "ios:0.9.9:stuck"
+    whole = 3600 + 60 * ios.CONFIRM_WAIT_MINUTES  # a run without a gate: archive, upload and its whole confirmation
+    assert rules.ios_alarm(running, start + whole - 1) is None
+    assert rules.ios_alarm(running, start + whole)["key"] == "ios:0.9.9:stuck"
+    assert rules.ios_alarm(running, start + 3600 + 1800, confirm_minutes=30)["key"] == "ios:0.9.9:stuck"  # it follows ios_wait_minutes
     assert ios.summary(running) == "ios: v0.9.9 TestFlight step running since 2026-11-21T10:00:00+00:00"
     assert ios.parse_status("garbage\n" + row("None", 3)) == [{"short": "None", "build": "3", "state": "VALID", "expired": False, "in_group": True, "id": "x3"}]
     assert ios.next_build([]) == "1"
@@ -754,7 +762,7 @@ def test_beta_waits_for_in_beta_testing(tmp_path):
     m = Mini(tmp_path)
     m.beta = ["PROCESSING", "IN_BETA_TESTING"]
     out = m.run()
-    assert out.exit_code == 0 and m.rt.providers.clock.slept == [30]
+    assert out.exit_code == 0 and m.rt.providers.clock.slept == [15]
 
 
 def test_the_tool_can_come_from_a_ref(tmp_path):
@@ -903,10 +911,10 @@ def test_the_receipt_time_is_the_end_of_the_step_and_a_verify_only_run_keeps_whe
         return datetime.datetime.fromtimestamp(seconds, datetime.UTC).isoformat(timespec="seconds")
 
     m = Mini(tmp_path)
-    m.processing = 1  # one wait of 30 seconds for App Store Connect
+    m.processing = 1  # one wait of 15 seconds for App Store Connect
     assert m.run().exit_code == 0
     first = m.receipt()
-    assert first["ended"] - first["started"] == 30 and first["at"] == iso(first["ended"]) != iso(first["started"])
+    assert first["ended"] - first["started"] == 15 and first["at"] == iso(first["ended"]) != iso(first["started"])
     assert first["delivered"] == first["at"] == ios.delivered_at(first) == ios.finished_at(first)
     m.rt.providers.clock.sleep(600)
     assert m.run().exit_code == 0  # the same build, only verified: the receipt is newer, the delivery time is not
@@ -1101,7 +1109,9 @@ def test_a_healthy_wait_for_the_publish_is_not_stuck(tmp_path):
     assert rules.ios_alarm(running, start + 3600 + 200) is None  # 58 min of waiting for signing is not a hang
     assert rules.ios_alarm(running, start + 300 + 3600)["key"] == "ios:0.9.95:stuck"
     running["phases"]["published"] = iso(start + 3000)
-    assert rules.ios_alarm(running, start + 3000 + 3599) is None and rules.ios_alarm(running, start + 3000 + 3600)["key"] == "ios:0.9.95:stuck"
+    confirm = 60 * ios.CONFIRM_WAIT_MINUTES + ios.CONFIRM_STUCK_MARGIN  # the confirmation may run its whole bound (gxtue)
+    assert rules.ios_alarm(running, start + 3000 + 70 * 60) is None  # Apple's 70 min for 0.9.99rc1 is not a hang
+    assert rules.ios_alarm(running, start + 3000 + confirm - 1) is None and rules.ios_alarm(running, start + 3000 + confirm)["key"] == "ios:0.9.95:stuck"
     assert release_ios.PUBLISH_WAIT_MINUTES * 60 < ios.STUCK_SECONDS
 
 
@@ -1128,10 +1138,15 @@ def rc_then_final(tmp_path, final="0.9.99", *candidates):
 def test_a_release_candidate_uploads_its_marketing_version_and_keeps_its_own_names(tmp_path):
     m = rc_then_final(tmp_path, "0.9.99rc1")  # the candidate alone: marketing 0.9.99
     config, build = m.archived[0]
-    assert build == "32" and "MARKETING_VERSION = 0.9.99\n" in config and "rc" not in config
+    assert build == "32" and "MARKETING_VERSION = 0.9.99\n" in config and "CURRENT_PROJECT_VERSION = 32\n" in config
+    assert [line for line in config.splitlines() if "rc" in line] == ["HEINZEL_RELEASE_VERSION = 0.9.99rc1"]  # only what the app shows
     assert all("rc1" not in arg for call in m.commands.calls if call[:1] == ASC_CALL for arg in call[3:5])  # Apple never sees rcN
     assert m.notes == ["Heinzel 0.9.99rc1\n\n- Faster chats\n"]
     assert m.receipt()["version"] == "0.9.99rc1" and m.receipt()["clean"]
+    assert m.receipt()["marketing"] == "0.9.99" and m.receipt()["build"] == "32"  # the mapping rc -> (marketing version, build)
+    assert ios.mapping(m.receipt()) == "0.9.99rc1 = TestFlight 0.9.99 (32)"
+    assert ios.summary(m.receipt()) == "ios: v0.9.99rc1 TestFlight build 32 (0.9.99 (32)) IN_BETA_TESTING, in the internal group"
+    assert m.run().stdout.splitlines()[-1] == "IOS-OK 0.9.99rc1 build 32 (TestFlight 0.9.99 (32)) IN_BETA_TESTING in the internal TestFlight group"
     ledger = json.loads((m.state / "ios" / "submissions" / "v0.9.99rc1.json").read_text())
     assert ledger["version"] == "0.9.99rc1" and ledger["build"] == "32"
     assert not (m.state / "ios" / "submissions" / "v0.9.99.json").exists()
@@ -1143,6 +1158,22 @@ def test_rc_tag_pyproject_and_archive_must_agree(tmp_path):
     assert m.run().exit_code == 1 and "says version 0.9.99, not 0.9.99rc1" in m.receipt()["reason"]
     m.pyproject, m.archive_version = "0.9.99rc1", "0.9.99rc1"  # an archive that carries rcN as CFBundleShortVersionString
     assert m.run().exit_code == 1 and "the archive says version 0.9.99rc1, not 0.9.99" in m.receipt()["reason"] and not m.uploads
+
+
+def test_the_archive_must_show_the_release_version_when_the_tag_has_the_key(tmp_path):
+    m = Mini(tmp_path, version="0.9.99rc1")
+    m.archive_release = "0.9.99"  # a candidate's app that would show the final's version
+    assert m.run().exit_code == 1 and "the archive says release '0.9.99', not 0.9.99rc1" in m.receipt()["reason"] and not m.uploads
+    m.archive_release = False  # a tag from before the app showed its release version: the marketing check alone
+    assert m.run().exit_code == 0 and len(m.uploads) == 1
+
+
+def test_a_final_receipt_keeps_its_lines_and_names_its_marketing_version(tmp_path):
+    m = Mini(tmp_path)
+    assert m.run().stdout.splitlines()[-1] == "IOS-OK 0.9.53 build 32 IN_BETA_TESTING in the internal TestFlight group"
+    assert m.receipt()["marketing"] == "0.9.53" and ios.mapping(m.receipt()) == "0.9.53 = TestFlight 0.9.53 (32)"
+    assert ios.summary(m.receipt()) == "ios: v0.9.53 TestFlight build 32 IN_BETA_TESTING, in the internal group"
+    assert ios.mapping(None) == "" and ios.mapping({"version": "0.9.53"}) == "" and ios.mapping({"version": "x", "build": "3"}) == ""
 
 
 def test_a_final_after_its_release_candidates_gets_a_strictly_higher_build_never_a_reuse(tmp_path):
@@ -1265,3 +1296,172 @@ def test_a_replaced_candidate_tag_names_the_candidate_and_the_next_candidate_not
     out = m.run()
     assert out.exit_code == 0, out.stdout
     assert m.receipt()["build"] == "33" and len(m.uploads) == 2
+
+
+def test_rc1_timeline_the_step_from_the_tag_confirms_within_one_poll_of_apple_and_logs_each_state(tmp_path):
+    """0.9.99rc1 (gxtue): archived and uploaded at the tag, published 6 min later, VALID after Apple's processing, then the
+    internal beta state lagged. With a fake clock: the publish is seen within one poll, the group is asked at the first
+    VALID read, testers are told within one poll of IN_BETA_TESTING, and every change of state is in the receipt."""
+    m = Mini(tmp_path, version="0.9.99rc1", ios_wait_minutes=30)
+    m.auto_group = False
+    m.processing = 3  # one listing read while the publish is awaited, then two after it still say PROCESSING
+    m.beta = ["PROCESSING", "PROCESSING", "IN_BETA_TESTING"]
+    clock = m.rt.providers.clock
+    start = clock.now()
+    running_seen = []
+
+    def published(seconds):  # the release driver's gate: the pre-release is public 6 minutes after the tag
+        assert seconds == ios.CONFIRM_POLL_SECONDS == 15
+        if clock.now() - start >= 360:
+            return ""
+        clock.sleep(seconds)
+        return None
+
+    def watched(argv):
+        result = m.testflight(argv)
+        if flight_verb(argv) == "beta":
+            running_seen.append(m.receipt())
+        return result
+
+    m.on_testflight(watched)
+    done = at_tag(m, published)
+    assert done.clean and done.build == "32", done.lines
+    receipt = m.receipt()
+    phases = receipt["phases"]
+    assert phases["upload_end"] <= phases["publish_wait"] < phases["published"]  # uploaded before the publish was awaited
+    assert ios.iso(start + 360) == phases["published"]  # the publish is seen within one 15-second poll of the gate
+    # 24 polls of the gate; then PROCESSING x2 (15 s apart), VALID and assigned in the same poll, beta PROCESSING twice, IN_BETA_TESTING.
+    assert clock.slept == [15] * (24 + 4)
+    assert phases["valid"] == ios.iso(start + 360 + 30) and phases["group"] == ios.iso(start + 360 + 60)
+    assert receipt["delivered"] == ios.iso(start + 360 + 60)
+    assert [(p["state"], p["in_group"], p["beta"]) for p in receipt["polls"]] == [
+        ("PROCESSING", False, ""), ("VALID", False, ""), ("VALID", True, "PROCESSING"), ("VALID", True, "IN_BETA_TESTING")]
+    assert [p["at"] for p in receipt["polls"]] == [ios.iso(start + 360 + s) for s in (0, 30, 30, 60)]
+    assert running_seen[0]["running"] is True and running_seen[0]["polls"][-1]["state"] == "VALID"  # the running receipt shows it live
+    assert "ios: assigned build 32 to the internal group" in done.lines
+
+
+def test_a_confirmation_that_runs_out_is_not_clean_logs_the_wait_and_a_retry_never_uploads_a_second_build(tmp_path):
+    """Fail closed (F2, go90e): the bounded confirmation ends NOT-CLEAN with the states it saw; the retry resumes the same
+    build number from the ledger, never archives or uploads again; an uncertain upload still refuses."""
+    m = Mini(tmp_path, ios_wait_minutes=1)
+    m.beta = ["PROCESSING"]
+    out = m.run()
+    assert out.exit_code == 1 and "beta PROCESSING after 1 min" in out.stdout
+    first = m.receipt()
+    assert not first["clean"] and first["running"] is False
+    assert [(p["state"], p["beta"]) for p in first["polls"]] == [("VALID", "PROCESSING")]  # a state that does not change is logged once
+    assert m.rt.providers.clock.slept == [15] * 4
+    m.beta = ["IN_BETA_TESTING"]
+    assert m.run().exit_code == 0
+    assert m.receipt()["build"] == "32" and len(m.archived) == len(m.uploads) == 1
+
+
+def test_the_poll_log_keeps_the_newest_changes_only(tmp_path):
+    m = Mini(tmp_path, ios_wait_minutes=5)
+    m.beta = ["PROCESSING", "READY_FOR_BETA_TESTING"] * 3 + ["IN_BETA_TESTING"]
+    m.processing = 0
+    import steuermaschine_heinzel.native.release_lib.ios as module
+    original = module.POLLS_KEPT
+    module.POLLS_KEPT = 3
+    try:
+        assert m.run().exit_code == 0
+    finally:
+        module.POLLS_KEPT = original
+    polls = m.receipt()["polls"]
+    assert len(polls) == 3 and polls[-1]["beta"] == "IN_BETA_TESTING"
+
+
+def test_a_valid_read_shortly_before_the_deadline_asks_once_and_the_last_wait_is_cut_to_the_deadline(tmp_path):
+    """Review R1 (sm 230): the first VALID 5 s before the end; the group adds nothing; the last wait is 5 s, not a poll."""
+    m = Mini(tmp_path, ios_wait_minutes=1)
+    m.auto_group = False
+    clock = m.rt.providers.clock
+
+    def late_status(argv):
+        if flight_verb(argv) == "assign":
+            return Result(0, "")  # nothing added, and the listing never shows it
+        result = m.testflight(argv)
+        if flight_verb(argv) == "status" and not clock.slept and "(32) VALID" in result.out:
+            clock.sleep(55)
+        return result
+
+    m.on_testflight(late_status)
+    out = m.run()
+    assert out.exit_code == 1 and "not in the internal group after 1 min" in out.stdout
+    assert sum(1 for c in m.commands.calls if c[:2] == [*ASC_CALL, "assign"]) == 1
+    assert not m.notes and clock.slept == [55, 5]
+
+
+def flaky(m, verb, errors):
+    """App Store Connect answers VERB with each of ERRORS in turn (stderr of the call), then as usual."""
+    queue = list(errors)
+    calls = []
+
+    def answer(argv):
+        if flight_verb(argv) == verb:
+            calls.append(argv)
+            if queue:
+                return Result(1, "", queue.pop(0))
+        return m.testflight(argv)
+    m.on_testflight(answer)
+    return calls
+
+
+@pytest.mark.parametrize(("errors", "waits"), [
+    (["ASC GET request failed: HTTP 429"] * 2, [60, 120]),
+    (["ASC GET request failed: HTTP 503", "ASC GET request failed: HTTP 500"], [15, 30]),
+    (["ASC GET request failed", "App Store Connect request deadline exhausted"], [15, 30]),  # no connection, a timeout
+])
+def test_app_store_connect_not_answering_is_waited_out_with_a_back_off(tmp_path, errors, waits):
+    m = Mini(tmp_path)
+    flaky(m, "status", errors)
+    out = m.run()
+    assert out.exit_code == 0 and m.receipt()["clean"], out.stdout
+    assert m.rt.providers.clock.slept == waits
+    polls = m.receipt()["polls"]
+    assert polls[0].get("error") and not polls[-1].get("error") and errors[-1] in polls[-2]["error"]
+    assert len(polls) == 1 + len(set(errors))  # the same error twice in a row is logged once
+    assert len(m.uploads) == 1
+
+
+def test_an_assignment_or_notes_app_store_connect_did_not_answer_is_asked_again(tmp_path):
+    m = Mini(tmp_path)
+    m.auto_group = False
+    assigns = flaky(m, "assign", ["ASC POST request failed: HTTP 502"])
+    out = m.run()
+    assert out.exit_code == 0 and len(assigns) == 2 and "ios: assigned build 32 to the internal group" in out.stdout
+    assert m.rt.providers.clock.slept == [15]
+    n = Mini(tmp_path / "notes")
+    flaky(n, "notes", ["ASC PATCH request failed: HTTP 429"])
+    assert n.run().exit_code == 0 and n.notes and n.rt.providers.clock.slept == [60]
+
+
+def test_a_final_refusal_is_not_retried(tmp_path):
+    m = Mini(tmp_path)
+    calls = flaky(m, "status", ["ASC GET request failed: HTTP 403"] * 5)
+    out = m.run()
+    assert out.exit_code == 1 and "HTTP 403" in out.stdout and len(calls) == 1 and m.rt.providers.clock.slept == []
+
+
+def test_app_store_connect_silent_to_the_end_is_not_clean_within_the_bound_and_the_retry_uploads_nothing(tmp_path):
+    """Fail closed: the back-off never passes the bound, the step ends NOT-CLEAN, the retry resumes build 32 (F2, go90e)."""
+    m = Mini(tmp_path, ios_wait_minutes=5)
+    flaky(m, "status", ["ASC GET request failed: HTTP 429"] * 100)
+    out = m.run()
+    assert out.exit_code == 1 and "did not answer 4 read(s) in a row until the end of 5 min" in out.stdout
+    assert sum(m.rt.providers.clock.slept) == 300 and m.rt.providers.clock.slept == [60, 120, 120]
+    assert not m.receipt()["clean"] and len(m.uploads) == 1
+    m.on_testflight(m.testflight)
+    assert m.run().exit_code == 0 and m.receipt()["build"] == "32" and len(m.archived) == len(m.uploads) == 1
+
+
+def test_one_run_waits_out_apples_seventy_minutes_by_default(tmp_path):
+    """0.9.99rc1: 70 min from the upload to IN_BETA_TESTING. The default bound (120 min) holds it in one run, so no
+    NOT-CLEAN, no alarm and no wait for the follower's next tick."""
+    m = Mini(tmp_path)
+    m.beta = ["PROCESSING"] * (70 * 4) + ["IN_BETA_TESTING"]
+    out = m.run()
+    assert out.exit_code == 0 and m.receipt()["clean"]
+    assert sum(m.rt.providers.clock.slept) == 70 * 60
+    assert ios.CONFIRM_WAIT_MINUTES == 120 and release_ios.IosSettings().ios_wait_minutes == 120

@@ -24,6 +24,11 @@ class CoordSettings(BaseModel):
                                                          "`sm status --write` moves old text into; none: research/log in the tracker's repository.")
     coord_tracker_dir: Path | None = Field(None, description="The repository whose issue tracker (bd) holds the beads; none: the directory of coord_document.")
     coord_bead_prefix: str = Field("heinzel-management-", description="Prefix of a full bead id; a short id gets it prepended.")
+    coord_tracker_sync: bool = Field(True, description="`sm work`: pull the tracker's Dolt remote before a write and push after it (off: this Mac's copy only).")
+    coord_tracker_remote: str = Field("origin", description="The tracker's Dolt remote that `sm work` syncs with; sync is off when the copy has no remote of this name.")
+    coord_tracker_sync_retries: int = Field(3, ge=1, le=10, description="Attempts of one tracker pull or push before it counts as offline (a conflict is never retried).")
+    coord_tracker_sync_read_minutes: int = Field(5, ge=0, description="`sm work` reads pull the tracker at most this often (minutes; 0: every read).")
+    coord_tracker_sync_alarm_minutes: int = Field(30, ge=1, description="`sm status`: a Mac whose last tracker sync is older than this many minutes is an ALARM.")
     coord_tool_path: list[str] = Field([], description="Directories put in front of PATH for the child commands bd, gh and git. Empty: PATH as it is.")
 
 

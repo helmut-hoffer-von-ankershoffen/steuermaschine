@@ -21,7 +21,6 @@ from .coord_lib import journal
 from .go import world
 from .journal_view import mirrored
 from .release import IOS_AT_PUBLISH, ReleaseRun, release_resume
-from .release_lib import versions
 
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 RC = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)rc([1-9][0-9]*)")  # one spelling only: never rc0, RC1, rc01, X.Yrc1, .devN
@@ -119,7 +118,7 @@ def release_drive(**options: Any) -> ReleaseRun:
         IOS_AT_PUBLISH.reset(at_publish)
     if not isinstance(done, ReleaseRun):  # the train's stand-ins and tests hand back other shapes: nothing to add
         return done
-    if done.exit == 0 and done.finished and done.accepted and not done.ios and not versions.is_rc(done.version):  # iOS: finals only, for now
+    if done.exit == 0 and done.finished and done.accepted and not done.ios:  # a candidate too: TestFlight X.Y.Z, the next build
         done.ios = release_ios.stage(world(), done.version)  # not started at publish by this call: still a stage of an accepted release
     if done.exit in GAP_EXITS:
         gap_note(version, done.exit, done.stopped or next((line for line in reversed(done.lines) if line.strip()), "no reason shown"))

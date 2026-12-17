@@ -2,7 +2,7 @@
 
 G1  request to RC published: from the release pull request's opening (the ticket's creation time is not recorded for a
     release, so the request time is not measured yet) to the LATEST of the GitHub release, the PyPI upload and the
-    end of the TestFlight step (the iOS receipt's `at`: processed and in the internal group). An RC counts as signed for Mac and iOS only when all three happened: the published release is the
+    end of the TestFlight step (the iOS receipt's `delivered`, ios.delivered_at: VALID, in the internal group, What to Test set; a candidate's own receipt ios/vX.Y.ZrcN.json). An RC counts as signed for Mac and iOS only when all three happened: the published release is the
     signed Mac build, the iOS receipt says TestFlight has the build. Hard target 30 minutes, stretch 20.
 G2  plugin merge to installable: a merged pull request of the plugins repository whose title names a plugin and its
     release (`fix(sm): ... (0.4.2)`) to the upload of that wheel on PyPI (`upload_time_iso_8601`). Target 10 minutes.

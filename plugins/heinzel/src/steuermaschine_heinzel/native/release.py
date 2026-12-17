@@ -35,7 +35,6 @@ from steuermaschine.protocols import Busy
 from . import mini, release_ios, release_stages, release_window
 from .go import world
 from .queue_lib import edge, hzlib, overrides
-from .release_lib import versions
 from .release_lib.binding import moved
 from .release_lib.names import translate
 from .release_lib.tag_plugin import TagRelease
@@ -66,14 +65,6 @@ CUT_STEPS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("acceptance", (), ("pinned_snapshot", "acceptance_step")),
     ("verdict", ("verdict",), ("publish_acceptance", "promote_release", "remember")),
 )
-
-
-def final_only(hook: Callable[[str], None]) -> Callable[[str], None]:
-    """The TestFlight stage takes a final only until `sm release ios` takes a release candidate: an rc starts none."""
-    def call(version: str) -> None:
-        if not versions.is_rc(version):
-            hook(version)
-    return call
 
 
 class Progress(io.TextIOBase):
@@ -316,8 +307,8 @@ def release_resume(
     opened = False
     testflight = release_ios.Stage()
     if publishing and (live or IOS_AT_PUBLISH.get()):  # the internal TestFlight build starts at the tag, beside signing;
-        module.AT_TAGGED = final_only(testflight.start)  # the hooks get the resolved version, so `patch` starts it too
-        module.AT_PUBLISHED = final_only(testflight.at_published)  # confirming the build waits for the published release
+        module.AT_TAGGED = testflight.start  # the hooks get the resolved version, so `patch` starts it too
+        module.AT_PUBLISHED = testflight.at_published  # confirming the build waits for the published release
 
     def protect_release_window() -> None:
         nonlocal opened
