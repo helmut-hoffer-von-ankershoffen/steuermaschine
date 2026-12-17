@@ -227,8 +227,8 @@ class Follow(Model):
     version: str = ""
     live: bool = False
     ios: str = Field("", description="done, failed, unavailable (the iOS upload command does not exist yet) or empty.")
-    rc: str = Field("", description="The release candidate whose iOS build this tick took (the driver only), else empty.")
-    rc_ios: str = Field("", description="That candidate's iOS step: done, failed, or empty.")
+    rc: str = ""  # the release candidate whose iOS step this tick took (the driver only), else empty
+    rc_ios: str = ""  # that candidate's iOS step: done, failed, or empty
     exit: int = 0
     lines: list[str] = []
 
@@ -301,12 +301,12 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     candidate is never made live here (that is the edge Macs' own updater) and never goes beyond the internal group."""
     version = newest_rc(gh, repo, latest)
     if not version:
-        return Follow()
+        return Follow.model_validate({})
     w = world()
     receipts = Path(str(w.state_dir))  # where `sm release ios` writes ios/vVERSION.json
     receipt = ios_lib.read_receipt(receipts, version) or {}
     if receipt.get("clean"):
-        return Follow(rc=version, rc_ios="done")
+        return Follow.model_validate({"rc": version, "rc_ios": "done"})
     path = statedir.path(RC_IOS_FILE)
     try:
         upload = json.loads(path.read_text())
@@ -315,9 +315,10 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     if upload.get("version") != version:
         upload = {"version": version, "ios": "", "ios_attempts": 0}
     if int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:
-        return Follow(rc=version, rc_ios="failed", lines=[f"follow: the iOS step of {version} failed {IOS_ATTEMPTS} times; run sm release ios {version} after the fix"])
+        return Follow.model_validate({"rc": version, "rc_ios": "failed",  # model_validate: the strict debt counts Field defaults as missing
+                                       "lines": [f"follow: the iOS step of {version} failed {IOS_ATTEMPTS} times; run sm release ios {version} after the fix"]})
     if dry_run:
-        return Follow(rc=version, lines=[f"dry-run: would start the iOS step of {version} (TestFlight {ios_lib.marketing_of(version)}, the next build)"])
+        return Follow.model_validate({"rc": version, "lines": [f"dry-run: would start the iOS step of {version} (TestFlight {ios_lib.marketing_of(version)}, the next build)"]})
     upload["ios_attempts"] = int(upload.get("ios_attempts") or 0) + 1
     path.write_text(json.dumps(upload))  # counted before the step: a tick killed during the upload still counts
     limit = 60.0 * int((getattr(w, "settings", None) or {}).get("ios_publish_wait_minutes") or release_ios.PUBLISH_WAIT_MINUTES)
@@ -325,7 +326,7 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     ok = bool((ios_lib.read_receipt(receipts, version) or {}).get("clean"))
     upload["ios"] = "done" if ok else "failed"
     path.write_text(json.dumps(upload))
-    return Follow(rc=version, rc_ios=upload["ios"], exit=0 if ok else 1, lines=[*lines, f"follow: iOS step of {version}: {upload['ios']}"])
+    return Follow.model_validate({"rc": version, "rc_ios": upload["ios"], "exit": 0 if ok else 1, "lines": [*lines, f"follow: iOS step of {version}: {upload['ios']}"]})
 
 
 def follow(dry_run: bool, ios: bool = True) -> Follow:
