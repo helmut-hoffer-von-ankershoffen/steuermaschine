@@ -277,8 +277,9 @@ def queue_eta(module: Any, data: dict[str, Any], now: float | None = None) -> tu
         runs = list((cache.get("runs") or {}).values()) if isinstance(cache, dict) else []
     except (OSError, ValueError):
         runs = []
-    merged = eta.merges(eta.log_lines(root / "queue.log"))
-    return eta.estimate(list(data.get("items") or []), merged, runs, blockers(module, data), clock() if now is None else now)
+    lines = eta.log_lines(root / "queue.log")
+    when = clock() if now is None else now
+    return eta.estimate(list(data.get("items") or []), eta.merges(lines), runs, blockers(module, data), when, eta.lane_samples(lines, when))
 
 
 def _translate(lines: list[str]) -> list[str]:
