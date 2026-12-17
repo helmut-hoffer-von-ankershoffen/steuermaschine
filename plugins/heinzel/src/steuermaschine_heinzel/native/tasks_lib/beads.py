@@ -25,7 +25,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 
 from ..coord_lib.base import child_env, setting, tracker_dir
-from . import schema
+from . import schema, sync
 
 
 class TaskDone(Model):
@@ -149,6 +149,7 @@ class Tracker:
         return self._run(args, stdout_only=True)
 
     def _run(self, args: tuple[str, ...], stdout_only: bool) -> str:
+        sync.before_bd()  # inside `sm work`: the command's pull (and, for a write, the lock and the push at its end)
         done = self.commands.run(list(args), cwd=self.root, env=self.env, timeout=60)
         text = str(done.out + done.err).strip()
         if done.rc != 0:

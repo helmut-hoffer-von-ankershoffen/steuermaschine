@@ -9,7 +9,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.native import Group, native, runtime
 
-from .tasks_lib import beads, fields, schema
+from .tasks_lib import beads, fields, schema, sync
 
 TASKS = Group("beads tasks", H(
     "beads tasks: create, note, claim, schedule, close and list beads with this project's conventions.",
@@ -37,6 +37,7 @@ ID = typer.Argument(..., metavar="ID", help="The bead id, full or the short suff
     "--owner: via=owner, source=owner <now> (a bug counts as confirmed). --from ID: via=work, source=ID, discovered-from.\n"
     "--found-in defaults to the newest core release; `--found-in main` names origin/main. The phase is always idea.\n"
     "--due takes HH:MM (today) or `YYYY-MM-DD HH:MM` (local)."))
+@sync.synced_write
 def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="One sentence, 12-110 characters, no prefix."),
                     kind: str = typer.Option("", "-k", "--kind", "--type", metavar="KIND", help="bug, feature, documentation, test, refactor, chore, decision, spike, epic."),
                     priority: str = typer.Option("", "-p", "--priority", metavar="N", help="0 (now) to 3 (sometime); no default."),
@@ -80,6 +81,7 @@ def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="One 
     "appends one note to the bead (bd update --append-notes).",
     'sm work note ligy "root cause: the helper retried without an end-state check"',
     "sm work show ID"))
+@sync.synced_write
 def beads_tasks_note(bead: str = ID, text: str = typer.Argument(..., metavar="TEXT", help="The note, one line.")) -> beads.TaskDone:
     return beads.Tracker(runtime()).note(bead, text)
 
@@ -91,6 +93,7 @@ def beads_tasks_note(bead: str = ID, text: str = typer.Argument(..., metavar="TE
     "due_at (bd update; old due-* labels are removed).",
     "sm work tasks claim ligy details-builder --worktree ~/Code/heinzel-details --due 10:30",
     "sm work agents add BEAD PR AGENT_ID MODEL"))
+@sync.synced_write
 def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="AGENT", help="The agent that works on it."),
                       due: str | None = typer.Option(None, "--due", metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM."),
                       worktree: str = typer.Option("", "--worktree", metavar="PATH", help="The builder's worktree on this machine.")) -> beads.TaskDone:
@@ -103,6 +106,7 @@ def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="
     "sets the bead's due_at and removes old due-* labels (bd update, bd label).",
     "sm work tasks due-set ligy 10:30",
     "sm work tasks due"))
+@sync.synced_write
 def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM.")) -> beads.TaskDone:
     return beads.Tracker(runtime()).due_set(bead, when)
 
@@ -114,6 +118,7 @@ def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar=
     "and fixed_in (the target when it is not out yet, else the next release), and the worktree cleared.",
     "sm work tasks pr ligy 796 merged",
     "sm work stamp ID --merged PR   (after the merge)"))
+@sync.synced_write
 def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR", help="The pull request number."),
                    state: str = typer.Argument("open", metavar="[STATE]", help="open, merged or closed.")) -> beads.TaskDone:
     return beads.Tracker(runtime()).pr(bead, number, state)
@@ -127,6 +132,7 @@ def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR
     "sm work sweep --prs N",
     "The id must name exactly one bead: the tracker matches partial ids, so it is resolved with bd show first and\n"
     "a partial one (abc for abcd) is refused with exit 2 before anything is closed."))
+@sync.synced_write
 def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar="EVIDENCE", help="What was verified, and where.")) -> beads.TaskDone:
     if not evidence.strip():
         raise Refuse("give the evidence", 'sm work done ID "what was verified"', code=USAGE)
@@ -139,6 +145,7 @@ def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar
     "nothing (read-only).",
     "sm work tasks due 120",
     "message the owner of each OVERDUE bead, or move its deadline with `sm work tasks due-set`."))
+@sync.synced_read
 def beads_tasks_due(minutes: int = typer.Argument(60, metavar="[MINUTES]", help="Due within this many minutes.")) -> beads.TaskList:
     return beads.Tracker(runtime()).due(minutes)
 
@@ -151,6 +158,7 @@ def beads_tasks_due(minutes: int = typer.Argument(60, metavar="[MINUTES]", help=
     "sm work show ID",
     "The text view shows the first 60. --format json carries every row, each also with kind, status, phase, repo[],\n"
     "area[], created, updated, description and notes[] ({at, text}; a closed bead's reason is its last note)."))
+@sync.synced_read
 def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]", help="A tracker status, or ready, or all.")) -> beads.TaskList:
     return beads.Tracker(runtime()).ls(status)
 
@@ -161,5 +169,20 @@ def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]
     "nothing (read-only: bd show, as text and as JSON).",
     "sm work show ligy",
     "sm work note ID TEXT"))
+@sync.synced_read
 def beads_tasks_show(bead: str = ID) -> beads.TaskShown:
     return beads.Tracker(runtime()).show(bead)
+
+
+@native("beads sync", writes=True, help=H(
+    "Sync this Mac's copy of the tracker with its Dolt remote now: pull, stamp this Mac's sync time, push.",
+    "Use when `sm status` shows a tracker sync ALARM or writes queued offline; every `sm work` write already syncs on its own.",
+    "pulls the remote into this Mac's tracker copy, sets the kv row sm.sync.<mac>, and pushes to the remote (bd dolt pull,\n"
+    "bd kv set, bd dolt push). A conflict stops with the command that shows it; nothing is resolved on its own.",
+    "sm work sync",
+    "sm status",
+    "Writes (add, note, done, set, ...) pull before and push after under one lock; reads pull at most every\n"
+    "coord_tracker_sync_read_minutes. Offline, a write stays in this Mac's copy and is queued; the next sm work\n"
+    "command or this one pushes it."))
+def beads_sync() -> sync.Synced:
+    return sync.TrackerSync.of(runtime()).sync()
