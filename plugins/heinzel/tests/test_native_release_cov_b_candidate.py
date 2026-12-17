@@ -72,6 +72,22 @@ def test_release_version():
     assert f("push", rc.REPOSITORY, f"release/v{V}", {}) is None
 
 
+@pytest.mark.parametrize("version", ["0.9.98", "0.9.99rc1", "1.10.0rc12"])
+def test_release_version_accepts_final_and_rc(version):
+    """A Core release candidate (PEP 440 X.Y.ZrcN) is as canonical as its final X.Y.Z, matching Core's own pattern."""
+    pr = make_pr(head={"sha": H, "ref": f"release/v{version}", "repo": {"full_name": rc.REPOSITORY}}, title=f"chore(release): v{version}")
+    assert rc.release_version("pull_request", rc.REPOSITORY, "", {"pull_request": pr}) == version
+    assert rc.release_version("workflow_dispatch", rc.REPOSITORY, f"release/v{version}", {}) == version
+
+
+@pytest.mark.parametrize("version", ["0.9.99rc0", "0.9.99rc01", "0.9.99rc", "0.9.99-rc1", "0.9.99RC1", "0.9.99a1",
+                                     "0.9.99.post1", "0.9.99rc1.dev1", "01.9.99", "0.9", "0.9.99rc1 "])
+def test_release_version_rejects_junk(version):
+    pr = make_pr(head={"sha": H, "ref": f"release/v{version}", "repo": {"full_name": rc.REPOSITORY}}, title=f"chore(release): v{version}")
+    assert rc.release_version("pull_request", rc.REPOSITORY, "", {"pull_request": pr}) is None
+    assert rc.release_version("workflow_dispatch", rc.REPOSITORY, f"release/v{version}", {}) is None
+
+
 def test_quarantine_lane():
     def lane(*names, concl="success", attempt=1):
         return [{"name": n, "run_id": 9, "run_attempt": attempt, "head_sha": H, "status": "completed", "conclusion": concl} for n in names]
@@ -262,3 +278,17 @@ def test_verify_refusals():
         return real[path]
     with pytest.raises(rc.CandidateError, match="changed during evidence"):
         rc.verify(changing, download, EXPECTED, pins)
+
+
+def test_validate_accepts_a_release_candidate_pr():
+    """0.9.99rc1 regression: release/v0.9.99rc1 with its canonical title was refused as 'branch/title is not canonical'."""
+    version = "0.9.99rc1"
+    data = evidence()
+    data["run"]["head_branch"] = f"release/v{version}"
+    data["proof"]["version"] = version
+    data["pr"] = make_pr(head={"sha": H, "ref": f"release/v{version}", "repo": {"full_name": rc.REPOSITORY}},
+                         title=f"chore(release): v{version}")
+    assert rc.validate(data, EXPECTED, POLICY)["run_id"] == 9
+    data["run"]["head_branch"] = "release/v0.9.99"
+    with pytest.raises(rc.CandidateError, match="not canonical"):
+        rc.validate(data, EXPECTED, POLICY)
