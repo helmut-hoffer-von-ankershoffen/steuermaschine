@@ -37,7 +37,9 @@ PUBLISH_WAIT_MINUTES = 45  # below ios.STUCK_SECONDS: a healthy wait never raise
 class IosSettings(BaseModel):
     ios_core_repo: Path | None = Field(None, description="The Core git repository the release tag is checked out from (a worktree per run). None: the setting queue_core_repo.")
     ios_developer_dir: Path | None = Field(None, description="DEVELOPER_DIR for xcodebuild. None: the Xcode that xcode-select names.")
-    ios_wait_minutes: int = Field(30, description="How long `sm release ios` waits for App Store Connect to process the build until testers can install it; longer is NOT-CLEAN (stuck).")
+    ios_wait_minutes: int = Field(ios.CONFIRM_WAIT_MINUTES, description=(
+        "How long `sm release ios` waits for App Store Connect to process the build until testers can install it "
+        "(Apple took 70 min for 0.9.99rc1); longer is NOT-CLEAN. The stuck alarm follows it."))
     ios_publish_wait_minutes: int = Field(45, description="Minutes a TestFlight step started at the tag waits for the published release (below the stuck alarm); longer is NOT-CLEAN.")
     ios_tool_ref: str | None = Field(None, description="A git ref of the Core repository for apple/scripts/testflight (tags older than its notes and beta verbs). None: the tag's own.")
 
@@ -70,7 +72,7 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
         done = ios.IosResult(version=version, reason="`sm release ios` checks out the release tag: set ios_core_repo (or queue_core_repo) in [heinzel]")
         ios.write_receipt(w.state_dir, done, w.now())  # started and ended now: nothing ran
         return ReleaseIos(version=version, clean=False, uploaded=done.uploaded, state=done.state, reason=done.reason, lines=done.lines())
-    done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or 30) * 60,
+    done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or ios.CONFIRM_WAIT_MINUTES) * 60,
                        supersede=supersede, expected_revision=expected_revision, gate=gate)
     return ReleaseIos(version=done.version, clean=done.clean, build=done.build, revision=done.revision, uploaded=done.uploaded, state=done.state,
                       in_group=done.in_group, reason=done.reason, lines=done.lines())
@@ -85,7 +87,8 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
     "Build number: one above the highest build App Store Connect or the ledger holds, so a final after its candidate gets a higher one.\n"
     "HEINZEL_SOURCE_REVISION: the tag's commit. Signing: the tag's ExportOptions-testflight.plist.\n"
     "Done means VALID, in the internal group, internal beta state IN_BETA_TESTING, and What to Test set from the tag's GitHub\n"
-    "release notes. Processing longer than ios_wait_minutes (30), an invalid binary or a bad beta state is NOT-CLEAN and an alarm.\n"
+    "release notes. Processing longer than ios_wait_minutes (120), an invalid binary or a bad beta state is NOT-CLEAN and an alarm;\n"
+    "App Store Connect not answering (429, 5xx, timeout) is waited out with a back-off within that bound.\n"
     "Retries resume a verified submission. A pre-existing unbound build requires an explicit replacement pinned to its ASC ID and the tag revision.\n"
     "The last line is `IOS-OK X.Y.Z build N ...` (exit 0) or `IOS NOT-CLEAN X.Y.Z: reason` (exit 1)."))
 def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z or release candidate X.Y.ZrcN; its tag vVERSION must exist."),

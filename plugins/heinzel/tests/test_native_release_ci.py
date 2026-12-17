@@ -453,8 +453,14 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         record = json.loads(statedir.path(area.RC_IOS_FILE).read_text())
     assert record["ios_attempts"] == 0 and tick.exit == 0 and tick.lines[-1].endswith("is running elsewhere; the next tick looks again")
-    stuck = {"running": True, "started": now - ios_lib.STUCK_SECONDS - 1}
+    whole = ios_lib.STUCK_SECONDS + 60 * ios_lib.CONFIRM_WAIT_MINUTES  # no phases: archive, upload and the whole confirmation
+    stuck = {"running": True, "started": now - whole - 1}
     assert not area.running(stuck, now) and area.running(dict(stuck, started=now - 5), now) and not area.running({"running": True, "started": "x"}, now)
+    # gxtue: a confirmation 70 min after the publish still runs (Apple's time for 0.9.99rc1); the follower starts no second step.
+    confirming = {"running": True, "started": now - 9000, "phases": {"publish_wait": ios_lib.iso(now - 8700), "published": ios_lib.iso(now - 70 * 60)}}
+    assert area.running(confirming, now)
+    assert not area.running(confirming, now + 60 * ios_lib.CONFIRM_WAIT_MINUTES + ios_lib.CONFIRM_STUCK_MARGIN - 70 * 60)
+    assert not area.running(confirming, now, confirm_minutes=30)
 
 
 def test_after_one_wait_for_the_publish_the_next_ticks_wait_without_an_attempt_until_it_is_published(rt, gh, monkeypatch):
