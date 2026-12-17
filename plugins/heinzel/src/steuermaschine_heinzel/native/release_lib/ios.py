@@ -70,8 +70,8 @@ RELEASE_KEY = "HeinzelReleaseVersion"  # the app's Info.plist: the full release 
 PROJECT = "apple/Heinzel.xcodeproj"
 DONE_STATES = ("VALID",)
 BAD_STATES = ("FAILED", "INVALID")
-CONFIRM_POLL_SECONDS = 30
-GROUP_PROPAGATION_SECONDS = 120  # observed window between VALID and automatic group membership
+CONFIRM_POLL_SECONDS = 15  # App Store Connect is read this often while the build is confirmed (G1: testers get it within one poll)
+POLLS_KEPT = 200  # the newest state changes a receipt keeps (`polls`); 30 minutes of 15-second polls that all change is 120
 BETA_OK = "IN_BETA_TESTING"
 BETA_BAD = ("MISSING_EXPORT_COMPLIANCE", "PROCESSING_EXCEPTION", "EXPIRED", "INVALID")
 PHASES = ("requested", "lock", "checkout", "archive_start", "archive_end", "upload_start", "upload_end", "publish_wait", "published",
@@ -109,6 +109,7 @@ class IosResult:
     delivered: str = ""  # when testers got this build: the end of the run that found it clean first (kept by later verify-only runs)
     steps: list[str] = field(default_factory=list)
     phases: dict[str, str] = field(default_factory=dict)  # PHASES: when each one was reached, ISO UTC
+    polls: list[dict[str, Any]] = field(default_factory=list)  # each change of (state, in_group, beta) a confirmation read: {at, state, in_group, beta}
 
     def lines(self) -> list[str]:
         out = [f"ios: {step}" for step in self.steps]
@@ -128,7 +129,7 @@ class IosResult:
         return {"version": self.version, **marketing, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
                 "state": self.state, "in_group": self.in_group, "beta": self.beta, "notes": self.notes, "reason": self.reason,
                 "at": stamp, "started": started, **({} if ended is None else {"ended": ended}), **({"delivered": self.delivered} if self.delivered else {}),
-                **({"phases": dict(self.phases)} if self.phases else {})}
+                **({"phases": dict(self.phases)} if self.phases else {}), **({"polls": list(self.polls)} if self.polls else {})}
 
 
 def iso(seconds: float) -> str:
@@ -501,13 +502,14 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
 
 
 def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dict[str, Any]) -> None:
-    """Confirm TestFlight readiness, giving automatic group membership a bounded grace period after VALID."""
+    """Confirm TestFlight readiness: read App Store Connect every CONFIRM_POLL_SECONDS until VALID, in the internal
+    group and IN_BETA_TESTING, at most `wait_seconds`. The group is asked for the build at the first VALID read (once;
+    a group that takes its builds by itself makes that a no-op). Each change of what a read saw goes into the receipt."""
     r = ctx.result
     clock: Any = ctx.w.clock
     deadline = ctx.w.now() + wait_seconds
     assignment_attempted = False
     assignment_refusal: GroupAssignmentRefused | None = None
-    assign_after: float | None = None
     while True:
         matches = [x for x in ctx.rows(build) if x["build"] == build]
         if len(matches) > 1 or (matches and matches[0]["short"] not in ("None", ctx.marketing)):
@@ -517,30 +519,37 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
             listed(ctx, row, path, record)
         r.state = row["state"] if row else "NOT-LISTED"
         r.in_group = bool(row and row["in_group"])
+        if not r.in_group:
+            r.beta = ""
         if row and row["state"] in BAD_STATES:
+            poll_seen(ctx)
             raise IosFailed(f"App Store Connect processing of build {build} ended {row['state']}")
         if row and row["expired"]:
+            poll_seen(ctx)
             raise IosFailed(f"build {build} is expired")
-        now = ctx.w.now()
         if row and row["state"] in DONE_STATES:
             ctx.phase("valid")
-            if row["in_group"] and beta_ready(ctx, build):
-                ctx.phase("group")
-                return
-            if not row["in_group"] and not assignment_attempted:
-                if assign_after is None:
-                    assign_after = now + GROUP_PROPAGATION_SECONDS
-                elif assign_after <= now < deadline:
-                    assignment_attempted = True
-                    try:
-                        added = ctx.asc_build("assign", build)
-                    except GroupAssignmentRefused as exc:
-                        assignment_refusal = exc
-                    else:
-                        if added:  # empty: already a member, or the group takes its builds by itself
-                            r.steps.append(f"assigned build {build} to the internal group")
-                    if ctx.w.now() < deadline:
-                        continue  # re-read ASC after either the assignment or the known refusal
+            if row["in_group"]:
+                try:
+                    ready = beta_ready(ctx, build)
+                finally:
+                    poll_seen(ctx)
+                if ready:
+                    ctx.phase("group")
+                    return
+            elif not assignment_attempted and ctx.w.now() < deadline:
+                poll_seen(ctx)
+                assignment_attempted = True
+                try:
+                    added = ctx.asc_build("assign", build)
+                except GroupAssignmentRefused as exc:
+                    assignment_refusal = exc
+                else:
+                    if added:  # empty: already a member, or the group takes its builds by itself
+                        r.steps.append(f"assigned build {build} to the internal group")
+                if ctx.w.now() < deadline:
+                    continue  # re-read ASC at once after either the assignment or the known refusal
+        poll_seen(ctx)
         remaining = deadline - ctx.w.now()
         if remaining <= 0:
             where = f"{r.state}, beta {r.beta or '?'}" if r.in_group else f"{r.state}{', not in the internal group' if r.state == 'VALID' else ''}"
@@ -548,6 +557,17 @@ def confirm(ctx: Context, build: str, wait_seconds: int, path: Path, record: dic
                 raise IosFailed(f"{assignment_refusal}; build {build} did not appear in the group before the deadline")
             raise IosFailed(f"build {build} is {where} after {wait_seconds // 60} min; run the same command again")
         clock.sleep(min(CONFIRM_POLL_SECONDS, remaining))
+
+
+def poll_seen(ctx: Context) -> None:
+    """Log what this confirmation read saw when it differs from the last logged read (G1: where the wait for testers
+    goes), and show it in the running receipt; the newest POLLS_KEPT are kept."""
+    r = ctx.result
+    seen = {"state": r.state, "in_group": r.in_group, "beta": r.beta}
+    if r.polls and {k: r.polls[-1].get(k) for k in seen} == seen:
+        return
+    r.polls = [*r.polls, {"at": iso(ctx.w.now()), **seen}][-POLLS_KEPT:]
+    write_receipt(ctx.w.state_dir, r, ctx.started, running=True)
 
 
 def listed(ctx: Context, row: dict[str, Any], path: Path, record: dict[str, Any]) -> None:
