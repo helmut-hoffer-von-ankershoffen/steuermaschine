@@ -13,7 +13,7 @@ from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
-from .tasks_lib import fields, schema
+from .tasks_lib import fields, schema, sync
 
 ID = typer.Argument(..., metavar="ID", help="The bead id, full or the short suffix.")
 BY = typer.Option("", "--by", metavar="KIND", help="human, claude, codex, heinzel, script (default: detected).")
@@ -100,6 +100,7 @@ def beads_backfill(ids: list[str] | None = typer.Argument(None, metavar="[ID...]
     "A kind, size or severity replaces the old one. phase=ready: only the coordinator\n"
     "(--as coordinator or SM_AGENT=coordinator), and only when the ready rule passes; building, review and shipped\n"
     "are written by claim and pr; clarified by triage. Anyone may move a bead back."))
+@sync.synced_write
 def beads_set(bead: str = ID, items: list[str] = typer.Argument(..., metavar="+TAG|-TAG|KEY=VALUE|WHY...", help="The changes, and the reason last."),
               by: str = BY, as_agent: str = AS) -> fields.Changed:
     return fields.set_fields(fields.Schema(runtime(), by, as_agent), bead, items)
@@ -115,6 +116,7 @@ def beads_set(bead: str = ID, items: list[str] = typer.Argument(..., metavar="+T
     "VERDICT: valid | fixed in V | duplicate of ID | not a bug | obsolete | too vague | ask: QUESTION (options ranked).\n"
     "The set arguments are those of `sm work set`; the names they set leave `inferred`. End --remains with\n"
     "`propose ready` when nothing is missing: the coordinator sets it."))
+@sync.synced_write
 def beads_triage(bead: str = ID, verdict: str = typer.Argument(..., metavar="VERDICT", help="The verdict words."),
                  items: list[str] | None = typer.Argument(None, metavar="[+TAG|-TAG|KEY=VALUE...]", help="Fields to set with it."),
                  evidence: str = typer.Option(..., "--evidence", metavar="E", help="What a reader can open: repo@sha path:line, URL, run, test."),
@@ -131,6 +133,7 @@ def beads_triage(bead: str = ID, verdict: str = typer.Argument(..., metavar="VER
     "sm work triage ID valid ...",
     "HOW, strongest first: test, repro, ci (flaky: two failures on unrelated changes), owner, screenshot, log.\n"
     "--in defaults to the newest release. --not TRIED [--ask QUESTION]: the question goes to the owner."))
+@sync.synced_write
 def beads_confirm(bead: str = ID, how: str = typer.Argument("", metavar="HOW", help="test, repro, ci, owner, screenshot, log."),
                   ref: str = typer.Argument("", metavar="REF", help="Test id, run URL, screenshot path, path:line."),
                   version: str = typer.Option("", "--in", metavar="V", help="The version it happened in."),
@@ -150,6 +153,7 @@ def beads_confirm(bead: str = ID, how: str = typer.Argument("", metavar="HOW", h
     "sm work lint ID",
     "HOW as for confirm. --in defaults to the newest release and may not be before fixed_in. --still sets\n"
     "confirmed_in to that version, clears fixed_in and moves the bead back to phase ready."))
+@sync.synced_write
 def beads_verify(bead: str = ID, how: str = typer.Argument("", metavar="HOW", help="test, repro, ci, owner, screenshot, log."),
                  ref: str = typer.Argument("", metavar="REF", help="What a reader can open."),
                  version: str = typer.Option("", "--in", metavar="V", help="The released version it was checked on."),
