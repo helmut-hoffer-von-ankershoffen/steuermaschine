@@ -33,8 +33,10 @@ CUT_FILES = (f".github/workflows/{CUT_WORKFLOW}", "scripts/release_cut.py")
 CHANNELS = "RELEASE_CHANNELS"
 CHANNEL = "edge"
 DEPLOY_KEY, DEPLOY_ENVIRONMENT = "RELEASE_DEPLOY_KEY", "release"
-SIGNING_ENVIRONMENTS = ("macos-developer-id", "app-store-connect")
-IOS_VARIABLE = "HEINZEL_IOS_TESTFLIGHT"
+# Only the Mac app is signed in Core's CI at the tag. A candidate's iOS build is the driver's `sm release ios` (its
+# follower, release_ci.follow_rc), so neither the app-store-connect environment nor HEINZEL_IOS_TESTFLIGHT is a
+# readiness check: that variable turns on Core's own final upload (release-tail.yml), a second uploader beside sm's.
+SIGNING_ENVIRONMENTS = ("macos-developer-id",)
 RELEASE_BRANCHES, TAGS = "refs/heads/release/*", "refs/tags/v*"
 PACKAGE = "heinzel"
 G1_TARGET, G1_STRETCH = 30.0, 20.0
@@ -168,10 +170,6 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
             checks.append(Check(name=f"environment {env} admits tag v*", state=OK if tagged else MISSING, detail="yes" if tagged else "main only", needs=needs))
         else:
             checks.append(Check(name=f"environment {env} admits tag v*", state=UNKNOWN, detail=why or "no answer", needs=needs))
-    value, why = _variable(gh, repo, IOS_VARIABLE)
-    ios_needs = f"repository variable {IOS_VARIABLE}=true (an RC is refused without the iOS upload)"
-    checks.append(Check(name=f"variable {IOS_VARIABLE}", state=UNKNOWN if why else OK if value == "true" else MISSING,
-                        detail=why or ("unset" if value is None else value), needs=ios_needs))
     return checks, workflow
 
 

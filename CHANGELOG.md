@@ -21,6 +21,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   gets a higher one), internal group only. The receipt records `marketing`; `sm release ios`, `sm why` and the RC
   view of `sm status --metrics` show `X.Y.ZrcN = TestFlight X.Y.Z (N)`; the archive carries `HEINZEL_RELEASE_VERSION`
   so the app shows the full version (Core: Info.plist `HeinzelReleaseVersion`).
+  `sm release rc` no longer requires `HEINZEL_IOS_TESTFLIGHT` or the app-store-connect environment (that variable
+  would turn on Core's own final upload beside sm's). A step running elsewhere or a wait for the publish uses no
+  attempt; the candidate's step runs only on the driver (`ios=drives`), an error in it keeps the Latest's result.
 - The queue updates a queued sm, plugins or other non-Core PR whose checks are green and that is only BEHIND main
   (`sm pr update N --repo WORD`, queued again at the new head with its flags) instead of holding it as "checks not
   settled": once per PR per main tip, at most 2 updates in flight, never on a red PR; a failed update takes the row

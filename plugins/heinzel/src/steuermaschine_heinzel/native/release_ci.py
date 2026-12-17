@@ -277,6 +277,16 @@ def newest_rc(gh: Gh, repo: str, latest: str | None) -> str:
     return max(rcs, key=rc.key, default="")
 
 
+def running(receipt: dict[str, Any], now: float) -> bool:
+    """The receipt of a step that runs now: `running` and started less than ios.STUCK_SECONDS ago (older: it died, the
+    stuck alarm has it, and the follower may try again)."""
+    try:
+        started = float(receipt.get("started") or 0)
+    except (TypeError, ValueError):
+        return False
+    return bool(receipt.get("running")) and now - started < ios_lib.STUCK_SECONDS
+
+
 def publish_gate(gh: Gh, repo: str, version: str, limit: float) -> ios_lib.Gate:
     """The gate of a candidate's step started at its tag (release_lib/ios.Gate): "" once GitHub shows the release of
     vVERSION published (not a draft), a reason after LIMIT seconds from now, None while it is awaited (after a wait)."""
@@ -290,7 +300,8 @@ def publish_gate(gh: Gh, repo: str, version: str, limit: float) -> ios_lib.Gate:
         left = until - clock.now()
         if left <= 0:
             return f"the release v{version} was not published in time after its tag; sm release ios {version} once it is"
-        clock.sleep(min(seconds, left))
+        if seconds > 0:  # gate(0): one look, no wait
+            clock.sleep(min(seconds, left))
         return None
     return gate
 
@@ -307,6 +318,12 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     receipt = ios_lib.read_receipt(receipts, version) or {}
     if receipt.get("clean"):
         return Follow.model_validate({"rc": version, "rc_ios": "done"})
+    if running(receipt, w.now()):  # another `sm release ios` (the driver's `sm release X.Y.ZrcN`, a person) runs it: no attempt used
+        return Follow.model_validate({"rc": version, "lines": [f"follow: the iOS step of {version} is running elsewhere; the next tick looks again"]})
+    limit = 60.0 * int((getattr(w, "settings", None) or {}).get("ios_publish_wait_minutes") or release_ios.PUBLISH_WAIT_MINUTES)
+    gate = publish_gate(gh, repo, version, limit)
+    if ios_lib.unconfirmed(receipt) and gate(0) is None:  # not published yet, and waited for the publish once already: no second wait, no attempt
+        return Follow.model_validate({"rc": version, "lines": [f"follow: the iOS step of {version} waits for the published pre-release; the next tick looks again"]})
     path = statedir.path(RC_IOS_FILE)
     try:
         upload = json.loads(path.read_text())
@@ -314,16 +331,20 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
         upload = {}
     if upload.get("version") != version:
         upload = {"version": version, "ios": "", "ios_attempts": 0}
-    if int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:
-        return Follow.model_validate({"rc": version, "rc_ios": "failed",  # model_validate: the strict debt counts Field defaults as missing
+    if int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:  # exit 1, as for the Latest's iOS upload
+        return Follow.model_validate({"rc": version, "rc_ios": "failed", "exit": 1,  # model_validate: the strict debt counts Field defaults as missing
                                        "lines": [f"follow: the iOS step of {version} failed {IOS_ATTEMPTS} times; run sm release ios {version} after the fix"]})
     if dry_run:
         return Follow.model_validate({"rc": version, "lines": [f"dry-run: would start the iOS step of {version} (TestFlight {ios_lib.marketing_of(version)}, the next build)"]})
     upload["ios_attempts"] = int(upload.get("ios_attempts") or 0) + 1
     path.write_text(json.dumps(upload))  # counted before the step: a tick killed during the upload still counts
-    limit = 60.0 * int((getattr(w, "settings", None) or {}).get("ios_publish_wait_minutes") or release_ios.PUBLISH_WAIT_MINUTES)
-    lines = release_ios.stage(w, version, gate=publish_gate(gh, repo, version, limit))
-    ok = bool((ios_lib.read_receipt(receipts, version) or {}).get("clean"))
+    lines = release_ios.stage(w, version, gate=gate)
+    after = ios_lib.read_receipt(receipts, version) or {}
+    if running(after, w.now()):  # the lock was held: the step that holds it is running, this attempt did not count
+        upload["ios_attempts"] -= 1
+        path.write_text(json.dumps(upload))
+        return Follow.model_validate({"rc": version, "lines": [*lines, f"follow: the iOS step of {version} is running elsewhere; the next tick looks again"]})
+    ok = bool(after.get("clean"))
     upload["ios"] = "done" if ok else "failed"
     path.write_text(json.dumps(upload))
     return Follow.model_validate({"rc": version, "rc_ios": upload["ios"], "exit": 0 if ok else 1, "lines": [*lines, f"follow: iOS step of {version}: {upload['ios']}"]})
@@ -336,7 +357,10 @@ def follow(dry_run: bool, ios: bool = True) -> Follow:
     done = follow_latest(gh, dry_run, ios)
     if not ios:
         return done
-    found = follow_rc(gh, core_repo(), done.version or None, dry_run)
+    try:
+        found = follow_rc(gh, core_repo(), done.version or None, dry_run)
+    except Exception as error:  # the Latest's result of this tick stands; the candidate's step is said, and tried next tick
+        found = Follow.model_validate({"rc": "?", "exit": 1, "lines": [f"follow: the release candidate's iOS step failed ({type(error).__name__}: {str(error)[:200]})"]})
     if not found.rc:
         return done
     return done.model_copy(update={"rc": found.rc, "rc_ios": found.rc_ios, "exit": max(done.exit, found.exit), "lines": [*done.lines, *found.lines]})
