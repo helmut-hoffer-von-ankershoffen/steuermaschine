@@ -15,6 +15,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm status --activity` says whether the bead tracker was read (`beads.read`; false means the zeros are no count),
+  names it (`beads.tracker`), splits the bugs not closed by status (`beads.bugs_by_status`: open, in progress, blocked)
+  and counts the bugs opened and closed per day in `beads.bug_history`. The bead part is versioned
+  (`beads.contract` 2, docs/status-activity.md).
+- An unread tracker (or one that answers no bead at all) sends no bug counts, so an older reader shows none instead of
+  zeros; a cached answer of an older sm is read again; the tracker's bead list is parsed from stdout alone, so a
+  warning bd prints on stderr no longer makes the list unreadable.
 - The merge queue judges main's push run by its latest attempt (owner rule 12-02): a push run green only on a rerun is
   green and arms the queue, instead of red until a first-attempt green run. The failed jobs of its earlier attempts stay
   visible as evidence (`sm queue why`: "on attempt 2 (rule 12-02 ...): run N attempt 1 failed JOB"; once in the queue log
