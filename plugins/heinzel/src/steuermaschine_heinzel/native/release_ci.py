@@ -279,7 +279,8 @@ def newest_rc(gh: Gh, repo: str, latest: str | None) -> str:
 
 def running(receipt: dict[str, Any], now: float, confirm_minutes: int = ios_lib.CONFIRM_WAIT_MINUTES) -> bool:
     """The receipt of a step that runs now: `running` and its current part within the limit the stuck alarm uses
-    (ios.stuck_part: a confirmation may run its whole bound; older: it died, the stuck alarm has it, and the follower may try again)."""
+    (ios.stuck_part: a confirmation may run its whole bound; older: it died, the stuck alarm has it, and the follower may try again).
+    A receipt whose heartbeat stopped (ios.dead, HEARTBEAT_STALE) is not running: its process died, the follower tries again."""
     return ios_lib.running_now(receipt, now, ios_lib.STUCK_SECONDS, confirm_minutes)
 
 
@@ -336,7 +337,7 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     path.write_text(json.dumps(upload))  # counted before the step: a tick killed during the upload still counts
     lines = release_ios.stage(w, version, gate=gate)
     after = ios_lib.read_receipt(receipts, version) or {}
-    if running(after, w.now(), ios_lib.confirm_minutes(w)):  # the lock was held: the step that holds it is running, this attempt did not count
+    if running(after, w.now(), ios_lib.confirm_minutes(w)) or any(ios_lib.LOCK_HELD in line for line in lines):  # the lock was held: the step that holds it is running, this attempt did not count
         upload["ios_attempts"] -= 1
         path.write_text(json.dumps(upload))
         return Follow.model_validate({"rc": version, "lines": [*lines, f"follow: the iOS step of {version} is running elsewhere; the next tick looks again"]})
