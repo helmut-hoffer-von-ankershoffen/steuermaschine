@@ -252,15 +252,17 @@ def test_main_red_jobs_uses_latest_red_run_then_the_pin(tool, lib, home, monkeyp
 
 
 class RerunWorld:
-    """GitHub for bead vzuep (2026-12-16, run 49768049060 at 35f4347d): main's newest push run passed only on attempt 2,
-    beside a newer first-attempt macOS-lane run. `gh run list` answers ONLY the fields named after --json, as gh does."""
+    """GitHub for bead vzuep (2026-12-16, run 49768049060 at 35f4347d): main's newest full run passed only on attempt 2,
+    beside a newer first-attempt macOS-lane run. `gh run list` answers ONLY the fields named after --json, as gh does.
+    The full run is a dispatched one: since bead jg9x3 (owner rule 12-02) a push run's latest attempt counts, so only a
+    dispatched (off the merge tier) or scheduled rerun pass is still red."""
 
     def __init__(self, lib, monkeypatch, sha="e" * 40):
         self.sha, self.tip, self.tier, self.reads = sha, sha, False, []
         self.lane = {"status": "completed", "conclusion": "success", "databaseId": 9, "headSha": sha, "attempt": 1,
                      "displayTitle": f"CI macOS main {sha}", "event": "workflow_dispatch"}
         self.push = {"status": "completed", "conclusion": "success", "databaseId": 5, "headSha": sha, "attempt": 2,
-                     "displayTitle": "CI batch admission", "event": "push"}
+                     "displayTitle": "CI batch admission", "event": "workflow_dispatch"}
         self.attempts = {1: [self.job("CI OK", "failure", 1), self.job("E2E web-4", "failure", 1), self.job("Lint", "success", 1)]}
         self.run = {"id": 5, "run_attempt": 2, "head_sha": sha, "status": "completed", "conclusion": "success"}
         monkeypatch.setattr(lib, "ghj", self.ghj)
@@ -302,7 +304,11 @@ def test_main_red_jobs_names_the_earlier_attempts_failures_of_a_run_green_only_o
     assert q.main_red_jobs() == {}
     w.push["event"] = "schedule"  # a scheduled run's rerun never counts
     assert q.main_red_jobs() == named
-    w.tier, w.push["event"] = False, "push"
+    w.push["event"] = "push"  # owner rule 12-02: a push run's latest attempt counts, on or off the tier: nothing is red
+    assert q.main_red_jobs() == {}
+    w.tier = False
+    assert q.main_red_jobs() == {}
+    w.push["event"] = "workflow_dispatch"
 
     w.push["attempt"] = w.run["run_attempt"] = 3  # a pass on attempt 3 names attempt 2's failures too
     w.attempts[2] = [w.job("CI OK", "failure", 2), w.job("Unit", "timed_out", 2), w.job("E2E web-4", "success", 2)]
