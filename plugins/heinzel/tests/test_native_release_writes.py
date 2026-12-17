@@ -4,7 +4,9 @@ fixtures/release/transcripts/*.json: what the OLD script did in six scenarios, r
 `uv run python plugins/heinzel/tests/record_release_transcripts.py COPY COPY_WITH_DROP_PATCH` on copies of the old
 tools (throwaway HOME, scripted gh and PyPI; nothing real was touched). The parity tests replay each scenario on the
 native command with the same scripted `gh` (`steuermaschine.github.testing.FakeGh`) and compare the exit code, every
-line, every `gh` call in order, and every state file afterwards.
+line, every `gh` call in order, and every state file afterwards. Amended by hand 2026-12-17 (bead iu93k): resume-main-red
+ends with one more read, `api repos/OWNER/heinzel/actions/runs/900` (is main red only by lost self-hosted runners?), which
+the old tool did not make; it is unanswered there, so the STOPPED line and every write are unchanged.
 fixtures/release/receipt-0.9.40-pretag.json, tails/: real receipts of 2026-11-12, copied with `cp` (read only)."""
 
 import json
