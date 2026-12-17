@@ -278,12 +278,16 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
         found, why_merged = nodes.result()
         releases, _, why_releases = published.result()
         runners_data = runners_view.result()
+    def upload_accepted(version: str) -> str:
+        return ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {})
+
     rc_view = collect_rc(w, core[0], [(r.tag, r.published_at) for r in releases if r.repo.lower() == core[0].lower()], now, testflight, problems)
     samples = Path(w.state_dir) / "status-metrics-samples.json"
     store = goals.load(samples)
     found_metrics = metrics.build(found, releases, core[0], now, [u for u in (why_merged, *why_releases, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
-                                  cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view)
+                                  cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view,
+                                  accepted=upload_accepted, started=lambda tag, published: request_start(rc_view, tag, published))
     goals.save(samples, store)
     if keep > 0 and not found_metrics.unknown:
         activity._write(path, {"at": now, "metrics": found_metrics.model_dump(mode="json")})
@@ -295,6 +299,17 @@ def this_mac() -> list[rc.Mac]:
     return rc.this_mac(runtime().providers.store, found.name if found else "")
 
 
+def request_start(view: rc.RcView | None, tag: str, published: str) -> str:
+    """The G1 start of a release candidate that has no release pull request: the RC view's start when it is the newest, else the newest
+    request recorded within the window before its publication."""
+    if not rc.is_rc(tag):
+        return ""
+    if view is not None and view.newest is not None and view.newest.tag == tag:
+        return view.newest.start
+    requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
+    return rc.requested_at(requests, rc._epoch(published))
+
+
 def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: float, testflight: Any, problems: list[str]) -> rc.RcView | None:
     """The RC view of `sm status --metrics`: the newest published RC, or Core's readiness for the first one."""
     from .release_lib import ios
@@ -302,7 +317,8 @@ def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: flo
     requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
     try:
         return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests, this_mac(),
-                       lambda version: ios.mapping(ios.read_receipt(Path(w.state_dir), version)))
+                       lambda version: ios.mapping(ios.read_receipt(Path(w.state_dir), version)),
+                       lambda version: ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {}))
     except Exception as error:  # the other figures stand without it
         problems.append(f"release candidates: {error}")
         return None
