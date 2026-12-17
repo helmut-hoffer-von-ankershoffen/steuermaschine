@@ -34,7 +34,7 @@ def cmd_triage(a):
         print(f"  {i}  {t}  merged: {','.join('#%d' % n for n in prs)}  -> bd close {i} --reason 'merged #{prs[-1]}'")
 
 
-RC = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*")
+RC = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*")  # NOSONAR: [0-9] keeps ASCII-only digits, identical to Core scripts/release_candidate.py
 
 
 def cmd_post(a):
