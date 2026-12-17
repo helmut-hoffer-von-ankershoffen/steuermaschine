@@ -35,7 +35,8 @@ class Caps:
     macos: int = ARM_LIMIT
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 WAITING = frozenset(ACTIVE) - {"in_progress"}
-LANES = ("cli", "supervised", "web-1", "web-2")
+# Core's e2e matrix (ci.yml e2e job, scripts/focused_job.py LANES); a lane runs as CI runs it: `make test-e2e SUITE=<lane>`.
+LANES = ("cli", "supervised", "web-1", "web-2", "web-3", "web-4")
 OSES = ("macos-latest", "ubuntu-24.04")
 WORKFLOW = "focused-job.yml"
 # Checks that are not a re-runnable CI job (code scanning results, Sonar, gates): fix those from their findings.
