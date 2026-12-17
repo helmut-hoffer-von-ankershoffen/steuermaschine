@@ -203,20 +203,12 @@ def test_the_drivers_rc_receipt_is_no_evidence_for_the_mini_and_breaks_nothing()
             mini.core_receipt({"version": bad})
 
 
-# ----------------------------------------------------------------------------- iOS: finals only until it takes an rc
-def test_the_testflight_hooks_skip_an_rc():
-    started = []
-    hook = release.final_only(started.append)
-    hook("0.9.99rc1")
-    hook("0.9.99")
-    assert started == ["0.9.99"]
-
-
-def test_an_accepted_rc_drive_starts_no_ios_stage(monkeypatch):
+# ----------------------------------------------------------------------------- iOS: a candidate gets its TestFlight build too
+def test_an_accepted_rc_drive_starts_its_ios_stage(monkeypatch):
     stages = []
     done = release.ReleaseRun(action="resume", version="0.9.99rc3", exit=0, finished=True, accepted=True)
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: done)
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC))
     monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
-    assert release_drive.release_drive(version="0.9.99rc3", absorb=False).ios == [] and stages == []
+    assert release_drive.release_drive(version="0.9.99rc3", absorb=False).ios == ["IOS-OK"] and stages == ["0.9.99rc3"]

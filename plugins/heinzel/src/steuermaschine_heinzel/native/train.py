@@ -193,8 +193,8 @@ def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what
             raise Refuse("--run takes one exact version X.Y.Z and no other option", "sm daemon train --help", code=2)
         code, lines = run(train(warn=True, records=True), ["run", run_version], live=True)
         return TrainTick(action="run", version=run_version, exit=code, lines=lines)
+    found = driver.current()
     if not dry_run:
-        found = driver.current()
         if not local and not found.follows_releases:
             return TrainTick(action="follow", exit=0, lines=[found.follower_refusal()])
         if local and not found.drives:
@@ -204,7 +204,7 @@ def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what
             raise Refuse("the release runs in CI: cut with `sm release VERSION`; --now belongs to the hidden --local train", "sm release --help", code=2)
         from .release_ci import follow
 
-        done = follow(dry_run)
+        done = follow(dry_run, ios=found.drives)  # the iOS uploads only on the driver, beside its `sm release VERSION`
         return TrainTick(action="follow", version=done.version, exit=done.exit, lines=done.lines)
     code, lines = run(train(warn=True, records=True), ["tick", *(["--dry-run"] if dry_run else []), *(["--now"] if now else [])])
     return TrainTick(action="tick", exit=code, lines=lines)

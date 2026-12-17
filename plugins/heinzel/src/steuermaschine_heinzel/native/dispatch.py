@@ -222,7 +222,8 @@ def ci_one_dispatch(branch: str = typer.Argument(..., metavar="BRANCH", help="Th
     "Runs of the CI workflow, or of another workflow when every job re-run is a required check of Core's policy (never the\n"
     "merge-gate); the run must be finished and the receipt names the workflow. The same capacity guards as dispatch apply. With Core's merge tier at\n"
     "main (ADR 0149) a rerun of a red PR or main run is a valid repair (a pass is filed as a flake): main needs no --force;\n"
-    "release/* always does."))
+    "release/* always does. A main run whose every failed job lost its self-hosted runner (runner-lost: GitHub's annotation,\n"
+    "`sm why RUN`) needs no --force either, at attempt 1 only (--job then takes the exact name); a second loss needs it."))
 def ci_one_rerun(target: int = typer.Argument(..., metavar="PR|RUN", help="A PR number, or a run id."),
                  job: str | None = typer.Option(None, "--job", metavar="NAME", help="Only this job: its exact name or a unique part."),
                  workflow: str = typer.Option("CI", "--workflow", metavar="NAME", help="For a PR: the workflow whose newest run is re-run (default CI)."),
