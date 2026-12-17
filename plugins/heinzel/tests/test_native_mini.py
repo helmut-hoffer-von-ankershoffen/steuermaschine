@@ -72,10 +72,10 @@ def test_live_ok_prints_the_five_lines_of_the_old_tool(tmp_path):
     m = Mini(tmp_path)
     out = m.run()
     assert out.exit_code == 0, out
-    assert out.stdout.splitlines() == ["latest=0.9.39 cli=0.9.39", "web=0.9.39 web_ok=True daemon=0.9.39 daemon_ok=True acceptance_run=43158281029",
+    assert out.stdout.splitlines() == ["latest=0.9.39 (local receipts; GitHub Latest unavailable) cli=0.9.39", "web=0.9.39 web_ok=True daemon=0.9.39 daemon_ok=True acceptance_run=43158281029",
                                        "local=200 tail=200 doctor=healthy", "plugins: google=0.9.1/pypi", "LIVE-OK 0.9.39"]
     assert "never shown" not in out.stdout
-    assert {argv[0] for argv in m.commands.calls} == {"hz", "curl", "ps", "lsof"} and not [a for a in m.commands.calls if a[0] == "hz" and a[1] not in ("--version", "ui", "system")]
+    assert {argv[0] for argv in m.commands.calls} == {"hz", "curl", "ps", "lsof", "gh"} and not [a for a in m.commands.calls if a[0] == "hz" and a[1] not in ("--version", "ui", "system")]
 
 
 def test_json_is_one_document_of_the_model(tmp_path):
@@ -280,7 +280,7 @@ def test_standalone_update_reconciles_only_after_public_exact_acceptance(tmp_pat
     m = Mini(tmp_path)
     window = accepted_window(m, tmp_path, monkeypatch)
     assert m.run().exit_code == 0 and window.is_file()
-    assert not [call for call in m.commands.calls if call[0] == "gh"]
+    assert not [call for call in m.commands.calls if call[:3] != ["gh", "release", "list"] and call[0] == "gh"]
     assert not release_stages.read_record(m.state, "0.9.39")
 
     out = update_run(m, "--minimum", "0.9.39")
@@ -291,7 +291,7 @@ def test_standalone_update_reconciles_only_after_public_exact_acceptance(tmp_pat
     assert update_run(m, "--minimum", "0.9.39").exit_code == 0
     assert release_stages.read_record(m.state, "0.9.39") == record
     assert {call[0] for call in m.commands.calls} == {"hz", "curl", "ps", "lsof", "gh"}
-    assert len([call for call in m.commands.calls if call[0] == "gh"]) == 2
+    assert len([call for call in m.commands.calls if call[0] == "gh" and call[2] != "list"]) == 2
     assert not [call for call in m.commands.calls if call[:3] == ["hz", "system", "update"]]
 
 
@@ -557,3 +557,49 @@ def test_the_doctor_exit_and_its_report_must_agree(tmp_path, monkeypatch):
     m.doctor["checks"] = {"system.daemon": [{"name": "last tick", "status": "up"}]}  # down with no check down
     m.commands.on(["hz", "system", "doctor"], Result(1, json.dumps(m.doctor)))
     doctor_unverified(m)
+
+
+def github(m, latest="0.9.98", rows=None, accepted=True):
+    rows = rows if rows is not None else [{"tagName": "v0.9.99rc2", "isLatest": False, "isPrerelease": True, "isDraft": False},
+                                          {"tagName": f"v{latest}", "isLatest": True, "isPrerelease": False, "isDraft": False}]
+    m.commands.on(["gh", "release", "list"], Result(0, json.dumps(rows)))
+    m.commands.on(["gh", "release", "download"], lambda argv: Result(0, marker(version=argv[3][1:], accepted=accepted)))
+
+
+def newer_install(m, version="0.9.98"):
+    m.cli = m.web["version"] = m.daemon["version"] = m.daemon["installed_version"] = version
+
+
+def test_latest_is_the_accepted_github_latest_not_stale_receipts(tmp_path):
+    m = Mini(tmp_path)
+    m.receipt("0.9.83", 5)
+    (m.state / "release" / "v0.9.39.json").unlink()
+    github(m)
+    newer_install(m)
+    out = m.run()
+    assert out.exit_code == 0 and out.stdout.splitlines()[0] == "latest=0.9.98 (GitHub Latest, accepted) cli=0.9.98", out
+    assert out.stdout.splitlines()[-1] == "LIVE-OK 0.9.98"
+
+
+def test_a_published_rc_is_never_latest(tmp_path):
+    m = Mini(tmp_path)
+    m.receipt("0.9.83", 5)
+    github(m, rows=[{"tagName": "v0.9.99rc2", "isLatest": True, "isPrerelease": True, "isDraft": False}])
+    newer_install(m, "0.9.83")
+    out = m.run()
+    assert out.stdout.splitlines()[0].startswith("latest=0.9.83 (local receipts; GitHub Latest unavailable)")
+
+
+def test_an_install_older_than_latest_is_not_live(tmp_path):
+    m = Mini(tmp_path)
+    github(m, latest="0.9.98")
+    assert not_live(m)[-1] == "NOT-LIVE: installed v0.9.39 does not satisfy latest v0.9.98"
+
+
+def test_a_newer_install_satisfies_an_older_latest(tmp_path):
+    m = Mini(tmp_path)
+    m.receipt("0.9.83", 5)
+    newer_install(m, "0.9.98")
+    m.receipt("0.9.98", 9)
+    out = m.run()
+    assert out.exit_code == 0 and "cli=0.9.98" in out.stdout and "satisfy" not in out.stdout
