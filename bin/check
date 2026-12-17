@@ -7,6 +7,7 @@
 #                  names and settings contracts)
 #   coverage       line+branch >= the floors of [tool.steuermaschine.gate] in pyproject.toml (90%), core and plugin (full mode only)
 #   help lint      strict, for every project in tests/projects
+#   focused pin    bin/focused_pin.py --check: sm's pin of Core's focused-job workflow equals Core main (refresh: --write)
 #   typos          src, plugins, examples, tests, docs
 #   ruff           core, examples, core tests
 #   mypy strict    the core (src/steuermaschine)
@@ -40,6 +41,7 @@ for project in tests/projects/*/; do
   gate "help lint ($(basename "$project"))" env STEUERMASCHINE_PROJECT="$here/$project" XDG_CONFIG_HOME=/nonexistent "$here/.venv/bin/steuermaschine" self lint
 done
 gate "private-term deny-list (tree)" uv run --quiet --script scripts/check_confidentiality.py
+gate "focused-job pin equals Core main" uv run --quiet python bin/focused_pin.py --check
 gate "typos" make --no-print-directory -s typos
 gate "ruff (core, examples, core tests)" uv run --quiet ruff check src examples tests
 gate "mypy strict (core)" uv run --quiet mypy -p steuermaschine

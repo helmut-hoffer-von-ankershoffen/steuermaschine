@@ -191,7 +191,7 @@ CI_ONE = Group("ci one", H(
     "The workflow must be on main and on the branch (merge origin/main). A start whose outcome is unknown is never retried:\n"
     "it leaves a .pending file that must be reconciled by hand first."))
 def ci_one_dispatch(branch: str = typer.Argument(..., metavar="BRANCH", help="The branch to test (it must be on the remote)."),
-                    suite: str | None = typer.Option(None, "--suite", metavar="LANE", help="One e2e lane: cli, supervised, web-1 or web-2."),
+                    suite: str | None = typer.Option(None, "--suite", metavar="LANE", help="One e2e lane: cli, supervised, web-1, web-2, web-3 or web-4 (once, as CI runs it)."),
                     test: list[str] | None = typer.Option(None, "--test", metavar="ID", help="A test id (repeatable, at most 10)."),
                     kind: str | None = typer.Option(None, "--kind", help="e2e, pytest or vitest; inferred from the ids."),
                     os_name: str = typer.Option("macos-latest", "--os", help="macos-latest or ubuntu-24.04."),

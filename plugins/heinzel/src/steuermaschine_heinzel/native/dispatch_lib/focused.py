@@ -99,8 +99,8 @@ def fail_log(rid, tail: int = 25, limit: int = 4) -> str:
 
 POLL, MAX_WAIT = 30, 45 * 60
 EXACT_RUNNER_PATH = "scripts/focused_job.py"
-EXACT_RUNNER_SHA256 = "1b48073d99191d455ef3991a0242f61c7d33b92c39c1f48bea6673396eec4ca1"
-EXACT_WORKFLOW_BLOB = "e0d31fc6ead62eaf0792f876c9a3e00dcc79f0b2"
+EXACT_RUNNER_SHA256 = "5e8fa99a491bbe97aa4e2aac3a00fdc35962430a4a14aed25a303e4df89c68c8"
+EXACT_WORKFLOW_BLOB = "6e900a5cf0272051fef57397a7b3f9a1fd4d0e56"
 
 
 def gh(*a, ok=False, timeout=60):
@@ -544,7 +544,8 @@ def exact_capability(branch, head):
 
     workflow = f".github/workflows/{c.WORKFLOW}"
     if exact_file_blob(workflow, head) != EXACT_WORKFLOW_BLOB:
-        raise SystemExit("refusing: focused workflow blob differs from the reviewed version")
+        raise SystemExit("refusing: focused workflow blob differs from the reviewed version (the pin in sm is stale when Core's main "
+                         "changed it: review that change, then refresh with `bin/focused_pin.py --write` in the steuermaschine checkout)")
     runner_blob = exact_file_blob(EXACT_RUNNER_PATH, head)
     runner = ghj("api", f"repos/{R}/git/blobs/{runner_blob}")
     if (not isinstance(runner, dict) or runner.get("sha") != runner_blob
@@ -555,7 +556,8 @@ def exact_capability(branch, head):
     except ValueError as err:
         raise SystemExit("refusing: malformed focused runner contents") from err
     if hashlib.sha256(raw).hexdigest() != EXACT_RUNNER_SHA256:
-        raise SystemExit("refusing: focused runner digest differs from the reviewed version")
+        raise SystemExit("refusing: focused runner digest differs from the reviewed version (refresh the pin after review with "
+                         "`bin/focused_pin.py --write` in the steuermaschine checkout)")
 
     # Dispatch only accepts a named ref. Read it last and verify the actual run after GitHub resolves it.
     ref = ghj("api", f"repos/{R}/git/ref/heads/{branch}")
