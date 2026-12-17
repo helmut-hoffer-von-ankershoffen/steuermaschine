@@ -209,7 +209,7 @@ def test_cmd_rerun_repeat_paths(f, monkeypatch):
 @pytest.mark.parametrize("kwargs,message", [
     (dict(run=run_row(branch="other")), "does not match the PR branch"),
     (dict(run=run_row(head_sha="b" * 40)), "does not match the PR branch"),
-    (dict(run=run_row(path=".github/workflows/other.yml")), "not a required check"),
+    (dict(run=run_row(path=".github/workflows/other.yml"), jobs=[job("Focused tests (x)")]), "not a required check"),
     (dict(run=run_row(status="in_progress", conclusion=None)), "still in_progress"),
     (dict(jobs=[job("lint", "success")]), "no failed job to re-run"),
 ])
@@ -287,7 +287,7 @@ def test_cmd_rerun_by_pr_picks_the_named_workflow(f, monkeypatch, docs_required)
 
 
 def test_cmd_rerun_refuses_a_job_outside_the_required_contexts(f, monkeypatch, docs_required):
-    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Link check")])
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Focused tests (x)")])
     with pytest.raises(SystemExit, match="not a required check"):
         f.cmd_rerun(args(target="987654"))
     assert not started
@@ -295,37 +295,34 @@ def test_cmd_rerun_refuses_a_job_outside_the_required_contexts(f, monkeypatch, d
 
 @pytest.fixture
 def docs_not_required(monkeypatch):
-    """Core's policy and ruleset as of vx90y: 'Build the site' (docs.yml) is required by neither."""
+    """Core's policy and ruleset as of vx90y: 'Build the site' (docs.yml) is required by neither, yet red it holds the queue."""
     import policy_kit as kit
 
-    from steuermaschine_heinzel.native.queue_lib import core_facts
+    from steuermaschine_heinzel.native.queue_lib import core_facts, hzlib
 
     monkeypatch.setattr(core_facts, "at", lambda commit: kit.policy(commit=commit, required_contexts=frozenset({"CI OK"})))
-    monkeypatch.setattr(f_hzlib(), "required_checks", lambda repo: frozenset({"CI OK", "SonarCloud Code Analysis"}))
+    monkeypatch.setattr(hzlib, "required_checks", lambda repo: frozenset({"CI OK", "SonarCloud Code Analysis"}))
 
 
-def f_hzlib():
-    from steuermaschine_heinzel.native.queue_lib import hzlib
-
-    return hzlib
-
-
-def test_cmd_rerun_names_why_a_non_required_red_check_is_refused(f, monkeypatch, docs_not_required):
-    """The queue does not hold a PR on it (hzlib.non_blocking), so rerun refuses it with that cause: one required set."""
+def test_cmd_rerun_allows_a_non_required_red_check_that_holds_the_pr(f, monkeypatch, docs_not_required):
+    """The queue holds a PR on any red check (hzlib.non_blocking), so rerun accepts it: one failing-check set."""
     started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
-    with pytest.raises(SystemExit, match="not a required check of Core's policy or ruleset; the queue does not hold a PR on it"):
-        f.cmd_rerun(args(target="987654"))
-    assert not started
-    assert f_hzlib().non_blocking("Build the site", f_hzlib().advisory_checks("o/r"))
-
-
-def test_cmd_rerun_allows_what_the_ruleset_requires_even_when_the_policy_does_not(f, monkeypatch, docs_not_required):
-    """A check the ruleset requires holds the queue, so it is rerunnable although Core's policy file does not list it."""
-    monkeypatch.setattr(f_hzlib(), "required_checks", lambda repo: frozenset({"CI OK", "Build the site"}))
-    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
-    assert f.cmd_rerun(args(target="987654")) == 0
+    assert f.cmd_rerun(args(target="987654", job="Build the site")) == 0
     assert started[0][0][0]["name"] == "Build the site"
-    assert not f_hzlib().non_blocking("Build the site", f_hzlib().advisory_checks("o/r"))
+
+
+def test_cmd_rerun_refuses_a_name_that_is_not_a_check_of_the_run(f, monkeypatch, docs_not_required):
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Build the site")])
+    with pytest.raises(SystemExit):
+        f.cmd_rerun(args(target="987654", job="Link check"))
+    assert not started
+
+
+def test_cmd_rerun_names_the_cause_for_a_check_the_queue_does_not_hold(f, monkeypatch, docs_not_required):
+    started = rerun_world(f, monkeypatch, run=run_row(path=f"{DOCS}@fix/x"), jobs=[job("Focused tests (x)")])
+    with pytest.raises(SystemExit, match="the queue does not hold a PR on it"):
+        f.cmd_rerun(args(target="987654", job="Focused tests (x)"))
+    assert not started
 
 
 def test_cmd_rerun_refuses_the_merge_gate_and_another_head(f, monkeypatch, docs_required):

@@ -253,9 +253,8 @@ def required_checks(repo: str) -> frozenset[str] | None:
 
 
 def advisory_checks(repo: str) -> ruleset.Advisory:
-    """The checks that do not hold a PR of REPO: `review` (and what a caller waives by name). Where the ruleset of main
-    requires checks (queue_lib/ruleset.py), only those hold a PR (non_blocking) and they must have reported; GitHub's
-    ruleset decides the merge. Without such rules (private repository, unread) every red check holds."""
+    """The checks that do not hold a PR of REPO: only `review` (and what a caller waives by name). A red check holds,
+    required or not; the ruleset (queue_lib/ruleset.py) only adds that a required check must have reported."""
     return ruleset.Advisory(required_checks(repo))
 
 
@@ -300,8 +299,6 @@ def non_blocking(name: str | None, advisory: "set[str] | ruleset.Advisory") -> b
     lowered = (name or "").lower()
     if lowered.startswith("focused "):  # hz-ci-one dispatches (focused-job.yml) attach to the head; a diagnostic, never a gate
         return True
-    if isinstance(advisory, ruleset.Advisory) and advisory.ruled and name not in advisory.required and name not in advisory.awaited:
-        return True  # the ruleset of main does not require it: it informs (vx90y: Core's 'Build the site' held PRs 1303 and 1307)
     return name in advisory or ("macos" in lowered and "macos-specific" not in lowered and "notifier" not in lowered)
 
 

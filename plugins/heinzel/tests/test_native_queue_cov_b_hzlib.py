@@ -88,16 +88,13 @@ def test_the_rules_are_read_once_per_tick_and_unread_rules_are_not_cached(monkey
     assert len(calls) == 2 and calls[0] == ("api", "repos/o/r/rules/branches/main")
 
 
-def test_a_ruleset_decides_which_red_check_holds_a_pr():
+def test_a_ruleset_changes_which_checks_must_report_never_which_red_check_holds():
     from steuermaschine_heinzel.native.queue_lib.ruleset import Advisory
 
     ruled = Advisory(frozenset({"check", "Gate review"}))
-    assert not hzlib.non_blocking("check", ruled) and not hzlib.non_blocking("Gate review", ruled)  # required: red holds
-    assert hzlib.non_blocking("Build the site", ruled) and hzlib.non_blocking("coverage-floor", ruled)  # not required: informs (vx90y)
+    assert not hzlib.non_blocking("coverage-floor", ruled) and not hzlib.non_blocking("SonarCloud Code Analysis", ruled)  # red holds, required or not
     assert hzlib.non_blocking("review", ruled) and hzlib.non_blocking("Test (macos-15)", ruled)  # the review and the macOS exception stay
-    assert hzlib.non_blocking("review", ruled - {"review"}) is False  # an awaited check is waited for even when not required
-    assert hzlib.non_blocking("Build the site", ruled - {"Build the site"}) is False  # a caller can await any check by name
-    assert hzlib.non_blocking("check", ruled | {"check"})  # a waiver names the check
+    assert hzlib.non_blocking("coverage-floor", ruled | {"x"}) is False and hzlib.non_blocking("x", ruled | {"x"})  # a waiver names the check
     none = Advisory(frozenset())
     assert not hzlib.non_blocking("coverage-floor", none) and hzlib.non_blocking("review", none) and hzlib.non_blocking("Test (macos-15)", none)
 

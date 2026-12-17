@@ -150,7 +150,8 @@ def test_the_sha_guard_refuses_an_admitted_head_even_with_force(rt, use, needle)
 
 def test_rerun_refuses_a_job_outside_the_required_contexts_before_any_write(rt):
     gh = Commands()
-    gh.on("actions/runs/123456/jobs", [{"total_count": 1, "jobs": [{"id": 1, "name": "Link check", "status": "completed", "conclusion": "failure", "labels": []}]}])
+    gh.on("rules/branches/main", [])
+    gh.on("actions/runs/123456/jobs", [{"total_count": 1, "jobs": [{"id": 1, "name": "Focused tests (web)", "status": "completed", "conclusion": "failure", "labels": []}]}])
     gh.on("actions/runs/123456", {"id": 123456, "status": "completed", "conclusion": "failure", "run_attempt": 1, "head_branch": "fix/x",
                                   "head_sha": TIP, "path": ".github/workflows/other.yml"})
     done = invoke(rt(commands=gh), ["ci", "one", "rerun", "123456"])

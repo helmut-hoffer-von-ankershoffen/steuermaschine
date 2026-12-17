@@ -247,36 +247,22 @@ def test_restored_by_rerun_records_once(monkeypatch, home):
     assert qd.restored_by_rerun() is False
 
 
-def test_a_red_check_holds_a_pr_only_when_the_ruleset_requires_it(monkeypatch):
-    """vx90y: CI OK and Sonar green, 'Build the site' red (Core PRs 1303, 1307). With a ruleset that requires CI OK and Sonar
-    only, the queue does not hold the PR on it (GitHub's ruleset decides the merge); with one that requires it too, it holds."""
+def test_a_pr_red_on_a_check_holds_whether_or_not_the_ruleset_requires_it(monkeypatch):
+    """CI OK and Sonar green, coverage-floor red: the PR needs work with a ruleset that requires CI OK and Sonar only (a red
+    check holds, we fix the check not the queue) and with one that requires coverage-floor too. (no check is waived by name.)"""
     from steuermaschine_heinzel.native.queue_lib.ruleset import Advisory
 
     qd.save({"items": [item("5")]})
     rollup = [{"name": "CI OK", "status": "COMPLETED", "conclusion": "SUCCESS"},
               {"name": "SonarCloud Code Analysis", "status": "COMPLETED", "conclusion": "SUCCESS"},
-              {"name": "Build the site", "status": "COMPLETED", "conclusion": "FAILURE"}]
+              {"name": "coverage-floor", "status": "COMPLETED", "conclusion": "FAILURE"}]
     view(monkeypatch, statusCheckRollup=rollup)
     monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: Advisory(frozenset({"CI OK", "SonarCloud Code Analysis"})))
     monkeypatch.setattr(hzlib, "failed_runs", lambda rollup: [])
-    assert qd.assess(item(), Merge()) == "ready" and qd.load()["items"][0].get("status") != "needs work"
-    monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: Advisory(frozenset({"CI OK", "Build the site"})))
-    assert qd.assess(item(), Merge()) == "done" and "checks Build the site" in qd.load()["items"][0]["detail"]
-
-
-def test_a_needs_work_row_held_on_a_non_required_check_is_queued_again(monkeypatch):
-    """vx90y: Core PRs 1303 and 1307 sat 'needs work: checks Build the site' (red, not required); the same tick that no
-    longer holds them requeues the row at its pinned head, no empty main merge needed."""
-    from steuermaschine_heinzel.native.queue_lib.ruleset import Advisory
-
-    row = item("5", status="needs work", detail="checks Build the site", guarded_head="h")
-    qd.save({"items": [row]})
-    rollup = [{"name": "CI OK", "status": "COMPLETED", "conclusion": "SUCCESS"},
-              {"name": "Build the site", "status": "COMPLETED", "conclusion": "FAILURE"}]
-    view(monkeypatch, statusCheckRollup=rollup)
-    monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: Advisory(frozenset({"CI OK"})))
-    qd.recheck_needs_work([row], Merge(), rerun=True)
-    assert qd.load()["items"][0]["status"] == "queued" and row["detail"] == ""
+    assert qd.assess(item(), Merge()) == "done" and "checks coverage-floor" in qd.load()["items"][0]["detail"]
+    monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: Advisory(frozenset({"CI OK", "coverage-floor"})))
+    monkeypatch.setattr(hzlib, "failed_runs", lambda rollup: [])
+    assert qd.assess(item(), Merge()) == "done" and "checks coverage-floor" in qd.load()["items"][0]["detail"]
 
 
 def test_a_required_check_that_has_not_reported_holds_the_pr(monkeypatch):
