@@ -138,10 +138,34 @@ def _locked_file(path: Path) -> int | None:
     return fd
 
 
+def line_dir(directory: Path, kind: str) -> Path:
+    """The folder of the tickets. Before #181 `sm-<kind>.queue` was a lock FILE (and before #62 a live one), so it may still
+    be one. A file nobody holds is replaced by the folder; a file somebody holds, or one that cannot be opened or removed, is
+    left alone and the line is kept in `sm-<kind>.line` instead: never a crash, never another process's lock taken away."""
+    path = directory / f"sm-{kind}.queue"
+    if not path.is_dir() and (path.exists() or path.is_symlink()):
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except OSError:
+            return directory / f"sm-{kind}.line"
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            path.unlink()  # still locked by us: no old run holds it
+        except OSError:  # BlockingIOError (held) is one
+            return directory / f"sm-{kind}.line"
+        finally:
+            os.close(fd)
+    return path
+
+
 @contextmanager
 def _ticket(queue: Path) -> Iterator[Path]:
     """This run's place in the line: a file named by arrival, locked while it waits."""
-    queue.mkdir(parents=True, exist_ok=True)
+    try:
+        queue.mkdir(parents=True, exist_ok=True)
+    except OSError:  # a file took its place between the check and here: the line is kept beside it
+        queue = queue.with_suffix(".line")
+        queue.mkdir(parents=True, exist_ok=True)
     name = f"{time.time_ns():020d}-{os.getpid()}-{next(TICKETS):06d}"
     hidden, path = queue / f".{name}", queue / name
     fd = _locked_file(hidden)
@@ -187,7 +211,7 @@ def pool(
     slots, limit = check_slots(host), start_max_load(host)
     started, told = clock(), False
     lease = Lease(directory, kind, slots, wait)
-    with _ticket(directory / f"sm-{kind}.queue") as ticket:
+    with _ticket(line_dir(directory, kind)) as ticket:
         while True:
             why = over(load(), limit)
             if not why and _first(ticket) and (got := _try(directory, kind, slots)) is not None:
