@@ -847,3 +847,37 @@ def test_a_tag_hook_that_raises_never_stops_the_release(tmp_path, monkeypatch, c
     module.AT_TAGGED = lambda version: (_ for _ in ()).throw(RuntimeError("no thread"))
     module.at_tagged("0.9.41")  # said, not raised: the freeze is lifted right after it
     assert "ios: the TestFlight step was not started at the tag (RuntimeError: no thread); the release goes on" in capsys.readouterr().out
+
+
+def test_a_release_candidate_driven_by_sm_release_starts_its_ios_step_at_the_tag_and_confirms_at_publish(tmp_path, monkeypatch):
+    """Bead muuat: `sm release X.Y.ZrcN` hands the candidate to both TestFlight hooks (no rc skip): archive at the tag,
+    confirm once the pre-release is published."""
+    import threading
+
+    from steuermaschine_heinzel.native import release_ios
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    seen: list[tuple[str, str | None]] = []
+    began = threading.Event()
+
+    def testflight(w, version, gate):
+        began.set()  # archive and upload run from the tag on
+        seen.append((version, gate(30)))  # "" once the publish hook ran
+        return [f"IOS-OK {version} build 40 (TestFlight 0.9.99 (40)) IN_BETA_TESTING in the internal TestFlight group"]
+
+    def run(module, argv, **kwargs):
+        assert argv[0] == "0.9.99rc1"
+        module.AT_TAGGED("0.9.99rc1")  # what the runner calls at the tag and after `release published`
+        assert began.wait(5)  # started at the tag, not only at the publish
+        module.AT_PUBLISHED("0.9.99rc1")
+        return 0, ["PUBLISHED 0.9.99rc1"], []
+    monkeypatch.setattr(release_ios, "stage", testflight)
+    monkeypatch.setattr(area, "receipt_of", lambda module, version: ("tail", dict(version="0.9.99rc1", finished=True, accepted=True)))
+    monkeypatch.setattr(area, "run", run)
+    token = area.IOS_AT_PUBLISH.set(True)
+    try:
+        out = invoke(rt, ["release", "resume", "0.9.99rc1"])
+    finally:
+        area.IOS_AT_PUBLISH.reset(token)
+    assert seen == [("0.9.99rc1", "")], out.stdout
+    assert "IOS-OK 0.9.99rc1 build 40 (TestFlight 0.9.99 (40)) IN_BETA_TESTING in the internal TestFlight group" in out.stdout

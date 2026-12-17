@@ -1,0 +1,4 @@
+2026-12-16T22:24:38.1768852Z   PARTS: failure
+2026-12-16T22:24:38.1769051Z ##[endgroup]
+2026-12-16T22:24:38.1836474Z ##[error]coverage-tests ended with failure
+2026-12-16T22:24:38.1843373Z ##[error]Process completed with exit code 1.

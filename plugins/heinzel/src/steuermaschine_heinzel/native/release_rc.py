@@ -40,8 +40,8 @@ def record_request(commit: str, at: float) -> None:
     "sm release rc", "sm status --metrics (the RC view: stages and G1); sm why X.Y.ZrcN",
     "COMMIT: a commit on main (default: main's head); Core's cut job takes the newest tested base at or before it.\n"
     "The version is X.Y.ZrcN: X.Y.Z the next stable, N from the tags. READINESS lists, read only, Core's cut job on main\n"
-    "and each owner setting (the deploy key secret, the release/* and v* rulesets, the signing environments' tag rule,\n"
-    "the variables); `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
+    "and each owner setting (the deploy key secret, the release/* and v* rulesets, the Mac signing environment's tag rule,\n"
+    "the channel variable); no iOS setting: the driver's follower uploads the candidate's iOS build. `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
     "Exit 75 NOT-READY: something is missing or unreadable (fail closed), nothing was dispatched; 0: dispatched (or --dry-run with everything ready); 2: COMMIT is not on main."))
 def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A commit on Core's main; default: main's head."),
                dry_run: bool = typer.Option(False, "--dry-run", help="Print the plan and the readiness; dispatch nothing.")) -> rc.RcPlan:
