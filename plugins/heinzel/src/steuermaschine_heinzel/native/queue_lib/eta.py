@@ -36,8 +36,10 @@ IDLE_GAP = 3 * 3600
 """A gap between two merges longer than this is an empty queue, not the cadence."""
 LOG_TAIL_BYTES = 8 * 1024 * 1024
 MERGED = re.compile(r"^(?P<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (?P<key>.+?): merged\b")
-EVENT = re.compile(r"^(?P<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (?P<key>\S+(?: #\d+)?): "
-                   r"(?P<what>not ready: checks pending|auto-merge armed|merged\b|behind main|needs work)")
+EVENT = re.compile(
+    r"^(?P<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (?P<key>\S+(?: #\d+)?): "
+    r"(?P<what>not ready: checks pending|auto-merge armed|merged\b|behind main|needs work)"
+)
 MIN_SAMPLES = 5
 """Merged PRs of a lane needed before its own timings replace the model."""
 DEFAULT_CYCLE_MINUTES = 15.0
@@ -213,8 +215,14 @@ def _iso(seconds: float) -> str:
 
 
 # ----------------------------------------------------------------------------- the estimate
-def estimate(items: list[dict[str, Any]], merged: list[tuple[float, str]], runs: Iterable[dict[str, Any]], blockers: list[str],
-             now: float, cycles: dict[str, list[tuple[float | None, float]]] | None = None) -> tuple[QueueEta, QueueStats]:
+def estimate(
+    items: list[dict[str, Any]],
+    merged: list[tuple[float, str]],
+    runs: Iterable[dict[str, Any]],
+    blockers: list[str],
+    now: float,
+    cycles: dict[str, list[tuple[float | None, float]]] | None = None,
+) -> tuple[QueueEta, QueueStats]:
     """The ETA and the stats from the queue's items, its merge log, the runner jobs cache and the blockers now."""
     repo_of = {str(i.get("key")): str(i.get("repo") or "") for i in items}
     week = sorted((t, k) for t, k in merged if now - WEEK <= t <= now)
@@ -232,9 +240,14 @@ def estimate(items: list[dict[str, Any]], merged: list[tuple[float, str]], runs:
         last[repo] = at
     rows = list({(str(i.get("repo") or ""), str(i.get("pr") or i.get("key"))): i for i in items}.values())  # one row per PR
     queued = [i for i in rows if i.get("status") == "queued"]
-    stats = QueueStats(queued=len(queued), needs_work=sum(i.get("status") == "needs work" for i in rows),
-                       merged_24h=sum(t >= now - DAY for t, _ in week), merged_7d=len(week),
-                       queued_to_merged_median_minutes=_median(waited), blockers=list(blockers))
+    stats = QueueStats(
+        queued=len(queued),
+        needs_work=sum(i.get("status") == "needs work" for i in rows),
+        merged_24h=sum(t >= now - DAY for t, _ in week),
+        merged_7d=len(week),
+        queued_to_merged_median_minutes=_median(waited),
+        blockers=list(blockers),
+    )
     pr, main, per_run, spans = lanes(runs, now)
     pr_ci, main_ci, cadence = _median(pr), _median(main), _median(gaps)
     parallel = max(1, most_at_once(spans) // max(1, round(statistics.median(per_run)))) if spans and per_run else None
@@ -244,9 +257,17 @@ def estimate(items: list[dict[str, Any]], merged: list[tuple[float, str]], runs:
         modeled = max(pr_ci, both) if (parallel or 1) >= 2 else pr_ci + both  # two runs at once
     cycles = cycles or {}
     held = bool(blockers)
-    eta = QueueEta(pr_ci_minutes=pr_ci, pr_ci_runs=len(pr), main_ci_minutes=main_ci, main_ci_runs=len(main), merge_cadence_minutes=cadence,
-                   cadence_gaps=len(gaps), parallel_runs=parallel, after_blockers=held,
-                   basis=basis(pr_ci, len(pr), main_ci, len(main), cadence, len(gaps), parallel))
+    eta = QueueEta(
+        pr_ci_minutes=pr_ci,
+        pr_ci_runs=len(pr),
+        main_ci_minutes=main_ci,
+        main_ci_runs=len(main),
+        merge_cadence_minutes=cadence,
+        cadence_gaps=len(gaps),
+        parallel_runs=parallel,
+        after_blockers=held,
+        basis=basis(pr_ci, len(pr), main_ci, len(main), cadence, len(gaps), parallel),
+    )
     if not queued:
         eta.total_minutes = 0.0
         return eta, stats
@@ -256,13 +277,14 @@ def estimate(items: list[dict[str, Any]], merged: list[tuple[float, str]], runs:
         repo, lane = str(item.get("repo") or ""), lane_of(str(item["key"]))
         if lane not in per_lane:
             per_lane[lane] = lane_cycle(cycles.get(lane, [])) or (
-                (modeled, f"{duration(modeled)} macOS CI model, too few samples of its own") if modeled is not None
-                else (DEFAULT_CYCLE_MINUTES, f"default {duration(DEFAULT_CYCLE_MINUTES)}, too few samples"))
+                (modeled, f"{duration(modeled)} macOS CI model, too few samples of its own")
+                if modeled is not None
+                else (DEFAULT_CYCLE_MINUTES, f"default {duration(DEFAULT_CYCLE_MINUTES)}, too few samples")
+            )
         minutes_per, how = per_lane[lane]
         places[repo] = places.get(repo, 0) + 1
         minutes = round(places[repo] * minutes_per, 1)
-        eta.items.append(EtaItem(key=str(item["key"]), repo=repo, position=places[repo], minutes=minutes, how=how,
-                                 at="" if held else _iso(now + minutes * 60)))
+        eta.items.append(EtaItem(key=str(item["key"]), repo=repo, position=places[repo], minutes=minutes, how=how, at="" if held else _iso(now + minutes * 60)))
     eta.cycle_minutes = max(m for m, _ in per_lane.values())
     eta.total_minutes = max(item.minutes for item in eta.items)
     eta.done_at = "" if held else _iso(now + eta.total_minutes * 60)
@@ -304,12 +326,15 @@ def render(eta: QueueEta, stats: QueueStats) -> list[str]:
     else:
         head = f"eta (estimate): all {stats.queued} queued merged in ~{duration(eta.total_minutes)}{when}"
     out = [head]
-    out += [f"eta {i.key}: #{i.position} in its lane, ~{duration(i.minutes)}" + (f" (about {local(i.at)})" if i.at else "")
-            + (f" [{i.how}]" if i.how else "") for i in eta.items]
+    out += [
+        f"eta {i.key}: #{i.position} in its lane, ~{duration(i.minutes)}" + (f" (about {local(i.at)})" if i.at else "") + (f" [{i.how}]" if i.how else "")
+        for i in eta.items
+    ]
     if eta.total_minutes is not None:
         out.append(f"eta based on: {eta.basis}")
     median = duration(stats.queued_to_merged_median_minutes)
-    out.append(f"stats: queued {stats.queued}, needs work {stats.needs_work}, merged 24h {stats.merged_24h}, 7d {stats.merged_7d}, "
-               f"queued to merged median {median}")
+    out.append(
+        f"stats: queued {stats.queued}, needs work {stats.needs_work}, merged 24h {stats.merged_24h}, 7d {stats.merged_7d}, queued to merged median {median}"
+    )
     out.append("blockers: " + ("; ".join(stats.blockers) if stats.blockers else "none"))
     return out

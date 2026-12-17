@@ -41,8 +41,7 @@ def history() -> list[dict]:
 
 
 def queued() -> list[dict]:
-    return [row("2041", "queued", NOW - 600), row("2042", "queued", NOW - 300), row("plugins #87", "queued", NOW - 60, "example-org/heinzel-plugins"),
-            row("2043", "needs work", NOW - 900)]
+    return [row("2041", "queued", NOW - 600), row("2042", "queued", NOW - 300), row("plugins #87", "queued", NOW - 60, "example-org/heinzel-plugins"), row("2043", "needs work", NOW - 900)]
 
 
 def runs() -> list[dict]:
@@ -102,8 +101,7 @@ def test_the_text_names_the_estimate_each_pr_the_basis_and_the_stats():
     lines = eta.render(*eta.estimate(history() + queued(), merges(), runs(), [], NOW))
     assert lines[0] == "eta (estimate): all 3 queued merged in ~1h20m (about 13:20)"
     how = "[40m macOS CI model, too few samples of its own]"
-    assert lines[1:4] == [f"eta 2041: #1 in its lane, ~40m (about 12:40) {how}", f"eta 2042: #2 in its lane, ~1h20m (about 13:20) {how}",
-                          f"eta plugins #87: #1 in its lane, ~40m (about 12:40) {how}"]
+    assert lines[1:4] == [f"eta 2041: #1 in its lane, ~40m (about 12:40) {how}", f"eta 2042: #2 in its lane, ~1h20m (about 13:20) {how}", f"eta plugins #87: #1 in its lane, ~40m (about 12:40) {how}"]
     assert lines[4].startswith("eta based on: estimate from the last 7 days")
     assert lines[5:] == ["stats: queued 3, needs work 1, merged 24h 4, 7d 5, queued to merged median 1h35m", "blockers: none"]
 
