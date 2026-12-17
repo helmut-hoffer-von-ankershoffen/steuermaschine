@@ -15,6 +15,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- A release candidate X.Y.ZrcN gets its iOS build (bead muuat): the driver's follower (`sm daemon train`) starts the
+  TestFlight step of the newest candidate at its tag and confirms it once the pre-release is published (3 attempts);
+  `sm release VERSION` no longer skips a candidate. TestFlight gets X.Y.Z with the next build number (a later final
+  gets a higher one), internal group only. The receipt records `marketing`; `sm release ios`, `sm why` and the RC
+  view of `sm status --metrics` show `X.Y.ZrcN = TestFlight X.Y.Z (N)`; the archive carries `HEINZEL_RELEASE_VERSION`
+  so the app shows the full version (Core: Info.plist `HeinzelReleaseVersion`).
 - `sm status --activity` says whether the bead tracker was read (`beads.read`; false means the zeros are no count),
   names it (`beads.tracker`), splits the bugs not closed by status (`beads.bugs_by_status`: open, in progress, blocked)
   and counts the bugs opened and closed per day in `beads.bug_history`. The bead part is versioned
