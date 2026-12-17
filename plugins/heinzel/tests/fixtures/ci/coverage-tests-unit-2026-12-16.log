@@ -1,0 +1,24 @@
+2026-12-16T21:02:14.0211923Z   FAILED tests/unit/scripts_test.py::test_scripts_declare_their_dependencies_or_why_they_need_the_project[bounded_attempt.py] - AssertionError: assert ['has neither...t saying why'] == []
+2026-12-16T21:02:14.0212686Z     
+2026-12-16T21:02:14.0213258Z     Left contains one more item: 'has neither a `# /// script` block nor a `# Project-bound: runs in the project environment (`uv run python`)` comment saying why'
+2026-12-16T21:02:14.0213881Z     
+2026-12-16T21:02:14.0214131Z     Full diff: (-: missing in left side, +: extra in left side)
+2026-12-16T21:02:14.0214452Z     - []
+2026-12-16T21:02:14.0214637Z     + [
+2026-12-16T21:02:14.0214922Z     +     'has neither a `# /// script` block nor a `# Project-bound: runs in the '
+2026-12-16T21:02:14.0215388Z     +     'project environment (`uv run python`)` comment saying why',
+2026-12-16T21:02:14.0216275Z     + ]
+2026-12-16T21:02:14.0217120Z   FAILED tests/unit/scripts_test.py::test_callers_run_scripts_the_way_they_declare[Makefile] - AssertionError: assert ['python3 -I ..._attempt.py`'] == []
+2026-12-16T21:02:14.0217762Z     
+2026-12-16T21:02:14.0218226Z     Left contains one more item: 'python3 -I scripts/bounded_attempt.py: run it as `uv run --script scripts/bounded_attempt.py`'
+2026-12-16T21:02:14.0218755Z     
+2026-12-16T21:02:14.0219004Z     Full diff: (-: missing in left side, +: extra in left side)
+2026-12-16T21:02:14.0219333Z     - []
+2026-12-16T21:02:14.0219502Z     + [
+2026-12-16T21:02:14.0219790Z     +     'python3 -I scripts/bounded_attempt.py: run it as `uv run --script '
+2026-12-16T21:02:14.0220179Z     +     'scripts/bounded_attempt.py`',
+2026-12-16T21:02:14.0220430Z     + ]
+2026-12-16T21:02:14.0220664Z   2 failed, 23599 passed, 40 skipped in 316.41s (0:05:16)
+2026-12-16T21:02:14.0695642Z - coverage cancelled
+2026-12-16T21:02:14.0782613Z make: *** [Makefile:305: test-cover] Error 1
+2026-12-16T21:02:14.0799621Z ##[error]Process completed with exit code 2.
