@@ -286,6 +286,9 @@ def test_g1_includes_rc_samples_and_a_second_line_for_the_upload_accepted():
     text = "\n".join(got.render())
     assert "(upload accepted)" in text and "   44.0 min" in text and "v1.3.0rc1" in text
     assert "build in the TestFlight internal group" in g1.title
+    store = {rc_tag: {"start": iso(93 * M)}}  # an older kept start is replaced by the RC clock
+    again = goals.g1([], [releases[0]], store, lambda n, v: iso(30 * M), lambda v: iso(12 * M), lambda nodes, tag: None, 5, NOW, started=lambda t, p: iso(84 * M))
+    assert again.samples[0].start == iso(84 * M)
 
 
 def test_the_rc_view_names_each_time_by_what_it_measures():

@@ -166,8 +166,8 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
         node = find(core, rel.tag)
         if node is not None and not entry.get("start"):
             entry["start"] = str(node.get("createdAt") or "")
-        if not entry.get("start") and started is not None:
-            entry["start"] = started(rel.tag, rel.published_at)
+        if started is not None and (asked := started(rel.tag, rel.published_at)):  # a release candidate: the RC view's clock wins over a release PR
+            entry["start"] = asked
         version = rel.tag.removeprefix("v")
         if accepted is not None and not entry.get("accepted"):
             entry["accepted"] = accepted(version)
