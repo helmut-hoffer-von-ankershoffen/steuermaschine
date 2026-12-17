@@ -3,6 +3,7 @@ comes from (the checkout's selector and hook, never a list in sm), and the recei
 No network, no real git, uv or node; the lock files live under tmp_path."""
 
 import json
+import os
 from pathlib import Path
 from shlex import split
 
@@ -1270,6 +1271,74 @@ def test_the_line_is_first_come_first_served_and_a_dead_waiter_is_dropped(tmp_pa
     assert list(queue.iterdir()) == []
     with slots._ticket(queue), slots.pool(tmp_path, wait=0.0, demote=lambda: None) as behind:
         assert not behind.granted  # an earlier run is in line: its turn comes first, though a slot is free
+
+
+def test_an_old_queue_file_nobody_holds_is_replaced_by_the_folder(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    (tmp_path / "sm-check.queue").write_text("")  # the lock file of sm before the line of tickets
+    with slots.pool(tmp_path, demote=lambda: None) as grant:
+        assert grant.granted
+    assert (tmp_path / "sm-check.queue").is_dir() and not (tmp_path / "sm-check.line").exists()
+
+
+def test_a_queue_folder_already_there_is_used_as_it_is(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    (tmp_path / "sm-check.queue").mkdir()
+    with slots.pool(tmp_path, demote=lambda: None) as grant:
+        assert grant.granted
+    assert slots.line_dir(tmp_path, "check") == tmp_path / "sm-check.queue"
+
+
+def test_an_old_queue_file_somebody_holds_is_kept_and_the_line_moves_beside_it(tmp_path):
+    import fcntl
+
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    old = tmp_path / "sm-check.queue"
+    old.write_text("")
+    fd = os.open(old, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a live old run
+    try:
+        with slots.pool(tmp_path, demote=lambda: None) as grant:
+            assert grant.granted
+        assert old.is_file() and (tmp_path / "sm-check.line").is_dir()
+        with pytest.raises(BlockingIOError):  # its lock is still ours: nothing took it
+            other = os.open(old, os.O_RDWR)
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+
+
+def test_two_runs_at_once_over_an_old_queue_file_do_not_crash_or_corrupt_each_other(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    (tmp_path / "sm-check.queue").write_text("")
+
+    def run(_):
+        with slots.pool(tmp_path, demote=lambda: None, wait=30.0) as grant:
+            return grant.granted
+
+    with ThreadPoolExecutor(6) as workers:
+        assert all(workers.map(run, range(6)))
+    assert list((tmp_path / "sm-check.queue").iterdir()) == []
+
+
+def test_an_unreadable_old_queue_file_does_not_crash_the_check(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    old = tmp_path / "sm-check.queue"
+    old.write_text("")
+    old.chmod(0)
+    try:
+        with slots.pool(tmp_path, demote=lambda: None) as grant:
+            assert grant.granted
+        assert old.is_file() and (tmp_path / "sm-check.line").is_dir()
+    finally:
+        old.chmod(0o644)
 
 
 def test_a_queued_command_holds_no_check_slot_and_its_queue_time_is_not_budget(tmp_path):
