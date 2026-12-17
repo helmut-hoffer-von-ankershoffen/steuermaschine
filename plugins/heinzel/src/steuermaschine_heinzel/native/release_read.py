@@ -595,9 +595,9 @@ class ReleaseAfter(Model):
     "Use after `sm release resume` printed ACCEPTED for the version.",
     "nothing (read-only): it prints the steps, it runs none.",
     "sm release after 0.9.40", "sm release train resume-ci --dry-run"))
-def release_after(version: str = typer.Argument(..., metavar="VERSION", help="The published version X.Y.Z.")) -> ReleaseAfter:
+def release_after(version: str = typer.Argument(..., metavar="VERSION", help="The published version X.Y.Z or release candidate X.Y.ZrcN.")) -> ReleaseAfter:
     if not VERSION.fullmatch(version):
-        raise Refuse(f"{version!r} is not a version X.Y.Z", "sm release after --help", code=2)
+        raise Refuse(f"{version!r} is not a version X.Y.Z or X.Y.ZrcN", "sm release after --help", code=2)
     chores = moved("release_read_lib.chores")
     _, out, _ = captured(chores.cmd_post, SimpleNamespace(version=version))
     lines = translated(out)

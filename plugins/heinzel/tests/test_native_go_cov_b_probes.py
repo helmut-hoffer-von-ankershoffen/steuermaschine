@@ -341,3 +341,13 @@ def test_git_reads_need_core_repo_dir_and_never_run_in_the_current_directory(tmp
     assert [argv[0] for argv in asked] == ["gh"]
     with pytest.raises(RuntimeError, match="core_repo_dir is not set"):
         probes.core_of(w)
+
+
+@pytest.mark.parametrize(("ps", "running"), [("1.0.0rc1", True), ("1.0.0", False), ("1.0.0rc1x", False)])
+def test_a_running_rc_train_is_matched_as_the_rc(tmp_path, monkeypatch, ps, running):
+    """The process list names the rc whole: `-train run 1.0.0rc1` is never the train of 1.0.0, nor the reverse."""
+    w = world(tmp_path)
+    monkeypatch.setattr(probes.legacy, "active_trains", lambda d: [{"version": "1.0.0rc1", "phase": "cut"}])
+    monkeypatch.setattr(probes.legacy, "release_tails", lambda d: [])
+    w.commands.table["ps"] = res(f"5 1 python x-train run {ps}\n")
+    assert ("running" if running else "idle") in probes.probe_train(w)["trains"][0]

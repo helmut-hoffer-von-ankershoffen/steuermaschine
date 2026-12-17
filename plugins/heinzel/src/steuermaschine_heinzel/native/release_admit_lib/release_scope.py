@@ -18,6 +18,12 @@ ACCEPTANCE = 'scripts/acceptance/run_acceptance.py'
 SCOPE = frozenset({'CHANGELOG.md', PLUGIN, 'copier.yml', 'pyproject.toml', ACCEPTANCE, 'uv.lock'})
 
 
+def order(version):
+    """PEP 440 order of a canonical version: X.Y.ZrcN sorts before its final X.Y.Z, rc numbers ascend."""
+    major, minor, patch, rc = re.fullmatch(r'([0-9]+)\.([0-9]+)\.([0-9]+)(?:rc([0-9]+))?', version).groups()
+    return int(major), int(minor), int(patch), 0 if rc else 1, int(rc or 0)
+
+
 class ReleaseScopeError(ValueError):
     pass
 
@@ -60,6 +66,7 @@ def version_metadata(read, version):
     old = project['version']
     require(project['name'] == 'heinzel' and isinstance(old, str) and VERSION.fullmatch(old)
             and bump['current_version'] == old and old != version, 'protected main release versions disagree')
+    require(order(version) > order(old), 'release version does not move forward from protected main')
     project['version'] = bump['current_version'] = version
     require(same_value(expected, after), 'pyproject changed beyond its Core version fields')
     lock = tomllib.loads(read('base', 'uv.lock').decode())
@@ -110,7 +117,7 @@ def generated_metadata(read, old, version):
     previous_copier = read('base', 'copier.yml')
     copier_from = old
     if not FINAL.fullmatch(old):
-        found = re.findall(rb'heinzel_version:\n  type: str\n  default: "([0-9.]+)" # bumped by the release process\n  when: false',
+        found = re.findall(rb'heinzel_version:\n  type: str\n  default: "([^"\n]*)" # bumped by the release process\n  when: false',
                            previous_copier)
         require(len(found) == 1 and FINAL.fullmatch(found[0].decode()), 'copier needs one final Core version default')
         copier_from = found[0].decode()

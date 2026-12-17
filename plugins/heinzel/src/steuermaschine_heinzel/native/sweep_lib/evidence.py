@@ -242,7 +242,7 @@ class World:
         return prs
 
     def inventory_version(self) -> str | None:
-        m = re.search(r"hz (\d+\.\d+\.\d+)", self.commands.run(mini_host.argv(self.host, [self.cli, "--version"]) if self.host else [self.cli, "--version"],
+        m = re.search(r"hz (\d+\.\d+\.\d+(?:rc[1-9]\d*)?)(?![\w.])", self.commands.run(mini_host.argv(self.host, [self.cli, "--version"]) if self.host else [self.cli, "--version"],
                                                            env=self.env, timeout=20).out)
         return m.group(1) if m else None
 

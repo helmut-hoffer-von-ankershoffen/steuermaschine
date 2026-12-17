@@ -11,7 +11,7 @@ from typing import Any
 from steuermaschine.localtime import duration
 
 SERVE = re.compile(r"(?:^|[\s/])(?:hz|heinzel)\s+ui\s+serve\b|\bheinzel\b.*\bui\s+serve\b")
-VERSION_IN = re.compile(r"(?<![0-9.])v?(\d+\.\d+\.\d+)(?![0-9.])")
+VERSION_IN = re.compile(r"(?<![0-9.])v?(\d+\.\d+\.\d+(?:rc[1-9]\d*)?)(?![\w.])")  # an rc is read whole, never as its final
 ETIME = re.compile(r"^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$")
 
 

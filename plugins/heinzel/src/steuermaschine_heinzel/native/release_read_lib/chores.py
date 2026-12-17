@@ -34,8 +34,18 @@ def cmd_triage(a):
         print(f"  {i}  {t}  merged: {','.join('#%d' % n for n in prs)}  -> bd close {i} --reason 'merged #{prs[-1]}'")
 
 
+RC = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*")
+
+
 def cmd_post(a):
     v = a.version
+    if RC.fullmatch(v):  # a release candidate is a pre-release: never Latest, never stable, never live on the Mini
+        print(f"Post-publish checklist for release candidate v{v} (a pre-release: not Latest, not stable; run in order):\n"
+              f"  1. sm release train resume-ci --dry-run ; then without --dry-run\n  2. when main CI runs: sm ci rerun\n"
+              f"  3. sm why {v}   (the pre-release, PyPI and iOS state of the candidate)\n"
+              f"  4. beads stay open: an rc releases nothing (no stamp-released); the Mini's stable hz does not take it\n"
+              f"  5. sm note 'v{v} release candidate published (pre-release, Edge only)'")
+        return
     print(f"Post-publish checklist for v{v} (run in order):\n  1. sm release train resume-ci --dry-run ; then without --dry-run\n"
           f"  2. when main CI runs: sm ci rerun\n  3. sm release verify --mini   (expect latest={v} cli=daemon=web={v})\n"
           f"  4. close beads: sm work stamp-released --version {v} ; then the evidence table: sm work sweep\n"

@@ -80,6 +80,82 @@ def test_release_path_version_patterns_agree_with_core():
     from steuermaschine_heinzel.native.release_lib import snapshot
     from steuermaschine_heinzel.native.tick_lib import timing
 
-    for pattern in (release_scope.VERSION, release_read.VERSION, timing.VERSION, snapshot.VERSION):
+    for pattern in (release_scope.VERSION, release_read.VERSION, snapshot.VERSION):
         assert all(pattern.fullmatch(v) for v in ("0.9.98", "0.9.99rc1", "1.10.0rc12"))
         assert not any(pattern.fullmatch(v) for v in ("0.9.99rc0", "0.9.99rc01", "0.9.99-rc1", "0.9.99a1", "0.9"))
+    # tick timing stays final-only: it counts a publication only when it is not a pre-release
+    assert timing.VERSION.fullmatch("0.9.98") and not timing.VERSION.fullmatch("0.9.99rc1")
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("0.9.99", "0.9.99rc1"),  # an rc after its own final
+    ("0.9.99", "0.9.98rc1"),
+    ("0.9.99rc2", "0.9.99rc1"),
+    ("0.9.99rc1", "0.9.98"),
+    ("0.9.99", "0.9.98"),  # a lower X.Y.Z
+    ("0.10.0", "0.9.99"),
+])
+def test_validate_refuses_a_backwards_step(old, new):
+    read, raw, _ = generated(old, new, copier_base="0.9.97", copier_head="0.9.97" if "rc" in new else new, rows=[old])
+    with pytest.raises(release_scope.ReleaseScopeError, match="does not move forward"):
+        release_scope.validate(read, raw, new)
+
+
+def test_order_is_pep440():
+    versions = ["0.9.9", "0.9.10rc1", "0.9.10rc2", "0.9.10rc10", "0.9.10", "0.9.11rc1", "0.10.0rc1", "0.10.0", "1.0.0"]
+    assert sorted(versions, key=release_scope.order) == versions
+
+
+def copier_rows(*defaults):
+    return "x: 1\n" + "".join(f'heinzel_version:\n  type: str\n  default: "{d}" # bumped by the release process\n  when: false\n'
+                                 for d in defaults)
+
+
+@pytest.mark.parametrize("main_copier", [
+    copier_rows("0.9.98", "0.9.97"),  # two default rows: which one the templates name is unknown
+    copier_rows("0.9.98", "junk"),  # any second default row counts, whatever its text
+    copier_rows("0.9"),  # the default found must be a final X.Y.Z
+    copier_rows("01.9.98"),
+    copier_rows("0.9.98rc1"),
+    copier_rows(""),
+])
+def test_validate_refuses_an_unclear_copier_default_after_an_rc(main_copier):
+    read, raw, blobs = generated("0.9.99rc1", "0.9.99rc2", copier_base="0.9.98", copier_head="0.9.98", rows=["0.9.99rc1"])
+    blobs["base"]["copier.yml"] = blobs["head"]["copier.yml"] = main_copier
+    with pytest.raises(release_scope.ReleaseScopeError, match="copier needs one final"):
+        release_scope.validate(read, raw, "0.9.99rc2")
+
+
+# ----------------------------------------------------------------------------- an rc is read as an rc, or refused
+def test_sm_release_after_words_an_rc_as_a_pre_release(capsys):
+    from types import SimpleNamespace
+
+    from steuermaschine_heinzel.native.release_read_lib import chores
+
+    chores.cmd_post(SimpleNamespace(version="0.9.99rc1"))
+    rc = capsys.readouterr().out
+    assert "release candidate v0.9.99rc1" in rc and "pre-release" in rc
+    assert "is live on the Mini" not in rc and "stamp-released --version" not in rc and "latest=" not in rc
+    chores.cmd_post(SimpleNamespace(version="0.9.99"))
+    final = capsys.readouterr().out
+    assert "is live on the Mini" in final and "stamp-released --version 0.9.99" in final
+
+
+def test_a_serving_process_of_an_rc_reports_the_rc():
+    from steuermaschine_heinzel.native.mini_lib.serve import Proc
+
+    def version(command):
+        return Proc(1, 1, 1, command).version
+
+    assert version("/x/heinzel-v0.9.99rc1/bin/hz ui serve") == "0.9.99rc1"
+    assert version("/x/heinzel-0.9.99/bin/hz ui serve") == "0.9.99"
+    assert version("/x/heinzel-v0.9.99rc0/bin/hz ui serve") == ""  # never cut down to 0.9.99
+    assert version("/x/heinzel-v0.9.99a1/bin/hz ui serve") == ""
+
+
+def test_a_bead_released_in_an_rc_is_not_released_in_its_final():
+    from steuermaschine_heinzel.native.tasks_lib import repair
+
+    assert repair.RELEASED.findall("released_in: v0.9.99 released_at=x") == ["0.9.99"]
+    assert repair.RELEASED.findall("released_in: v0.9.99rc1 released_at=x") == []
+    assert repair.RELEASED.findall("released_in: v0.9.99.1") == []
