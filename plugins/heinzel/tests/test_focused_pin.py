@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import pytest
+
 from steuermaschine_heinzel.native.dispatch_lib import focused, rules
 
 ROOT = Path(__file__).resolve().parents[3]
