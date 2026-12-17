@@ -130,7 +130,9 @@ def _backfill(out: DaemonTick) -> None:
 
 
 def plist(label: str, program: list[str], interval: int, log: Path) -> bytes:
-    return plistlib.dumps({"Label": label, "ProgramArguments": program, "StartInterval": interval, "RunAtLoad": True,
+    home = str(Path.home())
+    env = {"PATH": f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": home}  # launchd's own PATH lacks gh and tart
+    return plistlib.dumps({"Label": label, "ProgramArguments": program, "StartInterval": interval, "RunAtLoad": True, "EnvironmentVariables": env,
                            "StandardOutPath": str(log), "StandardErrorPath": str(log), "ProcessType": "Background"})
 
 

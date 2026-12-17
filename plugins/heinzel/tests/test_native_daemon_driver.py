@@ -211,6 +211,9 @@ def test_install_loads_the_agent_and_says_when_launchd_refuses(rt, gh, tmp_path,
     doc = json.loads(done.stdout)
     assert doc["loaded"] and (tmp_path / "Library" / "LaunchAgents" / "sm.daemon.plist").exists()
     assert "installed" in "\n".join(doc["lines"])
+    import plistlib
+    env = plistlib.loads((tmp_path / "Library" / "LaunchAgents" / "sm.daemon.plist").read_bytes())["EnvironmentVariables"]
+    assert env["HOME"] == str(tmp_path) and env["PATH"].split(":")[:2] == [f"{tmp_path}/.local/bin", "/opt/homebrew/bin"]
     refused = invoke(rt, ["daemon", "install"])
     assert refused.exit_code == 1 and "Bootstrap failed" in refused.stderr
 
