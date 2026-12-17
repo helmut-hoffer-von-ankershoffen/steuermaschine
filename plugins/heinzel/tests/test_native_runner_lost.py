@@ -286,13 +286,8 @@ def focused_module(monkeypatch, rows=None, notes=None):
     module.EDGE.out = module.lines.append
     read = reader(rows, notes)
 
-    def ghj(*args, ok=False):
-        found = read(args[1])
-        if found is None:
-            raise SystemExit("gh api: HTTP 404")
-        return found
     monkeypatch.setattr(core_facts, "aggregate", lambda: "CI OK")
-    monkeypatch.setattr(module, "ghj", ghj)
+    module.EDGE.commands = FakeGh().on("api", lambda argv: read(argv[2]) if read(argv[2]) is not None else 404)
     return module
 
 

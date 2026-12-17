@@ -441,15 +441,18 @@ def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -
     return None
 
 
-def lost_read(path):
+def lost_read(path: str) -> Any:
     """One REST read for the runner-lost classifier; None when it fails (no evidence)."""
+    result = Gh(EDGE.commands, repo=R, timeout=60).run(["api", path], retry=False)
+    if result.rc:
+        return None
     try:
-        return ghj("api", path)
-    except SystemExit:
+        return json.loads(result.out or "null")
+    except json.JSONDecodeError:
         return None
 
 
-def runner_lost_only(run, job=None):
+def runner_lost_only(run: dict[str, Any], job: str | None = None) -> bool:
     """RUN (finished, attempt 1) failed only by jobs whose self-hosted runner was lost (runner_lost.py), and JOB, when
     named, is one of them: such a main run is rerun without --force, once (bead iu93k). Anything unreadable: False."""
     if run.get("status") != "completed" or run.get("run_attempt") != runner_lost.ONCE:

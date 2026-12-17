@@ -48,7 +48,7 @@ def lost(job: dict[str, Any], annotations: list[dict[str, Any]] | None) -> str:
     return f"runner {job['runner_name']} lost at {job.get('completed_at') or 'an unknown time'}"
 
 
-def annotations(job: dict[str, Any], repo: str, api: Api) -> list[dict[str, Any]] | None:
+def read_annotations(job: dict[str, Any], repo: str, api: Api) -> list[dict[str, Any]] | None:
     """The check-run annotations of JOB, bound to the same job id; None when unreadable or unbounded."""
     if type(job.get("id")) is not int or job.get("check_run_url") != f"https://api.github.com/repos/{repo}/check-runs/{job['id']}":
         return None
@@ -63,7 +63,7 @@ def annotations(job: dict[str, Any], repo: str, api: Api) -> list[dict[str, Any]
 
 def job_lost(job: dict[str, Any], repo: str, api: Api) -> str:
     """The evidence that JOB (a REST job of REPO) lost its self-hosted runner, or ''."""
-    return lost(job, annotations(job, repo, api)) if shape(job) else ""
+    return lost(job, read_annotations(job, repo, api)) if shape(job) else ""
 
 
 def run_lost(jobs: list[dict[str, Any]], repo: str, api: Api, aggregate: str = "") -> dict[str, str]:
