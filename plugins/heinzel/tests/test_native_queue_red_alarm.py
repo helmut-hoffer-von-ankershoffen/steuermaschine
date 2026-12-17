@@ -132,5 +132,6 @@ def test_a_second_failed_part_is_counted(hub):
                 14: fixture("coverage-tests-integration-2-2026-12-15.log")}
     red_alarm.tick(hub.q())
     text = hub.alarms["queue-red:5"]
-    assert "Coverage tests (integration-2) [tests/integration/startup_adoption_real_uv_test.py::test_an_unproven_tool_still_holds_the_automatic_update]" in text
-    assert "Coverage [repeats Coverage tests (integration-2): tests/integration/startup_adoption_real_uv_test.py::test_an_unproven_tool_still_holds_the_automatic_update; 1 more part(s) failed]" in text
+    test = "tests/integration/startup_adoption_real_uv_test.py::test_an_unproven_tool_still_holds_the_automatic_update"
+    assert f"Coverage tests (integration-2) [{test}]" in text
+    assert f"Coverage [repeats Coverage tests (integration-2): {test}; 1 more part(s) failed]" in text
