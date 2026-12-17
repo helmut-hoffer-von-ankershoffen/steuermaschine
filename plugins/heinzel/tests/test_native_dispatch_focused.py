@@ -501,7 +501,8 @@ def test_exact_repeat_shape_is_rejected_before_admission(cli, exact_dispatch, ch
 
 def test_direct_rerun_cannot_target_other_workflows(cli, monkeypatch):
     monkeypatch.setattr(cli, "run_state", lambda rid: run(rid, status="completed", workflow="other.yml"))
-    monkeypatch.setattr(cli, "jobs_of", lambda rid: [{"id": 1, "name": "Link check", "conclusion": "failure", "labels": []}])
+    monkeypatch.setattr(cli.hzlib, "required_checks", lambda repo: None)
+    monkeypatch.setattr(cli, "jobs_of", lambda rid: [{"id": 1, "name": "Focused tests (web)", "conclusion": "failure", "labels": []}])
     with pytest.raises(SystemExit, match="not a required check"):
         cli.cmd_rerun(SimpleNamespace(target="123456", force=False, job=None))
 
