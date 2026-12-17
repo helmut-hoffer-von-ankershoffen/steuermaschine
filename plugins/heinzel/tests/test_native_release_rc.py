@@ -52,7 +52,6 @@ def ready(gh, workflow=WORKFLOW):
     gh.on(f"repos/{REPO}/contents/.github/workflows/candidate.yml", content(workflow))
     gh.on(f"repos/{REPO}/contents/scripts/release_cut.py", content("# cut"))
     gh.on("actions/variables/RELEASE_CHANNELS", {"name": "RELEASE_CHANNELS", "value": "edge"})
-    gh.on("actions/variables/HEINZEL_IOS_TESTFLIGHT", {"name": "HEINZEL_IOS_TESTFLIGHT", "value": "true"})
     gh.on("environments/release/secrets", {"secrets": [{"name": "RELEASE_DEPLOY_KEY"}]})
     gh.on(f"repos/{REPO}/rulesets", [{"id": 1, "enforcement": "active"}, {"id": 2, "enforcement": "active"}, {"id": 3, "enforcement": "disabled"}])
     gh.on(f"repos/{REPO}/rulesets/1", {"conditions": {"ref_name": {"include": [rc.RELEASE_BRANCHES]}}})
@@ -104,7 +103,9 @@ def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_noth
     missing = {c.name for c in found.checks if c.state == rc.MISSING}
     assert {"Core: .github/workflows/candidate.yml on main", "Core: scripts/release_cut.py on main", "variable RELEASE_CHANNELS",
             "secret RELEASE_DEPLOY_KEY", "ruleset refs/heads/release/*", "ruleset refs/tags/v*", "environment macos-developer-id admits tag v*",
-            "environment app-store-connect admits tag v*", "variable HEINZEL_IOS_TESTFLIGHT"} == missing
+            } == missing
+    assert not any("HEINZEL_IOS_TESTFLIGHT" in c.name or "app-store-connect" in c.name for c in found.checks)  # no iOS setting
+    assert not any("HEINZEL_IOS_TESTFLIGHT" in line or "app-store-connect" in line for line in gh.lines())
     assert found.lines[-1].startswith("NOT-READY: Core's cut job is not built") and "RELEASE_CHANNELS" in found.lines[-1]
     assert not any("workflow" in line and "run" in line.split() for line in gh.lines()) and gh.writes() == []
     text = invoke(rt, ["release", "rc"]).stdout
@@ -117,7 +118,7 @@ def test_unreadable_settings_fail_closed_and_are_named(rt, gh):
     out, found = plan(rt, "--dry-run")
     assert out.exit_code == 75 and not found.ready and next(c for c in found.checks if c.name == "secret RELEASE_DEPLOY_KEY").state == rc.UNKNOWN
     assert "cannot read the setting secret RELEASE_DEPLOY_KEY" in found.lines[-1]
-    for needle in ("actions/variables/RELEASE_CHANNELS", "actions/variables/HEINZEL_IOS_TESTFLIGHT", "environments/release/secrets",
+    for needle in ("actions/variables/RELEASE_CHANNELS", "environments/release/secrets",
                    f"repos/{REPO}/rulesets", "deployment-branch-policies"):
         gh.on(needle, 500)
     out, found = plan(rt)
@@ -217,6 +218,11 @@ def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
     row = metrics.rc_metric(view)
     assert (row.label, row.value, row.met, row.note) == ("6", 27.0, True, head)
     assert [s.name for s in row.stages][-1] == "TestFlight upload accepted" and row.stages[-1].minutes == 27.0
+    named = rc.one(client(gh), REPO, "v0.9.98rc1", times(iso(19 * 60)), times(iso(18 * 60)), requests,
+                   lambda version: f"{version} = TestFlight 0.9.98 (61)")[0]
+    assert named.stages[-1].line().endswith("(0.9.98rc1 = TestFlight 0.9.98 (61))")  # the candidate's build as TestFlight names it
+    waiting = rc.stages(client(gh), REPO, rc_release(), "0.9.98rc1", times(""), times(""), lambda version: f"{version} = TestFlight 0.9.98 (61)")
+    assert waiting[-1].detail == "0.9.98rc1 = TestFlight 0.9.98 (61), not yet in the internal group"
 
 
 def test_an_rc_missing_a_stage_is_not_published_and_has_no_g1():
@@ -279,15 +285,14 @@ def test_readiness_edges_unreadable_ruleset_bad_workflow_bytes_variable_errors_a
     gh.on(f"repos/{REPO}/rulesets/2", 502)
     gh.on(f"repos/{REPO}/contents/.github/workflows/candidate.yml", {"content": "!!not base64!!"})
     gh.on("actions/variables/RELEASE_CHANNELS", 502)
-    gh.on("actions/variables/HEINZEL_IOS_TESTFLIGHT", {"value": "false"})
     gh.on("environments/release/secrets", 404)
     checks, workflow = rc.readiness(client(gh), REPO)
     by = {c.name: c for c in checks}
     assert workflow == "" and by["Core: .github/workflows/candidate.yml on main"].state == rc.OK
     assert by["ruleset refs/tags/v*"].state == rc.UNKNOWN and by["variable RELEASE_CHANNELS"].state == rc.UNKNOWN
     assert by["secret RELEASE_DEPLOY_KEY"].state == rc.MISSING and by["secret RELEASE_DEPLOY_KEY"].detail == "no environment release"
-    assert by["variable HEINZEL_IOS_TESTFLIGHT"].state == rc.MISSING and by["variable HEINZEL_IOS_TESTFLIGHT"].detail == "false"
-    assert rc.summary(checks) == ("owner settings missing: secret RELEASE_DEPLOY_KEY, variable HEINZEL_IOS_TESTFLIGHT; cannot read the setting "
+    assert "variable HEINZEL_IOS_TESTFLIGHT" not in by
+    assert rc.summary(checks) == ("owner settings missing: secret RELEASE_DEPLOY_KEY; cannot read the setting "
                                   f"variable RELEASE_CHANNELS ({by['variable RELEASE_CHANNELS'].detail}), ruleset refs/heads/release/* "
                                   f"({by['ruleset refs/heads/release/*'].detail}), ruleset refs/tags/v* ({by['ruleset refs/tags/v*'].detail})")
     assert rc.Check(name="x", state=rc.OK, detail="d", needs="n").line() == "ok       x: d"
@@ -347,3 +352,33 @@ def test_rc_rows_stay_out_of_the_full_release_series():
     assert [s.id for s in mixed.goals[0].samples] == [s.id for s in plain.goals[0].samples] and "v0.9.98rc1" not in {s.id for s in mixed.goals[0].samples}
     assert by["release_lead"].value == {m.key: m for m in plain.metrics}["release_lead"].value
     assert by["rcs_per_day"].value == {m.key: m for m in plain.metrics}["rcs_per_day"].value + 1 and "release candidates" in by["rcs_per_day"].note
+
+
+def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(tmp_path, monkeypatch):
+    """M12, M12b: `sm why X.Y.ZrcN` and `sm status --metrics` hand the candidate's receipt mapping to the TestFlight stage."""
+    from types import SimpleNamespace
+
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine_heinzel.native import go
+    from steuermaschine_heinzel.native.release_lib import ios
+
+    rt = make(tmp_path, monkeypatch, FakeGh())
+    ios.write_receipt(tmp_path / "state", ios.IosResult(version="0.9.98rc1", clean=True, build="61", beta="IN_BETA_TESTING"), 1.0)
+    w = SimpleNamespace(state_dir=tmp_path / "state", gh=None, settings={})
+    names: list[str] = []
+
+    def one(gh, repo, tag, pypi, testflight, requests, ios_build=None):
+        names.append(ios_build(tag.removeprefix("v")))
+        return None, "not found"
+
+    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None):
+        names.append(ios_build("0.9.98rc1"))
+        return rc.RcView()
+    monkeypatch.setattr(rc, "one", one)
+    monkeypatch.setattr(rc, "view", view)
+    monkeypatch.setattr(why_subject, "world", lambda: w)
+    monkeypatch.setattr(go, "world", lambda: w)
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        why_subject.release_candidate("0.9.98rc1")
+        status_area.collect_rc(w, REPO, [], NOW, lambda v: "", [])
+    assert names == ["0.9.98rc1 = TestFlight 0.9.98 (61)"] * 2

@@ -50,10 +50,23 @@ def marketing_of(version: str) -> str:
     if not VERSION.fullmatch(version):
         raise ValueError(f"not a release version: {version!r}")
     return version.split("rc", 1)[0]
+
+
+def testflight_name(version: str, build: str) -> str:
+    """What App Store Connect calls the build of release VERSION: `0.9.99 (61)`; empty without a build or a valid VERSION."""
+    return f"{marketing_of(version)} ({build})" if build and VERSION.fullmatch(version) else ""
+
+
+def mapping(data: dict[str, Any] | None) -> str:
+    """The receipt's release version as TestFlight knows it: `0.9.99rc1 = TestFlight 0.9.99 (61)`; empty before a build."""
+    version, build = str((data or {}).get("version") or ""), str((data or {}).get("build") or "")
+    name = testflight_name(version, build)
+    return f"{version} = TestFlight {name}" if name else ""
 ROW = re.compile(r"^(?P<short>\S+) \((?P<build>[0-9]+)\) (?P<state>[A-Z_]+) expired=(?P<expired>True|False) (?P<group>in-group|NOT-in-group) id=(?P<id>\S+)$")
 TESTFLIGHT = "apple/scripts/testflight"
 VERIFIER = "apple/scripts/widget_configuration.py"
 EXPORT_OPTIONS = "apple/distribution/ExportOptions-testflight.plist"
+RELEASE_KEY = "HeinzelReleaseVersion"  # the app's Info.plist: the full release version it shows (0.9.99rc1)
 PROJECT = "apple/Heinzel.xcodeproj"
 DONE_STATES = ("VALID",)
 BAD_STATES = ("FAILED", "INVALID")
@@ -100,7 +113,8 @@ class IosResult:
     def lines(self) -> list[str]:
         out = [f"ios: {step}" for step in self.steps]
         if self.clean:
-            out.append(f"IOS-OK {self.version} build {self.build} {self.beta} in the internal TestFlight group")
+            shown = "" if self.version == marketing_of(self.version) else f" (TestFlight {testflight_name(self.version, self.build)})"
+            out.append(f"IOS-OK {self.version} build {self.build}{shown} {self.beta} in the internal TestFlight group")
         else:
             out.append(f"IOS NOT-CLEAN {self.version}: {self.reason}")
         return out
@@ -110,7 +124,8 @@ class IosResult:
         has one; while the step runs it is the start. `started` is always the start. Receipts written before `ended`
         existed carry the start in `at` (see `finished_at`)."""
         stamp = datetime.datetime.fromtimestamp(started if ended is None else ended, datetime.UTC).isoformat(timespec="seconds")
-        return {"version": self.version, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
+        marketing = {"marketing": marketing_of(self.version)} if VERSION.fullmatch(self.version) else {}  # the rc -> TestFlight mapping
+        return {"version": self.version, **marketing, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
                 "state": self.state, "in_group": self.in_group, "beta": self.beta, "notes": self.notes, "reason": self.reason,
                 "at": stamp, "started": started, **({} if ended is None else {"ended": ended}), **({"delivered": self.delivered} if self.delivered else {}),
                 **({"phases": dict(self.phases)} if self.phases else {})}
@@ -190,7 +205,9 @@ def summary(data: dict[str, Any] | None) -> str:
     if data.get("running"):
         return f"ios: v{data.get('version')} TestFlight step running since {data.get('at')}"
     if data.get("clean"):
-        return f"ios: v{data.get('version')} TestFlight build {data.get('build')} {data.get('beta') or data.get('state')}, in the internal group"
+        name = testflight_name(str(data.get("version") or ""), str(data.get("build") or ""))
+        shown = f" ({name})" if name and data.get("version") != marketing_of(str(data.get("version"))) else ""
+        return f"ios: v{data.get('version')} TestFlight build {data.get('build')}{shown} {data.get('beta') or data.get('state')}, in the internal group"
     return f"ios: v{data.get('version')} NOT-CLEAN: {str(data.get('reason') or '?')[:REASON_SHOWN]}; {retry(data)}"
 
 
@@ -373,13 +390,15 @@ def tag_facts(ctx: Context) -> tuple[str, dict[str, Any]]:
     return marketing, options
 
 
-def signing_xcconfig(options: dict[str, Any], marketing: str, build: str, revision: str) -> str:
-    """Manual App Store signing as in the tag's export options: one profile per bundle identifier."""
+def signing_xcconfig(options: dict[str, Any], marketing: str, build: str, revision: str, release: str = "") -> str:
+    """Manual App Store signing as in the tag's export options: one profile per bundle identifier. RELEASE (the release
+    version, X.Y.ZrcN for a candidate) goes to HEINZEL_RELEASE_VERSION, which the app shows (Info.plist HeinzelReleaseVersion)."""
     lines = ["CODE_SIGN_STYLE = Manual", f"DEVELOPMENT_TEAM = {options['teamID']}", "CODE_SIGN_IDENTITY = Apple Distribution"]
     for bundle, profile in sorted(options["provisioningProfiles"].items()):
         lines.append(f"HZ_PROFILE_{re.sub(r'[^A-Za-z0-9]', '_', str(bundle))} = {profile}")
     lines += ["PROVISIONING_PROFILE_SPECIFIER = $(HZ_PROFILE_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier))",
-              f"MARKETING_VERSION = {marketing}", f"CURRENT_PROJECT_VERSION = {build}", f"HEINZEL_SOURCE_REVISION = {revision}"]
+              f"MARKETING_VERSION = {marketing}", f"CURRENT_PROJECT_VERSION = {build}", f"HEINZEL_SOURCE_REVISION = {revision}",
+              f"HEINZEL_RELEASE_VERSION = {release or marketing}"]
     return "\n".join(lines) + "\n"
 
 
@@ -444,7 +463,7 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
     if archive.exists():  # preserve signing diagnostics from an earlier failure before submission
         archive = Path(tempfile.mkdtemp(prefix="retry-", dir=ctx.work)) / archive.name
     config = ctx.work / "signing.xcconfig"
-    config.write_text(signing_xcconfig(options, marketing, build, r.revision))
+    config.write_text(signing_xcconfig(options, marketing, build, r.revision, ctx.version))
     archive_app(ctx, ["xcodebuild", "archive", "-project", str(ctx.checkout / PROJECT), "-scheme", "Heinzel", "-configuration", "Release",
                       "-destination", "generic/platform=iOS", "-archivePath", str(archive), "-derivedDataPath", str(ctx.work / "derived"),
                       "-xcconfig", str(config), "-quiet"])
@@ -452,6 +471,8 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
     info = plistlib.loads((archive / "Products/Applications/Heinzel.app/Info.plist").read_bytes())
     if info.get("CFBundleShortVersionString") != marketing:
         raise IosFailed(f"the archive says version {info.get('CFBundleShortVersionString')}, not {marketing}")
+    if RELEASE_KEY in info and info[RELEASE_KEY] != ctx.version:  # tags before the app showed it have no such key
+        raise IosFailed(f"the archive says release {info[RELEASE_KEY]!r}, not {ctx.version}")
     ctx.run(["uv", "run", "--quiet", "--no-project", "--python", "3.12", "python", str(ctx.checkout / VERIFIER), "archive", str(archive),
              "--build", build, "--revision", r.revision], 300, "widget_configuration.py archive")
     r.steps.append("archive verified (widget_configuration.py archive)")

@@ -70,6 +70,7 @@ class Mini:
         self.verified = 0
         self.fail: dict[str, Result] = {}
         self.archive_version: str | None = None
+        self.archive_release: str | bool | None = None  # HeinzelReleaseVersion: None = what the xcconfig says, False = absent (an older tag)
         self.beta = ["IN_BETA_TESTING"]  # the internal beta states read in turn (the last one stays)
         self.notes: list[str] = []
         self.release_notes = Result(0, "- Faster chats\n")
@@ -156,8 +157,10 @@ class Mini:
         ext.mkdir(parents=True)
         for bundle in (app, ext):
             (bundle / "fixture").write_bytes(b"signed executable fixture")
+            release = next((line.split(" = ")[1] for line in config.splitlines() if line.startswith("HEINZEL_RELEASE_VERSION")), "")
+            shown = {} if self.archive_release is False else {"HeinzelReleaseVersion": self.archive_release or release}
             (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": self.archive_version or self.marketing,
-                                                                "CFBundleExecutable": "fixture", "CFBundleVersion": build}))
+                                                                "CFBundleExecutable": "fixture", "CFBundleVersion": build, **shown}))
         return Result(0)
 
     def verify(self, argv):
@@ -1128,10 +1131,15 @@ def rc_then_final(tmp_path, final="0.9.99", *candidates):
 def test_a_release_candidate_uploads_its_marketing_version_and_keeps_its_own_names(tmp_path):
     m = rc_then_final(tmp_path, "0.9.99rc1")  # the candidate alone: marketing 0.9.99
     config, build = m.archived[0]
-    assert build == "32" and "MARKETING_VERSION = 0.9.99\n" in config and "rc" not in config
+    assert build == "32" and "MARKETING_VERSION = 0.9.99\n" in config and "CURRENT_PROJECT_VERSION = 32\n" in config
+    assert [line for line in config.splitlines() if "rc" in line] == ["HEINZEL_RELEASE_VERSION = 0.9.99rc1"]  # only what the app shows
     assert all("rc1" not in arg for call in m.commands.calls if call[:1] == ASC_CALL for arg in call[3:5])  # Apple never sees rcN
     assert m.notes == ["Heinzel 0.9.99rc1\n\n- Faster chats\n"]
     assert m.receipt()["version"] == "0.9.99rc1" and m.receipt()["clean"]
+    assert m.receipt()["marketing"] == "0.9.99" and m.receipt()["build"] == "32"  # the mapping rc -> (marketing version, build)
+    assert ios.mapping(m.receipt()) == "0.9.99rc1 = TestFlight 0.9.99 (32)"
+    assert ios.summary(m.receipt()) == "ios: v0.9.99rc1 TestFlight build 32 (0.9.99 (32)) IN_BETA_TESTING, in the internal group"
+    assert m.run().stdout.splitlines()[-1] == "IOS-OK 0.9.99rc1 build 32 (TestFlight 0.9.99 (32)) IN_BETA_TESTING in the internal TestFlight group"
     ledger = json.loads((m.state / "ios" / "submissions" / "v0.9.99rc1.json").read_text())
     assert ledger["version"] == "0.9.99rc1" and ledger["build"] == "32"
     assert not (m.state / "ios" / "submissions" / "v0.9.99.json").exists()
@@ -1143,6 +1151,22 @@ def test_rc_tag_pyproject_and_archive_must_agree(tmp_path):
     assert m.run().exit_code == 1 and "says version 0.9.99, not 0.9.99rc1" in m.receipt()["reason"]
     m.pyproject, m.archive_version = "0.9.99rc1", "0.9.99rc1"  # an archive that carries rcN as CFBundleShortVersionString
     assert m.run().exit_code == 1 and "the archive says version 0.9.99rc1, not 0.9.99" in m.receipt()["reason"] and not m.uploads
+
+
+def test_the_archive_must_show_the_release_version_when_the_tag_has_the_key(tmp_path):
+    m = Mini(tmp_path, version="0.9.99rc1")
+    m.archive_release = "0.9.99"  # a candidate's app that would show the final's version
+    assert m.run().exit_code == 1 and "the archive says release '0.9.99', not 0.9.99rc1" in m.receipt()["reason"] and not m.uploads
+    m.archive_release = False  # a tag from before the app showed its release version: the marketing check alone
+    assert m.run().exit_code == 0 and len(m.uploads) == 1
+
+
+def test_a_final_receipt_keeps_its_lines_and_names_its_marketing_version(tmp_path):
+    m = Mini(tmp_path)
+    assert m.run().stdout.splitlines()[-1] == "IOS-OK 0.9.53 build 32 IN_BETA_TESTING in the internal TestFlight group"
+    assert m.receipt()["marketing"] == "0.9.53" and ios.mapping(m.receipt()) == "0.9.53 = TestFlight 0.9.53 (32)"
+    assert ios.summary(m.receipt()) == "ios: v0.9.53 TestFlight build 32 IN_BETA_TESTING, in the internal group"
+    assert ios.mapping(None) == "" and ios.mapping({"version": "0.9.53"}) == "" and ios.mapping({"version": "x", "build": "3"}) == ""
 
 
 def test_a_final_after_its_release_candidates_gets_a_strictly_higher_build_never_a_reuse(tmp_path):

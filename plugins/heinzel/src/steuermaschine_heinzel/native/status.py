@@ -295,9 +295,12 @@ def this_mac() -> list[rc.Mac]:
 
 def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: float, testflight: Any, problems: list[str]) -> rc.RcView | None:
     """The RC view of `sm status --metrics`: the newest published RC, or Core's readiness for the first one."""
+    from .release_lib import ios
+
     requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
     try:
-        return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests, this_mac())
+        return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests, this_mac(),
+                       lambda version: ios.mapping(ios.read_receipt(Path(w.state_dir), version)))
     except Exception as error:  # the other figures stand without it
         problems.append(f"release candidates: {error}")
         return None
