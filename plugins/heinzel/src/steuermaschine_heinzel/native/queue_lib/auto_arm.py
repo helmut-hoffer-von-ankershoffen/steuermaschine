@@ -182,11 +182,13 @@ def clearing_command(q: Any, item: dict[str, Any]) -> str:
                 "(a reviewed full-PR record is the maintainer's decision)")
     if "changed protected paths" in detail:
         return f'{authorize_command(item)} (an operator decision: read the protected diff first)'
-    if "diverged from main" in detail:
+    if "diverged from main" in detail or detail.startswith("not armed: behind main"):
         if "update runs" in detail:
             return f"nothing yet: the queue's update runs (log: {branch_update.log_of(q, item) or 'see sm queue why'})"
         if "waits for the queue's update" in detail or "the queue updates it once" in detail:
             return "sm queue why"
+        if "the queue does not update it" in detail or "updated it once at main" in detail:
+            return branch_update.command(item) + " (then review the updated head and queue it again)"
         return branch_update.command(item) + ("" if "failed" in detail or "times in" in detail else " (then review the updated head and queue it again)")
     if MAIN_RUNS in detail and "has not completed" in detail:
         return "sm why main (main's own run on its tip decides; nothing to do while it runs)"
@@ -459,6 +461,12 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
     if verdict == "done":  # it marked the row merged or needs work
         if armed:
             disarm(item["repo"], item["pr"])
+        return
+    if verdict == branch_update.BEHIND:  # another repository's PR, green and only behind main: the queue updates it (bead 767ww)
+        if armed and not disarm(item["repo"], item["pr"]):
+            q.log(f"{item['key']}: behind main, and auto-merge could not be switched off; the next tick tries again")
+            return
+        branch_update.keep_lane(q, item, info, green=green_checks(info, item["repo"]))
         return
     if verdict != "ready" and not armed:
         if item.get("detail") != "not armed: checks not settled":

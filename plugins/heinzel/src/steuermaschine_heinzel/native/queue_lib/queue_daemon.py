@@ -182,7 +182,8 @@ def load() -> dict:
             **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
             **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {}),
             **({branch_update.KEY: data[branch_update.KEY]} if data.get(branch_update.KEY) else {}),  # the one update in flight
-            **({branch_update.HISTORY: data[branch_update.HISTORY]} if data.get(branch_update.HISTORY) else {})}
+            **({branch_update.HISTORY: data[branch_update.HISTORY]} if data.get(branch_update.HISTORY) else {}),
+            **({branch_update.LANES_KEY: data[branch_update.LANES_KEY]} if data.get(branch_update.LANES_KEY) else {})}  # the lanes' updates in flight
 
 
 def save(data: dict) -> None:
@@ -326,7 +327,8 @@ def deps_met(item: dict, items: list[dict]) -> bool:
 
 
 def assess(item: dict, merge) -> str:
-    """One look at a queued PR: `ready`, `wait`, or it has been marked merged / needs work. Acts on BEHIND and failures."""
+    """One look at a queued PR: `ready`, `wait`, `behind` (branch_update.BEHIND: another repository's PR with green checks, only behind main),
+    or it has been marked merged / needs work. Acts on BEHIND and failures."""
     repo, number = item["repo"], item["pr"]
     info = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "state,isDraft,headRefOid,mergeStateStatus,statusCheckRollup", default={}) or {}
     if not info:
@@ -367,11 +369,11 @@ def assess(item: dict, merge) -> str:
     status = info.get("mergeStateStatus")
     if status == "BEHIND" and repo != hzlib.CORE:  # never GitHub's update-branch: its merge commit subject is not ours (L3, 0.9.59)
         word = next((w for w, r in hzlib.queue_repos().items() if w and r.lower() == repo.lower()), repo)
-        reason = f"behind main: update it with `sm pr update {number}" + (f" --repo {word}" if word else "") + "`; it queues the new head again"
+        reason = f"behind main with green checks: the queue runs `sm pr update {number}" + (f" --repo {word}" if word else "") + "`; it queues the new head again"
         if item.get("wait_reason") != reason:
             log(f"{item['key']}: {reason}")
             update(item["key"], wait_reason=reason, waiting_since=item.get("waiting_since") or int(time.time()))
-        return "wait"
+        return branch_update.BEHIND
     if status == "DIRTY":
         stuck_or_merged(item, "needs work", "merge conflicts")
         return "done"
