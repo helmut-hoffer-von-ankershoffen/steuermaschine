@@ -86,3 +86,27 @@ def test_main_is_judged_once_per_tick_however_many_core_prs_are_queued(rt, gh, r
         queue_one(rt, key=key, pr=key)
     assert tick(rt).exit_code == 0
     assert sum("git/ref/heads/main" in " ".join(c) for c in gh.calls) == 1
+
+
+def test_a_rerun_green_main_is_recorded_once_in_the_real_state_file(rt, monkeypatch, real_main_tip):  # noqa: F811
+    """Bead epebc: `load()` dropped `main_rerun_green`, so the recorded-once guard never held and every tick and every
+    `sm why` rewrote the state file and appended a queue.log line. Through the real store, not a fake one."""
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine_heinzel import state as statedir
+    from steuermaschine_heinzel.native import queue as area
+    from steuermaschine_heinzel.native.queue_lib import main_tip
+
+    run = {**push_run(), "attempt": 2}
+    verdict = main_tip.TipVerdict(main_tip.GREEN, "green on attempt 2", MAIN, run=run, evidence="attempt 1 failed job 9")
+    monkeypatch.setattr(main_tip, "read", lambda q: verdict)
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        module = area._queue()
+        assert main_tip.judged(module) == "green"
+        recorded = rt.state_file.read_text()
+        assert json.loads(recorded)["main_rerun_green"] == {"run": 500, "sha": MAIN, "attempt": 2, "evidence": "attempt 1 failed job 9"}
+        assert module.load()["main_rerun_green"]["run"] == 500  # load keeps it: the guard can see it
+        for _ in range(3):
+            assert main_tip.judged(module) == "green"
+        log = (statedir.root() / "queue.log").read_text()
+    assert rt.state_file.read_text() == recorded  # not rewritten
+    assert log.count("main green on attempt 2 of run 500") == 1

@@ -173,6 +173,9 @@ def load() -> dict:
             **({"pin_hold": data["pin_hold"]} if data.get("pin_hold") else {}),
             **({"main_proof": data["main_proof"]} if data.get("main_proof") else {}),
             **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
+            # main_tip's record of a main run green on a later attempt (rule 12-02): dropped here before, so every
+            # tick and every `sm why` recorded it again (state file rewritten, a queue.log line, the loop woken)
+            **({"main_rerun_green": data["main_rerun_green"]} if isinstance(data.get("main_rerun_green"), dict) and data["main_rerun_green"] else {}),
             **({"batch_stop": data["batch_stop"]} if data.get("batch_stop") else {}),  # batch_queue.STOP_STATE: red batches in a row
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
             **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
