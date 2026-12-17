@@ -7,6 +7,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ## v0.0.2 (unreleased)
 
+### Added
+
+- `sm status --runners`: each host's history point carries the host's CPU busy % (`cpu_busy`, `cpu_from`) and the
+  shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
+  pressure shares), and the text prints it under each host. Samples without CPU idle fall back to load per core.
+
 ### Fixed
 
 - The merge queue judges main's push run by its latest attempt (owner rule 12-02): a push run green only on a rerun is
