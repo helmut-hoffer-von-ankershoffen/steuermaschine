@@ -372,8 +372,8 @@ class Heartbeat:
         while not self.stop.wait(HEARTBEAT_SECONDS):
             try:
                 write_running(w, result, started)
-            except OSError:
-                continue  # a full disk or a removed directory: the next beat tries again
+            except Exception:  # a full disk, a removed directory or anything else: the next beat tries again
+                continue
 
     def __enter__(self) -> Heartbeat:
         self.thread.start()
@@ -742,17 +742,18 @@ def listed(ctx: Context, row: dict[str, Any], path: Path, record: dict[str, Any]
     ctx.asc_id = row["id"]
 
 
-def watch_before_publish(ctx: Context, build: str, path: Path, record: dict[str, Any]) -> None:
+def watch_before_publish(ctx: Context, build: str, path: Path, record: dict[str, Any]) -> AscUnavailable | None:
     """While the step waits for the publish, from the end of the upload on: read the build as the confirmation does
     (processing state, the group, the internal beta state) and log every read, so that `listed` and `valid` are Apple's
     times and the ledger knows the ASC ID of a build whose release never comes (a supersede names it). Read only: the
-    group is never asked and nothing is confirmed before the publish. A failed read is logged, never a failure."""
+    group is never asked and nothing is confirmed before the publish. A failed read is logged, never a failure; one
+    App Store Connect did not answer is returned, so that the wait before the next read backs off."""
     r = ctx.result
     try:
         rows = [x for x in ctx.rows(build) if x["build"] == build and x["short"] == ctx.marketing]
     except IosFailed as exc:
         poll_seen(ctx, error=str(exc)[-120:], wait="publish")
-        return
+        return exc if isinstance(exc, AscUnavailable) else None
     row = rows[0] if len(rows) == 1 else None
     if row:
         listed(ctx, row, path, record)
@@ -766,8 +767,9 @@ def watch_before_publish(ctx: Context, build: str, path: Path, record: dict[str,
                 beta_ready(ctx, build)
             except IosFailed as exc:  # the confirmation after the publish reads it again and ends on a bad state
                 poll_seen(ctx, error=str(exc)[-120:], wait="publish")
-                return
+                return exc if isinstance(exc, AscUnavailable) else None
     poll_seen(ctx, wait="publish")
+    return None
 
 
 def beta_ready(ctx: Context, build: str) -> bool:
@@ -973,8 +975,13 @@ def held_for_publish(ctx: Context, core_repo: Path, gate: Gate, path: Path, reco
     run supersedes it as for a replaced tag)."""
     ctx.phase("publish_wait")
     build = ctx.result.build
-    while (reason := gate(CONFIRM_POLL_SECONDS)) is None:
-        watch_before_publish(ctx, build, path, record)
+    wait, failures = CONFIRM_POLL_SECONDS, 0
+    while (reason := gate(wait)) is None:  # the gate cuts every wait to its own limit and ends it at the publish
+        if (failed := watch_before_publish(ctx, build, path, record)) is None:
+            wait, failures = CONFIRM_POLL_SECONDS, 0
+        else:  # App Store Connect did not answer: back off (and honour Retry-After) as the confirmation does
+            failures += 1
+            wait = backoff(failed, failures)
     if reason:
         raise IosFailed(f"{reason}; build {build} {UNPUBLISHED}, uploaded and not confirmed")
     ctx.phase("published")

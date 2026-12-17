@@ -21,7 +21,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   request's answer, errors; repeated reads counted with `reads` and `last`, each entry names its `run`), and a retry
   keeps the runs before it and their `listed` and `valid` stamps. The running receipt carries a `heartbeat` (every
   30 s, from its own thread): a step without one for 2 min is dead for the follower, which tries again, and for the
-  alarm. A 429 or 5xx `Retry-After` is honoured within the bound. Tests for the 300 s back-off cap, the reset after a
+  alarm. A 429 or 5xx `Retry-After` (ASCII delay seconds up to 6 digits or an HTTP date; anything else is ignored) is
+  honoured within the bound, also by the back-off of the reads before the publish. Tests for the 300 s back-off cap, the reset after a
   good read and the 10-min bound of What to Test (bead gxtue).
 - An operator guard authorization (`sm queue add N --expected-head SHA --authorize-guard R`) is bound to the PR's own
   change, not its head: it records the digest of the PR's diff against its merge base with main, read by Git

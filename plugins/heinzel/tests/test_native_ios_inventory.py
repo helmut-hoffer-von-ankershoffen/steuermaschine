@@ -384,8 +384,12 @@ def test_status_refuses_external_only_or_ambiguous_internal_group(flags):
     (503, "7", "ASC GET request failed: HTTP 503; retry after 7 s"),
     (429, "Fri, 15 Jan 2027 08:00:30 GMT", "ASC GET request failed: HTTP 429; retry after 30 s"),
     (429, "Fri, 15 Jan 2027 07:59:00 GMT", "ASC GET request failed: HTTP 429"),  # a date in the past: no wait
-    (429, "9999999", f"ASC GET request failed: HTTP 429; retry after {asc.RETRY_AFTER_MAX} s"),
+    (429, "999999", f"ASC GET request failed: HTTP 429; retry after {asc.RETRY_AFTER_MAX} s"),
+    (429, "Thu, 15 Jan 2099 08:00:00 GMT", f"ASC GET request failed: HTTP 429; retry after {asc.RETRY_AFTER_MAX} s"),
     (429, "soon", "ASC GET request failed: HTTP 429"),
+    (429, "\u00b2", "ASC GET request failed: HTTP 429"),  # a Unicode digit (str.isdigit) is unreadable, never a ValueError
+    (429, "9" * 5000, "ASC GET request failed: HTTP 429"),  # past Python's int-string limit: unreadable, never a ValueError
+    (429, "1234567", "ASC GET request failed: HTTP 429"),
     (429, None, "ASC GET request failed: HTTP 429"),
     (401, "120", "ASC GET request failed: HTTP 401"),  # a final refusal never invites a retry
 ])

@@ -1573,3 +1573,60 @@ def test_what_to_test_is_retried_ten_minutes_at_most(tmp_path):
     assert out.exit_code == 1 and "What to Test not set after 5 tries" in out.stdout and not m.notes
     assert m.rt.providers.clock.slept == [60, 120, 240, 180] and sum(m.rt.providers.clock.slept) == ios.NOTES_WAIT_SECONDS == 600
     assert len(calls) == 5
+
+
+def test_the_wait_for_the_publish_backs_off_and_honours_retry_after_when_app_store_connect_does_not_answer(tmp_path):
+    """F1 of the sm 235 review: a read before the publish that App Store Connect does not answer is followed by the
+    same back-off as in the confirmation (Retry-After included), not by the next 15-second poll; a good read resets it."""
+    m = Mini(tmp_path)
+    answers = ["ASC GET request failed: HTTP 429; retry after 200 s", "ASC GET request failed: HTTP 503", "", "ASC GET request failed: HTTP 503"]
+
+    def status(argv):
+        if flight_verb(argv) == "status" and answers and (error := answers.pop(0)):
+            return Result(1, "", error)
+        return m.testflight(argv)
+    m.on_testflight(status)
+    waits = []
+
+    def gate(seconds):
+        waits.append(seconds)
+        return "" if len(waits) == 6 else None
+    done = at_tag(m, gate)
+    assert done.clean, done.lines
+    # Retry-After 200; the second failure doubles the 5xx back-off; a good read resets it (15, not 60, after the next failure).
+    assert waits == [15, 200, 30, 15, 15, 15]
+    errors = [p.get("error", "") for p in m.receipt()["polls"] if p.get("wait")]
+    assert errors[0].endswith("HTTP 429; retry after 200 s") and errors[1].endswith("HTTP 503") and errors[2] == ""
+
+
+def test_the_receipt_is_written_by_one_writer_at_a_time(tmp_path):
+    """F2: the step and its heartbeat thread write the same receipt through one `.partial` file; WRITING serializes them."""
+    import threading
+
+    done = threading.Event()
+    result = ios.IosResult(version="0.9.99rc2")
+    with ios.WRITING:
+        writer = threading.Thread(target=lambda: (ios.write_receipt(tmp_path, result, 1.0, running=True), done.set()))
+        writer.start()
+        assert not done.wait(0.2)  # held while another writer is inside
+    assert done.wait(10)
+    writer.join()
+    assert ios.read_receipt(tmp_path, "0.9.99rc2")["running"] is True
+
+
+def test_the_heartbeat_keeps_beating_after_any_failed_write(monkeypatch):
+    """F2: a beat that fails for any reason (not only OSError) is tried again; the thread never dies silently."""
+    import threading
+
+    monkeypatch.setattr(ios, "HEARTBEAT_SECONDS", 0.01)
+    calls, again = [], threading.Event()
+
+    def write(w, result, started):
+        calls.append(started)
+        if len(calls) == 1:
+            raise RuntimeError("anything")
+        again.set()
+    monkeypatch.setattr(ios, "write_running", write)
+    with ios.Heartbeat(object(), ios.IosResult(version="0.9.99rc2"), 1.0):
+        assert again.wait(10)
+    assert len(calls) >= 2

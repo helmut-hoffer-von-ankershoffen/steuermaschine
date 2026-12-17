@@ -126,11 +126,13 @@ def retry_after(value: str | None, now: float) -> int:
     text = (value or "").strip()
     if not text:
         return 0
-    if text.isdigit():
+    if re.fullmatch(r"[0-9]{1,6}", text):  # ASCII digits only ("²" is a digit to str.isdigit), a few: anything else is unreadable
         return min(RETRY_AFTER_MAX, int(text))
+    if text[:1].isdigit():  # "²", 5000 digits: neither delay seconds nor an HTTP date
+        return 0
     try:
         when = email.utils.parsedate_to_datetime(text)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return 0
     if when.tzinfo is None:
         when = when.replace(tzinfo=datetime.UTC)
