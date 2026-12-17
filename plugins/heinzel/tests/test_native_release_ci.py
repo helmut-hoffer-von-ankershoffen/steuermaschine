@@ -453,6 +453,18 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         record = json.loads(statedir.path(area.RC_IOS_FILE).read_text())
     assert record["ios_attempts"] == 0 and tick.exit == 0 and tick.lines[-1].endswith("is running elsewhere; the next tick looks again")
+    # gxtue: a holder whose own receipt is dead (stale heartbeat) still holds the lock: its refusal uses no attempt either.
+    def locked_dead(w, version, gate=None):
+        ios_lib.write_receipt(state, ios_lib.IosResult(version=version, heartbeat=now - 600), now - 900, running=True)
+        return [f"IOS NOT-CLEAN {version}: {ios_lib.LOCK_HELD}; run the same command again when it is done"]
+    monkeypatch.setattr(area.release_ios, "stage", locked_dead)
+    tick = follow_here(rt)
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        record = json.loads(statedir.path(area.RC_IOS_FILE).read_text())
+    assert record["ios_attempts"] == 0 and tick.lines[-1].endswith("is running elsewhere; the next tick looks again")
+    # A step whose heartbeat stopped two minutes ago died: the follower does not wait for it (D-A of the sm 230 review).
+    beating = {"running": True, "started": now - 600, "heartbeat": ios_lib.iso(now - ios_lib.HEARTBEAT_STALE + 1)}
+    assert area.running(beating, now) and not area.running(dict(beating, heartbeat=ios_lib.iso(now - ios_lib.HEARTBEAT_STALE)), now)
     whole = ios_lib.STUCK_SECONDS + 60 * ios_lib.CONFIRM_WAIT_MINUTES  # no phases: archive, upload and the whole confirmation
     stuck = {"running": True, "started": now - whole - 1}
     assert not area.running(stuck, now) and area.running(dict(stuck, started=now - 5), now) and not area.running({"running": True, "started": "x"}, now)
