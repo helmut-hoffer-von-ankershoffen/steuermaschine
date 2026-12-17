@@ -17,6 +17,17 @@ Every update is a CI-bearing push, so it is rationed:
 A row whose operator decision is bound to its head (an independent review, a main-failure lane, an operator override or
 guard authorization), a draft or a fork is kept queued and never updated by the queue: its detail names the command.
 Nothing here merges or arms anything.
+
+The other lanes (sm, plugins and every non-Core repository, bead 767ww): a queued PR whose checks are green and that
+GitHub reports BEHIND main sat "not armed: checks not settled" for hours (sm #216, #218, #219, 2026-12-16/17) until
+`sm pr update N --repo sm` ran by hand. `keep_lane` starts that same command (with --expected-head, so it requeues the
+new head with the flags), rationed differently from Core's single slot:
+- never on a red PR (the caller reaches it only with every gating check green; `keep_lane` checks again);
+- one update per PR per tip of that repository's main (an unreadable tip waits);
+- at most LANE_SLOTS updates in flight (LANES_KEY) across the lanes: one counts until its new head's checks are green,
+  its row left the queue, or UPDATE_SECONDS passed;
+- an update that ended without queuing a new head takes the row out: needs work, naming the conflict (fail closed).
+The same bound rows as above are never updated; the detail says so and names the command.
 """
 
 from __future__ import annotations
@@ -29,6 +40,10 @@ from typing import Any
 
 DIVERGED = re.compile(r" is (diverged|behind) against main ")
 KEY = "branch_update"  # the state key of the one update in flight
+BEHIND = "behind"  # queue_daemon.assess: another repository's PR, every gating check green, only behind main
+LANES_KEY = "branch_update_lanes"  # the lanes' updates in flight: {row key: record}
+LANE_SLOTS = 2
+NOTHING_TO_DO = "nothing to do"  # `sm pr update` found main already merged: no failure, no new head
 HISTORY = "branch_update_history"  # per row key: {"starts": [epoch...], "failed": head, "why": log line}
 UPDATE_SECONDS = 90 * 60  # the update's push (up to 60 min under the run lock) and the start of its CI
 MAX_STARTS, STARTS_WINDOW = 2, 60 * 60
@@ -62,8 +77,30 @@ def last_line(path: object) -> str:
     return (lines[-1] if lines else "no output")[:200]
 
 
+def word(repo: str) -> str:
+    """The short word `sm pr update --repo` takes for REPO ('' for Core)."""
+    from . import hzlib
+
+    if str(repo or hzlib.CORE).lower() == hzlib.CORE.lower():
+        return ""
+    return next((w for w, r in hzlib.queue_repos().items() if w and w != "core" and r.lower() == repo.lower()), repo)
+
+
 def command(item: dict[str, Any]) -> str:
-    return f"sm pr update {item['pr']}"
+    found = word(str(item.get("repo") or ""))
+    return f"sm pr update {item['pr']}" + (f" --repo {found}" if found else "")
+
+
+def refusal(path: object) -> str:
+    """Why the update in the log at PATH stopped: the `sm:` refusal line (the line after it is only the hint), else the last line."""
+    from pathlib import Path
+
+    try:
+        lines = [line.strip() for line in Path(str(path)).read_text(errors="replace").splitlines() if line.strip()]
+    except OSError:
+        return "its log cannot be read"
+    found = [line.removeprefix("sm: ") for line in lines if line.startswith("sm: ")]
+    return (found[-1] if found else lines[-1] if lines else "no output")[:300]
 
 
 def alive(pid: object) -> bool:
@@ -108,22 +145,131 @@ def current(q: Any, now: float) -> dict[str, Any]:
 
 def updating(q: Any, item: dict[str, Any], now: float | None = None) -> bool:
     """ITEM's own update is in flight: its head moves on purpose, and its new head is queued by that update."""
-    return bool(current(q, time.time() if now is None else now).get("key") == item["key"])
+    now = time.time() if now is None else now
+    return bool(current(q, now).get("key") == item["key"] or item["key"] in lanes(q, now))
 
 
 def settle(q: Any, item: dict[str, Any]) -> None:
     """ITEM's checks are green at its new head: its update no longer counts as in flight."""
-    record = q.load().get(KEY) or {}
+    data = q.load()
+    record = data.get(KEY) or {}
     pinned = item.get("reviewed_head") or item.get("guarded_head")
     if (isinstance(record, dict) and record.get("key") == item["key"] and not alive(record.get("pid"))
             and pinned != record.get("from")):
         q.update(**{KEY: {}})
+    flying = data.get(LANES_KEY) if isinstance(data.get(LANES_KEY), dict) else {}
+    mine = flying.get(item["key"])
+    if isinstance(mine, dict) and not alive(mine.get("pid")) and pinned != mine.get("from"):
+        q.update(**{LANES_KEY: {k: v for k, v in flying.items() if k != item["key"]}})
 
 
 def log_of(q: Any, item: dict[str, Any]) -> str:
     """The log of ITEM's update in flight, '' when none runs."""
-    record = q.load().get(KEY) or {}
-    return str(record.get("log") or "") if isinstance(record, dict) and record.get("key") == item["key"] else ""
+    data = q.load()
+    record = data.get(KEY) or {}
+    if isinstance(record, dict) and record.get("key") == item["key"]:
+        return str(record.get("log") or "")
+    mine = (data.get(LANES_KEY) or {}).get(item["key"]) if isinstance(data.get(LANES_KEY), dict) else None
+    return str(mine.get("log") or "") if isinstance(mine, dict) else ""
+
+
+def lanes(q: Any, now: float) -> dict[str, dict[str, Any]]:
+    """The lanes' updates in flight, by row key. An ended one is settled here: its row left the queue or UPDATE_SECONDS
+    passed (dropped); it ended without queuing a new head (the row goes to needs work, naming why: fail closed); main was
+    already merged (dropped, the row stays queued)."""
+    data = q.load()
+    records = data.get(LANES_KEY) if isinstance(data.get(LANES_KEY), dict) else {}
+    if not records:
+        return {}
+    rows = {i["key"]: i for i in data["items"]}
+    kept: dict[str, dict[str, Any]] = {}
+    for key, record in records.items():
+        row = rows.get(key)
+        if not isinstance(record, dict):
+            continue
+        late = now - float(record.get("at") or 0) > UPDATE_SECONDS
+        if late and alive(record.get("pid")):
+            q.edge.raise_alarm(f"queue-update:{key}", "ALERT",
+                               f"the queue's `{record.get('command')}` (pid {record.get('pid')}) still runs after "
+                               f"{UPDATE_SECONDS // 60} min; its slot stays taken; log: {record.get('log')}")
+            kept[key] = record
+            continue
+        if row is None or row.get("status") != "queued" or late:
+            continue
+        pinned = row.get("reviewed_head") or row.get("guarded_head")
+        if not alive(record.get("pid")) and pinned == record.get("from"):
+            why = refusal(record.get("log"))
+            if NOTHING_TO_DO in why:
+                q.log(f"{key}: the queue's `{command(row)}` found main already merged; it stays queued")
+                continue
+            q.stuck_or_merged(row, "needs work", f"behind main; the queue's update of {str(pinned)[:8]} failed: {why}; "
+                                                 f"resolve it by hand: {command(row)}, then queue it again")
+            continue
+        kept[key] = record
+    if kept != records:
+        q.update(**{LANES_KEY: kept})
+    return kept
+
+
+def main_tip_of(repo: str) -> str:
+    """The commit REPO's main points at, '' when it cannot be read."""
+    from . import hzlib
+
+    ref = hzlib.ghj("api", f"repos/{repo}/git/ref/heads/main", default=None)
+    sha = str(((ref or {}).get("object") or {}).get("sha") or "") if isinstance(ref, dict) else ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
+def keep_lane(q: Any, item: dict[str, Any], info: dict[str, Any], *, green: bool, now: float | None = None) -> str:
+    """ITEM (not Core) is BEHIND main: keep it queued and start its update when the lane rules allow it (module doc);
+    the detail it now has. GREEN: every gating check of its head passed."""
+    from ... import state as statedir
+    from ..release_lib import edge as release_edge
+
+    now = time.time() if now is None else now
+    key = item["key"]
+    pinned = item.get("reviewed_head") or item.get("guarded_head") or ""
+    flying = lanes(q, now)
+    row = next((i for i in q.load()["items"] if i["key"] == key), None)
+    if row is None or row.get("status") != "queued":  # its update failed just now: needs work says why
+        return str((row or {}).get("detail") or "")
+    past = (q.load().get(HISTORY) or {}).get(key) or {}
+    by_hand = command(item)
+    tip = ""
+    if why := bound(item, info):
+        detail = f"not armed: behind main and {why}: the queue does not update it; update it by hand ({by_hand}), review and queue it again"
+    elif key in flying:
+        detail = f"not armed: behind main; the queue's update runs (log: {flying[key].get('log')}); it queues the new head again"
+    elif not green:
+        detail = "not armed: behind main and its checks are not green: the queue never updates a red PR"
+    elif not (tip := main_tip_of(item["repo"])):
+        detail = f"not armed: behind main; main's tip cannot be read, the queue updates it once it can ({by_hand} by hand)"
+    elif past.get("tip") == tip:
+        detail = (f"not armed: behind main; the queue updated it once at main {tip[:8]} already and does again only when "
+                  f"main moves: {by_hand} by hand")
+    elif len(flying) >= LANE_SLOTS:
+        detail = f"not armed: behind main; the queue updates it once one of {LANE_SLOTS} updates in flight ends ({', '.join(sorted(flying))})"
+    else:
+        log = str(statedir.root() / f"branch-update-{re.sub(r'[^A-Za-z0-9_.-]+', '-', key)}.log")
+        argv = [*release_edge.sm(), "pr", "update", str(item["pr"]), *(["--repo", word(item["repo"])] if word(item["repo"]) else []),
+                "--expected-head", pinned]
+        try:
+            pid = spawn(argv, log)
+        except OSError as error:
+            detail = f"not armed: behind main; the update could not start ({error}): {by_hand}"
+        else:
+            history = dict(q.load().get(HISTORY) or {})
+            starts = [t for t in past.get("starts") or [] if now - float(t) < STARTS_WINDOW]
+            history[key] = {"starts": [*starts, int(now)], "tip": tip}
+            record = {"pr": str(item["pr"]), "pid": pid, "at": int(now), "from": pinned, "log": log, "tip": tip, "command": by_hand}
+            q.update(**{LANES_KEY: {**flying, key: record}, HISTORY: history})
+            q.log(f"{key}: behind main {tip[:8]} with green checks; started `{by_hand}` (pid {pid})")
+            q.edge.clear_alarm(f"queue-update:{key}")
+            detail = f"not armed: behind main; the queue's update runs (log: {log}); it queues the new head again"
+    if item.get("detail") != detail:
+        q.update(key, detail=detail)
+        item["detail"] = detail
+    return detail
 
 
 def spawn(argv: list[str], log: str) -> int:
