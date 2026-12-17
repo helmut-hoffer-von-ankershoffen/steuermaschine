@@ -103,6 +103,18 @@ def test_the_dispatch_rule_allows_branches_and_other_api_calls(command):
     assert floor.dispatch_refusal(command) is None
 
 
+@pytest.mark.parametrize("version, expected", [
+    ("0.9.99", ("release", "run")),
+    ("0.9.99rc1", ("release", "run")),  # an rc cut is the same write step
+    ("1.0.0rc2", ("release", "run")),
+    ("0.9.99rc0", ("release", "0.9.99rc0")),  # not an exact version: no shortcut
+    ("0.9.99rc01", ("release", "0.9.99rc01")),
+    ("0.9.99.dev1", ("release", "0.9.99.dev1")),
+])
+def test_an_exact_release_version_is_the_run_step_for_finals_and_candidates(version, expected):
+    assert floor.sm_step(["sm", "release", version], 0) == expected
+
+
 def test_the_switch_rule_refuses_write_steps_only_while_a_live_promote_switches(tmp_path, monkeypatch):
     import os
 
