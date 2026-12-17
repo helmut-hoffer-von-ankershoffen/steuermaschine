@@ -328,3 +328,80 @@ def test_the_ios_record_is_a_state_file_that_moves_with_the_driver_and_takes_ove
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         record = json.loads(statedir.path(area.IOS_FILE).read_text())
     assert record == {"version": "0.9.54", "ios": "failed", "ios_attempts": 3}
+
+
+# ----------------------------------------------------------------------------- the newest release candidate's iOS step (driver)
+TAGS = "git/matching-refs/tags/v"
+RC_RELEASE = "releases/tags/v0.9.55rc1"
+
+
+def candidate(gh, *release_answers):
+    gh.on(TAGS, "refs/tags/v0.9.53\nrefs/tags/v0.9.54\nrefs/tags/v0.9.54rc1\nrefs/tags/v0.9.55rc1\nrefs/tags/v0.9.55rc10x\n")
+    gh.on(RC_RELEASE, *(release_answers or ({"published_at": "2026-12-17T07:00:00Z", "draft": False, "prerelease": True},)))
+
+
+def fake_stage(seen, clean=True):
+    """`release_ios.stage` as the follower calls it: the gate is asked until it decides, the receipt says the result."""
+    from steuermaschine_heinzel.native.release_lib import ios as ios_lib
+
+    def stage(w, version, gate=None):
+        while (reason := gate(30)) is None:
+            pass
+        seen.append((version, reason))
+        result = ios_lib.IosResult(version=version, clean=clean and reason == "", build="40", beta="IN_BETA_TESTING", reason=reason or "stuck")
+        ios_lib.write_receipt(Path(w.state_dir), result, 1.0)
+        return result.lines()
+    return stage
+
+
+def test_the_driver_tick_starts_the_newest_candidates_ios_step_at_its_tag_once(rt, gh, monkeypatch):
+    accepted(gh)
+    candidate(gh, {"draft": True}, {"published_at": "2026-12-17T07:00:00Z", "draft": False, "prerelease": True})
+    monkeypatch.setattr(area, "IOS", "release ios-absent")
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    seen = []
+    monkeypatch.setattr(area.release_ios, "stage", fake_stage(seen))
+    tick = follow_here(rt)
+    assert seen == [("0.9.55rc1", "")] and rt.providers.clock.slept == [30]  # archived at the tag, confirmed once published
+    assert tick.rc == "0.9.55rc1" and tick.rc_ios == "done" and tick.exit == 0
+    assert "IOS-OK 0.9.55rc1 build 40 (TestFlight 0.9.55 (40)) IN_BETA_TESTING in the internal TestFlight group" in tick.lines
+    assert tick.lines[-1] == "follow: iOS step of 0.9.55rc1: done" and tick.version == "0.9.54"
+    again = follow_here(rt)
+    assert seen == [("0.9.55rc1", "")] and again.rc_ios == "done" and not any("0.9.55rc1" in line for line in again.lines)
+
+
+def test_a_candidate_never_published_ends_not_clean_and_stops_after_three_attempts(rt, gh, monkeypatch):
+    accepted(gh)
+    candidate(gh, {"draft": True})
+    monkeypatch.setattr(area, "IOS", "release ios-absent")
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    seen = []
+    monkeypatch.setattr(area.release_ios, "stage", fake_stage(seen))
+    ticks = [follow_here(rt) for _ in range(4)]
+    assert [s[0] for s in seen] == ["0.9.55rc1"] * 3 and "was not published in time after its tag" in seen[0][1]
+    assert ticks[0].exit == 1 and ticks[0].lines[-1] == "follow: iOS step of 0.9.55rc1: failed"
+    assert ticks[-1].lines[-1] == "follow: the iOS step of 0.9.55rc1 failed 3 times; run sm release ios 0.9.55rc1 after the fix"
+
+
+def test_no_candidate_above_the_finals_and_unreadable_tags_add_nothing(rt, gh, monkeypatch):
+    accepted(gh)
+    monkeypatch.setattr(area, "IOS", "release ios-absent")
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(area.release_ios, "stage", lambda *a, **k: pytest.fail("an iOS step without a new candidate"))
+    unreadable = follow_here(rt)  # no fake answer for the tags: unreadable, nothing said or started
+    assert unreadable.rc == "" and not any("rc" in line for line in unreadable.lines)
+    gh.on(TAGS, "refs/tags/v0.9.54rc1\nrefs/tags/v0.9.54\n")  # the candidate of the final that is Latest already
+    old = follow_here(rt)
+    assert old.rc == "" and not any("rc" in line for line in old.lines)
+    assert area.newest_rc(gh, "o/r", "0.9.56") == ""
+
+
+def test_off_the_driver_no_candidate_ios_and_a_dry_tick_says_what_it_would_start(rt, gh, monkeypatch):
+    accepted(gh)
+    candidate(gh)
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(area.release_ios, "stage", lambda *a, **k: pytest.fail("a candidate's iOS step off the driver"))
+    assert follow_here(rt, ios=False).rc == ""
+    _, tick = doc(rt, train_area.TrainTick, "daemon", "train", "--dry-run")
+    assert tick.lines == ["dry-run: would follow v0.9.54: iOS upload",  # live already (the tick above)
+                          "dry-run: would start the iOS step of 0.9.55rc1 (TestFlight 0.9.55, the next build)"]

@@ -371,8 +371,10 @@ def _asset(assets: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
     return next((a for a in assets if a.get("name") == name), None)
 
 
-def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str]) -> list[Stage]:
-    """The five conditions of PUBLISHED for one RC release (the REST release object)."""
+def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
+           ios_build: Callable[[str], str] | None = None) -> list[Stage]:
+    """The five conditions of PUBLISHED for one RC release (the REST release object). IOS_BUILD: what TestFlight calls
+    the candidate's build (`0.9.99rc1 = TestFlight 0.9.99 (61)`), shown with the stage."""
     assets = [a for a in release.get("assets") or [] if isinstance(a, dict)]
     public = bool(release.get("published_at")) and not release.get("draft")
     pre = bool(release.get("prerelease"))
@@ -393,7 +395,9 @@ def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Call
     at = pypi(PACKAGE, version)
     out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
     at = testflight(version)
-    out.append(Stage(name="TestFlight upload accepted", done=bool(at), at=at, detail="" if at else "no iOS receipt says TestFlight has it"))
+    name = ios_build(version) if ios_build else ""
+    out.append(Stage(name="TestFlight upload accepted", done=bool(at), at=at,
+                     detail=name if at else f"{name}, not yet in the internal group" if name else "no iOS receipt says TestFlight has it"))
     return out
 
 
@@ -414,13 +418,14 @@ def _epoch(text: Any) -> float | None:
         return None
 
 
-def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]]) -> tuple[Rc | None, str]:
+def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]],
+        ios_build: Callable[[str], str] | None = None) -> tuple[Rc | None, str]:
     """The RC of TAG with its stages and G1, or (None, why); why says `not found` when GitHub answered 404."""
     release, why, absent = _api(gh, f"repos/{repo}/releases/tags/{tag}")
     if not isinstance(release, dict):
         return None, "not found" if absent else (why or "no answer")
     version = tag.removeprefix("v")
-    found = stages(gh, repo, release, version, pypi, testflight)
+    found = stages(gh, repo, release, version, pypi, testflight, ios_build)
     created = str(release.get("created_at") or "")
     asked = requested_at(requests, _epoch(created))
     start = asked or created
@@ -436,14 +441,14 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
 
 
 def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
-         requests: list[dict[str, Any]], macs: list[Mac]) -> RcView:
+         requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None) -> RcView:
     """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
     rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: _epoch(tp[1]) or 0.0, reverse=True)
     week = sum(1 for _, p in rcs if (at := _epoch(p)) is not None and at >= now - 7 * 86400)
     if not rcs:
         checks, _ = readiness(gh, repo)
         return RcView(checks=checks, macs=macs)
-    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests)
+    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build)
     if newest is None:  # it is in the release list, so it is published: never "none published yet"
         return RcView(tried=rcs[0][0], why=why, published_7d=week, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
     return RcView(newest=newest, published_7d=week, macs=macs)

@@ -28,8 +28,9 @@ from steuermaschine.models import Model
 from steuermaschine.native import call, native, runtime
 
 from .. import state as statedir
-from . import mini
+from . import mini, release_ios
 from .go import world
+from .release_lib import ios as ios_lib
 from .release_lib import rc
 from .release_lib.binding import core_repo
 from .release_lib.ios_acceptance import accepted_latest
@@ -226,6 +227,8 @@ class Follow(Model):
     version: str = ""
     live: bool = False
     ios: str = Field("", description="done, failed, unavailable (the iOS upload command does not exist yet) or empty.")
+    rc: str = Field("", description="The release candidate whose iOS build this tick took (the driver only), else empty.")
+    rc_ios: str = Field("", description="That candidate's iOS step: done, failed, or empty.")
     exit: int = 0
     lines: list[str] = []
 
@@ -257,14 +260,94 @@ def _ios_state(version: str, store_state: dict[str, Any]) -> tuple[Path, dict[st
     return path, data
 
 
+RC_IOS_FILE = "ios-upload-rc.json"
+"""The driver's record of the iOS step of the newest release candidate ({version, ios, ios_attempts}), beside IOS_FILE."""
+
+
+def newest_rc(gh: Gh, repo: str, latest: str | None) -> str:
+    """The newest release candidate tag X.Y.ZrcN above every final tag and above Latest; "" for none or unreadable tags
+    (the RC view of `sm status --metrics` says when TestFlight is missing)."""
+    tags, why = rc.tags(gh, repo)
+    if why:
+        return ""
+    names = [t.removeprefix("v") for t in tags]
+    finals = [rc.key(n) for n in names if EXACT.fullmatch(n)] + ([rc.key(latest)] if latest else [])
+    top = max(finals, default=(0, 0, 0, 0.0))
+    rcs = [n for n in names if rc.is_rc(n) and ios_lib.VERSION.fullmatch(n) and rc.key(n)[:3] > top[:3]]
+    return max(rcs, key=rc.key, default="")
+
+
+def publish_gate(gh: Gh, repo: str, version: str, limit: float) -> ios_lib.Gate:
+    """The gate of a candidate's step started at its tag (release_lib/ios.Gate): "" once GitHub shows the release of
+    vVERSION published (not a draft), a reason after LIMIT seconds from now, None while it is awaited (after a wait)."""
+    clock = runtime().providers.clock
+    until = clock.now() + limit
+
+    def gate(seconds: float) -> str | None:
+        data, _ = gh.try_json(["api", f"repos/{repo}/releases/tags/v{version}"])
+        if isinstance(data, dict) and data.get("published_at") and not data.get("draft"):
+            return ""
+        left = until - clock.now()
+        if left <= 0:
+            return f"the release v{version} was not published in time after its tag; sm release ios {version} once it is"
+        clock.sleep(min(seconds, left))
+        return None
+    return gate
+
+
+def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
+    """The driver's iOS step of the newest release candidate: started at its tag (beside the signing of the Mac app),
+    TestFlight X.Y.Z with the next build number (`sm release ios`), confirmed once the pre-release is published. A
+    candidate is never made live here (that is the edge Macs' own updater) and never goes beyond the internal group."""
+    version = newest_rc(gh, repo, latest)
+    if not version:
+        return Follow()
+    w = world()
+    receipts = Path(str(w.state_dir))  # where `sm release ios` writes ios/vVERSION.json
+    receipt = ios_lib.read_receipt(receipts, version) or {}
+    if receipt.get("clean"):
+        return Follow(rc=version, rc_ios="done")
+    path = statedir.path(RC_IOS_FILE)
+    try:
+        upload = json.loads(path.read_text())
+    except (OSError, ValueError):
+        upload = {}
+    if upload.get("version") != version:
+        upload = {"version": version, "ios": "", "ios_attempts": 0}
+    if int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:
+        return Follow(rc=version, rc_ios="failed", lines=[f"follow: the iOS step of {version} failed {IOS_ATTEMPTS} times; run sm release ios {version} after the fix"])
+    if dry_run:
+        return Follow(rc=version, lines=[f"dry-run: would start the iOS step of {version} (TestFlight {ios_lib.marketing_of(version)}, the next build)"])
+    upload["ios_attempts"] = int(upload.get("ios_attempts") or 0) + 1
+    path.write_text(json.dumps(upload))  # counted before the step: a tick killed during the upload still counts
+    limit = 60.0 * int((getattr(w, "settings", None) or {}).get("ios_publish_wait_minutes") or release_ios.PUBLISH_WAIT_MINUTES)
+    lines = release_ios.stage(w, version, gate=publish_gate(gh, repo, version, limit))
+    ok = bool((ios_lib.read_receipt(receipts, version) or {}).get("clean"))
+    upload["ios"] = "done" if ok else "failed"
+    path.write_text(json.dumps(upload))
+    return Follow(rc=version, rc_ios=upload["ios"], exit=0 if ok else 1, lines=[*lines, f"follow: iOS step of {version}: {upload['ios']}"])
+
+
 def follow(dry_run: bool, ios: bool = True) -> Follow:
+    """The accepted Latest release (`follow_latest`); with IOS (the driver only) also the iOS step of the newest release
+    candidate (`follow_rc`). Its lines follow the Latest's; the exit is the worse of the two."""
+    gh = client()
+    done = follow_latest(gh, dry_run, ios)
+    if not ios:
+        return done
+    found = follow_rc(gh, core_repo(), done.version or None, dry_run)
+    if not found.rc:
+        return done
+    return done.model_copy(update={"rc": found.rc, "rc_ios": found.rc_ios, "exit": max(done.exit, found.exit), "lines": [*done.lines, *found.lines]})
+
+
+def follow_latest(gh: Gh, dry_run: bool, ios: bool = True) -> Follow:
     """Prove the accepted Latest release live on this Mac (every Mac, its own hz); then, with IOS (the driver only), upload it to TestFlight.
 
     Only proves: each Mac's hz installs the release with its own automatic updater (owner, 2026-12-13: "the auto updater
     must work. some external update via ssh must not be necessary"). Running `hz system update` from here raced that
     updater, left change gates behind and held it off for hours; a Mac that is not live yet is the updater's to finish,
     and if it never does, that is a Core bug, not something the follower repairs."""
-    gh = client()
     version, why = accepted_latest(gh, core_repo())
     if version is None:
         return Follow(lines=[f"follow: nothing to follow: {why}"])

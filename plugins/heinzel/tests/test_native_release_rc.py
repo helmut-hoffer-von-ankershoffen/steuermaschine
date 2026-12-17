@@ -217,6 +217,11 @@ def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
     row = metrics.rc_metric(view)
     assert (row.label, row.value, row.met, row.note) == ("6", 27.0, True, head)
     assert [s.name for s in row.stages][-1] == "TestFlight upload accepted" and row.stages[-1].minutes == 27.0
+    named = rc.one(client(gh), REPO, "v0.9.98rc1", times(iso(19 * 60)), times(iso(18 * 60)), requests,
+                   lambda version: f"{version} = TestFlight 0.9.98 (61)")[0]
+    assert named.stages[-1].line().endswith("(0.9.98rc1 = TestFlight 0.9.98 (61))")  # the candidate's build as TestFlight names it
+    waiting = rc.stages(client(gh), REPO, rc_release(), "0.9.98rc1", times(""), times(""), lambda version: f"{version} = TestFlight 0.9.98 (61)")
+    assert waiting[-1].detail == "0.9.98rc1 = TestFlight 0.9.98 (61), not yet in the internal group"
 
 
 def test_an_rc_missing_a_stage_is_not_published_and_has_no_g1():
