@@ -18,8 +18,9 @@ A row whose operator decision is bound to its head (an independent review, a mai
 a guard authorization recorded without its own-diff digest), a draft or a fork is kept queued and never updated by the
 queue: its detail names the command. An operator guard authorization is bound to the PR's own change (bead u4fit): the
 queue updates such a row like any other, and `sm pr update` carries the authorization to the merge only when the PR's
-own diff (against the merge base with main) and the diff guard's findings are unchanged; otherwise it is dropped and the
-row stays at the old head until the operator authorizes the new one.
+own diff (against the merge base with main, read by Git: `own_diff`) and the diff guard's findings are unchanged;
+otherwise, and for an authorization without that digest, it is dropped and the row stays at the old head until the
+operator authorizes the new one.
 Nothing here merges or arms anything.
 
 The other lanes (sm, plugins and every non-Core repository, bead 767ww): a queued PR whose checks are green and that

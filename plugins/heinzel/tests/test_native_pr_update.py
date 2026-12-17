@@ -218,13 +218,15 @@ def rows(rt):  # noqa: F811
 
 
 def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypatch):  # noqa: F811
-    queued(rt, bead="abc", guard_authorization={"head": HEAD, "base": "c" * 40, "digest": "d", "reason": "reviewed by hand", "findings": []})
+    queued(rt, bead="abc", guard_authorization={"head": HEAD, "base": "c" * 40, "digest": "d", "reason": "reviewed by hand", "findings": [],
+                                                "own_diff": "o"})
     sent = []
     from steuermaschine_heinzel.native import queue as area
 
     monkeypatch.setattr(area, "_changed", lambda action, argv, prs, after=None: sent.append(argv) or area.QueueChanged(action=action, prs=prs, lines=["queued steuermaschine #109"]))
     module = area._queue
-    monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "d"))
+    monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "d",
+                                                      own_diff_digest=lambda repo, head: "o"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 0, out
     assert sent[-1] == ["add", "--expected-head", MERGE, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]

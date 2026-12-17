@@ -16,47 +16,11 @@ from test_native_queue_branch_update import alarms, diverged, green_main, spawne
 from test_native_queue_commands import HEAD, PR, gh, items, nothing_real, queue_one, rt  # noqa: F401 - fixtures
 
 from steuermaschine.testing import invoke
-from steuermaschine_heinzel.native.queue_lib import branch_update, hzlib, main_plan
+from steuermaschine_heinzel.native.queue_lib import branch_update, hzlib, main_plan, own_diff
 from steuermaschine_heinzel.native.queue_lib import queue_daemon as qd
 
 CORE = hzlib.CORE
 OTHER = "c" * 40
-PATCH = "@@ -10,3 +10,4 @@ def run():\n     a = 1\n+    b = 2\n     return a\n"
-
-
-def compare(*files):
-    return {"status": "ahead", "files": [{"filename": name, "status": "modified", "sha": sha, "patch": patch} for name, sha, patch in files]}
-
-
-def digest_of(monkeypatch, answer):
-    monkeypatch.setattr(hzlib, "ghj", lambda *args, default=None: answer)
-    return qd.own_diff_digest(CORE, HEAD)
-
-
-def test_a_merge_of_main_that_only_moves_or_surrounds_the_prs_lines_keeps_the_digest(monkeypatch):
-    before = digest_of(monkeypatch, compare(("app.py", "1" * 40, PATCH)))
-    # main added lines above the PR's hunk (its line numbers move, its blob differs) and changed other files: the
-    # compare against the new merge base lists only the PR's own change, so the digest is the same
-    moved = PATCH.replace("@@ -10,3 +10,4 @@", "@@ -40,3 +40,4 @@")
-    assert before and digest_of(monkeypatch, compare(("app.py", "2" * 40, moved))) == before
-
-
-@pytest.mark.parametrize("after", [
-    compare(("app.py", "1" * 40, PATCH.replace("+    b = 2", "+    b = 3"))),  # a conflict resolution changed the PR's line
-    compare(("app.py", "1" * 40, PATCH), ("new.py", "3" * 40, "@@ -0,0 +1 @@\n+x\n")),  # a new commit of its own
-])
-def test_a_change_of_the_prs_own_lines_changes_the_digest(monkeypatch, after):
-    assert digest_of(monkeypatch, after) != digest_of(monkeypatch, compare(("app.py", "1" * 40, PATCH)))
-
-
-@pytest.mark.parametrize("answer", [None, {}, {"files": []}, compare(*[(f"f{i}", "1" * 40, PATCH) for i in range(300)])])
-def test_an_unreadable_or_truncated_diff_has_no_digest(monkeypatch, answer):
-    assert digest_of(monkeypatch, answer) == ""
-
-
-def test_a_file_without_a_patch_stands_by_its_bytes(monkeypatch):
-    one = digest_of(monkeypatch, {"files": [{"filename": "logo.png", "status": "modified", "sha": "1" * 40}]})
-    assert one and one != digest_of(monkeypatch, {"files": [{"filename": "logo.png", "status": "modified", "sha": "2" * 40}]})
 
 
 def test_only_an_authorization_without_its_own_diff_digest_binds_the_head():
@@ -90,14 +54,14 @@ def test_a_moved_head_is_never_updated_under_the_authorization(rt, gh, monkeypat
     assert not spawned and "the queue's update runs" not in items(rt)[-1]["detail"]
 
 
-def update_with(rt, monkeypatch, own_diff_after):  # noqa: F811
+def update_with(rt, monkeypatch, own_diff_after, findings="f"):  # noqa: F811
     from steuermaschine_heinzel.native import queue as area
 
     sent = []
     monkeypatch.setattr(area, "_changed", lambda action, argv, prs, after=None: sent.append(argv) or area.QueueChanged(action=action, prs=prs, lines=["queued steuermaschine #109"]))
     module = area._queue
     read = []
-    monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "f",
+    monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: findings,
                                                       own_diff_digest=lambda repo, head: read.append(head) or own_diff_after))
     return invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--expected-head", PR_HEAD]), sent, read
 
@@ -124,8 +88,8 @@ def test_the_admission_records_the_own_diff_of_the_authorized_head(tmp_path, mon
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(qd, "state_path", lambda: tmp_path / "queue.json")
     monkeypatch.setattr(hzlib, "ghj", lambda *args, default=None: (
-        {"headRefOid": HEAD, "commits": [{"oid": HEAD}]} if "headRefOid,commits" in args else
-        compare(("app.py", "1" * 40, PATCH)) if args and "compare/main..." in str(args[-1]) else default))
+        {"headRefOid": HEAD, "commits": [{"oid": HEAD}]} if "headRefOid,commits" in args else default))
+    monkeypatch.setattr(own_diff, "digest", lambda repo, head: f"own diff of {repo} at {head}")
     monkeypatch.setattr(hzlib, "note", lambda text: None)
     monkeypatch.setattr(qd, "pr_head", lambda repo, number: HEAD)
     monkeypatch.setattr(qd, "pr_open_state", lambda repo, number: "OPEN")
@@ -133,7 +97,7 @@ def test_the_admission_records_the_own_diff_of_the_authorized_head(tmp_path, mon
     monkeypatch.setattr(qd, "guard_base", lambda repo, number: OTHER)
     assert qd.main(["add", "--expected-head", HEAD, "--authorize-guard", "operator triage", "steuermaschine", "5"]) == 0
     auth = qd.load()["items"][0]["guard_authorization"]
-    assert auth["head"] == HEAD and auth["own_diff"] == qd.own_diff_digest(hzlib.SM, HEAD) != ""
+    assert auth["head"] == HEAD and auth["own_diff"] == f"own diff of {hzlib.SM} at {HEAD}"
 
 
 @pytest.mark.parametrize(("head", "auth", "updated"), [
@@ -152,3 +116,19 @@ def test_the_merge_rule_hands_only_the_authorized_head_to_the_update(monkeypatch
     reason, wait = auto_arm.merge_rule(q, {"repo": CORE, "pr": "801", "guard_authorization": auth}, HEAD)
     assert branch_update.diverged(reason) is updated and not wait
     assert updated or reason == "operator guard authorization changed or is unreadable; reassess and requeue"
+
+
+def test_changed_guard_findings_drop_the_authorization_even_with_the_same_own_diff(rt, git, monkeypatch):  # noqa: F811
+    queued(rt, expected_head=PR_HEAD, guard_authorization=authorized(head=PR_HEAD))
+    out, sent, _read = update_with(rt, monkeypatch, "d" * 64, findings="other findings")
+    assert out.exit_code == 0, out
+    assert not sent and "the diff guard reads other findings at the new head" in out.stdout
+
+
+def test_an_authorization_without_an_own_diff_digest_is_dropped_not_carried(rt, git, monkeypatch):  # noqa: F811
+    """Review finding 2: an old head-bound authorization is never upgraded to a diff-bound one over an unread head."""
+    queued(rt, expected_head=PR_HEAD, guard_authorization=authorized(own_diff="", head=PR_HEAD))
+    out, sent, read = update_with(rt, monkeypatch, "d" * 64)
+    assert out.exit_code == 0, out
+    assert not sent and not read and "bound to the old head (no digest of the PR's own diff): it is dropped" in out.stdout
+    assert f"--expected-head {MERGE} --authorize-guard" in out.stdout

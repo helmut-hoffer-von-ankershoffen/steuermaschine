@@ -232,11 +232,16 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
     module = queue._queue()
     holds = True
     if auth := entry.get("guard_authorization"):
-        if auth.get("own_diff") and module.own_diff_digest(out.repo, out.after) != auth["own_diff"]:
-            words = " ".join([*([word] if word and word != "core" else []), str(out.number)])
-            out.requeue_refused = ("the PR's own diff at the new head is not the one the operator authorized (a commit or a conflict "
-                                   "resolution changed it): the authorization is dropped; read the diff, then: "
-                                   f'sm queue add {words} --expected-head {out.after} --authorize-guard "REASON"')
+        words = " ".join([*([word] if word and word != "core" else []), str(out.number)])
+        again = f'sm queue add {words} --expected-head {out.after} --authorize-guard "REASON"'
+        if not auth.get("own_diff"):  # bound to its old head only (recorded before u4fit, or its diff was unreadable)
+            out.requeue_refused = ("the operator's guard authorization is bound to the old head (no digest of the PR's own diff): "
+                                   f"it is dropped; read the diff at the new head, then: {again}")
+            return
+        if module.own_diff_digest(out.repo, out.after) != auth["own_diff"]:
+            out.requeue_refused = ("the PR's own diff at the new head is not the one the operator authorized (a commit, a mode "
+                                   "change or a conflict resolution changed it, or it cannot be read): the authorization is "
+                                   f"dropped; read the diff, then: {again}")
             return
         found, _ = module.guard_findings(out.repo, str(out.number))
         holds = found is not None and module.findings_digest(found) == auth.get("digest")
@@ -277,7 +282,8 @@ def own_merges(git: Any, head: str, local: str) -> bool:
     "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone. Stopped after\n"
     "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds.\n"
     "A queued PR is queued again at the pushed head with its flags (--fixes-main, --bead, --after, an --override, and the\n"
-    "operator's --authorize-guard when the guard reads the same findings and the PR's own diff is unchanged); the\n"
+    "operator's --authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged;\n"
+    "an authorization without that digest is dropped); the\n"
     "queue's gates run again. An independent review or a main-failure lane is bound to its head: it is not carried, and\n"
     "the output says what to run. --no-requeue leaves the entry at the old head."))
 def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pull request number."),

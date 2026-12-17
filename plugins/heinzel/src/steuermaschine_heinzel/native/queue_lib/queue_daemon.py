@@ -2327,28 +2327,12 @@ def findings_digest(found: list) -> str:
     return hashlib.sha256(json.dumps(sorted(found), separators=(",", ":")).encode()).hexdigest()
 
 
-OWN_DIFF_FILES = 300  # GitHub's compare lists at most 300 files: a longer list is never read as the whole change
-HUNK = re.compile(r"^@@ [^@]* @@.*$", re.M)
-
-
 def own_diff_digest(repo: str, head: str) -> str:
-    """The digest of HEAD's own change: its diff against the merge base with main (`git diff $(merge-base main HEAD)..HEAD`),
-    per file its name, former name, status and patch with the hunk headers' line numbers dropped (as `git patch-id`).
-    A merge of main that only moves the PR's lines or touches other files keeps it; a new commit, or a conflict
-    resolution that changes the PR's own lines, changes it. '' when the change cannot be read whole (fail closed)."""
-    if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
-        return ""
-    diff = hzlib.ghj("api", f"repos/{repo}/compare/main...{head}", default={}) or {}
-    files = diff.get("files") if isinstance(diff, dict) else None
-    if not isinstance(files, list) or not files or len(files) >= OWN_DIFF_FILES or not all(isinstance(f, dict) for f in files):
-        return ""
-    rows = []
-    for f in files:
-        patch = f.get("patch")
-        # no patch (a binary file, or one too large to show): its bytes stand for it, so any change of it counts
-        body = HUNK.sub("@@", patch) if isinstance(patch, str) else f"blob {f.get('sha')}"
-        rows.append([str(f.get("filename")), str(f.get("previous_filename") or ""), str(f.get("status")), body])
-    return hashlib.sha256(json.dumps(sorted(rows), separators=(",", ":")).encode()).hexdigest()
+    """The digest of HEAD's own change, read from Git (`own_diff.digest`): what an operator guard authorization is bound
+    to. The same call at the authorization and at `sm pr update`'s carry; '' when unreadable (fail closed)."""
+    from . import own_diff
+
+    return own_diff.digest(repo, head)
 
 
 def authorization_current(item: dict) -> bool:
