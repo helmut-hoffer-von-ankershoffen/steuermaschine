@@ -17,7 +17,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 - The TestFlight confirmation reads App Store Connect every 15 s (was 30), asks the internal group for the build at
   the first VALID read (no 120 s grace) and logs each change of state, group and internal beta state with its time in
-  the receipt (`polls`), so a slow leg of G1 names its cause (bead gxtue). The bound (`ios_wait_minutes`) is unchanged.
+  the receipt (`polls`), so a slow leg of G1 names its cause (bead gxtue). App Store Connect not answering (429, 5xx,
+  timeout) is waited out with a back-off within the bound instead of ending the step NOT-CLEAN; `ios_wait_minutes`
+  is 120 (was 30: Apple took 70 min for 0.9.99rc1), and the stuck alarm and the follower's "running elsewhere" follow it.
 - A release candidate X.Y.ZrcN gets its iOS build (bead muuat): the driver's follower (`sm daemon train`) starts the
   TestFlight step of the newest candidate at its tag and confirms it once the pre-release is published (3 attempts);
   `sm release VERSION` no longer skips a candidate. TestFlight gets X.Y.Z with the next build number (a later final
