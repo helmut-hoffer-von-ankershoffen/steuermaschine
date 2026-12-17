@@ -147,6 +147,12 @@ def test_why_stays_unknown_without_the_annotation(tmp_path, notes):
     assert out.stdout.splitlines()[-1] == f"TRAP     {ci_read.TRAPS['unknown']}"
 
 
+def test_a_job_with_a_failing_test_in_its_log_stays_a_test_failure(tmp_path):
+    log = "macOS tests\tUNKNOWN STEP\tFAILED tests/unit/test_x.py::test_y - AssertionError\n"
+    out = invoke(runtime(tmp_path, fake_for().on("--log-failed", log)), ["ci", "why", str(RUN)])
+    assert "  TEST      macOS tests" in out.stdout.splitlines() and "every failed job lost" not in out.stdout
+
+
 def test_faillog_names_the_lost_runners_even_without_a_log(tmp_path):
     fake = fake_for().on("--log-failed", 404)
     out = invoke(runtime(tmp_path, fake), ["ci", "faillog", str(RUN)])
