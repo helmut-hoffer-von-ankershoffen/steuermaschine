@@ -10,9 +10,11 @@ import json
 import re
 import tomllib
 
-VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?')  # NOSONAR: [0-9] keeps ASCII-only digits, identical to Core scripts/release_candidate.py
+# [0-9], not \d: \d matches any Unicode digit; ASCII-only like Core scripts/release_candidate.py
+VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?')  # NOSONAR
 """A Core release version: the final X.Y.Z or its release candidate X.Y.ZrcN (N from 1, no leading zero), as Core's."""
-FINAL = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')  # NOSONAR: [0-9] keeps ASCII-only digits, identical to Core scripts/release_candidate.py
+# [0-9], not \d: \d matches any Unicode digit; ASCII-only like Core scripts/release_candidate.py
+FINAL = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')  # NOSONAR
 PLUGIN = 'agent-skills/.claude-plugin/plugin.json'
 ACCEPTANCE = 'scripts/acceptance/run_acceptance.py'
 SCOPE = frozenset({'CHANGELOG.md', PLUGIN, 'copier.yml', 'pyproject.toml', ACCEPTANCE, 'uv.lock'})
@@ -20,7 +22,8 @@ SCOPE = frozenset({'CHANGELOG.md', PLUGIN, 'copier.yml', 'pyproject.toml', ACCEP
 
 def order(version):
     """PEP 440 order of a canonical version: X.Y.ZrcN sorts before its final X.Y.Z, rc numbers ascend."""
-    major, minor, patch, rc = re.fullmatch(r'([0-9]+)\.([0-9]+)\.([0-9]+)(?:rc([0-9]+))?', version).groups()  # NOSONAR: [0-9] keeps ASCII-only digits, identical to Core scripts/release_candidate.py
+    # [0-9], not \d: \d matches any Unicode digit; ASCII-only like Core scripts/release_candidate.py
+    major, minor, patch, rc = re.fullmatch(r'([0-9]+)\.([0-9]+)\.([0-9]+)(?:rc([0-9]+))?', version).groups()  # NOSONAR
     return int(major), int(minor), int(patch), 0 if rc else 1, int(rc or 0)
 
 

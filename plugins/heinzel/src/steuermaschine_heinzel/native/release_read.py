@@ -36,7 +36,8 @@ if TYPE_CHECKING:
 
 CANDIDATE_RULE = ("rerun rule: the latest attempt of the one full candidate run counts; rerun failed jobs "
                   "(`gh run rerun RUN --failed`) instead of recutting")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN; NOSONAR: [0-9] keeps ASCII-only digits
+# A final X.Y.Z or a release candidate X.Y.ZrcN. [0-9], not \d: \d matches any Unicode digit; ASCII-only like Core scripts/release_candidate.py
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # NOSONAR
 REVIEWED_PHASE = "reviewed queue"
 
 
