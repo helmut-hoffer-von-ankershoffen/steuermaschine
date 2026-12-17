@@ -234,7 +234,10 @@ def explain(w: probes.World, number: int, key: str | None = None) -> PullRequest
     runs_of_head = check_runs(w, sha) if sha else []
     checks = per_name(runs_of_head, required_names(w, runs_of_head))
     data = legacy.queue_state(w.state_dir)
-    items = [i for i in data["items"] if str(i.get("key")) == key]
+    # by key, or by repository and number: `sm why sm 219` builds the key from the repository's full name, the queue
+    # keys it `sm #219` (bead 767ww: "not queued" here while `sm queue list` showed it queued)
+    items = [i for i in data["items"] if str(i.get("key")) == key
+             or (str(i.get("repo") or "").lower() == w.repo.lower() and str(i.get("pr")) == str(number))]
     item = next((i for i in items if i.get("status") != "merged"), None) or (items[0] if items else None)
     holds, frozen = legacy.release_holds(w.state_dir), legacy.merge_frozen(w.state_dir)
     runs = probes.main_runs(w)

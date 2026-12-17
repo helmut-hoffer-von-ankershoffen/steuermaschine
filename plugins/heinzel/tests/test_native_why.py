@@ -175,3 +175,15 @@ def test_a_repository_word_and_a_number_name_a_pr_of_that_repository_from_anywhe
     assert out.exit_code == 0 and set(_repos_read(commands)) == {PLUGINS.replace("heinzel-plugins", "steuermaschine")}, out
     bad = invoke(rt, ["why", "nope", "141"])
     assert bad.exit_code == 2 and "two words name a PR of another repository" in bad.stderr
+
+
+def test_a_queued_pr_of_the_sm_lane_is_queued_here_too(tmp_path):
+    """Bead 767ww: `sm why sm 219` said "queue: not queued" while `sm queue list` showed `sm #219` queued (the key was built
+    from the repository's full name)."""
+    view = json.dumps({"state": "OPEN", "mergeStateStatus": "BEHIND", "headRefOid": "e" * 40, "title": "fix: x"})
+    row = {"key": "sm #219", "repo": "helmut-hoffer-von-ankershoffen/steuermaschine", "pr": "219", "status": "queued",
+           "detail": "not armed: behind main; the queue's update runs"}
+    _, rt = runtime_for(tmp_path, view, "", queue={"items": [row]})
+    out = invoke(rt, ["why", "sm", "219"])
+    assert out.exit_code == 0, out
+    assert "not queued" not in out.stdout and "queued not armed: behind main" in out.stdout

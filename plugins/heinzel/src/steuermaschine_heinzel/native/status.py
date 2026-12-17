@@ -341,12 +341,15 @@ def collect_activity(w: probes.World) -> activity.Activity:
             prs, merged, why = activity.pull_requests(w.gh, names, now, opened)
             rows, why_beads = tracked.result()
             released, releases_cut, why_releases = published.result()
+        if not rows and not why_beads:  # rc 0 and no bead at all: a fresh or wrong database, not a count of zero
+            why_beads = "the tracker answered an empty list (a new or wrong database?)"
         unknown += why_releases
         unknown += why + ([f"beads: {why_beads}"] if why_beads else [])
         tracker = beads.Tracker(runtime()) if rows else None
         vocab = schema.load()
         part, closed = activity.beads(rows, now, lambda label: mapped.get(label, label), set(vocab.raw["labels"]["repo"]),
                                       lambda row: schema.kind_of(row, vocab) or str(row.get("issue_type") or ""), tracker.prefix if tracker else "")
+        part = activity.unread(part) if why_beads else part
         return activity.Activity(prs=prs, releases=released, releases_cut=releases_cut,
                                  beads=part, trend=activity.trend(now, merged, closed), read_at=datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                  unknown=unknown)
