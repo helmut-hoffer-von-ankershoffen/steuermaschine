@@ -220,7 +220,7 @@ def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, 
 
     hosts.write_text(HOSTS.replace('roles = ["runner-ci"]', 'roles = ["runner-ci", "release-test"]'))
     followed = []
-    monkeypatch.setattr(release_ci, "follow", lambda dry_run: followed.append(socket.gethostname()) or release_ci.Follow(lines=["followed"]))
+    monkeypatch.setattr(release_ci, "follow", lambda dry_run, ios=True: followed.append((socket.gethostname(), ios)) or release_ci.Follow(lines=["followed"]))
     rt.settings.of("heinzel")["daemon_loops"] = ["train"]
     gh.on("pull --ff-only", "")
     tick = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)  # this Mac: build-b, not the driver
@@ -229,4 +229,4 @@ def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, 
     out = json.loads(invoke(rt, ["--format", "json", "daemon", "train"]).stdout)
     assert out["lines"] == [f"the release follower runs on build-b (role release-test in {hosts}); not on build-a"]
     assert json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)["loops"] == {}
-    assert followed == ["Build-B.local"]
+    assert followed == [("Build-B.local", False)]  # the release-test Mac proves live; the iOS uploads stay the driver's
