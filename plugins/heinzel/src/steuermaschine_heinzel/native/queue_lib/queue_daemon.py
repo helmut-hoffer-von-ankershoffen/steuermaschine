@@ -1119,8 +1119,8 @@ FOCUSED_JOB = "Focused tests"  # Core's focused jobs (`Focused tests (python)`, 
 FOCUSED_NEEDS = "Changed paths"  # the job Core's focused jobs need; the release policy does not name it
 
 
-FLAKY_ROUTE = ("a rerun restores merges only, never the first attempt a release needs; route: a fix PR for the flake "
-               "(ship it, then `sm queue add N --fixes-main`) gives main a fresh first-attempt run")
+FLAKY_ROUTE = ("rule 12-02: a rerun of the failed jobs whose latest attempt is green makes main green (the queue loop "
+               "reruns a KNOWN flake once); the fix PR for the flake (ship it, then `sm queue add N --fixes-main`) removes it")
 
 
 def flaky_red_main() -> dict:
@@ -1459,8 +1459,9 @@ def main_red_facts(red: dict[str, Any]) -> dict[str, Any]:
 
 
 def rerun_pass_failure(row: dict[str, Any]) -> dict[str, Any]:
-    """Bead vzuep: main's newest completed push run ROW is main's tip and passed only on a rerun (attempt > 1) that does
-    not count (off the merge tier, or a scheduled run: main_tip judges it red). Its failed jobs of every earlier attempt
+    """Bead vzuep: main's newest completed full run ROW is main's tip and passed only on a rerun (attempt > 1) that does
+    not count (a dispatched run off the merge tier, or a scheduled run: main_tip judges it red; a push run's latest
+    attempt counts, owner rule 12-02, bead jg9x3). Its failed jobs of every earlier attempt
     hold the queue: {"run", "sha", "attempts": {"1": [names], ...}, "jobs": [union]} so the main-red override and its
     advice can read them. {} when ROW is no such run, the rerun counts (main is green), or the tip, the run or any earlier
     attempt cannot be read and bound to the run (fails closed: no override then). It never makes main green."""
@@ -2785,7 +2786,7 @@ def why() -> int:
         print(f"verdict: #{stale[0][0]} {stale[0][1]}")
         return 0
     if not queued:
-        reason = "nothing queued" + (f"; main is red only by known flakes ({', '.join(flaky['jobs'])}): a fix PR for a fresh first attempt" if flaky else "")
+        reason = "nothing queued" + (f"; main is red only by known flakes ({', '.join(flaky['jobs'])}): a green rerun or the fix PR clears it" if flaky else "")
     elif frozen:
         reason = "merge freeze holds all core PRs"
     elif data.get("blocked") == "merge freeze is on":

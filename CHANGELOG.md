@@ -7,8 +7,19 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ## v0.0.2 (unreleased)
 
+### Added
+
+- `sm status --runners`: each host's history point carries the host's CPU busy % (`cpu_busy`, `cpu_from`) and the
+  shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
+  pressure shares), and the text prints it under each host. Samples without CPU idle fall back to load per core.
+
 ### Fixed
 
+- The merge queue judges main's push run by its latest attempt (owner rule 12-02): a push run green only on a rerun is
+  green and arms the queue, instead of red until a first-attempt green run. The failed jobs of its earlier attempts stay
+  visible as evidence (`sm queue why`: "on attempt 2 (rule 12-02 ...): run N attempt 1 failed JOB"; once in the queue log
+  and the queue state `main_rerun_green`). Still red or no evidence: a failed, running or cancelled latest attempt
+  (red after a timeout), a dispatched run's rerun off the merge tier, any scheduled rerun, a macOS-lane run alone.
 - The iOS step of `sm release VERSION` / `sm release resume VERSION --live` starts when the release tag exists on its
   merge commit, not at the publish (about 9 minutes earlier): it archives and uploads the tag's commit while the Mac
   release is signed, then waits; processing, the internal group and What to Test are confirmed only once the signed

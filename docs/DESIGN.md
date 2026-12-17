@@ -409,7 +409,10 @@ release run that released this one is recorded instead; when none shows it, `--f
 The operator's recorded override (`native/queue_lib/overrides.py`) skips one named gate for exact identities and is
 written to the queue entry or release receipt and to the append-only audit log `overrides.jsonl`. `sm queue add PR
 --expected-head SHA --override GATE --reason R` takes `merge-freeze` (the merge freeze, for this one PR) and `main-red`
-(the rule that arms a Core PR only while main's latest run is green). `main-red` (`queue_lib/main_red.py`) keeps the
+(the rule that arms a Core PR only while main's latest run is green). Main's push run is judged by its latest attempt
+(owner rule 12-02, `queue_lib/main_tip.py`): green on a rerun is green, and the failed jobs of its earlier attempts are
+named as evidence in `sm queue why` and once in the queue log, never as a block; a dispatched full run's rerun counts only
+on the merge tier, a scheduled run's never, and the macOS-lane run never stands in for the push run. `main-red` (`queue_lib/main_red.py`) keeps the
 PR's own required checks and the merge rule, ends when the head moves, lets a queued `--fixes-main` PR with green checks
 go first, is refused for a release PR and for changes to the publication path, and records main's failing run id and
 failed jobs and the advice. `sm queue why` prints, for a PR only a red main holds, `advice: main-red override fits: ...`

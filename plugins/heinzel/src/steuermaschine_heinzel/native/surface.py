@@ -27,7 +27,7 @@ SURFACE = Surface(
         ("mini verify|update", "prove what runs on the Mini; repair it (it updates itself)"),
         ("alarm list|ack", "what needs someone now (--check: read GitHub now); acknowledge one"),
         ("note TEXT", "one dated line in the log of the tracking document"),
-        ("self config|tree|stats|lint|tokens|doc", "the tool itself: settings, all commands, use counts, help lint, a reference"),
+        ("self config|tree|stats|lint|tokens|doc|runners apply", "the tool itself: settings, all commands, use counts, help lint, a reference; roll the runner scripts to the Macs"),
     ),
     visible=(
         "next", "check", "ship", "why", "status", "note",
@@ -37,7 +37,7 @@ SURFACE = Surface(
         "work set", "work triage", "work confirm", "work verify", "work lint", "work schema", "work backfill", "work stats",
         "mini", "mini verify", "mini update",
         "alarm", "alarm list", "alarm ack",
-        "self", "self config", "self tree", "self stats", "self lint", "self tokens", "self doc",
+        "self", "self config", "self tree", "self stats", "self lint", "self tokens", "self doc", "self runners", "self runners apply",
     ),
     helps=(("release", H(
         "release: one version from main to Latest, in GitHub Actions; bare: where the recent releases stand.",
@@ -64,6 +64,7 @@ WORK_SHOW = Verb("work show", "beads tasks show")
 WORK_NOTE = Verb("work note", "beads tasks note")
 WORK_DONE = Verb("work done", "beads tasks done")
 REVIEW_NEXT = Verb("review next", "review list")
+RUNNERS_APPLY = Verb("self runners apply", "runners apply")
 
 RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | plugin NAME")  # `sm release 0.9.55` runs Core's CI release chain; bare: where the releases stand
 
