@@ -371,6 +371,68 @@ def previous_accepted(version: str) -> bool:
                f"sm release resume {other} --absorb --reason ..., or sm release train clear")
 
 
+def resolved(data: dict[str, Any]) -> bool:
+    """A finished tail with a verdict the next release may build on: ACCEPTED or explicitly absorbed."""
+    return bool(data.get("finished")) and (data.get("accepted") is True or bool(data.get("absorbed_by")))
+
+
+def open_tails_below(version: str) -> list[tuple[str, dict[str, Any]]]:
+    """Every release below `version` since the newest resolved one, newest first: the tails that may still run or be red.
+    Before bead bq0vx each release waited for its previous one, so this is at most the previous release; RCs cut while
+    the previous tail ran make it longer, and every one of them must stay green."""
+    found = [(other, data) for other, data in tail_receipts() if vkey(other) < vkey(version)]
+    legacy = legacy_finished_receipt()
+    if legacy and vkey(legacy["version"]) < vkey(version) and legacy["version"] not in {v for v, _ in found}:
+        found.append((legacy["version"], legacy))
+    out = []
+    for other, data in sorted(found, key=lambda item: vkey(item[0]), reverse=True):
+        if resolved(data):
+            break
+        out.append((other, data))
+    return out
+
+
+def tail_green_so_far(other: str, data: dict[str, Any]) -> bool:
+    """True when release `other` is published and nothing says its tail is red: no rejection, no NOT ACCEPTED verdict
+    (receipt or live marker), no failed hosted tail run without a later success. A running tail counts as green so far,
+    never as ACCEPTED: nothing is written. Read live on every call; any doubt or API error answers False (wait)."""
+    if data.get("finished"):
+        if resolved(data):
+            return True
+        raise Stop(f"previous release {other} NOT ACCEPTED (run {data.get('acceptance_run')}): fix forward and "
+                   f"sm release resume {other} --absorb --reason ..., or sm release train clear")
+    if data.get("rejection") or data.get("release_status") in {"REJECTING", "REJECTED"} or data.get("accepted") is False:
+        return False
+    tag = f"v{other}"
+    release = published_release(CORE, tag)
+    if release is None or not isinstance(release.get("assets"), list):
+        return False
+    names = [asset.get("name") if isinstance(asset, dict) else None for asset in release["assets"]]
+    if None in names:
+        return False
+    if ACCEPTANCE_ASSET in names:
+        marker = hosted_marker(tag)
+        if marker is None or marker.get("accepted") is not True:
+            raise Stop(f"previous release {other}: its release marker holds no ACCEPTED verdict; sm release resume {other} "
+                       f"records it (then fix forward and absorb it)")
+    rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", HOSTED_TAIL, "-L", TAIL_RUN_WINDOW, "--json",
+                     "databaseId,status,conclusion,displayTitle,createdAt", default=None)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return False
+    mine = [row for row in rows if row.get("displayTitle") == f"Release tail v{other}"]
+    failed = any(row.get("status") == "completed" and row.get("conclusion") != "success" for row in mine)
+    return not failed or any(row.get("conclusion") == "success" for row in mine)
+
+
+def previous_ok(version: str) -> bool:
+    """The `previous release accepted` gate. A final (and so Latest) waits for the previous release's verdict, unchanged
+    (`previous_accepted`). A release candidate (owner 18 Dec, bead bq0vx) waits only until every release since the last
+    resolved one is published and its tail is not red: a red, rejected or NOT ACCEPTED tail still blocks."""
+    if not versions.is_rc(version):
+        return previous_accepted(version)
+    return all(tail_green_so_far(other, data) for other, data in open_tails_below(version))
+
+
 TAIL_RUN_CAP = 3
 """Core's Release tail dispatches itself again after a failure only while a version has fewer than this many runs."""
 TAIL_RUN_WINDOW = "100"
@@ -419,7 +481,9 @@ def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]
         found = previous_release(version)
         if found is not None:
             other = found[0]
-            hzlib.say(f"wait previous release {other}: {version} merges only after {other} is ACCEPTED or absorbed "
+            need = ("is published and its tail is not red (release candidate)" if versions.is_rc(version)
+                    else "is ACCEPTED or absorbed")
+            hzlib.say(f"wait previous release {other}: {version} merges only after {other} {need} "
                       f"(sm why {other}; polling every {POLL}s)")
 
     def check() -> None:
@@ -3402,7 +3466,7 @@ def release_core(
     # Open first so the candidate CI runs while the previous release's tail is judged; the merge publishes.
     step("release PR open", lambda: has_tag(CORE, tag) or bool(release_pr(tag)), lambda: open_release_pr(tag, bump, intro), timeout)
     announce, check_previous = previous_gate(version)
-    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_accepted(version), announce,
+    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_ok(version), announce,
          timeout if wait_previous is None else wait_previous, check_previous)
     if reviewed_queue:
         exact_queue_release(version, tag, timeout)
@@ -3732,7 +3796,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     # Before the tag (review 2026-11-08 CHANGE 1): publish.yml holds the tag as a pre-release, promoted after ACCEPTED
     # (core ADR 0114); N+1 is tagged only after N is ACCEPTED or absorbed. Main is never held by it.
     announce, check_previous = previous_gate(version)
-    step("previous release accepted", lambda: tagged() or previous_accepted(version), announce,
+    step("previous release accepted", lambda: tagged() or previous_ok(version), announce,
          timeout if wait_previous is None else wait_previous, check_previous)
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     at_tagged(version)

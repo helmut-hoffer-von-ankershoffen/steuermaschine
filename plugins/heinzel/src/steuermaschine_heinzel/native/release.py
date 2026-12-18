@@ -55,7 +55,7 @@ CUT_STEPS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("main gate (train path)", ("has_tag", "main_candidate_gate"), ()),
     ("main tip green", ("has_tag", "main_tip_green"), ()),
     ("release PR open", ("has_tag", "release_pr"), ("open_release_pr",)),
-    ("previous release accepted", ("has_tag", "previous_accepted"), ()),
+    ("previous release accepted", ("has_tag", "previous_ok"), ()),
     ("release PR merged", ("has_tag", "release_pr"), ("merge_release_pr",)),
     ("tag", ("has_tag",), ()),
     ("merge freeze lifted at tag", (), ("lift_freeze_at_tag",)),
