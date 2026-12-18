@@ -490,7 +490,13 @@ def previous_ok(version: str) -> bool:
 TAIL_RUN_CAP = 3
 """Core's Release tail dispatches itself again after a failure only while a version has fewer than this many runs."""
 TAIL_RUN_WINDOW = "100"
-PREVIOUS_CHECK_EVERY = 300  # seconds between two live reads of the previous release's hosted tail while N+1 waits
+PREVIOUS_CHECK_EVERY = 300  # seconds between two live reads of the previous release's hosted tail while a final waits
+RC_PREVIOUS_CHECK_EVERY = 30  # the same for a release candidate (bead zpp4m): its poll lag cost up to 5 min per cut
+
+
+def previous_check_every(version: str) -> int:
+    """Seconds between two live reads of the previous release's hosted tail: 30 for a release candidate, 300 for a final."""
+    return RC_PREVIOUS_CHECK_EVERY if versions.is_rc(version) else PREVIOUS_CHECK_EVERY
 
 
 def hosted_tail_exhausted(version: str, data: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
@@ -541,7 +547,7 @@ def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]
                       f"(sm why {other}; polling every {POLL}s)")
 
     def check() -> None:
-        if time.time() - last["at"] < PREVIOUS_CHECK_EVERY:
+        if time.time() - last["at"] < previous_check_every(version):
             return
         last["at"] = time.time()
         for other, data in open_tails_below(version):
@@ -1736,8 +1742,12 @@ def runner_lost_text(run_id: int) -> str:
     return f"{cause}; {done}. Run the same command again once it is green"
 
 
-def main_tip_green() -> bool:
-    tip = hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
+def main_tip_sha() -> str:
+    return hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
+
+
+def main_tip_green(tip: str | None = None) -> bool:
+    tip = main_tip_sha() if tip is None else tip
     # The dispatched macOS lane (main_lanes) is no proof for main's push run: judge the push runs, refuse a red lane at the tip.
     push, lanes = main_lanes.split_runs(hzlib.resolve_main_runs(runs(CORE, core_facts.ci_file(), branch="main")) or [])
     latest = push[:3]
@@ -1753,6 +1763,52 @@ def main_tip_green() -> bool:
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
         raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); " + (runner_lost_text(latest[0]["databaseId"]) or "fix main first"))
     return bool(latest) and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success"
+
+
+def green_tip() -> str | None:
+    """Main's tip when its push runs (main_tip_green) and its Linux push and macOS lane (base_lanes) are green on
+    exactly that commit, else None (wait). A red lane stops."""
+    tip = main_tip_sha()
+    if not main_tip_green(tip):
+        return None
+    try:
+        waiting = base_lanes.check(tip, core_api)
+    except base_lanes.Red as error:
+        raise Stop(f"main tip {tip[:8]}: {error}") from error
+    if waiting:
+        hzlib.say(f"wait {waiting}")
+        return None
+    return tip
+
+
+def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], None], timeout: float) -> str:
+    """RELEASE CANDIDATES ONLY (bead zpp4m): wait with main OPEN until its tip is green including the macOS lane, then
+    take the freeze and read the tip again. A tip that moved in between is never cut: the freeze is lifted and the wait
+    starts over on the new tip. A move during the wait needs nothing, as every poll reads the tip afresh. Returns the
+    frozen green tip. A final keeps the old order: freeze first, then `main tip green`."""
+    deadline = time.time() + timeout
+    seen: dict[str, str | None] = {}
+
+    def done() -> bool:
+        seen["tip"] = green_tip()
+        return bool(seen["tip"])
+
+    while True:
+        wait("main tip green incl. macOS lane (main open)", done, max(deadline - time.time(), 0.0))
+        tip = str(seen["tip"])
+        take()
+        try:
+            moved = main_tip_sha() != tip
+        except BaseException:
+            lift()  # nothing is cut yet: an unreadable tip or an interrupt leaves main open (lift removes only ours)
+            raise
+        if not moved:
+            hzlib.say(f"ok   main tip {tip[:8]} green incl. macOS lane; freeze taken on it")
+            return tip
+        lift()
+        if time.time() > deadline:
+            raise Stop("main tip green incl. macOS lane (main open): timed out; main kept moving before the freeze held")
+        hzlib.say(f"main moved past {tip[:8]} before the freeze held; freeze lifted, waiting for the new tip")
 
 
 def base_lanes_green(tag: str) -> bool:
@@ -3493,6 +3549,36 @@ def release_core(
     # freezes main again, because PyPI, compose and acceptance are pinned to the tag, not to main.
     if has_tag(CORE, tag):
         hzlib.say("ok   freeze (not needed: tag exists, main stays open)")
+    elif (versions.is_rc(version) and not reviewed_queue and not candidate_gate
+          and not (owned_hold and state().get("freeze_token") and owned_hold_exists(version))):
+        # Bead zpp4m, release candidates only: main stays open while its tip's lanes run (rc3 waited 12 min frozen).
+        first_cut = not freeze.exists() and not state().get("freeze_token")
+        if first_cut:
+            require_fresh_prices()  # stop at once on an expired table; take() checks again after a long wait
+        took: list[bool] = []
+
+        def take() -> None:
+            if first_cut:
+                require_fresh_prices()
+            if owned_hold:
+                acquire_snapshot_freeze(version)
+            else:
+                try:
+                    freeze.open("x").close()  # exclusive: a sentinel another agent created is never taken as ours
+                    took.append(True)
+                except FileExistsError:
+                    pass
+            disarm_core_auto_merge()
+
+        def lift() -> None:
+            if owned_hold:
+                release_snapshot_freeze()
+            elif took:
+                freeze.unlink(missing_ok=True)  # only the sentinel this cut created; another hold stays
+                took.clear()
+
+        freeze_on_green_tip(take, lift, timeout)
+        hzlib.say("ok   freeze (release-owned)" if owned_hold else "ok   freeze")
     else:
         if not freeze.exists() and not state().get("freeze_token"):
             require_fresh_prices()  # a first cut: an expired table stops it with main still open
