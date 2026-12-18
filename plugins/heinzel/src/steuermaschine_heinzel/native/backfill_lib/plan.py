@@ -6,7 +6,9 @@ A GitHub Actions job cannot be pre-empted on its runner, so backfill uses three 
 - a reserve: `reserve` idle VMs always stay free for a real job, a VM counts as idle only after `idle_minutes`, and a
   backfill run that has not taken a VM yet counts as taking one;
 - yielding: while a real job waits, every queued backfill run is cancelled, and in-progress ones (newest first) as
-  many as there are real jobs no idle VM with their labels can take. A cancelled job frees its VM; the supervisor
+  many as there are real jobs no idle VM with their labels can take. While an exclusive run (a release push) waits for
+  this host's run lock or holds it, every backfill run is cancelled and none starts: its VMs' load kept the release
+  above the start bar until it gave up (l0mt7). A cancelled job frees its VM; the supervisor
   boots a fresh one. The cancel comes with the next tick: a real job may wait up to one tick interval plus a VM boot.
 Each unit runs on a branch of its own: Core's focused-job.yml lets one run per ref (its concurrency group), so units
 that shared a ref would queue behind and cancel each other.
@@ -86,6 +88,7 @@ class Facts:
     units_today: int = 0
     done: Mapping[str, float] = field(default_factory=dict)  # key -> when it last finished (or when it may retry)
     self_hosted: bool = True  # Core's SELF_HOSTED_MAC: off sends focused macOS jobs to hosted runners
+    exclusive: str = ""  # what an exclusive run (a release push) claims on this host's run lock; empty: none holds or waits
 
     @property
     def real_queued(self) -> int:
@@ -99,10 +102,11 @@ class Decision:
     hold: str = ""
     idle: int = 0
     eligible: int = 0
+    cancel_why: str = "a real job waits"
 
     def lines(self) -> list[str]:
         out = [f"idle VMs {self.idle}, idle long enough beyond the reserve and the backfill runs without a VM {self.eligible}"]
-        out += [f"cancel backfill run {run}: a real job waits" for run in self.cancel]
+        out += [f"cancel backfill run {run}: {self.cancel_why}" for run in self.cancel]
         out += [f"start {u.key} ({u.kind}, priority {u.priority}) on {u.validation_branch()}" for u in self.start]
         if self.hold:
             out.append(f"hold: {self.hold}")
@@ -166,6 +170,10 @@ def due(unit: Unit, facts: Facts) -> bool:
 def decide(facts: Facts, candidates: Iterable[Unit], limits: Limits) -> Decision:
     out = Decision()
     out.idle, out.eligible = eligible(facts, limits)
+    if facts.exclusive:  # a release waits for this machine or holds it: backfill load must not keep it waiting
+        out.cancel, out.cancel_why = [f.run for f in facts.in_flight], facts.exclusive
+        out.hold = f"{facts.exclusive}: backfill yields"
+        return out
     if facts.real_jobs:
         out.cancel = yield_to(facts)
         out.hold = f"{facts.real_queued} real job(s) wait for a VM: backfill yields"
