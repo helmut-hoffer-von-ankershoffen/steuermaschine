@@ -192,6 +192,17 @@ def _load_per_core() -> float | None:
         return None
 
 
+def _exclusive_claim() -> str:
+    """What an exclusive run (a release push) claims on this host's run lock; empty when none holds or waits, or the
+    lock cannot be read (backfill then goes by its other holds)."""
+    from steuermaschine.commands.gate import lock_of
+
+    try:
+        return lock_of().exclusive_claim()
+    except (OSError, RuntimeError, ValueError):
+        return ""
+
+
 def _self_hosted(gh: Gh, name: str) -> bool:
     if not name:
         return True
@@ -363,12 +374,13 @@ def _look(rt: Any, s: dict[str, Any], apply: bool) -> Backfill:
                                 labels=frozenset(label.get("name", "") for label in r.get("labels") or []))
                     for r in (data or {}).get("runners", []) if not why and any(label.get("name") == pool for label in r.get("labels") or []))
     _, room = plan.eligible(plan.Facts(now=now, runners=runners, real_jobs=(), in_flight=tuple(active)), limits)
-    real = _real_jobs(gh, list(s.get("backfill_repos") or [repo]), labels, {a.run for a in active}) if active or room else ()
-    wants = bool(room) and real == () and not low
+    claim = _exclusive_claim()
+    real = _real_jobs(gh, list(s.get("backfill_repos") or [repo]), labels, {a.run for a in active}) if (active or room) and not claim else ()
+    wants = bool(room) and real == () and not low and not claim
     candidates = _candidates(gh, s, repo, room > 0) if wants else []
     facts = plan.Facts(now=now, runners=runners, real_jobs=real, in_flight=tuple(active), api_remaining=budget.remaining if budget else None,
                        load_per_core=_load_per_core(), units_today=int(state["days"].get(_today(now), 0)), done=state["done"],
-                       self_hosted=_self_hosted(gh, str(s.get("backfill_gate_variable") or "")) if wants else True)
+                       self_hosted=_self_hosted(gh, str(s.get("backfill_gate_variable") or "")) if wants else True, exclusive=claim)
     decision = plan.decide(facts, candidates, limits)
     out.hold, out.idle, out.eligible, out.real_queued = decision.hold, decision.idle, decision.eligible, facts.real_queued
     out.in_flight, out.cancel, out.start = [a.run for a in active], decision.cancel, [u.key for u in decision.start]
@@ -394,8 +406,9 @@ def _look(rt: Any, s: dict[str, Any], apply: bool) -> Backfill:
     "Idle self-hosted VMs run short validating work (repeated tests, main's e2e lanes, queued PR lanes) that yields to real jobs.",
     "Use when VMs idle and you want the plan; the daemon tick runs it with --apply when daemon_loops names backfill.",
     "without --apply nothing (GitHub reads only); with --apply makes one validation branch per unit (an empty commit), starts "
-    "focused runs on them through `sm ci one dispatch`, cancels backfill runs while a real job waits, deletes those branches.",
+    "focused runs on them through `sm ci one dispatch`, cancels backfill runs while a real job or a release push waits, deletes those branches.",
     "sm ci backfill", "sm ci one status",
+    "Holds, and cancels every backfill run, while an exclusive run (a release push) waits for this host's run lock or holds it.\n"
     "Holds while a real job waits or the waiting jobs cannot be read, below backfill_api_floor, while SELF_HOSTED_MAC is off,\n"
     "above backfill_max_load_per_core (this host only), at the daily cap, at backfill_max_in_flight, and while fewer than\n"
     "backfill_reserve + 1 VMs were idle for backfill_idle_minutes. Yielding comes with the next tick: a real job may wait\n"
