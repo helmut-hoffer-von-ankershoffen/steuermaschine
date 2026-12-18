@@ -15,6 +15,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- A release push waiting for an idle machine (`sm gate run --exclusive`) no longer gives up while gated runs drain:
+  its 1800 s limit counts only time no gated run holds a slot (4 h in all at most). `sm ci backfill` holds and cancels
+  its runs while such a push waits for this host or holds it: backfill VMs kept the load above the start bar.
+
 - The TestFlight step reads App Store Connect from the end of the upload on, not from the publish: while it waits for
   the published release it reads processing, group and beta state every 15 s (read only; the group is asked after the
   publish), so `valid` is Apple's time. Every read is in the running receipt (`polls`: state, group, beta, the group
