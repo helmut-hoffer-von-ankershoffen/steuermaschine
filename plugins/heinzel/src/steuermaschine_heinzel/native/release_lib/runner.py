@@ -377,9 +377,9 @@ def resolved(data: dict[str, Any]) -> bool:
 
 
 def open_tails_below(version: str) -> list[tuple[str, dict[str, Any]]]:
-    """Every release below `version` since the newest resolved one, newest first: the tails that may still run or be red.
-    Before bead bq0vx each release waited for its previous one, so this is at most the previous release; RCs cut while
-    the previous tail ran make it longer, and every one of them must stay green."""
+    """Every unresolved release below `version` above the newest resolved FINAL, newest first. An ACCEPTED release
+    candidate does not end the walk: a red rc1 under an ACCEPTED rc2 (rc2 cut while rc1 ran, bead bq0vx) stays open
+    until it is absorbed. Before bq0vx each release waited for its previous one, so this was at most that release."""
     found = [(other, data) for other, data in tail_receipts() if vkey(other) < vkey(version)]
     legacy = legacy_finished_receipt()
     if legacy and vkey(legacy["version"]) < vkey(version) and legacy["version"] not in {v for v, _ in found}:
@@ -387,29 +387,52 @@ def open_tails_below(version: str) -> list[tuple[str, dict[str, Any]]]:
     out = []
     for other, data in sorted(found, key=lambda item: vkey(item[0]), reverse=True):
         if resolved(data):
-            break
+            if not versions.is_rc(other):
+                break
+            continue
         out.append((other, data))
     return out
 
 
-def tail_green_so_far(other: str, data: dict[str, Any]) -> bool:
-    """True when release `other` is published and nothing says its tail is red: no rejection, no NOT ACCEPTED verdict
-    (receipt or live marker), no failed hosted tail run without a later success. A running tail counts as green so far,
-    never as ACCEPTED: nothing is written. Read live on every call; any doubt or API error answers False (wait)."""
+def not_accepted(other: str, data: dict[str, Any]) -> Stop:
+    return Stop(f"previous release {other} NOT ACCEPTED (run {data.get('acceptance_run')}): fix forward and "
+                f"sm release resume {other} --absorb --reason ..., or sm release train clear")
+
+
+TAIL_START_LIMIT = 3600
+"""Seconds after its publication by which a published release's hosted tail has at least one run; none by then means
+its dispatch was lost: the gate stops instead of waiting forever."""
+
+
+def published_age(release: dict[str, Any]) -> float | None:
+    """Seconds since GitHub published the release, else None (unreadable)."""
+    stamp = release.get("published_at")
+    try:
+        at = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) if isinstance(stamp, str) else None
+    except ValueError:
+        return None
+    return None if at is None else (datetime.now(timezone.utc) - at).total_seconds()
+
+
+def tail_state(other: str, data: dict[str, Any]) -> str:
+    """'' when release candidate `other` is published and its tail is not red so far, else why the next RC waits.
+    Red stops: a finished NOT ACCEPTED verdict, a marker without ACCEPTED, a missing tail run past TAIL_START_LIMIT.
+    Red waits: a rejection in progress, a newest completed tail run that is not a success (a retry running after a
+    failure included). A running tail counts as green so far, never as ACCEPTED: nothing is written. Read live on every
+    call; any doubt or API error waits."""
     if data.get("finished"):
         if resolved(data):
-            return True
-        raise Stop(f"previous release {other} NOT ACCEPTED (run {data.get('acceptance_run')}): fix forward and "
-                   f"sm release resume {other} --absorb --reason ..., or sm release train clear")
+            return ""
+        raise not_accepted(other, data)
     if data.get("rejection") or data.get("release_status") in {"REJECTING", "REJECTED"} or data.get("accepted") is False:
-        return False
+        return "its rejection is in progress"
     tag = f"v{other}"
     release = published_release(CORE, tag)
     if release is None or not isinstance(release.get("assets"), list):
-        return False
+        return "it is not published"
     names = [asset.get("name") if isinstance(asset, dict) else None for asset in release["assets"]]
     if None in names:
-        return False
+        return "its release assets are unreadable"
     if ACCEPTANCE_ASSET in names:
         marker = hosted_marker(tag)
         if marker is None or marker.get("accepted") is not True:
@@ -418,19 +441,50 @@ def tail_green_so_far(other: str, data: dict[str, Any]) -> bool:
     rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", HOSTED_TAIL, "-L", TAIL_RUN_WINDOW, "--json",
                      "databaseId,status,conclusion,displayTitle,createdAt", default=None)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        return False
-    mine = [row for row in rows if row.get("displayTitle") == f"Release tail v{other}"]
-    failed = any(row.get("status") == "completed" and row.get("conclusion") != "success" for row in mine)
-    return not failed or any(row.get("conclusion") == "success" for row in mine)
+        return "its hosted tail run list is unreadable"
+    mine = sorted((row for row in rows if row.get("displayTitle") == f"Release tail v{other}"),
+                  key=lambda row: (str(row.get("createdAt") or ""), str(row.get("databaseId"))))
+    if not mine:
+        age = published_age(release)
+        if age is not None and age > TAIL_START_LIMIT:
+            raise Stop(f"previous release {other}: published {int(age // 60)} min ago and its hosted tail never started; "
+                       f"{tail_again(other)}")
+        return "its hosted tail has not started"
+    completed = [row for row in mine if row.get("status") == "completed"]
+    if completed and completed[-1].get("conclusion") != "success":
+        return f"its hosted tail run {completed[-1].get('databaseId')} ended {completed[-1].get('conclusion')}"
+    return ""
+
+
+def final_state(other: str, data: dict[str, Any]) -> str:
+    """'' when release `other` is resolved, else why it blocks: unfinished waits, finished NOT ACCEPTED stops."""
+    if resolved(data):
+        return ""
+    if data.get("finished"):
+        raise not_accepted(other, data)
+    return "its verdict is open"
+
+
+LAST_WAIT: dict[str, str] = {}
 
 
 def previous_ok(version: str) -> bool:
-    """The `previous release accepted` gate. A final (and so Latest) waits for the previous release's verdict, unchanged
-    (`previous_accepted`). A release candidate (owner 18 Dec, bead bq0vx) waits only until every release since the last
-    resolved one is published and its tail is not red: a red, rejected or NOT ACCEPTED tail still blocks."""
-    if not versions.is_rc(version):
-        return previous_accepted(version)
-    return all(tail_green_so_far(other, data) for other, data in open_tails_below(version))
+    """The `previous release accepted` gate. A final (and so Latest) waits for the previous release's verdict
+    (`previous_accepted`) and for every open release below it. A release candidate (owner 18 Dec, bead bq0vx: RC after
+    RC) waits until every open release candidate below it is published and its tail is not red; an open FINAL below it
+    still needs its verdict. A rejected, NOT ACCEPTED or failed tail blocks; the wait names it."""
+    rc = versions.is_rc(version)
+    if not rc and not previous_accepted(version):
+        return False
+    for other, data in open_tails_below(version):
+        why = tail_state(other, data) if rc and versions.is_rc(other) else final_state(other, data)
+        if why:
+            line = f"wait previous release {other}: {why}"
+            if LAST_WAIT.get(version) != line:
+                LAST_WAIT[version] = line
+                hzlib.say(line)
+            return False
+    return True
 
 
 TAIL_RUN_CAP = 3
@@ -481,8 +535,8 @@ def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]
         found = previous_release(version)
         if found is not None:
             other = found[0]
-            need = ("is published and its tail is not red (release candidate)" if versions.is_rc(version)
-                    else "is ACCEPTED or absorbed")
+            need = ("is published and its tail is not red (release candidate)"
+                    if versions.is_rc(version) and versions.is_rc(other) else "is ACCEPTED or absorbed")
             hzlib.say(f"wait previous release {other}: {version} merges only after {other} {need} "
                       f"(sm why {other}; polling every {POLL}s)")
 
@@ -490,16 +544,15 @@ def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]
         if time.time() - last["at"] < PREVIOUS_CHECK_EVERY:
             return
         last["at"] = time.time()
-        found = previous_release(version)
-        if found is None or found[1].get("finished") or found[1].get("hosted_tail") is not True:
-            return
-        other, data = found
-        exhausted, _, evidence = hosted_tail_exhausted(other, data)
-        if exhausted:
-            raise Stop(f"previous release {other}: its hosted tail used all {TAIL_RUN_CAP} runs "
-                       f"({', '.join(str(run) for run in evidence['runs'])}) and ended without a verdict; it never "
-                       f"finishes by itself. Fix the cause and {tail_again(other)}; or, if {other} can never be accepted, "
-                       f"sm release resume {other} --absorb --reason \"fixed in {version} by #PR\"; then sm release resume {version}")
+        for other, data in open_tails_below(version):
+            if data.get("finished") or data.get("hosted_tail") is not True:
+                continue
+            exhausted, _, evidence = hosted_tail_exhausted(other, data)
+            if exhausted:
+                raise Stop(f"previous release {other}: its hosted tail used all {TAIL_RUN_CAP} runs "
+                           f"({', '.join(str(run) for run in evidence['runs'])}) and ended without a verdict; it never "
+                           f"finishes by itself. Fix the cause and {tail_again(other)}; or, if {other} can never be accepted, "
+                           f"sm release resume {other} --absorb --reason \"fixed in {version} by #PR\"; then sm release resume {version}")
 
     return announce, check
 
