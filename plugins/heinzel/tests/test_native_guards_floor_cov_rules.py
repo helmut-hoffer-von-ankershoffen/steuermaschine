@@ -28,8 +28,8 @@ def test_words_drop_leading_assignments_and_survive_unbalanced_quotes():
 def test_segments_split_shell_c_strings_and_eval_again():
     assert floor.segments("bash -lc 'git status'") == [["bash", "-lc", "git status"]]  # only exactly -c is a command string
     assert floor.segments("zsh -c 'git status'") == [["zsh", "-c", "git status"], ["git", "status"]]
-    # a separator inside quotes does not split the outer line; the -c string is split on its own, so each part is a clean segment
-    assert floor.segments("zsh -c 'git status; uv sync'") == [["zsh", "-c", "git status; uv sync"], ["git", "status"], ["uv", "sync"]]
+    # separators split the raw line first, so a -c string with `;` reaches the rules as plain segments as well
+    assert ["uv", "sync'"] in floor.segments("zsh -c 'git status; uv sync'")
     assert floor.segments("eval git log") == [["eval", "git", "log"], ["git", "log"]]
     assert floor.segments("sh") == [["sh"]]  # a bare shell: nothing to split again
     assert floor.segments(" ; && ") == []

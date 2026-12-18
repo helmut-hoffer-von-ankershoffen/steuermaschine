@@ -14,29 +14,30 @@ OLD_DIR = "heinzel-management" + "/tools"
 BLOCKED = guard_floor.OLD_TOOL_BLOCKED
 
 ALLOWED = [
-    # the real false positives
+    # the real false positives: a temp directory whose name starts with the old prefix
     f"python3 - <<'EOF'\nimport sys\nsys.path.insert(0, '{TMP}')\nprint(1)\nEOF",
     f"python3 - <<EOF\nimport sys; sys.path.insert(0, '{TMP}')\nEOF",
     f"python3 <<-'EOF'\n\tsys.path.insert(0, '{TMP}')\n\tEOF\nls",
-    f"cat > /tmp/x.py <<'EOF'\n{TOOL}\n{TOOL} run\nEOF",
     "awk 'BEGIN { x = 1; print x } END { print 2 }' file",
-    f"awk '{{ a = 1; print $1 ; {TOOL} }}' file",
-    f"awk \"BEGIN {{ x = 1; {TOOL} }}\" file",
     f"cd {TMP}",
     f"cd {TMP} && ls",
     f"cd {TMP}/sub && git status",
     f"grep -rn foo {TMP}",
-    f"grep -n tick {TMP}/{TOOL}",
+    f"grep -n tick {TMP}/x",
     f"ls {TMP}",
     f"mkdir -p {TMP}",
     f"python3 script.py {TMP}",
+    f"PYTHONPATH={TMP} python3 -c 'import x'",
     f"git -C {TMP} log",
-    f"echo 'a; {TOOL} b | c'",
-    f"printf '%s\\n' \"x; {TOOL}\"",
-    # a name that only starts like a tool
+    f"uv run pytest {TMP}",
+    f"python3 {TMP}/check.py",
     f"{P}rev-1337",
     f"./{P}rev-1337/run.sh",
-    f"python3 {TMP}/check.py",
+    # a word that starts with the prefix but is not a retired tool, also in quoted text
+    f"git commit -m 'install with {P}install; then run'",
+    f"echo '{P}install' | cat",
+    f"awk '{{ a = 1; print $1 ; {P}install }}' file",
+    f"cat > /tmp/x.py <<'EOF'\n{P}install run\nEOF",
     # other things the rule always allowed
     f"cat {TOOL}",
     "sm tools where " + TOOL,
@@ -72,7 +73,10 @@ BLOCKED_CASES = [
     f"cat <<EOF\n$({TOOL} run)\nEOF",
     f"python3 - <<'EOF'\nx = 1\nEOF\n{TOOL} run",
     f"awk 'BEGIN {{ x = 1 }}' f; {TOOL} run",
-    f"echo 'unclosed ; {TOOL} run",  # an unclosed quote: the guard cannot tell, so it splits everywhere
+    f"echo 'unclosed ; {TOOL} run",
+    f"echo 'a; {TOOL} b | c'",  # a real retired name inside quoted text stays refused: the guard splits everywhere (fails closed)
+    f"awk '{{ a = 1; {TOOL} }}' file",
+    "python3 ~/Code/x/hz_unlisted_module.py",  # a module file of the old tools directory that is not a row of the table
     f"cd {TMP} && {TOOL} run",
 ]
 
@@ -96,8 +100,3 @@ def test_the_fallback_without_the_table_is_the_broad_prefix(monkeypatch):
     monkeypatch.setattr(guard_floor, "retired_names", lambda: None)
     assert guard_floor.old_tool_refusal(f"cd x && {P}whatever") == BLOCKED
     assert guard_floor.old_tool_refusal(f"python3 /x/{P}rev-1337") == BLOCKED
-
-
-def test_a_heredoc_body_and_a_quoted_string_are_not_commands():
-    assert guard_floor.segments("cat <<'EOF'\na; b\nEOF\nls") == [["cat", "<<EOF"], ["ls"]]
-    assert guard_floor.segments("awk 'a; b' f") == [["awk", "a; b", "f"]]

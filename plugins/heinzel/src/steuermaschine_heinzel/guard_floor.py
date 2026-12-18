@@ -73,9 +73,8 @@ COMMIT_F = re.compile(r"\s-f\b")
 # (The directory is spelled with `/+` so that no line of this file is mistaken for a call of it.)
 OLD_DIR = re.compile(r"heinzel-management/+tools/+[^/\s]+$")
 OLD_PREFIX = re.compile(r"(^|/)(hz-[a-z][a-z0-9-]*|hz_[a-z0-9_]+\.py)$")  # the broad shape: only the fail-closed fallback below
+OLD_MODULE = re.compile(r"^hz_[a-z0-9_]+\.py$")  # a module file of the old tools directory; not all of them are rows of the table
 TOOL_ROW = re.compile(r'\btool="(hz-[^"]+)"')  # a row of the tool table (toolmap.py), the one `sm tools map` prints
-
-
 _NAMES: list[frozenset[str] | None] = []  # the table is read once
 
 
@@ -93,12 +92,12 @@ def retired_names() -> frozenset[str] | None:
 
 
 def is_old_path(word: str) -> bool:
-    """A path word that names a retired tool: its file (`name`) or its module (`name` with _ and .py), by the last part."""
+    """A path word that names a retired tool by its last part: a name of the table, or a `hz_*.py` module file."""
     names = retired_names()
     last = base(word)
     if names is None:
         return bool(OLD_PREFIX.search(word))
-    return last in names or any(last == n.replace("-", "_") + ".py" for n in names)
+    return last in names or bool(OLD_MODULE.match(last))
 
 
 def is_old_name(word: str) -> bool:
@@ -110,8 +109,7 @@ READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep",
 WRAPPERS = {"env", "exec", "nohup", "time", "nice", "command", "builtin", "sudo", "xargs", "caffeinate", "timeout", "gtimeout"}
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z0-9_.-]+)\2")
-OPERATORS = "&&", "||", ";", "|", "&", "(", ")", "`"
+SEGMENT = re.compile(r"&&|\|\||[;|&\n()`]|\$\(")
 
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}  # git options with a separate value
 STASH_READS = {"list", "show"}
@@ -139,116 +137,11 @@ def words_of(segment: str) -> list[str]:
     return words
 
 
-def _closing(text: str, start: int, quote: str) -> int:
-    """The index of the quote that closes the one opened before `start`; -1 when it never closes."""
-    i = start
-    while i < len(text):
-        if text[i] == "\\" and quote == '"':
-            i += 2
-            continue
-        if text[i] == quote:
-            return i
-        i += 1
-    return -1
-
-
-def _substitutions(text: str) -> list[str]:
-    """The texts of the `$(...)` substitutions in `text` (these run even inside double quotes and unquoted heredocs)."""
-    found, i = [], 0
-    while (i := text.find("$(", i)) >= 0:
-        depth, j = 1, i + 2
-        while j < len(text) and depth:
-            depth += {"(": 1, ")": -1}.get(text[j], 0)
-            j += 1
-        found.append(text[i + 2:j - 1 if depth == 0 else j])
-        i = j
-    return found
-
-
-class _Unbalanced(Exception):
-    pass
-
-
-def _split(command: str) -> list[str]:
-    """The simple commands of a command line as text. Operators split only outside quotes; a quoted string stays inside
-    its command (what runs in it is only a `$(...)` in double quotes, a shell's -c string or eval, read again by `segments`);
-    a heredoc body is not a command unless a shell reads it. Raises _Unbalanced for an unclosed quote."""
-    out: list[str] = []
-    cur: list[str] = []
-    pending: list[tuple[str, bool, bool, bool]] = []  # heredocs opened on this line: (delimiter, strip tabs, shell reads it, quoted)
-    i, n = 0, len(command)
-
-    def flush() -> None:
-        text = "".join(cur)
-        cur.clear()
-        if text.strip():
-            out.append(text)
-
-    while i < n:
-        c = command[i]
-        if c == "\\":
-            cur.append(command[i:i + 2])
-            i += 2
-        elif c in "'\"":
-            end = _closing(command, i + 1, c)
-            if end < 0:
-                raise _Unbalanced
-            span = command[i:end + 1]
-            if c == '"':
-                for inner in _substitutions(span):
-                    out.extend(_split(inner))
-            cur.append(span)
-            i = end + 1
-        elif command.startswith("<<", i) and not command.startswith("<<<", i) and (m := HEREDOC.match(command, i)):
-            words = words_of("".join(cur))
-            pending.append((m.group(3), m.group(1) == "-", bool(words) and base(words[0]) in SHELLS, bool(m.group(2))))
-            cur.append(m.group(0))
-            i = m.end()
-        elif c == "\n":
-            flush()
-            i += 1
-            for delimiter, strip, shell, quoted in pending:
-                body = []
-                while i < n:
-                    end = command.find("\n", i)
-                    line = command[i:n if end < 0 else end]
-                    i = n if end < 0 else end + 1
-                    if (line.lstrip("\t") if strip else line) == delimiter:
-                        break
-                    body.append(line)
-                text = "\n".join(body)
-                if shell:
-                    out.extend(_split(text))
-                elif not quoted:
-                    out.extend(x for sub in _substitutions(text) for x in _split(sub))
-            pending.clear()
-        elif command.startswith("$(", i):
-            flush()
-            i += 2
-        else:
-            op = next((o for o in OPERATORS if command.startswith(o, i)), None)
-            if op:
-                flush()
-                i += len(op)
-            else:
-                cur.append(c)
-                i += 1
-    flush()
-    return out
-
-
-def parts_of(command: str) -> list[str]:
-    try:
-        return _split(command)
-    except _Unbalanced:  # cannot tell what is quoted: split everywhere, as the guard always did (fail closed)
-        return re.split(r"&&|\|\||[;|&\n()`]|\$\(", command)
-
-
 def segments(command: str) -> list[list[str]]:
     """The simple commands of a command line, each as words (leading VAR=value dropped); a shell's -c string and eval's
-    arguments are split again. Quoted strings and heredoc bodies are not split into commands (bead n73mp)."""
+    arguments are split again."""
     out: list[list[str]] = []
-    for part in parts_of(command):
+    for part in SEGMENT.split(command):
         words = words_of(part)
         if not words:
             continue
