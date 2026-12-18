@@ -1797,10 +1797,17 @@ def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], None], time
         wait("main tip green incl. macOS lane (main open)", done, max(deadline - time.time(), 0.0))
         tip = str(seen["tip"])
         take()
-        if main_tip_sha() == tip:
+        try:
+            moved = main_tip_sha() != tip
+        except BaseException:
+            lift()  # nothing is cut yet: an unreadable tip or an interrupt leaves main open (lift removes only ours)
+            raise
+        if not moved:
             hzlib.say(f"ok   main tip {tip[:8]} green incl. macOS lane; freeze taken on it")
             return tip
         lift()
+        if time.time() > deadline:
+            raise Stop("main tip green incl. macOS lane (main open): timed out; main kept moving before the freeze held")
         hzlib.say(f"main moved past {tip[:8]} before the freeze held; freeze lifted, waiting for the new tip")
 
 
@@ -3545,16 +3552,22 @@ def release_core(
     elif (versions.is_rc(version) and not reviewed_queue and not candidate_gate
           and not (owned_hold and state().get("freeze_token") and owned_hold_exists(version))):
         # Bead zpp4m, release candidates only: main stays open while its tip's lanes run (rc3 waited 12 min frozen).
-        if not freeze.exists() and not state().get("freeze_token"):
-            require_fresh_prices()
+        first_cut = not freeze.exists() and not state().get("freeze_token")
+        if first_cut:
+            require_fresh_prices()  # stop at once on an expired table; take() checks again after a long wait
         took: list[bool] = []
 
         def take() -> None:
+            if first_cut:
+                require_fresh_prices()
             if owned_hold:
                 acquire_snapshot_freeze(version)
-            elif not freeze.exists():
-                freeze.touch()
-                took.append(True)
+            else:
+                try:
+                    freeze.open("x").close()  # exclusive: a sentinel another agent created is never taken as ours
+                    took.append(True)
+                except FileExistsError:
+                    pass
             disarm_core_auto_merge()
 
         def lift() -> None:

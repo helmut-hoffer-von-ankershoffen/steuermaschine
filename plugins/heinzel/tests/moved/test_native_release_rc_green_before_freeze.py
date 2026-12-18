@@ -164,3 +164,105 @@ def test_previous_release_poll_interval_is_pinned(tool, home, monkeypatch):
             now[0] = at
             check()
         assert seen == reads, version
+
+
+def test_the_cut_never_removes_a_sentinel_another_agent_created(tool, home, monkeypatch):
+    """Review of PR 240, finding 1: release_core's own lift, with main frozen by another hold before the cut. Main moves
+    once (a, then b): the retry must leave that sentinel in place at every read, not only at the end."""
+    rel = tool(RELEASE)
+    order = []
+    freeze = rel.paths()[0]
+    freeze.parent.mkdir(parents=True, exist_ok=True)
+    freeze.write_text("incident")
+    scripted(rel, monkeypatch, "0.9.16rc1", order, [A, B, B, B])
+    with pytest.raises(rel.Stop, match="stopped at main tip green"):
+        rel.release_core("0.9.16rc1", "", 60)
+    tips = [entry for entry in order if entry[0] == "tip"]
+    assert [entry[:2] for entry in tips] == [("tip", "a"), ("tip", "b"), ("tip", "b"), ("tip", "b")]
+    assert all(entry[2] for entry in order), "the other agent's sentinel is held at every read"
+    assert freeze.read_text() == "incident", "never removed nor re-created by the cut"
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_an_error_after_the_freeze_lifts_it_before_anything_is_cut(tool, home, monkeypatch, owned):
+    """Finding 3: the tip re-read fails (or an interrupt arrives) after take(): main is left open again."""
+    rel = tool(RELEASE)
+    order = []
+    tips = [A]
+    frozen = scripted(rel, monkeypatch, "0.9.16rc1", order, tips)
+    reads = iter([A])
+
+    def tip_sha():
+        tip = next(reads, None)
+        if tip is None:
+            raise KeyboardInterrupt
+        return tip
+
+    monkeypatch.setattr(rel, "main_tip_sha", tip_sha)
+    with pytest.raises(KeyboardInterrupt):
+        rel.release_core("0.9.16rc1", "", 60, snapshot_acceptance=owned)
+    assert ("disarm", "", True) in order, "the freeze was taken"
+    assert not frozen(), "and lifted again on the error"
+
+
+def test_an_error_after_the_freeze_keeps_another_agents_sentinel(tool, home, monkeypatch):
+    rel = tool(RELEASE)
+    freeze = rel.paths()[0]
+    freeze.parent.mkdir(parents=True, exist_ok=True)
+    freeze.write_text("incident")
+    scripted(rel, monkeypatch, "0.9.16rc1", [], [A])
+    reads = iter([A])
+    monkeypatch.setattr(rel, "main_tip_sha", lambda: next(reads))  # the second read raises StopIteration
+    with pytest.raises(StopIteration):
+        rel.release_core("0.9.16rc1", "", 60)
+    assert freeze.read_text() == "incident"
+
+
+def test_a_tip_that_keeps_moving_stops_at_the_deadline(tool, home, monkeypatch):
+    """Finding 4: every green tip has moved once the freeze holds; the loop ends at its deadline with main open."""
+    rel = tool(RELEASE)
+    tips = itertools.cycle([A, B])  # green_tip reads a, the re-read sees b; next round b, then a; never the same
+    monkeypatch.setattr(rel, "main_tip_sha", lambda: next(tips))
+    monkeypatch.setattr(rel, "green_tip", lambda: rel.main_tip_sha())
+    monkeypatch.setattr(rel.hzlib, "sleep", lambda seconds: None)
+    clock = itertools.count(0.0, 10.0)
+    monkeypatch.setattr(rel.time, "time", lambda: next(clock))
+    held, takes = [], []
+
+    def take():
+        takes.append(True)
+        if len(takes) > 20:
+            pytest.fail("the retry loop ran past its deadline")
+        held.append(True)
+
+    with pytest.raises(rel.Stop, match=r"timed out; main kept moving"):
+        rel.freeze_on_green_tip(take, lambda: held.pop(), 60)
+    assert held == [], "no freeze is held at the stop"
+
+
+def test_prices_are_checked_again_before_every_freeze(tool, home, monkeypatch):
+    """Finding 5: the price table can expire during a long wait; the freeze is taken only on a fresh table."""
+    rel = tool(RELEASE)
+    order = []
+    frozen = scripted(rel, monkeypatch, "0.9.16rc1", order, [A, A])
+    checks = []
+
+    def prices():
+        checks.append(frozen())
+        if len(checks) == 2:
+            raise rel.Stop("Core's AI price review window ended")
+
+    monkeypatch.setattr(rel, "require_fresh_prices", prices)
+    with pytest.raises(rel.Stop, match="price review window ended"):
+        rel.release_core("0.9.16rc1", "", 60)
+    assert checks == [False, False] and not frozen()
+
+
+def test_the_final_checks_prices_once_as_before(tool, home, monkeypatch):
+    rel = tool(RELEASE)
+    scripted(rel, monkeypatch, "0.9.16", [], [A])
+    checks = []
+    monkeypatch.setattr(rel, "require_fresh_prices", lambda: checks.append(True))
+    with pytest.raises(rel.Stop, match="stopped at main tip green"):
+        rel.release_core("0.9.16", "", 60)
+    assert checks == [True]
