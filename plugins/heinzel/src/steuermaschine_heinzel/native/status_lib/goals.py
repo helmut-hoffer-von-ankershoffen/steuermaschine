@@ -47,6 +47,7 @@ class Sample(Model):
     value: float | None = None  # G3: utilization in percent
     complete: bool = False
     note: str = ""
+    accepted: str = ""  # G1: when TestFlight accepted the upload ("" when unknown)
 
 
 class HostUse(Model):
@@ -155,14 +156,21 @@ def summarize(key: str, label: str, title: str, target: float, stretch: float | 
 
 
 def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str],
-       testflight: Callable[[str], str], find: Callable[[list[dict[str, Any]], str], dict[str, Any] | None], limit: int, now: float = 0.0) -> Goal:
+       testflight: Callable[[str], str], find: Callable[[list[dict[str, Any]], str], dict[str, Any] | None], limit: int, now: float = 0.0,
+       accepted: Callable[[str], str] | None = None, started: Callable[[str, str], str] | None = None) -> Goal:
+    """G1 over RELEASES (full releases and release candidates). ACCEPTED(version): when TestFlight accepted the upload; STARTED(tag, published_at):
+    the request time of a release without a release pull request (an RC)."""
     for rel in releases[:limit]:
         entry = store.setdefault(rel.tag, {})
         entry.update(published=rel.published_at, order=rel.published_at)
         node = find(core, rel.tag)
         if node is not None and not entry.get("start"):
             entry["start"] = str(node.get("createdAt") or "")
+        if started is not None and (asked := started(rel.tag, rel.published_at)):  # a release candidate: the RC view's clock wins over a release PR
+            entry["start"] = asked
         version = rel.tag.removeprefix("v")
+        if accepted is not None and not entry.get("accepted"):
+            entry["accepted"] = accepted(version)
         if not entry.get("pypi"):
             entry["pypi"] = pypi(CORE_PACKAGE, version)
         if not entry.get("testflight"):
@@ -174,9 +182,9 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
         done = bool(e.get("published") and e.get("pypi") and e.get("testflight"))
         missing = [n for n, k in (("PyPI", "pypi"), ("TestFlight", "testflight")) if not e.get(k)]
         samples.append(Sample(id=tag, start=str(e.get("start") or ""), end=end, minutes=minutes_between(str(e.get("start") or ""), end), complete=done,
-                              note="" if done else ("waiting for " + " and ".join(missing) if missing else "")))
-    return summarize("g1", "G1", "request to RC published (signed for Mac and iOS TestFlight)", G1_TARGET, G1_STRETCH, samples,
-                     ["request time not measured yet: the clock starts when the release pull request opens, not when the ticket is created"], now)
+                              note="" if done else ("waiting for " + " and ".join(missing) if missing else ""), accepted=str(e.get("accepted") or "")))
+    return summarize("g1", "G1", "request to RC published (build in the TestFlight internal group)", G1_TARGET, G1_STRETCH, samples,
+                     ["clock: from the release pull request opening (a release candidate: the recorded request) to the build in the TestFlight internal group; each sample's second line ends at the upload accepted by TestFlight; the ticket time is not recorded"], now)
 
 
 def g2(plugin_prs: list[dict[str, Any]], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str], now: float = 0.0) -> Goal:
@@ -338,3 +346,44 @@ def g3(runners: dict[str, Any] | None, now: float, cores: int, store: dict[str, 
                 met=None if total.utilization is None else total.utilization >= G3_TARGET, samples=samples[:SHOWN],
                 notes=[*notes, "latest is the last 24 h; the medians are of the finished working hours"], window_24h=day, window_1h=last)
     return goal
+
+
+# ----------------------------------------------------------------------------- job wait for a runner
+WAIT_TARGET = 1.0
+
+
+class RunnerWait(Model):
+    """Job wait for a runner: created/queued to started of the self-hosted VM jobs that started in the window (the runners view's finished jobs)."""
+
+    target: float = WAIT_TARGET
+    hour: dict[str, float | int | None] = {}  # n, median, p90 (minutes) of the last 1 h
+    day: dict[str, float | int | None] = {}  # the same, last 24 h
+
+    def line(self) -> str:
+        def show(w: dict[str, float | int | None], key: str) -> str:
+            v = w.get(key)
+            return "-" if v is None else f"{v:.1f}"
+
+        medians = [float(m) for w in (self.hour, self.day) if (m := w.get("median")) is not None]
+        mark = {True: "MET", False: "NOT MET", None: "NO DATA"}[None if not medians else all(m <= self.target for m in medians)]
+        return (f"job wait for a runner (self-hosted VM jobs, created to started): last 1 h median {show(self.hour, 'median')}, p90 {show(self.hour, 'p90')} min (n={self.hour.get('n', 0)}); "
+                f"last 24 h median {show(self.day, 'median')}, p90 {show(self.day, 'p90')} min (n={self.day.get('n', 0)})  target median <= {self.target:g} min  {mark}")
+
+
+def quantile(values: list[float], share: float) -> float:
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, round(share * (len(ordered) - 1)))]
+
+
+def runner_wait(runners: dict[str, Any] | None, now: float) -> RunnerWait | None:
+    """From the runners view's finished jobs of 24 h (`wait_minutes`: already read for G3; no GitHub call of its own). None: view unread."""
+    if runners is None:
+        return None
+    rows = [(a, float(j["wait_minutes"])) for j in (runners.get("jobs_24h") or {}).get("jobs") or []
+            if not j.get("hosted") and j.get("wait_minutes") is not None and (a := parse(str(j.get("started") or ""))) is not None and a >= now - 86400]
+
+    def window(since: float) -> dict[str, float | int | None]:
+        values = [w for a, w in rows if a >= since]
+        return {"n": len(values), "median": round(statistics.median(values), 1) if values else None, "p90": round(quantile(values, 0.9), 1) if values else None}
+
+    return RunnerWait(hour=window(now - 3600), day=window(now - 86400))

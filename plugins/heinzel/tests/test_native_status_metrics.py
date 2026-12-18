@@ -139,7 +139,7 @@ def test_g1_counts_an_rc_only_when_published_pypi_and_testflight_are_all_there_a
     flight = {"1.2.0": iso(30 * H - 12 * M)}
     got = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=lambda n, v: ups.get((n, v), ""), testflight=lambda v: flight.get(v, ""))
     g1 = got.goals[0]
-    assert (g1.label, g1.target, g1.stretch) == ("G1", 30.0, 20.0) and "request time not measured yet" in g1.notes[0]
+    assert (g1.label, g1.target, g1.stretch) == ("G1", 30.0, 20.0) and "upload accepted" in g1.notes[0]
     new, old = g1.samples[0], g1.samples[1]
     assert (new.id, new.complete, new.minutes) == ("v1.2.0", True, 52.0)  # opened 30 h 40 min ago, TestFlight (29 h 48 min ago) the latest of the three
     assert old.id == "v1.1.0" and old.complete is False and old.note == "waiting for TestFlight" and old.minutes == 60.0
@@ -270,3 +270,52 @@ def test_g3_gaps_count_as_offered_unless_a_reason_is_logged():
     assert goals.offered_of(free, noon - 3600, noon, noon, segments) == (120.0, 120.0)  # no reason logged: offered (the number is not flattered)
     assert goals.offered_of(down, noon - 3600, noon, noon, segments) == (0.0, 120.0)  # a logged reason: not offered
     assert goals.offered_of({"label": "x"}, noon - 3600, noon, noon, segments) is None  # slots unknown: the up-minutes stay
+
+
+# ----------------------------------------------------------------------------- G1 rc samples and upload accepted, job wait for a runner
+def test_g1_includes_rc_samples_and_a_second_line_for_the_upload_accepted():
+    rc_tag = "v1.3.0rc1"
+    releases = [release(rc_tag, 10 * M), *RELEASES]
+    ups = {("heinzel", "1.3.0rc1"): iso(30 * M)}
+    flight = {"1.3.0rc1": iso(12 * M)}
+    got = metrics.build(NODES, releases, CORE, NOW, gate=GATE, pypi=lambda n, v: ups.get((n, v), ""), testflight=lambda v: flight.get(v, ""),
+                        accepted=lambda v: iso(40 * M) if v == "1.3.0rc1" else "", started=lambda tag, published: iso(84 * M) if tag == rc_tag else "")
+    g1 = got.goals[0]
+    first = g1.samples[0]
+    assert (first.id, first.complete, first.minutes, first.accepted) == (rc_tag, True, 74.0, iso(40 * M))  # request 84 min ago; the release published 10 min ago is the latest
+    text = "\n".join(got.render())
+    assert "(upload accepted)" in text and "   44.0 min" in text and "v1.3.0rc1" in text
+    assert "build in the TestFlight internal group" in g1.title
+    store = {rc_tag: {"start": iso(93 * M)}}  # an older kept start is replaced by the RC clock
+    again = goals.g1([], [releases[0]], store, lambda n, v: iso(30 * M), lambda v: iso(12 * M), lambda nodes, tag: None, 5, NOW, started=lambda t, p: iso(84 * M))
+    assert again.samples[0].start == iso(84 * M)
+
+
+def test_the_rc_view_names_each_time_by_what_it_measures():
+    from steuermaschine_heinzel.native.release_lib import ios, rc
+
+    assert ios.accepted_at({"phases": {"upload_end": "a", "listed": "b"}}) == "b" and ios.accepted_at({"phases": {"upload_end": "a"}}) == "a"
+    assert ios.accepted_at({}) == "" and ios.accepted_at(None) == ""
+    view = rc.RcView(newest=rc.Rc(tag="v1.3.0rc1", version="1.3.0rc1", start=iso(84 * M), start_kind="request", end=iso(12 * M), minutes=72.0, published=True,
+                                  upload_accepted=iso(40 * M), stages=[rc.Stage(name="TestFlight build in internal group", done=True, at=iso(12 * M))]))
+    text = "\n".join(view.render())
+    assert "TestFlight accepted the upload" in text and "(44.0 min after the start)" in text and "TestFlight upload accepted" not in text
+    assert "TestFlight build in internal group" in text
+
+
+def test_job_wait_for_a_runner_median_and_p90_for_one_and_24_hours():
+    jobs = [{"started": iso(10 * M), "wait_minutes": 0.5, "hosted": False}, {"started": iso(20 * M), "wait_minutes": 2.5, "hosted": False},
+            {"started": iso(30 * M), "wait_minutes": 0.5, "hosted": False}, {"started": iso(5 * H), "wait_minutes": 10.0, "hosted": False},
+            {"started": iso(M), "wait_minutes": 50.0, "hosted": True}, {"started": iso(M), "wait_minutes": None, "hosted": False},
+            {"started": iso(30 * H), "wait_minutes": 99.0, "hosted": False}]
+    wait = goals.runner_wait({"jobs_24h": {"jobs": jobs}}, NOW)
+    assert wait.hour == {"n": 3, "median": 0.5, "p90": 2.5} and wait.day == {"n": 4, "median": 1.5, "p90": 10.0}
+    line = wait.line()
+    assert "last 1 h median 0.5, p90 2.5 min (n=3)" in line and "last 24 h median 1.5, p90 10.0 min (n=4)" in line and "target median <= 1 min" in line and line.endswith("NOT MET")
+    assert goals.runner_wait(None, NOW) is None
+    empty = goals.runner_wait({"jobs_24h": {"jobs": []}}, NOW)
+    assert empty.line().endswith("NO DATA") and "median -, p90 -" in empty.line()
+    ok = goals.runner_wait({"jobs_24h": {"jobs": jobs[:1]}}, NOW)
+    assert ok.line().endswith("MET") and not ok.line().endswith("NOT MET")
+    got = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=pypi_none, runners={"runners": [], "jobs_now": [], "jobs_24h": {"jobs": jobs}})
+    assert got.runner_wait == wait and any(line.startswith("job wait for a runner") for line in got.render())

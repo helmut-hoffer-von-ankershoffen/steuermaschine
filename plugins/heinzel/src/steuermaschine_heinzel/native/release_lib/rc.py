@@ -307,6 +307,7 @@ class Rc(Model):
     end: str = ""
     minutes: float | None = None  # G1: start to the last stage; None while a stage is missing
     published: bool = False  # every stage done
+    upload_accepted: str = ""  # when TestFlight accepted the upload ("" unknown); the stage after it, the build in the internal group, ends G1
     accepted: bool | None = None  # acceptance.json on the release; None: unread
     met: bool | None = None
     stretch_met: bool | None = None
@@ -349,6 +350,9 @@ class RcView(Model):
         out = [f"RELEASE CANDIDATES  {self.headline()}"]
         if self.newest is not None:
             out += [f"     {s.line()}" for s in self.newest.stages]
+            if self.newest.upload_accepted:
+                up = minutes_between(self.newest.start, self.newest.upload_accepted)
+                out.append(f"     TestFlight accepted the upload  {self.newest.upload_accepted[:16]}" + ("" if up is None else f"  ({up:.1f} min after the start)"))
             out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}; "
                        f"{self.published_7d} RCs published in 7 days")
         out += [f"     {c.line()}" for c in self.checks]
@@ -394,7 +398,7 @@ def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Call
     out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
     at = testflight(version)
     name = ios_build(version) if ios_build else ""
-    out.append(Stage(name="TestFlight upload accepted", done=bool(at), at=at,
+    out.append(Stage(name="TestFlight build in internal group", done=bool(at), at=at,
                      detail=name if at else f"{name}, not yet in the internal group" if name else "no iOS receipt says TestFlight has it"))
     return out
 
@@ -416,8 +420,13 @@ def _epoch(text: Any) -> float | None:
         return None
 
 
+def minutes_between(start: str, end: str) -> float | None:
+    a, b = _epoch(start), _epoch(end)
+    return None if a is None or b is None or b < a else round((b - a) / 60, 1)
+
+
 def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]],
-        ios_build: Callable[[str], str] | None = None) -> tuple[Rc | None, str]:
+        ios_build: Callable[[str], str] | None = None, upload: Callable[[str], str] | None = None) -> tuple[Rc | None, str]:
     """The RC of TAG with its stages and G1, or (None, why); why says `not found` when GitHub answered 404."""
     release, why, absent = _api(gh, f"repos/{repo}/releases/tags/{tag}")
     if not isinstance(release, dict):
@@ -433,20 +442,21 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     minutes = round((b - a) / 60, 1) if done and a is not None and b is not None and b >= a else None
     accepted = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
     return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=str(release.get("published_at") or ""),
-              start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
+              upload_accepted=upload(version) if upload else "", start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
               accepted=accepted, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,
               stages=found), ""
 
 
 def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
-         requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None) -> RcView:
+         requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None,
+         upload: Callable[[str], str] | None = None) -> RcView:
     """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
     rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: _epoch(tp[1]) or 0.0, reverse=True)
     week = sum(1 for _, p in rcs if (at := _epoch(p)) is not None and at >= now - 7 * 86400)
     if not rcs:
         checks, _ = readiness(gh, repo)
         return RcView(checks=checks, macs=macs)
-    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build)
+    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build, upload)
     if newest is None:  # it is in the release list, so it is published: never "none published yet"
         return RcView(tried=rcs[0][0], why=why, published_7d=week, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
     return RcView(newest=newest, published_7d=week, macs=macs)

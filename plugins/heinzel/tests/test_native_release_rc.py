@@ -217,7 +217,7 @@ def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
     assert any("Mac mini: 0.9.97 live, channel unknown" in line for line in text)
     row = metrics.rc_metric(view)
     assert (row.label, row.value, row.met, row.note) == ("6", 27.0, True, head)
-    assert [s.name for s in row.stages][-1] == "TestFlight upload accepted" and row.stages[-1].minutes == 27.0
+    assert [s.name for s in row.stages][-1] == "TestFlight build in internal group" and row.stages[-1].minutes == 27.0
     named = rc.one(client(gh), REPO, "v0.9.98rc1", times(iso(19 * 60)), times(iso(18 * 60)), requests,
                    lambda version: f"{version} = TestFlight 0.9.98 (61)")[0]
     assert named.stages[-1].line().endswith("(0.9.98rc1 = TestFlight 0.9.98 (61))")  # the candidate's build as TestFlight names it
@@ -236,7 +236,7 @@ def test_an_rc_missing_a_stage_is_not_published_and_has_no_g1():
     assert by["GitHub pre-release public"].done and by["wheel attested"].done is False and by["wheel attested"].detail == "no attestation"
     assert by["Mac app signed and notarized"].done is False and by["PyPI"].detail == "not on PyPI"
     head = rc.RcView(newest=found).headline()
-    assert "not published yet: wheel attested, Mac app signed and notarized, PyPI, TestFlight upload accepted" in head and "G1 -" in head
+    assert "not published yet: wheel attested, Mac app signed and notarized, PyPI, TestFlight build in internal group" in head and "G1 -" in head
 
 
 def test_stage_edge_cases_draft_final_unreadable_attestation_and_missing_release():
@@ -349,7 +349,7 @@ def test_rc_rows_stay_out_of_the_full_release_series():
     plain, mixed = (metrics.build(NODES, rows, REPO, NOW, gate=GATE, pypi=lambda *_: "") for rows in (RELEASES, with_rc))
     by = {m.key: m for m in mixed.metrics}
     assert [r.tag for r in mixed.releases] == [r.tag for r in plain.releases]
-    assert [s.id for s in mixed.goals[0].samples] == [s.id for s in plain.goals[0].samples] and "v0.9.98rc1" not in {s.id for s in mixed.goals[0].samples}
+    assert [s.id for s in mixed.goals[0].samples] == ["v0.9.98rc1", *(s.id for s in plain.goals[0].samples)]  # G1 counts the RC; app mirrors stay out
     assert by["release_lead"].value == {m.key: m for m in plain.metrics}["release_lead"].value
     assert by["rcs_per_day"].value == {m.key: m for m in plain.metrics}["rcs_per_day"].value + 1 and "release candidates" in by["rcs_per_day"].note
 
@@ -367,11 +367,11 @@ def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(t
     w = SimpleNamespace(state_dir=tmp_path / "state", gh=None, settings={})
     names: list[str] = []
 
-    def one(gh, repo, tag, pypi, testflight, requests, ios_build=None):
+    def one(gh, repo, tag, pypi, testflight, requests, ios_build=None, upload=None):
         names.append(ios_build(tag.removeprefix("v")))
         return None, "not found"
 
-    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None):
+    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None, upload=None):
         names.append(ios_build("0.9.98rc1"))
         return rc.RcView()
     monkeypatch.setattr(rc, "one", one)
