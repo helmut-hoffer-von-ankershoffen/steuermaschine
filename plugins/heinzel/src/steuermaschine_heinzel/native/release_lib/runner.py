@@ -75,7 +75,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -408,10 +408,10 @@ def published_age(release: dict[str, Any]) -> float | None:
     """Seconds since GitHub published the release, else None (unreadable)."""
     stamp = release.get("published_at")
     try:
-        at = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) if isinstance(stamp, str) else None
+        at = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) if isinstance(stamp, str) else None
     except ValueError:
         return None
-    return None if at is None else (datetime.now(timezone.utc) - at).total_seconds()
+    return None if at is None else (datetime.now(UTC) - at).total_seconds()
 
 
 def tail_state(other: str, data: dict[str, Any]) -> str:
