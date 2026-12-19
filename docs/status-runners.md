@@ -48,6 +48,7 @@ are partial then. A macOS job is self-hosted when it asked for `heinzel-mac`, `h
 | `hosts[].usage` | the same 24 h in numbers, over every sample (null without one): `samples`, `slots_open`, `vms_up`, `vms_busy` (means), `cpu_busy_avg`, `cpu_busy_p95`, `cpu_from`, `pressure_normal`, `pressure_warn`, `pressure_critical`; null too when the newest sample is over 15 minutes old (the sampler stopped; `warnings` says so). `cpu_idle` is a 1-second reading each minute, so the p95 reads higher and noisier than a minute mean; load per core counts runnable threads and is only a stand-in. The text prints it under each host as `24 h: ... slots open, ...; CPU busy avg .. %, p95 .. %; memory pressure normal .. %, warn .. %, critical .. %` |
 | `golden_latest` | the newest VM image version: `GOLDEN_VERSION` of the checked-in host config; null when not read |
 | `hosts[].golden`, `hosts[].vms[].golden` | the image version the host clones new VMs from (null from a host without the gate line), and the one a running VM was cloned from (null when the host does not record it) |
+| `hosts[].image`, `hosts[].vms[].image` | Cache fill stamp (`vN@YYYYmmddTHHMMZ`, UTC) for new clones and each running VM respectively. Empty on older hosts. The text views show the date for a matching version, mark fills at least 48 hours old as stale and show the newest reported fill of `golden_latest`. |
 | `unread[]` | what could not be read |
 
 ```json
