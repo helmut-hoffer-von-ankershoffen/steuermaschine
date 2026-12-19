@@ -322,3 +322,22 @@ def test_the_fast_lane_follows_the_machine_and_a_setting_only_lowers_it(monkeypa
     assert [lock.fast_slots(s) for s in ({}, {"lock_fast_slots": 2}, {"lock_fast_slots": 0}, {"lock_fast_slots": 50})] == [9, 2, 0, 9]
     monkeypatch.setattr(lock, "machine", lambda: Machine(cores=0, memory_gb=0))
     assert lock.fast_slots({}) == 4
+
+
+@pytest.mark.parametrize("bump", ["0.9.99rc10", "patch", "minor", "major"])
+def test_the_release_preparation_hands_off_to_the_release_push(tmp_path, bump):
+    from steuermaschine.protocols import Result
+    from steuermaschine.runlock import Request, RunLock
+    from steuermaschine_heinzel.native import lock
+
+    rt = runtime(tmp_path)
+    commands, clock = rt.providers.commands, rt.providers.clock
+    commands.on(["git"], Result(0, ""))
+    commands.on(["bash"], Result(0, ""))
+    policy = lock.policy(rt.settings.of("heinzel"), commands, clock)
+    rl = RunLock(policy, commands, clock, load=lambda: 1.0)
+    assert rl.run(Request(argv=["bash", "scripts/release.sh", bump], full=True, exclusive=True)).status == "ran"
+    competing = Request(argv=["git", "push", "origin", "fix"], max_wait_seconds=2)
+    assert rl.run(competing).exit_code == 75
+    assert rl.run(Request(argv=["git", "push", "--quiet", "origin", "release"], full=True, exclusive=True)).status == "ran"
+    assert rl.run(competing).status == "ran"

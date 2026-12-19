@@ -118,6 +118,8 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
                   start_load=min(MAX_LOAD, max(0.0, float(setting(settings, "lock_start_load")))), reserved_slots=max(0, int(setting(settings, "lock_reserved_slots"))),
                   fast_slots=fast_slots(settings),
                   exclusive_commands=PUSH_COMMANDS if setting(settings, "lock_push_lane") else (),
+                  # Core verifies the prepared branch and renders its release notes between two exclusive gate runs.
+                  handoff_commands=(r"bash scripts/release\.sh (?:patch|minor|major|[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*)",),
                   held_env="HZ_GATE_HELD", history=expand("lock_history"), refusals=(desktop_tests, full_suite),
                   is_light=lambda argv: docs_only_push(commands, argv), tree_state=git_tree_state(commands),
                   evidence_parts=evidence_parts(commands, recipe_digest(settings)))
