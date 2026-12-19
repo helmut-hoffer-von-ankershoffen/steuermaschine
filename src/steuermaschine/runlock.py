@@ -20,6 +20,8 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
   bar: the critical path does not wait for the load other work makes. Everyone else never takes a reserved slot
 - push lane: a command that matches `policy.exclusive_commands` (a push, whose hook runs a timed test session) is an
   exclusive request without the caller saying so
+- after a successful exclusive command matching policy.handoff_commands, ordinary work yields for up to 15 seconds
+  so the next exclusive step can queue. No slot stays locked, and that step must pass all the same checks
 - priority 1 goes ahead of the normal queue, priority 2 ahead of 1; neither passes the slot limit or the load bar
 - an exclusive request (a critical-path push whose hook runs a timed test session) queues as priority 2 and starts
   only when no heavy slot is in use; while it runs no other heavy command is admitted, so its session gets the machine
@@ -100,6 +102,7 @@ UNTRACKED_HASHED = 200
 
 
 
+HANDOFF_SECONDS = 15
 EXCLUSIVE_DEFAULT_WAIT_SECONDS = 1800  # `--exclusive` with no --max-wait gives up after 30 minutes (exit 75, nothing ran),
 # not counting the time gated runs still drain: writer preference lets no new one start, so that wait ends by itself
 EXCLUSIVE_CEILING_SECONDS = 4 * 3600  # the hard end of a default exclusive wait, drain time included
@@ -259,6 +262,7 @@ class Policy:
     # bspq: the parts of the evidence key beyond tree, argv, cwd and scope (EVIDENCE_PARTS: the gate policy's recipe digest,
     # the interpreter and the lockfile digests); none, or a part missing or empty: no key, so nothing is ever reused
     evidence_parts: Callable[[Request], Mapping[str, str]] | None = None
+    handoff_commands: Sequence[str] = ()  # whole-argv patterns for the first of two consecutive exclusive commands
 
     def slot_file(self, number: int) -> Path:
         return self.directory / (f"{self.prefix}.lock" if number == 0 else f"{self.prefix}.heavy.{number}.lock")
@@ -712,6 +716,8 @@ class RunLock:
         full = " (a full local run, --full, goes by the load bar; the fast lane has none)" if self.p.fast_slots else ""
         if load >= self.p.max_load:
             return f"load {load:.0f} is at or above {self.p.max_load:.0f}{full}"
+        if not request.exclusive and not request.priority and self._handoff_pending():
+            return "waiting for the next exclusive step to queue"
         if request.exclusive and (busy := self.busy_slots()):
             return f"an exclusive run waits for the machine to be idle ({busy} heavy run(s) still going)"
         focus = self._focus(request)
@@ -814,7 +820,7 @@ class RunLock:
                         and (request.priority or not self._exclusive_waits()) and self.load() < self.p.max_load):
                     handle = _try_lock(self.p.long_file)
                     if handle is not None:
-                        if not self.exclusive_held():  # an exclusive run that started between the probe and this slot keeps the machine
+                        if not self._yield_slot(request):
                             return handle, ""
                         handle.close()
                 why = self._why_long_waits(request)
@@ -854,12 +860,29 @@ class RunLock:
                 return True
         return False
 
+    def _handoff_pending(self) -> bool:
+        """A successful first step leaves a timestamp under its exclusive lock. This is a scheduling hint only:
+        a missing, invalid, future or old stamp holds nothing back, even if the caller died between steps."""
+        if not self.p.handoff_commands:
+            return False
+        try:
+            stamp = float(self.p.exclusive.read_text())
+        except (OSError, ValueError):
+            return False
+        return 0 <= self.clock.now() - stamp < HANDOFF_SECONDS
+
+    def _yield_slot(self, request: Request) -> bool:
+        """Recheck after taking a slot: the exclusive step may have started or handed off since the first probe."""
+        return self.exclusive_held() or (not request.priority and self._handoff_pending())
+
     def _exclusive_waits(self) -> str:
         """What a waiting exclusive request waits for (empty: none waits). No new fast or long run without a priority starts
         then (a writer-preference lock): new runs would keep the machine busy, or its load above the bar, until it gave up."""
         if self._someone_waiting(self.p.draining):
             return "the running work to end"
-        return "the load to fall" if self._someone_waiting(self.p.load_waiting) else ""
+        if self._someone_waiting(self.p.load_waiting):
+            return "the load to fall"
+        return "the next exclusive step to queue" if self._handoff_pending() else ""
 
     def _fast_slot(self, request: Request, start: float) -> tuple[IO[str] | None, str]:
         """A locked fast slot, or (None, why) after `max_wait_seconds`. No load bar: only the cap shrinks with the load. A request
@@ -884,7 +907,7 @@ class RunLock:
                 for number in range(self.fast_cap()):
                     handle = _try_lock(self.p.fast_slot_file(number))
                     if handle is not None:
-                        if self.exclusive_held():  # an exclusive run started between the probe and this slot: it keeps the machine
+                        if self._yield_slot(request):
                             handle.close()
                             break
                         return handle, ""
@@ -942,7 +965,7 @@ class RunLock:
                 elif level == 1:
                     turn = not self._someone_waiting(self.p.urgent)
                 else:
-                    turn = not self._someone_waiting(self.p.waiting) and not self._someone_waiting(self.p.urgent)
+                    turn = not self._someone_waiting(self.p.waiting) and not self._someone_waiting(self.p.urgent) and not self._handoff_pending()
                 load = self.load()
                 turn = turn and load < self.p.max_load and not (bar and load >= bar)
                 if request.exclusive:  # the markers hold new runs back; one is set before the other goes, so there is no gap
@@ -962,7 +985,7 @@ class RunLock:
                             break
                         handle = _try_lock(self.p.slot_file(number))
                         if handle is not None:
-                            if self.exclusive_held():  # an exclusive run started between the probe and this slot: it keeps the machine
+                            if self._yield_slot(request):
                                 handle.close()
                                 break
                             return handle, ""
@@ -995,6 +1018,8 @@ class RunLock:
         if handle is None:
             gate.close()
             return None
+        if self.p.handoff_commands:
+            gate.truncate(0)  # consume a handoff only after taking both locks
         self._exclusive_handle = gate
         return handle
 
@@ -1199,5 +1224,8 @@ class RunLock:
             code = self._child(request, env)
             ran = self.clock.now() - began
             self._log(request, lane, waited, ran, code, tree, evidence)
+            if code == 0 and self._exclusive_handle is not None and any(re.fullmatch(pattern, shlex.join(argv)) for pattern in self.p.handoff_commands):
+                self._exclusive_handle.write(f"{self.clock.now()}\n")
+                self._exclusive_handle.flush()  # visible before the unlock, including to checks already waiting
             return Outcome("ran", code, lane, waited, ran)
 

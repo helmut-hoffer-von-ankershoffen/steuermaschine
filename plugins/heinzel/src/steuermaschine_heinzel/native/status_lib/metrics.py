@@ -192,7 +192,7 @@ def version_of(tag: str) -> str:
 
 def release_pr(nodes: list[dict[str, Any]], tag: str) -> dict[str, Any] | None:
     """The merged release pull request of TAG: its title names the version (`chore(release): v0.9.89`)."""
-    pattern = re.compile(rf"release.*\bv?{re.escape(version_of(tag))}(?![\d.])", re.IGNORECASE)
+    pattern = re.compile(rf"release.*(?<![\w.-])v?{re.escape(version_of(tag))}(?![\w.+-])", re.IGNORECASE)
     return next((n for n in nodes if pattern.search(str(n.get("title") or ""))), None)
 
 
