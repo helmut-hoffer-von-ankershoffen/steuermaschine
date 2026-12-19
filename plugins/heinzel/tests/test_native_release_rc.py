@@ -368,7 +368,7 @@ def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(t
     w = SimpleNamespace(state_dir=tmp_path / "state", gh=None, settings={})
     names: list[str] = []
 
-    def one(gh, repo, tag, pypi, testflight, requests, ios_build=None, upload=None):
+    def one(gh, repo, tag, pypi, testflight, requests, ios_build=None, upload=None, sample=None):
         names.append(ios_build(tag.removeprefix("v")))
         return None, "not found"
 
@@ -522,8 +522,12 @@ def test_a_fresh_old_metrics_cache_cannot_hide_hourly_rc_counts(tmp_path):
     assert out.exit_code == 0 and "GitHub RCs published in the last hour: 1 (target 4)" in out.stdout
 
 
-@pytest.mark.parametrize(("cached", "matches"), [(20, True), (25, False), (None, False)])
-def test_why_only_reuses_a_request_for_the_live_publication(tmp_path, monkeypatch, cached, matches):
+@pytest.mark.parametrize(("cached", "cutoff", "driver", "expected"), [
+    (20, None, [], 45), (25, None, [], None), (None, None, [], None),
+    (None, None, [48], 48), (25, None, [48, 25], None), (25, None, [48, 24], 24),
+    (20, 25, [48, 25], None), (20, 25, [48, 24], 24),
+])
+def test_why_only_reuses_a_request_for_the_live_publication(tmp_path, monkeypatch, cached, cutoff, driver, expected):
     from types import SimpleNamespace
 
     from steuermaschine.native import NativeRuntime, using
@@ -536,8 +540,11 @@ def test_why_only_reuses_a_request_for_the_live_publication(tmp_path, monkeypatc
     monkeypatch.setattr(release_ci, "client", lambda: client(gh))
     monkeypatch.setattr(goals, "pypi_upload", times(""))
     row = {"request_start": iso(45 * 60), "published": iso(cached * 60) if cached else ""}
+    if cutoff:
+        row["request_after"] = iso(cutoff * 60)
+    monkeypatch.setattr(rc, "driver_requests", lambda *_: [{"version": "0.9.98rc1", "at": iso(t * 60)} for t in driver])
     goals.save(tmp_path / "status-metrics-samples.json", {"g1": {"v0.9.98rc1": row}})
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         item = why_subject.release_candidate("0.9.98rc1").newest
-    assert item.start == iso((45 if matches else 30) * 60)
-    assert (item.start_kind == "request") is matches
+    assert item.start == iso((expected or 30) * 60)
+    assert (item.start_kind == "request") is (expected is not None)

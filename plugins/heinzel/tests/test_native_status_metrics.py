@@ -353,6 +353,15 @@ def test_g1_retains_only_version_bound_requests_across_a_journal_outage(tmp_path
     candidate = release(candidate.tag, 5 * M)
     tags = [(candidate.tag, candidate.published_at)]
     store = goals.load(samples)
-    assert collect([]).latest is None
-    assert "request_start" not in goals.load(samples)["g1"][candidate.tag]
-    assert collect([{"version": "1.3.0rc1", "at": iso(19 * M)}]).latest == 14
+    stale = [{"version": "1.3.0rc1", "at": iso(minutes * M)} for minutes in (60, 10)]
+    # Even outside the newly fetched G1 stages, the retained sample must lose its old start immediately.
+    goals.retain_requests(store["g1"], stale.copy(), tags)
+    assert not store["g1"][candidate.tag].get("start")
+    store = goals.load(samples)
+    for _ in range(2):
+        assert collect(stale.copy()).latest is None
+        store = goals.load(samples)
+        assert "request_start" not in store["g1"][candidate.tag]
+    assert collect([*stale, {"version": "1.3.0rc1", "at": iso(9 * M)}]).latest == 4
+    store = goals.load(samples)
+    assert collect(stale.copy()).latest == 4

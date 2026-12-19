@@ -462,6 +462,22 @@ def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
     return rows
 
 
+def publication_requests(requests: list[dict[str, Any]], tag: str, published: str, sample: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """A republished tag starts a new interval. Keep the lower bound even when the journal is unavailable."""
+    version = tag.removeprefix("v")
+    previous = str(sample.get("published") or "")
+    after = str(sample.get("request_after") or "")
+    if previous != published and (old := _epoch(previous)) is not None and (not after or old > (_epoch(after) or 0)):
+        after = previous
+    rows = [r for r in requests if not r.get("version") or r["version"] == version]
+    # Only request_start is a verified driver time. Older start fields included guesses from release or PR creation.
+    if published and previous == published and sample.get("request_start"):
+        rows.append({"version": version, "at": sample["request_start"]})
+    if (cutoff := _epoch(after)) is not None:
+        rows = [r for r in rows if (at := _epoch(r.get("at"))) is not None and at > cutoff]
+    return rows, after
+
+
 def requested_at(requests: list[dict[str, Any]], created: float | None, tag: str = "") -> str:
     """Version-bound driver requests take precedence. Only legacy unversioned cut requests use the time window."""
     if created is None:
@@ -503,7 +519,8 @@ def minutes_between(start: str, end: str) -> float | None:
 
 
 def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]],
-        ios_build: Callable[[str], str] | None = None, upload: Callable[[str], str] | None = None) -> tuple[Rc | None, str]:
+        ios_build: Callable[[str], str] | None = None, upload: Callable[[str], str] | None = None,
+        sample: dict[str, Any] | None = None) -> tuple[Rc | None, str]:
     """The RC of TAG with its stages and G1, or (None, why); why says `not found` when GitHub answered 404."""
     release, why, absent = _api(gh, f"repos/{repo}/releases/tags/{tag}")
     if not isinstance(release, dict):
@@ -513,7 +530,7 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     created = str(release.get("created_at") or "")
     # The release list may lag the live tag, and sm why reads the saved samples directly.
     published = str(release.get("published_at") or "")
-    current = [r for r in requests if r.get("cached_publication", published) == published]
+    current, _ = publication_requests(requests, tag, published, sample or {})
     asked = requested_at(current, _epoch(published or created), tag)
     start = asked or created
     done = all(s.done for s in found)
@@ -539,7 +556,7 @@ def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, py
     if not rcs:
         checks, _ = readiness(gh, repo)
         return RcView(checks=checks, macs=macs)
-    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build, upload)
+    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build, upload, sample={"published": rcs[0][1]})
     if newest is None:  # it is in the release list, so it is published: never "none published yet"
         return RcView(tried=rcs[0][0], why=why, published_7d=week, published_1h=hour, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
     return RcView(newest=newest, published_7d=week, published_1h=hour, macs=macs)

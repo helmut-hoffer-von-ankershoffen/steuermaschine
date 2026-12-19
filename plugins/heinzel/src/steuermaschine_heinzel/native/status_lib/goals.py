@@ -161,20 +161,25 @@ def _verified_start(row: dict[str, Any]) -> str:
     return start if minutes_between(start, published) is not None else ""
 
 
-def saved_requests(store: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Only starts explicitly bound to a candidate. Old start fields included guesses from release or PR creation."""
-    return [{"version": tag.removeprefix("v"), "at": start, "cached_publication": row["published"]}
-            for tag, row in store.items() if rc.is_rc(tag) and (start := _verified_start(row))]
-
-
 def retain_requests(store: dict[str, dict[str, Any]], requests: list[dict[str, Any]], tags: list[tuple[str, str]]) -> None:
-    """Reuse verified starts in both views when the driver journal is unavailable or the invocation log rotated."""
-    current = {tag: store[tag] for tag, published in tags if tag in store and store[tag].get("published") == published}
-    requests.extend(saved_requests(current))
-    verified = [r for r in requests if r.get("version") and not r.get("estimated")]
+    """Keep the request window for each tag even if the driver journal is unavailable or the invocation log rotated."""
+    current = []
     for tag, published in tags:
-        if rc.is_rc(tag) and (start := rc.requested_at(verified, parse(published), tag)):
-            store.setdefault(tag, {}).update(request_start=start, published=published)
+        if not rc.is_rc(tag):
+            continue
+        entry = store.setdefault(tag, {})
+        rows, after = rc.publication_requests(requests, tag, published, entry)
+        if after:
+            entry["request_after"] = after
+        # G1 refreshes only the last few releases including stable cuts. Older retained RCs must not keep a stale start.
+        entry.update(published=published, order=published)
+        entry.pop("start", None)
+        entry.pop("request_start", None)
+        bound = [r for r in rows if r.get("version")]
+        current.extend(bound)
+        if start := rc.requested_at([r for r in bound if not r.get("estimated")], parse(published), tag):
+            entry.update(request_start=start, start=start)
+    requests[:] = current
 
 
 def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str],
