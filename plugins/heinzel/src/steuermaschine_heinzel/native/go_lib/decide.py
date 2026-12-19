@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from ..release_lib import versions
 from ..updater_hold import HELD, REJECTED, recovery
 from .words import Words, q
 
@@ -42,8 +43,12 @@ def released(run: dict, latest: str) -> bool:
     return run.get("pipeline") == "release.cut" and bool(latest) and bool(re.fullmatch(r"\d+\.\d+\.\d+", arg)) and version_key(arg) <= version_key(latest)
 
 
-def version_key(text: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", text)[:3])
+def version_key(text: str) -> tuple[versions.Version, ...]:
+    """Order candidates before their final, with missing or malformed focus targets below every version."""
+    try:
+        return (versions.key(text),)
+    except ValueError:
+        return ()
 
 
 def classify_pr(pr: dict) -> dict:

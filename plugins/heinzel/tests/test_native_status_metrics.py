@@ -68,6 +68,19 @@ def test_lead_time_is_the_release_pr_to_the_published_release_with_stages():
     assert "2 of the last 3" in lead.note
 
 
+def test_release_metrics_keep_the_candidate_and_final_clocks_separate():
+    candidates = [node("heinzel", n, H, 5 * M, title=f"chore(release): v1.2.0rc{n}") for n in (10, 1)]
+    assert metrics.release_pr(candidates, "v1.2.0") is None
+    assert metrics.release_pr(candidates + NODES, "v1.2.0")["number"] == 5
+    assert metrics.release_pr(candidates, "v1.2.0rc1")["number"] == 1
+    assert metrics.release_pr(candidates, "1.2.0rc10")["number"] == 10
+
+
+def test_release_metrics_skip_mirror_tags_and_accept_a_bare_version():
+    rows = [{"title": f"chore(release): {name}"} for name in ("app-v1.2.0", "edge-v1.2.0", "1.2.0 (#123)")]
+    assert metrics.release_pr(rows, "v1.2.0") == rows[-1]
+
+
 def test_an_empty_answer_is_not_computable_and_no_release_is_said():
     got = metrics.build([], [], CORE, NOW, gate=GATE, pypi=pypi_none)
     assert all(m.value is None or m.key in ("merged_per_day", "rcs_per_day") for m in got.metrics)

@@ -193,6 +193,19 @@ def focus(**over):
     return {"worktree": "/wt", "for": "0.9.40", "note": "", "head": HEAD, "branch": "fix/e2e", "subject": "s", "dirty": False, "prs": [], **over}
 
 
+def test_go_shows_the_installed_candidate_when_its_final_is_published():
+    report = rules.decide(state(mini={"cli": "0.9.39rc2"}), NOW)
+    assert report["kind"] == "published-not-live" and "Mini still on 0.9.39rc2" in report["phase"]
+    assert rules.decide(state(mini={"cli": "0.9.40rc1"}), NOW)["kind"] == "idle"
+    assert not rules.released({"pipeline": "release.cut", "arg": "0.9.39"}, "0.9.39rc2")
+
+
+def test_go_version_order_keeps_normalized_tags_and_missing_focus_targets():
+    key = rules.version_key
+    assert key("") == key("None") < key("0.0.0")
+    assert key("0.9.38") < key("v0.9.39rc2") < key("0.9.39rc10") < key("0.9.39") == key("v0.9.39")
+
+
 def test_idle_cut_ready_and_the_review_wait():
     assert rules.decide(state(), NOW)["kind"] == "idle"
     cut = rules.decide(state(since_tag={"count": 3}), NOW)
