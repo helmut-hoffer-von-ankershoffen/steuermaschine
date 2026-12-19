@@ -92,6 +92,7 @@ def view(repo: str, pr: str, fields: str) -> dict:
 
 SETTLE_POLLS = 80  # 45 s apart: one hour for the checks of one PR to settle
 FREEZE_POLLS = 60  # 60 s apart: one hour for a merge freeze to lift before the merge gives up
+FREEZE_TIMEOUT = f"merge freeze still on after {FREEZE_POLLS} min; wait for the freeze to lift"
 MERGE_UNKNOWN = "merge state unknown"  # the queue keeps such a PR, raises an alarm and reads it again next tick
 
 
@@ -249,7 +250,7 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
             while repo == CORE and not ignore_freeze and hzlib.merge_frozen(FREEZE):  # main's CI must finish before a release
                 frozen_polls += 1
                 if frozen_polls > FREEZE_POLLS:  # bounded: a freeze that outlives the wait must not hold the queue lock
-                    detail = f"merge freeze still on after {FREEZE_POLLS} min; requeue once it lifts"
+                    detail = FREEZE_TIMEOUT
                     print(f"#{pr} NOT merged, {detail}", flush=True)
                     return False, detail
                 time.sleep(60)

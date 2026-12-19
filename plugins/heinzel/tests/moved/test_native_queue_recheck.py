@@ -151,3 +151,34 @@ def test_the_live_tick_requeues_a_rerun_entry(queue, monkeypatch, home):
     monkeypatch.setattr(auto_arm, "tick", lambda q: None)
     queue.tick(now=10_000)
     assert seen == [True]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_freeze_timeout_preserves_review_and_rechecks_head_next_tick(queue, monkeypatch, changed):
+    train = queue.lib.load("merge_train")
+    attempt = train.train
+    queue.save({"items": [{"key": "803", "repo": CORE, "pr": "803", "status": "queued", "reviewed_head": PIN, "after": []}]})
+    view(monkeypatch, queue)
+    monkeypatch.setattr(train, "train", lambda *a, **kw: (False, train.FREEZE_TIMEOUT))
+    queue.train_tick(now=10_000)
+    row = queue.load()["items"][0]
+    assert (row["status"], row["reviewed_head"], row["detail"]) == ("queued", PIN, train.FREEZE_TIMEOUT)
+    monkeypatch.setattr(train, "train", attempt)
+    view(monkeypatch, queue, head="b" * 40 if changed else PIN)
+    queue.train_tick(now=20_000)
+    row = queue.load()["items"][0]
+    assert row["reviewed_head"] == PIN
+    if changed:
+        assert row["status"] == "needs work" and not queue.merges
+    else:
+        assert row["status"] == "merged" and queue.merges[0][1]["expected_head"] == PIN
+        assert callable(queue.merges[0][1]["pre_merge_guard"])
+
+
+def test_other_freeze_diagnostics_do_not_automatically_requeue(queue, monkeypatch):
+    train = queue.lib.load("merge_train")
+    queue.save({"items": [{"key": "803", "repo": CORE, "pr": "803", "status": "queued", "reviewed_head": PIN, "after": []}]})
+    view(monkeypatch, queue)
+    monkeypatch.setattr(train, "train", lambda *a, **kw: (False, "merge freeze appeared during final evidence validation"))
+    queue.train_tick(now=10_000)
+    assert queue.load()["items"][0]["status"] == "needs work"
