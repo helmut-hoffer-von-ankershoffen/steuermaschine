@@ -3563,9 +3563,15 @@ def release_core(
             require_fresh_prices()  # stop at once on an expired table; take() checks again after a long wait
         took: list[bool] = []
 
+        hint = first_cut
+
         def take() -> None:
+            nonlocal hint
             if first_cut:
                 require_fresh_prices()
+            if hint:
+                hint = False  # a moving tip must not hold back the queue on every retry
+                edge.hint_release()
             if owned_hold:
                 acquire_snapshot_freeze(version)
             else:

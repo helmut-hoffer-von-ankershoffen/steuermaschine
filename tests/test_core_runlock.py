@@ -951,3 +951,40 @@ def test_a_handoff_between_the_first_probe_and_the_slot_still_holds_a_normal_pus
     monkeypatch.setattr(runlock, "_try_lock", interrupted)
     assert rl.run(Request(argv=["git", "push"], max_wait_seconds=3)).exit_code == 75
     assert calls and not rl.commands.ran and rl.busy_slots() == 0
+
+
+def test_an_upcoming_exclusive_step_delays_a_push_without_holding_a_slot(tmp_path):
+    options = {"fast_slots": 2, "handoff_commands": ("prepare",)}
+    first, _ = lock(tmp_path, **options)
+    other, _ = lock(tmp_path, **options)
+    first.hint_exclusive()
+    assert not other.exclusive_held() and other.busy_slots() == 0
+    assert "next exclusive step" in other.run(Request(argv=["git", "push"], max_wait_seconds=2)).reason
+    assert first.run(Request(argv=["prepare"], exclusive=True)).status == "ran"
+    assert other.exclusive_claim()  # the post-command handoff still protects the second step
+    assert first.run(Request(argv=["publish"], exclusive=True)).status == "ran"
+    assert other.run(Request(argv=["git", "push"], max_wait_seconds=2)).status == "ran"
+
+
+def test_an_exclusive_hint_is_optional_never_renews_a_live_stamp_and_respects_the_writer(tmp_path):
+    off, _ = lock(tmp_path)
+    off.hint_exclusive()
+    assert not off.p.exclusive.exists()
+    gate, _ = lock(tmp_path, fast_slots=1, handoff_commands=("prepare",))
+    gate.p.exclusive.mkdir()
+    gate.hint_exclusive()  # unavailable
+    gate.p.exclusive.rmdir()
+    with gate.p.exclusive.open("a+") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        gate.hint_exclusive()
+        assert gate.p.exclusive.read_text() == ""
+    gate.p.hold.touch()
+    gate.clock.t = gate.p.hold.stat().st_mtime + 1
+    gate.hint_exclusive()
+    assert gate.p.exclusive.read_text() == ""
+    gate.p.hold.unlink()
+    gate.hint_exclusive()
+    gate.clock.sleep(10)
+    gate.hint_exclusive()
+    push = gate.run(Request(argv=["git", "push"], max_wait_seconds=9))
+    assert push.status == "ran" and 5 <= push.waited_seconds <= 7

@@ -20,7 +20,7 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
   bar: the critical path does not wait for the load other work makes. Everyone else never takes a reserved slot
 - push lane: a command that matches `policy.exclusive_commands` (a push, whose hook runs a timed test session) is an
   exclusive request without the caller saying so
-- after a successful exclusive command matching policy.handoff_commands, ordinary work yields for up to 15 seconds
+- on an internal hint or after a successful exclusive command matching policy.handoff_commands, ordinary work yields for up to 15 seconds
   so the next exclusive step can queue. No slot stays locked, and that step must pass all the same checks
 - priority 1 goes ahead of the normal queue, priority 2 ahead of 1; neither passes the slot limit or the load bar
 - an exclusive request (a critical-path push whose hook runs a timed test session) queues as priority 2 and starts
@@ -860,8 +860,23 @@ class RunLock:
                 return True
         return False
 
+    def hint_exclusive(self) -> None:
+        """Briefly yield to an upcoming exclusive step without reserving any slot or renewing a live handoff.
+        Only the scheduler's timestamp changes. The step must queue and pass admission as usual."""
+        if not self.p.handoff_commands or self.on_hold():
+            return
+        try:
+            gate = _try_lock(self.p.exclusive)
+            if gate is not None:
+                with gate:
+                    if not self._handoff_pending():
+                        gate.truncate(0)
+                        gate.write(f"{self.clock.now()}\n")
+        except OSError:
+            return  # the normal queue works without this hint
+
     def _handoff_pending(self) -> bool:
-        """A successful first step leaves a timestamp under its exclusive lock. This is a scheduling hint only:
+        """The writer leaves a timestamp under the exclusive lock. This is a scheduling hint only:
         a missing, invalid, future or old stamp holds nothing back, even if the caller died between steps."""
         if not self.p.handoff_commands:
             return False

@@ -2068,6 +2068,10 @@ def train_tick(now: float | None = None) -> None:
         if not merged and plan_refusal:
             detail = plan_refusal[0]
             log(f"{item['key']}: {detail}")
+        if not merged and not plan_refusal and item["repo"] == hzlib.CORE and detail == merge.FREEZE_TIMEOUT:
+            # Only the bounded freeze wait expired. Keep the existing pin and reassess from scratch next tick.
+            update(item["key"], detail=detail)
+            continue
         if not merged and item.get("merge_unknown") and str(detail).startswith("skip: MERGED"):
             merged, detail = True, pinned[:8]  # the earlier merge whose reply was lost did land: record it now
         if not merged and str(detail).startswith(merge.MERGE_UNKNOWN):
