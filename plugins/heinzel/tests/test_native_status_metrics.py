@@ -319,3 +319,32 @@ def test_job_wait_for_a_runner_median_and_p90_for_one_and_24_hours():
     assert ok.line().endswith("MET") and not ok.line().endswith("NOT MET")
     got = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=pypi_none, runners={"runners": [], "jobs_now": [], "jobs_24h": {"jobs": jobs}})
     assert got.runner_wait == wait and any(line.startswith("job wait for a runner") for line in got.render())
+
+
+def test_g1_retains_only_version_bound_requests_across_a_journal_outage(tmp_path):
+    from steuermaschine_heinzel.native.release_lib import rc
+
+    candidate = release("v1.3.0rc1", 10 * M)
+    tags = [(candidate.tag, candidate.published_at)]
+    samples = tmp_path / "samples.json"
+    store = {"g1": {candidate.tag: {"start": iso(12 * M), "request_start": iso(2 * M)}}, "g2": {}, "g3": {}}
+
+    def collect(requests):
+        goals.retain_requests(store["g1"], requests, tags)
+        view = goals.g1([], [candidate], store["g1"], lambda *_: iso(12 * M), lambda _: iso(11 * M),
+                        lambda *_: None, 10, NOW, started=lambda tag, published: rc.requested_at(requests, goals.parse(published), tag))
+        goals.save(samples, store)
+        return view
+
+    # Neither a bare old start nor a receipt estimate can turn into a verified request on reload.
+    assert collect([]).latest is None
+    assert collect([{"version": "1.3.0rc1", "at": iso(30 * M), "estimated": True}]).latest == 20
+    store = goals.load(samples)
+    assert collect([]).latest is None
+    assert collect([{"version": "1.3.0rc1", "at": iso(60 * M)}]).latest == 50
+    store = goals.load(samples)
+    requests = []
+    after = collect(requests)
+    assert after.latest == 50 and after.met is False
+    assert rc.requested_at(requests, NOW, candidate.tag) == iso(60 * M)
+    assert goals.load(samples)["g1"][candidate.tag]["start"] == iso(60 * M)

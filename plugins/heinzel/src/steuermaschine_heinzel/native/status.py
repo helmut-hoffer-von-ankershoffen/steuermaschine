@@ -287,9 +287,10 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
     tags = [(r.tag, r.published_at) for r in releases if r.repo.lower() == core[0].lower()]
     candidates = [tag for tag, _ in tags if rc.is_rc(tag)][:metrics.LAST_RELEASES]
     requests = rc.request_history(w, runtime().providers.store, candidates, problems)
-    rc_view = collect_rc(w, core[0], tags, now, testflight, problems, requests)
     samples = Path(w.state_dir) / "status-metrics-samples.json"
     store = goals.load(samples)
+    goals.retain_requests(store["g1"], requests, [(tag, published) for tag, published in tags if tag in candidates])
+    rc_view = collect_rc(w, core[0], tags, now, testflight, problems, requests)
     found_metrics = metrics.build(found, releases, core[0], now, [u for u in (why_merged, *why_releases, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
                                   cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view,

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from pathlib import Path
 
 import typer
 
@@ -107,6 +108,7 @@ def release_candidate(version: str) -> rc.RcView:
     macs = rc.this_mac(runtime().providers.store, host.name if host else "")
     unknown: list[str] = []
     requests = rc.request_history(w, runtime().providers.store, [version], unknown)
+    requests.extend(goals.saved_requests(goals.load(Path(w.state_dir) / "status-metrics-samples.json")["g1"]))
     found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests,
                         lambda v: ios.mapping(ios.read_receipt(w.state_dir, v)),
                         lambda v: ios.accepted_at(ios.read_receipt(w.state_dir, v) or {}))

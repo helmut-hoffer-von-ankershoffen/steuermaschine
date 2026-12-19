@@ -156,6 +156,25 @@ def summarize(key: str, label: str, title: str, target: float, stretch: float | 
                 met=None if m5 is None else m5 <= target, stretch_met=None if m5 is None or stretch is None else m5 <= stretch, samples=samples[:SHOWN], notes=notes)
 
 
+def _verified_start(row: dict[str, Any]) -> str:
+    start, published = str(row.get("request_start") or ""), str(row.get("published") or "")
+    return start if minutes_between(start, published) is not None else ""
+
+
+def saved_requests(store: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Only starts explicitly bound to a candidate. Old start fields included guesses from release or PR creation."""
+    return [{"version": tag.removeprefix("v"), "at": start} for tag, row in store.items() if rc.is_rc(tag) and (start := _verified_start(row))]
+
+
+def retain_requests(store: dict[str, dict[str, Any]], requests: list[dict[str, Any]], tags: list[tuple[str, str]]) -> None:
+    """Reuse verified starts in both views when the driver journal is unavailable or the invocation log rotated."""
+    requests.extend(saved_requests(store))
+    verified = [r for r in requests if r.get("version") and not r.get("estimated")]
+    for tag, published in tags:
+        if rc.is_rc(tag) and (start := rc.requested_at(verified, parse(published), tag)):
+            store.setdefault(tag, {})["request_start"] = start
+
+
 def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str],
        testflight: Callable[[str], str], find: Callable[[list[dict[str, Any]], str], dict[str, Any] | None], limit: int, now: float = 0.0,
        accepted: Callable[[str], str] | None = None, started: Callable[[str, str], str] | None = None,
@@ -166,7 +185,8 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
         entry = store.setdefault(rel.tag, {})
         entry.update(published=rel.published_at, order=rel.published_at)
         if rc.is_rc(rel.tag):
-            entry["start"] = started(rel.tag, rel.published_at) if started else ""
+            observed = started(rel.tag, rel.published_at) if started else ""
+            entry["start"] = observed or _verified_start(entry)
         elif (node := find(core, rel.tag)) is not None and not entry.get("start"):
             entry["start"] = str(node.get("createdAt") or "")
         version = rel.tag.removeprefix("v")

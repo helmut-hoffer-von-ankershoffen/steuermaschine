@@ -417,7 +417,7 @@ def request_history(w: Any, store: Any, tags: list[str], unknown: list[str]) -> 
     """An unreadable request log affects G1 only. Preserve the release list and unrelated metrics."""
     try:
         data = store.load(REQUEST_KIND, REQUEST_KEY) or {}
-        requests = list(data.get("requests") or [])
+        requests = [r for r in data.get("requests") or [] if r.get("version")]
         pending = data.get("pending")
         if pending and pending.get("version") in {tag.removeprefix("v") for tag in tags}:
             # The RC view only computes G1 after reading the published tag.
@@ -448,7 +448,8 @@ def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
         if not first or not isinstance(first.get("at"), (float, int)):
             continue
         start = first["at"]
-        if first["event"] == "receipt":
+        estimated = first["event"] == "receipt"
+        if estimated:
             if calls is None:
                 calls = statsreport.read_lines(Path(w.state_dir) / usagelog.FILE)
             matches = [at for row in calls if row.get("command") == "release drive"
@@ -456,7 +457,8 @@ def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
                        and isinstance(row.get("duration_ms"), (float, int)) and at <= start <= at + row["duration_ms"] / 1000 + 1]
             if len(matches) == 1:
                 start = matches[0]
-        rows.append({"version": version, "at": datetime.fromtimestamp(start, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
+                estimated = False
+        rows.append({"version": version, "estimated": estimated, "at": datetime.fromtimestamp(start, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
     return rows
 
 
