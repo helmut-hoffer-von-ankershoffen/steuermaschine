@@ -172,7 +172,7 @@ def retain_requests(store: dict[str, dict[str, Any]], requests: list[dict[str, A
     verified = [r for r in requests if r.get("version") and not r.get("estimated")]
     for tag, published in tags:
         if rc.is_rc(tag) and (start := rc.requested_at(verified, parse(published), tag)):
-            store.setdefault(tag, {})["request_start"] = start
+            store.setdefault(tag, {}).update(request_start=start, published=published)
 
 
 def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str],
@@ -183,6 +183,9 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
     the version-specific start of a release candidate. The newest RC must pass the same five stages as the RC detail view."""
     for rel in releases[:limit]:
         entry = store.setdefault(rel.tag, {})
+        # A newly read publication cannot validate an orphaned request in the old cache.
+        if entry.get("published") != rel.published_at:
+            entry.pop("request_start", None)
         entry.update(published=rel.published_at, order=rel.published_at)
         if rc.is_rc(rel.tag):
             observed = started(rel.tag, rel.published_at) if started else ""

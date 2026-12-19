@@ -327,7 +327,7 @@ def test_g1_retains_only_version_bound_requests_across_a_journal_outage(tmp_path
     candidate = release("v1.3.0rc1", 10 * M)
     tags = [(candidate.tag, candidate.published_at)]
     samples = tmp_path / "samples.json"
-    store = {"g1": {candidate.tag: {"start": iso(12 * M), "request_start": iso(2 * M)}}, "g2": {}, "g3": {}}
+    store = {"g1": {candidate.tag: {"start": iso(12 * M), "request_start": iso(40 * M)}}, "g2": {}, "g3": {}}
 
     def collect(requests):
         goals.retain_requests(store["g1"], requests, tags)
