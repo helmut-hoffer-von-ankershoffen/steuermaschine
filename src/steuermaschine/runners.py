@@ -161,6 +161,7 @@ class HostVm(Model):
     age_minutes: int = 0
     job: str = ""
     golden: int | None = None  # the image version this VM was cloned from; None: the host does not say
+    image: str = ""  # the fill of the caches it was cloned from (vN@YYYYmmddTHHMMZ); "": the host does not say
 
 
 class HostGate(Model):
@@ -227,6 +228,7 @@ class Host(Model):
     roles: list[str] = []  # from the hosts file
     slots: int | None = None  # VMs it runs at once
     golden: int | None = None  # the image version the host clones new VMs from; None: not read
+    image: str = ""  # the fill of that image's caches (vN@YYYYmmddTHHMMZ, refreshed daily); "": not stamped or not read
     release_host: bool | None = None  # the host takes release jobs too (RELEASE_HOST=1), not only CI jobs
     gate: HostGate | None = None
     availability: str = ""  # offline | gated | busy | idle | online (up, gates unknown)
@@ -317,11 +319,11 @@ class RunnersView(Model):
             roles = f"{roles} only" if roles == "CI" else roles
             slots = f"{host.slots} slots" if host.slots is not None else "? slots"
             state = host_state(host, [j for j in self.jobs_now if names.get(j.host) == host.name])
-            vms = f", VMs {' '.join(shown_golden(v.golden) for v in host.vms)}" if host.vms else ""
-            out.append(f"{host.name:<{width}}  {roles:<11}  {slots}  {state} · image {shown_golden(host.golden)}{vms}")
+            vms = f", VMs {' '.join(shown_image(v.golden, v.image, short=True) for v in host.vms)}" if host.vms else ""
+            out.append(f"{host.name:<{width}}  {roles:<11}  {slots}  {state} · image {shown_image(host.golden, host.image)}{vms}")
             if host.usage is not None:
                 out.append(f"{'':<{width}}  {host.usage.line()}")
-        out.append(f"Latest VM image: {shown_golden(self.golden_latest)}")
+        out.append(f"Latest VM image: {shown_image(self.golden_latest, latest_fill(hosts, self.golden_latest))}")
         out.append("")
         out.append("Running now:" + ("" if self.jobs_now else " nothing"))
         out.extend(f"  {names.get(j.host) or j.host or '-'}: {j.job} ({'#' + str(j.pr) if j.pr else j.branch or j.workflow}) {j.elapsed_minutes:.0f} min"
@@ -372,7 +374,9 @@ class RunnersView(Model):
         out.append(f"Hosted macOS now: {h.queued} queued; queue wait over 24 h: {wait}")
         out.extend(f"Wait for a runner, 7 days, {side}: {_wait(w)}" for side, w in (("self-hosted", self.waits.self_hosted), ("hosted", self.waits.hosted)))
         out.extend(f"Same jobs, 7 days, {side}: {_speed(s)}" for side, s in (("self-hosted", self.speed_7d.self_hosted), ("hosted", self.speed_7d.hosted)))
-        for host in self.hosts or ([self.host] if self.host else []):
+        hosts = self.hosts or ([self.host] if self.host else [])
+        latest = shown_image(self.golden_latest, latest_fill(hosts, self.golden_latest))
+        for host in hosts:
             if host.error:
                 out.append(f"Host {host.name}: offline: not read: {host.error}")
                 continue
@@ -382,9 +386,9 @@ class RunnersView(Model):
             out.extend(f"  warning: {why}" for why in host.warnings)
             out.append(f"  supervisor {host.supervisor}, free disk {disk}; 24 h: {host.jobs_24h} jobs, {host.failed_24h} failed, "
                        f"{host.minutes_24h:.0f} min")
-            out.append(f"  image {shown_golden(host.golden)}, latest {shown_golden(self.golden_latest)}")
+            out.append(f"  image {shown_image(host.golden, host.image)}, latest {latest}")
             table("VMs", ["NAME", "AGE", "IMAGE", "JOB"],
-                  [[v.name, f"{v.age_minutes}m", shown_golden(v.golden), v.job or "idle"] for v in host.vms], "none running")
+                  [[v.name, f"{v.age_minutes}m", shown_image(v.golden, v.image), v.job or "idle"] for v in host.vms], "none running")
             out.extend(f"  ledger: {json.dumps(line, separators=(',', ':'))}" for line in host.ledger_tail)
         out.extend(f"unread: {why}" for why in self.unread)
         if self.rate_limit is not None:
@@ -696,10 +700,14 @@ def read_host(sh: Any, name: str, ssh_host: str, profile: Profile | None = None,
     try:
         lines = [line for line in sh(argv, timeout=30).splitlines() if line.strip()]
         data = json.loads(lines[0])
+        # Optional stamp metadata cannot make a readable host or VM disappear.
+        for item in [data, *(data.get("vms") or [])]:
+            if isinstance(item, dict) and not isinstance(item.get("image"), str):
+                item.pop("image", None)
         free = float(lines[1]) / 1048576 if len(lines) > 1 and lines[1].strip().isdigit() else None
         host = Host(name=name, vms=[HostVm(**v) for v in data.get("vms") or []], disk_gb=None if free is None else round(free, 1),
                     vm_disk_gb=data.get("disk_gb"), supervisor="up" if data.get("supervisor") == "up" else "down",
-                    ledger_tail=list(data.get("ledger_tail") or [])[-10:])
+                    ledger_tail=list(data.get("ledger_tail") or [])[-10:], image=data.get("image") or "")
         sizes_and_history(host, list(data.get("samples") or []), now)
         if found := next((line for line in lines[1:] if line.startswith("gate ")), None):
             gates(host, found)
@@ -820,6 +828,36 @@ def golden_of(path: object) -> int | None:
 
 def shown_golden(version: int | None) -> str:
     return "?" if version is None else f"v{version}"
+
+
+STAMP = re.compile(r"v(?P<version>[0-9]+)@(?P<at>[0-9]{8}T[0-9]{4}Z)")  # one fill of an image's caches, UTC
+STALE_HOURS = 48  # GOLDEN_STALE_HOURS in the host config: the daily refresh has missed two days
+
+
+def fill_time(version: int | None, stamp: str) -> datetime | None:
+    """An invalid stamp or one for a different version cannot date this image."""
+    found = STAMP.fullmatch(stamp)
+    if not found or found["version"] != str(version):
+        return None
+    try:
+        return datetime.strptime(found["at"], "%Y%m%dT%H%MZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def shown_image(version: int | None, stamp: str, *, short: bool = False, now: float | None = None) -> str:
+    """Show the image version with the UTC cache fill time when known, marking a stale fill."""
+    at = fill_time(version, stamp)
+    if at is None:
+        return shown_golden(version)
+    text = f"v{version}@{at:%m-%d}" if short else f"v{version}@{at:%m-%d %H:%M}"
+    stale = (time.time() if now is None else now) - at.timestamp() >= STALE_HOURS * 3600
+    return f"{text} stale" if stale else text
+
+
+def latest_fill(hosts: list[Host], version: int | None) -> str:
+    """Newest reported cache fill for the configured image version. Fixed-width UTC stamps sort by time."""
+    return max((h.image for h in hosts if h.golden == version and fill_time(version, h.image) is not None), default="")
 
 
 def listed_hosts(path: object) -> list[HostEntry]:

@@ -295,3 +295,22 @@ def test_a_low_budget_makes_a_spare_mac_read_the_cache_and_says_so(tmp_path):
     driver = view.gather(*args, cache=tmp_path / "jobs.json", profile=PROFILE, spare=False)
     assert [line for line in fake.lines() if "/actions/runs?" in line]  # the driver still refreshes
     assert not any("budget low" in why for why in driver.unread)
+
+
+def test_image_fill_uses_the_matching_version_and_does_not_hide_host_usage():
+    sample = {"ts": iso(60), "slots": 2, "vms": 1, "busy": 1, "gate": "open", "cores": 10, "cpu_idle": 70.0}
+    stamp = "v9@20260228T1200Z"
+    data = {"image": stamp, "samples": [sample], "supervisor": "up", "vms": [{"name": "a", "golden": 8, "image": None}]}
+    host = view.read_host(lambda *a, **k: json.dumps(data) + "\n1\ngate slots=2 golden=9\n", "a", "localhost", now=NOW)
+    assert host.usage is not None and host.usage.cpu_busy_avg == 30.0
+    assert host.image == stamp and host.vms[0].image == ""
+    assert view.shown_image(9, stamp, now=NOW - 1) == "v9@02-28 12:00"
+    assert view.shown_image(9, stamp, now=NOW) == "v9@02-28 12:00 stale"
+    bad_date = view.Host(name="b", golden=9, image="v9@20260229T1200Z")
+    wrong_version = view.Host(name="c", golden=8, image="v9@20260301T1200Z")
+    hosts = [host, bad_date, wrong_version]
+    assert view.latest_fill(hosts, 9) == stamp and view.latest_fill(hosts, None) == ""
+    assert view.shown_image(9, bad_date.image) == "v9" and view.shown_image(None, stamp) == "?"
+    result = view.RunnersView(hosts=hosts, host=host, golden_latest=9)
+    assert result.render_hosts()[1].strip() == host.usage.line()
+    assert "latest v9@02-28 12:00" in "\n".join(result.render_full())
