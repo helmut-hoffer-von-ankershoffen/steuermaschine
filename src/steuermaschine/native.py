@@ -517,10 +517,14 @@ def _command(cmd: NativeCommand, rt: Any, emit: Callable[..., Any], fail: Callab
             code = code if ran is None else ran
         raise typer.Exit(code)
 
+    # Resolve postponed annotations on the original callback. A second wrapper can lose
+    # type hints on Python 3.15, and Typer 0.29.5 reads the signature without eval_str.
+    # A literal "list[str]" then looks like a single positional argument.
+    sig = inspect.signature(cmd.fn, eval_str=True)
     if cmd.tick:
-        sig = inspect.signature(cmd.fn)
         extra = inspect.Parameter("loop", inspect.Parameter.KEYWORD_ONLY, annotation=float,
                                   default=typer.Option(0.0, "--loop", metavar="SECONDS", help="Repeat the tick every SECONDS until stopped (for a service manager)."))
-        setattr(command, "__signature__", sig.replace(parameters=[*sig.parameters.values(), extra]))  # noqa: B010
+        sig = sig.replace(parameters=[*sig.parameters.values(), extra])
         command.__annotations__ = {**getattr(cmd.fn, "__annotations__", {}), "loop": float}
+    setattr(command, "__signature__", sig)  # noqa: B010
     return command

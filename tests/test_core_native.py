@@ -384,3 +384,23 @@ def test_an_alias_mounts_a_group_under_a_second_name_and_skips_a_missing_target(
     assert root.commands["work"].commands["run"] is run and set(root.commands["work"].commands) == {"run", "focus"}
     assert root.commands["work"].short_help == "work: both."
     assert set(root.commands["beads"].commands) == {"run"} and "gone" not in root.commands
+
+
+def test_wrapped_command_signature_keeps_variadic_types_without_evaluating_strings():
+    import functools
+    import inspect
+
+    from steuermaschine.native import NativeCommand, _command
+
+    def add(numbers, after):
+        pass
+
+    add.__annotations__ = {"numbers": "list[str]", "after": "list[str]"}
+
+    @functools.wraps(add)
+    def decorated(*args, **kwargs):
+        return add(*args, **kwargs)
+
+    callback = _command(NativeCommand("demo add", decorated, ""), None, print, print)
+    params = inspect.signature(callback).parameters
+    assert params["numbers"].annotation == params["after"].annotation == list[str]

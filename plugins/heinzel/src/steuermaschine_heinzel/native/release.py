@@ -628,7 +628,8 @@ class ReleaseDrop(Model):
     "Drop a candidate that is provably before publication, so that a fresh cut of the same version starts clean.",
     "Use when a candidate failed and will be cut again (first-attempt rule: a failed candidate is never rerun green).",
     "removes ONLY the hold this release owns (and the release window its admit prepare left) and archives its receipt; with "
-    "--close-pr it conditionally deletes the exact release branch and verifies PR closure.",
+    "--close-pr it conditionally deletes the exact release branch and verifies PR closure. Removes the matching local "
+    "branch only at the proven PR head in a clean release checkout with no remote branch.",
     "sm release drop 0.9.40 --reason \"candidate red: Coverage, fix in #812\" --close-pr",
     "sm release resume VERSION --intro ...   (the fresh cut)",
     "Proves first, from typed replies: no tag, no GitHub release, PyPI answers 404, no merged release PR, the release PR\n"
