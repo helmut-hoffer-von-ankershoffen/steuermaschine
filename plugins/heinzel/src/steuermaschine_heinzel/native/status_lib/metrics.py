@@ -26,7 +26,7 @@ from steuermaschine.models import Model
 from ..release_lib import rc as rc_names
 from ..release_lib.rc import RcView
 from . import activity, goals, prstats
-from .goals import Goal
+from .goals import Goal, RunnerWait
 
 DAY, WEEK = 86400, 7 * 86400
 LAST_RELEASES = 10
@@ -85,6 +85,7 @@ class Metrics(Model):
     goals: list[Goal] = []  # G1 and G2, G3: the objectives, with their samples
     metrics: list[Metric] = []
     releases: list[Lead] = []  # the releases behind metric 1, newest first
+    runner_wait: RunnerWait | None = None  # job wait for a runner, next to G3
     rc: RcView | None = None  # the release candidates: the newest with its stages and G1, or what is missing for the first
     read_at: str = ""
     merged_7d: int = 0
@@ -97,15 +98,22 @@ class Metrics(Model):
             if g.key == "g3":
                 out.append(g.raw_line())
             out += [f"     {n}" for n in g.notes]
-            out += [f"     {'-' if s.minutes is None else f'{s.minutes:.1f}':>7} {'%' if g.key == 'g3' else 'min'}  {s.start[:16] or '-':<16} -> {s.end[:16] or '-':<16}  {s.id}"
-                    + (f"  ({s.note})" if s.note else "") if g.key != "g3" else
-                    f"     {'-' if s.value is None else f'{s.value:.0f}':>6} %    {s.start[:16] or '-':<16} -> {s.end[:16] or '-':<16}  {s.id}  ({s.note})" for s in g.samples]
+            for s in g.samples:
+                if g.key == "g3":
+                    out.append(f"     {'-' if s.value is None else f'{s.value:.0f}':>6} %    {s.start[:16] or '-':<16} -> {s.end[:16] or '-':<16}  {s.id}  ({s.note})")
+                    continue
+                out.append(f"     {'-' if s.minutes is None else f'{s.minutes:.1f}':>7} min  {s.start[:16] or '-':<16} -> {s.end[:16] or '-':<16}  {s.id}" + (f"  ({s.note})" if s.note else ""))
+                if g.key == "g1":
+                    took = goals.minutes_between(s.start, s.accepted)
+                    out.append(f"     {'-' if took is None else f'{took:.1f}':>7} min  {s.start[:16] or '-':<16} -> {s.accepted[:16] or '-':<16}  {s.id}  (upload accepted)")
             if g.key == "g3":
                 for u in g.window_24h:
                     pct = "-" if u.utilization is None else f"{u.utilization:.0f}"
                     raw = "-" if u.utilization_raw is None else f"{u.utilization_raw:.0f}"
                     out.append(f"     {u.host:<10} 24 h: {pct}% of {u.offered_minutes:.0f} VM-min offered (raw {raw}% of {u.raw_minutes:.0f} all slots; {u.up_minutes:.0f} up), "
                                f"idle {u.idle_core_minutes:.0f} core-min")
+        if self.runner_wait is not None:
+            out.append(self.runner_wait.line())
         out.append("METRICS")
         for m in self.metrics:
             out.append(f"{m.label}. {m.line()}")
@@ -211,7 +219,8 @@ def no_testflight(version: str) -> str:
 
 def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_repo: str, now: float, unknown: list[str] | None = None, *, gate: str,
           plugins_repo: str = "", runners: dict[str, Any] | None = None, cores: int = 4, store: dict[str, dict[str, dict[str, Any]]] | None = None,
-          pypi: Callable[[str, str], str] = goals.pypi_upload, testflight: Callable[[str], str] = no_testflight, rc: RcView | None = None) -> Metrics:
+          pypi: Callable[[str, str], str] = goals.pypi_upload, testflight: Callable[[str], str] = no_testflight, rc: RcView | None = None,
+          accepted: Callable[[str], str] | None = None, started: Callable[[str, str], str] | None = None) -> Metrics:
     """The five metrics. NODES: pull requests merged in the last 7 days (this module's search document); RELEASES: published
     releases of every repository (the core repository's are used); CORE_REPO, PLUGINS_REPO: OWNER/NAME; GATE: the name of the CI aggregate
     check; RUNNERS: the `sm status --runners` answer as data (None: unread); STORE: the kept goal samples (changed in place);
@@ -264,7 +273,8 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
            *([rc_metric(rc)] if rc is not None else [])]
     store = store if store is not None else {"g1": {}, "g2": {}}
     plugins = [n for n in nodes if plugins_repo and str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == plugins_repo.lower()]
-    header = [goals.g1(core, mine, store.setdefault("g1", {}), pypi, testflight, release_pr, LAST_RELEASES, now),
+    header = [goals.g1(core, cut, store.setdefault("g1", {}), pypi, testflight, release_pr, LAST_RELEASES, now, accepted, started, rc),
               goals.g2(plugins, store.setdefault("g2", {}), pypi, now),
               goals.g3(runners, now, cores, store.setdefault("g3", {}))]
-    return Metrics(goals=header, metrics=out, releases=found, read_at=activity.utc(now), merged_7d=len(merged), unknown=unknown or [], rc=rc)
+    return Metrics(goals=header, metrics=out, releases=found, read_at=activity.utc(now), merged_7d=len(merged), unknown=unknown or [], rc=rc,
+                   runner_wait=goals.runner_wait(runners, now))

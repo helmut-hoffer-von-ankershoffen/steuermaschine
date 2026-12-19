@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import re
+from collections.abc import Callable
 from typing import Any
 
 from steuermaschine.engine import Refuse, Wait
@@ -34,6 +35,18 @@ def released(rows: list[dict[str, Any]]) -> str:
     return ".".join(map(str, max(found))) if found else ""
 
 
+def release_history(repo: str, read: Callable[[list[str]], Any]) -> list[dict[str, Any]] | None:
+    """Keep the candidate tags and widen a full window until a final appears or the history runs out."""
+    limit = 10
+    while True:
+        rows = read(["release", "list", "-R", repo, "-L", str(limit), "--json", "tagName"])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return None
+        if len(rows) < limit or released(rows):
+            return rows
+        limit *= 4
+
+
 def allowed(latest: str, in_flight: str) -> list[str]:
     """The versions `sm release VERSION` takes: in flight, the latest, and the next patch and minor after the latest."""
     out = [v for v in (in_flight, latest) if v]
@@ -44,8 +57,8 @@ def allowed(latest: str, in_flight: str) -> list[str]:
 
 
 def next_rc(base: str, rows: list[dict[str, Any]]) -> int:
-    """N of the next release candidate of `base` X.Y.Z: one above its highest rc among the GitHub releases read (the
-    last 10), else 1. An rc tagged but never published is not counted: naming it again resumes it."""
+    """N of the next release candidate of `base` X.Y.Z: one above its highest rc among the GitHub releases read,
+    else 1. An rc tagged but never published is not counted: naming it again resumes it."""
     found = [int(m[4]) for r in rows if (m := RC.fullmatch(str(r.get("tagName", "")).removeprefix("v"))) and ".".join(m.groups()[:3]) == base]
     return max(found, default=0) + 1
 
@@ -92,8 +105,10 @@ def release_drive(**options: Any) -> ReleaseRun:
     version = str(options.get("version") or "")
     if not options.get("absorb"):  # --absorb names a finished release by its version: the runner checks it
         w = world()
+        journals = getattr(w, "journals", None)
+        requested = w.now() if journals is not None else 0.0
         try:
-            rows = w.gh_json(["release", "list", "-R", w.repo, "-L", "10", "--json", "tagName"]) or []
+            rows = release_history(w.repo, w.gh_json)
         except RuntimeError:
             rows = None
         from .release_read import release_status
@@ -104,6 +119,8 @@ def release_drive(**options: Any) -> ReleaseRun:
         except Refuse:
             in_flight = ""
         guard(version, rows, in_flight)
+        if journals is not None and RC.fullmatch(version):
+            journals.append("version", version, "requested", {"version": version}, requested)
     at_publish = IOS_AT_PUBLISH.set(True)  # the iOS build starts when the release is published, beside the tail
     try:
         done = release_resume(**options)
