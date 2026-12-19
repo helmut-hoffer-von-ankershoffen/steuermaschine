@@ -23,6 +23,7 @@ from ... import dropped_release
 from .. import updater_hold
 from ..mini_lib import host as mini_host
 from ..queue_lib import core_facts, hzlib
+from ..release_lib.versions import RC_SUFFIX
 from . import legacy
 from .decide import unknown
 
@@ -358,8 +359,9 @@ def probe_mini(w: World, live: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {"cli": None, "live": None, "live_ok": None}
     binary = str(setting(w, "mini_cli", "hz"))
     host = mini_host.host_of(w.settings)  # the live service on another Mac: the same read-only probes over ssh
-    found = re.findall(r"^\S+ (\d+\.\d+\.\d+)$", w.sh(mini_host.argv(host, [binary, "--version"]) if host else [binary, "--version"],
-                                                       timeout=20 if host else 10), re.MULTILINE)
+    argv = [binary, "--version"]
+    reply = w.sh(mini_host.argv(host, argv) if host else argv, timeout=20 if host else 10)
+    found = re.findall(rf"^\S+ (\d+\.\d+\.\d+{RC_SUFFIX})$", reply, re.MULTILINE)
     out["cli"] = found[0] if found else None
     out["held"] = updater_hold.held_version(w.settings, (lambda path: host_text(w, host, path)) if host else None)
     if out["held"]:

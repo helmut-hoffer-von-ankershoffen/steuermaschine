@@ -190,6 +190,10 @@ def test_probe_queue_train_release_holds(tmp_path, monkeypatch):
 def test_probe_mini(tmp_path):
     w = world(tmp_path, {"--version": res("hz 1.2.3\n")}, settings={"mini_cli": "myhz"})
     assert probes.probe_mini(w)["cli"] == "1.2.3"
+    w.commands.table["--version"] = res("hz 1.2.3rc10\n")
+    assert probes.probe_mini(w)["cli"] == "1.2.3rc10"
+    w.commands.table["--version"] = res("hz 1.2.3rc10extra\n")
+    assert probes.probe_mini(w)["cli"] is None
     w.commands.table["--version"] = res("nothing\n")
     assert probes.probe_mini(w)["cli"] is None
 
