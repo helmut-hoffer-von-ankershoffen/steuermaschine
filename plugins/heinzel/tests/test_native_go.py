@@ -345,8 +345,8 @@ def scripted(tmp_path) -> FakeCommands:
     c.on(["git", "-C", "/core", "rev-list"], Result(0, "3\n"))
     c.on(["gh", "run", "list"], Result(0, json.dumps([run_row(1)])))
     c.on(["gh", "pr", "list"], Result(0, "[]"))
-    c.on(["gh", "release", "list"], Result(0, json.dumps([{"tagName": "v0.9.39", "isLatest": True, "publishedAt": "x"}])))
     c.on(["gh", "api"], Result(0, json.dumps({"variables": [{"name": "FOCUSED_CI_PLANS", "value": "x" * 4915}]})))
+    c.on(["gh", "api", "repos/o/core/releases/latest"], Result(0, json.dumps({"tag_name": "v0.9.39", "published_at": "x"})))
     c.on(["ps"], Result(0, "  1 01:00 /sbin/launchd\n"))
     c.on(["hz", "--version"], Result(0, "hz 0.9.39\n"))
     return c
@@ -357,7 +357,7 @@ def runtime_for(tmp_path, commands):
     (state_dir / "focused-admission-receipts").mkdir(parents=True)
     (state_dir / "alarm.json").write_text(json.dumps({"stall:801": {"cls": "ALERT", "text": "STALL #801 BLOCKED; hz-queue why", "first": 5, "acked": False}}))
     stack = stack_of(plugin)
-    settings, _ = stack.validate({"heinzel": {"legacy_state_dir": str(state_dir), "core_repo_dir": "/core", "go_packet_globs": [str(tmp_path / "no/*.json")]}}, Path("."))
+    settings, _ = stack.validate({"heinzel": {"repo": "o/core", "legacy_state_dir": str(state_dir), "core_repo_dir": "/core", "go_packet_globs": [str(tmp_path / "no/*.json")]}}, Path("."))
     return Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"]), stack, settings, _providers=fake_providers(commands=commands))
 
 
