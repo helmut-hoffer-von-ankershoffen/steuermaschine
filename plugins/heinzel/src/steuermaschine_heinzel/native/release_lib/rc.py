@@ -1,0 +1,562 @@
+"""Release candidates (RCs) of Core: their names, the plan of `sm release rc`, and the RC view of `sm status --metrics`,
+`sm status` and `sm why X.Y.ZrcN`.
+
+An RC is `X.Y.ZrcN` (PEP 440): X.Y.Z is the next stable version, N counts up from the tags. Core cuts it on its
+PR-tested base (the newest merged main commit with a tested tree; Core's cut job decides it) and publishes it as a
+GitHub pre-release, never Latest. It counts as PUBLISHED, and the G1 clock stops, when all of these hold for its tag:
+the release is public, its wheel is attested, the signed and notarized Mac app is on it, PyPI has the wheel and the
+TestFlight build is available to the internal group. G1 needs a request on this Mac. Release creation alone cannot
+establish how long the driver took.
+
+Reads only (GitHub's REST API through `gh`, PyPI and the iOS receipt through the callers' functions), except
+`dispatch`, the one write of `sm release rc`. Nothing here sets a variable, a secret, a ruleset or an environment: the
+readiness checks name the owner setting that is missing and leave it to the owner.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from steuermaschine import statsreport, usagelog
+from steuermaschine.models import Model
+
+RC = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)rc([0-9]+)")
+FINAL = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
+VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?"
+"""A stable version or an RC: for the readers that take either (`sm why`)."""
+
+# The names the RC design chose for Core's side; the readiness checks read them on Core's main.
+CUT_WORKFLOW = "candidate.yml"
+CUT_FILES = (f".github/workflows/{CUT_WORKFLOW}", "scripts/release_cut.py")
+CHANNELS = "RELEASE_CHANNELS"
+CHANNEL = "edge"
+DEPLOY_KEY, DEPLOY_ENVIRONMENT = "RELEASE_DEPLOY_KEY", "release"
+# Only the Mac app is signed in Core's CI at the tag. A candidate's iOS build is the driver's `sm release ios` (its
+# follower, release_ci.follow_rc), so neither the app-store-connect environment nor HEINZEL_IOS_TESTFLIGHT is a
+# readiness check: that variable turns on Core's own final upload (release-tail.yml), a second uploader beside sm's.
+SIGNING_ENVIRONMENTS = ("macos-developer-id",)
+RELEASE_BRANCHES, TAGS = "refs/heads/release/*", "refs/tags/v*"
+PACKAGE = "heinzel"
+G1_TARGET, G1_STRETCH = 30.0, 20.0
+REQUEST_KIND, REQUEST_KEY = "release.rc", "requests"
+FOLLOW_KIND, FOLLOW_KEY = "release.follow", "core"  # the store record of what this Mac's follower proved live (`release_ci.follow`)
+REQUESTS_KEPT = 20
+REQUEST_WINDOW = 3 * 3600  # a request counts for an RC created at most this long after it
+
+OK, MISSING, UNKNOWN = "ok", "missing", "unknown"
+
+
+# ----------------------------------------------------------------------------- names
+def key(version: str) -> tuple[int, int, int, float]:
+    """Sort key of a stable version or an RC: an RC sorts below its final version."""
+    if found := RC.fullmatch(version):
+        return int(found[1]), int(found[2]), int(found[3]), float(found[4])
+    if found := FINAL.fullmatch(version):
+        return int(found[1]), int(found[2]), int(found[3]), float("inf")
+    raise ValueError(f"not a version: {version}")
+
+
+def is_rc(text: str) -> bool:
+    return RC.fullmatch(text) is not None
+
+
+def next_rc(tags: list[str]) -> str:
+    """The next RC from the tags: N+1 of the highest RC above the latest final version, else rc1 of the next patch."""
+    finals = [key(t)[:3] for t in tags if FINAL.fullmatch(t)]
+    latest = max(finals, default=(0, 0, 0))
+    rcs = sorted((key(t) for t in tags if RC.fullmatch(t) and key(t)[:3] > latest), reverse=True)
+    if rcs:
+        x, y, z, n = rcs[0]
+        return f"{x}.{y}.{z}rc{int(n) + 1}"
+    return f"{latest[0]}.{latest[1]}.{latest[2] + 1}rc1"
+
+
+# ----------------------------------------------------------------------------- readiness (reads only)
+class Check(Model):
+    name: str
+    state: str  # ok | missing | unknown
+    detail: str = ""
+    needs: str = ""  # what makes it ok: the Core pull request or the owner setting, in words
+
+    def line(self) -> str:
+        mark = {OK: "ok     ", MISSING: "MISSING", UNKNOWN: "UNKNOWN"}.get(self.state, self.state)
+        return f"{mark}  {self.name}: {self.detail}" + (f" -> {self.needs}" if self.needs and self.state != OK else "")
+
+
+def _api(gh: Any, path: str) -> tuple[Any, str, bool]:
+    """(data, why, absent): absent when GitHub answered 404."""
+    data, why = gh.try_json(["api", path])
+    return data, why, "404" in why or "Not Found" in why
+
+
+def _variable(gh: Any, repo: str, name: str) -> tuple[str | None, str]:
+    """(value, why): value None with why "" when the variable is not set."""
+    data, why, absent = _api(gh, f"repos/{repo}/actions/variables/{name}")
+    if absent:
+        return None, ""
+    if not isinstance(data, dict):
+        return None, why or "no answer"
+    return str(data.get("value") or ""), ""
+
+
+def _rulesets(gh: Any, repo: str) -> tuple[set[str], str]:
+    """The ref patterns (`refs/heads/...`, `refs/tags/...`) the active rulesets include, or ("", why)."""
+    listed, why = gh.try_json(["api", f"repos/{repo}/rulesets"])
+    if not isinstance(listed, list):
+        return set(), why or "no answer"
+    found: set[str] = set()
+    for row in listed:
+        if not isinstance(row, dict) or row.get("enforcement") != "active":
+            continue
+        one, why = gh.try_json(["api", f"repos/{repo}/rulesets/{row.get('id')}"])
+        if not isinstance(one, dict):
+            return set(), why or "no answer"
+        found |= {str(p) for p in ((one.get("conditions") or {}).get("ref_name") or {}).get("include") or []}
+    return found, ""
+
+
+def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
+    """Is Core ready to cut an RC on request? The Core side first, then the owner's settings. Also returns the cut
+    workflow's text ("" when it is not on main), for its dispatch inputs."""
+    checks: list[Check] = []
+    workflow = ""
+    for path in CUT_FILES:
+        data, why, absent = _api(gh, f"repos/{repo}/contents/{path}?ref=main")
+        if absent:
+            checks.append(Check(name=f"Core: {path} on main", state=MISSING, detail="not built yet",
+                                needs="Core PRs C1 (RC names in the release scripts) and C2 (the cut job that replaces edge.yml)"))
+        elif not isinstance(data, dict):
+            checks.append(Check(name=f"Core: {path} on main", state=UNKNOWN, detail=why or "no answer"))
+        else:
+            checks.append(Check(name=f"Core: {path} on main", state=OK, detail="present"))
+            if path.endswith(CUT_WORKFLOW):
+                try:
+                    workflow = base64.b64decode(str(data.get("content") or "")).decode("utf-8", "replace")
+                except ValueError:
+                    workflow = ""
+    value, why = _variable(gh, repo, CHANNELS)
+    channel_needs = f"owner setting, last: repository variable {CHANNELS}={CHANNEL} (only after the cut job replaced edge.yml)"
+    if why:
+        checks.append(Check(name=f"variable {CHANNELS}", state=UNKNOWN, detail=why, needs=channel_needs))
+    elif value is None or CHANNEL not in re.split(r"[,\s]+", value):
+        checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail="unset" if value is None else f"is {value!r}", needs=channel_needs))
+    else:
+        checks.append(Check(name=f"variable {CHANNELS}", state=OK, detail=value))
+    data, why, absent = _api(gh, f"repos/{repo}/environments/{DEPLOY_ENVIRONMENT}/secrets")
+    key_needs = f"owner setting O1: one write deploy key, its private half as secret {DEPLOY_KEY} in environment {DEPLOY_ENVIRONMENT} only"
+    names = {str(s.get("name")) for s in (data or {}).get("secrets") or [] if isinstance(s, dict)} if isinstance(data, dict) else set()
+    if isinstance(data, dict):
+        checks.append(Check(name=f"secret {DEPLOY_KEY}", state=OK if DEPLOY_KEY in names else MISSING,
+                            detail=f"in environment {DEPLOY_ENVIRONMENT}" if DEPLOY_KEY in names else f"not in environment {DEPLOY_ENVIRONMENT}", needs=key_needs))
+    else:
+        checks.append(Check(name=f"secret {DEPLOY_KEY}", state=MISSING if absent else UNKNOWN,
+                            detail=f"no environment {DEPLOY_ENVIRONMENT}" if absent else f"not readable with this token ({why})", needs=key_needs))
+    patterns, why = _rulesets(gh, repo)
+    for pattern, label in ((RELEASE_BRANCHES, "B1-B2"), (TAGS, "B3-B4")):
+        needs = f"owner settings {label}: the reviewed ruleset text for {pattern} (after Core PRs C1-C3)"
+        if why:
+            checks.append(Check(name=f"ruleset {pattern}", state=UNKNOWN, detail=why, needs=needs))
+        else:
+            checks.append(Check(name=f"ruleset {pattern}", state=OK if pattern in patterns else MISSING,
+                                detail="active" if pattern in patterns else "no active ruleset includes it", needs=needs))
+    for env in SIGNING_ENVIRONMENTS:
+        data, why, absent = _api(gh, f"repos/{repo}/environments/{env}/deployment-branch-policies")
+        needs = f"owner setting B5: tag v* on environment {env}"
+        rows = (data or {}).get("branch_policies") if isinstance(data, dict) else None
+        if isinstance(rows, list):
+            tagged = any(isinstance(r, dict) and r.get("type") == "tag" and r.get("name") == "v*" for r in rows)
+            checks.append(Check(name=f"environment {env} admits tag v*", state=OK if tagged else MISSING, detail="yes" if tagged else "main only", needs=needs))
+        else:
+            checks.append(Check(name=f"environment {env} admits tag v*", state=UNKNOWN, detail=why or "no answer", needs=needs))
+    return checks, workflow
+
+
+def blocking(checks: list[Check]) -> list[Check]:
+    """Everything that is not ok blocks a dispatch: a setting that cannot be read is not in place (fail closed)."""
+    return [c for c in checks if c.state != OK]
+
+
+def summary(checks: list[Check]) -> str:
+    """One sentence: what is missing first, Core before the owner, then what could not be read."""
+    missing = [c for c in checks if c.state == MISSING]
+    unread = [c for c in checks if c.state not in (OK, MISSING)]
+    if not missing and not unread:
+        return "nothing missing that sm can read"
+    core = [c for c in missing if c.name.startswith("Core: ")]
+    owner = [c for c in missing if not c.name.startswith("Core: ")]
+    parts = []
+    if core:
+        parts.append("Core's cut job is not built (PRs C1, C2: " + ", ".join(c.name.removeprefix("Core: ").removesuffix(" on main") for c in core) + ")")
+    if owner:
+        parts.append("owner settings missing: " + ", ".join(c.name for c in owner))
+    if unread:
+        parts.append("cannot read the setting " + ", ".join(f"{c.name} ({c.detail})" for c in unread))
+    return "; ".join(parts)
+
+
+# ----------------------------------------------------------------------------- the plan of `sm release rc`
+class RcPlan(Model):
+    commit: str = ""
+    requested: str = ""  # the COMMIT argument as given; "" = main's head
+    on_main: bool = False
+    version: str = ""  # the next RC by the tags
+    base_rule: str = ("Core's cut job takes the newest merged main commit at or before this commit whose tree passed CI "
+                      "(the PR's tested-tree receipt chain, else main's push run); it refuses while main is red there")
+    publishes: list[str] = ["GitHub pre-release (never Latest)", "wheel, attested", "Mac app, Developer ID signed and notarized",
+                            "PyPI pre-release (wheel)", "TestFlight, internal testers"]
+    checks: list[Check] = []
+    ready: bool = False
+    dispatched: bool = False
+    run_url: str = ""
+    exit: int = 0
+    lines: list[str] = []
+
+    def render(self) -> list[str]:
+        out = ["RC PLAN",
+               f"  commit     {self.commit or '?'}" + (" (main's head)" if not self.requested else f" (requested {self.requested})")
+               + ("" if self.on_main else "  NOT ON MAIN"),
+               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the RC)",
+               f"  base       {self.base_rule}",
+               f"  publishes  {'; '.join(self.publishes)}",
+               "READINESS (read only; no setting is changed here)",
+               *[f"  {c.line()}" for c in self.checks]]
+        return out + self.lines
+
+    @property
+    def exit_code(self) -> int:
+        return self.exit
+
+
+def resolve(gh: Any, repo: str, ref: str) -> tuple[str, bool, str]:
+    """(sha, on main, why): the commit REF names and whether main contains it."""
+    data, why = gh.try_json(["api", f"repos/{repo}/commits/{ref}"])
+    if not isinstance(data, dict) or not data.get("sha"):
+        return "", False, why or f"no commit {ref}"
+    sha = str(data["sha"])
+    compared, why = gh.try_json(["api", f"repos/{repo}/compare/{sha}...main"])
+    if not isinstance(compared, dict):
+        return sha, False, why or "compare gave no answer"
+    return sha, compared.get("status") in ("ahead", "identical"), ""
+
+
+def tags(gh: Any, repo: str) -> tuple[list[str], str]:
+    """Every tag `v*` of the repository (all pages)."""
+    done = gh.run(["api", "--paginate", f"repos/{repo}/git/matching-refs/tags/v", "--jq", ".[].ref"])
+    if done.rc:
+        return [], gh.why(done)
+    return [line.strip().removeprefix("refs/tags/") for line in done.out.splitlines() if line.strip()], ""
+
+
+def _children(lines: list[str], start: int, end: int) -> list[tuple[int, str]]:
+    """(index, key) of the direct children of the block lines[start:end]: the lines at its smallest indent."""
+    depth = min((_indent(lines[i]) for i in range(start, end)), default=0)
+    return [(i, lines[i].strip().split(":", 1)[0].strip("'\" ")) for i in range(start, end) if _indent(lines[i]) == depth]
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _block(lines: list[str], at: int) -> int:
+    """The end (exclusive) of the block under lines[at]: the next line indented no deeper than it."""
+    end = at + 1
+    while end < len(lines) and _indent(lines[end]) > _indent(lines[at]):
+        end += 1
+    return end
+
+
+def takes_commit(workflow: str) -> bool:
+    """The cut workflow declares a dispatch input `commit` (`on.workflow_dispatch.inputs.commit`). One pass over the
+    lines by indentation, linear in the size of the text; comments and blank lines are skipped."""
+    lines = [line.rstrip() for line in workflow.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    start, end = 0, len(lines)
+    for name in ("on", "workflow_dispatch", "inputs", "commit"):
+        found = next((i for i, key in _children(lines, start, end) if key == name), None)
+        if found is None:
+            return False
+        if name == "commit":
+            return True
+        start, end = found + 1, _block(lines, found)
+        if start >= end:
+            return False
+    return False  # pragma: no cover - the loop returns at `commit`
+
+
+# ----------------------------------------------------------------------------- the RC view
+class Stage(Model):
+    name: str
+    done: bool | None = None  # None: could not be read
+    at: str = ""  # UTC, when it happened
+    detail: str = ""
+
+    def line(self) -> str:
+        mark = {True: "done   ", False: "not yet", None: "unknown"}[self.done]
+        return f"{mark}  {self.name}" + (f"  {self.at[:16]}" if self.at else "") + (f"  ({self.detail})" if self.detail else "")
+
+
+class Rc(Model):
+    tag: str
+    version: str
+    url: str = ""
+    created_at: str = ""
+    published_at: str = ""
+    start: str = ""
+    start_kind: str = ""  # request | created
+    end: str = ""
+    minutes: float | None = None  # G1: start to the last stage; None while a stage is missing
+    published: bool = False  # every stage done
+    accepted: bool | None = None  # None when the marker cannot be read
+    rejected: bool = False  # distinguish a negative verdict from no marker yet
+    upload_accepted: str = ""  # when TestFlight accepted the upload ("" unknown); the stage after it, the build in the internal group, ends G1
+    met: bool | None = None
+    stretch_met: bool | None = None
+    stages: list[Stage] = []
+
+
+class Mac(Model):
+    host: str
+    version: str = ""
+    live: bool | None = None
+    channel: str = "unknown"
+    source: str = ""
+
+
+class RcView(Model):
+    newest: Rc | None = None
+    tried: str = ""  # the RC tag that was to be shown but could not be read ("" when none was)
+    absent: bool = False  # `tried` does not exist (404)
+    why: str = ""  # why `tried` could not be read
+    published_1h: int | None = None  # only available from a release list
+    published_7d: int = 0  # RC tags among the core releases of the last 7 days
+    checks: list[Check] = []  # only when no RC is published yet, or for `sm release rc`
+    macs: list[Mac] = []
+    target: float = G1_TARGET
+    stretch: float = G1_STRETCH
+    unknown: list[str] = []
+
+    def headline(self) -> str:
+        if self.newest is None and self.tried:
+            return f"{self.tried}: no such release" if self.absent else f"newest {self.tried} could not be read: {self.why}"
+        if self.newest is None:
+            return f"No release candidates published yet: {summary(self.checks) if self.checks else 'readiness not read'}"
+        rc = self.newest
+        took = "-" if rc.minutes is None else f"{rc.minutes:.1f} min"
+        state = "published" if rc.published else "not published yet: " + ", ".join(s.name for s in rc.stages if not s.done)
+        mark = "" if rc.met is None else ("  G1 MET" if rc.met else "  G1 NOT MET")
+        accepted = {True: "accepted", False: "not yet judged", None: "acceptance unread"}[rc.accepted]
+        if rc.rejected:
+            accepted = "NOT ACCEPTED"
+        return f"newest {rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
+
+    def render(self) -> list[str]:
+        out = [f"RELEASE CANDIDATES  {self.headline()}"]
+        if self.newest is not None:
+            out += [f"     {s.line()}" for s in self.newest.stages]
+            if self.newest.upload_accepted:
+                up = minutes_between(self.newest.start, self.newest.upload_accepted)
+                out.append(f"     TestFlight accepted the upload  {self.newest.upload_accepted[:16]}" + ("" if up is None else f"  ({up:.1f} min after the start)"))
+            out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}; "
+                       f"{self.published_7d} RCs published in 7 days")
+        if self.published_1h is not None:
+            out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
+        out += [f"     {c.line()}" for c in self.checks]
+        out += [f"     Mac {m.host}: {m.version or '?'}{' live' if m.live else ''}, channel {m.channel} ({m.source})" for m in self.macs]
+        return out + [f"UNKNOWN  {u}" for u in self.unknown]
+
+
+def this_mac(store: Any, host: str) -> list[Mac]:
+    """This Mac's Core version as its follower recorded it (read only); hz does not report its update channel to sm yet."""
+    state = store.load(FOLLOW_KIND, FOLLOW_KEY) or {}
+    if not state.get("version"):
+        return []
+    return [Mac(host=host or "this Mac", version=str(state["version"]), live=bool(state.get("live")),
+                source="this Mac's follower record; hz does not report its update channel to sm yet, the other Macs are not read")]
+
+
+def _asset(assets: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+    return next((a for a in assets if a.get("name") == name), None)
+
+
+def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
+           ios_build: Callable[[str], str] | None = None) -> list[Stage]:
+    """The five conditions of PUBLISHED for one RC release (the REST release object). IOS_BUILD: what TestFlight calls
+    the candidate's build (`0.9.99rc1 = TestFlight 0.9.99 (61)`), shown with the stage."""
+    assets = [a for a in release.get("assets") or [] if isinstance(a, dict)]
+    public = bool(release.get("published_at")) and not release.get("draft")
+    pre = bool(release.get("prerelease"))
+    out = [Stage(name="GitHub pre-release public", done=public and pre, at=str(release.get("published_at") or "") if public else "",
+                 detail="" if pre or not public else "published, but not marked a pre-release")]
+    wheel = _asset(assets, f"{PACKAGE}-{version}-py3-none-any.whl")
+    digest = str((wheel or {}).get("digest") or "")
+    if wheel is None or not digest.startswith("sha256:"):
+        out.append(Stage(name="wheel attested", done=False, detail="no wheel with a digest on the release"))
+    else:
+        found, why, absent = _api(gh, f"repos/{repo}/attestations/{digest}")
+        attested = bool(found.get("attestations")) if isinstance(found, dict) else False if absent else None
+        out.append(Stage(name="wheel attested", done=attested, at=str(wheel.get("updated_at") or "") if attested else "",
+                         detail="" if attested else "no attestation" if attested is False else why))
+    app = _asset(assets, f"{PACKAGE}-desktop-swift-{version}-darwin-arm64.tar.gz")
+    out.append(Stage(name="Mac app signed and notarized", done=app is not None, at=str((app or {}).get("updated_at") or ""),
+                     detail="Publish uploads only the signed, notarized build" if app else "no desktop app on the release"))
+    at = pypi(PACKAGE, version)
+    out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
+    at = testflight(version)
+    name = ios_build(version) if ios_build else ""
+    out.append(Stage(name="TestFlight build in internal group", done=bool(at), at=at,
+                     detail=name if at else f"{name}, not yet in the internal group" if name else "no iOS receipt says TestFlight has it"))
+    return out
+
+
+def request_history(w: Any, store: Any, tags: list[str], unknown: list[str]) -> list[dict[str, Any]]:
+    """An unreadable request log affects G1 only. Preserve the release list and unrelated metrics."""
+    try:
+        data = store.load(REQUEST_KIND, REQUEST_KEY) or {}
+        requests = [r for r in data.get("requests") or [] if r.get("version")]
+        pending = data.get("pending")
+        if pending and pending.get("version") in {tag.removeprefix("v") for tag in tags}:
+            # The RC view only computes G1 after reading the published tag.
+            requests.append(pending)
+        return requests + driver_requests(w, tags)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        unknown.append(f"release candidates: request history unreadable ({type(error).__name__})")
+        return []
+
+
+def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
+    """One start per version, before guard reads and CI. A resume must never move that start.
+
+    Old drivers only journaled the initial empty version receipt. Recover the invocation enclosing that
+    receipt when unambiguous. After log rotation the receipt is the earliest remaining driver evidence.
+    """
+    journals = getattr(w, "journals", None)
+    if journals is None:
+        return []
+    calls = None
+    rows = []
+    for tag in tags:
+        if not is_rc(tag):
+            continue
+        version = tag.removeprefix("v")
+        events = journals.events("version", version)
+        first = next((e for e in events if e.get("event") in ("requested", "receipt") and e.get("data") == {"version": version}), None)
+        if not first or not isinstance(first.get("at"), (float, int)):
+            continue
+        start = first["at"]
+        estimated = first["event"] == "receipt"
+        if estimated:
+            if calls is None:
+                calls = statsreport.read_lines(Path(w.state_dir) / usagelog.FILE)
+            matches = [at for row in calls if row.get("command") == "release drive"
+                       and (at := _epoch(row.get("started_at"))) is not None
+                       and isinstance(row.get("duration_ms"), (float, int)) and at <= start <= at + row["duration_ms"] / 1000 + 1]
+            if len(matches) == 1:
+                start = matches[0]
+                estimated = False
+        rows.append({"version": version, "estimated": estimated, "at": datetime.fromtimestamp(start, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    return rows
+
+
+def publication_requests(requests: list[dict[str, Any]], tag: str, published: str, sample: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """A republished tag starts a new interval. Keep the lower bound even when the journal is unavailable."""
+    version = tag.removeprefix("v")
+    previous = str(sample.get("published") or "")
+    after = str(sample.get("request_after") or "")
+    if previous != published and (old := _epoch(previous)) is not None and (not after or old > (_epoch(after) or 0)):
+        after = previous
+    rows = [r for r in requests if not r.get("version") or r["version"] == version]
+    # Only request_start is a verified driver time. Older start fields included guesses from release or PR creation.
+    if published and previous == published and sample.get("request_start"):
+        rows.append({"version": version, "at": sample["request_start"]})
+    if (cutoff := _epoch(after)) is not None:
+        rows = [r for r in rows if (at := _epoch(r.get("at"))) is not None and at > cutoff]
+    return rows, after
+
+
+def requested_at(requests: list[dict[str, Any]], created: float | None, tag: str = "") -> str:
+    """Version-bound driver requests take precedence. Only legacy unversioned cut requests use the time window."""
+    if created is None:
+        return ""
+    bound = [(at, str(r["at"])) for r in requests if r.get("version") == tag.removeprefix("v")
+             and (at := _epoch(r.get("at"))) is not None and at <= created]
+    if bound:
+        return min(bound)[1]
+    times = [(at, str(r["at"])) for r in requests if not r.get("version") and (at := _epoch(r.get("at"))) is not None
+             and created - REQUEST_WINDOW <= at <= created]
+    return max(times)[1] if times else ""
+
+
+def _epoch(text: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp() if text else None
+    except ValueError:
+        return None
+
+
+def _verdict(gh: Any, repo: str, tag: str) -> bool | None:
+    """A rejected release carries the same asset name as an accepted one."""
+    done = gh.run(["release", "download", tag, "-R", repo, "-p", "acceptance.json", "-O", "-"], retry=False)
+    if done.rc:
+        return None
+    try:
+        marker = json.loads(done.out)
+    except ValueError:
+        return None
+    if not isinstance(marker, dict) or marker.get("project") != "heinzel" or marker.get("version") != tag.removeprefix("v"):
+        return None
+    value = marker.get("accepted")
+    return value if isinstance(value, bool) else None
+
+
+def minutes_between(start: str, end: str) -> float | None:
+    a, b = _epoch(start), _epoch(end)
+    return None if a is None or b is None or b < a else round((b - a) / 60, 1)
+
+
+def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]],
+        ios_build: Callable[[str], str] | None = None, upload: Callable[[str], str] | None = None,
+        sample: dict[str, Any] | None = None) -> tuple[Rc | None, str]:
+    """The RC of TAG with its stages and G1, or (None, why); why says `not found` when GitHub answered 404."""
+    release, why, absent = _api(gh, f"repos/{repo}/releases/tags/{tag}")
+    if not isinstance(release, dict):
+        return None, "not found" if absent else (why or "no answer")
+    version = tag.removeprefix("v")
+    found = stages(gh, repo, release, version, pypi, testflight, ios_build)
+    created = str(release.get("created_at") or "")
+    # The release list may lag the live tag, and sm why reads the saved samples directly.
+    published = str(release.get("published_at") or "")
+    current, _ = publication_requests(requests, tag, published, sample or {})
+    asked = requested_at(current, _epoch(published or created), tag)
+    start = asked or created
+    done = all(s.done for s in found)
+    end = max((s.at for s in found if s.at), key=lambda t: _epoch(t) or 0.0, default="")
+    a, b = _epoch(start), _epoch(end)
+    minutes = (b - a) / 60 if asked and done and a is not None and b is not None and b >= a else None
+    marked = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
+    accepted = _verdict(gh, repo, tag) if marked else False
+    return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=published,
+              upload_accepted=upload(version) if upload else "",
+              start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
+              accepted=accepted, rejected=marked and accepted is False, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,
+              stages=found), ""
+
+
+def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
+         requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None,
+         upload: Callable[[str], str] | None = None) -> RcView:
+    """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
+    rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: _epoch(tp[1]) or 0.0, reverse=True)
+    hour = len({t for t, p in rcs if (at := _epoch(p)) is not None and now - 3600 < at <= now})
+    week = sum(1 for _, p in rcs if (at := _epoch(p)) is not None and at >= now - 7 * 86400)
+    if not rcs:
+        checks, _ = readiness(gh, repo)
+        return RcView(checks=checks, macs=macs)
+    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build, upload, sample={"published": rcs[0][1]})
+    if newest is None:  # it is in the release list, so it is published: never "none published yet"
+        return RcView(tried=rcs[0][0], why=why, published_7d=week, published_1h=hour, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
+    return RcView(newest=newest, published_7d=week, published_1h=hour, macs=macs)

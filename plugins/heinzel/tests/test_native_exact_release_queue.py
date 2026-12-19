@@ -272,7 +272,7 @@ def test_resume_adopts_only_the_current_open_release_without_legacy_merge(monkey
     monkeypatch.setattr(runner, "merge_release_pr", lambda *_: pytest.fail("must never use legacy merge"))
     monkeypatch.setattr(runner, "open_release_pr", lambda *_: pytest.fail("must adopt the already-open PR"))
 
-    def step(name, done, action, timeout):
+    def step(name, done, action, timeout, check=None):
         sequence.append(name)
         assert done()
 

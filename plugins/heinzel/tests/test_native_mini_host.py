@@ -5,7 +5,7 @@ the updater's state file) run there read-only. No process starts, no network: ss
 import json
 from types import SimpleNamespace
 
-from test_native_mini import Mini, update_run
+from test_native_mini import Mini, not_in_an_ssh_login, update_run  # noqa: F401 (the autouse fixture)
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
@@ -15,7 +15,7 @@ from steuermaschine_heinzel.native.mini_lib import host
 from steuermaschine_heinzel.native.sweep_lib import evidence
 
 HOST = "live.example"
-LIVE = ["latest=0.9.39 cli=0.9.39", "web=0.9.39 web_ok=True daemon=0.9.39 daemon_ok=True acceptance_run=43158281029",
+LIVE = ["latest=0.9.39 (local receipts; GitHub Latest unavailable) cli=0.9.39", "web=0.9.39 web_ok=True daemon=0.9.39 daemon_ok=True acceptance_run=43158281029",
         "local=200 tail=200 doctor=healthy", "plugins: google=0.9.1/pypi", "LIVE-OK 0.9.39"]
 
 

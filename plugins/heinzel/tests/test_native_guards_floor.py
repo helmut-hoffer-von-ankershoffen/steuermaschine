@@ -253,7 +253,8 @@ def test_the_floor_is_standard_library_only_and_names_no_old_tool_in_its_texts()
 
 STEPS = ["sm head apply prepare.out", "sm --format json head prepare wt", "/Users/x/.local/bin/sm release admit 0.9.41",
          "cd /w && sm head validate . --lanes web-1", "steuermaschine release resume 0.9.41", "sm gate run -- sm head admit x", "sm release cut 0.9.42 --live",
-         "sm ship ~/Code/wt --live --wait 30", "sm --format json ship wt", "cd /w && sm gate run -- sm ship wt"]
+         "sm ship ~/Code/wt --live --wait 30", "sm --format json ship wt", "cd /w && sm gate run -- sm ship wt",
+         "sm release drive 0.9.92 --live", "sm release 0.9.92 --live", "sm release run 0.9.92"]
 
 
 @pytest.mark.parametrize("command", STEPS)
@@ -280,7 +281,7 @@ def test_the_floor_and_bin_promote_name_the_same_write_steps(tmp_path):
     assert in_bash == guard_floor.WRITE_STEPS
 
 
-@pytest.mark.parametrize("command", ["sm head size wt", "sm head ship 801", "sm shipping", "sm release status", "sm head pr abc t --live", "cat sm head apply", "sm go"])
+@pytest.mark.parametrize("command", ["sm head size wt", "sm head ship 801", "sm shipping", "sm release status", "sm release plugin chat", "sm head pr abc t --live", "cat sm head apply", "sm go"])
 def test_reads_and_other_commands_run_during_a_switch(command):
     pending = Path.home() / ".cache" / "sm-promote-switch-pending"
     pending.parent.mkdir(parents=True, exist_ok=True)

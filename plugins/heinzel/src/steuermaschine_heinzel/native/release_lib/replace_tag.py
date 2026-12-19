@@ -4,7 +4,9 @@ The owner's standing authorization of 28 November 2026 (hz-release, "Failed publ
 exactly this, in this order; every step is checked first, so the same command continues where it stopped:
 
 1. record    the original producer is terminal and no other release writer is active; no release surface has the
-             version (GitHub release or draft, PyPI, the Standard app, an acceptance marker or tail, an iOS build);
+             version (GitHub release or draft, PyPI, the Standard app, an acceptance marker or tail, an iOS build; a
+             build that the step started at this tag uploaded and never confirmed is none: it is recorded under
+             `original.ios_unconfirmed` and its receipt marked NOT-CLEAN, superseded, never deleted);
              the annotated tag object, its peeled commit, the failed run, the original PR and the reason are written
              to the receipt under `tag_replacement` and never changed afterwards.
 2. candidate the merge freeze, the main gate (the train path with --candidate-gate), a notes-only release commit on
@@ -126,8 +128,9 @@ def read_tag(r: Any, tag: str) -> tuple[str, str, str]:
     return obj, kind, str(peeled["sha"])
 
 
-def published_on(r: Any, version: str, data: dict[str, Any]) -> list[str]:
-    """Every release surface that already has the version; fails closed on an unreadable one."""
+def published_on(r: Any, version: str, data: dict[str, Any], commit: str = "") -> list[str]:
+    """Every release surface that already has the version; fails closed on an unreadable one. An iOS build that a step
+    started at the tag COMMIT uploaded and never confirmed (the publish never came) is none: see `ios.unconfirmed_build`."""
     tag, found = f"v{version}", []
     releases = r.hzlib.ghj("api", f"repos/{r.CORE}/releases?per_page=100", default=None)
     if not isinstance(releases, list):
@@ -152,7 +155,8 @@ def published_on(r: Any, version: str, data: dict[str, Any]) -> list[str]:
     if r.hosted_tail_run(version) is not None:
         found.append("a hosted release tail run")
     root = statedir.root()
-    if ios.read_receipt(root, version) is not None or ios.submission_path(root, version).exists():
+    if (ios.read_receipt(root, version) is not None or ios.submission_path(root, version).exists()) and not (
+            commit and ios.unconfirmed_build(root, version, commit)):
         found.append("an iOS build")
     return found
 
@@ -178,7 +182,7 @@ def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> 
         raise r.Stop(f"replace-tag refused: {tag} does not exist; an untagged candidate is recut (--recut) or withdrawn (--withdraw)")
     if kind != "tag":
         raise r.Stop(f"replace-tag refused: {tag} is a lightweight tag; only an annotated release tag is replaced")
-    if surfaces := published_on(r, version, data):
+    if surfaces := published_on(r, version, data, commit):
         raise r.Stop(f"replace-tag refused: {tag} is already on {', '.join(surfaces)}; {NEW_VERSION}")
     number = r.recorded_release_pr(data)
     if number is None:
@@ -191,7 +195,15 @@ def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> 
     original = {"tag": tag, "tag_object": obj, "commit": commit, "failed_run": int(failed["id"]),
                 "failed_run_url": str(failed.get("html_url") or ""), "pr": number,
                 "release_pr_opened": data.get("release_pr_opened"), "candidate_ci": data.get("candidate_ci")}
+    root = statedir.root()
+    if unconfirmed := ios.unconfirmed_build(root, version, commit):
+        original["ios_unconfirmed"] = unconfirmed  # the build of the old tag that never saw its release published
     record = {"schema": 1, "reason": reason, "recorded_at": r.now_iso(), "original": original}
+    if unconfirmed:  # marked before the record: a rerun after a failed marking finds the receipt unmarked and marks it then
+        what = f"build {unconfirmed['build']}" if unconfirmed["build"] else "the step (it stopped before any upload; no build exists)"
+        ios.mark_superseded(root, version, f"superseded by --replace-tag of {tag}: {what} of the old tag commit {commit[:12]} was never confirmed"
+                                           + (f" ({ios.UNPUBLISHED})" if unconfirmed["build"] else ""))
+        r.hzlib.say(f"ok   iOS receipt of the old tag marked NOT-CLEAN, superseded ({what}); its receipt and any submission kept")
     r.remember(**{FIELD: record})
     r.hzlib.say(f"ok   recorded the original tag object {obj}, commit {commit}, failed run {failed['id']} and the reason")
     return record

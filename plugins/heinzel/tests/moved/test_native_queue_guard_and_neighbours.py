@@ -160,7 +160,7 @@ def test_checked_head_alone_does_not_accept_flags_and_does_accept_a_clean_diff(q
     monkeypatch.setattr(queue, "guard_findings", lambda repo, number: ([], "PASS"))
     assert queue.main(["add", "--expected-head", "a" * 40, "393"]) == 0
     item, = queue.load()["items"]
-    assert item["guarded_head"] == item["expected_head"] == "a" * 40
+    assert item["guarded_head"] == "a" * 40 and "expected_head" not in item  # clean and plain: the guarded head is the pin
     assert not item["reviewed_head"] and queue.notes == []
 
 

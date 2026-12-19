@@ -184,7 +184,7 @@ def release_freeze_scope(root: Path, receipt: Path) -> FreezeScope:
         token, version = data.get("freeze_token"), data.get("version")
         owns = "freeze_token" in data
         if owns and (not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token)
-                     or not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)):
+                     or not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?", version)):
             return "uncertain"
         needs_hold = owns or data.get("merge_route") == "reviewed-release-queue"
         allowed_absence = not needs_hold or (owns and intentional_hold_absence(data, token, version))

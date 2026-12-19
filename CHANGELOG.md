@@ -7,7 +7,96 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ## v0.0.2 (unreleased)
 
+### Added
+
+- `sm status --runners`: each host's history point carries the host's CPU busy % (`cpu_busy`, `cpu_from`) and the
+  shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
+  pressure shares), and the text prints it under each host. Samples without CPU idle fall back to load per core.
+
 ### Fixed
+
+- A release push waiting for an idle machine (`sm gate run --exclusive`) no longer gives up while gated runs drain:
+  its 1800 s limit counts only time no gated run holds a slot (4 h in all at most). `sm ci backfill` holds and cancels
+  its runs while such a push waits for this host or holds it: backfill VMs kept the load above the start bar.
+
+- The TestFlight step reads App Store Connect from the end of the upload on, not from the publish: while it waits for
+  the published release it reads processing, group and beta state every 15 s (read only; the group is asked after the
+  publish), so `valid` is Apple's time. Every read is in the running receipt (`polls`: state, group, beta, the group
+  request's answer, errors; repeated reads counted with `reads` and `last`, each entry names its `run`), and a retry
+  keeps the runs before it and their `listed` and `valid` stamps. The running receipt carries a `heartbeat` (every
+  30 s, from its own thread): a step without one for 2 min is dead for the follower, which tries again, and for the
+  alarm. A 429 or 5xx `Retry-After` (ASCII delay seconds up to 6 digits or an HTTP date; anything else is ignored) is
+  honoured within the bound, also by the back-off of the reads before the publish. Tests for the 300 s back-off cap, the reset after a
+  good read and the 10-min bound of What to Test (bead gxtue).
+- An operator guard authorization (`sm queue add N --expected-head SHA --authorize-guard R`) is bound to the PR's own
+  change, not its head: it records the digest of the PR's diff against its merge base with main, read by Git
+  (`git diff --no-renames --full-index --binary`, mode lines included; only hunk line numbers and index blob names are
+  normalized). When main moves, the queue updates the PR itself (`sm pr update`), which carries the authorization to
+  its merge only while that digest and the diff guard's findings are unchanged; a new commit, a mode change, a rename,
+  a binary change or a conflict resolution that changes the PR's lines drops it (bead u4fit). Authorizations recorded
+  before have no digest: the queue does not update them, and `sm pr update` drops them instead of carrying them.
+- The TestFlight confirmation reads App Store Connect every 15 s (was 30), asks the internal group for the build at
+  the first VALID read (no 120 s grace) and logs each change of state, group and internal beta state with its time in
+  the receipt (`polls`), so a slow leg of G1 names its cause (bead gxtue). App Store Connect not answering (429, 5xx,
+  timeout) is waited out with a back-off within the bound instead of ending the step NOT-CLEAN; `ios_wait_minutes`
+  is 120 (was 30: Apple took 70 min for 0.9.99rc1), and the stuck alarm and the follower's "running elsewhere" follow it.
+- A release candidate X.Y.ZrcN gets its iOS build (bead muuat): the driver's follower (`sm daemon train`) starts the
+  TestFlight step of the newest candidate at its tag and confirms it once the pre-release is published (3 attempts);
+  `sm release VERSION` no longer skips a candidate. TestFlight gets X.Y.Z with the next build number (a later final
+  gets a higher one), internal group only. The receipt records `marketing`; `sm release ios`, `sm why` and the RC
+  view of `sm status --metrics` show `X.Y.ZrcN = TestFlight X.Y.Z (N)`; the archive carries `HEINZEL_RELEASE_VERSION`
+  so the app shows the full version (Core: Info.plist `HeinzelReleaseVersion`).
+  `sm release rc` no longer requires `HEINZEL_IOS_TESTFLIGHT` or the app-store-connect environment (that variable
+  would turn on Core's own final upload beside sm's). A step running elsewhere or a wait for the publish uses no
+  attempt; the candidate's step runs only on the driver (`ios=drives`), an error in it keeps the Latest's result.
+- The queue updates a queued sm, plugins or other non-Core PR whose checks are green and that is only BEHIND main
+  (`sm pr update N --repo WORD`, queued again at the new head with its flags) instead of holding it as "checks not
+  settled": once per PR per main tip, at most 2 updates in flight, never on a red PR; a failed update takes the row
+  out as needs work naming the conflict; a head-bound guard authorization is not updated and its line names the
+  command. `sm why sm N` finds the queue entry `sm #N` (it said "not queued").
+- The queue state keeps `main_rerun_green` through `load()`: a main run green on a later attempt is recorded once, not
+  on every tick and every `sm why` (state file rewritten, a queue.log line, the loop woken).
+- `sm status --activity` says whether the bead tracker was read (`beads.read`; false means the zeros are no count),
+  names it (`beads.tracker`), splits the bugs not closed by status (`beads.bugs_by_status`: open, in progress, blocked)
+  and counts the bugs opened and closed per day in `beads.bug_history`. The bead part is versioned
+  (`beads.contract` 2, docs/status-activity.md).
+- An unread tracker (or one that answers no bead at all) sends no bug counts, so an older reader shows none instead of
+  zeros; a cached answer of an older sm is read again; the tracker's bead list is parsed from stdout alone, so a
+  warning bd prints on stderr no longer makes the list unreadable.
+- The merge queue judges main's push run by its latest attempt (owner rule 12-02): a push run green only on a rerun is
+  green and arms the queue, instead of red until a first-attempt green run. The failed jobs of its earlier attempts stay
+  visible as evidence (`sm queue why`: "on attempt 2 (rule 12-02 ...): run N attempt 1 failed JOB"; once in the queue log
+  and the queue state `main_rerun_green`). Still red or no evidence: a failed, running or cancelled latest attempt
+  (red after a timeout), a dispatched run's rerun off the merge tier, any scheduled rerun, a macOS-lane run alone.
+- The iOS step of `sm release VERSION` / `sm release resume VERSION --live` starts when the release tag exists on its
+  merge commit, not at the publish (about 9 minutes earlier): it archives and uploads the tag's commit while the Mac
+  release is signed, then waits; processing, the internal group and What to Test are confirmed only once the signed
+  release is published and origin's tag still peels to the archived commit. A release this call does not publish, or a
+  tag moved or deleted meanwhile, leaves the build NOT-CLEAN (a later `sm release ios` resumes or supersedes it as
+  before). The step marks no release. The internal group takes builds by itself (only the owner's devices; owner
+  decision 2026-12-15): until the publish confirms it, the receipt, `sm release status` and `sm why` say "build N of an
+  unpublished tag, internal group only". While waiting the step reads App Store Connect only (the listing time and
+  the ASC ID). `--replace-tag` treats such an unconfirmed build of the old tag as no release surface: it records it
+  under `tag_replacement.original.ios_unconfirmed` and marks the receipt NOT-CLEAN, superseded (the receipt is kept
+  under `ios/history/`, the submission ledger untouched). New setting `ios_publish_wait_minutes` (45, from the tag);
+  the stuck alarm counts each part (build, wait, confirm) on its own. A failing TestFlight hook never stops a release.
+- The iOS receipt records `phases` (lock, checkout, archive, upload, wait for publish, ASC listing, processing VALID,
+  internal group, What to Test) and `sm why VERSION` shows one `ios` row per phase under the iOS row.
+- `sm release VERSION` and `sm release resume VERSION --live` start the iOS step (`sm release ios`, internal TestFlight
+  group only) when the signed GitHub release is published, beside PyPI, compose and acceptance, instead of after
+  ACCEPTED and the Mini update. Neither waits for the other: a NOT-CLEAN build stays an alarm and never holds the
+  verdict or the Mini update. Nothing wider than the internal group is done by this step.
+- The iOS receipt's `at` is the end of the step (new fields `ended` and `delivered`: when testers got the build), not
+  its start, and G1 of `sm status --metrics` stops its clock there. A later verify-only run keeps `delivered`; receipts
+  written before this change are read as before.
+- The merge queue judges Core's main by main's current tip: green only when every required cell, Linux and the macOS
+  lane, has a completed green run there (a docs-only tip is judged by its parent). A failure on an older commit no
+  longer pins the queue, a run that skipped every cell is no evidence, and no evidence on the tip counts as red.
+- A queued PR that diverged from main stays queued with its flags: the queue runs `sm pr update N` for it, one update
+  at a time, only on a green tip with no Core PR armed, once per head and at most twice an hour; a failed update raises
+  an ALERT instead of a retry. Before, the PR fell out of the queue and waited for someone to queue it again.
+- A green queued PR that the queue does not arm raises an ALERT after 10 minutes (was 15), with the reason and the
+  command that clears it.
 
 - The release follower (`sm daemon train`) records LIVE-OK and closes the release window when its own proof succeeds,
   as `sm mini update` does. Before, the "Mini follow" stage of `sm why VERSION` ran until someone typed that command.
@@ -76,6 +165,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The batch queue, off by default: with `queue_batch_max` 2 to 5 the queue merges up to that many ready, plain Core PRs
+  onto main in one `batch/*` PR and one CI run. A red batch of three or more is split in two halves once; a member that
+  conflicts with main goes alone. PRs with a guard authorization, expected head, review pin, override, main lane, a
+  protected path or a release branch never join. Each member's bead is stamped `merged_in: PR #N via #B`, and the
+  release notes get one entry per member. `sm queue batch` shows what it would combine now and starts nothing. `sm queue add` keeps the `--expected-head`
+  pin on a row only where a guard authorization, an override or diff guard findings are bound to that head.
 - Bare `sm` lists the commands, grouped, with this Mac's role on top (`THIS MAC  air: runner-ci; driver is mini`, from the new
   hook `sm_banner`); `sm --command-tree` is `sm self tree --json`. The dashboard that bare `sm` printed is `sm next` (`sm go` still
   works). On a Mac that is not the driver `sm next` never names a writing command: it says the driver handles it.

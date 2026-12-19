@@ -623,6 +623,71 @@ def test_new_runs_cannot_starve_an_exclusive_run_that_waits_for_the_running_work
     assert not list(rl.p.draining.iterdir()) and not list(rl.p.load_waiting.iterdir())
 
 
+def test_a_default_exclusive_wait_does_not_give_up_while_gated_runs_drain(tmp_path):
+    """heinzel-management-l0mt7: a release waits as long as real work holds the machine; nothing new starts beside it."""
+    from steuermaschine.runlock import EXCLUSIVE_DEFAULT_WAIT_SECONDS
+
+    running = tmp_path.joinpath("runlock.fast.0.lock").open("a+")
+    fcntl.flock(running, fcntl.LOCK_EX)
+    started = []
+
+    class Clock(FakeClock):
+        def sleep(self, seconds):
+            super().sleep(seconds)
+            if self.t - 1000 > EXCLUSIVE_DEFAULT_WAIT_SECONDS + 600:  # the running work ends well after the plain limit
+                running.close()
+            elif len(started) < 3:
+                other, _ = alive_lock(tmp_path, FakeClock())
+                started.append(other.run(Request(argv=["pytest", "tests/a.py"], max_wait_seconds=1)).status)
+
+    clock = Clock()
+    clock.t = 1000.0
+    rl, _ = alive_lock(tmp_path, clock)
+    out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True))
+    assert (out.status, out.lane) == ("ran", "heavy") and clock.t - 1000 > EXCLUSIVE_DEFAULT_WAIT_SECONDS
+    assert started == ["gave_up"] * 3  # ordinary checks never started while the release waited
+
+
+def test_a_default_exclusive_wait_still_gives_up_on_the_load_alone_and_at_the_ceiling(tmp_path):
+    from steuermaschine.runlock import EXCLUSIVE_CEILING_SECONDS, EXCLUSIVE_DEFAULT_WAIT_SECONDS
+
+    rl, _ = alive_lock(tmp_path, load=15.0, start_load=10.0)
+    out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True))
+    assert out.exit_code == 75 and f"gave up after {EXCLUSIVE_DEFAULT_WAIT_SECONDS}s" in out.reason and "drained" not in out.reason
+    with tmp_path.joinpath("runlock.fast.0.lock").open("a+") as stuck:  # a gated run that never ends
+        fcntl.flock(stuck, fcntl.LOCK_EX)
+        rl, _ = alive_lock(tmp_path)
+        out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True))
+        assert out.exit_code == 75 and f"gave up after {EXCLUSIVE_CEILING_SECONDS}s" in out.reason and "while gated runs drained" in out.reason
+        explicit, _ = alive_lock(tmp_path)  # an explicit --max-wait stays exact
+        assert "gave up after 60s (max wait 60s)" in explicit.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=60)).reason
+
+
+def test_the_exclusive_claim_tells_work_outside_the_lock_to_yield(tmp_path):
+    seen = []
+
+    class Clock(FakeClock):
+        def sleep(self, seconds):
+            super().sleep(seconds)
+            seen.append(alive_lock(tmp_path, FakeClock())[0].exclusive_claim())
+
+    with tmp_path.joinpath("runlock.fast.0.lock").open("a+") as running:
+        fcntl.flock(running, fcntl.LOCK_EX)
+        rl, _ = alive_lock(tmp_path, Clock())
+        assert rl.exclusive_claim() == ""
+        rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6))
+    assert seen[0] == "an exclusive run (a release or critical-path push) waits for the running work to end"
+
+    class Probe(Commands):
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            seen.append(alive_lock(tmp_path)[0].exclusive_claim())
+            return 0
+
+    rl, _ = lock(tmp_path, commands=Probe())
+    assert rl.run(Request(argv=["git", "push"], exclusive=True)).status == "ran"
+    assert seen[-1] == "an exclusive run (a release or critical-path push) holds the machine" and rl.exclusive_claim() == ""
+
+
 def test_a_fast_run_with_a_priority_goes_ahead_of_those_without(tmp_path):
     rl, _ = alive_lock(tmp_path)
     rl.p.fast_waiting.mkdir(parents=True, exist_ok=True)

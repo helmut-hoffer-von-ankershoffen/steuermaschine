@@ -25,7 +25,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 
 from ..coord_lib.base import child_env, setting, tracker_dir
-from . import schema
+from . import schema, sync
 
 
 class TaskDone(Model):
@@ -142,12 +142,20 @@ class Tracker:
 
     def run(self, *args: str) -> str:
         """The tracker's output (stdout and stderr). A non-zero exit refuses with the tracker's message."""
+        return self._run(args, stdout_only=False)
+
+    def stdout(self, *args: str) -> str:
+        """The tracker's stdout alone, for answers that are parsed: a warning on stderr never breaks the JSON."""
+        return self._run(args, stdout_only=True)
+
+    def _run(self, args: tuple[str, ...], stdout_only: bool) -> str:
+        sync.before_bd()  # inside `sm work`: the command's pull (and, for a write, the lock and the push at its end)
         done = self.commands.run(list(args), cwd=self.root, env=self.env, timeout=60)
         text = str(done.out + done.err).strip()
         if done.rc != 0:
             said = " / ".join(text.splitlines()[-3:]) or "no output"
             raise Refuse(f"the tracker refused ({' '.join(args[:2])}, exit {done.rc}): {said}", "sm work show ID")
-        return text
+        return str(done.out).strip() if stdout_only else text
 
     def last(self, *args: str) -> str:
         return (self.run(*args).splitlines() or [""])[-1]
@@ -163,13 +171,14 @@ class Tracker:
         return time.strftime("%H:%M", time.localtime(self.clock.now()))
 
     def jl(self, status: str | None = None, ready: bool = False, strict: bool = False) -> list[dict[str, Any]]:
-        out = self.run("bd", "ready", "--json") if ready else self.run("bd", "list", *(["--status", status] if status else []), "--json", "--limit", "0")
+        out = self.stdout("bd", "ready", "--json") if ready else self.stdout("bd", "list", *(["--status", status] if status else []), "--json", "--limit", "0")
         try:
             d = json.loads(out)
             return d if isinstance(d, list) else d.get("issues", [])
         except Exception:
             if strict:
-                raise Refuse("the tracker's bead list is not JSON: the old due labels cannot be found, nothing changed", "sm work show ID") from None
+                said = (out.splitlines() or ["no output"])[0][:120]
+                raise Refuse(f"the tracker's bead list is not JSON ({said}); nothing changed", "sm work show ID") from None
             return []
 
     def row(self, i: dict[str, Any], now: float | None = None) -> TaskRow:

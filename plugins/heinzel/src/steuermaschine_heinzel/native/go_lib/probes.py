@@ -135,9 +135,8 @@ def probe_prs(w: World) -> list[Any]:
 
 
 def probe_releases(w: World) -> dict[str, Any]:
-    rows = w.gh_json(["release", "list", "-R", w.repo, "-L", "5", "--json", "tagName,isLatest,publishedAt"]) or []
-    latest = next((r for r in rows if r.get("isLatest")), rows[0] if rows else {})
-    return {"latest": str(latest.get("tagName", "")).removeprefix("v"), "published": latest.get("publishedAt", "")}
+    latest = w.gh_json(["api", f"repos/{w.repo}/releases/latest"]) or {}
+    return {"latest": str(latest.get("tag_name", "")).removeprefix("v"), "published": latest.get("published_at", "")}
 
 
 def probe_builders(w: World) -> dict[str, Any]:
@@ -221,7 +220,7 @@ def probe_queue(w: World) -> dict[str, Any]:
 
 def probe_train(w: World) -> dict[str, Any]:
     """One line per active train and per release tail, from their state files; `running` from the process list."""
-    running = {m[1] for _, _, cmd in _processes_or_none(w) if (m := re.search(r"-train run (\d+\.\d+\.\d+)", cmd))}
+    running = {m[1] for _, _, cmd in _processes_or_none(w) if (m := re.search(r"-train run (\d+\.\d+\.\d+(?:rc[1-9]\d*)?)(?![\w.])", cmd))}
     trains = [f"train v{t['version']}: {t.get('phase')} ({'running' if t.get('version') in running else 'idle'}, attempts {t.get('attempts', 0)})"
               + (f": {t['reason']}" if t.get("reason") else "") for t in _source(w).active_trains()]
     tails, active_tail = [], None

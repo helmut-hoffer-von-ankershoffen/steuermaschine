@@ -160,7 +160,8 @@ def flaky(rt, gh):  # noqa: F811
 def test_why_says_main_is_red_only_by_a_known_flake_and_names_the_fix_pr_route(rt, flaky):  # noqa: F811
     out = invoke(rt, ["queue", "why"]).stdout
     line = next(x for x in out.splitlines() if "known-flaky" in x)
-    assert "main run 501" in line and "Known flaky web (bead 9kk, open)" in line and "fix PR" in line and "first-attempt" in line
+    assert "main run 501" in line and "Known flaky web (bead 9kk, open)" in line and "fix PR" in line and "first-attempt" not in line
+    assert "a rerun of the failed jobs whose latest attempt is green makes main green" in line
     assert "verdict: nothing queued; main is red only by known flakes" in out
 
 

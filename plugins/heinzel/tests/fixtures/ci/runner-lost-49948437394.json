@@ -1,0 +1,460 @@
+{
+ "recorded": "2026-12-17, gh api repos/OWNER/heinzel/actions/runs/49948437394/attempts/1/jobs (4 of 46 jobs kept) and check-runs/ID/annotations",
+ "jobs": [
+  {
+   "id": 153954714903,
+   "run_id": 49948437394,
+   "name": "macOS apps and CLI end-to-end",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-17T01:13:37Z",
+   "completed_at": "2026-12-17T01:19:12Z",
+   "head_sha": "c30eb18c214a5e99cd6d39de950d0879f0c49322",
+   "check_run_url": "https://api.github.com/repos/helmut-hoffer-von-ankershoffen/heinzel/check-runs/153954714903",
+   "labels": [
+    "self-hosted",
+    "heinzel-mac-ci"
+   ],
+   "runner_name": "ghr-mini-pro-2-20261217-014945",
+   "run_attempt": 1,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Set up runner",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run ./.github/actions/setup-uv",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4
+    },
+    {
+     "name": "Run make test-e2e SUITE=cli",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5
+    },
+    {
+     "name": "Keep the browser screenshots of a failed run",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 6
+    },
+    {
+     "name": "Build Heinzel Notifier",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7
+    },
+    {
+     "name": "Real launches leave no process behind (ADR 0043)",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8
+    },
+    {
+     "name": "Pack the app, keeping its executable bit and signature",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9
+    },
+    {
+     "name": "Upload Heinzel Notifier",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10
+    },
+    {
+     "name": "Install what the tests need, and no more",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 11
+    },
+    {
+     "name": "Run Apple fixtures without skips",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 12
+    },
+    {
+     "name": "Compile the unsigned Swift Mac Release target",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 13
+    },
+    {
+     "name": "Compile the unsigned Swift iOS Release target",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 14
+    },
+    {
+     "name": "Require Apple silicon for macOS CI",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 15
+    },
+    {
+     "name": "Set up Node for Electron",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 16
+    },
+    {
+     "name": "Set up pnpm for Electron",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 17
+    },
+    {
+     "name": "Install the locked Electron package and native runtime",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 18
+    },
+    {
+     "name": "Build and verify unsigned native package",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 19
+    },
+    {
+     "name": "Archive the release candidate's desktop apps and bind their manifests",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 20
+    },
+    {
+     "name": "Upload the release candidate's desktop apps",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 21
+    },
+    {
+     "name": "macOS Electron native window smoke test",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 22
+    },
+    {
+     "name": "Post Set up pnpm for Electron",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 41
+    },
+    {
+     "name": "Post Set up Node for Electron",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 42
+    },
+    {
+     "name": "Post Run ./.github/actions/setup-uv",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 43
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 44
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 45
+    }
+   ]
+  },
+  {
+   "id": 153954714924,
+   "run_id": 49948437394,
+   "name": "macOS supervised and web end-to-end",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-17T01:13:37Z",
+   "completed_at": "2026-12-17T01:34:58Z",
+   "head_sha": "c30eb18c214a5e99cd6d39de950d0879f0c49322",
+   "check_run_url": "https://api.github.com/repos/helmut-hoffer-von-ankershoffen/heinzel/check-runs/153954714924",
+   "labels": [
+    "self-hosted",
+    "heinzel-mac-ci"
+   ],
+   "runner_name": "ghr-air-1-20261217-020919",
+   "run_attempt": 1,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Set up runner",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run ./.github/actions/setup-uv",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4
+    },
+    {
+     "name": "Reuse the browsers this lockfile's Playwright installs",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5
+    },
+    {
+     "name": "Fetch the pinned pnpm for the browser installer",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6
+    },
+    {
+     "name": "Install browser runtimes and host dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7
+    },
+    {
+     "name": "Run make test-e2e SUITE=supervised",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "number": 8
+    },
+    {
+     "name": "Run make test-e2e SUITE=web-2",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 9
+    },
+    {
+     "name": "Run make test-e2e SUITE=web-4",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 10
+    },
+    {
+     "name": "Keep the browser screenshots of a failed run",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 11
+    },
+    {
+     "name": "Post Reuse the browsers this lockfile's Playwright installs",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 20
+    },
+    {
+     "name": "Post Run ./.github/actions/setup-uv",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 21
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 22
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 23
+    }
+   ]
+  },
+  {
+   "id": 153954715165,
+   "run_id": 49948437394,
+   "name": "macOS tests",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-17T01:13:37Z",
+   "completed_at": "2026-12-17T01:34:58Z",
+   "head_sha": "c30eb18c214a5e99cd6d39de950d0879f0c49322",
+   "check_run_url": "https://api.github.com/repos/helmut-hoffer-von-ankershoffen/heinzel/check-runs/153954715165",
+   "labels": [
+    "self-hosted",
+    "heinzel-mac-ci"
+   ],
+   "runner_name": "ghr-air-2-20261217-021240",
+   "run_attempt": 1,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Set up runner",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3
+    },
+    {
+     "name": "Run ./.github/actions/setup-uv",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4
+    },
+    {
+     "name": "Install what the tests need, and no more",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5
+    },
+    {
+     "name": "Prepare the Debug Mac app outside the timed integration sessions",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6
+    },
+    {
+     "name": "Unit tests (4 workers, stop at the first failure)",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "number": 7
+    },
+    {
+     "name": "Integration tests, sessions 1 to 4 (4 workers, stop at the first failure)",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 8
+    },
+    {
+     "name": "Selected unit and integration tests (focused pull request run)",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 9
+    },
+    {
+     "name": "Build Heinzel Notifier for the real-launch tests",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 10
+    },
+    {
+     "name": "Tests that only exercise macOS behaviour (marker macos_specific)",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 11
+    },
+    {
+     "name": "Post Run ./.github/actions/setup-uv",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 21
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 22
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 23
+    }
+   ]
+  },
+  {
+   "id": 153965415873,
+   "run_id": 49948437394,
+   "name": "CI OK",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-17T01:35:01Z",
+   "completed_at": "2026-12-17T01:35:08Z",
+   "head_sha": "c30eb18c214a5e99cd6d39de950d0879f0c49322",
+   "check_run_url": "https://api.github.com/repos/helmut-hoffer-von-ankershoffen/heinzel/check-runs/153965415873",
+   "labels": [
+    "ubuntu-24.04"
+   ],
+   "runner_name": "GitHub Actions 1000203686",
+   "run_attempt": 1,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1
+    },
+    {
+     "name": "Fail if any required job failed, naming each with its verdict",
+     "status": "completed",
+     "conclusion": "failure",
+     "number": 2
+    },
+    {
+     "name": "Require successful focused workload and all owning checks",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 3
+    },
+    {
+     "name": "Require the complete direct CI workload",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 4
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5
+    }
+   ]
+  }
+ ],
+ "annotations": [
+  {
+   "path": ".github",
+   "blob_href": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/blob/c30eb18c214a5e99cd6d39de950d0879f0c49322/.github",
+   "start_line": 1,
+   "start_column": null,
+   "end_line": 1,
+   "end_column": null,
+   "annotation_level": "failure",
+   "title": "",
+   "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.",
+   "raw_details": ""
+  }
+ ]
+}

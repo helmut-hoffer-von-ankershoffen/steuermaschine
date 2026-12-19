@@ -57,9 +57,10 @@ SWITCH_BLOCKED = ("Blocked: bin/promote is switching the live sm (pid {pid}); no
 
 PENDING = (".cache", "sm-promote-switch-pending")  # under the home directory; bin/promote writes its pid there
 SM_PROGRAMS = {"sm", "steuermaschine", "sm-dev"}
+EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 ONE_WORD_STEPS = {"ship"}  # top-level verbs that are a write step by themselves: `sm ship WORKTREE` (not `group verb`)
 WRITE_STEPS = {("head", "prepare"), ("head", "apply"), ("head", "admit"), ("head", "validate"), ("release", "admit"), ("release", "resume"),
-               ("release", "cut"),
+               ("release", "cut"), ("release", "drive"), ("release", "run"),
                ("ship",)}  # the same steps as busy_steps in bin/promote_lib.sh (a test holds them equal)
 
 # The former git hook, verbatim.
@@ -71,8 +72,37 @@ COMMIT_F = re.compile(r"\s-f\b")
 # path to an old tool anywhere (`hz-` + name, as linked into ~/.local/bin, or hz_*.py), or the bare name of one.
 # (The directory is spelled with `/+` so that no line of this file is mistaken for a call of it.)
 OLD_DIR = re.compile(r"heinzel-management/+tools/+[^/\s]+$")
-OLD_PATH = re.compile(r"(^|/)(hz-[a-z][a-z0-9-]*|hz_[a-z0-9_]+\.py)$")
-OLD_NAME = re.compile(r"^hz-[a-z][a-z0-9-]*$")
+OLD_PREFIX = re.compile(r"(^|/)(hz-[a-z][a-z0-9-]*|hz_[a-z0-9_]+\.py)$")  # the broad shape: only the fail-closed fallback below
+OLD_MODULE = re.compile(r"^hz_[a-z0-9_]+\.py$")  # a module file of the old tools directory; not all of them are rows of the table
+TOOL_ROW = re.compile(r'\btool="(hz-[^"]+)"')  # a row of the tool table (toolmap.py), the one `sm tools map` prints
+_NAMES: list[frozenset[str] | None] = []  # the table is read once
+
+
+def retired_names() -> frozenset[str] | None:
+    """The names of the retired tools, read from the table `sm tools map` prints (toolmap.py next to this file), so that
+    the list cannot drift from it. The package is not imported (the floor loads without it); the file is read as text.
+    None when the table cannot be read: the callers then fall back to the broad prefix shape (fail closed)."""
+    if not _NAMES:
+        try:
+            names = frozenset(TOOL_ROW.findall(Path(__file__).with_name("toolmap.py").read_text()))
+        except OSError:
+            names = frozenset()
+        _NAMES.append(names or None)
+    return _NAMES[0]
+
+
+def is_old_path(word: str) -> bool:
+    """A path word that names a retired tool by its last part: a name of the table, or a `hz_*.py` module file."""
+    names = retired_names()
+    last = base(word)
+    if names is None:
+        return bool(OLD_PREFIX.search(word))
+    return last in names or bool(OLD_MODULE.match(last))
+
+
+def is_old_name(word: str) -> bool:
+    names = retired_names()
+    return word in names if names is not None else bool(OLD_PREFIX.fullmatch(word))
 READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep", "rg", "wc", "diff", "cmp", "git", "ls", "file", "stat",
            "bat", "vim", "vi", "nano", "code", "open", "echo", "printf", "cd", "pushd", "readlink", "realpath", "which", "type", "find",
            "cp", "mv", "rm", "ln", "chmod", "touch", "mkdir", "rmdir", "shasum", "sha256sum", "md5", "jq", "sort", "uniq", "tee", "test", "["}
@@ -149,9 +179,9 @@ def old_tool_refusal(command: str) -> str | None:
     for words in segments(command):
         if base(words[0]) in READERS:
             continue
-        if any(OLD_DIR.search(w) or ("/" in w and OLD_PATH.search(w)) for w in words):
+        if any(OLD_DIR.search(w) or ("/" in w and is_old_path(w)) for w in words):
             return OLD_TOOL_BLOCKED
-        if any(OLD_NAME.match(words[i]) for i in programs(words)):
+        if any(is_old_name(words[i]) for i in programs(words)):
             return OLD_TOOL_BLOCKED
     return None
 
@@ -305,6 +335,8 @@ def sm_step(words: list[str], start: int) -> tuple[str, ...] | None:
         rest = rest[1:] if "=" in rest[0] else rest[2:]
     if rest and rest[0] in ONE_WORD_STEPS:
         return (rest[0],)
+    if len(rest) >= 2 and rest[0] == "release" and EXACT_VERSION.fullmatch(rest[1]):
+        return ("release", "run")  # `sm release 0.9.92` is `sm release run 0.9.92`, the default verb of the group
     return (rest[0], rest[1]) if len(rest) >= 2 else None
 
 

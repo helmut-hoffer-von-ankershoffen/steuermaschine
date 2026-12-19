@@ -16,8 +16,8 @@ from . import hzlib
 def tick(q: Any) -> None:
     gone: set[str] = set()
     for item in q.load()["items"]:
-        if item.get("status") != "needs work":
-            continue
+        if item.get("status") != "needs work" or (item.get("batch_members") and not item.get("batch_done")):
+            continue  # an open batch row is settled by batch_queue (merged: its members merged with it), never dropped here
         view = hzlib.ghj("pr", "view", item["pr"], "-R", item["repo"], "--json", "state", default=None)
         if isinstance(view, dict) and view.get("state") in ("CLOSED", "MERGED"):
             gone.add(item["key"])

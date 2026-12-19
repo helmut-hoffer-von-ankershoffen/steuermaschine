@@ -27,17 +27,17 @@ SURFACE = Surface(
         ("mini verify|update", "prove what runs on the Mini; repair it (it updates itself)"),
         ("alarm list|ack", "what needs someone now (--check: read GitHub now); acknowledge one"),
         ("note TEXT", "one dated line in the log of the tracking document"),
-        ("self config|tree|stats|lint|tokens|doc", "the tool itself: settings, all commands, use counts, help lint, a reference"),
+        ("self config|tree|stats|lint|tokens|doc|runners apply", "the tool itself: settings, all commands, use counts, help lint, a reference; roll the runner scripts to the Macs"),
     ),
     visible=(
         "next", "check", "ship", "why", "status", "note",
         "review", "review next", "review verdict", "review sonar", "review approve-gate",
-        "release", "release plugin", "release drive",
+        "release", "release plugin", "release drive", "release rc",
         "work", "work add", "work list", "work show", "work note", "work done", "work brief", "work refill", "work sweep",
         "work set", "work triage", "work confirm", "work verify", "work lint", "work schema", "work backfill", "work stats",
         "mini", "mini verify", "mini update",
         "alarm", "alarm list", "alarm ack",
-        "self", "self config", "self tree", "self stats", "self lint", "self tokens", "self doc",
+        "self", "self config", "self tree", "self stats", "self lint", "self tokens", "self doc", "self runners", "self runners apply",
     ),
     helps=(("release", H(
         "release: one version from main to Latest, in GitHub Actions; bare: where the recent releases stand.",
@@ -46,7 +46,8 @@ SURFACE = Surface(
         "sm release 0.9.55", "sm why 0.9.55 while it runs; the Mini follows an accepted release by itself",
         "VERSION is X.Y.Z or `next` (the release in flight, else the next patch), and the release in flight, the latest\n"
         "release or the next patch or minor after it. --dry-run checks the cut and the tail and publishes nothing.\n"
-        "`sm release plugin NAME` releases one plugin whose version on main is not published yet.")),),
+        "`sm release plugin NAME` releases one plugin whose version on main is not published yet.\n"
+        "`sm release rc [COMMIT]` requests a release candidate X.Y.ZrcN on the PR-tested base (NOT-READY names what is missing).")),),
     rules=("  WORKTREE        a git worktree of one change on its own branch; PR a pull request number of the core repository.",),
 )
 
@@ -63,6 +64,7 @@ WORK_SHOW = Verb("work show", "beads tasks show")
 WORK_NOTE = Verb("work note", "beads tasks note")
 WORK_DONE = Verb("work done", "beads tasks done")
 REVIEW_NEXT = Verb("review next", "review list")
+RUNNERS_APPLY = Verb("self runners apply", "runners apply")
 
 RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | plugin NAME")  # `sm release 0.9.55` runs Core's CI release chain; bare: where the releases stand
 

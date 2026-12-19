@@ -109,7 +109,8 @@ def find_worktree(rt: Any, clone: Path, branch: str, number: int) -> Path:
     return target
 
 
-def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, push: bool, requeue_after: bool = True) -> PrUpdated:
+def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, push: bool, requeue_after: bool = True,
+           expected_head: str = "") -> PrUpdated:
     run = rt.providers.commands.run
     info = hzlib.ghj("pr", "view", str(number), "-R", repo, "--json", "state,headRefName,headRefOid,isCrossRepository", default=None)
     if not isinstance(info, dict) or not info.get("state"):
@@ -121,6 +122,9 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     branch, head = str(info.get("headRefName") or ""), str(info.get("headRefOid") or "")
     if not branch or not SHA.fullmatch(head):
         raise Refuse(f"{repo}#{number}: its branch or head cannot be read", "sm why " + str(number), code=1)
+    if expected_head and head != expected_head:  # the queue's pin: a commit pushed since is never merged over unread
+        raise Refuse(f"{repo}#{number} is at {head[:8]}, not the expected head {expected_head[:8]}: nothing was merged or pushed",
+                     "sm why " + str(number), code=1)
     where = Path(worktree).expanduser() if worktree else find_worktree(rt, main_clone(rt, word), branch, number)
     out = PrUpdated(repo=repo, number=number, branch=branch, worktree=str(where), before=head)
 
@@ -197,7 +201,7 @@ def queued_entry(repo: str, number: int) -> dict[str, Any] | None:
 def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool) -> tuple[list[str], str]:
     """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). HEAD is this command's own
     merge of origin/main: it adds no change of the PR's own, so the operator's guard authorization moves along when the
-    guard reads the same findings (AUTHORIZATION_HOLDS). An independent review or a main-failure lane is bound to its
+    guard reads the same findings and the PR's own diff is unchanged (AUTHORIZATION_HOLDS; `requeue` reads both). An independent review or a main-failure lane is bound to its
     reviewed head and never moves."""
     words = [*([word] if word and word != "core" else []), str(number)]
     if entry.get("reviewed_head") or any(entry.get(lane) for lane in LANES) or entry.get("fix_forward"):
@@ -228,6 +232,17 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
     module = queue._queue()
     holds = True
     if auth := entry.get("guard_authorization"):
+        words = " ".join([*([word] if word and word != "core" else []), str(out.number)])
+        again = f'sm queue add {words} --expected-head {out.after} --authorize-guard "REASON"'
+        if not auth.get("own_diff"):  # bound to its old head only (recorded before u4fit, or its diff was unreadable)
+            out.requeue_refused = ("the operator's guard authorization is bound to the old head (no digest of the PR's own diff): "
+                                   f"it is dropped; read the diff at the new head, then: {again}")
+            return
+        if module.own_diff_digest(out.repo, out.after) != auth["own_diff"]:
+            out.requeue_refused = ("the PR's own diff at the new head is not the one the operator authorized (a commit, a mode "
+                                   "change or a conflict resolution changed it, or it cannot be read): the authorization is "
+                                   f"dropped; read the diff, then: {again}")
+            return
         found, _ = module.guard_findings(out.repo, str(out.number))
         holds = found is not None and module.findings_digest(found) == auth.get("digest")
     argv, why = requeue_argv(entry, word, out.number, out.after, holds)
@@ -267,13 +282,15 @@ def own_merges(git: Any, head: str, local: str) -> bool:
     "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone. Stopped after\n"
     "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds.\n"
     "A queued PR is queued again at the pushed head with its flags (--fixes-main, --bead, --after, an --override, and the\n"
-    "operator's --authorize-guard when the guard reads the same findings: this merge adds no change of the PR's own); the\n"
+    "operator's --authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged;\n"
+    "an authorization without that digest is dropped); the\n"
     "queue's gates run again. An independent review or a main-failure lane is bound to its head: it is not carried, and\n"
     "the output says what to run. --no-requeue leaves the entry at the old head."))
 def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pull request number."),
               repo: str | None = typer.Option(None, "--repo", metavar="REPO", help="The repository: core, plugins, acme, sf, sm or OWNER/NAME (default: Core)."),
               worktree: str | None = typer.Option(None, "--worktree", metavar="PATH", help="The worktree with the PR's branch checked out; default: found or added beside the main clone."),
               no_push: bool = typer.Option(False, "--no-push", help="Only make the local merge commit; push it yourself."),
-              no_requeue: bool = typer.Option(False, "--no-requeue", help="Leave a queued PR's entry at the old head (the loop then reports the moved head).")) -> PrUpdated:
+              no_requeue: bool = typer.Option(False, "--no-requeue", help="Leave a queued PR's entry at the old head (the loop then reports the moved head)."),
+              expected_head: str = typer.Option("", "--expected-head", metavar="SHA", help="Refuse unless the PR's head is exactly this commit (the queue passes its pin).")) -> PrUpdated:
     full, word = resolve_repo(repo)
-    return update(runtime(), full, word, number, worktree, not no_push, not no_requeue)
+    return update(runtime(), full, word, number, worktree, not no_push, not no_requeue, expected_head.strip())

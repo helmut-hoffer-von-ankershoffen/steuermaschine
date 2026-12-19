@@ -377,3 +377,28 @@ def test_status_refuses_external_only_or_ambiguous_internal_group(flags):
     with pytest.raises(ValueError, match="exactly one tagged internal"):
         asc.status(provider, TAG, "36")
     assert len(provider.requests) == 1 and not provider.writes()
+
+
+@pytest.mark.parametrize(("code", "header", "message"), [
+    (429, "120", "ASC GET request failed: HTTP 429; retry after 120 s"),
+    (503, "7", "ASC GET request failed: HTTP 503; retry after 7 s"),
+    (429, "Fri, 15 Jan 2027 08:00:30 GMT", "ASC GET request failed: HTTP 429; retry after 30 s"),
+    (429, "Fri, 15 Jan 2027 07:59:00 GMT", "ASC GET request failed: HTTP 429"),  # a date in the past: no wait
+    (429, "999999", f"ASC GET request failed: HTTP 429; retry after {asc.RETRY_AFTER_MAX} s"),
+    (429, "Thu, 15 Jan 2099 08:00:00 GMT", f"ASC GET request failed: HTTP 429; retry after {asc.RETRY_AFTER_MAX} s"),
+    (429, "soon", "ASC GET request failed: HTTP 429"),
+    (429, "\u00b2", "ASC GET request failed: HTTP 429"),  # a Unicode digit (str.isdigit) is unreadable, never a ValueError
+    (429, "9" * 5000, "ASC GET request failed: HTTP 429"),  # past Python's int-string limit: unreadable, never a ValueError
+    (429, "1234567", "ASC GET request failed: HTTP 429"),
+    (429, None, "ASC GET request failed: HTTP 429"),
+    (401, "120", "ASC GET request failed: HTTP 401"),  # a final refusal never invites a retry
+])
+def test_retry_after_of_a_rate_limit_or_server_error_is_kept(monkeypatch, code, header, message):
+    import datetime
+
+    monkeypatch.setattr(asc.time, "time", lambda: datetime.datetime(2027, 1, 15, 8, 0, 0, tzinfo=datetime.UTC).timestamp())
+    headers = Message()
+    if header is not None:
+        headers["Retry-After"] = header
+    error = HTTPError(asc.API + "/v1/builds", code, "busy", headers, io.BytesIO(b"private provider payload"))
+    assert str(asc.request_failure(error, "GET", "/v1/builds")) == message

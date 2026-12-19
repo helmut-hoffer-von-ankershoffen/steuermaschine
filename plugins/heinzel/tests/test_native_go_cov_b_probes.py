@@ -106,13 +106,12 @@ def test_git_probes(tmp_path):
 
 
 def test_gh_probes(tmp_path):
-    rows = [{"tagName": "v1.0.0", "isLatest": False, "publishedAt": "t0"}, {"tagName": "v0.9.0", "isLatest": True, "publishedAt": "t1"}]
+    rows = [{"tagName": f"v0.9.1rc{n}", "isLatest": False} for n in range(10, 5, -1)]
     w = world(tmp_path, gh={"release list": rows, "run list": [1], "pr list": [2],
+                            "api repos/o/r/releases/latest": {"tag_name": "v0.9.0", "published_at": "t1"},
                             "variables": {"variables": [{"name": "FOCUSED_CI_PLANS", "value": "abc"}, {"name": "OTHER", "value": "x"}]}})
     assert probes.probe_releases(w) == {"latest": "0.9.0", "published": "t1"}
-    w.gh_table["release list"] = [rows[0]]
-    assert probes.probe_releases(w)["latest"] == "1.0.0"
-    w.gh_table["release list"] = []
+    w.gh_table["api repos/o/r/releases/latest"] = {}
     assert probes.probe_releases(w) == {"latest": "", "published": ""}
     assert probes.probe_runs(w) == [1] and probes.probe_prs(w) == [2]
     assert probes.probe_slots(w) == {"FOCUSED_CI_PLANS": 3}
@@ -341,3 +340,13 @@ def test_git_reads_need_core_repo_dir_and_never_run_in_the_current_directory(tmp
     assert [argv[0] for argv in asked] == ["gh"]
     with pytest.raises(RuntimeError, match="core_repo_dir is not set"):
         probes.core_of(w)
+
+
+@pytest.mark.parametrize(("ps", "running"), [("1.0.0rc1", True), ("1.0.0", False), ("1.0.0rc1x", False)])
+def test_a_running_rc_train_is_matched_as_the_rc(tmp_path, monkeypatch, ps, running):
+    """The process list names the rc whole: `-train run 1.0.0rc1` is never the train of 1.0.0, nor the reverse."""
+    w = world(tmp_path)
+    monkeypatch.setattr(probes.legacy, "active_trains", lambda d: [{"version": "1.0.0rc1", "phase": "cut"}])
+    monkeypatch.setattr(probes.legacy, "release_tails", lambda d: [])
+    w.commands.table["ps"] = res(f"5 1 python x-train run {ps}\n")
+    assert ("running" if running else "idle") in probes.probe_train(w)["trains"][0]

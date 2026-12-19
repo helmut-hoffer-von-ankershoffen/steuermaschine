@@ -24,7 +24,7 @@ def merges(gh):  # noqa: F811
 @pytest.mark.parametrize(
     ("reason", "status"),
     [
-        ("merge rule: #801 (e9c94381) is behind against main 11111111: update the branch and let CI test it again", "needs work"),
+        # behind or diverged against main: kept queued and updated (test_native_queue_branch_update.py)
         ("merge rule: #801 (e9c94381): no verdict is recorded: changed protected paths .github/workflows/ci.yml", "needs work"),
         ("merge rule: #801 (e9c94381): required checks not green: CI OK", "queued"),
         ("merge rule: cannot read the required status checks of main's ruleset", "queued"),

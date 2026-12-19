@@ -75,7 +75,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -89,12 +89,14 @@ from ..queue_lib import (
     overrides,
     release_candidate,
     release_flow,
+    runner_lost,
 )
 from . import acceptance_capacity as release_acceptance_capacity
 from . import (
     base_lanes,
     compose_dependency,
     edge,  # moved: siblings are imported relatively, no sys.path entry
+    versions,
 )
 from . import candidate_capacity as release_candidate_capacity
 from . import candidate_policy as release_candidate_policy
@@ -135,7 +137,8 @@ class Stop(Exception):
 RECEIPT_OVERRIDE: Path | None = None
 GLOBAL_LOCK = None  # open file object holding the global release lock (main)
 TAIL_LOCK: tuple[str, object] | None = None  # (version, open file object holding vX.Y.Z.lock)
-EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+FINAL_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+EXACT_VERSION = re.compile(FINAL_VERSION.pattern + versions.RC_SUFFIX)  # a final X.Y.Z or a release candidate X.Y.ZrcN
 
 
 def global_receipt() -> Path:
@@ -171,8 +174,9 @@ def tail_lock(version: str) -> Path:
     return tail_dir() / f"v{version}.lock"
 
 
-def vkey(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
+def vkey(version: str) -> versions.Version:
+    """PEP 440 order (X.Y.ZrcN below X.Y.Z); never int() per part, which crashes on `99rc1`."""
+    return versions.key(version)
 
 
 def acquire_global_lock() -> None:
@@ -344,15 +348,21 @@ def guard_tails(version: str) -> None:
             raise Stop(f"release {other} is past its tag and unfinished; never cut {version} below it")
 
 
-def previous_accepted(version: str) -> bool:
-    """N+1's merge publishes it, so it waits for N's verdict: ok when N is ACCEPTED or explicitly absorbed."""
+def previous_release(version: str) -> tuple[str, dict[str, Any]] | None:
+    """The newest release below `version` that has a tail receipt (or a finished legacy receipt), else None."""
     previous = [(other, data) for other, data in tail_receipts() if vkey(other) < vkey(version)]
     legacy = legacy_finished_receipt()  # pre-handoff hz-release: a missing `accepted` is NOT accepted
     if legacy and vkey(legacy["version"]) < vkey(version) and legacy["version"] not in {v for v, _ in previous}:
         previous = sorted(previous + [(legacy["version"], legacy)], key=lambda item: vkey(item[0]))
-    if not previous:
+    return previous[-1] if previous else None
+
+
+def previous_accepted(version: str) -> bool:
+    """N+1's merge publishes it, so it waits for N's verdict: ok when N is ACCEPTED or explicitly absorbed."""
+    found = previous_release(version)
+    if found is None:
         return True
-    other, data = previous[-1]
+    other, data = found
     if not data.get("finished"):
         return False
     if data.get("accepted") is True or data.get("absorbed_by"):
@@ -361,13 +371,205 @@ def previous_accepted(version: str) -> bool:
                f"sm release resume {other} --absorb --reason ..., or sm release train clear")
 
 
+def resolved(data: dict[str, Any]) -> bool:
+    """A finished tail with a verdict the next release may build on: ACCEPTED or explicitly absorbed."""
+    return bool(data.get("finished")) and (data.get("accepted") is True or bool(data.get("absorbed_by")))
+
+
+def open_tails_below(version: str) -> list[tuple[str, dict[str, Any]]]:
+    """Every unresolved release below `version` above the newest resolved FINAL, newest first. An ACCEPTED release
+    candidate does not end the walk: a red rc1 under an ACCEPTED rc2 (rc2 cut while rc1 ran, bead bq0vx) stays open
+    until it is absorbed. Before bq0vx each release waited for its previous one, so this was at most that release."""
+    found = [(other, data) for other, data in tail_receipts() if vkey(other) < vkey(version)]
+    legacy = legacy_finished_receipt()
+    if legacy and vkey(legacy["version"]) < vkey(version) and legacy["version"] not in {v for v, _ in found}:
+        found.append((legacy["version"], legacy))
+    out = []
+    for other, data in sorted(found, key=lambda item: vkey(item[0]), reverse=True):
+        if resolved(data):
+            if not versions.is_rc(other):
+                break
+            continue
+        out.append((other, data))
+    return out
+
+
+def not_accepted(other: str, data: dict[str, Any]) -> Stop:
+    return Stop(f"previous release {other} NOT ACCEPTED (run {data.get('acceptance_run')}): fix forward and "
+                f"sm release resume {other} --absorb --reason ..., or sm release train clear")
+
+
+TAIL_START_LIMIT = 3600
+"""Seconds after its publication by which a published release's hosted tail has at least one run; none by then means
+its dispatch was lost: the gate stops instead of waiting forever."""
+
+
+def published_age(release: dict[str, Any]) -> float | None:
+    """Seconds since GitHub published the release, else None (unreadable)."""
+    stamp = release.get("published_at")
+    try:
+        at = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) if isinstance(stamp, str) else None
+    except ValueError:
+        return None
+    return None if at is None else (datetime.now(UTC) - at).total_seconds()
+
+
+def tail_state(other: str, data: dict[str, Any]) -> str:
+    """'' when release candidate `other` is published and its tail is not red so far, else why the next RC waits.
+    Red stops: a finished NOT ACCEPTED verdict, a marker without ACCEPTED, a missing tail run past TAIL_START_LIMIT.
+    Red waits: a rejection in progress, a newest completed tail run that is not a success (a retry running after a
+    failure included). A running tail counts as green so far, never as ACCEPTED: nothing is written. Read live on every
+    call; any doubt or API error waits."""
+    if data.get("finished"):
+        if resolved(data):
+            return ""
+        raise not_accepted(other, data)
+    if data.get("rejection") or data.get("release_status") in {"REJECTING", "REJECTED"} or data.get("accepted") is False:
+        return "its rejection is in progress"
+    tag = f"v{other}"
+    release = published_release(CORE, tag)
+    if release is None or not isinstance(release.get("assets"), list):
+        return "it is not published"
+    names = [asset.get("name") if isinstance(asset, dict) else None for asset in release["assets"]]
+    if None in names:
+        return "its release assets are unreadable"
+    if ACCEPTANCE_ASSET in names:
+        marker = hosted_marker(tag)
+        if marker is None or marker.get("accepted") is not True:
+            raise Stop(f"previous release {other}: its release marker holds no ACCEPTED verdict; sm release resume {other} "
+                       f"records it (then fix forward and absorb it)")
+    rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", HOSTED_TAIL, "-L", TAIL_RUN_WINDOW, "--json",
+                     "databaseId,status,conclusion,displayTitle,createdAt", default=None)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return "its hosted tail run list is unreadable"
+    mine = sorted((row for row in rows if row.get("displayTitle") == f"Release tail v{other}"),
+                  key=lambda row: (str(row.get("createdAt") or ""), str(row.get("databaseId"))))
+    if not mine:
+        age = published_age(release)
+        if age is not None and age > TAIL_START_LIMIT:
+            raise Stop(f"previous release {other}: published {int(age // 60)} min ago and its hosted tail never started; "
+                       f"{tail_again(other)}")
+        return "its hosted tail has not started"
+    completed = [row for row in mine if row.get("status") == "completed"]
+    if completed and completed[-1].get("conclusion") != "success":
+        return f"its hosted tail run {completed[-1].get('databaseId')} ended {completed[-1].get('conclusion')}"
+    return ""
+
+
+def final_state(other: str, data: dict[str, Any]) -> str:
+    """'' when release `other` is resolved, else why it blocks: unfinished waits, finished NOT ACCEPTED stops."""
+    if resolved(data):
+        return ""
+    if data.get("finished"):
+        raise not_accepted(other, data)
+    return "its verdict is open"
+
+
+LAST_WAIT: dict[str, str] = {}
+
+
+def previous_ok(version: str) -> bool:
+    """The `previous release accepted` gate. A final (and so Latest) waits for the previous release's verdict
+    (`previous_accepted`) and for every open release below it. A release candidate (owner 18 Dec, bead bq0vx: RC after
+    RC) waits until every open release candidate below it is published and its tail is not red; an open FINAL below it
+    still needs its verdict. A rejected, NOT ACCEPTED or failed tail blocks; the wait names it."""
+    rc = versions.is_rc(version)
+    if not rc and not previous_accepted(version):
+        return False
+    for other, data in open_tails_below(version):
+        why = tail_state(other, data) if rc and versions.is_rc(other) else final_state(other, data)
+        if why:
+            line = f"wait previous release {other}: {why}"
+            if LAST_WAIT.get(version) != line:
+                LAST_WAIT[version] = line
+                hzlib.say(line)
+            return False
+    return True
+
+
+TAIL_RUN_CAP = 3
+"""Core's Release tail dispatches itself again after a failure only while a version has fewer than this many runs."""
+TAIL_RUN_WINDOW = "100"
+PREVIOUS_CHECK_EVERY = 300  # seconds between two live reads of the previous release's hosted tail while a final waits
+RC_PREVIOUS_CHECK_EVERY = 30  # the same for a release candidate (bead zpp4m): its poll lag cost up to 5 min per cut
+
+
+def previous_check_every(version: str) -> int:
+    """Seconds between two live reads of the previous release's hosted tail: 30 for a release candidate, 300 for a final."""
+    return RC_PREVIOUS_CHECK_EVERY if versions.is_rc(version) else PREVIOUS_CHECK_EVERY
+
+
+def hosted_tail_exhausted(version: str, data: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+    """(exhausted, why not, evidence): True only when the receipt AND GitHub both show a published release whose hosted
+    tail ended without a verdict after using its run cap. Any doubt or API error answers False (fail closed)."""
+    if data.get("version") != version or data.get("hosted_tail") is not True:
+        return False, "its receipt is not a hosted-tail receipt", {}
+    if data.get("finished") or "accepted" in data or data.get("absorbed_by"):
+        return False, "its receipt already holds a verdict", {}
+    rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", HOSTED_TAIL, "-L", TAIL_RUN_WINDOW, "--json",
+                     "databaseId,status,conclusion,displayTitle,createdAt", default=None)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return False, "the hosted tail run list is unreadable", {}
+    mine = [row for row in rows if row.get("displayTitle") == f"Release tail v{version}"]
+    if any(type(row.get("databaseId")) is not int for row in mine):
+        return False, "a hosted tail run has no run ID", {}
+    if any(row.get("status") != "completed" for row in mine):
+        return False, "its hosted tail is running", {}
+    if len(mine) < TAIL_RUN_CAP:
+        return False, f"its hosted tail has runs left ({len(mine)} of {TAIL_RUN_CAP})", {}
+    if any(row.get("conclusion") == "success" for row in mine):
+        return False, f"a hosted tail run succeeded: sm release resume {version} records its verdict", {}
+    release = hzlib.ghj("api", f"repos/{CORE}/releases/tags/v{version}", default=None)
+    if not isinstance(release, dict) or release.get("draft") is not False or not isinstance(release.get("assets"), list):
+        return False, f"the GitHub release v{version} is unreadable or not published", {}
+    names = [asset.get("name") if isinstance(asset, dict) else None for asset in release["assets"]]
+    if None in names or ACCEPTANCE_ASSET in names:
+        return False, f"the release v{version} carries a verdict marker: sm release resume {version} records it", {}
+    if not pypi_has("heinzel", version):
+        return False, f"heinzel {version} is not on PyPI", {}
+    runs_seen = sorted(mine, key=lambda row: str(row.get("createdAt") or ""))
+    return True, "", {"runs": [row["databaseId"] for row in runs_seen],
+                      "conclusions": [row.get("conclusion") for row in runs_seen], "cap": TAIL_RUN_CAP, "checked_at": now_iso()}
+
+
+def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]:
+    """(announce, check) for the `previous release accepted` wait: one line naming the release waited for and what it
+    needs; a check that stops at once when that release's hosted tail is exhausted and so can never finish by itself."""
+    last = {"at": 0.0}
+
+    def announce() -> None:
+        found = previous_release(version)
+        if found is not None:
+            other = found[0]
+            need = ("is published and its tail is not red (release candidate)"
+                    if versions.is_rc(version) and versions.is_rc(other) else "is ACCEPTED or absorbed")
+            hzlib.say(f"wait previous release {other}: {version} merges only after {other} {need} "
+                      f"(sm why {other}; polling every {POLL}s)")
+
+    def check() -> None:
+        if time.time() - last["at"] < previous_check_every(version):
+            return
+        last["at"] = time.time()
+        for other, data in open_tails_below(version):
+            if data.get("finished") or data.get("hosted_tail") is not True:
+                continue
+            exhausted, _, evidence = hosted_tail_exhausted(other, data)
+            if exhausted:
+                raise Stop(f"previous release {other}: its hosted tail used all {TAIL_RUN_CAP} runs "
+                           f"({', '.join(str(run) for run in evidence['runs'])}) and ended without a verdict; it never "
+                           f"finishes by itself. Fix the cause and {tail_again(other)}; or, if {other} can never be accepted, "
+                           f"sm release resume {other} --absorb --reason \"fixed in {version} by #PR\"; then sm release resume {version}")
+
+    return announce, check
+
+
 def newest_core_tag() -> tuple[int, str]:
     """(gh exit, newest vX.Y.Z tag): held pre-releases count (Publish holds every release until acceptance, core
     ADR 0114), so a held or absorbed N is never cut again; edge-v/app-v tags and drafts never count."""
     code, out = hzlib.gh("api", f"repos/{CORE}/releases?per_page=30", "--jq",
                          "[.[] | select(.draft | not) | .tag_name] | .[]")
-    tags = [t for t in out.split() if t.startswith("v") and EXACT_VERSION.fullmatch(t[1:])] if code == 0 else []
-    if tags:
+    tags = [t for t in out.split() if t.startswith("v") and FINAL_VERSION.fullmatch(t[1:])] if code == 0 else []
+    if tags:  # a release candidate is never the latest core release: the next patch after it is its final
         return 0, max(tags, key=lambda t: vkey(t[1:]))
     return hzlib.gh("api", f"repos/{CORE}/releases/latest", "--jq", ".tag_name")
 
@@ -378,15 +580,18 @@ def absorber_version(version: str) -> str:
     if isinstance(prs, list):
         found = sorted((p["headRefName"].removeprefix("release/v") for p in prs if isinstance(p, dict)
                         and str(p.get("headRefName", "")).startswith("release/v")
-                        and EXACT_VERSION.fullmatch(p["headRefName"].removeprefix("release/v"))), key=vkey)
+                        and FINAL_VERSION.fullmatch(p["headRefName"].removeprefix("release/v"))), key=vkey)
         above = [v for v in found if vkey(v) > vkey(version)]
         if above:
             return above[0]
     code, out = newest_core_tag()
     latest = out.strip().removeprefix("v")
-    if code != 0 or not EXACT_VERSION.fullmatch(latest):
+    if code != 0 or not FINAL_VERSION.fullmatch(latest):
         raise Stop("cannot determine the absorbing release (no open release PR, latest release unreadable)")
-    major, minor, patch = vkey(max(latest, version, key=vkey))
+    top = max(latest, version, key=vkey)
+    if versions.is_rc(top):  # an absorbed release candidate is absorbed by its final
+        return versions.base(top)
+    major, minor, patch = vkey(top).release
     return f"{major}.{minor}.{patch + 1}"
 
 
@@ -420,10 +625,19 @@ def absorb_release(version: str, reason: str) -> int:
     if data.get("version") != version:
         raise Stop("tail receipt version does not match")
     if not data.get("finished"):
-        if not never_published(version):
-            raise Stop(f"release {version} is unfinished: wait for its verdict before absorbing it")
-        remember(finished=True, accepted=False, never_published=True)
-        data = state()
+        if never_published(version):
+            remember(finished=True, accepted=False, never_published=True)
+            data = state()
+        else:
+            exhausted, why, evidence = hosted_tail_exhausted(version, data)
+            if not exhausted:
+                raise Stop(f"release {version} is unfinished ({why}): wait for its verdict before absorbing it")
+            by = absorber_version(version)  # before any write: a refusal leaves the receipt as it was
+            remember(finished=True, accepted=False, hosted_tail_exhausted=evidence,
+                     absorbed_by=by, absorb_reason=reason, absorbed_at=now_iso())
+            hzlib.say(f"ABSORBED {version} by {by}: {reason} (hosted tail exhausted: runs "
+                      f"{', '.join(str(run) for run in evidence['runs'])}, no verdict)")
+            return 0
     if data.get("accepted") is True:
         raise Stop(f"release {version} is ACCEPTED: nothing to absorb")
     if data.get("absorbed_by"):
@@ -694,6 +908,39 @@ def release_published(tag: str) -> bool:
     return hzlib.gh("api", f"repos/{CORE}/releases/tags/{tag}", "--jq", ".draft")[1].strip() == "false"
 
 
+AT_TAGGED: Callable[[str], None] | None = None
+"""Set by the caller of `main`: called with the version once its tag exists on the release's merge commit, before the
+signed release is published (the driver starts the TestFlight archive and upload of the tag's commit beside signing).
+It must return at once and never raise."""
+AT_PUBLISHED: Callable[[str], None] | None = None
+"""Set by the caller of `main`: called with the version once its signed GitHub release is published, before PyPI,
+compose and acceptance (the TestFlight step confirms its build from then on). It must return at once and never raise."""
+
+
+def hook_allowed() -> bool:
+    """A TestFlight hook fires while the verdict is open, or for an accepted release (a resume: the step only verifies
+    its build). Never for a release already found NOT ACCEPTED, absorbed or rejected: a resume must not upload its first build."""
+    receipt = state()
+    return not (receipt.get("finished") and receipt.get("accepted") is not True)
+
+
+def call_hook(hook: Callable[[str], None] | None, version: str, where: str) -> None:
+    """A TestFlight hook never stops the release (the tag hook runs before the merge freeze lifts): any error is said."""
+    try:
+        if hook is not None and hook_allowed():
+            hook(version)
+    except Exception as exc:  # the release goes on; the iOS step is retried after publish or ACCEPTED
+        hzlib.say(f"ios: the TestFlight step was not started {where} ({type(exc).__name__}: {str(exc)[:200]}); the release goes on")
+
+
+def at_tagged(version: str) -> None:
+    call_hook(AT_TAGGED, version, "at the tag")
+
+
+def at_published(version: str) -> None:
+    call_hook(AT_PUBLISHED, version, "at the publish")
+
+
 def release_producer_ready(tag: str) -> bool:
     """Wait for the actual manifest producer before requesting PyPI; public verification still authorizes upload."""
     if not release_snapshot.VERSION.fullmatch(tag.removeprefix("v")) or not tag.startswith("v"):
@@ -780,12 +1027,14 @@ def has_tag(repo: str, tag: str) -> bool:
 
 def used_through(published: tuple[int, ...]) -> tuple[int, ...]:
     """The newest version already used up: a tagged, never published and absorbed one is never cut again either."""
-    skipped = [vkey(v) for v, data in tail_receipts() if data.get("never_published") and data.get("absorbed_by")]
+    skipped = [tuple(vkey(v).release) for v, data in tail_receipts()
+               if not versions.is_rc(v) and data.get("never_published") and data.get("absorbed_by")]  # an rc never uses up its final
     return max([published, *skipped])
 
 
 def next_version(request: str) -> tuple[str, str]:
-    """-> (X.Y.Z, bump kind for release.sh)."""
+    """-> (X.Y.Z, bump kind for release.sh); for a release candidate X.Y.ZrcN -> (X.Y.ZrcN, X.Y.ZrcN): release.sh takes
+    the exact version, and only an rc of the next patch or minor after the latest final release is valid."""
     code, out = newest_core_tag()
     current = tuple(int(p) for p in out.strip().lstrip("v").split("."))
     if code != 0 or len(current) != 3:
@@ -793,10 +1042,14 @@ def next_version(request: str) -> tuple[str, str]:
     if request == "patch":
         pending = state().get("version")
         if pending and not state().get("finished"):
-            return pending, "patch"
+            return pending, pending if versions.is_rc(pending) else "patch"
         current = used_through(current)
         return ".".join(map(str, (*current[:2], current[2] + 1))), "patch"
     current = used_through(current)
+    if versions.is_rc(request):
+        if tuple(vkey(request).release) not in ((current[0], current[1], current[2] + 1), (current[0], current[1] + 1, 0)):
+            raise Stop(f"{request} is no release candidate of the next patch or minor after {'.'.join(map(str, current))}")
+        return request, request
     wanted = tuple(int(p) for p in request.split("."))
     kinds = {(current[0], current[1], current[2] + 1): "patch", (current[0], current[1] + 1, 0): "minor", (current[0] + 1, 0, 0): "major"}
     if wanted == current:  # resuming after the tag exists
@@ -977,7 +1230,7 @@ def _verify_release_lock(work: str, base: str, head: str, version: str) -> str:
     old_bump = old_project.get("tool", {}).get("bumpversion", {}).get("current_version")
     new_bump = new_project.get("tool", {}).get("bumpversion", {}).get("current_version")
     old_version = old_root[0].get("version")
-    if (not isinstance(old_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", old_version)
+    if (not isinstance(old_version, str) or not EXACT_VERSION.fullmatch(old_version)  # main reads X.Y.ZrcN after an rc
             or old_project_data.get("name") != "heinzel" or old_project_data.get("version") != old_version
             or old_bump != old_version):
         raise Stop("main root lock/project/bumpversion versions disagree; preserving branch")
@@ -1024,6 +1277,9 @@ def _foreground_ast(source: str) -> tuple[ast.Module, ast.Dict]:
     raise Stop("acceptance foreground policy is missing or has an unsupported shape; preserving branch")
 
 
+COPIER_DEFAULT = re.compile(r'heinzel_version:\n  type: str\n  default: "([0-9]+\.[0-9]+\.[0-9]+)" # bumped by the release process\n  when: false')
+
+
 def _verify_release_generated_files(work: str, base: str, head: str, old_version: str, version: str) -> None:
     """Allow only known version-derived edits in release-generated metadata and acceptance policy."""
     try:
@@ -1042,9 +1298,17 @@ def _verify_release_generated_files(work: str, base: str, head: str, old_version
 
     old_copier = _git_show_text(work, f"{base}:copier.yml")
     new_copier = _git_show_text(work, f"{head}:copier.yml")
-    old_setting = (f'heinzel_version:\n  type: str\n  default: "{old_version}" # bumped by the release process\n'
+    # New plugin templates name the last FINAL release: an rc leaves the default alone, the next final bumps it.
+    copier_from = old_version
+    if versions.is_rc(old_version):
+        found = COPIER_DEFAULT.findall(old_copier)
+        if len(found) != 1:
+            raise Stop("copier.yml has no single final Heinzel version default; preserving branch")
+        copier_from = found[0]
+    copier_to = copier_from if versions.is_rc(version) else version
+    old_setting = (f'heinzel_version:\n  type: str\n  default: "{copier_from}" # bumped by the release process\n'
                    "  when: false")
-    new_setting = (f'heinzel_version:\n  type: str\n  default: "{version}" # bumped by the release process\n'
+    new_setting = (f'heinzel_version:\n  type: str\n  default: "{copier_to}" # bumped by the release process\n'
                    "  when: false")
     if old_copier.count(old_setting) != 1 or old_copier.replace(old_setting, new_setting, 1) != new_copier:
         raise Stop("copier.yml changed beyond the known Heinzel version default; preserving branch")
@@ -1448,8 +1712,42 @@ def require_fresh_prices() -> None:
         raise Stop(f"Core's AI price review window ended {until:%Y-%m-%d %H:%M} UTC: refresh {PRICE_SOURCE} on main first")
 
 
-def main_tip_green() -> bool:
-    tip = hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
+def runner_lost_text(run_id: int) -> str:
+    """For a red main run of the tip: when every failed job of its latest attempt lost its self-hosted runner
+    (runner_lost.py), the cause with each runner and time, and what happened: at attempt 1 the failed jobs are rerun ONCE
+    now (no --force, bead iu93k); a later attempt is never rerun. '' when that is not proven (the ordinary STOPPED)."""
+    def read(path: str) -> Any:
+        return hzlib.ghj("api", path, default=None)
+
+    run = read(f"repos/{CORE}/actions/runs/{run_id}")
+    if not isinstance(run, dict) or run.get("id") != run_id or run.get("status") != "completed" or type(run.get("run_attempt")) is not int:
+        return ""
+    attempt = run["run_attempt"]
+    found = runner_lost.run_lost(runner_lost.attempt_jobs(CORE, run_id, attempt, read) or [], CORE, read, core_facts.aggregate())
+    if not found:
+        return ""
+    cause = runner_lost.summary(found)
+    if attempt != runner_lost.ONCE:
+        return (f"{cause}; lost again at attempt {attempt}: never rerun a second time. Check the runner host (sm self runners), "
+                "then rerun by hand (sm ci one rerun RUN --force)")
+    code, _ = hzlib.gh("api", "--method", "POST", f"repos/{CORE}/actions/runs/{run_id}/rerun-failed-jobs")
+    done = (f"the rerun of its failed jobs was started (attempt {attempt + 1}, once per run)" if code == 0
+            else f"the rerun request failed (exit {code}); the queue reruns it once (sm queue why)")
+    line = f"sm release: main run {run_id} {cause}; {done}"
+    hzlib.note(line)
+    try:  # beside the queue's own infra reruns; the queue state is the queue's (GitHub's attempt number is the shared bound)
+        overrides.audit(overrides.entry("sm release", "infra-rerun", line, repo=CORE, run=run_id, head=run.get("head_sha"), attempt=attempt))
+    except OSError as error:
+        hzlib.say(f"infra-rerun audit log not written: {error!r}")
+    return f"{cause}; {done}. Run the same command again once it is green"
+
+
+def main_tip_sha() -> str:
+    return hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
+
+
+def main_tip_green(tip: str | None = None) -> bool:
+    tip = main_tip_sha() if tip is None else tip
     # The dispatched macOS lane (main_lanes) is no proof for main's push run: judge the push runs, refuse a red lane at the tip.
     push, lanes = main_lanes.split_runs(hzlib.resolve_main_runs(runs(CORE, core_facts.ci_file(), branch="main")) or [])
     latest = push[:3]
@@ -1457,12 +1755,60 @@ def main_tip_green() -> bool:
         return False
     red_lane = next((r for r in lanes if r["headSha"] == tip and r["status"] == "completed" and r["conclusion"] != "success"), None)
     if red_lane and not (red_lane["conclusion"] == "failure" and hzlib.only_never_started_macos_jobs_failed(CORE, red_lane["databaseId"])):
-        raise Stop(f"main tip {tip[:8]} macOS lane is {red_lane['conclusion']} (run {red_lane['databaseId']}); fix main first")
+        lost = runner_lost_text(red_lane["databaseId"]) if red_lane["conclusion"] == "failure" else ""
+        raise Stop(f"main tip {tip[:8]} macOS lane is {red_lane['conclusion']} (run {red_lane['databaseId']}); "
+                   + (lost or "fix main first"))
     if latest and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "failure":
         if hzlib.only_never_started_macos_jobs_failed(CORE, latest[0]["databaseId"]):
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
-        raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); fix main first")
+        raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); " + (runner_lost_text(latest[0]["databaseId"]) or "fix main first"))
     return bool(latest) and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success"
+
+
+def green_tip() -> str | None:
+    """Main's tip when its push runs (main_tip_green) and its Linux push and macOS lane (base_lanes) are green on
+    exactly that commit, else None (wait). A red lane stops."""
+    tip = main_tip_sha()
+    if not main_tip_green(tip):
+        return None
+    try:
+        waiting = base_lanes.check(tip, core_api)
+    except base_lanes.Red as error:
+        raise Stop(f"main tip {tip[:8]}: {error}") from error
+    if waiting:
+        hzlib.say(f"wait {waiting}")
+        return None
+    return tip
+
+
+def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], None], timeout: float) -> str:
+    """RELEASE CANDIDATES ONLY (bead zpp4m): wait with main OPEN until its tip is green including the macOS lane, then
+    take the freeze and read the tip again. A tip that moved in between is never cut: the freeze is lifted and the wait
+    starts over on the new tip. A move during the wait needs nothing, as every poll reads the tip afresh. Returns the
+    frozen green tip. A final keeps the old order: freeze first, then `main tip green`."""
+    deadline = time.time() + timeout
+    seen: dict[str, str | None] = {}
+
+    def done() -> bool:
+        seen["tip"] = green_tip()
+        return bool(seen["tip"])
+
+    while True:
+        wait("main tip green incl. macOS lane (main open)", done, max(deadline - time.time(), 0.0))
+        tip = str(seen["tip"])
+        take()
+        try:
+            moved = main_tip_sha() != tip
+        except BaseException:
+            lift()  # nothing is cut yet: an unreadable tip or an interrupt leaves main open (lift removes only ours)
+            raise
+        if not moved:
+            hzlib.say(f"ok   main tip {tip[:8]} green incl. macOS lane; freeze taken on it")
+            return tip
+        lift()
+        if time.time() > deadline:
+            raise Stop("main tip green incl. macOS lane (main open): timed out; main kept moving before the freeze held")
+        hzlib.say(f"main moved past {tip[:8]} before the freeze held; freeze lifted, waiting for the new tip")
 
 
 def base_lanes_green(tag: str) -> bool:
@@ -1521,7 +1867,8 @@ def main_candidate_gate(version: str) -> bool:
             else:
                 hzlib.say(f"main gate (train path): exact candidate verified (run {evidence['run_id']})")
                 return True
-        raise Stop(f"main gate (train path) refused: {gate['why']}")
+        lost = runner_lost_text(gate["run"]) if type(gate.get("run")) is int else ""
+        raise Stop(f"main gate (train path) refused: {gate['why']}" + (f"; {lost}" if lost else ""))
     memo.write_text(json.dumps({"version": version, "kind": gate["kind"], "why": gate["why"], "run": gate["run"], "at": now_iso()}))
     hzlib.say(f"main gate (train path, candidate is the gate): {gate['why']}")
     return True
@@ -1608,6 +1955,24 @@ def tail_again(version: str) -> str:
             "(the tail starts itself again only up to 3 runs per version; this hand dispatch is not capped)")
 
 
+def require_rc_prerelease(version: str) -> None:
+    """A release candidate must be a published pre-release and not Latest, else the stable channel may offer it: stop.
+    A final is not checked here (its promotion is `promote_release`'s)."""
+    if not versions.is_rc(version):
+        return
+    tag = f"v{version}"
+    release = published_release(CORE, tag)
+    code, out = hzlib.gh("api", f"repos/{CORE}/releases/latest", "--jq", ".tag_name")
+    fix = f"gh release edit {tag} --prerelease --latest=false -R {CORE}"
+    if release is None or release.get("prerelease") is not True:
+        raise Stop(f"{tag} is a release candidate but not a published pre-release; the stable channel may offer it: {fix}, then rerun sm release resume {version}")
+    if code != 0 or not out.strip():
+        raise Stop(f"cannot read which release is Latest, so {tag} is not proven to stay off the stable channel; rerun sm release resume {version}")
+    if out.strip() == tag:
+        raise Stop(f"{tag} is a release candidate but GitHub marks it Latest; the stable channel offers it: {fix}, then rerun sm release resume {version}")
+    hzlib.say(f"ok   {tag}: release candidate, a pre-release and not Latest")
+
+
 def follow_hosted_tail(version: str, tag: str, timeout: float, release_hold: Callable[[], None] = lambda: None,
                        replace_run: int | None = None) -> int:
     """Past the handoff with a hosted tail: read its run and verdict and wait; dispatch nothing (no PyPI, compose or
@@ -1631,6 +1996,7 @@ def follow_hosted_tail(version: str, tag: str, timeout: float, release_hold: Cal
         raise Stop(f"the hosted release tail run {run.get('databaseId')} of {tag} ended {run.get('conclusion')} without a verdict on the "
                    f"release; nothing was dispatched here: fix the cause, then dispatch Release tail again (sm why {version}): {tail_again(version)}")
     release_hold()
+    require_rc_prerelease(version)  # the hosted tail never promotes an rc; prove nothing made it final or Latest
     good = marker["accepted"] is True
     remember(finished=True, accepted=good, hosted_tail_run=run.get("databaseId"), acceptance_run=marker.get("acceptance_run"))
     hzlib.say(f"{'ACCEPTED' if good else 'NOT ACCEPTED'} {version} (hosted tail run {run.get('databaseId')})")
@@ -1696,6 +2062,8 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
     an explicit version would compose nothing for a held core. A final core keeps the explicit dispatch.
     """
     app = f"app-v{version}"
+    app_held = versions.is_rc(version)  # a release candidate's app is published as a pre-release and never finalized
+
     def dependency_call(function, *args):
         try:
             return function(*args, remember)
@@ -1705,7 +2073,7 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
     def released() -> bool:
         if intent := state().get("compose_dependency"):
             app_release = published_release(PLUGINS, app)
-            return bool(app_release and app_release.get("prerelease") is False and dependency_call(compose_dependency.recovered, intent))
+            return bool(app_release and app_release.get("prerelease") is app_held and dependency_call(compose_dependency.recovered, intent))
         guard = state().get("compose_replacement_guard")
         if guard:
             run = ours(PLUGINS, "compose.yml", "compose")
@@ -1719,7 +2087,7 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
                                           "created": run.get("createdAt"), "at": now_iso()})
             if run.get("status") != "completed" or run.get("conclusion") != "success":
                 return False
-        return bool((r := published_release(PLUGINS, app)) and r.get("prerelease") is False)
+        return bool((r := published_release(PLUGINS, app)) and r.get("prerelease") is app_held)
 
     def held() -> bool:
         core = published_release(CORE, f"v{version}")
@@ -1775,7 +2143,7 @@ def compose_step(version: str, timeout: float, *, wait_for: bool = True) -> None
         if (intent := state().get("compose_dependency")) and not dependency_call(compose_dependency.recovered, intent):
             return
         run = ours(PLUGINS, "compose.yml", "compose")
-        if (run and run["status"] == "completed" and not state().get("compose_finalize") and not compose_busy()
+        if (not app_held and run and run["status"] == "completed" and not state().get("compose_finalize") and not compose_busy()
                 and (r := published_release(PLUGINS, app)) and r.get("prerelease") is True):
             dispatch(PLUGINS, "compose.yml", "main", "compose_finalize")  # once; the schedule also finalizes
 
@@ -2285,8 +2653,8 @@ def pause_release(version: str) -> int:
     """Remove only the owned hold once the release is absent or its PR is draft."""
     refuse_tag_on_main(version, "--pause")
     data = state()
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or data.get("version") != version:
-        raise Stop("pause requires the exact unfinished receipt version X.Y.Z")
+    if not EXACT_VERSION.fullmatch(version) or data.get("version") != version:
+        raise Stop("pause requires the exact unfinished receipt version X.Y.Z or X.Y.ZrcN")
     if data.get("finished") or not has_only_pretag_core_state(data):
         raise Stop("pause is restricted to a pre-publication release receipt"
                    + ("" if data.get("finished") or not isinstance(data.get("release_pr_opened"), dict) else
@@ -3095,7 +3463,7 @@ def prepare_release(version: str) -> int:
     """Resume only the paused, owned pre-tag hold and exact PR readiness; perform no release step."""
     refuse_tag_on_main(version, "--prepare-only")
     data = state()
-    if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or data.get("version") != version
+    if (not EXACT_VERSION.fullmatch(version) or data.get("version") != version
             or data.get("finished") or not has_only_pretag_core_state(data)):
         raise Stop("prepare-only requires the exact unfinished pre-publication receipt version")
     events = hold_events(data)
@@ -3181,6 +3549,36 @@ def release_core(
     # freezes main again, because PyPI, compose and acceptance are pinned to the tag, not to main.
     if has_tag(CORE, tag):
         hzlib.say("ok   freeze (not needed: tag exists, main stays open)")
+    elif (versions.is_rc(version) and not reviewed_queue and not candidate_gate
+          and not (owned_hold and state().get("freeze_token") and owned_hold_exists(version))):
+        # Bead zpp4m, release candidates only: main stays open while its tip's lanes run (rc3 waited 12 min frozen).
+        first_cut = not freeze.exists() and not state().get("freeze_token")
+        if first_cut:
+            require_fresh_prices()  # stop at once on an expired table; take() checks again after a long wait
+        took: list[bool] = []
+
+        def take() -> None:
+            if first_cut:
+                require_fresh_prices()
+            if owned_hold:
+                acquire_snapshot_freeze(version)
+            else:
+                try:
+                    freeze.open("x").close()  # exclusive: a sentinel another agent created is never taken as ours
+                    took.append(True)
+                except FileExistsError:
+                    pass
+            disarm_core_auto_merge()
+
+        def lift() -> None:
+            if owned_hold:
+                release_snapshot_freeze()
+            elif took:
+                freeze.unlink(missing_ok=True)  # only the sentinel this cut created; another hold stays
+                took.clear()
+
+        freeze_on_green_tip(take, lift, timeout)
+        hzlib.say("ok   freeze (release-owned)" if owned_hold else "ok   freeze")
     else:
         if not freeze.exists() and not state().get("freeze_token"):
             require_fresh_prices()  # a first cut: an expired table stops it with main still open
@@ -3206,8 +3604,9 @@ def release_core(
         step("main tip green", lambda: has_tag(CORE, tag) or main_tip_green(), None, timeout)
     # Open first so the candidate CI runs while the previous release's tail is judged; the merge publishes.
     step("release PR open", lambda: has_tag(CORE, tag) or bool(release_pr(tag)), lambda: open_release_pr(tag, bump, intro), timeout)
-    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_accepted(version), None,
-         timeout if wait_previous is None else wait_previous)
+    announce, check_previous = previous_gate(version)
+    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_ok(version), announce,
+         timeout if wait_previous is None else wait_previous, check_previous)
     if reviewed_queue:
         exact_queue_release(version, tag, timeout)
     else:
@@ -3215,9 +3614,12 @@ def release_core(
         step("base lanes green", lambda: has_tag(CORE, tag) or base_lanes_green(tag), None, timeout)
         step("release PR merged", lambda: has_tag(CORE, tag) or bool((p := release_pr(tag)) and p["state"] == "MERGED"), lambda: merge_release_pr(tag, composite_run) if composite_run else merge_release_pr(tag), timeout)
         step("tag", lambda: has_tag(CORE, tag), None, timeout)
-    lift_freeze_at_tag(owned_hold, freeze)
+    at_tagged(version)
+    lift_freeze_at_tag(owned_hold, freeze)  # at_tagged: both branches have the tag (the exact queue proved it is the reviewed merge)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    require_rc_prerelease(version)
+    at_published(version)
     if hosted_tail_owns(tag):
         def release_hold() -> None:
             if owned_hold:
@@ -3532,11 +3934,15 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     step("candidate verified", lambda: tagged() or candidate_verified(version), None, timeout)
     # Before the tag (review 2026-11-08 CHANGE 1): publish.yml holds the tag as a pre-release, promoted after ACCEPTED
     # (core ADR 0114); N+1 is tagged only after N is ACCEPTED or absorbed. Main is never held by it.
-    step("previous release accepted", lambda: tagged() or previous_accepted(version), None,
-         timeout if wait_previous is None else wait_previous)
+    announce, check_previous = previous_gate(version)
+    step("previous release accepted", lambda: tagged() or previous_ok(version), announce,
+         timeout if wait_previous is None else wait_previous, check_previous)
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
+    at_tagged(version)
     hand_off_tail()
     step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    require_rc_prerelease(version)
+    at_published(version)
     if hosted_tail_owns(tag):
         return follow_hosted_tail(version, tag, timeout, replace_run=replace_run)
     compose_beside_pypi(version, tag, timeout)
@@ -3566,7 +3972,7 @@ def newest_final_tag() -> str | None:
                          "[.[] | select((.draft | not) and (.prerelease | not)) | .tag_name] | .[]")
     if code != 0:
         raise Stop("promote: cannot read the published final releases")
-    tags = [t for t in out.split() if t.startswith("v") and EXACT_VERSION.fullmatch(t[1:])]
+    tags = [t for t in out.split() if t.startswith("v") and FINAL_VERSION.fullmatch(t[1:])]
     return max(tags, key=lambda t: vkey(t[1:])) if tags else None
 
 
@@ -3588,6 +3994,12 @@ def promote_release(version: str) -> None:
     before = hold()
     if not isinstance(before, dict) or before.get("tag_name") != tag or before.get("draft") is not False:
         raise Stop(f"promote: {tag} is no published release; the stable channel keeps it held")
+    if versions.is_rc(version):  # a release candidate is never final and never Latest: edge takes it, stable never
+        if before.get("prerelease") is not True:
+            raise Stop(f"promote: {tag} is a release candidate but not a pre-release; the stable channel may offer it: "
+                       f"make it a pre-release (gh release edit {tag} --prerelease --latest=false -R {CORE}), then rerun sm release resume {version}")
+        hzlib.say(f"ok   promote {tag}: release candidate; it stays a pre-release, never Latest")
+        return
     if before.get("prerelease") is False:
         # Core's Publish creates a final release that is not Latest (the updater offers releases/latest): the
         # accepted release becomes Latest here, never behind a newer one.
@@ -3599,7 +4011,7 @@ def promote_release(version: str) -> None:
         if latest == tag:
             hzlib.say(f"ok   promote {tag}: already final and Latest")
             return
-        if latest.startswith("v") and EXACT_VERSION.fullmatch(latest[1:]) and vkey(latest[1:]) > vkey(version):
+        if latest.startswith("v") and FINAL_VERSION.fullmatch(latest[1:]) and vkey(latest[1:]) > vkey(version):
             hzlib.say(f"ok   promote {tag}: final; {latest} is newer and stays Latest")
             return
         code, _ = hzlib.gh("release", "edit", tag, "--latest", "-R", CORE)

@@ -11,6 +11,7 @@ merge train, reads GitHub through the queue's shared library and Core's release 
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import io
 import json
 import re
@@ -38,7 +39,9 @@ from .release_lib.binding import moved
 from .release_lib.names import translate
 from .release_lib.tag_plugin import TagRelease
 
-EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN
+IOS_AT_PUBLISH: contextvars.ContextVar[bool] = contextvars.ContextVar("release_ios_at_publish", default=False)
+"""Set by `sm release VERSION` (release_drive): start the TestFlight step at publish without --live too."""
 STEP = re.compile(r"^ok {3}(?P<name>.+?)(?P<already> \(already\))?$")
 
 
@@ -52,7 +55,7 @@ CUT_STEPS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("main gate (train path)", ("has_tag", "main_candidate_gate"), ()),
     ("main tip green", ("has_tag", "main_tip_green"), ()),
     ("release PR open", ("has_tag", "release_pr"), ("open_release_pr",)),
-    ("previous release accepted", ("has_tag", "previous_accepted"), ()),
+    ("previous release accepted", ("has_tag", "previous_ok"), ()),
     ("release PR merged", ("has_tag", "release_pr"), ("merge_release_pr",)),
     ("tag", ("has_tag",), ()),
     ("merge freeze lifted at tag", (), ("lift_freeze_at_tag",)),
@@ -149,7 +152,7 @@ class ReleaseRun(Model):
     acceptance_run: int | None = None
     lines: list[str] = []
     live: list[str] = Field([], description="With --live: the lines of `sm mini update` after ACCEPTED; the last is LIVE-OK X.Y.Z or NOT-LIVE: reason.")
-    ios: list[str] = Field([], description="With --live: the lines of `sm release ios` after ACCEPTED; NOT-CLEAN is an alarm and leaves the exit code alone.")
+    ios: list[str] = Field([], description="With --live: the lines of `sm release ios`, started when the release was published; NOT-CLEAN is an alarm and leaves the exit code alone.")
 
     def render(self) -> list[str]:
         return closing(self.lines, self.stopped) + self.live + self.ios
@@ -170,7 +173,7 @@ def closing(lines: list[str], stopped: str) -> list[str]:
 
 def outcome(module, action: str, version: str, code: int, lines: list[str], errors: list[str]) -> ReleaseRun:
     for line in lines:
-        if not EXACT.fullmatch(version) and (found := re.fullmatch(r"release v([0-9.]+)", line)):
+        if not EXACT.fullmatch(version) and (found := re.fullmatch(r"release v([0-9.]+(?:rc[1-9][0-9]*)?)", line)):
             version = found[1]
     stands, receipt = receipt_of(module, version) if EXACT.fullmatch(version) else ("none", {})
     stopped = next((line.removeprefix("STOPPED: ") for line in errors if line.startswith("STOPPED: ")), "")
@@ -182,6 +185,15 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
                       lines=lines + [line for line in errors if not line.startswith("STOPPED: ")])
 
 
+def tell_ios_runs(testflight: release_ios.Stage) -> None:
+    """The release call ends with an error while the TestFlight step it started still runs: a step still waiting for
+    the publish stops; say so, and never let saying it replace the error."""
+    testflight.release_ended()
+    with contextlib.suppress(Exception):
+        if line := testflight.still_running():
+            runtime().say(line)
+
+
 @native("release resume", writes=True, replaces=("hz-release",), help=H(
     "Take one core release through its steps; every step is checked first, so the same command continues where it stopped.",
     "Use when a release is due, stopped or paused; the release train calls it for every cut.",
@@ -190,9 +202,13 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
     "sm release status   (after ACCEPTED: sm release verify VERSION, then sm release after VERSION)",
     "Steps: freeze, main gate, release PR open, previous release accepted, release PR merged, tag, freeze lifted, release\n"
     "published, PyPI, compose, acceptance, verdict. Exit 0: ACCEPTED. Exit 1: stopped (the line says why) or NOT ACCEPTED.\n"
-    "VERSION is X.Y.Z, `patch` (the unfinished release, else the next patch) or `migrate-legacy`.\n"
+    "VERSION is X.Y.Z, X.Y.ZrcN, `patch` (the unfinished release, else the next patch) or `migrate-legacy`. A release\n"
+    "candidate X.Y.ZrcN stays a pre-release: never promoted, never Latest, and never with --live (the Mini follows stable).\n"
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
-    "It also runs `sm release ios VERSION`: a TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish.\n"
+    "It also starts `sm release ios VERSION` when the tag exists (archive and upload of the tag's commit while the Mac\n"
+    "release is signed); the build is confirmed (internal TestFlight group only) once the signed release is published and\n"
+    "the tag still names that commit. A TestFlight failure is IOS NOT-CLEAN and an alarm, never an un-publish, and it\n"
+    "never holds the verdict or the Mini update.\n"
     "One action besides resuming at a time: --pause, --prepare-only, --absorb, --reject-release, --candidate-capacity, --recut,\n"
     "--withdraw, --replace-tag.\n"
     "--pause before the release PR also deletes the local-only release branch of the release checkout at its exact head.\n"
@@ -282,11 +298,17 @@ def release_resume(
     publishing = action in ("resume", "replace-tag")  # both end in the normal tail of an exact release
     if live and (not publishing or not EXACT.fullmatch(version)):
         raise Refuse("--live goes with resuming an exact X.Y.Z only", "sm release resume 0.9.53 --live", code=2)
+    if live and not mini.follows(version):  # before anything runs: an rc is never handed to the live Mini
+        raise Refuse(mini.rc_reason(version), f"sm release resume {version}", code=2)
     module = runner()
     if publishing:  # its candidate gate reads the known failures and beads of the records checkout
         edge.require_records()
     exact = publishing and bool(EXACT.fullmatch(version))
     opened = False
+    testflight = release_ios.Stage()
+    if publishing and (live or IOS_AT_PUBLISH.get()):  # the internal TestFlight build starts at the tag, beside signing;
+        module.AT_TAGGED = testflight.start  # the hooks get the resolved version, so `patch` starts it too
+        module.AT_PUBLISHED = testflight.at_published  # confirming the build waits for the published release
 
     def protect_release_window() -> None:
         nonlocal opened
@@ -299,9 +321,11 @@ def release_resume(
         with cut:
             code, lines, errors = run(module, argv, before_actions=protect_release_window)
     except Busy:
+        tell_ios_runs(testflight)
         raise Refuse(f"`sm release cut {version}` is advancing and holds its lock: nothing was {'withdrawn' if action == 'withdraw' else 'changed'}. Run the same command again when it has stopped",
                      f"sm release resume {version} --{action} --reason ...", code=WAITING) from None
     except BaseException:  # a refused combination ran nothing: it leaves no window behind
+        tell_ios_runs(testflight)
         if opened:
             release_stages.close_window(version)
         raise
@@ -314,13 +338,17 @@ def release_resume(
         release_stages.close_window(version)
     if action == "withdraw" and code == 0:
         done.lines = after_drop(version, done.lines)
-    if live and done.exit == 0 and done.finished and done.accepted:
+    accepted = done.exit == 0 and done.finished and bool(done.accepted)
+    if live and accepted:
         proof = mini.update(world(), done.version)
         done.live, done.exit = proof.render(), proof.exit_code
         if proof.live:
             release_stages.mark_live(world().state_dir, done.version, world().now())
             release_stages.close_window(done.version)
-        done.ios = release_ios.after_accepted(world(), done.version)
+    if testflight.started:  # started at publish: its result is reported whatever the verdict and the Mini say
+        done.ios = testflight.lines()
+    elif live and accepted:  # this call did not pass the publish step: the step still runs for an accepted release
+        done.ios = testflight.lines() + release_ios.stage(world(), done.version)
     return done
 
 

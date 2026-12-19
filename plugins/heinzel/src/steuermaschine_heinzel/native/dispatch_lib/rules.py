@@ -35,7 +35,8 @@ class Caps:
     macos: int = ARM_LIMIT
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 WAITING = frozenset(ACTIVE) - {"in_progress"}
-LANES = ("cli", "supervised", "web-1", "web-2")
+# Core's e2e matrix (its e2e job matrix, scripts/focused_job.py LANES); a lane runs as CI runs it: `make test-e2e SUITE=<lane>`.
+LANES = ("cli", "supervised", "web-1", "web-2", "web-3", "web-4")
 OSES = ("macos-latest", "ubuntu-24.04")
 WORKFLOW = "focused-job.yml"
 # Checks that are not a re-runnable CI job (code scanning results, Sonar, gates): fix those from their findings.
@@ -50,7 +51,7 @@ TOKEN = re.compile(r"\w[\w./]{0,199}(::\w{1,120}(\[[\w.,=+-]{1,80}\])?){0,2}", r
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 
 
-def protected(branch):
+def protected(branch: str | None) -> bool:
     return branch == "main" or (branch or "").startswith("release/")
 
 
@@ -220,7 +221,7 @@ def summarize(jobs, names=None):
     return [f"{(j.get('conclusion') or j.get('status') or '?').upper():9} {j.get('name')}" for j in rows]
 
 
-def parse_rate(text):
+def parse_rate(text: str | None) -> float | None:
     """'1/3', '0.33', '33%' -> 0.33; None or '' -> None."""
     if not text:
         return None
@@ -233,7 +234,7 @@ def parse_rate(text):
     return float(text)
 
 
-def rounds_for(fail_rate, cap=MAX_REPEAT):
+def rounds_for(fail_rate: float | None, cap: int = MAX_REPEAT) -> int:
     """Rule of three: with N green rounds, a fail rate p is excluded at ~95 % when N >= 3/p. Capped per job."""
     import math
     if not fail_rate or fail_rate <= 0:

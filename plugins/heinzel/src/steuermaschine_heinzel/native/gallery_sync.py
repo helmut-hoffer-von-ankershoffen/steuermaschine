@@ -12,6 +12,13 @@ nothing to that judgement; it reads the repository's own answer.
              is not on the remote yet, else one `docs(screenshots)` commit (sm never force-pushes). A gallery that is
              still stale is regenerated first; when that cannot be done, it refuses naming the exact command.
 
+No Docker on this Mac (the capture runs in a Linux container): a stale gallery is not regenerated and not an error. sm
+check and sm ship say so and go on; the PR's own CI is the proof, because its plugin job runs the repository's
+`make check NAME=...`, whose offline freshness check fails the PR while the gallery is stale or missing. CI cannot
+commit the regenerated files (a bot commit needs the owner's approval), so the gallery is then regenerated on a Mac
+with Docker (`sm ship` again there) before the PR can merge. A stale gallery is never waved through: only the local
+step is skipped.
+
 Uncommitted changes that sm did not regenerate are never committed by sm: the PR step refuses a dirty tree as before.
 """
 
@@ -69,6 +76,22 @@ def stale(commands: Any, worktree: Path) -> list[dict[str, str]]:
         raise Refuse(f"the gallery of {first.get('plugin')} is broken, not stale: {first.get('error')}",
                      f"cd {worktree} && make screenshots-check NAME={first.get('plugin')}")
     return [item for item in report["stale"] if isinstance(item, dict) and item.get("plugin")]
+
+
+def docker_missing(commands: Any) -> str:
+    """Why the capture container cannot run on this Mac (no docker, or its daemon is not up), or "" when it can."""
+    try:
+        done = commands.run(["docker", "info"], timeout=60)
+    except (OSError, TimeoutError) as exc:
+        return f"docker is not available ({type(exc).__name__})"
+    return "" if done.rc == 0 else f"docker is not running or not installed (docker info exit {done.rc})"
+
+
+def skipped_lines(why: str, items: list[dict[str, str]]) -> list[str]:
+    """The message for stale galleries left to CI, naming the plugins and the one command that fixes them later."""
+    names = ", ".join(str(item["plugin"]) for item in items)
+    return [f"{names}: stale gallery not regenerated here ({why}); the PR's CI check fails while it stays stale. "
+            "Regenerate it on a Mac with Docker (sm ship there, or make screenshots NAME=...) before the PR can merge"]
 
 
 def dirty(commands: Any, worktree: Path) -> list[str]:
@@ -152,6 +175,9 @@ def into_head(rt: Any, worktree: Path) -> list[str]:
     items = stale(rt.providers.commands, worktree)
     if not items:
         return lines
+    why = docker_missing(rt.providers.commands)
+    if why:
+        return [*lines, *(f"GALLERY  SKIP {line}" for line in skipped_lines(why, items))]
     done, failures = regenerate(rt, worktree, items)
     if failures:
         message, command = failures[0]

@@ -120,6 +120,9 @@ class Stamper:
         return x if x.startswith(self.prefix) else self.prefix + x
 
     def bd(self, *args: str) -> tuple[int, str]:
+        from ..tasks_lib import sync
+
+        sync.before_bd()  # inside `sm work stamp`: the command's pull, lock and push (tasks_lib/sync.py)
         done = self.commands.run(["bd", *args], cwd=self.root, env=self.env, timeout=60)
         return done.rc, done.out.strip()
 

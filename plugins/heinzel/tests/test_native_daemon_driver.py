@@ -168,7 +168,39 @@ def test_a_tick_on_the_driver_runs_its_loops_and_names_an_unknown_one(rt, gh, ho
     monkeypatch.setattr(daemon, "call", lambda fn: train.TrainTick(action="follow", exit=0, lines=["nothing to do"]))
     doc = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)
     assert (doc["follow"], doc["pull"], doc["drives"], doc["loops"]) == ("exit 3", "failed: fatal: unable to access", True, {"train": 0})
-    assert "loop nope: unknown (known: train)" in doc["lines"] and "  nothing to do" in doc["lines"]
+    assert "loop nope: unknown (known: train, backfill)" in doc["lines"] and "  nothing to do" in doc["lines"]
+
+
+def test_the_backfill_loop_runs_with_apply_on_the_driver_only(rt, gh, hosts, monkeypatch):
+    from steuermaschine_heinzel.native import backfill
+
+    rt.settings.of("heinzel")["daemon_loops"] = ["backfill"]
+    gh.on("pull --ff-only", "")
+    seen = []
+    monkeypatch.setattr(daemon, "call", lambda fn, **kw: seen.append(kw) or backfill.Backfill(applied=True, lines=["hold: x"]))
+    off = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)
+    assert off["loops"] == {} and seen == []  # build-b does not drive
+    monkeypatch.setattr(socket, "gethostname", lambda: "Build-A.local")
+    on = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)
+    assert on["loops"] == {"backfill": 0} and seen == [{"apply": True}] and "  hold: x" in on["lines"]
+
+
+def test_the_driver_runs_the_backfill_while_another_mac_follows_releases_and_an_error_ends_no_tick(rt, gh, hosts, monkeypatch):
+    from steuermaschine_heinzel.native import train
+
+    hosts.write_text(HOSTS + '\n[[host]]\nname = "build-c"\nssh = "build-c.example"\nhostname = "Build-C"\nroles = ["release-test"]\n')
+    monkeypatch.setattr(socket, "gethostname", lambda: "Build-A.local")
+    rt.settings.of("heinzel")["daemon_loops"] = ["backfill", "train"]
+    gh.on("pull --ff-only", "")
+
+    def broken(fn, **kw):
+        if kw.get("apply"):
+            raise RuntimeError("boom")
+        return train.TrainTick(action="follow", exit=0, lines=["nothing to do"])
+
+    monkeypatch.setattr(daemon, "call", broken)
+    doc = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)
+    assert doc["loops"] == {"backfill": 1} and any(line.startswith("loop backfill: exit 1: RuntimeError('boom')") for line in doc["lines"])
 
 
 def test_install_loads_the_agent_and_says_when_launchd_refuses(rt, gh, tmp_path, monkeypatch):
@@ -179,6 +211,9 @@ def test_install_loads_the_agent_and_says_when_launchd_refuses(rt, gh, tmp_path,
     doc = json.loads(done.stdout)
     assert doc["loaded"] and (tmp_path / "Library" / "LaunchAgents" / "sm.daemon.plist").exists()
     assert "installed" in "\n".join(doc["lines"])
+    import plistlib
+    env = plistlib.loads((tmp_path / "Library" / "LaunchAgents" / "sm.daemon.plist").read_bytes())["EnvironmentVariables"]
+    assert env["HOME"] == str(tmp_path) and env["PATH"].split(":")[:2] == [f"{tmp_path}/.local/bin", "/opt/homebrew/bin"]
     refused = invoke(rt, ["daemon", "install"])
     assert refused.exit_code == 1 and "Bootstrap failed" in refused.stderr
 
@@ -188,7 +223,7 @@ def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, 
 
     hosts.write_text(HOSTS.replace('roles = ["runner-ci"]', 'roles = ["runner-ci", "release-test"]'))
     followed = []
-    monkeypatch.setattr(release_ci, "follow", lambda dry_run: followed.append(socket.gethostname()) or release_ci.Follow(lines=["followed"]))
+    monkeypatch.setattr(release_ci, "follow", lambda dry_run, ios=True: followed.append((socket.gethostname(), ios)) or release_ci.Follow(lines=["followed"]))
     rt.settings.of("heinzel")["daemon_loops"] = ["train"]
     gh.on("pull --ff-only", "")
     tick = json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)  # this Mac: build-b, not the driver
@@ -197,4 +232,4 @@ def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, 
     out = json.loads(invoke(rt, ["--format", "json", "daemon", "train"]).stdout)
     assert out["lines"] == [f"the release follower runs on build-b (role release-test in {hosts}); not on build-a"]
     assert json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)["loops"] == {}
-    assert followed == ["Build-B.local"]
+    assert followed == [("Build-B.local", False)]  # the release-test Mac proves live; the iOS uploads stay the driver's

@@ -65,6 +65,11 @@ class Facts:
     ios: dict[str, Any] | None  # the iOS receipt: started, at, clean
 
 
+def zulu(value: str) -> str:
+    """A receipt's ISO stamp (`+00:00`) as the rows write theirs (`Z`); empty stays empty."""
+    return value.replace("+00:00", "Z") if value else ""
+
+
 def stamp(value: Any) -> str:
     """A GitHub time, empty for the zero time `gh` prints for what has not happened."""
     return "" if str(value or "").startswith("0001-") else str(value or "")
@@ -92,7 +97,11 @@ def stage_rows(f: Facts) -> list[Stage]:
     rows.append(Stage(name="Mini follow", start=accepted_end, end=f.live_at, result="LIVE-OK" if f.live_at else ""))
     if f.ios:
         started = datetime.fromtimestamp(float(f.ios["started"]), UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if f.ios.get("started") else ""
-        rows.append(Stage(name="iOS (TestFlight)", start=started, end=str(f.ios.get("at") or ""), result="clean" if f.ios.get("clean") else ("running" if f.ios.get("running") else "NOT-CLEAN")))
+        result = "clean" if f.ios.get("clean") else ("running" if f.ios.get("running") else "NOT-CLEAN")
+        if ios.unconfirmed(f.ios) and f.ios.get("build"):  # owner decision 2026-12-15: said, not gated
+            result += f", build {f.ios['build']} {ios.UNPUBLISHED}"
+        rows.append(Stage(name="iOS (TestFlight)", start=started, end=ios.finished_at(f.ios), result=result))
+        rows += [Stage(name=f"  ios {name}", start=zulu(start), end=zulu(end)) for name, start, end in ios.phase_spans(f.ios)]
     else:
         rows.append(Stage(name="iOS (TestFlight)"))
     return rows
@@ -252,8 +261,8 @@ def write_state(path: Path, data: dict[str, Any]) -> None:
 
 
 # ----------------------------------------------------------------------------- the Core release window
-# Between a Core release's cut and its LIVE-OK the sm follower does not swap the live `sm` (bin/release_ci.py
-# core_window reads this file; it ignores one older than six hours). The driver opens it when it resumes an unfinished
+# A Core release between its cut and its LIVE-OK (`sm mini update` reads it; the sm follower no longer waits for it, it
+# waits only while a release driver step holds the runner's lock). The driver opens it when it resumes an unfinished
 # release and removes it at LIVE-OK, when the release finished without an acceptance, or when a pause succeeded.
 def window_path(home: Path | None = None) -> Path:
     return (home or Path.home()) / ".cache" / "sm-core-release-window"

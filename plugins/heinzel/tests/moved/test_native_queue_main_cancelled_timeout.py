@@ -73,6 +73,11 @@ def world(tool, home, monkeypatch):
         return copy.deepcopy(responses.get(endpoints.get(args[1]), default))
 
     monkeypatch.setattr(q.hzlib, "ghj", read)
+
+    def no_log(job_id):  # no test reads a real job log; a fixture that needs one stubs it
+        raise ValueError("aggregate job log missing")
+
+    monkeypatch.setattr(main_capacity, "read_aggregate_log", no_log)
     return {"queue": q, "state": state, "before": before, "rows": rows, "responses": responses, "calls": calls}
 
 
@@ -348,3 +353,101 @@ def test_dispatch_timeout_refuses_when_protected_main_moves_during_proof(full_di
     assert q.latest_required_timeout(full_dispatch["rows"]) == {}
     assert tip_reads == 2
     assert full_dispatch["state"].read_bytes() == full_dispatch["before"]
+
+
+WEB = "End-to-end web-1 (ubuntu-24.04)"
+GUARD = "Fail if any required job failed, naming each with its verdict"
+AGGREGATE_LOG = (b"2026-12-16T14:02:07.5073039Z   NEEDS: {\n"
+                 b"2026-12-16T14:02:07.5458676Z ##[error]Required job e2e ended with cancelled\n"
+                 b"2026-12-16T14:02:09.6240219Z A required job ended with: cancelled\n"
+                 b"2026-12-16T14:02:09.6254228Z ##[error]Process completed with exit code 1.\n")
+
+
+@pytest.fixture
+def e2e_timeout(world, monkeypatch):
+    """Bead vzuep (Core main 4584dfd3, run 49811094525, 2026-12-16): the push run's End-to-end web-1 job hit its 15-minute
+    job timeout installing browsers; GitHub reports the job and the run "cancelled", the aggregate failed naming exactly
+    one required job ended with cancelled. The macOS-lane run the push run dispatched completed green beside it."""
+    responses = world["responses"]
+    job, aggregate = responses["jobs"]["jobs"]
+    job.update(name=WEB, completed_at="2026-11-10T21:50:04Z")
+    job["steps"][0].update(name="Install browser runtimes and host dependencies", completed_at="2026-11-10T21:50:00Z")
+    aggregate["steps"] = [{"name": "Set up job", "status": "completed", "conclusion": "success"},
+                          {"name": GUARD, "status": "completed", "conclusion": "failure"},
+                          {"name": "Require the complete direct CI workload", "status": "completed", "conclusion": "skipped"},
+                          {"name": "Complete job", "status": "completed", "conclusion": "success"}]
+    responses["check"]["name"] = WEB
+    responses["annotations"][0]["message"] = "The job has exceeded the maximum execution time of 15m0s"
+    world["rows"].insert(0, {"databaseId": RUN + 9, "headSha": SHA, "status": "completed", "conclusion": "success", "attempt": 1,
+                             "event": "workflow_dispatch", "displayTitle": f"CI macOS main {SHA}"})
+    world["log"] = {"bytes": AGGREGATE_LOG}
+
+    def read_log(job_id):
+        if job_id != JOB + 1 or world["log"]["bytes"] is None:
+            raise ValueError("aggregate job log missing")
+        return world["log"]["bytes"]
+
+    from steuermaschine_heinzel.native.queue_lib import main_capacity as capacity
+    monkeypatch.setattr(capacity, "read_aggregate_log", read_log)
+    return world
+
+
+def test_a_required_job_timeout_of_the_push_run_is_red_not_no_evidence(e2e_timeout):
+    q = e2e_timeout["queue"]
+    assert q.main_state() == "red" and not q.main_is_green()
+    assert q.main_red_jobs() == {"run": RUN, "sha": SHA, "jobs": [WEB]}
+    assert e2e_timeout["state"].read_bytes() == e2e_timeout["before"]  # red evidence; the pin is kept as it was
+
+
+@pytest.mark.parametrize(("event", "expected"), [("schedule", "red"), ("workflow_dispatch", "unknown"), ("pull_request", "unknown")])
+def test_a_scheduled_run_of_the_tip_with_the_same_job_timeout_is_red_too(e2e_timeout, event, expected):
+    """Bead vzuep: run 49842211973 (schedule, 2026-12-16 16:10 UTC) at 4584dfd3 timed out End-to-end web-1 after the
+    push run 49811094525 did; only the event differed, and main stayed 'unknown'. A dispatch keeps its own narrow proof."""
+    e2e_timeout["responses"]["run"]["event"] = event
+    e2e_timeout["rows"][1]["event"] = event
+    q = e2e_timeout["queue"]
+    assert q.main_state() == expected and not q.main_is_green()
+    assert (q.main_red_jobs() == {"run": RUN, "sha": SHA, "jobs": [WEB]}) is (expected == "red")
+    assert e2e_timeout["state"].read_bytes() == e2e_timeout["before"]
+
+
+@pytest.mark.parametrize("damage", ["no log", "two required jobs", "failure, not cancelled", "no exit", "a second failing step",
+                                    "under the limit", "not a timeout", "limit of 0", "another failed job", "aggregate green"])
+def test_an_unproven_push_job_timeout_stays_unknown(e2e_timeout, damage):
+    responses, log = e2e_timeout["responses"], e2e_timeout["log"]
+    job, aggregate = responses["jobs"]["jobs"]
+    if damage == "no log":
+        log["bytes"] = None
+    elif damage == "two required jobs":
+        log["bytes"] = AGGREGATE_LOG.replace(b"##[error]Required job e2e", b"##[error]Required job lint ended with cancelled\n"
+                                             b"2026-12-16T14:02:07.5458677Z ##[error]Required job e2e")
+    elif damage == "failure, not cancelled":
+        log["bytes"] = AGGREGATE_LOG.replace(b"e2e ended with cancelled", b"e2e ended with failure")
+    elif damage == "no exit":
+        log["bytes"] = AGGREGATE_LOG.replace(b"##[error]Process completed with exit code 1.", b"done")
+    elif damage == "a second failing step":
+        aggregate["steps"][2]["conclusion"] = "failure"
+    elif damage == "under the limit":
+        job["completed_at"] = "2026-11-10T21:49:00Z"
+        job["steps"][0]["completed_at"] = "2026-11-10T21:48:00Z"
+    elif damage == "not a timeout":
+        responses["annotations"][0]["message"] = "The runner has received a shutdown signal."
+    elif damage == "limit of 0":
+        responses["annotations"][0]["message"] = "The job has exceeded the maximum execution time of 0m0s"
+    elif damage == "another failed job":
+        responses["jobs"]["jobs"].append({**job, "id": JOB + 2, "name": "Lint", "conclusion": "failure"})
+        responses["jobs"]["total_count"] += 1
+    elif damage == "aggregate green":
+        aggregate["conclusion"] = "success"
+    q = e2e_timeout["queue"]
+    assert q.latest_required_timeout([r for r in e2e_timeout["rows"] if "macOS" not in str(r.get("displayTitle"))]) == {}
+    assert q.main_state() == "unknown" and not q.main_is_green()
+    assert e2e_timeout["state"].read_bytes() == e2e_timeout["before"]
+
+
+@pytest.mark.parametrize("status,conclusion", [("in_progress", None), ("completed", "failure")])
+def test_a_newer_push_run_decides_over_the_job_timeout_and_the_lane_never_greens_it(e2e_timeout, status, conclusion):
+    e2e_timeout["rows"].insert(1, {"databaseId": RUN + 1, "headSha": "d" * 40, "status": status, "conclusion": conclusion, "attempt": 1})
+    q = e2e_timeout["queue"]
+    assert q.latest_required_timeout([r for r in e2e_timeout["rows"] if "macOS" not in str(r.get("displayTitle"))]) == {}
+    assert not q.main_is_green()

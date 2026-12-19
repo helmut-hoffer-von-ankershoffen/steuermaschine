@@ -3,6 +3,9 @@ comes from (the checkout's selector and hook, never a list in sm), and the recei
 No network, no real git, uv or node; the lock files live under tmp_path."""
 
 import json
+import os
+import shutil
+import sys
 from pathlib import Path
 from shlex import split
 
@@ -385,6 +388,138 @@ def test_the_priority_is_lowered_to_background_on_a_grant_only(tmp_path, monkeyp
     with slots.pool(tmp_path, load=lambda: 99.0, wait=0.0, demote=lambda: slots.lower_priority(commands)):
         pass
     assert not niced  # a deferred run is never demoted: it runs nothing
+
+
+def _which(*found):
+    return lambda name: f"/usr/sbin/{name}" if name in found else None
+
+
+def _nowhere(place):
+    return False
+
+
+UTILITY = ["/usr/sbin/taskpolicy", "-c", "utility"]
+
+
+def test_the_clamp_applies_only_where_runner_vms_run_unless_set():
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    assert slots.clamp("auto", _which("tart", "taskpolicy"), _nowhere) == UTILITY
+    assert slots.clamp("auto", _which("taskpolicy"), _nowhere) == []  # a hosted runner or a VM guest: no tart
+    assert slots.clamp("on", _which("taskpolicy"), _nowhere) == UTILITY
+    assert slots.clamp("off", _which("tart", "taskpolicy"), lambda place: True) == []
+    assert slots.clamp("on", _which("tart"), _nowhere) == []  # fails open: no taskpolicy (not macOS), the command runs as is
+    assert slots.clamp() == []  # under pytest without an injected lookup: never the real host's tools
+    assert check.CheckSettings().check_low_priority == "auto"
+
+
+@pytest.mark.parametrize("place", ["/opt/homebrew/bin/tart", "/usr/local/bin/tart", "~/Library/Application Support/gh-vm-runner"])
+def test_auto_finds_runner_vms_without_a_login_path(place):
+    """ssh, launchd and bare agent hosts have no /opt/homebrew/bin on PATH: the fixed places still turn the clamp on."""
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    assert slots.clamp("auto", _which("taskpolicy"), lambda found: found == place) == UTILITY
+
+
+def test_the_state_line_says_whether_the_clamp_is_on():
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    assert "under taskpolicy -c utility" in slots.state(UTILITY, "auto")
+    assert "normal priority (check_low_priority=auto: no runner VMs" in slots.state([], "auto")
+    assert slots.state([], "off").endswith("(check_low_priority=off)")
+
+
+def test_the_budget_names_the_clamp_when_it_runs_out():
+    from steuermaschine_heinzel.native.check_lib import budget, slots
+
+    now = [0.0]
+    spent = budget.Budget(lambda: now[0], seconds=90, note=slots.SLOW)
+    now[0] = 91
+    with pytest.raises(budget.OverBudget, match="spent \\(slow under the clamp"):
+        spent.ensure()
+    assert budget.Budget(lambda: 0.0).reason() == "the local budget of 90 s is spent"
+
+
+def test_only_a_command_that_can_start_is_clamped(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    script = tmp_path / "bin" / "tool"
+    script.parent.mkdir()
+    script.write_text("#!/bin/sh\n")
+    assert not slots.startable(["bin/tool"], str(tmp_path))  # not executable: 126 must stay 126
+    script.chmod(0o755)
+    assert slots.startable(["bin/tool"], str(tmp_path)) and slots.startable([str(script)])
+    assert slots.startable(["tool"], env={"PATH": str(script.parent)})
+    assert not slots.startable(["tool"], env={"PATH": str(tmp_path)}) and not slots.startable(["no-such-tool-ckj3b"]) and not slots.startable([])
+
+
+def test_the_clamped_runner_prefixes_every_start_and_keeps_its_exit_code():
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    class Spawner:
+        calls: list = []
+        name = "fake"
+
+        def run(self, argv, cwd=None, timeout=None, env=None):
+            self.calls.append(("run", argv, cwd, timeout))
+            return Result(3, "out", "err")
+
+        def run_bytes(self, argv, cwd, timeout, env, *, input=None):
+            self.calls.append(("bytes", argv, cwd, timeout))
+            return 4, b""
+
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            self.calls.append(("pass", argv, cwd, timeout))
+            return 5
+
+    python, inner = sys.executable, Spawner()
+    runner = slots.Clamped.of(inner, UTILITY)
+    assert runner.run([python, "-V"], cwd="/", timeout=150).rc == 3
+    assert runner.run_bytes([python, "-V"], "/", 30, {}) == (4, b"")
+    assert runner.passthrough([python, "-V"], timeout=60) == 5 and runner.name == "fake"
+    assert runner.run(["no-such-tool-ckj3b", "run"]).rc == 3  # cannot start: passed on as is, for the runner's own 127
+    assert Spawner.calls == [("run", [*UTILITY, python, "-V"], "/", 150), ("bytes", [*UTILITY, python, "-V"], "/", 30),
+                             ("pass", [*UTILITY, python, "-V"], None, 60), ("run", ["no-such-tool-ckj3b", "run"], None, None)]
+    assert slots.Clamped.of(inner, []) is inner and slots.Clamped.of(runner, UTILITY) is runner  # off: untouched; never twice
+
+
+def test_a_check_on_a_vm_host_starts_its_commands_clamped(core, rt, monkeypatch):  # noqa: F811
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.setattr(slots, "clamp", lambda mode="auto", which=None, exists=None: UTILITY if mode == "auto" else [])
+    monkeypatch.setattr(slots, "startable", lambda argv, cwd=None, env=None: True)
+    machine = src_change(core)
+    done = invoke(rt(machine), ["--format", "json", "check", str(core)])
+    assert report(done).ready
+    for needle in ("uv run ruff", "uv run mypy", "uv run pytest", "git rev-parse"):  # lint, types, the focused tests and git alike
+        started = [argv for argv, _, _ in machine.ran(needle)]
+        assert started and all(argv[:3] == UTILITY for argv in started), needle
+
+
+def test_a_check_with_the_setting_off_starts_its_commands_as_they_are(core, rt, monkeypatch):  # noqa: F811
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.setenv("SM_HEINZEL__CHECK_LOW_PRIORITY", "off")
+    monkeypatch.setattr(slots, "clamp", lambda mode="auto", which=None, exists=None: UTILITY if mode == "auto" else [])
+    machine = src_change(core)
+    assert report(invoke(rt(machine), ["--format", "json", "check", str(core)])).ready
+    assert not [call for call in machine.calls if "taskpolicy" in call[0][0]]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or shutil.which("taskpolicy") is None, reason="macOS taskpolicy only")
+def test_the_real_clamp_runs_at_pri_20_keeps_exit_codes_and_a_missing_tool_stays_127():
+    """The real tool and the real runner, prefix from the source: the command runs in taskpolicy's own process at pri 20
+    (the utility bucket, whatever pytest itself runs at), its exit code kept; a missing tool is 127 with or without it."""
+    from steuermaschine.defaults import Subprocess
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    prefix = slots.clamp("on", shutil.which, _nowhere)
+    assert prefix == [shutil.which("taskpolicy"), "-c", "utility"]
+    runner = slots.Clamped.of(Subprocess(), prefix)
+    done = runner.run(["/bin/sh", "-c", "ps -o pri= -p $$; ps -o comm= -p $PPID; exit 7"], timeout=30)
+    pri, parent = done.out.split("\n")[:2]
+    assert done.rc == 7 and int(pri) == 20 and "taskpolicy" not in parent
+    assert runner.run(["no-such-tool-ckj3b"], timeout=30).rc == Subprocess().run(["no-such-tool-ckj3b"], timeout=30).rc == 127
 
 
 def test_a_check_with_all_four_slots_held_exits_75_runs_nothing_and_is_never_ready(core, rt, tmp_path):  # noqa: F811
@@ -1270,6 +1405,74 @@ def test_the_line_is_first_come_first_served_and_a_dead_waiter_is_dropped(tmp_pa
     assert list(queue.iterdir()) == []
     with slots._ticket(queue), slots.pool(tmp_path, wait=0.0, demote=lambda: None) as behind:
         assert not behind.granted  # an earlier run is in line: its turn comes first, though a slot is free
+
+
+def test_an_old_queue_file_nobody_holds_is_replaced_by_the_folder(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    (tmp_path / "sm-check.queue").write_text("")  # the lock file of sm before the line of tickets
+    with slots.pool(tmp_path, demote=lambda: None) as grant:
+        assert grant.granted
+    assert (tmp_path / "sm-check.queue").is_dir() and not (tmp_path / "sm-check.line").exists()
+
+
+def test_a_queue_folder_already_there_is_used_as_it_is(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    (tmp_path / "sm-check.queue").mkdir()
+    with slots.pool(tmp_path, demote=lambda: None) as grant:
+        assert grant.granted
+    assert slots.line_dir(tmp_path, "check") == tmp_path / "sm-check.queue"
+
+
+def test_an_old_queue_file_somebody_holds_is_kept_and_the_line_moves_beside_it(tmp_path):
+    import fcntl
+
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    old = tmp_path / "sm-check.queue"
+    old.write_text("")
+    fd = os.open(old, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a live old run
+    try:
+        with slots.pool(tmp_path, demote=lambda: None) as grant:
+            assert grant.granted
+        assert old.is_file() and (tmp_path / "sm-check.line").is_dir()
+        with pytest.raises(BlockingIOError):  # its lock is still ours: nothing took it
+            other = os.open(old, os.O_RDWR)
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+
+
+def test_two_runs_at_once_over_an_old_queue_file_do_not_crash_or_corrupt_each_other(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    (tmp_path / "sm-check.queue").write_text("")
+
+    def run(_):
+        with slots.pool(tmp_path, demote=lambda: None, wait=30.0) as grant:
+            return grant.granted
+
+    with ThreadPoolExecutor(6) as workers:
+        assert all(workers.map(run, range(6)))
+    assert list((tmp_path / "sm-check.queue").iterdir()) == []
+
+
+def test_an_unreadable_old_queue_file_does_not_crash_the_check(tmp_path):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    old = tmp_path / "sm-check.queue"
+    old.write_text("")
+    old.chmod(0)
+    try:
+        with slots.pool(tmp_path, demote=lambda: None) as grant:
+            assert grant.granted
+        assert old.is_file() and (tmp_path / "sm-check.line").is_dir()
+    finally:
+        old.chmod(0o644)
 
 
 def test_a_queued_command_holds_no_check_slot_and_its_queue_time_is_not_budget(tmp_path):

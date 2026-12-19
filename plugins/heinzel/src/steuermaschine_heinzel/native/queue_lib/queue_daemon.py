@@ -89,6 +89,7 @@ from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
 from . import held_main  # noqa: E402
 from . import main_red, overrides  # noqa: E402
+from . import branch_update, main_tip  # noqa: E402
 from ... import state as statedir  # the plugin's state paths
 
 BATCH_SECONDS = 300
@@ -172,10 +173,17 @@ def load() -> dict:
             **({"pin_hold": data["pin_hold"]} if data.get("pin_hold") else {}),
             **({"main_proof": data["main_proof"]} if data.get("main_proof") else {}),
             **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
+            # main_tip's record of a main run green on a later attempt (rule 12-02): dropped here before, so every
+            # tick and every `sm why` recorded it again (state file rewritten, a queue.log line, the loop woken)
+            **({"main_rerun_green": data["main_rerun_green"]} if isinstance(data.get("main_rerun_green"), dict) and data["main_rerun_green"] else {}),
+            **({"batch_stop": data["batch_stop"]} if data.get("batch_stop") else {}),  # batch_queue.STOP_STATE: red batches in a row
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
             **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
             **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
-            **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {})}
+            **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {}),
+            **({branch_update.KEY: data[branch_update.KEY]} if data.get(branch_update.KEY) else {}),  # the one update in flight
+            **({branch_update.HISTORY: data[branch_update.HISTORY]} if data.get(branch_update.HISTORY) else {}),
+            **({branch_update.LANES_KEY: data[branch_update.LANES_KEY]} if data.get(branch_update.LANES_KEY) else {})}  # the lanes' updates in flight
 
 
 def save(data: dict) -> None:
@@ -319,7 +327,8 @@ def deps_met(item: dict, items: list[dict]) -> bool:
 
 
 def assess(item: dict, merge) -> str:
-    """One look at a queued PR: `ready`, `wait`, or it has been marked merged / needs work. Acts on BEHIND and failures."""
+    """One look at a queued PR: `ready`, `wait`, `behind` (branch_update.BEHIND: another repository's PR with green checks, only behind main),
+    or it has been marked merged / needs work. Acts on BEHIND and failures."""
     repo, number = item["repo"], item["pr"]
     info = hzlib.ghj("pr", "view", number, "-R", repo, "--json", "state,isDraft,headRefOid,mergeStateStatus,statusCheckRollup", default={}) or {}
     if not info:
@@ -360,11 +369,11 @@ def assess(item: dict, merge) -> str:
     status = info.get("mergeStateStatus")
     if status == "BEHIND" and repo != hzlib.CORE:  # never GitHub's update-branch: its merge commit subject is not ours (L3, 0.9.59)
         word = next((w for w, r in hzlib.queue_repos().items() if w and r.lower() == repo.lower()), repo)
-        reason = f"behind main: update it with `sm pr update {number}" + (f" --repo {word}" if word else "") + "`; it queues the new head again"
+        reason = f"behind main with green checks: the queue runs `sm pr update {number}" + (f" --repo {word}" if word else "") + "`; it queues the new head again"
         if item.get("wait_reason") != reason:
             log(f"{item['key']}: {reason}")
             update(item["key"], wait_reason=reason, waiting_since=item.get("waiting_since") or int(time.time()))
-        return "wait"
+        return branch_update.BEHIND
     if status == "DIRTY":
         stuck_or_merged(item, "needs work", "merge conflicts")
         return "done"
@@ -495,6 +504,9 @@ def latest_required_timeout(runs: list[dict]) -> dict:
 
     Cancellation alone is inconclusive. This narrow required-job shape is red evidence,
     never a green result, a rerun authorization or a replacement for the historical pin.
+    A push or scheduled run's job other than the secret scan counts only with the provider's exact timeout annotations, a run time of
+    at least the stated limit, and an aggregate log naming exactly one required job ended cancelled (bead vzuep). The
+    macOS-lane run the push run dispatches is no evidence for it either way.
     """
     if not runs or not valid_main_run(runs[0]):
         return {}
@@ -518,7 +530,8 @@ def latest_required_timeout(runs: list[dict]) -> dict:
         return {}
     event = run.get("event")
     dispatch = event == "workflow_dispatch"
-    if event != "push" and not (dispatch and run.get("display_title") == f"CI {sha}"):
+    # a scheduled run of main's tip is judged like its push run (bead vzuep: 49842211973 at 4584dfd3 timed out the same job)
+    if event not in ("push", "schedule") and not (dispatch and run.get("display_title") == f"CI {sha}"):
         return {}
     policy = core_facts.safe(sha)
     if policy is None or run.get("path") != policy.workflow:
@@ -531,8 +544,14 @@ def latest_required_timeout(runs: list[dict]) -> dict:
                    != (run_id, 1, sha, "completed") for j in jobs)
             or len({j["id"] for j in jobs}) != len(jobs) or len({j["name"] for j in jobs}) != len(jobs)):
         return {}
-    name, minutes = ("Plugin template", 10) if dispatch else ("Secret scan", 3)
     bad = {j["name"]: j for j in jobs if j.get("conclusion") not in {"success", "skipped", "neutral"}}
+    name, minutes = ("Plugin template", 10) if dispatch else ("Secret scan", 3)
+    others = sorted(set(bad) - {policy.aggregate})
+    if not dispatch and len(others) == 1 and others[0] != name:
+        # bead vzuep (4584dfd3, 2026-12-16): another job of the push run hit its own job timeout (GitHub reports it
+        # "cancelled"); its limit is read from the provider's annotations, and the aggregate's log must say that exactly
+        # one required job ended cancelled (below). 0: the limit is not known yet.
+        name, minutes = others[0], 0
     if set(bad) != {name, policy.aggregate} or bad[policy.aggregate].get("conclusion") != "failure":
         return {}
     job = bad[name]
@@ -558,6 +577,7 @@ def latest_required_timeout(runs: list[dict]) -> dict:
             return {}
         if dispatch and [step.get("name") for step in steps if step.get("conclusion") == "cancelled"] != ["Run make template-test AUDIT=1"]:
             return {}
+        elapsed = (completed - started).total_seconds()
     except (KeyError, TypeError, ValueError):
         return {}
     check = hzlib.ghj("api", f"{prefix}/check-runs/{job['id']}", default=None)
@@ -574,12 +594,14 @@ def latest_required_timeout(runs: list[dict]) -> dict:
             or not all(isinstance(a, dict) and a.get("annotation_level") == "failure" and a.get("path") == ".github"
                        and a.get("blob_href") == f"https://github.com/{hzlib.CORE}/blob/{sha}/.github"
                        and a.get("title") == "" and isinstance(a.get("message"), str) for a in annotations)
-            or {a.get("message") for a in annotations}
-            != {f"The job has exceeded the maximum execution time of {minutes}m0s", "The operation was canceled."}):
+            or not (limit := provider_timeout(annotations, minutes)) or elapsed < limit * 60):
         return {}
     if dispatch:
         if (not full_dispatch_template_timeout(policy, jobs, aggregate_job, run_id, sha)
                 or hzlib.ghj("api", f"{prefix}/git/ref/heads/main", default=None) != tip):
+            return {}
+    elif minutes == 0:
+        if not aggregate_names_one_cancelled(aggregate_job):
             return {}
     else:
         steps = aggregate_job.get("steps")
@@ -587,6 +609,44 @@ def latest_required_timeout(runs: list[dict]) -> dict:
                 or not any(s.get("name") == "Fail if any required job failed" and s.get("conclusion") == "failure" for s in steps)):
             return {}
     return {"run": run_id, "sha": sha, "jobs": [name]}
+
+
+REQUIRED_CANCELLED = re.compile(r"##\[error\]Required job [a-z][a-z0-9_-]* ended with cancelled")
+
+
+def aggregate_names_one_cancelled(job: dict[str, Any]) -> bool:
+    """The aggregate failed by its one required-jobs step only, and its log names exactly one required job, ended with
+    cancelled, then the exit: the timed-out job was required, and nothing else failed. Unreadable: False."""
+    from . import main_capacity
+
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+        return False
+    failed = [s for s in steps if s.get("conclusion") not in ("success", "skipped")]
+    if (len(failed) != 1 or not str(failed[0].get("name") or "").startswith("Fail if any required job failed")
+            or failed[0].get("conclusion") != "failure" or type(job.get("id")) is not int):
+        return False
+    try:
+        raw = main_capacity.read_aggregate_log(job["id"])
+        text = raw.decode() if isinstance(raw, bytes) and 0 < len(raw) <= main_capacity.MAX_LOG_BYTES else ""
+    except (ValueError, OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return False
+    lines = [main_capacity.TIMESTAMP.sub("", line, count=1) for line in text.splitlines() if main_capacity.TIMESTAMP.match(line)]
+    errors = [line for line in lines if line.startswith("##[error]")]
+    return len(errors) == 2 and bool(REQUIRED_CANCELLED.fullmatch(errors[0])) and errors[1] == main_capacity.EXIT
+
+
+TIMEOUT_TEXT = re.compile(r"The job has exceeded the maximum execution time of ([1-9][0-9]{0,3})m0s")
+
+
+def provider_timeout(annotations: list[dict], minutes: int) -> int:
+    """The job limit in minutes the two provider annotations of a timed-out job state, exactly: MINUTES when it is known
+    (> 0), else read from the message; 0 when the annotations are not exactly that pair."""
+    messages = {a.get("message") for a in annotations}
+    found = [int(m.group(1)) for text in messages if isinstance(text, str) and (m := TIMEOUT_TEXT.fullmatch(text))]
+    if len(found) != 1 or messages != {f"The job has exceeded the maximum execution time of {found[0]}m0s", "The operation was canceled."}:
+        return 0
+    return found[0] if minutes in (0, found[0]) else 0
 
 
 class MergeTier:
@@ -602,6 +662,13 @@ class MergeTier:
 
 
 def main_state() -> str:
+    """Main's state from main's current tip first (main_tip, owner 2026-12-13): the newest completed run on the tip that
+    ran the required cells decides; green there clears an older pinned failure, a failure there is the pin. Without
+    evidence on the tip the history below is read, and it can only hold: never green (fail closed)."""
+    return main_tip.state(SimpleNamespace(**globals()))
+
+
+def history_state() -> str:
     """Green, proven red, or unknown from completed main runs; unavailable evidence never authorizes an exception.
 
     Keep the latest completed run and the prior batch's completed runs in scope: a newer green diagnostic run
@@ -947,7 +1014,7 @@ def known_registry() -> list:
     return hz_digest.load_known(str(edge.setting("queue_known_failures_file") or KNOWN_FILE))
 
 
-FAILED_TEST = re.compile(r"^(?:\S+Z )?FAILED (tests/\S+?)(?: - |$)", re.MULTILINE)
+FAILED_TEST = re.compile(r"^(?:\S+Z )?[ \t]*FAILED (tests/\S+?)(?: - |$)", re.MULTILINE)
 
 
 def failed_tests(job: dict) -> list[str]:
@@ -1057,8 +1124,8 @@ FOCUSED_JOB = "Focused tests"  # Core's focused jobs (`Focused tests (python)`, 
 FOCUSED_NEEDS = "Changed paths"  # the job Core's focused jobs need; the release policy does not name it
 
 
-FLAKY_ROUTE = ("a rerun restores merges only, never the first attempt a release needs; route: a fix PR for the flake "
-               "(ship it, then `sm queue add N --fixes-main`) gives main a fresh first-attempt run")
+FLAKY_ROUTE = ("rule 12-02: a rerun of the failed jobs whose latest attempt is green makes main green (the queue loop "
+               "reruns a KNOWN flake once); the fix PR for the flake (ship it, then `sm queue add N --fixes-main`) removes it")
 
 
 def flaky_red_main() -> dict:
@@ -1262,7 +1329,8 @@ def gate(ready: list[dict], now: float, data: dict) -> str:
         state = main_state()
         if state == "red" and strict_red_recovery():
             return "main CI evidence is unknown"  # the retired serial train never dispatches this recovery
-        if state == "red" and not main_checkpoint.permits(state_path(), data.get("main_failure", {})) and not later_main_passes() and not restored_by_rerun():
+        if state == "red" and (main_tip.unproven() or not main_checkpoint.permits(state_path(), data.get("main_failure", {}))
+                               and not later_main_passes() and not restored_by_rerun()):
             return "main's latest run is not green"
         if state not in ("green", "red"):
             return "main CI evidence is unknown"
@@ -1363,7 +1431,7 @@ def main_red_jobs() -> dict:
     """The red main run that holds the queue and its failed jobs: the latest completed main run when it failed, else the
     pinned failure run. {"run": id, "sha": ..., "jobs": [names]} or {} when it cannot be proven."""
     runs = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", ci_workflow(), "--branch", "main", "-L", "10",
-                     "--json", "status,conclusion,databaseId,headSha,displayTitle", default=None)
+                     "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event", default=None)
     if not isinstance(runs, list) or not all(valid_main_run(r) for r in runs):
         return {}
     runs, lane_runs = main_lanes.split_runs(runs)
@@ -1378,7 +1446,7 @@ def main_red_jobs() -> dict:
     elif (pinned := load().get("main_failure")) and valid_main_run(pinned):
         run = pinned
     else:
-        return {}
+        return rerun_pass_failure(done[0]) if done else {}
     payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{run['databaseId']}/jobs?per_page=100", default={}) or {}
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
     if not isinstance(jobs, list) or not jobs:
@@ -1386,6 +1454,47 @@ def main_red_jobs() -> dict:
     failed = [j["name"] for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"] != aggregate()
               and j.get("conclusion") in ("failure", "timed_out", "cancelled", "startup_failure")]
     return {"run": run["databaseId"], "sha": run["headSha"], "jobs": failed} if failed else {}
+
+
+def main_red_facts(red: dict[str, Any]) -> dict[str, Any]:
+    """The audit identities of a main-red override: the red run, its commit, its failed jobs and, for a run green only on
+    a rerun, the earlier attempts that failed them."""
+    return {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"]),
+            **({"main_attempts": red["attempts"]} if red.get("attempts") else {})}
+
+
+def rerun_pass_failure(row: dict[str, Any]) -> dict[str, Any]:
+    """Bead vzuep: main's newest completed full run ROW is main's tip and passed only on a rerun (attempt > 1) that does
+    not count (a dispatched run off the merge tier, or a scheduled run: main_tip judges it red; a push run's latest
+    attempt counts, owner rule 12-02, bead jg9x3). Its failed jobs of every earlier attempt
+    hold the queue: {"run", "sha", "attempts": {"1": [names], ...}, "jobs": [union]} so the main-red override and its
+    advice can read them. {} when ROW is no such run, the rerun counts (main is green), or the tip, the run or any earlier
+    attempt cannot be read and bound to the run (fails closed: no override then). It never makes main green."""
+    run_id, attempt, sha = row.get("databaseId"), row.get("attempt"), row.get("headSha")
+    if row.get("conclusion") != "success" or type(attempt) is not int or attempt < 2 or type(run_id) is not int:
+        return {}
+    if main_tip.rerun_counts(row, MergeTier()):
+        return {}  # the merge tier counts this rerun: main is green, nothing is red to name
+    ref = hzlib.ghj("api", f"repos/{hzlib.CORE}/git/ref/heads/main", default=None)
+    obj = ref.get("object") if isinstance(ref, dict) else None
+    if not isinstance(obj, dict) or obj.get("sha") != sha:
+        return {}  # only the run main_tip judges on the tip; an older commit's rerun pass names nothing
+    run = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{run_id}", default=None)
+    if (not isinstance(run, dict) or (run.get("id"), run.get("run_attempt"), run.get("head_sha"), run.get("status"), run.get("conclusion"))
+            != (run_id, attempt, sha, "completed", "success")):
+        return {}
+    attempts: dict[str, list[str]] = {}
+    for number in range(1, attempt):
+        jobs = attempt_jobs(run_id, number)
+        if jobs is None or any((j.get("run_id"), j.get("run_attempt"), j.get("head_sha"), j.get("status")) != (run_id, number, sha, "completed")
+                               or not isinstance(j.get("conclusion"), str) for j in jobs):
+            return {}
+        if failed := [j["name"] for j in jobs if j["name"] != aggregate() and j["conclusion"] in ("failure", "timed_out", "cancelled", "startup_failure")]:
+            attempts[str(number)] = failed
+    if not attempts:
+        return {}
+    union = list(dict.fromkeys(name for names in attempts.values() for name in names))
+    return {"run": run_id, "sha": sha, "attempts": attempts, "jobs": union}
 
 
 def names_bead(text: str, bead: str) -> bool:
@@ -1655,7 +1764,7 @@ def repin_base_merges(item: dict[str, Any], pinned: str) -> str:
     parent is on main, the PR's diff against main is byte-identical at both heads (the same files, each with the same
     status and blob), and the diff guard, run again on the new head, reads it: PASS, or for a reviewed PR exactly the
     findings recorded when it was queued (their digest). Anything else keeps the pin, and the train refuses the moved head as before. An operator guard authorization
-    is bound to its head and never moves."""
+    never moves here: `sm pr update` carries it to its own merge of main only while the PR's own diff is unchanged."""
     repo, number = item["repo"], item["pr"]
     if item.get("guard_authorization") or item.get("expected_head"):
         return pinned
@@ -1843,6 +1952,12 @@ def tick(now: float | None = None) -> None:
         log(f"needs-work re-check failed: {error!r}")
     record_asks(now)
     record_beadlint(now)
+    try:  # settle the open batch, form the next (off by default); an import or tick failure never stops the arms
+        from . import batch_queue
+
+        batch_queue.batch_tick(SimpleNamespace(**globals()))
+    except Exception as error:  # noqa: BLE001 - the batch queue is a shortcut; the single path stays
+        log(f"batch queue failed: {error!r}")
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     try:  # after the arms: main_state may just have pinned or cleared a failure
         record_pin_hold(now)
@@ -2212,6 +2327,14 @@ def findings_digest(found: list) -> str:
     return hashlib.sha256(json.dumps(sorted(found), separators=(",", ":")).encode()).hexdigest()
 
 
+def own_diff_digest(repo: str, head: str) -> str:
+    """The digest of HEAD's own change, read from Git (`own_diff.digest`): what an operator guard authorization is bound
+    to. The same call at the authorization and at `sm pr update`'s carry; '' when unreadable (fail closed)."""
+    from . import own_diff
+
+    return own_diff.digest(repo, head)
+
+
 def authorization_current(item: dict) -> bool:
     repo, pr = item["repo"], item["pr"]
     auth = item["guard_authorization"]
@@ -2448,11 +2571,17 @@ def add(args) -> int:
         queued = [i for i in queued if i["key"] != key]
         queued.append({"key": key, "repo": repo, "pr": number, "after": after, "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": int(time.time()), "fixes_main": bool(getattr(args, "fixes_main", False)), "diagnostics_main": diagnostics, "safety_fix_main": safety_fix, "mitigation_main": mitigation, "mitigation_evidence": evidence, "reviewed_progress_main": progress, "progress_anchor": progress_anchor, "reviewed_head": reviewed_head, "guarded_head": guarded_head, "bead": (getattr(args, "bead", "") or "").strip(),
                        "guard_digest": "" if found is None else findings_digest(found)})
-        if checked_head:
+        if checked_head and (authorization or gate_override or found is None or found):
+            # the operator's head pin stays only where a decision is bound to that head (a guard authorization, an
+            # override, findings or an unreadable diff); a clean plain PR is pinned by its guarded head alone, as a
+            # plain row (the batch queue reads such rows; the check above still refused a moved head)
             queued[-1]["expected_head"] = checked_head
         if authorization and found is not None:  # clean too: the merge rule's protected paths need this pin
             findings = sorted({f[2] for f in found})
-            queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings}
+            # own_diff: the PR's own change the operator read; the queue may merge main into the branch and carry the
+            # authorization only while it is unchanged ('' when unreadable: the authorization then stays bound to the head)
+            queued[-1]["guard_authorization"] = {"head": checked_head, "base": operator_base, "digest": findings_digest(found), "reason": authorization.strip(), "findings": findings,
+                                                 "own_diff": own_diff_digest(repo, guarded_head)}
             hzlib.note(f"sm queue: {key} at {checked_head}; operator authorized (diff guard findings: {', '.join(findings) or 'none'}): {authorization.strip()}")
         main_facts: dict[str, Any] = {}
         advice = None
@@ -2468,7 +2597,7 @@ def add(args) -> int:
                 queued.pop()
                 refused += 1
                 continue
-            main_facts = {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"])}
+            main_facts = main_red_facts(red)
             try:
                 advice = main_red.advise(SimpleNamespace(**globals()), queued[-1])
             except Exception as error:  # noqa: BLE001 - the advice is evidence; an unreadable one is recorded as such
@@ -2632,6 +2761,10 @@ def why() -> int:
                      "--json", "status,conclusion,databaseId,headSha,attempt,createdAt") or []
     for r in runs[:5]:
         print(f"main run {r.get('databaseId')} {str(r.get('headSha'))[:8]} attempt {r.get('attempt')} {r.get('status')} {r.get('conclusion') or ''}")
+    try:  # what the arms act on: the tip's own evidence (a read; nothing is recorded)
+        print(main_tip.read(SimpleNamespace(**globals())).line())
+    except Exception as error:  # noqa: BLE001 - the diagnosis goes on without it
+        print(f"main's tip: cannot be judged ({error!r}): the arms read it as unknown")
     if pinned := data.get("main_failure"):
         print(f"pinned failure: run {pinned.get('databaseId')} at {str(pinned.get('headSha'))[:8]}; "
               f"later full main pass on a descendant restores progress: {'no: ' + missing if (missing := later_main_gap()) else 'yes'}")
@@ -2669,7 +2802,7 @@ def why() -> int:
         print(f"verdict: #{stale[0][0]} {stale[0][1]}")
         return 0
     if not queued:
-        reason = "nothing queued" + (f"; main is red only by known flakes ({', '.join(flaky['jobs'])}): a fix PR for a fresh first attempt" if flaky else "")
+        reason = "nothing queued" + (f"; main is red only by known flakes ({', '.join(flaky['jobs'])}): a green rerun or the fix PR clears it" if flaky else "")
     elif frozen:
         reason = "merge freeze holds all core PRs"
     elif data.get("blocked") == "merge freeze is on":

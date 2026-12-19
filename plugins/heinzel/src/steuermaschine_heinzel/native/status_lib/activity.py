@@ -105,7 +105,28 @@ class RepoBeads(Model):
     closed_today: int = 0
 
 
+BUG_DAYS = 90  # how far back the open-bug history is rebuilt from the tracker's created and closed times
+BEADS_CONTRACT = 2  # the version of the `beads` part: 2 added contract, tracker, read, bugs_by_status and BugDay.opened/closed
+
+
+class BugDay(Model):
+    date: str  # YYYY-MM-DD, local; the count is at the end of that day (now, for today)
+    P0: int = 0
+    P1: int = 0
+    P2: int = 0
+    P3: int = 0
+    opened: int = 0  # bugs created on that day (every priority)
+    closed: int = 0  # bugs closed on that day (every priority)
+
+
 class BeadActivity(Model):
+    contract: int = BEADS_CONTRACT  # docs/status-activity.md; absent in answers before version 2
+    tracker: str = "beads"  # the tracker every bead figure comes from
+    read: bool = True  # False: the tracker could not be read (the reason is in `unknown`): every bead figure is 0, not a count, and the bug counts are empty
+    open_bugs_by_priority: dict[str, int] = {}  # the bugs not closed (open, in_progress or blocked), by priority
+    bugs_by_status: dict[str, dict[str, int]] = {}  # the same bugs split by status: {"open": {"P0": n, ...}, "in_progress": {...}, "blocked": {...}}
+    bug_history: list[BugDay] = []  # open bugs per priority at the end of each of the last BUG_DAYS days, oldest first, rebuilt from created_at and closed_at
+    bug_history_note: str = "rebuilt from the tracker's created and closed times; a bug's current priority is used for every day; deleted bugs are not counted"
     opened_today: int = 0
     closed_today: int = 0
     opened_week: int = 0
@@ -333,7 +354,9 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
           prefix: str = "") -> tuple[BeadActivity, dict[str, int]]:
     """(the bead part, beads closed per local day) from the tracker's rows (every status)."""
     today, week = midnight(now), now - 7 * DAY
-    out = BeadActivity(open_by_priority={f"P{n}": 0 for n in range(4)})
+    out = BeadActivity(open_by_priority={f"P{n}": 0 for n in range(4)}, open_bugs_by_priority={f"P{n}": 0 for n in range(4)},
+                       bugs_by_status={status: {f"P{n}": 0 for n in range(4)} for status in OPEN_STATUSES})
+    bugs: list[tuple[float, float | None, int]] = []  # (created, closed or None, priority) of every bug
     per_repo: dict[str, RepoBeads] = {}
     per_day: dict[str, int] = {}
     urgent: list[tuple[float, dict[str, Any]]] = []
@@ -350,6 +373,8 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
         if created:
             out.opened_today += created >= today
             out.opened_week += created >= week
+        if created and kind_of(row) == "bug":
+            bugs.append((created, closed if row.get("status") == "closed" else None, min(int(row["priority"]), 3) if str(row.get("priority", "")).isdigit() else 3))
         if closed:
             out.closed_today += closed >= today
             out.closed_week += closed >= week
@@ -360,6 +385,9 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
         out.open_by_priority[f"P{priority}"] = out.open_by_priority.get(f"P{priority}", 0) + 1
         kind = kind_of(row) or "unknown"
         kinds[kind] = kinds.get(kind, 0) + 1
+        if kind == "bug":
+            out.open_bugs_by_priority[f"P{min(priority, 3)}"] += 1
+            out.bugs_by_status[str(row.get("status"))][f"P{min(priority, 3)}"] += 1
         if priority <= URGENT and created:
             urgent.append((created, row))
     out.open_by_kind = dict(sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
@@ -368,7 +396,23 @@ def beads(rows: list[dict[str, Any]], now: float, repo_of: Callable[[str], str],
         out.oldest_urgent = UrgentBead(id=str(row["id"]).removeprefix(prefix), priority=int(row["priority"]), title=str(row.get("title") or ""),
                                        age_days=round((now - created) / DAY, 1))
     out.repos = sorted(per_repo.values(), key=lambda r: r.repo)
+    for back in range(BUG_DAYS - 1, -1, -1):
+        end = min(today - back * DAY + DAY, now)
+        start, counts = today - back * DAY, [0, 0, 0, 0]
+        for created, closed, priority in bugs:
+            if created <= end and (closed is None or closed > end):
+                counts[priority] += 1
+        opened = sum(start <= created < end for created, _, _ in bugs)
+        shut = sum(closed is not None and start <= closed < end for _, closed, _ in bugs)
+        out.bug_history.append(BugDay(date=day_of(end - 1), P0=counts[0], P1=counts[1], P2=counts[2], P3=counts[3], opened=opened, closed=shut))
     return out, per_day
+
+
+def unread(part: BeadActivity) -> BeadActivity:
+    """PART of a tracker that could not be read: `read` false and no bug counts, so a reader that ignores `read` (heinzel-sm
+    0.4.5 and older) says "not counted" instead of a row of zeros."""
+    kinds = {kind: n for kind, n in part.open_by_kind.items() if kind != "bug"}
+    return part.model_copy(update={"read": False, "open_bugs_by_priority": {}, "bugs_by_status": {}, "open_by_kind": kinds})
 
 
 def trend(now: float, merged: dict[str, int], closed: dict[str, int]) -> list[TrendDay]:
@@ -380,7 +424,8 @@ def cached(path: Path, seconds: float, now: float, read: Callable[[], Activity])
     """The answer in PATH when it is younger than SECONDS and complete, else READ() (kept in PATH when complete)."""
     try:
         data = json.loads(path.read_text())
-        if seconds > 0 and now - float(data.get("at", 0)) < seconds:
+        # an answer of an sm before contract 2 has no `beads.contract`: its new fields would read as zeros, so it is read again
+        if seconds > 0 and now - float(data.get("at", 0)) < seconds and "contract" in data["activity"].get("beads", {}):
             return Activity.model_validate(data["activity"])
     except (OSError, ValueError, KeyError, TypeError):
         pass

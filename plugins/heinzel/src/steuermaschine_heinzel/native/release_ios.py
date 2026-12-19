@@ -1,12 +1,22 @@
 """release ios: the iOS app of a Core release on TestFlight, one build per release version (logic: release_lib/ios.py).
 
-`run(world, version)` is the importable step: `sm release resume X --live` calls it after ACCEPTED, beside the Mini
-update. A failure is NOT-CLEAN and an alarm; it never touches the published release.
+`run(world, version)` is the importable step. `sm release resume X --live` starts it when the release tag exists on its
+merge commit (`Stage`): archive and upload of the tag's commit run while the Mac release is signed; confirming the build
+(processing, the INTERNAL TestFlight group, What to Test) waits until the signed GitHub release is published and origin's
+tag still peels to the archived commit. It does not wait for the verdict and marks no release (no LIVE-OK, acceptance or
+Latest). The internal group takes builds by itself and holds only the owner's devices: a build of a tag not (yet)
+published may reach it (owner decision 2026-12-15); the receipt and `sm why` say so (`ios.UNPUBLISHED`) until the
+publish confirms it. Anything wider (an external group, beta review, the App Store) is not done here and
+stays behind ACCEPTED. A failure is NOT-CLEAN and an alarm; it never touches the published release, the verdict or the
+Mini update, and none of those stops it.
 """
 
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import threading
+import time
 from pathlib import Path
 
 import typer
@@ -21,11 +31,16 @@ from .go import world
 from .go_lib import probes
 from .release_lib import ios
 
+PUBLISH_WAIT_MINUTES = 45  # below ios.STUCK_SECONDS: a healthy wait never raises the stuck alarm
+
 
 class IosSettings(BaseModel):
     ios_core_repo: Path | None = Field(None, description="The Core git repository the release tag is checked out from (a worktree per run). None: the setting queue_core_repo.")
     ios_developer_dir: Path | None = Field(None, description="DEVELOPER_DIR for xcodebuild. None: the Xcode that xcode-select names.")
-    ios_wait_minutes: int = Field(30, description="How long `sm release ios` waits for App Store Connect to process the build until testers can install it; longer is NOT-CLEAN (stuck).")
+    ios_wait_minutes: int = Field(ios.CONFIRM_WAIT_MINUTES, description=(
+        "How long `sm release ios` waits for App Store Connect to process the build until testers can install it "
+        "(Apple took 70 min for 0.9.99rc1); longer is NOT-CLEAN. The stuck alarm follows it."))
+    ios_publish_wait_minutes: int = Field(45, description="Minutes a TestFlight step started at the tag waits for the published release (below the stuck alarm); longer is NOT-CLEAN.")
     ios_tool_ref: str | None = Field(None, description="A git ref of the Core repository for apple/scripts/testflight (tags older than its notes and beta verbs). None: the tag's own.")
 
 
@@ -50,45 +65,129 @@ class ReleaseIos(Model):
         return 0 if self.clean else 1
 
 
-def run(w: probes.World, version: str, *, supersede: str = "", expected_revision: str = "") -> ReleaseIos:
+def run(w: probes.World, version: str, *, supersede: str = "", expected_revision: str = "", gate: ios.Gate | None = None) -> ReleaseIos:
     s = w.settings or {}
     repo = s.get("ios_core_repo") or s.get("queue_core_repo") or w.core
     if not repo:  # NOT-CLEAN with a receipt, not a refusal: the release driver and the follower call this and must go on
         done = ios.IosResult(version=version, reason="`sm release ios` checks out the release tag: set ios_core_repo (or queue_core_repo) in [heinzel]")
-        ios.write_receipt(w.state_dir, done, w.now())
+        ios.write_receipt(w.state_dir, done, w.now())  # started and ended now: nothing ran
         return ReleaseIos(version=version, clean=False, uploaded=done.uploaded, state=done.state, reason=done.reason, lines=done.lines())
-    done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or 30) * 60,
-                       supersede=supersede, expected_revision=expected_revision)
+    done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or ios.CONFIRM_WAIT_MINUTES) * 60,
+                       supersede=supersede, expected_revision=expected_revision, gate=gate)
     return ReleaseIos(version=done.version, clean=done.clean, build=done.build, revision=done.revision, uploaded=done.uploaded, state=done.state,
                       in_group=done.in_group, reason=done.reason, lines=done.lines())
 
 
 @native("release ios", writes=True, help=H(
     "Put the iOS app of one Core release on TestFlight and confirm it reached the internal group.",
-    "Use after a release is ACCEPTED when `sm release status` shows ios NOT-CLEAN; `sm release resume X --live` runs it itself.",
+    "Use after a release is published when `sm release status` shows ios NOT-CLEAN; `sm release resume X --live` starts it itself at publish.",
     "checks the tag out in a worktree, archives with xcodebuild, verifies, uploads to App Store Connect, assigns to the internal group, sets What to Test; writes ios/vX.Y.Z.json.",
     "sm release ios 0.9.54", "sm release status",
-    "Marketing version: the tag's pyproject version (must equal VERSION). Build number: one above the highest build App Store\n"
-    "Connect holds. HEINZEL_SOURCE_REVISION: the tag's commit. Signing: the tag's ExportOptions-testflight.plist.\n"
+    "Marketing version: the tag's pyproject version (must equal VERSION) without a candidate's rcN: 0.9.99rc1 uploads as 0.9.99.\n"
+    "Build number: one above the highest build App Store Connect or the ledger holds, so a final after its candidate gets a higher one.\n"
+    "HEINZEL_SOURCE_REVISION: the tag's commit. Signing: the tag's ExportOptions-testflight.plist.\n"
     "Done means VALID, in the internal group, internal beta state IN_BETA_TESTING, and What to Test set from the tag's GitHub\n"
-    "release notes. Processing longer than ios_wait_minutes (30), an invalid binary or a bad beta state is NOT-CLEAN and an alarm.\n"
+    "release notes. Processing longer than ios_wait_minutes (120), an invalid binary or a bad beta state is NOT-CLEAN and an alarm;\n"
+    "App Store Connect not answering (429, 5xx, timeout) is waited out with a back-off within that bound.\n"
     "Retries resume a verified submission. A pre-existing unbound build requires an explicit replacement pinned to its ASC ID and the tag revision.\n"
     "The last line is `IOS-OK X.Y.Z build N ...` (exit 0) or `IOS NOT-CLEAN X.Y.Z: reason` (exit 1)."))
-def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z; its tag vX.Y.Z must exist."),
-        supersede: str = typer.Option("", "--supersede-build-id", help="Replace one existing build for VERSION by ASC ID: an unbound one, or the one a receipt from another revision records (a replaced tag)."),
+def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z or release candidate X.Y.ZrcN; its tag vVERSION must exist."),
+        supersede: str = typer.Option("", "--supersede-build-id", help=("Replace one existing build for VERSION by ASC ID: an unbound one, or the one a receipt from another revision records "
+                    "(a replaced tag). Finals only: a replaced candidate tag is not superseded, cut the next candidate.")),
         expected_revision: str = typer.Option("", "--expected-revision", help="Required final tag commit when replacing an unbound build.")) -> ReleaseIos:
     if not ios.VERSION.fullmatch(version):
-        raise Refuse("VERSION must be an exact X.Y.Z", "sm release ios 0.9.54", code=2)
+        raise Refuse("VERSION must be an exact X.Y.Z or X.Y.ZrcN", "sm release ios 0.9.54", code=2)
     return run(world(), version, supersede=supersede, expected_revision=expected_revision)
 
 
-def after_accepted(w: probes.World, version: str) -> list[str]:
-    """The hook of `sm release resume X --live`: the lines of this step. It never raises: a refusal (no repository set)
+def stage(w: probes.World, version: str, gate: ios.Gate | None = None) -> list[str]:
+    """The step as `sm release resume X --live` runs it: its lines. It never raises: a refusal (no repository set)
     or any other error is NOT-CLEAN with its reason, written to the receipt so that the alarm `ios:VERSION` holds."""
     try:
-        return run(w, version).lines
+        return run(w, version, gate=gate).lines
     except Exception as exc:  # the published release and the Mini proof must survive any failure here
         failed = ios.IosResult(version=version, reason=f"{type(exc).__name__}: {str(exc)[:200]}")
         with contextlib.suppress(OSError):
             ios.write_receipt(w.state_dir, failed, w.now())
         return failed.lines()
+
+
+class Stage:
+    """The TestFlight step of one driver call, beside the release: `start` at the tag returns at once (the step runs in
+    its own thread with the caller's context) and archives and uploads the tag's commit; `at_published` lets it confirm
+    the build; `release_ended` says the call is over, so a step whose release was never published stops NOT-CLEAN;
+    `lines` waits for it. None of them raises, and the release never waits for the step: a NOT-CLEAN build cannot hold
+    publishing, PyPI, compose, acceptance or the Mini update, nor they the build."""
+
+    def __init__(self) -> None:
+        self.thread: threading.Thread | None = None
+        self.found: list[str] = []
+        self.version = ""
+        self.published = False
+        self.ended = False
+        self.changed = threading.Condition()
+
+    @property
+    def started(self) -> bool:
+        return self.thread is not None
+
+    def start(self, version: str) -> None:
+        if self.thread is not None:
+            return
+        try:  # the hook must never stop the release (the tag hook runs before the merge freeze lifts): any error is said
+            w, context = world(), contextvars.copy_context()
+            limit = 60.0 * int((getattr(w, "settings", None) or {}).get("ios_publish_wait_minutes") or PUBLISH_WAIT_MINUTES)
+            until = time.monotonic() + limit  # counted from the tag
+
+            def work() -> None:
+                try:
+                    self.found = context.run(stage, w, version, lambda seconds: self.wait_published(version, until, seconds))
+                except BaseException as exc:  # `stage` catches every Exception: this is the rest, said and never lost
+                    self.found = [f"IOS NOT-CLEAN {version}: the TestFlight step died ({type(exc).__name__}: {str(exc)[:200]}); sm release ios {version}"]
+
+            thread = threading.Thread(target=work, name=f"release-ios-{version}")
+            thread.start()
+        except Exception as exc:  # the release goes on; the publish hook or the fallback after ACCEPTED tries again
+            self.found = [f"ios: not started ({type(exc).__name__}: {str(exc)[:200]})"]
+            return
+        self.version, self.thread = version, thread
+
+    def at_published(self, version: str) -> None:
+        """The signed release is published: start the step if the tag hook did not (a resume past the tag), and let it confirm."""
+        self.start(version)
+        with self.changed:
+            self.published = True
+            self.changed.notify_all()
+
+    def release_ended(self) -> None:
+        """The release call is over (done, stopped or raised): a step still waiting for the publish stops."""
+        with self.changed:
+            self.ended = True
+            self.changed.notify_all()
+
+    def wait_published(self, version: str, until: float, seconds: float) -> str | None:
+        """The gate of the step (release_lib/ios.Gate): waits at most `seconds`; "" once published, a reason when the
+        release call ended without it or the wait from the tag passed `until`, None while it is still awaited."""
+        with self.changed:
+            self.changed.wait_for(lambda: self.published or self.ended, timeout=max(0.0, min(seconds, until - time.monotonic())))
+            if self.published:
+                return ""
+            if self.ended:
+                return f"the release v{version} was not published by this release call; sm release ios {version} once it is"
+        if time.monotonic() >= until:
+            return f"the release v{version} was not published in time after its tag; sm release ios {version} once it is"
+        return None
+
+    def lines(self) -> list[str]:
+        self.release_ended()
+        if self.thread is not None:
+            self.thread.join()
+        return self.found
+
+    def still_running(self) -> str:
+        """For a caller that stops with an error while the step runs: the line to say, so that the wait at the end of
+        the process (the thread is not a daemon: an upload is never cut off) is not silent. Empty when nothing runs."""
+        if self.thread is None or not self.thread.is_alive():
+            return ""
+        return (f"ios: the TestFlight step of v{self.version} is still running and this command waits for it; "
+                f"its receipt ios/v{self.version}.json holds the result (sm release status)")

@@ -52,6 +52,8 @@ class QueueSettings(BaseModel):
                                                                      "in queue_records_dir.", json_schema_extra=old_variable("HZ_KNOWN_FAILURES"))
     queue_main_batch_publish: bool = Field(False, description="Publish the intent of a batch of two or more core PRs before it merges (the main batch admission).",
                                            json_schema_extra=old_variable("HZ_MAIN_BATCH_PUBLISH", on="1"))
+    queue_batch_max: int = Field(0, ge=0, le=5, description="The batch queue's switch: the most ready Core PRs the queue merges onto main in one batch/* PR "
+                                 "and one CI run (2 to 5); 0 (default) or 1 is off and every PR goes alone. `sm queue batch` shows what it would combine.")
     queue_interventions_log: Path | None = Field(None, description="The FILE the merge train appends its advisory interventions to. Default: the interventions log of queue_records_dir.",
                                                  json_schema_extra=old_variable("HZ_INTERVENTIONS_LOG"))
     queue_release_flow_dir: Path | None = Field(None, description="The directory of the release flow records and the tag-on-green-main flag file. "
@@ -230,6 +232,25 @@ PIN_WAIVER_SECONDS = 3600
 """An older answer of the tick about the pinned failure is not trusted: the pin is reported as holding."""
 
 
+LATER_PASS_SECONDS = 300
+_later_pass: dict[str, tuple[float, bool]] = {}
+
+
+def later_pass(module: Any, run: object) -> bool:
+    """Whether a later full main pass on a descendant lets merges through despite the pinned failure: the answer `sm queue why`
+    prints (`later_main_gap`), asked at most once in LATER_PASS_SECONDS, so a listing is not a GitHub read per call. Unreadable: no."""
+    key = str(run)
+    at, known = _later_pass.get(key, (0.0, False))
+    if clock() - at < LATER_PASS_SECONDS:
+        return known
+    try:
+        known = not module.later_main_gap()
+    except Exception:  # unreadable main or an old module: the pin stays reported as holding
+        known = False
+    _later_pass[key] = (clock(), known)
+    return known
+
+
 def blockers(module: Any, data: dict[str, Any]) -> list[str]:
     """What holds every merge now: a queue hold, a merge freeze, a pinned red main, the last tick's queue-level wait."""
     found = []
@@ -240,7 +261,8 @@ def blockers(module: Any, data: dict[str, Any]) -> list[str]:
         found.append(f"merge freeze ({scope})")
     waived = data.get("pin_hold") or {}  # the tick's answer: a later green pass lets merges through despite the pin
     fresh = waived.get("holds") is False and clock() - waived.get("at", 0) < PIN_WAIVER_SECONDS
-    if (run := (data.get("main_failure") or {}).get("databaseId")) and not (fresh and waived.get("run") == run):
+    run = (data.get("main_failure") or {}).get("databaseId")
+    if run and not (fresh and waived.get("run") == run) and not later_pass(module, run):
         found.append(f"main red: pinned failure run {run}")
     if data.get("blocked"):
         found.append(str(data["blocked"]))
@@ -255,8 +277,9 @@ def queue_eta(module: Any, data: dict[str, Any], now: float | None = None) -> tu
         runs = list((cache.get("runs") or {}).values()) if isinstance(cache, dict) else []
     except (OSError, ValueError):
         runs = []
-    merged = eta.merges(eta.log_lines(root / "queue.log"))
-    return eta.estimate(list(data.get("items") or []), merged, runs, blockers(module, data), clock() if now is None else now)
+    lines = eta.log_lines(root / "queue.log")
+    when = clock() if now is None else now
+    return eta.estimate(list(data.get("items") or []), eta.merges(lines), runs, blockers(module, data), when, eta.lane_samples(lines, when))
 
 
 def _translate(lines: list[str]) -> list[str]:
@@ -334,6 +357,39 @@ def queue_why() -> QueueWhy:
     return QueueWhy(queued=queued, merge_freeze=frozen, freeze_holder=holder, held=hold.reason if hold else "", blocked=data.get("blocked") or "",
                     stalls=stalls, stalled_with_green_checks=green, red_main=_red_main(data), verdict=verdict, lines=_translate(lines),
                     eta=found, stats=stats)
+
+
+class QueueBatch(Model):
+    """What the batch queue would combine now; nothing was started."""
+
+    on: bool = Field(description="queue_batch_max is 2 or more: the tick forms batches.")
+    limit: int = 0
+    blocked: str = Field("", description="Why no batch forms now ('' when one would).")
+    members: list[str] = Field([], description="The PRs a tick would combine now, in order.")
+    alone: list[str] = Field([], description="Queued Core PRs that would not join, each with why.")
+    lines: list[str] = []
+
+    def render(self) -> list[str]:
+        return self.lines
+
+
+@native("queue batch", writes=True, help=H(
+    "What the batch queue would combine into one batch PR now, and why each other queued Core PR goes alone; it starts nothing.",
+    "Use when you want to see the batch plan before switching the batch queue on (setting queue_batch_max 2 to 5), or why a PR was not batched.",
+    "no PR, branch, run or merge; it reads the queued Core PRs, their checks and main from GitHub, and reading main may record "
+    "its pinned failure as every queue read does. --resume clears the stop after red batches (queue state).",
+    "sm queue batch", "sm self config (queue_batch_max); sm queue why"))
+def queue_batch(resume: bool = typer.Option(False, "--resume", help="Clear the stop that red batches in a row set, after a look at them.")) -> QueueBatch:
+    module = _queue()  # first: it sets the records checkout that bead_stamp reads when it is imported
+    data = _load(module)
+    from .queue_lib import batch_queue
+
+    cleared = batch_queue.resume(module) if resume else ""
+    with readmemo.memo():
+        found = batch_queue.plan(module, module.load()["items"] if resume else data["items"], dry=True)
+    lines = [*([f"resumed: {cleared}"] if cleared else ["resumed: nothing was stopped"] if resume else []), *found.lines()]
+    return QueueBatch(on=found.limit >= batch_queue.MIN_MEMBERS, limit=found.limit, blocked=found.blocked,
+                      members=[m["pr"] for m in found.members], alone=[f"{key}: {why}" for key, why in found.alone], lines=lines)
 
 
 def _require_prs(module, groups: list[list[str]] | list[str], what: str) -> None:
@@ -532,9 +588,24 @@ def _program_words() -> int:
     return sys.argv.index("daemon") if "daemon" in sys.argv else 1
 
 
+def _finish_tick(module: Any, interval: float, out: io.StringIO) -> None:
+    frozen = module.hzlib.merge_frozen()
+    _LOOP.update(due=module.time.monotonic() + interval, stamp=module.queue_stamp(), frozen=frozen)
+    if frozen:  # after disarming, outside the tick lock; includes a freeze taken during the tick
+        from . import backfill
+
+        with contextlib.redirect_stdout(out):
+            try:
+                for line in backfill.yield_on_freeze():
+                    module.log(line)
+            except Exception as error:  # backfill must never stop the merge queue
+                module.log(f"backfill yield failed: {error!r}")
+
+
 @native("daemon queue", writes=True, tick=True, replaces=("hz-queue",), help=H(
     "One tick of the merge queue: arm GitHub auto-merge on queued PRs, revert a red main; no tick while `sm queue hold` holds.",
     "Use for the launchd job (`--loop 1`); by hand for a single tick only while that job is stopped.",
+    "yields tracked backfill on a release freeze when enabled, "
     "arms or disarms auto-merge (squash, pinned head), may rerun main's KNOWN failed jobs once, opens a revert PR when main turned red "
     "on a merge with an unknown failure, writes queue state, log, notes, alarms; "
     "with the merge tier at main starts `sm queue main-proof` detached, once per green main commit (posts hz/main-proof).",
@@ -585,7 +656,7 @@ def daemon_queue(
         with contextlib.redirect_stdout(out):
             module.log(f"queue held, no tick: {hold.reason} (sm queue unhold lifts it)")
             auto_arm.hold(SimpleNamespace(**vars(module)), hold.reason, lambda i: queue_hold.queued_key(i) in hold.excepted)  # an armed PR would still merge on GitHub
-        _LOOP.update(due=module.time.monotonic() + interval, stamp=module.queue_stamp(), frozen=module.hzlib.merge_frozen())
+        _finish_tick(module, interval, out)
         data = _load(module)
         return QueueTick(ran=False, wake=wake, held=hold.reason, queued=[i["key"] for i in data["items"] if i["status"] == "queued"],
                          blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(out.getvalue().splitlines()))
@@ -606,7 +677,7 @@ def daemon_queue(
         finally:
             seconds = module.time.monotonic() - started
             module.log(f"tick finished in {seconds:.1f}s")
-    _LOOP.update(due=module.time.monotonic() + interval, stamp=module.queue_stamp(), frozen=module.hzlib.merge_frozen())
+    _finish_tick(module, interval, out)
     data = _load(module)
     return QueueTick(ran=True, wake=wake, seconds=round(seconds, 1), queued=[i["key"] for i in data["items"] if i["status"] == "queued"],
                      blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(out.getvalue().splitlines()))

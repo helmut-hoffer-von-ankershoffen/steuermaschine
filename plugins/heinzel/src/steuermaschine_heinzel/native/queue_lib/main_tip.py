@@ -1,0 +1,340 @@
+"""Main's state from main's current tip (owner 2026-12-13, bead ilql7).
+
+Core's queue sat stuck 1h20: a failure pinned three weeks earlier on an older commit kept main "red", and main's newest
+completed CI run (a docs-only push run that skipped every product cell) was "not a full pass", so the descendant waiver
+did not apply either, although main's tip had full green evidence one docs-only commit below.
+
+The rule here: main is green only when EVERY required cell of Core's release policy (Linux and macOS, and the
+aggregate) has a completed, successful run on main's CURRENT tip, or on the commit below a chain of docs-only commits
+that ends at the tip. The newest completed run on the judged commit that ran the cells decides:
+
+    every required cell and the aggregate green     -> green, if the macOS side is proved too (below)
+    a required cell or the aggregate failed, or the
+    run failed without being a pass                  -> red (the failing run is the pin)
+    the run ran no cell (a delegated or docs-only
+    run, every cell skipped)                         -> the next older run on the commit; a docs-only commit whose
+                                                        own run is green this way hands over to its one parent (DOCS_HOPS)
+    the newest run was cancelled                     -> red when a required cell timed out, else no evidence: an older
+                                                        run on the commit is not read
+    nothing on the tip ran the cells                 -> NONE: the caller reads it as red (fail closed)
+    the tip, a run's jobs or the policy unreadable   -> UNKNOWN
+
+A split push run proves the Linux side only. The macOS side is proved by the newest completed (not cancelled) run of the
+macOS lane on a commit from the judged one up to the tip (its latest attempt): failed is red, green with every macOS
+cell (named by the policy, or a macOS job the lane run ran: at least one) is the proof, none completed yet (pending,
+cancelled, absent) is NONE. A failed lane run there is red for any run kind. A pinned
+macOS-lane failure is cleared only by a lane proof newer than it. Owner rule 12-02 (a rerun counts): a push run is judged
+by its latest attempt, so a push run green on attempt 2 is green; the failed jobs of its earlier attempts are named in the
+verdict as evidence (EVIDENCE: which job failed on which attempt of which run, so the flake gets a bead), never as a
+block. A dispatched full run's later attempt counts only on the merge tier (Core ADR 0149), a scheduled run's never: off
+it, such a rerun pass is red (RERUN_WAY_OUT). The macOS-lane run never stands in for the Linux push run. A failed run on
+an older commit never decides. Nothing here is overridden.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from . import main_lanes
+
+GREEN, RED, NONE, UNKNOWN = "green", "red", "none", "unknown"
+DOCS_HOPS = 3  # docs-only commits on top of the last commit whose run ran the cells
+RERUN_WAY_OUT = ("only a push run's latest attempt counts without the merge tier: a green push run on main's tip clears it "
+                 "(the next merge starts one); meanwhile a PR that fixes main, or `--override main-red` for a PR off the "
+                 "publication path (`sm queue why` advises)")
+HARD = ("failure", "timed_out", "startup_failure")
+OK = ("success", "skipped", "neutral")
+
+
+@dataclass(frozen=True)
+class TipVerdict:
+    """What main's tip proves. STATE is GREEN, RED, NONE (no evidence: red for the caller) or UNKNOWN."""
+
+    state: str
+    reason: str
+    tip: str = ""
+    run: dict[str, Any] | None = None  # the deciding run (the failure, for RED; None keeps the pin as it is)
+    pending: dict[str, Any] | None = None  # a run on the tip that has not completed (NONE: what arming waits for)
+    evidence: str = ""  # GREEN on a later attempt of a push run: the failed jobs of its earlier attempts (rule 12-02)
+
+    def line(self) -> str:
+        return f"main's tip {self.tip[:8] or '?'}: {self.state if self.state != NONE else 'red (no evidence)'}: {self.reason}"
+
+
+def _conclusions(jobs: list[dict[str, Any]]) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for j in jobs:
+        found.setdefault(str(j.get("name")), []).append(str(j.get("conclusion") or ""))
+    return found
+
+
+def classify(jobs: list[dict[str, Any]], test_jobs: frozenset[str] | set[str], aggregate: str) -> str:
+    """One run's jobs: "pass" (every required cell and the aggregate green), "fail" (a required cell or the aggregate
+    failed, under any of its jobs of that name), "skip" (the aggregate green and no required cell ran: a delegated or
+    docs-only run) or "none"."""
+    required = main_lanes.required_names(jobs, set(test_jobs))
+    by_name = _conclusions(jobs)
+    if any(c in HARD for name in (*required, aggregate) for c in by_name.get(name, [])):
+        return "fail"
+    if not required:
+        return "none"  # a policy that names no cell proves nothing
+    green = {name for name, found in by_name.items() if found and all(c == "success" for c in found)}
+    every = [c for found in by_name.values() for c in found]
+    if aggregate in green and required <= green and all(c in OK for c in every):
+        return "pass"
+    ran = [name for name in required if any(c != "skipped" for c in by_name.get(name, []))]
+    if aggregate in green and not ran:
+        return "skip"
+    return "none"
+
+
+def rerun_counts(row: dict[str, Any], rerun_ok: Callable[[], bool]) -> bool:
+    """A pass on attempt 1 counts; a push run's latest attempt always (owner rule 12-02); a dispatched run's later attempt
+    only on the merge tier; a scheduled run's never."""
+    attempt = row.get("attempt")
+    if type(attempt) is int and attempt <= 1:
+        return True
+    if type(attempt) is int and row.get("event") == "push":
+        return True
+    return row.get("event") != "schedule" and rerun_ok()
+
+
+def _rerun_evidence(row: dict[str, Any], earlier: Callable[[dict[str, Any]], str]) -> tuple[str, str]:
+    """(evidence, reason suffix) of a green run: empty on attempt 1; on a later attempt the failed jobs of the earlier
+    attempts, named with the run, so the flake stays visible (rule 12-02: evidence, not a block)."""
+    attempt = row.get("attempt")
+    if type(attempt) is not int or attempt <= 1:
+        return "", ""
+    seen = earlier(row)
+    return seen, (f" on attempt {attempt} (rule 12-02: the latest attempt counts; evidence, not a block: run {row['databaseId']} "
+                  f"{seen or 'earlier attempts: no failed job could be read'}; a flake gets a flaky bead)")
+
+
+def macos_side(commits: list[str], lane_runs: list[dict[str, Any]], jobs_of: Callable[[dict[str, Any]], list[dict[str, Any]] | None],
+               policy: Any, pinned: dict[str, Any], rerun_ok: Callable[[], bool], needed: bool) -> tuple[str, dict[str, Any] | None, str]:
+    """(state, run, reason) of the macOS lane over COMMITS (the judged commit up to the tip). NEEDED: the deciding run
+    left its macOS cells to the lane (a split push run); otherwise only a failed lane run there matters."""
+    here = [r for r in lane_runs if r.get("headSha") in commits]
+    done = sorted((r for r in here if r.get("status") == "completed" and r.get("conclusion") != "cancelled"),
+                  key=lambda r: int(r.get("databaseId") or 0), reverse=True)
+    newest = done[0] if done else None
+    if newest is not None and newest.get("conclusion") in HARD:
+        return RED, newest, f"the macOS-lane run {newest['databaseId']} at {newest['headSha'][:8]} failed"
+    if not needed:
+        return GREEN, None, ""
+    if newest is None or newest.get("conclusion") != "success":
+        running = [r for r in here if r.get("status") != "completed"]
+        what = f"run {running[0]['databaseId']} is not completed" if running else "none completed"
+        return NONE, None, f"no macOS-lane proof on {commits[-1][:8]}..{commits[0][:8]}: {what}"
+    jobs = jobs_of(newest)
+    if not jobs:
+        return UNKNOWN, None, f"the jobs of the macOS-lane run {newest['databaseId']} cannot be read"
+    found = _conclusions(jobs)
+    # The macOS cells are what Core's release policy names, and the macOS jobs the lane run itself ran (Core's policy
+    # names only the Linux cells, 2026-12-13; a macOS job the workflow skips for this event, like "macOS smoke", is not
+    # one). Every one of them must be green, there must be one, and the lane's aggregate must be green (lane_pass).
+    ran = {n for n, cs in found.items() if main_lanes.is_macos_cell(n) and any(c != "skipped" for c in cs)}
+    cells = {n for n in policy.test_jobs if main_lanes.is_macos_cell(n)} | ran
+    if any(c in HARD for name in (*cells, policy.aggregate) for c in found.get(name, [])):
+        return RED, newest, f"the macOS-lane run {newest['databaseId']} failed a required cell"
+    green = {n for n, cs in found.items() if cs and all(c == "success" for c in cs)}
+    if not cells or not main_lanes.lane_pass(jobs, policy.aggregate) or not cells <= green:
+        return NONE, None, f"the macOS-lane run {newest['databaseId']} did not run every macOS cell green"
+    # the lane's latest attempt counts (a green rerun of the lane is green): the rerun rule is for push runs only
+    if main_lanes.is_macos_lane(pinned) and int(pinned.get("databaseId") or 0) > int(newest["databaseId"]):
+        return NONE, None, f"the pinned macOS-lane failure {pinned.get('databaseId')} is newer than the lane proof"
+    return GREEN, newest, f"macOS-lane run {newest['databaseId']}"
+
+
+def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
+          jobs_of: Callable[[dict[str, Any]], list[dict[str, Any]] | None],
+          policy_of: Callable[[str], Any], docs_parent: Callable[[str], str],
+          pinned: dict[str, Any] | None = None, rerun_ok: Callable[[], bool] = lambda: False,
+          earlier: Callable[[dict[str, Any]], str] = lambda row: "") -> TipVerdict:
+    """The verdict for TIP from main's runs (resolved, valid; RUNS without, LANE_RUNS only the macOS lane). JOBS_OF reads
+    a run's jobs (None: unreadable), POLICY_OF Core's release policy at a commit (None: unreadable), DOCS_PARENT the one
+    parent of a docs-only commit ('' when it is not one or cannot be read), PINNED the recorded failure, RERUN_OK whether
+    a later attempt of a dispatched run may count (the merge tier), EARLIER the failed jobs of a run's earlier attempts
+    (evidence for a push run green on a later attempt; it never changes the state)."""
+    if not isinstance(tip, str) or len(tip) != 40:
+        return TipVerdict(UNKNOWN, "main's tip cannot be read")
+    pinned = pinned or {}
+    pending = next((r for r in [*runs, *lane_runs] if r.get("headSha") == tip and r.get("status") != "completed"), None)
+
+    def none(reason: str) -> TipVerdict:
+        return TipVerdict(NONE, reason, tip, None, pending)
+
+    sha, hops = tip, list[str]()
+    for _ in range(DOCS_HOPS + 1):
+        commits = list(dict.fromkeys([tip, *hops, sha]))
+        policy = policy_of(sha)
+        if policy is None:
+            return TipVerdict(UNKNOWN, f"Core's release policy at {sha[:8]} cannot be read", tip)
+        lane, lane_run, lane_why = macos_side(commits, lane_runs, jobs_of, policy, pinned, rerun_ok, needed=False)
+        if lane == RED:
+            return TipVerdict(RED, lane_why, tip, lane_run)
+        skipped = False
+        here = sorted((r for r in runs if r.get("headSha") == sha and r.get("status") == "completed"),
+                      key=lambda r: int(r.get("databaseId") or 0), reverse=True)
+        via = f" (below the docs-only {', '.join(h[:8] for h in hops)})" if hops else ""
+        for row in here:
+            jobs = jobs_of(row)
+            if not jobs:
+                return TipVerdict(UNKNOWN, f"run {row.get('databaseId')} at {sha[:8]}: its jobs cannot be read", tip)
+            if row.get("conclusion") == "cancelled":
+                cells = main_lanes.required_names(jobs, set(policy.test_jobs))
+                if any(c == "timed_out" for name in cells for c in _conclusions(jobs).get(name, [])):
+                    return TipVerdict(RED, f"run {row['databaseId']} at {sha[:8]}{via} was cancelled after a required cell timed out", tip)
+                return none(f"the newest run {row['databaseId']} at {sha[:8]}{via} was cancelled: no evidence")
+            kind = classify(jobs, policy.test_jobs, policy.aggregate)
+            if kind == "fail" or (kind != "pass" and row.get("conclusion") in HARD):
+                return TipVerdict(RED, f"run {row['databaseId']} at {sha[:8]}{via} failed", tip, row)
+            if kind == "skip":
+                skipped = True
+                continue
+            if kind == "none":
+                return none(f"run {row['databaseId']} at {sha[:8]}{via} did not run every required cell")
+            if not rerun_counts(row, rerun_ok):
+                return TipVerdict(RED, f"run {row['databaseId']} at {sha[:8]}{via} passed only on a rerun (attempt {row.get('attempt')}): "
+                                       f"{RERUN_WAY_OUT}", tip)
+            lane, lane_run, lane_why = macos_side(commits, lane_runs, jobs_of, policy, pinned, rerun_ok,
+                                                  needed=main_lanes.is_split_push(jobs))
+            if lane == GREEN:
+                proof = f" and {lane_why}" if lane_why else ""
+                seen, on = _rerun_evidence(row, earlier)
+                return TipVerdict(GREEN, f"run {row['databaseId']} at {sha[:8]}{via} ran every required cell green{on}{proof}", tip, row,
+                                  evidence=seen)
+            if lane == NONE:
+                return none(f"run {row['databaseId']} at {sha[:8]}{via} proves Linux only: {lane_why}")
+            return TipVerdict(lane, lane_why, tip, lane_run)
+        if not skipped:
+            break
+        parent = docs_parent(sha)
+        if not parent:
+            break
+        hops.append(sha)
+        sha = parent
+    return none("no completed main CI run on main's tip ran the required cells")
+
+
+LAST: list[TipVerdict] = []
+"""The verdict of the last `read`, for `sm queue why` and the waivers of a red main (main_hold)."""
+
+
+def unproven() -> bool:
+    """The last read found no evidence on main's tip (or could not read it): no waiver of a pinned failure applies."""
+    return bool(LAST) and LAST[-1].state in (NONE, UNKNOWN)
+
+
+def read(q: Any) -> TipVerdict:
+    """The verdict from GitHub, through the queue module Q (its run list, jobs, policy and commit readers)."""
+    from . import docs_recovery, hzlib
+
+    verdict = _read(q, hzlib, docs_recovery)
+    LAST[:] = [verdict]
+    return verdict
+
+
+def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
+    ref = hzlib.ghj("api", f"repos/{hzlib.CORE}/git/ref/heads/main", default=None)
+    obj = ref.get("object") if isinstance(ref, dict) else None
+    tip = obj.get("sha") if isinstance(obj, dict) else None
+    if not isinstance(tip, str) or len(tip) != 40:
+        return TipVerdict(UNKNOWN, "main's tip cannot be read")
+    rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", q.ci_workflow(), "--branch", "main", "-L", "20",
+                     "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event")
+    rows = hzlib.resolve_main_runs(rows)
+    if not isinstance(rows, list):
+        return TipVerdict(UNKNOWN, "main's CI runs cannot be read", tip)
+    runs, lane_runs = main_lanes.split_runs(rows)
+    at_tip = [r for r in [*runs, *lane_runs] if r.get("headSha") == tip]  # older rows are only read when a docs hop needs them
+    if any(r.get("batch_unknown") or not q.valid_main_run(r) for r in at_tip):
+        return TipVerdict(UNKNOWN, "a CI run on main's tip is malformed or its batch is unknown", tip)
+
+    def jobs_of(row: dict[str, Any]) -> list[dict[str, Any]] | None:
+        attempt = row.get("attempt")
+        jobs: list[dict[str, Any]] | None = q.attempt_jobs(row["databaseId"], attempt if type(attempt) is int and attempt > 0 else 1)
+        return jobs
+
+    def policy_of(sha: str) -> Any:
+        return q.core_facts.safe(sha)
+
+    def docs_parent(sha: str) -> str:
+        commit = hzlib.ghj("api", f"repos/{hzlib.CORE}/commits/{sha}?per_page=100", default=None)
+        parents = commit.get("parents") if isinstance(commit, dict) else None
+        parent = parents[0].get("sha") if isinstance(parents, list) and len(parents) == 1 and isinstance(parents[0], dict) else ""
+        return parent if isinstance(parent, str) and len(parent) == 40 and docs_recovery.docs_child(commit, parent, sha) else ""
+
+    def earlier(row: dict[str, Any]) -> str:
+        """The failed jobs of each earlier attempt of ROW, as "attempt 1 failed A, B"; '' when none could be read."""
+        found, aggregate = [], getattr(q.core_facts.safe(row["headSha"]), "aggregate", "")
+        for number in range(1, int(row["attempt"])):
+            jobs = q.attempt_jobs(row["databaseId"], number)
+            if jobs is None:
+                found.append(f"attempt {number}: its jobs cannot be read")
+            elif failed := [str(j.get("name")) for j in jobs if j.get("conclusion") in (*HARD, "cancelled") and j.get("name") != aggregate]:
+                found.append(f"attempt {number} failed {', '.join(failed)}")
+        return "; ".join(found)
+
+    valid = [r for r in runs if q.valid_main_run(r) and not r.get("batch_unknown")]
+    lanes = [r for r in lane_runs if q.valid_main_run(r)]
+    tier = q.MergeTier()
+    return judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, q.load().get("main_failure") or {}, tier, earlier)
+
+
+MEMO: list[str] = []
+"""The state of the running tick (`begin`..`end` in auto_arm.tick): one verdict per tick, not one per queued PR."""
+ACTIVE: list[bool] = []
+
+
+def begin() -> None:
+    MEMO.clear()
+    ACTIVE[:] = [True]
+
+
+def end() -> None:
+    MEMO.clear()
+    ACTIVE.clear()
+
+
+def state(q: Any) -> str:
+    """The tick's one verdict (MEMO), else `judged`."""
+    if ACTIVE and MEMO:
+        return MEMO[0]
+    found = judged(q)
+    if ACTIVE:
+        MEMO[:] = [found]
+    return found
+
+
+def judged(q: Any) -> str:
+    """`queue_daemon.main_state`: "green", "red" or "unknown" from main's tip (module doc), through the queue module Q.
+    Green on the tip clears an older pinned failure; a failure on the tip becomes the pin. Without evidence on the tip
+    Q's run history (`history_state`) is read, and it can only hold: never green (fail closed)."""
+    tip = read(q)
+    if tip.state == UNKNOWN:
+        return "unknown"
+    data = q.load()
+    if tip.state == GREEN:
+        if data.get("main_failure") or data.get("red_batch"):
+            q.update(main_failure={}, red_batch={})  # the tip's own full pass: an older failure no longer holds
+        run = tip.run or {}
+        if type(run.get("attempt")) is int and run["attempt"] > 1 and (data.get("main_rerun_green") or {}).get("run") != run.get("databaseId"):
+            # rule 12-02: green on a later attempt; the earlier failure is recorded once, as evidence for a flaky bead
+            q.update(main_rerun_green={"run": run.get("databaseId"), "sha": run.get("headSha"), "attempt": run["attempt"],
+                                       "evidence": tip.evidence})
+            q.log(f"main green on attempt {run['attempt']} of run {run.get('databaseId')} at {str(run.get('headSha'))[:8]} "
+                  f"(rule 12-02); evidence: {tip.evidence or 'earlier attempts: no failed job could be read'}")
+        return "green"
+    if tip.state == RED and tip.run is not None:
+        pinned = data.get("main_failure") or {}
+        if (pinned.get("databaseId"), pinned.get("headSha")) != (tip.run.get("databaseId"), tip.run.get("headSha")):
+            q.update(main_failure={k: tip.run[k] for k in PIN_KEYS if k in tip.run})
+        return "red"
+    found = q.history_state()
+    return "red" if found == "green" else found  # no evidence on the tip: red at best
+
+
+PIN_KEYS = ("status", "conclusion", "databaseId", "headSha", "attempt", "event", "displayTitle")

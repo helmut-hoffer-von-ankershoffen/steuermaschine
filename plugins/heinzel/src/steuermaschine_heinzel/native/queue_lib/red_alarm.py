@@ -19,6 +19,7 @@ RED = ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR")
 GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
 JOB = re.compile(r"/actions/runs/\d+/job/(\d+)")
 SHOWN = 2  # failing tests named per job
+PART = "Coverage tests"  # the jobs the Coverage and Coverage floor jobs repeat
 
 
 def _result(check: dict[str, Any]) -> str:
@@ -29,20 +30,38 @@ def _result(check: dict[str, Any]) -> str:
     return "" if state in ("PENDING", "EXPECTED") else state
 
 
-def _job(q: Any, repo: str, check: dict[str, Any]) -> tuple[str, bool]:
-    """(`name [tests]`, whether the evidence is final) for one failed check."""
+def _job(q: Any, repo: str, check: dict[str, Any]) -> tuple[str, list[str], bool, bool]:
+    """(name, failing tests, whether the evidence is final, whether the job only repeats the Coverage tests parts)."""
     name = str(check.get("name") or check.get("context") or "?")
     match = JOB.search(str(check.get("detailsUrl") or ""))
     if not match:
-        return name, True
+        return name, [], True, False
     code, log = hzlib.gh("api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{match.group(1)}/logs")
     if code != 0:
-        return f"{name} [log not readable]", False
-    if setup_failure.derived(log):
-        return f"{name} [repeats the Coverage job]", True
+        return name, [], False, False
     tests = list(dict.fromkeys(q.FAILED_TEST.findall("\n".join(setup_failure.lines_of(log)))))
-    more = f" +{len(tests) - SHOWN} more" if len(tests) > SHOWN else ""
-    return f"{name} [{', '.join(tests[:SHOWN]) + more if tests else 'no failing test in the log'}]", True
+    return name, tests, True, setup_failure.derived(log)
+
+
+def _shown(tests: list[str]) -> str:
+    return ", ".join(tests[:SHOWN]) + (f" +{len(tests) - SHOWN} more" if len(tests) > SHOWN else "")
+
+
+def _texts(reads: list[tuple[str, list[str], bool, bool]]) -> list[tuple[str, bool]]:
+    """`name [tests]` and whether the evidence is final, per job. A job that only repeats the Coverage tests parts (Coverage,
+    Coverage floor) names the failed part and its first tests instead of reading as a job without a failing test."""
+    parts = [(name, tests) for name, tests, _, derived in reads if name.startswith(PART) and tests and not derived]
+    out = []
+    for name, tests, final, derived in reads:
+        if not final:
+            out.append((f"{name} [log not readable]", False))
+        elif derived and parts:
+            out.append((f"{name} [repeats {parts[0][0]}: {_shown(parts[0][1])}" + (f"; {len(parts) - 1} more part(s) failed" if len(parts) > 1 else "") + "]", True))
+        elif derived:
+            out.append((f"{name} [repeats the Coverage tests parts]", True))
+        else:
+            out.append((f"{name} [{_shown(tests) if tests else 'no failing test in the log'}]", True))
+    return out
 
 
 def _clear(q: Any, item: dict[str, Any]) -> None:
@@ -79,7 +98,7 @@ def one(q: Any, item: dict[str, Any]) -> None:
     if stored.get("signature") == signature and stored.get("final"):
         text = stored["text"]
     else:
-        jobs = [_job(q, repo, check) for check in sorted(named, key=lambda c: str(c.get("name") or c.get("context")))]
+        jobs = _texts([_job(q, repo, check) for check in sorted(named, key=lambda c: str(c.get("name") or c.get("context")))])
         shown = f"#{item['pr']}" if repo == hzlib.CORE else item["key"]
         why = f"sm why {item['pr']}" if repo == hzlib.CORE else "sm queue why"
         text = f"RED {shown} at {head[:8]}, {len(jobs)} failed: {'; '.join(job for job, _ in jobs)}; {why}"

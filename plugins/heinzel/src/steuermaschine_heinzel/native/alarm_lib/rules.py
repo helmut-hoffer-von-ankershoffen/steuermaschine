@@ -224,15 +224,23 @@ def release_alarm(receipt: dict | None, changed_at: float | None, active_release
 
 
 
-def ios_alarm(receipt: dict | None, now: float, stuck: int = 3600) -> dict | None:
+def ios_alarm(receipt: dict | None, now: float, stuck: int = 3600, confirm_minutes: int = ios.CONFIRM_WAIT_MINUTES) -> dict | None:
     """The newest release's TestFlight step (release_lib/ios.py receipt): NOT-CLEAN is an ALERT until it is clean; a
-    step still running `stuck` seconds after its start is an ALERT too (it died or hangs)."""
+    step still running `stuck` seconds into its current part is an ALERT too (it died or hangs). A step started at the
+    tag has three parts: build and upload (from its start), the wait for the publish (`publish_wait`, at most
+    ios_publish_wait_minutes, below `stuck`) and the confirmation (from `published`, bounded by ios_wait_minutes
+    CONFIRM_MINUTES: stuck past that bound plus a margin; ios.stuck_part). A running step whose heartbeat is older than
+    ios.HEARTBEAT_STALE died: an ALERT at once."""
     if not receipt or receipt.get("clean") is True:
         return None
     version = receipt.get("version")
     if receipt.get("running"):
         started = stamp(receipt.get("at"))
-        if started is None or now - started < stuck:
+        if ios.dead(receipt, now):  # its process stopped beating: it died, whatever part it was in
+            return alarm("ALERT", f"ios:{version}:stuck", f"IOS v{version} TestFlight step died: no heartbeat since {receipt.get('heartbeat')}; sm release ios {version}")
+        part, limit = ios.stuck_part(receipt, stuck, confirm_minutes)
+        since = stamp(part) or started
+        if started is None or since is None or now - since < limit:
             return None
         return alarm("ALERT", f"ios:{version}:stuck", f"IOS v{version} TestFlight step running for {minutes(started, now)} min; sm release ios {version}")
     return alarm("ALERT", f"ios:{version}", f"IOS v{version} NOT-CLEAN on TestFlight: {str(receipt.get('reason') or '?')[:ios.REASON_SHOWN]}; {ios.retry(receipt)}")

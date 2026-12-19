@@ -767,7 +767,7 @@ def test_the_native_command_passes_the_route_under_the_cut_lock_and_allows_live(
 
     monkeypatch.setattr(release, "runtime", lambda: type("R", (), {"providers": type("P", (), {"store": Store()})()})())
     monkeypatch.setattr(queue_edge, "require_records", lambda: seen.append("records"))
-    monkeypatch.setattr(release, "runner", lambda: object())
+    monkeypatch.setattr(release, "runner", lambda: type("Runner", (), {})())
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: seen.append(" ".join(argv)) or (1, [], ["STOPPED: waiting"]))
     monkeypatch.setattr(release, "receipt_of", lambda module, v: ("tail", {}))
     done = release.release_resume(V, **options, live=True)
@@ -802,3 +802,76 @@ def test_the_release_checkout_tag_is_force_fetched_to_the_replacement_in_real_gi
     rel.remember(**{rt.FIELD: rel.state()[rt.FIELD] | {"replaced": {"tag_object": OBJ, "commit": merge}}})
     with pytest.raises(rel.Stop, match="not the verified replacement"):
         rt.sync_local_tag(rel, V)
+
+
+def at_tag_receipt(revision=OLD, published=False, running=False, sub_revision=OLD, status="submitted", clean=False):
+    """What the iOS step started at the tag leaves when the publish never came (zh04n): an uploaded, unconfirmed build."""
+    root = rt.statedir.root()
+    phases = {"lock": "2026-12-15T10:00:00+00:00", "upload_end": "2026-12-15T10:02:00+00:00", "publish_wait": "2026-12-15T10:02:01+00:00",
+              **({"published": "2026-12-15T10:09:00+00:00"} if published else {})}
+    path = rt.ios.receipt_dir(root) / f"v{V}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": V, "clean": clean, "build": "40", "revision": revision, "uploaded": True, "running": running,
+                                "reason": "the release v1.2.3 was not published by this release call", "phases": phases}))
+    sub = rt.ios.submission_path(root, V)
+    sub.parent.mkdir(parents=True, exist_ok=True)
+    sub.write_text(json.dumps({"app": "a", "version": V, "revision": sub_revision, "build": "40", "status": status, "asc_id": "asc-40"}))
+    return path, sub
+
+
+def test_an_unconfirmed_ios_build_of_the_old_tag_is_superseded_not_a_refusal(rel, capsys):
+    """Review B1 of PR 206: the step now starts at the tag, so every failed publication has an iOS receipt."""
+    path, sub = at_tag_receipt()
+    before = sub.read_text()
+    assert replace(rel) == 0
+    assert record(rel)["original"]["ios_unconfirmed"] == {"build": "40", "revision": OLD, "asc_id": "asc-40"}
+    data = json.loads(path.read_text())
+    assert data["clean"] is False and data["running"] is False and data["superseded"].startswith("superseded by --replace-tag of v1.2.3: build 40")
+    assert "of an unpublished tag, internal group only" in data["reason"] and "(was: the release v1.2.3 was not published" in data["reason"]
+    kept = rt.ios.receipt_dir(rt.statedir.root()) / "history" / f"v{V}-build40.json"
+    assert json.loads(kept.read_text())["reason"] == "the release v1.2.3 was not published by this release call"  # evidence kept
+    assert sub.read_text() == before  # the submission ledger is untouched
+    assert "iOS receipt of the old tag marked NOT-CLEAN, superseded (build 40)" in capsys.readouterr().out
+    rt.ios.mark_superseded(rt.statedir.root(), V, "again")  # a rerun marks nothing twice
+    assert json.loads(path.read_text()) == data
+
+
+@pytest.mark.parametrize("change", [
+    {"published": True},  # its release was published once: a real surface
+    {"running": True},  # the step still runs
+    {"revision": OTHER},  # a build of another commit than the tag
+    {"sub_revision": OTHER},
+    {"status": "submitting"},  # an uncertain upload
+    {"clean": True},  # a confirmed build
+])
+def test_any_other_ios_build_still_refuses_the_replacement(rel, capsys, change):
+    path, _ = at_tag_receipt(**change)
+    before = path.read_text()
+    assert replace(rel) == 1 and "an iOS build" in capsys.readouterr().err and record(rel) is None and path.read_text() == before
+
+
+@pytest.mark.parametrize("revision", [OLD, ""])  # "": the step stopped before it read the tag's commit
+def test_a_tag_time_step_that_stopped_before_any_upload_is_no_ios_build(rel, capsys, revision):
+    """Delta review D1 of PR 206: the archive of a broken tagged commit fails with its Mac publication; no build exists."""
+    root = rt.statedir.root()
+    path = rt.ios.receipt_dir(root) / f"v{V}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": V, "clean": False, "build": "", "revision": revision, "uploaded": False, "running": False,
+                                "reason": "code error, fix forward", "phases": {"lock": "x", "checkout": "y", "archive_start": "z"}}))
+    assert replace(rel) == 0
+    assert record(rel)["original"]["ios_unconfirmed"] == {"build": "", "revision": OLD, "asc_id": ""}
+    data = json.loads(path.read_text())
+    assert data["superseded"].startswith("superseded by --replace-tag of v1.2.3: the step (it stopped before any upload; no build exists)")
+    assert not rt.ios.submission_path(root, V).exists()
+
+
+def test_a_step_that_stopped_after_its_submission_was_written_still_refuses(rel, capsys):
+    root = rt.statedir.root()
+    path = rt.ios.receipt_dir(root) / f"v{V}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": V, "clean": False, "build": "40", "revision": OLD, "uploaded": False, "running": False,
+                                "reason": "testflight upload exited 70", "phases": {"lock": "x", "upload_start": "y"}}))
+    sub = rt.ios.submission_path(root, V)
+    sub.parent.mkdir(parents=True, exist_ok=True)
+    sub.write_text(json.dumps({"version": V, "revision": OLD, "build": "40", "status": "submitting"}))
+    assert replace(rel) == 1 and "an iOS build" in capsys.readouterr().err and record(rel) is None

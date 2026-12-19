@@ -197,6 +197,54 @@ def test_sizes_and_the_last_24_hours_from_the_samples():
     assert view.host_command(PROFILE).startswith("SAMPLE_TAIL=1500 ")
 
 
+def test_host_cpu_busy_and_memory_pressure_ride_on_the_same_quarter_hours():
+    def sample(ago, **extra):
+        return {"ts": iso(ago), "slots": 2, "vms": 2, "busy": 1, "gate": "open", "cores": 10, **extra}
+
+    start = int(NOW) // 900 * 900
+    host = view.Host(name="h")
+    view.sizes_and_history(host, [sample(NOW - start + 1800, load1=5.0, pressure=1), sample(NOW - start + 1740, load1=20.0, pressure=2),
+                                  sample(NOW - start, cpu_idle=70.0, pressure=4), sample(NOW - start - 60, cpu_idle=10.0, pressure=1)], NOW)
+    older, newer = host.history
+    assert (older.cpu_busy, older.cpu_from, older.pressure_warn, older.pressure_critical) == (75.0, "load", 0.5, 0.0)  # 50 % and 200 % capped
+    assert (newer.cpu_busy, newer.cpu_from, newer.pressure_warn, newer.pressure_critical) == (60.0, "idle", 0.0, 0.5)
+    usage = host.usage
+    assert usage is not None and (usage.samples, usage.cpu_from, usage.cpu_busy_avg, usage.cpu_busy_p95) == (4, "mixed", 67.5, 100.0)
+    assert (usage.pressure_normal, usage.pressure_warn, usage.pressure_critical) == (0.5, 0.25, 0.25)
+    assert usage.line() == ("24 h: 2.0 slots open, 2.0 VMs up, 1.0 in a job; CPU busy (partly from load) avg 68 %, p95 100 %; "
+                            "memory pressure normal 50 %, warn 25 %, critical 25 %")
+    bare = view.Host(name="b")
+    view.sizes_and_history(bare, [sample(60)], NOW)  # an old sampler: neither CPU nor pressure
+    assert (bare.history[0].cpu_busy, bare.history[0].pressure_warn) == (None, None)
+    assert bare.usage is not None and bare.usage.line() == "24 h: 2.0 slots open, 2.0 VMs up, 1.0 in a job"
+    shown = view.RunnersView(hosts=[host], host=host).render_hosts()
+    stopped = view.Host(name="s")
+    view.sizes_and_history(stopped, [sample(3 * 3600)], NOW)  # the sampler stopped 3 h ago: no figures pretend to be the last 24 h
+    assert stopped.usage is None and stopped.warnings == ["sampler: newest sample 180 min old; no 24 h figures"] and len(stopped.history) == 1
+    assert shown[0].startswith("h ") and shown[1].strip().startswith("24 h: 2.0 slots open") and "critical 25 %" in shown[1]
+
+
+def test_the_24_hour_figures_take_every_sample_of_the_window_and_only_it():
+    def sample(ago, idle, level=1, gate="open", vms=2):
+        return {"ts": iso(ago), "slots": 2, "vms": vms, "busy": 1, "gate": gate, "cores": 10, "cpu_idle": idle, "pressure": level}
+
+    rows = [sample(60 * (i + 1), idle=100.0 - 5 * i) for i in range(20)]  # busy 0, 5, ..., 95 %
+    rows[0]["pressure"], rows[1]["pressure"], rows[2]["pressure"] = 3, 2, 4  # level 3 counts as warn
+    rows[3].update(gate="memory", vms=1)  # gated: only the VM up is open
+    rows.append(sample(86400 + 120, idle=0.0, level=4))  # older than the 24 h before the newest sample: left out
+    host = view.Host(name="w")
+    view.sizes_and_history(host, rows, NOW)
+    usage = host.usage
+    assert usage is not None and usage.samples == 20
+    assert (usage.cpu_busy_avg, usage.cpu_busy_p95) == (47.5, 90.0)  # nearest rank round(0.95 * 19) = 18: not the max (95)
+    assert (usage.pressure_warn, usage.pressure_critical, usage.pressure_normal) == (0.1, 0.05, 0.85)
+    assert usage.slots_open == 1.95 and usage.vms_up == 1.95
+    clamped = view.Host(name="c")
+    view.sizes_and_history(clamped, [sample(60, idle=120.0, level=2)] + [sample(120 + i, idle=-5.0, level=4) for i in range(399)], NOW)
+    assert clamped.usage is not None and clamped.usage.pressure_normal == 0.0 and "normal 0 %" in clamped.usage.line()
+    assert clamped.usage.cpu_busy_avg == 99.8  # 100 - idle, clamped to 0 to 100 both ways
+
+
 def test_labels_decide_what_counts():
     own = PROFILE.labels
     assert view.label_of({"labels": ["self-hosted", "example-mac-ci"]}, own) == "example-mac-ci"
@@ -247,3 +295,22 @@ def test_a_low_budget_makes_a_spare_mac_read_the_cache_and_says_so(tmp_path):
     driver = view.gather(*args, cache=tmp_path / "jobs.json", profile=PROFILE, spare=False)
     assert [line for line in fake.lines() if "/actions/runs?" in line]  # the driver still refreshes
     assert not any("budget low" in why for why in driver.unread)
+
+
+def test_image_fill_uses_the_matching_version_and_does_not_hide_host_usage():
+    sample = {"ts": iso(60), "slots": 2, "vms": 1, "busy": 1, "gate": "open", "cores": 10, "cpu_idle": 70.0}
+    stamp = "v9@20260228T1200Z"
+    data = {"image": stamp, "samples": [sample], "supervisor": "up", "vms": [{"name": "a", "golden": 8, "image": None}]}
+    host = view.read_host(lambda *a, **k: json.dumps(data) + "\n1\ngate slots=2 golden=9\n", "a", "localhost", now=NOW)
+    assert host.usage is not None and host.usage.cpu_busy_avg == 30.0
+    assert host.image == stamp and host.vms[0].image == ""
+    assert view.shown_image(9, stamp, now=NOW - 1) == "v9@02-28 12:00"
+    assert view.shown_image(9, stamp, now=NOW) == "v9@02-28 12:00 stale"
+    bad_date = view.Host(name="b", golden=9, image="v9@20260229T1200Z")
+    wrong_version = view.Host(name="c", golden=8, image="v9@20260301T1200Z")
+    hosts = [host, bad_date, wrong_version]
+    assert view.latest_fill(hosts, 9) == stamp and view.latest_fill(hosts, None) == ""
+    assert view.shown_image(9, bad_date.image) == "v9" and view.shown_image(None, stamp) == "?"
+    result = view.RunnersView(hosts=hosts, host=host, golden_latest=9)
+    assert result.render_hosts()[1].strip() == host.usage.line()
+    assert "latest v9@02-28 12:00" in "\n".join(result.render_full())

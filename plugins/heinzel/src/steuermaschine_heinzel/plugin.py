@@ -19,6 +19,7 @@ from .native.agents import AgentsSettings
 from .native.alarm_asks import AskAlarmSettings
 from .native.asks import AsksSettings
 from .native.auto_review import AutoReviewSettings
+from .native.backfill import BackfillSettings
 from .native.briefs import BriefSettings
 from .native.check import CheckSettings
 from .native.ci_classify import ClassifySettings
@@ -36,17 +37,18 @@ from .native.handoff import HandoffSettings
 from .native.leakwatch import LeakwatchSettings
 from .native.loadguard import LoadguardSettings
 from .native.lock import LockSettings
-from .native.queue_lib.red_builder import RedBuilderSettings
-from .native.release_lib.tag_plugin import TagPluginSettings
 from .native.loops import LoopsSettings
 from .native.merge_tier import MergeTierSettings
 from .native.mini import MiniSettings
 from .native.plugin_gallery import GallerySettings
 from .native.preflight import PreflightSettings
 from .native.queue import QueueSettings
+from .native.queue_lib.red_builder import RedBuilderSettings
 from .native.refill import RefillSettings
 from .native.release_ios import IosSettings
 from .native.release_lib.binding import ReleaseSettings
+from .native.release_lib.tag_plugin import TagPluginSettings
+from .native.runners_apply import RunnersApplySettings
 from .native.ship import ShipSettings
 from .native.skills import SkillsSettings
 from .native.status import StatusSettings
@@ -58,7 +60,7 @@ from .native.why import WhySettings
 from .native.window import WindowSettings
 
 
-class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, ClassifySettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MergeTierSettings, MiniSettings, PreflightSettings, QueueSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, SelectSettings, ShipSettings, SkillsSettings, StatusSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
+class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, ClassifySettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MergeTierSettings, MiniSettings, PreflightSettings, QueueSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StatusSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
     """The table [heinzel]. Every field can also be set as SM_HEINZEL__<FIELD> in the environment.
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 

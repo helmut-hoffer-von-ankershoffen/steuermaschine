@@ -1,7 +1,8 @@
 """`sm release VERSION`: the release driver behind the visible verb. It takes every option of `sm release resume`
 (the same function runs) and refuses first what is surely a typo: a VERSION that is no version, or one that is neither
-the release in flight, the latest release, nor the next patch or minor after it. The release train calls
-`sm release resume` itself, so its runs never pass this guard; its `daemon train` tick brings the journals up to date.
+the release in flight, the latest release, nor the next patch or minor after it. A release candidate X.Y.ZrcN is taken
+only for the next patch or minor after the latest FINAL release, with N one above its highest rc GitHub release
+(else 1). The release train calls `sm release resume` itself, so its runs never pass this guard; its `daemon train` tick brings the journals up to date.
 After a run the subject journals follow the working files (journal_view.mirrored)."""
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import re
+from collections.abc import Callable
 from typing import Any
 
 from steuermaschine.engine import Refuse, Wait
@@ -19,9 +21,10 @@ from . import release_ios
 from .coord_lib import journal
 from .go import world
 from .journal_view import mirrored
-from .release import ReleaseRun, release_resume
+from .release import IOS_AT_PUBLISH, ReleaseRun, release_resume
 
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+RC = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)rc([1-9][0-9]*)")  # one spelling only: never rc0, RC1, rc01, X.Yrc1, .devN
 GAP_EXITS = (1, 70)  # a refusal or a tool error: the driver writes the `sm gap` note itself
 WORDS = ("patch",)  # the unfinished release, else the next patch: the runner resolves it
 
@@ -30,6 +33,18 @@ def released(rows: list[dict[str, Any]]) -> str:
     """The highest X.Y.Z among the release tags."""
     found = [tuple(int(x) for x in m.groups()) for r in rows if (m := VERSION.fullmatch(str(r.get("tagName", "")).removeprefix("v")))]
     return ".".join(map(str, max(found))) if found else ""
+
+
+def release_history(repo: str, read: Callable[[list[str]], Any]) -> list[dict[str, Any]] | None:
+    """Keep the candidate tags and widen a full window until a final appears or the history runs out."""
+    limit = 10
+    while True:
+        rows = read(["release", "list", "-R", repo, "-L", str(limit), "--json", "tagName"])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return None
+        if len(rows) < limit or released(rows):
+            return rows
+        limit *= 4
 
 
 def allowed(latest: str, in_flight: str) -> list[str]:
@@ -41,13 +56,40 @@ def allowed(latest: str, in_flight: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def next_rc(base: str, rows: list[dict[str, Any]]) -> int:
+    """N of the next release candidate of `base` X.Y.Z: one above its highest rc among the GitHub releases read,
+    else 1. An rc tagged but never published is not counted: naming it again resumes it."""
+    found = [int(m[4]) for r in rows if (m := RC.fullmatch(str(r.get("tagName", "")).removeprefix("v"))) and ".".join(m.groups()[:3]) == base]
+    return max(found, default=0) + 1
+
+
+def guard_rc(version: str, found: re.Match[str], rows: list[dict[str, Any]], in_flight: str) -> None:
+    """A release candidate: of the next patch or minor after the latest FINAL release, numbered one above its highest rc."""
+    if version == in_flight:
+        return
+    latest, base = released(rows), ".".join(found.groups()[:3])
+    nexts = allowed(latest, "")[1:]
+    if base not in nexts:
+        hint = f"sm release {nexts[0]}rc{next_rc(nexts[0], rows)}" if nexts else "sm release patch"
+        raise Refuse(f"{version} is no release candidate of the next patch or minor after the latest final release "
+                     f"{latest or '(none known)'} ({', '.join(nexts) or 'none known'})", hint, code=2)
+    if int(found[4]) != (want := next_rc(base, rows)):
+        raise Refuse(f"{version} is not the next release candidate of {base}: that is {base}rc{want} "
+                     f"(an rc already tagged resumes with `sm release resume {version}`)", f"sm release {base}rc{want}", code=2)
+
+
 def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str) -> None:
     if version in WORDS:
         return
-    if not VERSION.fullmatch(version):
-        raise Refuse(f"'{version}' is no version: give X.Y.Z (for example 0.9.55) or `patch`", "sm release patch", code=2)
+    rc = RC.fullmatch(version)
+    if not VERSION.fullmatch(version) and rc is None:
+        raise Refuse(f"'{version}' is no version: give X.Y.Z (for example 0.9.55), X.Y.ZrcN (for example 0.9.56rc1) or `patch`",
+                     "sm release patch", code=2)
     if rows is None:
         raise Wait("the release list of GitHub could not be read, so the version cannot be checked", "GitHub")
+    if rc is not None:
+        guard_rc(version, rc, rows, in_flight)
+        return
     latest = released(rows)
     ok = allowed(latest, in_flight)
     if version not in ok:
@@ -63,8 +105,10 @@ def release_drive(**options: Any) -> ReleaseRun:
     version = str(options.get("version") or "")
     if not options.get("absorb"):  # --absorb names a finished release by its version: the runner checks it
         w = world()
+        journals = getattr(w, "journals", None)
+        requested = w.now() if journals is not None else 0.0
         try:
-            rows = w.gh_json(["release", "list", "-R", w.repo, "-L", "10", "--json", "tagName"]) or []
+            rows = release_history(w.repo, w.gh_json)
         except RuntimeError:
             rows = None
         from .release_read import release_status
@@ -75,6 +119,9 @@ def release_drive(**options: Any) -> ReleaseRun:
         except Refuse:
             in_flight = ""
         guard(version, rows, in_flight)
+        if journals is not None and RC.fullmatch(version):
+            journals.append("version", version, "requested", {"version": version}, requested)
+    at_publish = IOS_AT_PUBLISH.set(True)  # the iOS build starts when the release is published, beside the tail
     try:
         done = release_resume(**options)
     except Refuse as refusal:
@@ -84,10 +131,12 @@ def release_drive(**options: Any) -> ReleaseRun:
     except Exception as error:  # a tool error ends with exit 70: the gap is written before it propagates
         gap_note(version, 70, f"{type(error).__name__}: {str(error)[:200]}")
         raise
+    finally:
+        IOS_AT_PUBLISH.reset(at_publish)
     if not isinstance(done, ReleaseRun):  # the train's stand-ins and tests hand back other shapes: nothing to add
         return done
-    if done.exit == 0 and done.finished and done.accepted and not done.ios:
-        done.ios = release_ios.after_accepted(world(), done.version)  # the iOS build of the version just released is a tail stage
+    if done.exit == 0 and done.finished and done.accepted and not done.ios:  # a candidate too: TestFlight X.Y.Z, the next build
+        done.ios = release_ios.stage(world(), done.version)  # not started at publish by this call: still a stage of an accepted release
     if done.exit in GAP_EXITS:
         gap_note(version, done.exit, done.stopped or next((line for line in reversed(done.lines) if line.strip()), "no reason shown"))
     return done
@@ -108,6 +157,10 @@ release_drive = native("release drive", writes=True, help=H(
     "what `sm release resume` changes: the freeze, the release PR and its merge, the tag, PyPI, compose, acceptance and the iOS build (TestFlight).",
     "sm release 0.9.55 --live", "sm why 0.9.55",
     "VERSION must be X.Y.Z or `patch`, and the release in flight, the latest release or the next patch or minor after it;\n"
-    "anything else refuses with exit 2 before anything runs. Every option of `sm release resume` works here.\n"
-    "After ACCEPTED it runs the iOS stage for that version (NOT-CLEAN is an alarm, never an un-publish). Exit 75: a fact is\n"
+    "or a release candidate X.Y.ZrcN of the next patch or minor after the latest final release, N one above its highest\n"
+    "rc GitHub release (else 1): it stays a pre-release, never Latest, and never runs with --live (the Mini follows stable).\n"
+    "Anything else refuses with exit 2 before anything runs. Every option of `sm release resume` works here.\n"
+    "At publish it starts the iOS stage for that version, internal TestFlight group only (NOT-CLEAN is an alarm, never an\n"
+    "un-publish; it never holds acceptance or the Mini update; not for a release already NOT ACCEPTED). The command\n"
+    "ends only when that step has ended, also after a stop (its line says so). Exit 75: a fact is\n"
     "not true yet (the wheel asset or PyPI), run the same command again. Every exit 1 or 70 writes its own gap note."))(mirrored(release_drive))

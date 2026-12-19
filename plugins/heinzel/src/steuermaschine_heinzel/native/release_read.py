@@ -36,7 +36,8 @@ if TYPE_CHECKING:
 
 CANDIDATE_RULE = ("rerun rule: the latest attempt of the one full candidate run counts; rerun failed jobs "
                   "(`gh run rerun RUN --failed`) instead of recutting")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# A final X.Y.Z or a release candidate X.Y.ZrcN. [0-9], not \d: \d matches any Unicode digit; ASCII-only like Core scripts/release_candidate.py
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # NOSONAR
 REVIEWED_PHASE = "reviewed queue"
 
 
@@ -595,9 +596,9 @@ class ReleaseAfter(Model):
     "Use after `sm release resume` printed ACCEPTED for the version.",
     "nothing (read-only): it prints the steps, it runs none.",
     "sm release after 0.9.40", "sm release train resume-ci --dry-run"))
-def release_after(version: str = typer.Argument(..., metavar="VERSION", help="The published version X.Y.Z.")) -> ReleaseAfter:
+def release_after(version: str = typer.Argument(..., metavar="VERSION", help="The published version X.Y.Z or release candidate X.Y.ZrcN.")) -> ReleaseAfter:
     if not VERSION.fullmatch(version):
-        raise Refuse(f"{version!r} is not a version X.Y.Z", "sm release after --help", code=2)
+        raise Refuse(f"{version!r} is not a version X.Y.Z or X.Y.ZrcN", "sm release after --help", code=2)
     chores = moved("release_read_lib.chores")
     _, out, _ = captured(chores.cmd_post, SimpleNamespace(version=version))
     lines = translated(out)
