@@ -326,6 +326,14 @@ def finished_at(data: dict[str, Any] | None) -> str:
     return str(data.get("at") or "")
 
 
+def accepted_at(data: dict[str, Any] | None) -> str:
+    """When TestFlight accepted the upload: App Store Connect listed the build (phase `listed`), else the upload's end; "" when the receipt has neither."""
+    phases = (data or {}).get("phases")
+    if not isinstance(phases, dict):
+        return ""
+    return str(phases.get("listed") or phases.get("upload_end") or "")
+
+
 def delivered_at(data: dict[str, Any] | None) -> str:
     """When testers got the build (the clock of G1): the end of the run that first found it processed and in the internal
     group. Empty while the step runs and for a NOT-CLEAN one. A receipt from before `ended` existed says only when its

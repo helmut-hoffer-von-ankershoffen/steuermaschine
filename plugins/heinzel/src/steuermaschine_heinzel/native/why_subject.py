@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from pathlib import Path
 
 import typer
 
@@ -105,12 +106,15 @@ def release_candidate(version: str) -> rc.RcView:
     w, repo = world(), core_repo()
     host = driver.this_host()
     macs = rc.this_mac(runtime().providers.store, host.name if host else "")
-    requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
+    unknown: list[str] = []
+    requests = rc.request_history(w, runtime().providers.store, [version], unknown)
+    sample = goals.load(Path(w.state_dir) / "status-metrics-samples.json")["g1"].get(f"v{version}")
     found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests,
-                        lambda v: ios.mapping(ios.read_receipt(w.state_dir, v)))
+                        lambda v: ios.mapping(ios.read_receipt(w.state_dir, v)),
+                        lambda v: ios.accepted_at(ios.read_receipt(w.state_dir, v) or {}), sample=sample)
     if found is None:
-        return rc.RcView(tried=f"v{version}", absent=why == "not found", why=why, macs=macs)
-    return rc.RcView(newest=found, macs=macs)
+        return rc.RcView(tried=f"v{version}", absent=why == "not found", why=why, macs=macs, unknown=unknown)
+    return rc.RcView(newest=found, macs=macs, unknown=unknown)
 
 
 def pull_request(number: int, url: str = "") -> PullRequestWhy:

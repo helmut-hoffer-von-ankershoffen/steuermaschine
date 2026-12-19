@@ -5,8 +5,8 @@ An RC is `X.Y.ZrcN` (PEP 440): X.Y.Z is the next stable version, N counts up fro
 PR-tested base (the newest merged main commit with a tested tree; Core's cut job decides it) and publishes it as a
 GitHub pre-release, never Latest. It counts as PUBLISHED, and the G1 clock stops, when all of these hold for its tag:
 the release is public, its wheel is attested, the signed and notarized Mac app is on it, PyPI has the wheel and the
-TestFlight upload was accepted. The clock starts at the request (`sm release rc` records it on this Mac), else at the
-release's creation, and says so.
+TestFlight build is available to the internal group. G1 needs a request on this Mac. Release creation alone cannot
+establish how long the driver took.
 
 Reads only (GitHub's REST API through `gh`, PyPI and the iOS receipt through the callers' functions), except
 `dispatch`, the one write of `sm release rc`. Nothing here sets a variable, a secret, a ruleset or an environment: the
@@ -19,8 +19,11 @@ import base64
 import json
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+from steuermaschine import statsreport, usagelog
 from steuermaschine.models import Model
 
 RC = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)rc([0-9]+)")
@@ -310,6 +313,7 @@ class Rc(Model):
     published: bool = False  # every stage done
     accepted: bool | None = None  # None when the marker cannot be read
     rejected: bool = False  # distinguish a negative verdict from no marker yet
+    upload_accepted: str = ""  # when TestFlight accepted the upload ("" unknown); the stage after it, the build in the internal group, ends G1
     met: bool | None = None
     stretch_met: bool | None = None
     stages: list[Stage] = []
@@ -354,10 +358,13 @@ class RcView(Model):
         out = [f"RELEASE CANDIDATES  {self.headline()}"]
         if self.newest is not None:
             out += [f"     {s.line()}" for s in self.newest.stages]
+            if self.newest.upload_accepted:
+                up = minutes_between(self.newest.start, self.newest.upload_accepted)
+                out.append(f"     TestFlight accepted the upload  {self.newest.upload_accepted[:16]}" + ("" if up is None else f"  ({up:.1f} min after the start)"))
             out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}; "
                        f"{self.published_7d} RCs published in 7 days")
-            if self.published_1h is not None:
-                out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
+        if self.published_1h is not None:
+            out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
         out += [f"     {c.line()}" for c in self.checks]
         out += [f"     Mac {m.host}: {m.version or '?'}{' live' if m.live else ''}, channel {m.channel} ({m.source})" for m in self.macs]
         return out + [f"UNKNOWN  {u}" for u in self.unknown]
@@ -401,22 +408,90 @@ def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Call
     out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
     at = testflight(version)
     name = ios_build(version) if ios_build else ""
-    out.append(Stage(name="TestFlight upload accepted", done=bool(at), at=at,
+    out.append(Stage(name="TestFlight build in internal group", done=bool(at), at=at,
                      detail=name if at else f"{name}, not yet in the internal group" if name else "no iOS receipt says TestFlight has it"))
     return out
 
 
-def requested_at(requests: list[dict[str, Any]], created: float | None) -> str:
-    """The newest request recorded at most REQUEST_WINDOW before the RC's creation, "" when none."""
+def request_history(w: Any, store: Any, tags: list[str], unknown: list[str]) -> list[dict[str, Any]]:
+    """An unreadable request log affects G1 only. Preserve the release list and unrelated metrics."""
+    try:
+        data = store.load(REQUEST_KIND, REQUEST_KEY) or {}
+        requests = [r for r in data.get("requests") or [] if r.get("version")]
+        pending = data.get("pending")
+        if pending and pending.get("version") in {tag.removeprefix("v") for tag in tags}:
+            # The RC view only computes G1 after reading the published tag.
+            requests.append(pending)
+        return requests + driver_requests(w, tags)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        unknown.append(f"release candidates: request history unreadable ({type(error).__name__})")
+        return []
+
+
+def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
+    """One start per version, before guard reads and CI. A resume must never move that start.
+
+    Old drivers only journaled the initial empty version receipt. Recover the invocation enclosing that
+    receipt when unambiguous. After log rotation the receipt is the earliest remaining driver evidence.
+    """
+    journals = getattr(w, "journals", None)
+    if journals is None:
+        return []
+    calls = None
+    rows = []
+    for tag in tags:
+        if not is_rc(tag):
+            continue
+        version = tag.removeprefix("v")
+        events = journals.events("version", version)
+        first = next((e for e in events if e.get("event") in ("requested", "receipt") and e.get("data") == {"version": version}), None)
+        if not first or not isinstance(first.get("at"), (float, int)):
+            continue
+        start = first["at"]
+        estimated = first["event"] == "receipt"
+        if estimated:
+            if calls is None:
+                calls = statsreport.read_lines(Path(w.state_dir) / usagelog.FILE)
+            matches = [at for row in calls if row.get("command") == "release drive"
+                       and (at := _epoch(row.get("started_at"))) is not None
+                       and isinstance(row.get("duration_ms"), (float, int)) and at <= start <= at + row["duration_ms"] / 1000 + 1]
+            if len(matches) == 1:
+                start = matches[0]
+                estimated = False
+        rows.append({"version": version, "estimated": estimated, "at": datetime.fromtimestamp(start, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    return rows
+
+
+def publication_requests(requests: list[dict[str, Any]], tag: str, published: str, sample: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """A republished tag starts a new interval. Keep the lower bound even when the journal is unavailable."""
+    version = tag.removeprefix("v")
+    previous = str(sample.get("published") or "")
+    after = str(sample.get("request_after") or "")
+    if previous != published and (old := _epoch(previous)) is not None and (not after or old > (_epoch(after) or 0)):
+        after = previous
+    rows = [r for r in requests if not r.get("version") or r["version"] == version]
+    # Only request_start is a verified driver time. Older start fields included guesses from release or PR creation.
+    if published and previous == published and sample.get("request_start"):
+        rows.append({"version": version, "at": sample["request_start"]})
+    if (cutoff := _epoch(after)) is not None:
+        rows = [r for r in rows if (at := _epoch(r.get("at"))) is not None and at > cutoff]
+    return rows, after
+
+
+def requested_at(requests: list[dict[str, Any]], created: float | None, tag: str = "") -> str:
+    """Version-bound driver requests take precedence. Only legacy unversioned cut requests use the time window."""
     if created is None:
         return ""
-    times = [(at, str(r.get("at"))) for r in requests if (at := _epoch(r.get("at"))) is not None and created - REQUEST_WINDOW <= at <= created]
+    bound = [(at, str(r["at"])) for r in requests if r.get("version") == tag.removeprefix("v")
+             and (at := _epoch(r.get("at"))) is not None and at <= created]
+    if bound:
+        return min(bound)[1]
+    times = [(at, str(r["at"])) for r in requests if not r.get("version") and (at := _epoch(r.get("at"))) is not None
+             and created - REQUEST_WINDOW <= at <= created]
     return max(times)[1] if times else ""
 
 
 def _epoch(text: Any) -> float | None:
-    from datetime import datetime
-
     try:
         return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp() if text else None
     except ValueError:
@@ -438,8 +513,14 @@ def _verdict(gh: Any, repo: str, tag: str) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def minutes_between(start: str, end: str) -> float | None:
+    a, b = _epoch(start), _epoch(end)
+    return None if a is None or b is None or b < a else round((b - a) / 60, 1)
+
+
 def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]],
-        ios_build: Callable[[str], str] | None = None) -> tuple[Rc | None, str]:
+        ios_build: Callable[[str], str] | None = None, upload: Callable[[str], str] | None = None,
+        sample: dict[str, Any] | None = None) -> tuple[Rc | None, str]:
     """The RC of TAG with its stages and G1, or (None, why); why says `not found` when GitHub answered 404."""
     release, why, absent = _api(gh, f"repos/{repo}/releases/tags/{tag}")
     if not isinstance(release, dict):
@@ -447,22 +528,27 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     version = tag.removeprefix("v")
     found = stages(gh, repo, release, version, pypi, testflight, ios_build)
     created = str(release.get("created_at") or "")
-    asked = requested_at(requests, _epoch(created))
+    # The release list may lag the live tag, and sm why reads the saved samples directly.
+    published = str(release.get("published_at") or "")
+    current, _ = publication_requests(requests, tag, published, sample or {})
+    asked = requested_at(current, _epoch(published or created), tag)
     start = asked or created
     done = all(s.done for s in found)
     end = max((s.at for s in found if s.at), key=lambda t: _epoch(t) or 0.0, default="")
     a, b = _epoch(start), _epoch(end)
-    minutes = round((b - a) / 60, 1) if done and a is not None and b is not None and b >= a else None
+    minutes = (b - a) / 60 if asked and done and a is not None and b is not None and b >= a else None
     marked = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
     accepted = _verdict(gh, repo, tag) if marked else False
-    return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=str(release.get("published_at") or ""),
+    return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=published,
+              upload_accepted=upload(version) if upload else "",
               start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
               accepted=accepted, rejected=marked and accepted is False, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,
               stages=found), ""
 
 
 def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
-         requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None) -> RcView:
+         requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None,
+         upload: Callable[[str], str] | None = None) -> RcView:
     """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
     rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: _epoch(tp[1]) or 0.0, reverse=True)
     hour = len({t for t, p in rcs if (at := _epoch(p)) is not None and now - 3600 < at <= now})
@@ -470,7 +556,7 @@ def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, py
     if not rcs:
         checks, _ = readiness(gh, repo)
         return RcView(checks=checks, macs=macs)
-    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build)
+    newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build, upload, sample={"published": rcs[0][1]})
     if newest is None:  # it is in the release list, so it is published: never "none published yet"
         return RcView(tried=rcs[0][0], why=why, published_7d=week, published_1h=hour, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
     return RcView(newest=newest, published_7d=week, published_1h=hour, macs=macs)
