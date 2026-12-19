@@ -57,7 +57,7 @@ SWITCH_BLOCKED = ("Blocked: bin/promote is switching the live sm (pid {pid}); no
 
 PENDING = (".cache", "sm-promote-switch-pending")  # under the home directory; bin/promote writes its pid there
 SM_PROGRAMS = {"sm", "steuermaschine", "sm-dev"}
-EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN
+EXACT_VERSION = re.compile(r"\d+\.\d+\.\d+(?:rc[1-9]\d*)?", re.ASCII)  # a final X.Y.Z or a release candidate X.Y.ZrcN
 ONE_WORD_STEPS = {"ship"}  # top-level verbs that are a write step by themselves: `sm ship WORKTREE` (not `group verb`)
 WRITE_STEPS = {("head", "prepare"), ("head", "apply"), ("head", "admit"), ("head", "validate"), ("release", "admit"), ("release", "resume"),
                ("release", "cut"), ("release", "drive"), ("release", "run"),

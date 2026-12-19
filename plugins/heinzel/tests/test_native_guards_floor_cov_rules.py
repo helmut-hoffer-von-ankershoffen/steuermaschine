@@ -109,6 +109,7 @@ def test_the_dispatch_rule_allows_branches_and_other_api_calls(command):
     ("1.0.0rc2", ("release", "run")),
     ("0.9.99rc0", ("release", "0.9.99rc0")),  # not an exact version: no shortcut
     ("0.9.99rc01", ("release", "0.9.99rc01")),
+    ("0.9.99rc1\uff12", ("release", "0.9.99rc1\uff12")),  # ASCII release numbers only
     ("0.9.99.dev1", ("release", "0.9.99.dev1")),
 ])
 def test_an_exact_release_version_is_the_run_step_for_finals_and_candidates(version, expected):
