@@ -85,6 +85,21 @@ def test_a_mistyped_rc_runs_nothing(tmp_path, monkeypatch):
         assert out.exit_code == 2 and not ran, out.stderr
 
 
+@pytest.mark.parametrize("count", [10, 101])
+def test_release_driver_looks_past_candidates_for_the_final(monkeypatch, count):
+    history = [{"tagName": f"v0.9.99rc{n}"} for n in range(count, 0, -1)] + FINAL
+
+    def read(argv):
+        return history[:int(argv[argv.index("-L") + 1])]
+
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: "ran")
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=read))
+    assert release_drive.release_drive(version=f"0.9.99rc{count + 1}", absorb=False) == "ran"
+    with pytest.raises(Refuse, match="not the next release candidate"):
+        release_drive.release_drive(version=f"0.9.99rc{count + 2}", absorb=False)
+
+
 def test_the_rc_runs_the_driver(monkeypatch):
     seen = []
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: seen.append(kw) or "ran")

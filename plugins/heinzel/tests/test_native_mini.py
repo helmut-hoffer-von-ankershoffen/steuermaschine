@@ -215,8 +215,7 @@ def test_go_live_carries_the_proof_into_the_decision(tmp_path):
     c.on(["git", "-C", str(Path("~/Code/heinzel").expanduser()), "rev-list"], Result(0, "0\n"))
     c.on(["gh", "run", "list"], Result(0, json.dumps([run_row(1)])))
     c.on(["gh", "pr", "list"], Result(0, "[]"))
-    c.on(["gh", "release", "list"], Result(0, json.dumps([{"tagName": "v0.9.39", "isLatest": True}])))
-    c.on(["gh", "api"], Result(0, json.dumps({"variables": []})))
+    c.on(["gh", "api"], lambda args: Result(0, json.dumps({"tag_name": "v0.9.39"} if args[2].endswith("/releases/latest") else {"variables": []})))
     c.on(["ps"], Result(0, ""))
     ok = invoke(m.rt, ["go", "--live"])
     assert "latest release v0.9.39; Mini CLI 0.9.39; live: LIVE-OK 0.9.39" in ok.stdout, ok
