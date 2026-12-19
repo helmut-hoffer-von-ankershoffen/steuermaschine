@@ -177,6 +177,140 @@ def state(rt):
     return rt.providers.store.load(backfill.KIND, backfill.KEY)
 
 
+def release_hold():
+    root = queue_tests.statedir.root()
+    (root / "release-holds").mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "release-holds" / ("b" * 32)).write_text("1.2.3rc1")
+    (root / "release.json").write_text(json.dumps({"freeze_token": "b" * 32, "version": "1.2.3rc1"}))
+
+
+def tracked(rt, gh, **changes):
+    branch = "validation/backfill-flaky-0123456789-aaaaaaaa"
+    row = {"run": 7, "key": "k", "branch": branch, "at": NOW - 60}
+    rt.providers.store.save(backfill.KIND, backfill.KEY, {"in_flight": [row], "made": {branch: {"sha8": "bbbbbbbb", "key": "k"}}})
+    run = {"id": 7, "status": "in_progress", "event": "workflow_dispatch", "head_sha": "b" * 40,
+           "head_branch": branch, "path": ".github/workflows/focused-job.yml"}
+    gh.on("actions/runs/7", {**run, **changes}).on("actions/runs/7/cancel", {})
+
+
+def test_release_freeze_wakes_the_driver_and_yields_only_tracked_work(rt, scripted):
+    rt.settings.of("heinzel")["daemon_loops"] = ["backfill"]
+    tracked(rt, scripted)
+    before = state(rt)
+    assert invoke(rt, ["daemon", "queue"]).exit_code == 0
+    assert not any("/cancel" in line for line in scripted.writes())
+    release_hold()
+    scripted.calls.clear()
+    woke = invoke(rt, ["--format", "json", "daemon", "queue"])
+    assert woke.exit_code == 0 and json.loads(woke.stdout)["wake"] == "merge freeze started"
+    assert [line for line in scripted.writes() if "/actions/" in line] == [f"api -X POST repos/{CORE}/actions/runs/7/cancel"]
+    assert state(rt) == before  # the regular tick records the result and cleans up
+
+
+@pytest.mark.parametrize("changes", [{"head_branch": "release/v1.2.3rc1"}, {"head_sha": MAIN}, {"path": ".github/workflows/ci.yml"},
+                                     {"event": "push"}, {"status": "completed"}, {"id": 99}])
+def test_release_yield_rechecks_run_identity_and_status_before_cancelling(rt, scripted, changes):
+    tracked(rt, scripted, **changes)
+    release_hold()
+    doc = apply(rt)
+    assert doc["cancel"] == doc["start"] == scripted.writes() == []
+
+
+def test_a_release_freeze_blocks_new_backfill_even_without_queued_jobs(rt, scripted, monkeypatch):
+    release_hold()
+    calls = dispatcher(monkeypatch, 101)
+    doc = apply(rt)
+    assert "release freeze" in doc["hold"] and doc["start"] == calls == scripted.writes() == []
+
+
+def test_release_yield_is_read_only_in_a_dry_run(rt, scripted):
+    tracked(rt, scripted)
+    release_hold()
+    doc = invoke(rt, ["--format", "json", "ci", "backfill"])
+    assert json.loads(doc.stdout)["cancel"] == [7] and scripted.writes() == []
+
+
+@pytest.mark.parametrize("reason", ["disabled", "incident", "busy", "unmatched"])
+def test_queue_respects_the_opt_in_lock_and_release_ownership(rt, scripted, reason):
+    from contextlib import nullcontext
+
+    tracked(rt, scripted)
+    if reason != "disabled":
+        rt.settings.of("heinzel")["daemon_loops"] = ["backfill"]
+    release_hold()
+    if reason == "incident":
+        (queue_tests.statedir.root() / "merge-freeze").touch()
+    if reason == "unmatched":
+        (queue_tests.statedir.root() / "release-holds" / ("b" * 32)).write_text("1.2.3rc2")
+    with rt.providers.store.lock(backfill.LOCK) if reason == "busy" else nullcontext():
+        assert invoke(rt, ["daemon", "queue"]).exit_code == 0
+    assert not any("/cancel" in line for line in scripted.writes())
+
+
+@pytest.mark.parametrize("scope", ["incident", "uncertain"])
+def test_nonrelease_freeze_holds_dispatch_without_cancelling(rt, scripted, monkeypatch, scope):
+    tracked(rt, scripted)
+    release_hold()
+    if scope == "incident":
+        (queue_tests.statedir.root() / "merge-freeze").touch()
+    else:
+        (queue_tests.statedir.root() / "release.json").write_text("{")
+    calls = dispatcher(monkeypatch, 101)
+    doc = apply(rt)
+    assert scope in doc["hold"] and doc["start"] == doc["cancel"] == calls == scripted.writes() == []
+
+
+def test_a_queue_hold_still_yields_backfill_without_running_the_merge_tick(rt, scripted):
+    rt.settings.of("heinzel")["daemon_loops"] = ["backfill"]
+    tracked(rt, scripted)
+    assert invoke(rt, ["queue", "hold", "--reason", "pause merges"]).exit_code == 0
+    release_hold()
+    scripted.calls.clear()
+    result = invoke(rt, ["--format", "json", "daemon", "queue"])
+    assert result.exit_code == 0
+    doc = json.loads(result.stdout)
+    assert doc["held"] == "pause merges" and not doc["ran"]
+    assert scripted.writes() == [f"api -X POST repos/{CORE}/actions/runs/7/cancel"]
+
+
+def test_freeze_lifted_during_the_run_lookup_stops_the_cancellation(rt, scripted, monkeypatch):
+    tracked(rt, scripted)
+    answers = iter(["release", "open"])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
+    assert apply(rt)["cancel"] == scripted.writes() == []
+
+
+@pytest.mark.parametrize("scope", ["release", "incident", "uncertain"])
+def test_freeze_during_planning_prevents_dispatch_under_the_lock(rt, scripted, monkeypatch, scope):
+    answers = iter(["open", scope])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
+    calls = dispatcher(monkeypatch, 101)
+    assert scope in apply(rt)["hold"] and not calls
+
+
+def test_freeze_while_creating_the_branch_stops_dispatch_and_cleans_up(rt, scripted, monkeypatch):
+    rt.settings.of("heinzel")["backfill_max_in_flight"] = 1
+    branch = backfill.lane_units("main-lane", "main", MAIN, ["cli"], 2, "main")[0].validation_branch()
+    scripted.on(f"git/ref/heads/{branch}", {"object": {"sha": "b" * 40}})
+    scripted.on(f"git/refs/heads/{branch}", "")
+    answers = iter(["open", "open", "uncertain"])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
+    calls = dispatcher(monkeypatch, 101)
+    doc = apply(rt)
+    assert doc["started"][0]["refused"] == "uncertain freeze before dispatch"
+    assert not calls and doc["deleted"] == [branch] and not state(rt)["made"]
+
+
+def test_freeze_while_a_busy_pool_is_checked_still_yields_the_running_backfill(rt, scripted, monkeypatch):
+    tracked(rt, scripted)
+    scripted.on("actions/runners", {"runners": [runner(name(10), busy=True)]})
+    answers = iter(["open", "release", "release"])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
+    doc = apply(rt)
+    assert doc["start"] == [] and doc["cancel"] == doc["in_flight"] == [7]
+    assert scripted.writes() == [f"api -X POST repos/{CORE}/actions/runs/7/cancel"]
+
+
 def test_the_dry_run_prints_the_plan_and_writes_nothing(rt, scripted):
     out = invoke(rt, ["--format", "json", "ci", "backfill"])
     assert out.exit_code == 0, out.stdout + out.stderr
@@ -435,3 +569,55 @@ def test_an_unreadable_jobs_list_or_an_orphan_lookup_failure_is_handled(rt, scri
     scripted.on("actions/runs/9/jobs", 502)
     doc = apply(rt)
     assert doc["hold"] == "the waiting jobs could not be read" and "validation/a" in state(rt)["made"]
+
+
+def test_slow_e2e_repeats_finish_in_batches_before_cooldown(rt, scripted, monkeypatch):
+    test = "tests/e2e/web_test.py::test_mobile"
+    rt.settings.of("heinzel").update(backfill_kinds=["flaky"], backfill_tests=[test + "@0.15"])
+    unit = backfill.flaky_units([test + "@0.15"], MAIN, 20, 6)[0]
+    scripted.on(f"git/ref/heads/{unit.validation_branch()}", {"object": {"sha": "b" * 40}})
+    scripted.on(f"git/refs/heads/{unit.validation_branch()}", "")
+    calls = dispatcher(monkeypatch, *range(101, 111))
+    apply(rt)
+    assert calls[0]["repeat"] == 2
+    for run in range(101, 111):
+        scripted.on(f"actions/runs/{run}", {"status": "completed", "conclusion": "success"})
+        monkeypatch.setattr(rt.providers.clock, "now", lambda run=run: NOW + 540 * (run - 100))
+        apply(rt)
+    assert [c["repeat"] for c in calls] == [2] * 10
+    done = state(rt)["done"]
+    assert done[unit.key] == NOW + 5400
+    # The cooldown is per test so a busy main cannot trigger another complete sample on every push.
+    # Only the cost estimate and unfinished progress are specific to the tested commit.
+    changed = backfill.flaky_units([test + "@0.15"], "c" * 40, 20, 6)[0]
+    due_at = NOW + 5400 + 6 * 3600
+    assert not plan.due(changed, facts(now=due_at - 1, done=done))
+    assert plan.due(changed, facts(now=due_at, done=done))
+
+
+def test_fast_batches_grow_but_never_mix_commits_or_exceed_the_remaining_target():
+    def unit(sha):
+        return backfill.flaky_units(["tests/e2e/a.py::t@1/3"], sha, 20, 6)[0]
+
+    candidate = unit(MAIN)
+    data = {"batches": {}, "done": {}}
+    for size in (2, 4):
+        batch = backfill._batch(candidate, data)
+        assert batch["size"] == size
+        backfill._finish_batch(data, {"batch": batch, "key": candidate.key, "at": NOW}, "success", NOW + 100)
+    assert backfill._batch(candidate, data)["size"] == 3
+    changed_target = backfill.flaky_units(["tests/e2e/a.py::t@1/5"], MAIN, 20, 6)[0]
+    for changed in (unit("c" * 40), changed_target):
+        probe = backfill._batch(changed, data)
+        assert (probe["done"], probe["size"]) == (0, 2)
+
+
+@pytest.mark.parametrize(("conclusion", "done", "size"), [("failure", 0, 1), ("timed_out", 2, 1), ("cancelled", 2, 2)])
+def test_interrupted_batches_never_count_and_do_not_erase_the_retry_or_cooldown(conclusion, done, size):
+    unit = backfill.flaky_units(["tests/e2e/a.py::t"], MAIN, 20, 6)[0]
+    data = {"batches": {unit.key: {"sha": MAIN, "target": 10, "done": 2, "limit": 2}}, "done": {unit.key: NOW}}
+    row = {"batch": backfill._batch(unit, data), "key": unit.key, "at": NOW - 910}
+    backfill._finish_batch(data, row, conclusion, NOW)
+    batch = backfill._batch(unit, data)
+    assert (batch["done"], batch["size"]) == (done, size)
+    assert data["done"][unit.key] == NOW
