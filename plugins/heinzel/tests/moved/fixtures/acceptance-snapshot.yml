@@ -17,6 +17,10 @@ run-name: Acceptance ${{ inputs.candidate_wheel_url || inputs.expected_version }
 # cases run in the harness's four fixed shards, each on its own hosted VM per OS; `Acceptance (<os>)` reduces the four
 # same-attempt receipts of its OS (scripts/acceptance/reduce.py --release) and uploads the one receipt and prints the
 # one verdict line the release driver reads, as the serial job did. An incomplete or mixed set of shards fails.
+# The Linux update shard checks its VM's anonymous GitHub quota first; when that address is drained for longer than
+# four minutes it hands the unchanged shard to `second-host`, which runs it once (run_acceptance.py SECOND_HOST_AFTER_SECONDS).
+# The published updater's release lookup is anonymous by design, so no shard gets a token: the harness only measures
+# that quota (GET /rate_limit, which costs none of it), announces any wait and refuses after 15 minutes, naming the cause.
 
 on:
   workflow_dispatch:
@@ -103,6 +107,8 @@ on:
     paths:
       - ".github/workflows/acceptance.yml"
       - "scripts/acceptance/**"
+      # The separate acceptance-scenario workflow owns this entry point.
+      - "!scripts/acceptance/scenario.py"
       - "tests/unit/acceptance_test.py"
 
 permissions: {}
@@ -145,8 +151,8 @@ jobs:
   shard:
     name: Acceptance shard (${{ matrix.os }}, ${{ matrix.shard }})
     needs: pins
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 240 # a ceiling as before sharding: case 6 may wait 65 min for anonymous GitHub quota
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.SELF_HOSTED_MAC != 'off' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && (github.triggering_actor == github.repository_owner || github.triggering_actor == 'github-actions[bot]'))) && fromJSON('["self-hosted","heinzel-mac-ci"]') || matrix.os }} # heinzel-mac: trusted events only, fork PRs stay hosted
+    timeout-minutes: 240 # a ceiling as before sharding; cases 6 and 10 wait at most 15 min each for anonymous GitHub quota
     permissions:
       contents: read
     strategy:
@@ -172,7 +178,22 @@ jobs:
         with:
           enable-cache: false
       - run: uv python install 3.15
+      - id: host
+        name: Check this host's anonymous GitHub quota for the update case
+        # Only the published path asks GitHub (a candidate names its wheel), and only hosted Linux shares egress
+        # addresses with strangers; a long reset hands the unchanged shard to the second host below, run once there.
+        if: matrix.shard == 'update' && runner.os == 'Linux' && env.CANDIDATE_WHEEL_URL == ''
+        run: >-
+          "$(uv python find 3.15)" -I scripts/acceptance/run_acceptance.py --release-quota-host >> "$GITHUB_OUTPUT"
+      - name: Upload the hand-over marker
+        if: steps.host.outputs.second_host == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-second-host-${{ runner.os }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: reports/second-host/quota.json
+          if-no-files-found: error
       - name: Run the acceptance harness
+        if: steps.host.outputs.second_host != 'true'
         env:
           TMPDIR: /tmp # short, because Chrome's socket path under it must fit the OS limit; each run's root is private
         run: >-
@@ -185,10 +206,10 @@ jobs:
           --candidate-wheel-sha256 "$CANDIDATE_WHEEL_SHA256"
           --candidate-profile-url "$CANDIDATE_PROFILE_URL"
           --chrome-no-sandbox "$NO_SANDBOX"
-          --bridge-quota-wait-seconds 3900
+          --release-quota-wait-seconds 900
           --shard "$SHARD"
       - name: Summarize the shard
-        if: always()
+        if: always() && steps.host.outputs.second_host != 'true'
         run: >-
           "$(uv python find 3.15)" -I scripts/acceptance/summary.py >> "$GITHUB_STEP_SUMMARY"
       - name: Upload what the browser saw when a case failed
@@ -200,17 +221,94 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
       - name: Upload the shard receipt
-        if: always()
+        if: always() && steps.host.outputs.second_host != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: acceptance-shard-${{ runner.os }}-${{ matrix.shard }}
           path: reports/acceptance/result.json
           if-no-files-found: error
 
+  second-host:
+    # Runs the Linux update shard exactly once when its first host handed it over (marker artifact), else does nothing.
+    name: Acceptance shard (ubuntu-24.04, update, second host)
+    needs: [pins, shard]
+    if: ${{ !cancelled() && needs.pins.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240 # case 6 may still wait 15 min for anonymous GitHub quota here; it never hands on again
+    permissions:
+      contents: read # never more than release-tail.yml grants this called workflow
+    env:
+      EXPECTED_VERSION: ${{ needs.pins.outputs.expected_version }}
+      EXPECTED_APP_VERSION: ${{ needs.pins.outputs.expected_app_version }}
+      EXPECTED_WHEEL_SHA256: ${{ needs.pins.outputs.accept_wheel_sha256 }}
+      EXPECTED_PROFILE_SHA256: ${{ needs.pins.outputs.accept_profile_sha256 }}
+      CANDIDATE_WHEEL_URL: ${{ inputs.candidate_wheel_url || '' }}
+      CANDIDATE_WHEEL_SHA256: ${{ inputs.candidate_wheel_sha256 || '' }}
+      CANDIDATE_PROFILE_URL: ${{ inputs.candidate_profile_url || '' }}
+      SHARD: update
+      NO_SANDBOX: "true"
+    steps:
+      - name: Download the hand-over marker of this attempt
+        # This run's artifacts through the runtime token: no `actions` scope. No marker downloads nothing.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: acceptance-second-host-Linux-update-${{ github.run_attempt }}
+          path: reports/second-host
+          merge-multiple: true
+      - id: handed
+        name: Was the update shard handed over?
+        run: |
+          if [ -f reports/second-host/quota.json ]; then echo run=true; else echo run=false; fi >> "$GITHUB_OUTPUT"
+      - if: steps.handed.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.handed.outputs.run == 'true'
+        uses: ./.github/actions/setup-uv
+        with:
+          enable-cache: false
+      - if: steps.handed.outputs.run == 'true'
+        run: uv python install 3.15
+      - name: Run the acceptance harness
+        if: steps.handed.outputs.run == 'true'
+        env:
+          TMPDIR: /tmp
+        run: >-
+          "$(uv python find 3.15)" -I scripts/acceptance/run_acceptance.py
+          --expect-version "$EXPECTED_VERSION"
+          --expect-app-version "$EXPECTED_APP_VERSION"
+          --accept-wheel-sha256 "$EXPECTED_WHEEL_SHA256"
+          --accept-profile-sha256 "$EXPECTED_PROFILE_SHA256"
+          --candidate-wheel-url "$CANDIDATE_WHEEL_URL"
+          --candidate-wheel-sha256 "$CANDIDATE_WHEEL_SHA256"
+          --candidate-profile-url "$CANDIDATE_PROFILE_URL"
+          --chrome-no-sandbox "$NO_SANDBOX"
+          --release-quota-wait-seconds 900
+          --shard "$SHARD"
+      - name: Summarize the shard
+        if: always() && steps.handed.outputs.run == 'true'
+        run: >-
+          "$(uv python find 3.15)" -I scripts/acceptance/summary.py >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload what the browser saw when a case failed
+        if: failure() && steps.handed.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-screens-Linux-update
+          path: /tmp/hz-acceptance-*/case*/shots/*.png
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Upload the shard receipt
+        if: always() && steps.handed.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-shard-Linux-update
+          path: reports/acceptance/result.json
+          if-no-files-found: error
+
   acceptance:
     # The name the release driver requires: one job and one verdict per OS, as before sharding.
     name: Acceptance (${{ matrix.os }})
-    needs: [pins, shard]
+    needs: [pins, shard, second-host]
     if: ${{ !cancelled() && needs.pins.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
