@@ -331,7 +331,8 @@ def _prefetch(module: Any, data: dict[str, Any]) -> None:
     "past queue_infra_queued_minutes, default 45: the run is cancelled once, then its failed jobs are rerun; at most two\n"
     "reruns per run; Core and steuermaschine, main and queued PRs; never a release/* run or a real test failure). Each is\n"
     "also in the audit log overrides.jsonl. Do not rerun such a run by hand while these lines show it."))
-def queue_why() -> QueueWhy:
+def queue_why(prepare_rc: str = typer.Option("", "--prepare-rc", metavar="VERSION",
+                                              help="Find one local-only PR update while main CI runs on this tagged RC (X.Y.ZrcN).")) -> QueueWhy:
     module = _queue()
     data = _load(module)
     _prefetch(module, data)  # only under `sm why`: alone it would ask reads the diagnosis may not need
@@ -354,6 +355,10 @@ def queue_why() -> QueueWhy:
     if unsent := stall.undelivered():
         lines = [*lines, unsent]
     found, stats = queue_eta(module, data)
+    if prepare_rc:
+        from .queue_lib import rc_prep
+
+        lines.insert(0, rc_prep.suggest(module, data, prepare_rc))
     return QueueWhy(queued=queued, merge_freeze=frozen, freeze_holder=holder, held=hold.reason if hold else "", blocked=data.get("blocked") or "",
                     stalls=stalls, stalled_with_green_checks=green, red_main=_red_main(data), verdict=verdict, lines=_translate(lines),
                     eta=found, stats=stats)
