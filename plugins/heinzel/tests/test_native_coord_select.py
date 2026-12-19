@@ -1,6 +1,6 @@
 """`sm head select`. The former selector's tests, on the moved module: the built-in cases against a core worktree, and
-the output shapes. Needs a core worktree with its import graph (scripts/related_tests.py) on this machine, read only;
-skipped without one, as the former tests were. Old and new output were compared on 2026-11-12 (parity/head-select.md)."""
+the output shapes. The checkout tests read the import graph from SM_TEST_CORE_CHECKOUT or the canonical
+~/Code/heinzel checkout. They skip when that checkout is absent. See parity/head-select.md for the original comparison."""
 
 import json
 import os
@@ -18,8 +18,11 @@ from steuermaschine_heinzel.native import affected
 from steuermaschine_heinzel.native.affected_lib import select
 
 CODE = Path(pwd.getpwuid(os.getuid()).pw_dir) / "Code"  # the real home: the root conftest sandboxes HOME
-CORE = next((p.parent.parent for p in sorted(CODE.glob("heinzel*/scripts/related_tests.py")) if (p.parent.parent / "Makefile").is_file()), None)
-needs_core = pytest.mark.skipif(CORE is None, reason="no core worktree with scripts/related_tests.py under ~/Code")
+CORE = Path(os.environ.get("SM_TEST_CORE_CHECKOUT", str(CODE / "heinzel"))).expanduser().resolve()
+needs_core = pytest.mark.skipif(
+    not all((CORE / file).is_file() for file in ("Makefile", "scripts/related_tests.py")),
+    reason="no Core checkout with an import graph at SM_TEST_CORE_CHECKOUT or ~/Code/heinzel",
+)
 
 
 def run(tmp_path, *args, commands=None, **over):
