@@ -715,6 +715,8 @@ def test_refusals_and_the_lock(tmp_path):
     with (lock / "ios.lock").open("w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         out = m.run()
+        ios.write_initial_failure(m.state, ios.IosResult(m.version, reason="setup failed"), 1.0)
+        assert not (m.state / "ios" / f"v{m.version}.json").exists()
     assert out.exit_code == 1 and "holds the lock" in out.stdout
     assert ios.publish(m.rt.providers, "bad", tmp_path, tmp_path).reason == "VERSION must be X.Y.Z or X.Y.ZrcN"
 
@@ -811,8 +813,8 @@ def test_the_hook_never_raises_and_records_any_error(tmp_path, monkeypatch):
     monkeypatch.setattr(ios, "publish", broken)
     with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)):
         lines = release_ios.stage(world(), "0.9.53")
-    assert lines == ["IOS NOT-CLEAN 0.9.53: RuntimeError: xcodebuild vanished"]
-    assert m.receipt()["clean"] is False and "xcodebuild vanished" in m.receipt()["reason"]
+    assert lines == ["IOS NOT-CLEAN 0.9.53: the TestFlight step died (RuntimeError)"]
+    assert m.receipt()["clean"] is False and m.receipt()["reason"] == "the TestFlight step died (RuntimeError)"
     assert rules.ios_alarm(ios.latest_receipt(m.state), 0)["cls"] == "ALERT"
 
 
@@ -952,7 +954,7 @@ def test_the_stage_at_publish_runs_beside_its_caller_and_never_raises(monkeypatc
     monkeypatch.setattr(release_ios, "world", lambda: (_ for _ in ()).throw(RuntimeError("no settings")))
     broken = release_ios.Stage()
     broken.start("0.9.91")
-    assert not broken.started and broken.lines() == ["ios: not started (RuntimeError: no settings)"]
+    assert not broken.started and broken.lines() == ["ios: not started (RuntimeError)"]
     # Whatever `stage` lets through (it catches every Exception) ends as a NOT-CLEAN line, never as a lost thread.
     monkeypatch.setattr(release_ios, "world", lambda: object())
     monkeypatch.setattr(release_ios, "stage", lambda w, version, gate: (_ for _ in ()).throw(SystemExit(3)))
@@ -1122,7 +1124,7 @@ def test_the_tag_hook_never_raises(monkeypatch):
     monkeypatch.setattr(release_ios, "world", Broken)
     stage = release_ios.Stage()
     stage.start("0.9.95")  # a bad setting: said, never raised into the release
-    assert not stage.started and stage.lines()[0].startswith("ios: not started (ValueError: ")
+    assert not stage.started and stage.lines() == ["ios: not started (ValueError)"]
 
 
 # ----------------------------------------------------------------------------- release candidates (9z155)
@@ -1268,6 +1270,7 @@ def test_a_candidates_ledger_exempts_its_build_only_when_bound_by_digests_and_as
         forged.write_text(json.dumps({"app": "test-app", "version": "0.9.99rc2", "revision": "c" * 40, "build": "40", "status": "submitted"}))
     elif forgery == "no-asc-id":
         known.pop("asc_id")
+        previous_release(m)
     elif forgery == "no-digests":
         known.pop("artifacts")
     elif forgery == "asc-id-contradicted":  # ASC lists build 32 of 0.9.99 under another ID than the ledger records
@@ -1671,3 +1674,85 @@ def test_a_direct_ios_interruption_propagates_after_the_failure_is_recorded(tmp_
         at_tag(m, lambda _: "")
     assert m.receipt()["reason"] == "the TestFlight step died (KeyboardInterrupt)"
     assert not m.uploads
+
+
+def test_unexpected_error_after_upload_keeps_one_final_receipt_without_private_details(tmp_path, monkeypatch):
+    from steuermaschine.native import NativeRuntime, using
+
+    m = Mini(tmp_path)
+    written = []
+    write = ios.write_receipt
+
+    def track(*args, **kwargs):
+        if not kwargs.get("running"):
+            written.append(kwargs.get("ended"))
+        write(*args, **kwargs)
+
+    def broken(*args):
+        raise RuntimeError("private error detail")
+
+    monkeypatch.setattr(ios, "write_receipt", track)
+    monkeypatch.setattr(ios, "set_notes", broken)
+    stage = release_ios.Stage()
+    with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)):
+        stage.at_published(m.version)
+        lines = stage.lines()
+    receipt = m.receipt()
+    assert written == [receipt["ended"]]
+    assert not receipt["clean"] and not receipt["running"]
+    assert receipt["build"] == "32" and receipt["uploaded"] and receipt["polls"] and receipt["revision"] == SHA
+    assert receipt["reason"] == "the TestFlight step died (RuntimeError)" and receipt["reason"] in lines[-1]
+    assert "private error detail" not in str(lines) + str(receipt)
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_stage_error_outside_publish_never_replaces_a_completed_attempt(tmp_path, monkeypatch, when):
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine_heinzel.native.go import world
+
+    m = Mini(tmp_path)
+    run = release_ios.run
+    if when == "before":
+        assert m.run().exit_code == 0
+
+    def broken(*args, **kwargs):
+        if when == "after":
+            run(*args, **kwargs)
+        raise RuntimeError("private error detail")
+
+    monkeypatch.setattr(release_ios, "run", broken)
+    with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)):
+        lines = release_ios.stage(world(), m.version)
+    assert "NOT-CLEAN" in lines[-1] and "private error detail" not in str(lines)
+    assert m.receipt()["clean"] and m.receipt()["build"] == "32" and m.receipt()["uploaded"]
+
+
+def previous_release(m, fault=""):
+    tag = "v0.9.99rc1"
+    publication = {"tagName": tag, "isDraft": fault == "draft", "publishedAt": None if fault == "pending" else "2026-01-01T12:00:00Z"}
+    if fault == "bad-time":
+        publication["publishedAt"] = "not a time"
+    m.commands.on(["gh", "release", "view", tag], Result(1 if fault == "offline" else 0, json.dumps(publication)))
+    revision = "f" * 40 if fault == "moved" else SHA
+    ref = f"refs/tags/{tag}"
+    checkout = m.state / "ios" / "work" / "v0.9.99" / "src"
+    m.commands.on(["git", "-C", str(checkout), "ls-remote", "origin", ref, ref + "^{}"], Result(0, f"{revision}\t{ref}\n"))
+
+
+@pytest.mark.parametrize("fault", ["draft", "pending", "moved", "missing", "malformed", "bad-time", "offline"])
+def test_unconfirmed_candidate_advice_requires_publication_at_its_submitted_commit(tmp_path, fault):
+    m = rc_then_final(tmp_path, "0.9.99rc1")
+    path = ios.submission_path(m.state, m.version)
+    known = json.loads(path.read_text())
+    known.pop("asc_id")
+    if fault == "missing":
+        known.pop("revision")
+    if fault == "malformed":
+        known["revision"] = "bad"
+    path.write_text(json.dumps(known))
+    previous_release(m, fault)
+    m.version = m.marketing = m.pyproject = "0.9.99"
+    assert m.run().exit_code == 1
+    reason = m.receipt()["reason"]
+    assert "no verified source receipt" in reason and "rerun sm release ios" not in reason and "supersede" not in reason
+    assert len(m.uploads) == 1 and len(m.notes) == 1

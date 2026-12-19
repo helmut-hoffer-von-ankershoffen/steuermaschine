@@ -34,7 +34,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from steuermaschine.config import child_environment
 
@@ -343,6 +343,33 @@ def delivered_at(data: dict[str, Any] | None) -> str:
     if "ended" not in data:
         return str(data.get("at") or "") if data.get("uploaded") else ""
     return str(data.get("delivered") or "") if data.get("clean") else ""
+
+
+def attempt_lock(work_root: Path) -> TextIO | None:
+    """The same non-blocking lock for an attempt and for reporting a failure before it starts."""
+    lock = (work_root / "ios.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
+def write_initial_failure(state_dir: Path, result: IosResult, started: float) -> None:
+    """A setup failure may create an alarm but has no authority to replace any attempt's receipt."""
+    if not VERSION.fullmatch(result.version):
+        return
+    folder = receipt_dir(state_dir)
+    work_root = folder / "work"
+    work_root.mkdir(parents=True, exist_ok=True)
+    lock = attempt_lock(work_root)
+    if lock is not None:
+        with lock:
+            try:
+                (folder / f"v{result.version}.json").lstat()
+            except FileNotFoundError:
+                write_receipt(state_dir, result, started)
 
 
 def write_receipt(state_dir: Path, result: IosResult, started: float, running: bool = False, ended: float | None = None) -> None:
@@ -890,7 +917,10 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
         raise IosFailed(f"every build of {marketing} in App Store Connect failed processing ({', '.join(r['build'] for r in mine)}); a person decides")
     if (mine or supersede) and (len(mine) != 1 or mine[0]["id"] != supersede):
         if len(mine) == 1 and (previous := unlisted.get(mine[0]["id"])):
-            raise IosFailed(f"existing build has no verified source receipt; rerun sm release ios {previous} to confirm its App Store Connect ID")
+            revision = submissions[submission_path(ctx.w.state_dir, previous)].get("revision")
+            if published_candidate(ctx, previous, revision):
+                raise IosFailed(f"existing build has no verified source receipt; rerun sm release ios {previous} to confirm its App Store Connect ID")
+            raise IosFailed(f"existing build has no verified source receipt; publication of v{previous} at the submitted commit is unverified")
         raise IosFailed("existing build has no verified source receipt; explicitly supersede its exact ASC ID and pin the release revision")
     build = str(highest + 1)  # above every ASC and ledger build: a final never reuses its candidates' numbers
     record = {"app": app, "version": ctx.version, "revision": ctx.result.revision, "build": build}
@@ -899,6 +929,22 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
     ctx.result.build = build
     build_and_upload(ctx, marketing, options, build, path, record)
     return build, path, record
+
+
+def published_candidate(ctx: Context, version: str, revision: object) -> bool:
+    """Direct confirmation has no publish gate. Offer it only after publication with the original tag still in place."""
+    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        return False
+    tag = f"v{version}"
+    try:
+        res = ctx.w.commands.run(["gh", "release", "view", tag, "-R", ctx.w.repo, "--json", "tagName,isDraft,publishedAt"], timeout=60)
+        data = json.loads(res.out) if not res.rc else None
+        if not isinstance(data, dict) or data.get("tagName") != tag or data.get("isDraft") is not False:
+            return False
+        published = datetime.datetime.fromisoformat(str(data.get("publishedAt")))
+        return published.tzinfo is not None and remote_tag_commit(ctx.w, ctx.checkout, version) == revision
+    except (IosFailed, OSError, ValueError):
+        return False
 
 
 def earlier_candidates(submissions: dict[Path, dict[str, Any]], path: Path, version: str, builds: dict[str, Any]) -> tuple[set[str], dict[str, str]]:
@@ -1009,9 +1055,13 @@ def held_for_publish(ctx: Context, core_repo: Path, gate: Gate, path: Path, reco
     ctx.result.steps.append(f"release v{ctx.version} published at {now[:12]}, the commit of build {build}")
 
 
-def fatal_reason(exc: BaseException) -> str:
+def safe_cause(exc: BaseException) -> str:
     """Only public termination reasons and numeric exit statuses: a worker's exception text may contain secrets."""
     cause = "unexpected termination"
+    for known in (RuntimeError, ValueError, TypeError, KeyError, OSError):
+        if isinstance(exc, known):
+            cause = known.__name__
+            break
     if isinstance(exc, SystemExit):
         code = exc.code
         cause = f"SystemExit: {code}" if type(code) is int and 0 <= code <= 255 else "SystemExit"
@@ -1019,7 +1069,11 @@ def fatal_reason(exc: BaseException) -> str:
         cause = "KeyboardInterrupt"
     elif isinstance(exc, GeneratorExit):
         cause = "GeneratorExit"
-    return f"the TestFlight step died ({cause})"
+    return cause
+
+
+def fatal_reason(exc: BaseException) -> str:
+    return f"the TestFlight step died ({safe_cause(exc)})"
 
 
 def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds: int = 1800, *, supersede: str = "", expected_revision: str = "",
@@ -1032,11 +1086,8 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         return result
     work_root.mkdir(parents=True, exist_ok=True)
     requested = w.now()
-    lock = (work_root / "ios.lock").open("w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        lock.close()
+    lock = attempt_lock(work_root)
+    if lock is None:
         result.reason = LOCK_HELD + "; run the same command again when it is done"
         return result
     base = work_root / f"v{version}"
@@ -1055,7 +1106,10 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         if not isinstance(prior, dict):
             raise IosFailed("malformed iOS submission ledger")
         if supersede or prior.get("superseded_id"):
-            require_replacement_authority(w, version, result.revision, core_repo)
+            try:
+                require_replacement_authority(w, version, result.revision, core_repo)
+            except ValueError as exc:
+                raise IosFailed(str(exc)[:200]) from exc  # the acceptance checks explain which proof failed
         fresh_checkout(w, core_repo, checkout, result.revision)
         stamp_phase(w, result, started, "checkout")
         work.mkdir(parents=True, exist_ok=True)
@@ -1080,8 +1134,8 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         result.clean = True
     except IosFailed as exc:
         result.reason = str(exc)
-    except (OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
-        result.reason = f"{type(exc).__name__}: {str(exc)[:200]}"
+    except Exception as exc:
+        result.reason = fatal_reason(exc)
     except BaseException as exc:
         # Finalize this attempt under ios.lock before the worker reports the interruption.
         result.reason = fatal_reason(exc)
