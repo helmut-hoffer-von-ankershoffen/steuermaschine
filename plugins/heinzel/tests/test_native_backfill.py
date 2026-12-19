@@ -247,25 +247,65 @@ def test_queue_respects_the_opt_in_lock_and_release_ownership(rt, scripted, reas
     assert not any("/cancel" in line for line in scripted.writes())
 
 
+@pytest.mark.parametrize("scope", ["incident", "uncertain"])
+def test_nonrelease_freeze_holds_dispatch_without_cancelling(rt, scripted, monkeypatch, scope):
+    tracked(rt, scripted)
+    release_hold()
+    if scope == "incident":
+        (queue_tests.statedir.root() / "merge-freeze").touch()
+    else:
+        (queue_tests.statedir.root() / "release.json").write_text("{")
+    calls = dispatcher(monkeypatch, 101)
+    doc = apply(rt)
+    assert scope in doc["hold"] and doc["start"] == doc["cancel"] == calls == scripted.writes() == []
+
+
+def test_a_queue_hold_still_yields_backfill_without_running_the_merge_tick(rt, scripted):
+    rt.settings.of("heinzel")["daemon_loops"] = ["backfill"]
+    tracked(rt, scripted)
+    assert invoke(rt, ["queue", "hold", "--reason", "pause merges"]).exit_code == 0
+    release_hold()
+    scripted.calls.clear()
+    result = invoke(rt, ["--format", "json", "daemon", "queue"])
+    assert result.exit_code == 0
+    doc = json.loads(result.stdout)
+    assert doc["held"] == "pause merges" and not doc["ran"]
+    assert scripted.writes() == [f"api -X POST repos/{CORE}/actions/runs/7/cancel"]
+
+
 def test_freeze_lifted_during_the_run_lookup_stops_the_cancellation(rt, scripted, monkeypatch):
     tracked(rt, scripted)
-    answers = iter([True, False])
-    monkeypatch.setattr(backfill, "_release_held", lambda: next(answers))
+    answers = iter(["release", "open"])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
     assert apply(rt)["cancel"] == scripted.writes() == []
 
 
-def test_freeze_during_planning_prevents_dispatch_under_the_lock(rt, scripted, monkeypatch):
-    answers = iter([False, True])
-    monkeypatch.setattr(backfill, "_release_held", lambda: next(answers))
+@pytest.mark.parametrize("scope", ["release", "incident", "uncertain"])
+def test_freeze_during_planning_prevents_dispatch_under_the_lock(rt, scripted, monkeypatch, scope):
+    answers = iter(["open", scope])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
     calls = dispatcher(monkeypatch, 101)
-    assert "release freeze" in apply(rt)["hold"] and not calls
+    assert scope in apply(rt)["hold"] and not calls
+
+
+def test_freeze_while_creating_the_branch_stops_dispatch_and_cleans_up(rt, scripted, monkeypatch):
+    rt.settings.of("heinzel")["backfill_max_in_flight"] = 1
+    branch = backfill.lane_units("main-lane", "main", MAIN, ["cli"], 2, "main")[0].validation_branch()
+    scripted.on(f"git/ref/heads/{branch}", {"object": {"sha": "b" * 40}})
+    scripted.on(f"git/refs/heads/{branch}", "")
+    answers = iter(["open", "open", "uncertain"])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
+    calls = dispatcher(monkeypatch, 101)
+    doc = apply(rt)
+    assert doc["started"][0]["refused"] == "uncertain freeze before dispatch"
+    assert not calls and doc["deleted"] == [branch] and not state(rt)["made"]
 
 
 def test_freeze_while_a_busy_pool_is_checked_still_yields_the_running_backfill(rt, scripted, monkeypatch):
     tracked(rt, scripted)
     scripted.on("actions/runners", {"runners": [runner(name(10), busy=True)]})
-    answers = iter([False, True, True])
-    monkeypatch.setattr(backfill, "_release_held", lambda: next(answers))
+    answers = iter(["open", "release", "release"])
+    monkeypatch.setattr(backfill, "_freeze_scope", lambda: next(answers))
     doc = apply(rt)
     assert doc["start"] == [] and doc["cancel"] == doc["in_flight"] == [7]
     assert scripted.writes() == [f"api -X POST repos/{CORE}/actions/runs/7/cancel"]

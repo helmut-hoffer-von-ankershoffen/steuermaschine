@@ -344,6 +344,8 @@ def _start(rt: Any, gh: Gh, unit: plan.Unit, state: dict[str, Any], now: float, 
             kwargs["suite"] = unit.suite
         else:
             kwargs.update(test=list(unit.tests), repeat=batch.get("size", unit.repeat))
+        if (scope := _freeze_scope()) != "open":  # branch creation took several remote calls
+            raise Refuse(f"{scope} freeze before dispatch", "sm ci backfill")
         result = call(_registry("ci one dispatch"), **kwargs)
         run = getattr(result, "run", None)
         if not run:
@@ -386,10 +388,24 @@ def _limits(s: dict[str, Any]) -> plan.Limits:
                        max_load_per_core=float(s.get("backfill_max_load_per_core", 1.5)))
 
 
-def _release_held() -> bool:
+def _freeze_scope() -> str:
     from .queue_lib import hzlib
 
-    return hzlib.freeze_scope() == "release"
+    return hzlib.freeze_scope()
+
+
+def _freeze_holds(gh: Gh, state: dict[str, Any], out: Backfill) -> bool:
+    """Only proven open allows dispatch. Only a proven release may request cancellation."""
+    scope = _freeze_scope()
+    if scope == "open":
+        return False
+    out.start = []
+    if scope == "release":
+        _yield_release(gh, state, out)
+    else:
+        out.hold = f"{scope} freeze: backfill waits"
+        out.lines.append(out.hold)
+    return True
 
 
 def _yield_release(gh: Gh, state: dict[str, Any], out: Backfill) -> Backfill:
@@ -411,7 +427,7 @@ def _yield_release(gh: Gh, state: dict[str, Any], out: Backfill) -> Backfill:
             continue
         if run not in out.in_flight:
             out.in_flight.append(run)
-        if not _release_held():
+        if _freeze_scope() != "release":
             break
         out.cancel.append(run)
         if out.applied:
@@ -423,7 +439,7 @@ def _yield_release(gh: Gh, state: dict[str, Any], out: Backfill) -> Backfill:
 def yield_on_freeze() -> list[str]:
     """The driver queue just observed a freeze. Never dispatch, adopt runs or delete refs here."""
     rt, s = runtime(), _settings()
-    if "backfill" not in (s.get("daemon_loops") or []) or not _release_held():
+    if "backfill" not in (s.get("daemon_loops") or []) or _freeze_scope() != "release":
         return []
     try:
         with rt.providers.store.lock(LOCK):
@@ -440,8 +456,8 @@ def _look(rt: Any, s: dict[str, Any], apply: bool) -> Backfill:
     state = _state(rt)
     state["done"] = {k: v for k, v in state["done"].items() if now - float(v) < KEEP_DONE_SECONDS}
     out = Backfill(applied=apply)
-    if _release_held():
-        return _yield_release(gh, state, out)
+    if _freeze_holds(gh, state, out):
+        return out
     limits = _limits(s)
     budget = rate_limit(gh)
     low = budget is None or budget.remaining < limits.api_floor
@@ -478,15 +494,15 @@ def _look(rt: Any, s: dict[str, Any], apply: bool) -> Backfill:
         out.lines.append(f"cancelled {run}" if not failed else f"cancel {run} failed: {failed}")
     rt.providers.store.save(KIND, KEY, state)
     for unit in decision.start:
-        if _release_held():  # the freeze can start while this tick owns the lock
-            return _yield_release(gh, state, out)
+        if _freeze_holds(gh, state, out):  # the freeze can start while this tick owns the lock
+            return out
         started = _start(rt, gh, unit, state, now, out)
         out.started.append(started)
         out.lines.append(f"started {unit.key}: run {started.run} on {started.branch}" if started.run
                          else f"not started {unit.key}: {started.refused}")
     rt.providers.store.save(KIND, KEY, state)
-    if state["in_flight"] and _release_held():  # includes a busy pool with no new dispatch
-        return _yield_release(gh, state, out)
+    if state["in_flight"]:  # includes a busy pool with no new dispatch
+        _freeze_holds(gh, state, out)
     return out
 
 
@@ -496,7 +512,7 @@ def _look(rt: Any, s: dict[str, Any], apply: bool) -> Backfill:
     "without --apply nothing (GitHub reads only); with --apply makes one validation branch per unit (an empty commit), starts "
     "focused runs on them through `sm ci one dispatch`, cancels backfill runs while a real job or a release push waits, deletes those branches.",
     "sm ci backfill", "sm ci one status",
-    "During a release freeze, yields matching tracked backfill runs and starts nothing.\n"
+    "Starts nothing during any freeze or while its state is uncertain. A verified release freeze yields matching tracked backfill.\n"
     "Holds, and cancels every backfill run, while an exclusive run (a release push) waits for this host's run lock or holds it.\n"
     "Holds while a real job waits or the waiting jobs cannot be read, below backfill_api_floor, while SELF_HOSTED_MAC is off,\n"
     "above backfill_max_load_per_core (this host only), at the daily cap, at backfill_max_in_flight, and while fewer than\n"

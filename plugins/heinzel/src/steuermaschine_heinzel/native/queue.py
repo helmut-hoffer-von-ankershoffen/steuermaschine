@@ -656,7 +656,7 @@ def daemon_queue(
         with contextlib.redirect_stdout(out):
             module.log(f"queue held, no tick: {hold.reason} (sm queue unhold lifts it)")
             auto_arm.hold(SimpleNamespace(**vars(module)), hold.reason, lambda i: queue_hold.queued_key(i) in hold.excepted)  # an armed PR would still merge on GitHub
-        _LOOP.update(due=module.time.monotonic() + interval, stamp=module.queue_stamp(), frozen=module.hzlib.merge_frozen())
+        _finish_tick(module, interval, out)
         data = _load(module)
         return QueueTick(ran=False, wake=wake, held=hold.reason, queued=[i["key"] for i in data["items"] if i["status"] == "queued"],
                          blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(out.getvalue().splitlines()))
