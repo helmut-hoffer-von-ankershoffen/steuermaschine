@@ -177,6 +177,100 @@ def state(rt):
     return rt.providers.store.load(backfill.KIND, backfill.KEY)
 
 
+def release_hold():
+    root = queue_tests.statedir.root()
+    (root / "release-holds").mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "release-holds" / ("b" * 32)).write_text("1.2.3rc1")
+    (root / "release.json").write_text(json.dumps({"freeze_token": "b" * 32, "version": "1.2.3rc1"}))
+
+
+def tracked(rt, gh, **changes):
+    branch = "validation/backfill-flaky-0123456789-aaaaaaaa"
+    row = {"run": 7, "key": "k", "branch": branch, "at": NOW - 60}
+    rt.providers.store.save(backfill.KIND, backfill.KEY, {"in_flight": [row], "made": {branch: {"sha8": "bbbbbbbb", "key": "k"}}})
+    run = {"id": 7, "status": "in_progress", "event": "workflow_dispatch", "head_sha": "b" * 40,
+           "head_branch": branch, "path": ".github/workflows/focused-job.yml"}
+    gh.on("actions/runs/7", {**run, **changes}).on("actions/runs/7/cancel", {})
+
+
+def test_release_freeze_wakes_the_driver_and_yields_only_tracked_work(rt, scripted):
+    rt.settings.of("heinzel")["daemon_loops"] = ["backfill"]
+    tracked(rt, scripted)
+    before = state(rt)
+    assert invoke(rt, ["daemon", "queue"]).exit_code == 0
+    assert not any("/cancel" in line for line in scripted.writes())
+    release_hold()
+    scripted.calls.clear()
+    woke = invoke(rt, ["--format", "json", "daemon", "queue"])
+    assert woke.exit_code == 0 and json.loads(woke.stdout)["wake"] == "merge freeze started"
+    assert [line for line in scripted.writes() if "/actions/" in line] == [f"api -X POST repos/{CORE}/actions/runs/7/cancel"]
+    assert state(rt) == before  # the regular tick records the result and cleans up
+
+
+@pytest.mark.parametrize("changes", [{"head_branch": "release/v1.2.3rc1"}, {"head_sha": MAIN}, {"path": ".github/workflows/ci.yml"},
+                                     {"event": "push"}, {"status": "completed"}, {"id": 99}])
+def test_release_yield_rechecks_run_identity_and_status_before_cancelling(rt, scripted, changes):
+    tracked(rt, scripted, **changes)
+    release_hold()
+    doc = apply(rt)
+    assert doc["cancel"] == doc["start"] == scripted.writes() == []
+
+
+def test_a_release_freeze_blocks_new_backfill_even_without_queued_jobs(rt, scripted, monkeypatch):
+    release_hold()
+    calls = dispatcher(monkeypatch, 101)
+    doc = apply(rt)
+    assert "release freeze" in doc["hold"] and doc["start"] == calls == scripted.writes() == []
+
+
+def test_release_yield_is_read_only_in_a_dry_run(rt, scripted):
+    tracked(rt, scripted)
+    release_hold()
+    doc = invoke(rt, ["--format", "json", "ci", "backfill"])
+    assert json.loads(doc.stdout)["cancel"] == [7] and scripted.writes() == []
+
+
+@pytest.mark.parametrize("reason", ["disabled", "incident", "busy", "unmatched"])
+def test_queue_respects_the_opt_in_lock_and_release_ownership(rt, scripted, reason):
+    from contextlib import nullcontext
+
+    tracked(rt, scripted)
+    if reason != "disabled":
+        rt.settings.of("heinzel")["daemon_loops"] = ["backfill"]
+    release_hold()
+    if reason == "incident":
+        (queue_tests.statedir.root() / "merge-freeze").touch()
+    if reason == "unmatched":
+        (queue_tests.statedir.root() / "release-holds" / ("b" * 32)).write_text("1.2.3rc2")
+    with rt.providers.store.lock(backfill.LOCK) if reason == "busy" else nullcontext():
+        assert invoke(rt, ["daemon", "queue"]).exit_code == 0
+    assert not any("/cancel" in line for line in scripted.writes())
+
+
+def test_freeze_lifted_during_the_run_lookup_stops_the_cancellation(rt, scripted, monkeypatch):
+    tracked(rt, scripted)
+    answers = iter([True, False])
+    monkeypatch.setattr(backfill, "_release_held", lambda: next(answers))
+    assert apply(rt)["cancel"] == scripted.writes() == []
+
+
+def test_freeze_during_planning_prevents_dispatch_under_the_lock(rt, scripted, monkeypatch):
+    answers = iter([False, True])
+    monkeypatch.setattr(backfill, "_release_held", lambda: next(answers))
+    calls = dispatcher(monkeypatch, 101)
+    assert "release freeze" in apply(rt)["hold"] and not calls
+
+
+def test_freeze_while_a_busy_pool_is_checked_still_yields_the_running_backfill(rt, scripted, monkeypatch):
+    tracked(rt, scripted)
+    scripted.on("actions/runners", {"runners": [runner(name(10), busy=True)]})
+    answers = iter([False, True, True])
+    monkeypatch.setattr(backfill, "_release_held", lambda: next(answers))
+    doc = apply(rt)
+    assert doc["start"] == [] and doc["cancel"] == doc["in_flight"] == [7]
+    assert scripted.writes() == [f"api -X POST repos/{CORE}/actions/runs/7/cancel"]
+
+
 def test_the_dry_run_prints_the_plan_and_writes_nothing(rt, scripted):
     out = invoke(rt, ["--format", "json", "ci", "backfill"])
     assert out.exit_code == 0, out.stdout + out.stderr

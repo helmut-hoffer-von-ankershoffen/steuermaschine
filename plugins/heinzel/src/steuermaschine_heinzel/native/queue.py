@@ -588,9 +588,24 @@ def _program_words() -> int:
     return sys.argv.index("daemon") if "daemon" in sys.argv else 1
 
 
+def _finish_tick(module: Any, interval: float, out: io.StringIO) -> None:
+    frozen = module.hzlib.merge_frozen()
+    _LOOP.update(due=module.time.monotonic() + interval, stamp=module.queue_stamp(), frozen=frozen)
+    if frozen:  # after disarming, outside the tick lock; includes a freeze taken during the tick
+        from . import backfill
+
+        with contextlib.redirect_stdout(out):
+            try:
+                for line in backfill.yield_on_freeze():
+                    module.log(line)
+            except Exception as error:  # backfill must never stop the merge queue
+                module.log(f"backfill yield failed: {error!r}")
+
+
 @native("daemon queue", writes=True, tick=True, replaces=("hz-queue",), help=H(
     "One tick of the merge queue: arm GitHub auto-merge on queued PRs, revert a red main; no tick while `sm queue hold` holds.",
     "Use for the launchd job (`--loop 1`); by hand for a single tick only while that job is stopped.",
+    "yields tracked backfill on a release freeze when enabled, "
     "arms or disarms auto-merge (squash, pinned head), may rerun main's KNOWN failed jobs once, opens a revert PR when main turned red "
     "on a merge with an unknown failure, writes queue state, log, notes, alarms; "
     "with the merge tier at main starts `sm queue main-proof` detached, once per green main commit (posts hz/main-proof).",
@@ -662,7 +677,7 @@ def daemon_queue(
         finally:
             seconds = module.time.monotonic() - started
             module.log(f"tick finished in {seconds:.1f}s")
-    _LOOP.update(due=module.time.monotonic() + interval, stamp=module.queue_stamp(), frozen=module.hzlib.merge_frozen())
+    _finish_tick(module, interval, out)
     data = _load(module)
     return QueueTick(ran=True, wake=wake, seconds=round(seconds, 1), queued=[i["key"] for i in data["items"] if i["status"] == "queued"],
                      blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(out.getvalue().splitlines()))
