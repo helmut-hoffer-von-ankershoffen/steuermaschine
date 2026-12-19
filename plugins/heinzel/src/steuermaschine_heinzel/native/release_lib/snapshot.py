@@ -10,7 +10,7 @@ from ..queue_lib import hzlib
 
 SHA = re.compile(r"[a-f0-9]{64}")
 COMMIT = re.compile(r"[a-f0-9]{40}")
-APPROVED_ACCEPTANCE_SHA256 = 'cfd716d8934d6204dbe5da62f756f9c76e88b7a493871b33ab96a0822f41fefe'
+APPROVED_ACCEPTANCE_SHA256 = '57e623a2c9f154b3850141315cb98d2a08a26cb7e4c2ed999ebceb7b55a22b53'
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?")  # final or release candidate
 RC = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)rc[1-9][0-9]*")

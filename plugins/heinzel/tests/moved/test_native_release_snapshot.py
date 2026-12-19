@@ -460,7 +460,7 @@ def test_superseded_direct_uv_workflow_is_not_the_reviewed_current_contract(monk
     import base64
 
     current = (Path(__file__).parent / "fixtures/acceptance-snapshot.yml").read_bytes()
-    assert current.count(b"uses: ./.github/actions/setup-uv") == 3  # pins, shard and reducer jobs
+    assert current.count(b"uses: ./.github/actions/setup-uv") == 4  # pins, shard, handoff and reducer jobs
     previous = current.replace(
         b"uses: ./.github/actions/setup-uv",
         b"uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2",
@@ -510,16 +510,22 @@ def test_tagged_adoption_rejects_orphan_hold_history(tool, home, monkeypatch):
     b'--expect-app-version "$EXPECTED_APP_VERSION"',
     b'--accept-wheel-sha256 "$EXPECTED_WHEEL_SHA256"',
     b'--accept-profile-sha256 "$EXPECTED_PROFILE_SHA256"',
-    b'--bridge-quota-wait-seconds 3900',
+    b'--release-quota-wait-seconds 900',
 ])
-def test_reviewed_snapshot_workflow_rejects_removed_input_or_quota_wiring(monkeypatch, argument):
+@pytest.mark.parametrize("host", ["shard", "second-host"])
+def test_reviewed_snapshot_workflow_rejects_removed_input_or_quota_wiring(monkeypatch, argument, host):
     import base64
 
     reviewed = (Path(__file__).parent / "fixtures/acceptance-snapshot.yml").read_bytes()
-    assert reviewed.count(argument) == 1
-    changed = reviewed.replace(b"          " + argument + b"\n", b"")
-    if argument == b"--bridge-quota-wait-seconds 3900":
-        assert hashlib.sha256(changed).hexdigest() == "67e9423542d5d32740c48ef50796faebaddb65b7370da8a8551a90fb1ad9b1b2"
+    primary, boundary, second = reviewed.partition(b"\n  second-host:\n")
+    assert boundary
+    line = b"          " + argument + b"\n"
+    assert primary.count(line) == second.count(line) == 1
+    if host == "shard":
+        primary = primary.replace(line, b"")
+    else:
+        second = second.replace(line, b"")
+    changed = primary + boundary + second
     monkeypatch.setattr(snapshot.hzlib, "gh", lambda *args: (0, base64.b64encode(changed).decode()))
     assert not snapshot.workflow_supports_snapshot("c" * 40)
 
@@ -529,7 +535,7 @@ def test_unreviewed_quota_budget_still_requires_workflow_review(monkeypatch, wai
     import base64
 
     reviewed = (Path(__file__).parent / "fixtures/acceptance-snapshot.yml").read_bytes()
-    changed = reviewed.replace(b"--bridge-quota-wait-seconds 3900", b"--bridge-quota-wait-seconds " + wait)
+    changed = reviewed.replace(b"--release-quota-wait-seconds 900", b"--release-quota-wait-seconds " + wait)
     assert changed != reviewed
     monkeypatch.setattr(snapshot.hzlib, "gh", lambda *args: (0, base64.b64encode(changed).decode()))
     assert not snapshot.workflow_supports_snapshot("c" * 40)
