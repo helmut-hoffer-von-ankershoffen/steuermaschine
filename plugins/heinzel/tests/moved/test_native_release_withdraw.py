@@ -275,3 +275,57 @@ def test_the_local_branch_is_kept_when_the_remote_has_it_or_it_moved(cut):
     assert "not the recorded head" in cut.remove_local_release_branch(VERSION, OTHER) and w.local == HEAD
     w.local = ""
     assert cut.remove_local_release_branch(VERSION) == ""
+
+
+@pytest.mark.parametrize("close", [True, False])
+def test_drop_removes_only_the_local_candidate_proven_by_the_closed_pr(rel, capsys, close):
+    w = rel.world
+    w.active = []
+    w.prs[0]["state"] = "CLOSED"
+    if not close:
+        w.branch = None
+    assert rel.main([VERSION, "--drop-candidate", "--reason", REASON] + (["--close-pr"] if close else [])) == 0
+    assert archives(rel) and w.branch is None and w.local == "" and w.current == "main"
+    assert w.git[-1][3:] == ["update-ref", "-d", f"refs/heads/{BRANCH}", HEAD]
+    assert f"the local-only {BRANCH} was deleted at {HEAD}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", ["dirty", "moved", "remote", "unpinned"])
+def test_drop_preserves_local_work_without_all_the_proofs(rel, change, capsys):
+    w = rel.world
+    w.active, w.branch, w.prs[0]["state"] = [], None, "CLOSED"
+    if change == "dirty":
+        w.dirty = " M README.md"
+    if change == "moved":
+        w.local = OTHER
+    if change == "remote":
+        run = w.run
+
+        def returned(argv, **kwargs):
+            if argv[3] == "ls-remote":
+                w.branch = HEAD
+            return run(argv, **kwargs)
+
+        rel.edge.run = returned
+    if change == "unpinned":
+        rel.write_state({"version": VERSION})
+    assert rel.main([VERSION, "--drop-candidate", "--reason", REASON]) == 0
+    assert archives(rel) and w.local and w.current == BRANCH
+    assert not any(argv[3] in ("switch", "update-ref") for argv in w.git)
+    if change != "unpinned":
+        assert "was kept" in capsys.readouterr().out
+
+
+def test_drop_preserves_a_replacement_local_branch_even_after_the_initial_proof(rel, capsys, monkeypatch):
+    w = rel.world
+    w.active, w.branch, w.prs[0]["state"] = [], None, "CLOSED"
+    run = w.run
+
+    def moved(argv, **kwargs):
+        if argv[3] == "update-ref":
+            w.local = OTHER
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(rel.edge, "run", moved)
+    assert rel.main([VERSION, "--drop-candidate", "--reason", REASON]) == 0
+    assert w.local == OTHER and "moved off" in capsys.readouterr().out

@@ -12,6 +12,11 @@ REASON = "web-2 e2e failed in the candidate; cut again"
 DROP = [VERSION, "--drop-candidate", "--reason", REASON]
 
 
+@pytest.fixture(autouse=True)
+def isolated_checkout(monkeypatch, tmp_path):
+    monkeypatch.setenv("HZ_RELEASE_DIR", str(tmp_path / "no-release-checkout"))
+
+
 class Remote:
     """Fake GitHub and PyPI: the typed replies the drop proves from, and a log of every write."""
 
