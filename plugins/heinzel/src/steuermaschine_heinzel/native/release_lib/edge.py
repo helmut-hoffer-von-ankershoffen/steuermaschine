@@ -55,6 +55,16 @@ def sm() -> list[str]:
     return [shutil.which("sm") or "sm"]
 
 
+def hint_release() -> None:
+    """Let the run lock expect the cut. A missing native runtime or unavailable lock never changes the release."""
+    from ..lock import lock_of
+
+    try:
+        lock_of().hint_exclusive()
+    except (RuntimeError, OSError):
+        return
+
+
 def gate() -> list[str]:
     """The run lock in front of a release's heavy local command or push: a full run, exclusive, under the load bars
     (`sm gate run --full --exclusive -- COMMAND...`); it never takes the fast lane."""

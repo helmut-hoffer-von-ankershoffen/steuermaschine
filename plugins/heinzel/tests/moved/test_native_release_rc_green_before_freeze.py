@@ -41,6 +41,7 @@ def scripted(rel, monkeypatch, version, order, tips, green=lambda tip: True, lan
     monkeypatch.setattr(rel, "main_tip_green", tip_green)
     monkeypatch.setattr(rel.base_lanes, "check", lanes_check)
     monkeypatch.setattr(rel.hzlib, "sleep", lambda seconds: None)
+    monkeypatch.setattr(rel.edge, "hint_release", lambda: order.append(("hint", "", frozen())))
     real_step = rel.step
 
     def step(name, *a, **kw):
@@ -67,6 +68,7 @@ def test_rc_waits_for_the_green_tip_with_main_open(tool, home, monkeypatch, owne
     assert not any(entry[2] for entry in waits), "no freeze is held while the tip's lanes run"
     first_frozen = next(i for i, entry in enumerate(order) if entry[2])
     assert first_frozen > order.index(("lanes", "a", False)) + 1, "the freeze comes after the last green read"
+    assert order[-5:-3] == [("lanes", "a", False), ("hint", "", False)]
     assert order[-3:] == [("disarm", "", True), ("tip", "a", True), ("main tip green", "", True)]
     assert frozen(), "the freeze is held on the green tip"
 
@@ -83,6 +85,7 @@ def test_a_moved_tip_lifts_the_freeze_and_retries_on_the_new_tip(tool, home, mon
     with pytest.raises(rel.Stop, match="stopped at main tip green"):
         rel.release_core("0.9.16rc1", "", 60, snapshot_acceptance=owned)
     tips = [entry for entry in order if entry[0] == "tip"]
+    assert [entry for entry in order if entry[0] == "hint"] == [("hint", "", False)]
     assert tips == [("tip", "a", False), ("tip", "b", True), ("tip", "b", False), ("tip", "b", True)]
     assert [entry[:2] for entry in order if entry[0] == "green"] == [("green", "a"), ("green", "b")]
     assert ("green", "b", False) in order, "the new tip is judged with main open again"
@@ -125,6 +128,7 @@ def test_rc_stops_on_a_red_lane_with_no_freeze(tool, home, monkeypatch):
     frozen = scripted(rel, monkeypatch, "0.9.16rc1", order, [A], lanes=red)
     with pytest.raises(rel.Stop, match="main tip aaaaaaaa: main's macOS lane 7"):
         rel.release_core("0.9.16rc1", "", 60)
+    assert not any(entry[0] == "hint" for entry in order)
     assert not frozen() and not any(entry[2] for entry in order)
 
 
@@ -266,3 +270,16 @@ def test_the_final_checks_prices_once_as_before(tool, home, monkeypatch):
     with pytest.raises(rel.Stop, match="stopped at main tip green"):
         rel.release_core("0.9.16", "", 60)
     assert checks == [True]
+
+
+def test_release_hint_uses_the_configured_gate_and_needs_no_command(tmp_path):
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine.testing import fake_providers
+    from steuermaschine_heinzel.native.release_lib import edge
+
+    providers = fake_providers()
+    settings = {"lock_directory": tmp_path, "lock_prefix": "cut", "lock_history": tmp_path / "history"}
+    with using(NativeRuntime(providers, settings, None)):
+        edge.hint_release()
+    assert float((tmp_path / "cut.exclusive.lock").read_text()) == providers.clock.now()
+    edge.hint_release()  # a moved function called without a native runtime still works
