@@ -16,6 +16,7 @@ readiness checks name the owner setting that is missing and leave it to the owne
 from __future__ import annotations
 
 import base64
+import json
 import re
 from collections.abc import Callable
 from typing import Any
@@ -307,7 +308,8 @@ class Rc(Model):
     end: str = ""
     minutes: float | None = None  # G1: start to the last stage; None while a stage is missing
     published: bool = False  # every stage done
-    accepted: bool | None = None  # acceptance.json on the release; None: unread
+    accepted: bool | None = None  # None when the marker cannot be read
+    rejected: bool = False  # distinguish a negative verdict from no marker yet
     met: bool | None = None
     stretch_met: bool | None = None
     stages: list[Stage] = []
@@ -326,6 +328,7 @@ class RcView(Model):
     tried: str = ""  # the RC tag that was to be shown but could not be read ("" when none was)
     absent: bool = False  # `tried` does not exist (404)
     why: str = ""  # why `tried` could not be read
+    published_1h: int | None = None  # only available from a release list
     published_7d: int = 0  # RC tags among the core releases of the last 7 days
     checks: list[Check] = []  # only when no RC is published yet, or for `sm release rc`
     macs: list[Mac] = []
@@ -343,6 +346,8 @@ class RcView(Model):
         state = "published" if rc.published else "not published yet: " + ", ".join(s.name for s in rc.stages if not s.done)
         mark = "" if rc.met is None else ("  G1 MET" if rc.met else "  G1 NOT MET")
         accepted = {True: "accepted", False: "not yet judged", None: "acceptance unread"}[rc.accepted]
+        if rc.rejected:
+            accepted = "NOT ACCEPTED"
         return f"newest {rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
 
     def render(self) -> list[str]:
@@ -351,6 +356,8 @@ class RcView(Model):
             out += [f"     {s.line()}" for s in self.newest.stages]
             out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}; "
                        f"{self.published_7d} RCs published in 7 days")
+            if self.published_1h is not None:
+                out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
         out += [f"     {c.line()}" for c in self.checks]
         out += [f"     Mac {m.host}: {m.version or '?'}{' live' if m.live else ''}, channel {m.channel} ({m.source})" for m in self.macs]
         return out + [f"UNKNOWN  {u}" for u in self.unknown]
@@ -416,6 +423,21 @@ def _epoch(text: Any) -> float | None:
         return None
 
 
+def _verdict(gh: Any, repo: str, tag: str) -> bool | None:
+    """A rejected release carries the same asset name as an accepted one."""
+    done = gh.run(["release", "download", tag, "-R", repo, "-p", "acceptance.json", "-O", "-"], retry=False)
+    if done.rc:
+        return None
+    try:
+        marker = json.loads(done.out)
+    except ValueError:
+        return None
+    if not isinstance(marker, dict) or marker.get("project") != "heinzel" or marker.get("version") != tag.removeprefix("v"):
+        return None
+    value = marker.get("accepted")
+    return value if isinstance(value, bool) else None
+
+
 def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str], requests: list[dict[str, Any]],
         ios_build: Callable[[str], str] | None = None) -> tuple[Rc | None, str]:
     """The RC of TAG with its stages and G1, or (None, why); why says `not found` when GitHub answered 404."""
@@ -431,10 +453,11 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     end = max((s.at for s in found if s.at), key=lambda t: _epoch(t) or 0.0, default="")
     a, b = _epoch(start), _epoch(end)
     minutes = round((b - a) / 60, 1) if done and a is not None and b is not None and b >= a else None
-    accepted = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
+    marked = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
+    accepted = _verdict(gh, repo, tag) if marked else False
     return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=str(release.get("published_at") or ""),
               start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
-              accepted=accepted, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,
+              accepted=accepted, rejected=marked and accepted is False, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,
               stages=found), ""
 
 
@@ -442,11 +465,12 @@ def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, py
          requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None) -> RcView:
     """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
     rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: _epoch(tp[1]) or 0.0, reverse=True)
+    hour = len({t for t, p in rcs if (at := _epoch(p)) is not None and now - 3600 < at <= now})
     week = sum(1 for _, p in rcs if (at := _epoch(p)) is not None and at >= now - 7 * 86400)
     if not rcs:
         checks, _ = readiness(gh, repo)
         return RcView(checks=checks, macs=macs)
     newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build)
     if newest is None:  # it is in the release list, so it is published: never "none published yet"
-        return RcView(tried=rcs[0][0], why=why, published_7d=week, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
-    return RcView(newest=newest, published_7d=week, macs=macs)
+        return RcView(tried=rcs[0][0], why=why, published_7d=week, published_1h=hour, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
+    return RcView(newest=newest, published_7d=week, published_1h=hour, macs=macs)

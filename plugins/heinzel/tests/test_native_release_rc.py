@@ -202,6 +202,7 @@ def times(at):
 def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
     gh = FakeGh()
     gh.on(f"repos/{REPO}/releases/tags/v0.9.98rc1", rc_release())
+    gh.on("release download v0.9.98rc1", {"project": "heinzel", "version": "0.9.98rc1", "accepted": True})
     gh.on("attestations/sha256:", {"attestations": [{"bundle": {}}]})
     requests = [{"at": iso(45 * 60), "commit": SHA}, {"at": iso(10 * 3600), "commit": SHA}]
     view = rc.view(client(gh), REPO, [("v0.9.97", iso(3600)), ("v0.9.98rc1", iso(20 * 60)), ("v0.9.97rc1", iso(9 * 86400))], NOW,
@@ -382,3 +383,20 @@ def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(t
         why_subject.release_candidate("0.9.98rc1")
         status_area.collect_rc(w, REPO, [], NOW, lambda v: "", [])
     assert names == ["0.9.98rc1 = TestFlight 0.9.98 (61)"] * 2
+
+@pytest.mark.parametrize(("marker", "expected"), [
+    ({"project": "heinzel", "version": "0.9.98rc1", "accepted": False}, "NOT ACCEPTED"),
+    ({"project": "heinzel", "version": "0.9.98rc2", "accepted": True}, "acceptance unread"),
+    ({"project": "heinzel", "version": "0.9.98rc1", "accepted": "true"}, "acceptance unread"),
+    ({"project": "other", "version": "0.9.98rc1", "accepted": True}, "acceptance unread"),
+    (404, "acceptance unread"), ("bad JSON", "acceptance unread"),
+])
+def test_rc_marker_must_prove_acceptance_for_this_release(marker, expected):
+    gh = FakeGh().on("releases/tags/v0.9.98rc1", rc_release()).on("release download v0.9.98rc1", marker)
+    gh.on("attestations/sha256:", {"attestations": []})
+    tags = [("v0.9.98rc1", iso(60))] * 2 + [("v0.9.97rc2", iso(3600)), ("v0.9.96", iso(90))]
+    view = rc.view(client(gh), REPO, tags, NOW, times(""), times(""), [], [])
+    assert view.newest and view.newest.accepted is not True
+    assert view.headline().endswith(expected)
+    assert view.published_1h == 1
+    assert "last hour: 1 (target 4)" in "\n".join(view.render())
