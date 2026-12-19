@@ -1278,6 +1278,11 @@ def test_a_candidates_ledger_exempts_its_build_only_when_bound_by_digests_and_as
     m.version, m.marketing, m.pyproject = "0.9.99", "0.9.99", "0.9.99"
     assert m.run().exit_code == 1 and "no verified source receipt" in m.receipt()["reason"]
     assert len(m.uploads) == 1 and len(m.archived) == 1
+    reason = m.receipt()["reason"]
+    if forgery == "no-asc-id":
+        assert "rerun sm release ios 0.9.99rc1" in reason and "supersede" not in reason
+    else:
+        assert "rerun sm release ios" not in reason
 
 
 def test_a_replaced_candidate_tag_names_the_candidate_and_the_next_candidate_not_a_supersede(tmp_path):
@@ -1630,3 +1635,39 @@ def test_the_heartbeat_keeps_beating_after_any_failed_write(monkeypatch):
     with ios.Heartbeat(object(), ios.IosResult(version="0.9.99rc2"), 1.0):
         assert again.wait(10)
     assert len(calls) >= 2
+
+
+@pytest.mark.parametrize(("exit_code", "cause"), [(3, "SystemExit: 3"), ("private error detail", "SystemExit")])
+def test_fatal_testflight_error_keeps_the_attempt_and_reports_a_safe_cause(tmp_path, monkeypatch, exit_code, cause):
+    from steuermaschine.native import NativeRuntime, using
+
+    m = Mini(tmp_path)
+    stage = release_ios.Stage()
+
+    def die(*args):
+        raise SystemExit(exit_code)
+
+    monkeypatch.setattr(ios, "set_notes", die)
+    with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)):
+        stage.at_published(m.version)
+        lines = stage.lines()
+    receipt = m.receipt()
+    assert receipt["clean"] is False and receipt["running"] is False
+    assert receipt["uploaded"] and receipt["revision"] == SHA and receipt["build"] == "32"
+    assert receipt["polls"] and receipt["ended"] >= receipt["started"]
+    assert receipt["reason"] == f"the TestFlight step died ({cause})"
+    assert receipt["reason"] in lines[-1] and receipt["reason"] in rules.ios_alarm(receipt, m.rt.providers.clock.now())["text"]
+    assert "private error detail" not in str(lines) + str(receipt)
+
+
+def test_a_direct_ios_interruption_propagates_after_the_failure_is_recorded(tmp_path, monkeypatch):
+    m = Mini(tmp_path)
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ios, "commit_of", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        at_tag(m, lambda _: "")
+    assert m.receipt()["reason"] == "the TestFlight step died (KeyboardInterrupt)"
+    assert not m.uploads

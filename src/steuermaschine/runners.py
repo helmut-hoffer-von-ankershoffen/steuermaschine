@@ -39,12 +39,16 @@ FREE_KB = "df -k / | awk 'NR==2 {print $4}'"
 GATE_TEMPLATE = (  # the supervisor's own gate functions from its config, read-only: one `gate KEY=VALUE...` line (none on an older host)
     '( . "{dir}/bin/config.sh" >/dev/null 2>&1 || exit 0; '
     "mem=ok; memory_ok || mem=low; ac=; idle=; "
+    'pressure=; swap_mb=; if [ "$mem" = low ]; then '
+    'pressure=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null) || pressure=; '
+    """swap_mb=$(sysctl -n vm.swapusage 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="used" && $(i+2) ~ /^[0-9]+([.][0-9]+)?M$/) print int($(i+2))}') || swap_mb=; fi; """
     'if [ "$POWER_GATE" = 1 ]; then ac=no; pmset -g batt | head -1 | grep -q "AC Power" && ac=yes; '
     "idle=$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'); fi; "
     'p=$(readlink -f /opt/homebrew/bin/softnet 2>/dev/null); if [ -z "$p" ]; then sn=absent; '
     'elif [ -u "$p" ] && [ "$(stat -f %u "$p")" = 0 ]; then sn=ok; else sn=not-setuid; fi; '
     'dr=no; [ -f "$DRAIN" ] && dr=yes; '
     'echo "gate memory=$mem power_gate=$POWER_GATE ac=$ac idle=$idle idle_min=$IDLE_MIN_SECONDS softnet=$sn drain=$dr '
+    'pressure=$pressure swap_mb=$swap_mb swap_limit_mb=${MAX_SWAP_USED_MB:-} min_available_mb=${MIN_AVAILABLE_MB:-} '
     'slots=$SLOTS label=$HOST_LABEL release=$RELEASE_HOST golden=$GOLDEN_VERSION" )'
 )
 RUNNER_ROLES = ("runner-ci", "runner-release")
@@ -168,12 +172,28 @@ class HostGate(Model):
     """The supervisor's gates before it starts a VM, as its own functions answer them on the host."""
 
     memory: str = ""  # ok | low (the VM's memory plus the host's reserve is not available, or swap is high)
+    pressure: int | None = Field(default=None, exclude=True)
+    swap_mb: int | None = Field(default=None, exclude=True)
+    swap_limit_mb: int | None = Field(default=None, exclude=True)
+    min_available_mb: int | None = Field(default=None, exclude=True)
     power_gate: bool = False  # the host starts VMs only on AC power with an idle user (the Air)
     ac_power: bool | None = None
     idle_seconds: int | None = None  # since the last input; with power_gate only
     idle_min_seconds: int = 0
     softnet: str = ""  # ok | absent | not-setuid (new VMs fall back to NAT)
     drain: bool = False  # the supervisor drains for a restart: no new VM
+
+    def memory_reason(self) -> str:
+        """Show the low gate's current measurements. The supervisor alone decides whether to start a VM."""
+        details: list[str] = []
+        if self.pressure is not None:
+            details.append(f"pressure level {self.pressure}")
+        if self.swap_mb is not None:
+            limit = f" (limit {self.swap_limit_mb} MB)" if self.swap_limit_mb is not None else ""
+            details.append(f"swap used {self.swap_mb} MB{limit}")
+        if self.min_available_mb:
+            details.append(f"available memory floor {self.min_available_mb} MB")
+        return "memory: " + (", ".join(details) or "supervisor gate closed, measurements unavailable")
 
 
 class HostPoint(Model):
@@ -806,7 +826,9 @@ def _int(text: str) -> int | None:
 def gates(host: Host, line: str) -> None:
     """The `gate KEY=VALUE...` line of GATE_SCRIPT into the host's gate, slots, label and release role."""
     pairs = dict(word.split("=", 1) for word in line.split()[1:] if "=" in word)
-    host.gate = HostGate(memory=pairs.get("memory", ""), power_gate=pairs.get("power_gate") == "1",
+    host.gate = HostGate(pressure=_int(pairs.get("pressure", "")), swap_mb=_int(pairs.get("swap_mb", "")),
+                         swap_limit_mb=_int(pairs.get("swap_limit_mb", "")), min_available_mb=_int(pairs.get("min_available_mb", "")),
+                         memory=pairs.get("memory", ""), power_gate=pairs.get("power_gate") == "1",
                          ac_power={"yes": True, "no": False}.get(pairs.get("ac", "")), idle_seconds=_int(pairs.get("idle", "")),
                          idle_min_seconds=_int(pairs.get("idle_min", "")) or 0, softnet=pairs.get("softnet", ""), drain=pairs.get("drain") == "yes")
     host.slots, host.label = _int(pairs.get("slots", "")), pairs.get("label", "")
@@ -890,7 +912,7 @@ def availability(host: Host, view: RunnersView) -> Host:
     gate = host.gate
     if gate is not None:
         if gate.memory == "low" and (host.slots is None or len(host.vms) < host.slots):  # with every VM up no other one starts
-            host.reasons.append("memory: not enough available for another VM")
+            host.reasons.append(gate.memory_reason())
         if gate.power_gate and gate.ac_power is False:
             host.reasons.append("AC: on battery")
         if gate.power_gate and gate.idle_seconds is not None and gate.idle_seconds < gate.idle_min_seconds:

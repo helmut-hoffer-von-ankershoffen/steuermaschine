@@ -52,7 +52,8 @@ RUNNERS = Group("runners", H(
     "Core run is active on main, a release branch or tag, or started by hand (Core only: other repositories are not\n"
     "read), while a host still drains after --wait, and while another apply runs. An offline host is skipped and said\n"
     "(named with --host: refused). A failed proof, or a supervisor that does not come back, rolls back this run's switch\n"
-    "only (marker `switched`). Long-running agents other than the supervisor (runners_keepalive_scripts) are named, not\n"
+    "only (marker `switched`). After a switch timeout without proven rollback, state is unknown: rerun the dry run,\n"
+    "then rerun the same --apply --sha only if the plan still matches. Long-running agents other than the supervisor (runners_keepalive_scripts) are named, not\n"
     "restarted."))
 def runners_apply(host: list[str] | None = typer.Option(None, "--host", metavar="NAME", help="Only this runner host of the hosts file; repeat for more. Default: every one."),
                   apply: bool = typer.Option(False, "--apply", help="Install, drain and restart, one host at a time. Without it: the dry run."),

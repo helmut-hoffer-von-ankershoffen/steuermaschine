@@ -143,7 +143,7 @@ class Stage:
                 try:
                     self.found = context.run(stage, w, version, lambda seconds: self.wait_published(version, until, seconds))
                 except BaseException as exc:  # `stage` catches every Exception: this is the rest, said and never lost
-                    self.found = [f"IOS NOT-CLEAN {version}: the TestFlight step died ({type(exc).__name__}: {str(exc)[:200]}); sm release ios {version}"]
+                    self.found = [f"IOS NOT-CLEAN {version}: {ios.fatal_reason(exc)}; sm release ios {version}"]
 
             thread = threading.Thread(target=work, name=f"release-ios-{version}")
             thread.start()

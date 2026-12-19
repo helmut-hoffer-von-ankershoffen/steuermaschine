@@ -884,11 +884,13 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
         raise IosFailed("another release has an uncertain upload; reconcile it before allocating")
     if any(not row["short"] and not row["expired"] for row in builds.values()):
         raise IosFailed("ASC has a build without a marketing version; wait for its identity before allocating")
-    candidates = earlier_candidates(submissions, path, ctx.version, builds)
+    candidates, unlisted = earlier_candidates(submissions, path, ctx.version, builds)
     mine = [r for r in builds_of([dict(row, id=key) for key, row in builds.items()], marketing) if r["id"] not in candidates]
     if mine and all(r["state"] in BAD_STATES for r in mine):
         raise IosFailed(f"every build of {marketing} in App Store Connect failed processing ({', '.join(r['build'] for r in mine)}); a person decides")
     if (mine or supersede) and (len(mine) != 1 or mine[0]["id"] != supersede):
+        if len(mine) == 1 and (previous := unlisted.get(mine[0]["id"])):
+            raise IosFailed(f"existing build has no verified source receipt; rerun sm release ios {previous} to confirm its App Store Connect ID")
         raise IosFailed("existing build has no verified source receipt; explicitly supersede its exact ASC ID and pin the release revision")
     build = str(highest + 1)  # above every ASC and ledger build: a final never reuses its candidates' numbers
     record = {"app": app, "version": ctx.version, "revision": ctx.result.revision, "build": build}
@@ -899,16 +901,17 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
     return build, path, record
 
 
-def earlier_candidates(submissions: dict[Path, dict[str, Any]], path: Path, version: str, builds: dict[str, Any]) -> set[str]:
+def earlier_candidates(submissions: dict[Path, dict[str, Any]], path: Path, version: str, builds: dict[str, Any]) -> tuple[set[str], dict[str, str]]:
     """The ASC build IDs of the certain uploads of earlier release candidates of VERSION's marketing version (0.9.99rc1
     for 0.9.99rc2 or 0.9.99): App Store Connect lists them under the same X.Y.Z, and their own ledger binds them to their
     source, so they are not unbound builds of VERSION. A candidate's ledger counts only when it is as good as one this tool
     would resume: submitted, verified artifact digests, and its recorded asc_id the one ASC row of its build number under
     this X.Y.Z. Anything else under that X.Y.Z (a later candidate, a final before a candidate, an uncertain, unlisted,
     forged or contradicted receipt) stays unbound and refuses allocation; a candidate uploaded but never listed is run once
-    more so that it is confirmed."""
+    more so that it is confirmed. The second mapping is advice only: no missing ID exempts a build."""
     marketing, mine = marketing_of(version), vtuple(version)
     found = set()
+    unlisted: dict[str, str] = {}
     for item, known in submissions.items():
         other = str(known.get("version") or "")
         if not (item != path and VERSION.fullmatch(other) and other != marketing_of(other) and marketing_of(other) == marketing
@@ -916,9 +919,12 @@ def earlier_candidates(submissions: dict[Path, dict[str, Any]], path: Path, vers
                 and verified_digests(known.get("artifacts"))):
             continue
         rows = [key for key, row in builds.items() if isinstance(row, dict) and row.get("build") == str(known.get("build"))]
-        if len(rows) == 1 and builds[rows[0]].get("short") == marketing and known.get("asc_id") == rows[0]:
-            found.add(rows[0])
-    return found
+        if len(rows) == 1 and builds[rows[0]].get("short") == marketing:
+            if known.get("asc_id") == rows[0]:
+                found.add(rows[0])
+            elif "asc_id" not in known and sum(str(s.get("build")) == str(known["build"]) for s in submissions.values()) == 1:
+                unlisted[rows[0]] = other
+    return found, unlisted
 
 
 Gate = Callable[[float], "str | None"]
@@ -1003,6 +1009,19 @@ def held_for_publish(ctx: Context, core_repo: Path, gate: Gate, path: Path, reco
     ctx.result.steps.append(f"release v{ctx.version} published at {now[:12]}, the commit of build {build}")
 
 
+def fatal_reason(exc: BaseException) -> str:
+    """Only public termination reasons and numeric exit statuses: a worker's exception text may contain secrets."""
+    cause = "unexpected termination"
+    if isinstance(exc, SystemExit):
+        code = exc.code
+        cause = f"SystemExit: {code}" if type(code) is int and 0 <= code <= 255 else "SystemExit"
+    elif isinstance(exc, KeyboardInterrupt):
+        cause = "KeyboardInterrupt"
+    elif isinstance(exc, GeneratorExit):
+        cause = "GeneratorExit"
+    return f"the TestFlight step died ({cause})"
+
+
 def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds: int = 1800, *, supersede: str = "", expected_revision: str = "",
             gate: Gate | None = None) -> IosResult:
     """The whole step; never raises for a failure: the result (and its receipt) says why. `gate`: the step started at
@@ -1063,6 +1082,10 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         result.reason = str(exc)
     except (OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
         result.reason = f"{type(exc).__name__}: {str(exc)[:200]}"
+    except BaseException as exc:
+        # Finalize this attempt under ios.lock before the worker reports the interruption.
+        result.reason = fatal_reason(exc)
+        raise
     finally:
         beat.__exit__()  # stopped before the final receipt: no beat overwrites it with `running`
         drop_checkout(w, core_repo, checkout)

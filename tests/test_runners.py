@@ -170,10 +170,10 @@ def test_gates_and_availability_of_one_host():
     assert host.gate == view.HostGate(memory="low", power_gate=True, ac_power=False, idle_seconds=900, idle_min_seconds=300, softnet="ok")
     assert view.availability(host, view.RunnersView()).availability == "idle"  # a VM waits for a job: it takes one
     host.vms = [view.HostVm(name="v"), view.HostVm(name="w")]
-    assert "memory: not enough available for another VM" not in view.availability(host, view.RunnersView()).reasons  # both VMs are up
+    assert "memory: supervisor gate closed, measurements unavailable" not in view.availability(host, view.RunnersView()).reasons  # both VMs are up
     host.vms = []
     assert (view.availability(host, view.RunnersView()).availability, host.reasons) == (
-        "gated", ["memory: not enough available for another VM", "AC: on battery"])
+        "gated", ["memory: supervisor gate closed, measurements unavailable", "AC: on battery"])
     host.gate = None
     assert view.availability(host, view.RunnersView()).availability == "online"  # an older host: up, gates unknown
     host.supervisor = "down"
@@ -314,3 +314,16 @@ def test_image_fill_uses_the_matching_version_and_does_not_hide_host_usage():
     result = view.RunnersView(hosts=hosts, host=host, golden_latest=9)
     assert result.render_hosts()[1].strip() == host.usage.line()
     assert "latest v9@02-28 12:00" in "\n".join(result.render_full())
+
+
+@pytest.mark.parametrize(("readings", "reason"), [
+    ("pressure=2 swap_mb=59392 swap_limit_mb=4096", "memory: pressure level 2, swap used 59392 MB (limit 4096 MB)"),
+    ("pressure=1 swap_mb=4096 swap_limit_mb=4096", "memory: pressure level 1, swap used 4096 MB (limit 4096 MB)"),
+    ("pressure=1 swap_mb=0 min_available_mb=8192", "memory: pressure level 1, swap used 0 MB, available memory floor 8192 MB"),
+    ("pressure=4 swap_mb=? swap_limit_mb=", "memory: pressure level 4"),
+    ("pressure=? swap_mb=4321 swap_limit_mb=", "memory: swap used 4321 MB"),
+])
+def test_a_closed_memory_gate_shows_only_measured_pressure_and_swap(readings, reason):
+    host = view.Host(name="builder", supervisor="up")
+    view.gates(host, f"gate memory=low slots=2 {readings}")
+    assert view.availability(host, view.RunnersView()).reasons == [reason]
