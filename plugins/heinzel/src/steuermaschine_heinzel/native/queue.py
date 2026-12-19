@@ -358,7 +358,7 @@ def queue_why(prepare_rc: str = typer.Option("", "--prepare-rc", metavar="VERSIO
     if prepare_rc:
         from .queue_lib import rc_prep
 
-        lines.insert(0, rc_prep.suggest(module, data, prepare_rc))
+        lines.insert(0, rc_prep.suggest(module, data, prepare_rc, runtime().providers.clock.now()))
     return QueueWhy(queued=queued, merge_freeze=frozen, freeze_holder=holder, held=hold.reason if hold else "", blocked=data.get("blocked") or "",
                     stalls=stalls, stalled_with_green_checks=green, red_main=_red_main(data), verdict=verdict, lines=_translate(lines),
                     eta=found, stats=stats)

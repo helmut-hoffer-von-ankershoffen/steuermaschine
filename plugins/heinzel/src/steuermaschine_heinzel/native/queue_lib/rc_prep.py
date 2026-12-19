@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from typing import Any
 
 from steuermaschine.engine import Refuse, Wait
@@ -65,14 +64,14 @@ def available(data: dict[str, Any]) -> bool:
             and auto_arm.armed_on_github(hzlib.CORE) == [])
 
 
-def ready(q: Any, data: dict[str, Any], item: dict[str, Any], tip: str) -> bool:
+def ready(q: Any, data: dict[str, Any], item: dict[str, Any], tip: str, now: float) -> bool:
     if item.get("in_batch") or batch_queue.plain(item, clean=q.findings_digest([])) or branch_update.bound(item):
         return False
     number, head = str(item["pr"]), item["guarded_head"]
     if not re.fullmatch(r"[1-9][0-9]*", number):
         return False
     history = data.get(branch_update.HISTORY, {}).get(item["key"], {})
-    if history.get("failed") == head or sum(time.time() - t < branch_update.STARTS_WINDOW for t in history.get("starts", [])) >= branch_update.MAX_STARTS:
+    if history.get("failed") == head or sum(now - t < branch_update.STARTS_WINDOW for t in history.get("starts", [])) >= branch_update.MAX_STARTS:
         return False
     if not isinstance(batch_queue.member_facts(q, item), dict):
         return False
@@ -81,7 +80,7 @@ def ready(q: Any, data: dict[str, Any], item: dict[str, Any], tip: str) -> bool:
             and pull["mergeable"] is True and pull["auto_merge"] is None and api(f"compare/{tip}...{head}")["status"] == "diverged")
 
 
-def suggest(q: Any, data: dict[str, Any], version: str) -> str:
+def suggest(q: Any, data: dict[str, Any], version: str, now: float) -> str:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*", version):
         return "RC preparation needs a version like 1.2.3rc4."
     try:
@@ -91,7 +90,7 @@ def suggest(q: Any, data: dict[str, Any], version: str) -> str:
         if not tip or not pending(q, tip):
             return "RC preparation needs pending original main CI on the exact RC tag."
         for item in data["items"]:
-            if not ready(q, data, item, tip):
+            if not ready(q, data, item, tip, now):
                 continue
             if q.load() != data or not available(data) or not pending(q, tip) or tagged_tip(version) != tip:
                 return "RC preparation evidence changed. Check again."

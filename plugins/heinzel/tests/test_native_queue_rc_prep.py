@@ -39,9 +39,9 @@ def case(monkeypatch, tmp_path):
     return SimpleNamespace(data=data, facts=facts, pull=pull, runs=runs, path=path, tag=tag, receipt=receipt)
 
 
-def plan(case):
+def plan(case, now=50000):
     before = deepcopy(case.data)
-    text = prep.suggest(q, case.data, VERSION)
+    text = prep.suggest(q, case.data, VERSION, now)
     assert case.data == before
     return text
 
@@ -97,3 +97,12 @@ def test_rejection_or_mismatched_macos_target_waits(case):
     case.runs.pop()
     case.path.write_text(json.dumps(dict(case.receipt, release_status="REJECTING")))
     assert "sm pr update" not in plan(case)
+
+
+def test_update_budget_uses_provider_time_even_when_machine_clock_is_ahead(case):
+    start = 50000
+    case.data[prep.branch_update.HISTORY] = {"11": {"starts": [start] * prep.branch_update.MAX_STARTS}}
+    end = start + prep.branch_update.STARTS_WINDOW
+    assert "sm pr update" not in plan(case, start - 1)
+    assert "sm pr update" not in plan(case, end - 1)
+    assert "sm pr update 11" in plan(case, end)

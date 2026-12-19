@@ -80,22 +80,23 @@ def beads_agents_list() -> table.AgentRows:
     "Report one worker's current state and activity on this machine.",
     "Use at start, on changes and at least once every ten minutes while working. Send the complete report each time.",
     "replaces this agent's report in the local project journal. Keeps at most 64 agents. No routing table or tracker edits.",
-    "sm work agents report --agent builder --state running --activity 'Checking the queue'",
+    "sm work agents report --agent /root/builder --state running --activity queue",
     "sm work agents list",
-    "Use short public labels only. No credentials, paths, URLs or logs. Supply a role or activity. Reports expire after ten minutes."))
+    "Use only the listed public labels. Supply a role or activity. Reports expire after ten minutes."))
 def beads_agents_report(
-    agent: str = typer.Option(..., "--agent", help="Worker ID or /root agent name."),
+    agent: str = typer.Option(..., "--agent", help="/root or /root/LABEL using a listed role or activity, optionally suffixed -1 to -99."),
     state: str = typer.Option(..., "--state", help="running, waiting, blocked, done or failed."),
-    parent: str = typer.Option("", "--parent", help="Parent worker ID."),
-    role: str = typer.Option("", "--role", help="Short role label."),
-    activity: str = typer.Option("", "--activity", help="Short activity label."),
-    bead: str = typer.Option("", "--bead", help="Bead ID."),
-    branch: str = typer.Option("", "--branch", help="Git branch."),
-    repo: str = typer.Option("", "--repo", help="Repository in owner/name form."),
+    parent: str = typer.Option("", "--parent", help="Parent alias in the same format."),
+    role: str = typer.Option("", "--role", help="Role: " + ", ".join(reports.ROLES) + "."),
+    activity: str = typer.Option("", "--activity", help="Activity: " + ", ".join(reports.ACTIVITIES) + "."),
+    branch: str = typer.Option("", "--branch", help="main or release/vX.Y.Z with optional rcN suffix."),
+    repo: str = typer.Option("", "--repo", help="Public repository alias: core, plugins or sm. Required for --pr."),
     pr: int | None = typer.Option(None, "--pr", help="Pull request number."),
 ) -> reports.Worker:
+    if repo and repo not in reports.REPOS:
+        raise Refuse("unknown public repository", "sm work agents report --help", code=USAGE)
     try:
         return reports.record(statedir.root() / reports.FILE, runtime().providers.clock.now, agent=agent, state=state, parent=parent,
-                              role=role, activity=activity, bead=bead, branch=branch, repo=repo, pr=pr)
+                              role=role, activity=activity, branch=branch, repo=reports.REPOS.get(repo, ""), pr=pr)
     except (OSError, ValueError, RecursionError):
         raise Refuse("invalid worker report or unreadable local journal", "sm work agents report --help", code=USAGE) from None

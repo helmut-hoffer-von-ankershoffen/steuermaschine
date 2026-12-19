@@ -15,21 +15,22 @@ from pydantic import model_validator
 from steuermaschine import journal
 from steuermaschine.models import Model
 
+from ..queue_lib import hzlib
+
 TTL = 600
 LIMIT = 64
 MAX_BYTES = 128 * 1024
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
-FILE = "agent-reports.json"
+# Do not read or migrate the old free-text journal into the registry-safe report.
+FILE = "agent-reports-v2.json"
 STATES = {"running", "waiting", "blocked", "done", "failed"}
-SECRET = re.compile(r"(?i)gh[pousr]_|github_pat_|sk-|xox[baprs]-|bearer|password|token\b|secret\b|api[ _-]?key|private[ _-]?key|AKIA|[a-z0-9]{40,}")
-AGENT = r"(?:/root(?:/[a-zA-Z0-9_-]+)*|[a-zA-Z0-9][a-zA-Z0-9_-]{0,47})"
-LABEL = r"[\w #.,:()+-]+"
-PATTERNS = {
-    "agent": AGENT, "parent": AGENT, "role": LABEL, "activity": LABEL,
-    "bead": r"(?:[a-z][a-z0-9]{0,20}-)?[a-z0-9]{3,8}",
-    "branch": r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_.-]+)*",
-    "repo": r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+",
-}
+REPOS = {"core": hzlib.CORE, "plugins": hzlib.PLUGINS, "sm": hzlib.SM}
+ROLES = ("coordinator", "builder", "reviewer", "tester", "worker")
+ACTIVITIES = ("accessibility", "build", "ci", "design", "docs", "edge", "implementation", "investigation", "monitoring",
+              "plugins", "quality", "queue", "release", "review", "stable", "testing", "throughput", "updater")
+# A public role or work area plus an optional numeric slot, never a personal ID.
+AGENT = re.compile(r"/root(?:/(?:" + "|".join((*ROLES, *ACTIVITIES)) + r")(?:-[1-9][0-9]?)?)?")
+BRANCH = re.compile(r"main|release/v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:rc[1-9][0-9]{0,5})?")
 
 
 class Worker(Model):
@@ -41,7 +42,6 @@ class Worker(Model):
     parent: str = ""
     role: str = ""
     activity: str = ""
-    bead: str = ""
     branch: str = ""
     repo: str = ""
     pr: int | None = None
@@ -52,10 +52,14 @@ class Worker(Model):
             raise ValueError("invalid worker identity, state or description")
         if self.pr is not None and not 1 <= self.pr <= 999999999:
             raise ValueError("invalid pull request number")
-        for field, pattern in PATTERNS.items():
-            value = getattr(self, field)
-            if value and (len(value) > 110 or value.strip() != value or ".." in value or SECRET.search(value) or not re.fullmatch(pattern, value)):
-                raise ValueError(f"invalid {field}")
+        if not AGENT.fullmatch(self.agent) or (self.parent and not AGENT.fullmatch(self.parent)):
+            raise ValueError("use a scoped worker alias")
+        if (self.role and self.role not in ROLES) or (self.activity and self.activity not in ACTIVITIES):
+            raise ValueError("use a public role or activity")
+        if (self.repo and self.repo not in REPOS.values()) or (self.branch and not BRANCH.fullmatch(self.branch)):
+            raise ValueError("unknown public repository or release branch")
+        if self.pr is not None and not self.repo:
+            raise ValueError("a pull request needs a public repository")
         datetime.strptime(self.seen, STAMP)
         return self
 

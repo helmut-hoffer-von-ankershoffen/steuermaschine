@@ -29,12 +29,12 @@ def test_reports_expire_without_hiding_routes(local):
     before = table.read_text()
     legacy = {"file": str(table), "rows": [before.strip()]}
     assert json.loads(invoke(rt, LIST).stdout) == legacy
-    report = invoke(rt, [*REPORT, "--parent", "/root", "--activity", "Testing queue", "--bead", "abc", "--branch", "fix/updater",
-                         "--repo", "org/core", "--pr", "42"])
+    report = invoke(rt, [*REPORT, "--parent", "/root", "--activity", "queue", "--branch", "release/v1.2.3rc4",
+                         "--repo", "core", "--pr", "42"])
     assert report.exit_code == 0, report.stdout
     row = json.loads(report.stdout)
-    assert row == dict(agent="/root/worker", parent="/root", state="running", role="builder", activity="Testing queue", bead="abc",
-                       branch="fix/updater", repo="org/core", pr=42, seen="2027-01-15T08:00:00Z")
+    assert row == dict(agent="/root/worker", parent="/root", state="running", role="builder", activity="queue",
+                       branch="release/v1.2.3rc4", repo=reports.REPOS["core"], pr=42, seen="2027-01-15T08:00:00Z")
     rt.providers.clock.sleep(reports.TTL - 1)
     assert json.loads(invoke(rt, LIST).stdout) == {**legacy, "agents": [row]}
     rt.providers.clock.sleep(1)
@@ -47,7 +47,7 @@ def test_terminal_report_replaces_old_worker_without_a_tracker(local):
     table.unlink()
     assert invoke(rt, LIST).exit_code == 2
     assert invoke(rt, REPORT).exit_code == 0
-    assert invoke(rt, [*REPORT[:8], "done", "--activity", "Tests passed"]).exit_code == 0
+    assert invoke(rt, [*REPORT[:8], "done", "--activity", "testing"]).exit_code == 0
     active = json.loads(invoke(rt, LIST).stdout)
     assert not active["rows"] and [r["state"] for r in active["agents"]] == ["done"]
     assert not table.exists()
@@ -56,7 +56,8 @@ def test_terminal_report_replaces_old_worker_without_a_tracker(local):
 @pytest.mark.parametrize(("flag", "value"), [
     ("--activity", "first\nsecond"), ("--role", "x" * 111), ("--activity", "/private/data"), ("--branch", "../other"),
     ("--agent", "/home/user"), ("--parent", "/root/worker"), ("--repo", "/Users/person/project"), ("--pr", "0"),
-    ("--bead", "bad id"), ("--state", "unknown"), ("--role", "secret"), ("--activity", "Bearer hidden"),
+    ("--agent", "/root/othername"), ("--parent", "/root/othername"), ("--activity", "Unlisted task"), ("--role", "Unlisted person"),
+    ("--repo", "org/private"), ("--branch", "fix/product"), ("--pr", "22"), ("--state", "unknown"), ("--role", "secret"), ("--activity", "Bearer hidden"),
     ("--activity", "password: abc"), ("--activity", "ghp_fakevalue"), ("--activity", "sk-fakevalue"),
 ])
 def test_bad_input_is_never_echoed_or_recorded(local, flag, value):
@@ -77,16 +78,16 @@ def test_bounded_concurrent_updates_and_clock_skew(tmp_path, monkeypatch):
     path = tmp_path / reports.FILE
 
     def write(n):
-        reports.record(path, lambda: NOW, agent=f"agent{n}", state="running", role="tester")
+        reports.record(path, lambda: NOW, agent=f"/root/worker-{n + 1}", state="running", role="tester")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(write, range(6)))
-    assert {r.agent for r in reports.recent(path, NOW)} == {f"agent{n}" for n in range(6)}
+    assert {r.agent for r in reports.recent(path, NOW)} == {f"/root/worker-{n + 1}" for n in range(6)}
     assert not reports.recent(path, NOW - 1)
     monkeypatch.setattr(reports, "LIMIT", 6)
     write(7)
-    assert len(reports.recent(path, NOW)) == 6 and reports.recent(path, NOW)[0].agent == "agent7"
-    reports.record(path, lambda: NOW + reports.TTL, agent="new", state="waiting", role="tester")
+    assert len(reports.recent(path, NOW)) == 6 and reports.recent(path, NOW)[0].agent == "/root/worker-8"
+    reports.record(path, lambda: NOW + reports.TTL, agent="/root", state="waiting", role="tester")
     assert len(json.loads(path.read_text())) == 1
 
 
@@ -107,3 +108,29 @@ def test_reports_without_a_tracker_config(tmp_path, monkeypatch):
     assert invoke(rt, REPORT).exit_code == 0
     data = json.loads(invoke(rt, LIST).stdout)
     assert data["agents"][0]["agent"] == "/root/worker" and data["rows"] == [] and data["file"] == ""
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("role", "Unlisted person"), ("activity", "Unlisted task"), ("repo", "org/private"), ("branch", "feat/product"),
+    ("agent", "/root/othername"), ("parent", "/root/othername"), ("bead", "abc"),
+])
+def test_unapproved_values_in_journal_block_display_and_rewrite(local, field, value):
+    rt, _ = local
+    assert invoke(rt, REPORT).exit_code == 0
+    path = rt.project.home / reports.FILE
+    rows = json.loads(path.read_text())
+    rows[0][field] = value
+    bad = json.dumps(rows)
+    path.write_text(bad)
+    assert "agents" not in json.loads(invoke(rt, LIST).stdout)
+    assert invoke(rt, REPORT).exit_code == 2 and path.read_text() == bad
+
+
+def test_free_text_legacy_reports_are_never_imported(local):
+    rt, _ = local
+    old = rt.project.home / "agent-reports.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text('[{"activity":"Unlisted task"}]')
+    assert invoke(rt, REPORT).exit_code == 0
+    assert "Unlisted task" not in invoke(rt, LIST).stdout
+    assert "Unlisted task" in old.read_text()
