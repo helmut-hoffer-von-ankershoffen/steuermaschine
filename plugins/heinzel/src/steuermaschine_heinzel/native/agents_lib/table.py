@@ -14,12 +14,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from steuermaschine import journal
 from steuermaschine.models import Model
 
 from ..coord_lib.base import optional_path, tracker_dir
+from .reports import Worker
 
 
 class AgentsSettings(BaseModel):
@@ -45,8 +46,17 @@ class AgentRows(Model):
     rows: list[str]
     file: str
 
+    agents: list[Worker] = Field(default_factory=list, description="Latest local worker reports seen in the last ten minutes. Omitted when empty.")
+
+    @model_serializer(mode="wrap")
+    def wire(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = dict(handler(self))
+        if not self.agents:
+            data.pop("agents", None)
+        return data
+
     def render(self) -> list[str]:
-        return self.rows
+        return [*self.rows, *(worker.render()[0] for worker in self.agents)]
 
 
 class TableProblem(ValueError):
