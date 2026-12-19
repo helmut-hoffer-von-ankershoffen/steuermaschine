@@ -2972,7 +2972,7 @@ def archive_dropped(version: str, stamp: str) -> Path:
 
 
 def drop_candidate(version: str, reason: str, close_pr: bool, *, adopt_pr: int | None = None, adopt_head: str | None = None,
-                   bind_owned_candidate: str | None = None) -> int:
+                   bind_owned_candidate: str | None = None, clean_local: bool = False) -> int:
     """Drop a provably unpublished candidate: release only its own hold and archive its receipt."""
     reason = (reason or "").strip()
     if not EXACT_VERSION.fullmatch(version or "") or len(reason) < 10:
@@ -3000,7 +3000,7 @@ def drop_candidate(version: str, reason: str, close_pr: bool, *, adopt_pr: int |
             reviewed_identity = bind_unpinned_drop(version, data, bind_owned_candidate, hold_pin, reviewed_identity)
             data = state()
             opened = reviewed_identity[0]
-        evidence = prove_drop(version, data, opened, expected, reviewed, reviewed_identity, close_pr)
+        evidence, proven_head = prove_drop(version, data, opened, expected, reviewed, reviewed_identity, close_pr)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         record = {"version": version, "token": data.get("freeze_token"), "reason": reason, "at": now_iso(),
                   "hold": "owned" if exists else "paused" if owned else "none", "evidence": evidence}
@@ -3008,7 +3008,8 @@ def drop_candidate(version: str, reason: str, close_pr: bool, *, adopt_pr: int |
     finally:
         if hold_pin is not None:
             os.close(hold_pin[0])
-    return report_dropped(version, stamp, record, reviewed)
+    # Withdraw and recut have their own checkout transitions. Only standalone drop owns this cleanup.
+    return report_dropped(version, stamp, record, reviewed, proven_head if clean_local else None)
 
 
 def candidate_first_attempt_failed(head: str) -> int:
@@ -3387,9 +3388,9 @@ def delete_drop_ref(repository: str, ref: str, sha: str) -> None:
 
 
 def prove_drop(version: str, data: dict, opened: int | None, expected: tuple[int, str] | None,
-               reviewed: bool, reviewed_identity: tuple[int, str] | None, close_pr: bool) -> dict:
+               reviewed: bool, reviewed_identity: tuple[int, str] | None, close_pr: bool) -> tuple[dict, str | None]:
     recorded_pin = (opened, data["release_pr_opened"]["head"]) if opened is not None else None
-    pinned = drop_attempt_pin(data, expected or reviewed_identity or (recorded_pin if close_pr else None))
+    pinned = drop_attempt_pin(data, expected or reviewed_identity or recorded_pin)
     discover = close_pr and not reviewed and pinned is None
     if pinned is not None:
         identity = drop_identity(version, pinned, recorded=bool(data))
@@ -3410,12 +3411,13 @@ def prove_drop(version: str, data: dict, opened: int | None, expected: tuple[int
                    f"unmerged PR of release/v{version}; nothing was dropped")
     if unmet and not close_pr:
         raise Stop(f"drop refused: {unmet}; close the PR and delete the branch, or pass --close-pr")
-    identity, closed_now, branch_deleted = close_drop_candidate(version, identity, pinned or identity.get("pin")) if unmet else (identity, [], False)
+    pinned = pinned or identity.get("pin")
+    identity, closed_now, branch_deleted = close_drop_candidate(version, identity, pinned) if unmet else (identity, [], False)
     evidence = {"tag": False, "github_release": False, "pypi": 404, "merged_pr": False, "closed_prs": identity["closed"],
                 "closed_by_drop": closed_now, "branch": False, "branch_deleted_by_drop": branch_deleted}
     if opened is not None:
         evidence["recorded_pr"] = opened
-    return evidence
+    return evidence, pinned[1] if pinned else None
 
 
 def drop_attempt_pin(data: dict, expected: tuple[int, str] | None) -> tuple[int, str] | None:
@@ -3431,15 +3433,19 @@ def drop_attempt_pin(data: dict, expected: tuple[int, str] | None) -> tuple[int,
     return pinned
 
 
-def report_dropped(version: str, stamp: str, record: dict, reviewed: bool) -> int:
+def report_dropped(version: str, stamp: str, record: dict, reviewed: bool, head: str | None) -> int:
     target = archive_dropped(version, stamp)
     hold = {"owned": "its owned hold was removed", "paused": "its owned hold was already removed by --pause",
             "none": "it owned no hold"}.get(record.get("hold"), "its owned hold is removed")
     resume = f"sm release resume {version}"
     if reviewed:
         resume += " --snapshot-acceptance --reviewed-queue"
+    detail = remove_local_release_branch(version, head) if head else ""
+    next_step = "Inspect the retained branch before cutting again." if "was kept" in detail else f"A fresh `{resume}` starts clean."
     hzlib.say(f"DROPPED {version}: {hold}; receipt archived at {target}. No workflow run was cancelled. "
-              f"A fresh `{resume}` starts clean.")
+              f"{next_step}")
+    if detail:
+        hzlib.say("  " + detail)
     if hzlib.merge_frozen():
         hzlib.say("note: other merge holds remain (incident sentinel or another release's hold); they were not touched")
     return 0
@@ -4523,13 +4529,10 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                     route_to_tail(args.absorb)
             current = state()  # reject corruption before any network request or publication action
             if args.drop_candidate:
-                if args.bind_owned_candidate is not None:
-                    if args.adopt_pr is not None or args.adopt_head is not None:
-                        raise Stop("drop refused: --bind-owned-candidate cannot be combined with adoption options")
-                    return drop_candidate(args.version, args.reason, args.close_pr, bind_owned_candidate=args.bind_owned_candidate)
-                if args.adopt_pr is None and args.adopt_head is None:
-                    return drop_candidate(args.version, args.reason, args.close_pr)
-                return drop_candidate(args.version, args.reason, args.close_pr, adopt_pr=args.adopt_pr, adopt_head=args.adopt_head)
+                if args.bind_owned_candidate is not None and (args.adopt_pr is not None or args.adopt_head is not None):
+                    raise Stop("drop refused: --bind-owned-candidate cannot be combined with adoption options")
+                return drop_candidate(args.version, args.reason, args.close_pr, adopt_pr=args.adopt_pr, adopt_head=args.adopt_head,
+                                      bind_owned_candidate=args.bind_owned_candidate, clean_local=True)
             if args.withdraw:  # before the unfinished-drop refusal: a withdrawal that stopped in its drop continues here
                 return withdraw_release(args.version, args.reason)
             if any(current.get(field) is not None for field in ("drop", "drop_attempt", "drop_adoption")):
