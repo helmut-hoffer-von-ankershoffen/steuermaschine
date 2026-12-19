@@ -891,3 +891,63 @@ def test_an_exclusive_run_waits_for_a_long_run(tmp_path):
         fcntl.flock(running, fcntl.LOCK_EX)
         out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6))
     assert out.exit_code == 75 and "waits for the machine to be idle (1 heavy run(s) still going)" in out.reason
+
+
+def test_successful_exclusive_preparation_yields_to_the_next_exclusive_step(tmp_path):
+    options = {"fast_slots": 2, "handoff_commands": ("prepare",)}
+    first, _ = lock(tmp_path, **options)
+    other, _ = lock(tmp_path, **options)
+    assert first.run(Request(argv=["prepare"], exclusive=True)).status == "ran"
+    assert not other.exclusive_held() and other.busy_slots() == 0
+    assert "next exclusive step" in other.exclusive_claim()
+    for argv, full in ((["git", "push"], False), (["bin/check"], False), (["pytest"], True)):
+        held = other.run(Request(argv=argv, full=full, max_wait_seconds=2))
+        assert held.exit_code == 75 and "next exclusive step" in held.reason
+    assert not other.commands.ran
+    assert other.run(Request(argv=["urgent"], priority=2)).status == "ran"
+    assert other.run(Request(argv=["docs"], light=True)).status == "ran"
+    assert other.exclusive_claim()
+    assert first.run(Request(argv=["publish"], exclusive=True, max_wait_seconds=2)).waited_seconds == 0
+    assert not other.exclusive_claim()
+    assert other.run(Request(argv=["git", "push"], max_wait_seconds=2)).status == "ran"
+
+
+def test_an_abandoned_handoff_expires_and_cannot_override_a_load_bar(tmp_path):
+    options = {"fast_slots": 1, "handoff_commands": ("prepare",)}
+    first, _ = lock(tmp_path, **options)
+    assert first.run(Request(argv=["prepare"], exclusive=True)).status == "ran"
+    hot, _ = lock(tmp_path, load=50, **options)
+    assert hot.run(Request(argv=["publish"], exclusive=True, max_wait_seconds=2)).exit_code == 75
+    assert hot.exclusive_claim()
+    normal = first.run(Request(argv=["git", "push"], max_wait_seconds=20))
+    assert normal.status == "ran" and 15 <= normal.waited_seconds <= 17
+    assert not first.exclusive_claim()
+    for stamp in ("bad", str(first.clock.now() + 1)):
+        first.p.exclusive.write_text(stamp)
+        assert not first.exclusive_claim()
+
+
+def test_only_the_named_successful_exclusive_step_reserves_a_handoff(tmp_path):
+    for argv, code, exclusive in ((["prepare"], 1, True), (["prepare"], 0, False), (["prepare", "other"], 0, True)):
+        rl, _ = lock(tmp_path, commands=Commands(code), handoff_commands=("prepare",))
+        assert rl.run(Request(argv=argv, exclusive=exclusive)).exit_code == code
+        assert not rl.exclusive_claim()
+
+
+def test_a_handoff_between_the_first_probe_and_the_slot_still_holds_a_normal_push(tmp_path, monkeypatch):
+    from steuermaschine import runlock
+
+    rl, _ = lock(tmp_path, fast_slots=1, handoff_commands=("prepare",))
+    take = runlock._try_lock
+    calls = []
+
+    def interrupted(path):
+        if path == rl.p.fast_slot_file(0) and not calls:
+            calls.append(path)
+            other, _ = lock(tmp_path, fast_slots=1, handoff_commands=("prepare",))
+            assert other.run(Request(argv=["prepare"], exclusive=True)).status == "ran"
+        return take(path)
+
+    monkeypatch.setattr(runlock, "_try_lock", interrupted)
+    assert rl.run(Request(argv=["git", "push"], max_wait_seconds=3)).exit_code == 75
+    assert calls and not rl.commands.ran and rl.busy_slots() == 0
