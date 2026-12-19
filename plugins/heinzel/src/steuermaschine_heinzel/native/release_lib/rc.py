@@ -363,8 +363,8 @@ class RcView(Model):
                 out.append(f"     TestFlight accepted the upload  {self.newest.upload_accepted[:16]}" + ("" if up is None else f"  ({up:.1f} min after the start)"))
             out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}; "
                        f"{self.published_7d} RCs published in 7 days")
-            if self.published_1h is not None:
-                out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
+        if self.published_1h is not None:
+            out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
         out += [f"     {c.line()}" for c in self.checks]
         out += [f"     Mac {m.host}: {m.version or '?'}{' live' if m.live else ''}, channel {m.channel} ({m.source})" for m in self.macs]
         return out + [f"UNKNOWN  {u}" for u in self.unknown]
@@ -411,6 +411,21 @@ def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Call
     out.append(Stage(name="TestFlight build in internal group", done=bool(at), at=at,
                      detail=name if at else f"{name}, not yet in the internal group" if name else "no iOS receipt says TestFlight has it"))
     return out
+
+
+def request_history(w: Any, store: Any, tags: list[str], unknown: list[str]) -> list[dict[str, Any]]:
+    """An unreadable request log affects G1 only. Preserve the release list and unrelated metrics."""
+    try:
+        data = store.load(REQUEST_KIND, REQUEST_KEY) or {}
+        requests = list(data.get("requests") or [])
+        pending = data.get("pending")
+        if pending and pending.get("version") in {tag.removeprefix("v") for tag in tags}:
+            # The RC view only computes G1 after reading the published tag.
+            requests.append(pending)
+        return requests + driver_requests(w, tags)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        unknown.append(f"release candidates: request history unreadable ({type(error).__name__})")
+        return []
 
 
 def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:

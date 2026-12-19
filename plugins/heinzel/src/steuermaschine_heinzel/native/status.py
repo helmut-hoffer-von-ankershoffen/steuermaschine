@@ -285,8 +285,8 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
         return ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {})
 
     tags = [(r.tag, r.published_at) for r in releases if r.repo.lower() == core[0].lower()]
-    requests = list((runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
-    requests.extend(rc.driver_requests(w, [tag for tag, _ in tags if rc.is_rc(tag)][:metrics.LAST_RELEASES]))
+    candidates = [tag for tag, _ in tags if rc.is_rc(tag)][:metrics.LAST_RELEASES]
+    requests = rc.request_history(w, runtime().providers.store, candidates, problems)
     rc_view = collect_rc(w, core[0], tags, now, testflight, problems, requests)
     samples = Path(w.state_dir) / "status-metrics-samples.json"
     store = goals.load(samples)

@@ -440,3 +440,83 @@ def test_g1_clock_agrees_even_when_creation_was_late_and_recent_samples_were_gre
     assert g1.latest == got.metrics[-1].value == view.newest.minutes == (seconds / 60 if seconds else None)
     assert g1.met == got.metrics[-1].met == view.newest.met == (False if seconds else None)
     assert g1.samples[0].complete == bool(seconds)
+
+
+def test_an_unwritable_intent_never_dispatches(rt, gh, monkeypatch):
+    ready(gh)
+    store = rt.providers.store
+    save = store.save
+
+    def fail(kind, key, data):
+        if kind == rc.REQUEST_KIND:
+            raise OSError("disk full")
+        save(kind, key, data)
+
+    monkeypatch.setattr(store, "save", fail)
+    out, _ = plan(rt)
+    assert out.exit_code != 0 and "cannot save the RC request" in out.stdout + out.stderr
+    assert not any(c[1:3] == ["workflow", "run"] for c in gh.calls)
+
+
+def test_failed_dispatch_confirmation_keeps_the_request_and_refuses_a_second_cut(rt, gh, monkeypatch):
+    ready(gh)
+    store = rt.providers.store
+    save = store.save
+
+    def fail_confirmation(kind, key, data):
+        if kind == rc.REQUEST_KIND and "pending" not in data:
+            raise OSError("disk full")
+        save(kind, key, data)
+
+    monkeypatch.setattr(store, "save", fail_confirmation)
+    out, found = plan(rt)
+    assert out.exit_code == 0 and found.dispatched and "Do not retry" in out.stdout
+    pending = store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)["pending"]
+    assert pending["version"] == found.version and pending["commit"] == SHA
+    assert rc.request_history(None, store, [f"v{found.version}"], []) == [pending]
+    assert rc.request_history(None, store, ["v0.9.98rc9"], []) == []
+    monkeypatch.setattr(store, "save", save)
+    out, _ = plan(rt)
+    assert out.exit_code != 0 and "unconfirmed" in out.stdout + out.stderr
+    assert sum(c[1:3] == ["workflow", "run"] for c in gh.calls) == 1
+    gh.on("git/matching-refs/tags/v", f"refs/tags/v0.9.97\nrefs/tags/v{found.version}\n")
+    out, next_plan = plan(rt)
+    assert out.exit_code == 0 and next_plan.dispatched and next_plan.version != found.version
+    assert store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)["requests"][1] == pending
+
+
+def test_a_dispatch_with_an_ambiguous_network_error_is_not_replayed(rt, gh):
+    ready(gh)
+    gh.on("workflow run candidate.yml", 502)
+    assert plan(rt)[0].exit_code != 0
+    assert plan(rt)[0].exit_code != 0
+    assert sum(c[1:3] == ["workflow", "run"] for c in gh.calls) == 1
+
+
+def test_an_unreadable_driver_journal_only_degrades_the_request_clock(tmp_path, monkeypatch):
+    def unreadable(w, tags):
+        raise PermissionError("unreadable")
+
+    monkeypatch.setattr(rc, "driver_requests", unreadable)
+    fake = metrics_world()
+    not_ready(fake)
+    out = run_metrics(tmp_path, fake, "--format", "json")
+    assert out.exit_code == 0
+    data = json.loads(out.stdout)
+    assert any("release candidates: request history unreadable" in s for s in data["unknown"])
+    assert data["metrics"][0]["value"] and data["rc"] is not None
+
+
+def test_a_fresh_old_metrics_cache_cannot_hide_hourly_rc_counts(tmp_path):
+    fake = metrics_world()
+    not_ready(fake)
+    assert run_metrics(tmp_path, fake).exit_code == 0
+    path = next(tmp_path.rglob("status-metrics.json"))
+    old = json.loads(path.read_text())
+    old.pop("driver_clock")
+    old["metrics"]["rc"].pop("published_1h", None)
+    path.write_text(json.dumps(old))
+    fake.on(f"repos/{REPO}/releases?per_page=100", [{"tag_name": "v0.9.98rc1", "published_at": iso(60)}])
+    fake.on("releases/tags/v0.9.98rc1", 502)
+    out = run_metrics(tmp_path, fake)
+    assert out.exit_code == 0 and "GitHub RCs published in the last hour: 1 (target 4)" in out.stdout

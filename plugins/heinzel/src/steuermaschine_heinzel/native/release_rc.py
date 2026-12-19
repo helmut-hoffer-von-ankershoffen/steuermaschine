@@ -17,19 +17,49 @@ import typer
 
 from steuermaschine import WAITING
 from steuermaschine.engine import Refuse
+from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.native import native, runtime
+from steuermaschine.protocols import Busy
 
 from .release_ci import client
 from .release_lib import rc
 from .release_lib.binding import core_repo
 
 
-def record_request(commit: str, at: float, version: str) -> None:
+def dispatch(gh: Gh, repo: str, args: list[str], plan: rc.RcPlan, at: float, tags: list[str]) -> None:
+    """Persist intent before the one non-idempotent call. Never repeat an uncertain dispatch."""
     store = runtime().providers.store
-    kept = list((store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
+    check = f"gh run list -R {repo} --workflow {rc.CUT_WORKFLOW} --event workflow_dispatch"
     stamp = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"requests": [{"at": stamp, "commit": commit, "version": version}, *kept][: rc.REQUESTS_KEPT]})
+    request = {"at": stamp, "commit": plan.commit, "version": plan.version}
+    try:
+        with store.lock(rc.REQUEST_KIND):
+            before = store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)
+            kept = list((before or {}).get("requests") or [])
+            pending = (before or {}).get("pending")
+            if pending:
+                if f"v{pending['version']}" not in tags:
+                    raise Refuse(f"previous RC dispatch at {pending['at']} is unconfirmed; inspect it before retrying", check)
+                kept.insert(0, pending)  # its tag appeared since the interrupted dispatch
+            store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"pending": request, "requests": kept})
+            done = gh.run(args, retry=False)
+            if done.rc:
+                if done.rc == 127 or any(f"(HTTP {code})" in done.err for code in (400, 401, 403, 404, 422)):
+                    if before is None:
+                        store.delete(rc.REQUEST_KIND, rc.REQUEST_KEY)
+                    else:
+                        store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, before)
+                raise Refuse(f"dispatching {rc.CUT_WORKFLOW} failed: {gh.why(done)}", check, code=1)
+            plan.dispatched = True
+            try:
+                store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"requests": [request, *kept][: rc.REQUESTS_KEPT]})
+            except OSError:
+                plan.lines.append(f"Dispatch succeeded but its receipt remains pending. Do not retry. Check with {check}.")
+    except Busy as error:
+        raise Refuse("another RC dispatch is in progress", check) from error
+    except OSError as error:
+        raise Refuse("cannot save the RC request, check its state before retrying", check) from error
 
 
 @native("release rc", writes=True, help=H(
@@ -70,11 +100,7 @@ def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A comm
         if not rc.takes_commit(workflow):
             raise Refuse(f"Core's {rc.CUT_WORKFLOW} takes no input `commit`; it cuts from main's newest tested base", "sm release rc", code=2)
         args += ["-f", f"commit={sha}"]
-    done = gh.run(args)
-    if done.rc:
-        raise Refuse(f"dispatching {rc.CUT_WORKFLOW} failed: {gh.why(done)}", "sm release rc", code=1)
-    record_request(sha, requested, plan.version)
-    plan.dispatched = True
+    dispatch(gh, repo, args, plan, requested, found)
     plan.run_url = f"https://github.com/{repo}/actions/workflows/{rc.CUT_WORKFLOW}"
     plan.lines.append(f"DISPATCHED {rc.CUT_WORKFLOW} on main ({plan.run_url}); watch the stages: sm status --metrics")
     return plan
