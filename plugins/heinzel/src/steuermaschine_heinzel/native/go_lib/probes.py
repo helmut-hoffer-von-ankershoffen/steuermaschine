@@ -135,9 +135,8 @@ def probe_prs(w: World) -> list[Any]:
 
 
 def probe_releases(w: World) -> dict[str, Any]:
-    rows = w.gh_json(["release", "list", "-R", w.repo, "-L", "5", "--json", "tagName,isLatest,publishedAt"]) or []
-    latest = next((r for r in rows if r.get("isLatest")), rows[0] if rows else {})
-    return {"latest": str(latest.get("tagName", "")).removeprefix("v"), "published": latest.get("publishedAt", "")}
+    latest = w.gh_json(["api", f"repos/{w.repo}/releases/latest"]) or {}
+    return {"latest": str(latest.get("tag_name", "")).removeprefix("v"), "published": latest.get("published_at", "")}
 
 
 def probe_builders(w: World) -> dict[str, Any]:

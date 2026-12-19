@@ -106,13 +106,12 @@ def test_git_probes(tmp_path):
 
 
 def test_gh_probes(tmp_path):
-    rows = [{"tagName": "v1.0.0", "isLatest": False, "publishedAt": "t0"}, {"tagName": "v0.9.0", "isLatest": True, "publishedAt": "t1"}]
+    rows = [{"tagName": f"v0.9.1rc{n}", "isLatest": False} for n in range(10, 5, -1)]
     w = world(tmp_path, gh={"release list": rows, "run list": [1], "pr list": [2],
+                            "api repos/o/r/releases/latest": {"tag_name": "v0.9.0", "published_at": "t1"},
                             "variables": {"variables": [{"name": "FOCUSED_CI_PLANS", "value": "abc"}, {"name": "OTHER", "value": "x"}]}})
     assert probes.probe_releases(w) == {"latest": "0.9.0", "published": "t1"}
-    w.gh_table["release list"] = [rows[0]]
-    assert probes.probe_releases(w)["latest"] == "1.0.0"
-    w.gh_table["release list"] = []
+    w.gh_table["api repos/o/r/releases/latest"] = {}
     assert probes.probe_releases(w) == {"latest": "", "published": ""}
     assert probes.probe_runs(w) == [1] and probes.probe_prs(w) == [2]
     assert probes.probe_slots(w) == {"FOCUSED_CI_PLANS": 3}

@@ -159,7 +159,7 @@ def release_run(
     timeout: int = typer.Option(300, "--timeout", metavar="MINUTES", help="Minutes to watch (default 300)."),
     local: bool = typer.Option(False, "--local", hidden=True, help="Fallback for one release: the local step runner (sm release resume) instead of CI."),
 ) -> ChainRun:
-    from .release_drive import guard
+    from .release_drive import guard, release_history
 
     if version in ("next", "patch"):
         version = "next"
@@ -171,8 +171,8 @@ def release_run(
         return run_local(version, intro, dry_run)
     gh = client()
     if version != "next" and not dry_run:  # a mistyped version refuses before anything is dispatched
-        rows, _ = gh.try_json(["release", "list", "-R", core_repo(), "-L", "10", "--json", "tagName"])
-        guard(version, rows if isinstance(rows, list) else None, "")
+        rows = release_history(core_repo(), lambda args: gh.try_json(args)[0])
+        guard(version, rows, "")
     wanted = "" if version == "next" else version
     run_id = dispatch(gh, wanted, intro, dry_run)
     runtime().say(f"dispatched {WORKFLOW}: run {run_id} (https://github.com/{core_repo()}/actions/runs/{run_id})")
