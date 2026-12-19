@@ -6,6 +6,7 @@ options) is tested in process at the end of this file."""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -164,24 +165,44 @@ def test_no_heavy_command_starts_at_or_above_load_12_and_the_setting_cannot_pass
     assert "start bar: no heavy start at or above load 12 (NO heavy command starts now)" in text and "1 of the 3 heavy slots reserved for a focus head" in text
 
 
+def wait_for_gate_state(home, process, state):
+    record = home / ".cache/gate.runs" / f"{process.pid}.json"
+    deadline = time.monotonic() + 15
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            if json.loads(record.read_text()).get("state") == state:
+                return
+        except (FileNotFoundError, json.JSONDecodeError):
+            pass  # the run record may be between open and write
+        time.sleep(0.01)
+    pytest.fail(f"gate pid {process.pid} did not reach {state}; exit code: {process.poll()}")
+
+
 def test_the_last_slot_is_kept_for_the_focus_head(home):
-    first = holder(home, heavy_slots=2)  # two slots, one of them reserved (the default): one is open to everyone
+    # Keep the first slot until this test closes the pipe. A timed sleep can finish while a loaded runner pauses the test.
+    env = env_of(home, heavy_slots=2)
+    first = subprocess.Popen([*ENTRY, "run", "--full", "--", "cat"], cwd=home, env=env, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
+        wait_for_gate_state(home, first, "running")
         done = gate("run", "--max-wait", "1", "--", "echo", "ran", home=home, heavy_slots=2)
         assert done.returncode == 75 and "ran" not in done.stdout and "1 more slot(s) are reserved for a focus head" in done.stderr
         assert gate("run", "--", "true", home=home, heavy_slots=2, reserved_slots=0).returncode == 0
-        waiting = subprocess.Popen([*ENTRY, "run", "--full", "--", "true"], cwd=home, env=env_of(home, heavy_slots=2), stderr=subprocess.DEVNULL)
+        waiting = subprocess.Popen([*ENTRY, "run", "--full", "--", "true"], cwd=home, env=env, stderr=subprocess.DEVNULL)
         try:
-            runs = home / ".cache/gate.runs"
-            while not (runs / f"{waiting.pid}.json").exists():
-                pass
+            wait_for_gate_state(home, waiting, "waiting")
             text = gate("status", home=home, heavy_slots=2).stdout
             assert f"waiting: pid {waiting.pid} [heavy]" in text and "-- the heavy slot is held by" in text and "true" in text
             assert f"held by {first.pid}" in text and "[heavy, " in text
         finally:
             waiting.kill()
+            waiting.wait()
     finally:
-        first.kill()
+        try:
+            first.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            first.kill()
+            first.wait()
+            raise
 
 
 def test_a_push_takes_the_push_lane_unless_the_setting_turns_it_off(home):
