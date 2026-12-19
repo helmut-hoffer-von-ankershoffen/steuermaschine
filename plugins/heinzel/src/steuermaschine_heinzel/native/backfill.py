@@ -6,7 +6,7 @@ registry, so its own guards apply: SHA guard, focused cap, job ceiling, release 
 runs while a real job waits. Without --apply it only prints the plan. The daemon tick runs it with --apply when
 `daemon_loops` names `backfill`, on the driver only.
 
-Units, by priority: 1 flaky tests of `backfill_tests` repeated (rounds from the fail rate, capped per unit); 2 the e2e
+Units, by priority: 1 flaky tests of `backfill_tests` repeated (rounds from the fail rate, e2e split into timed batches); 2 the e2e
 lanes of main's tip, once per tip; 3 the e2e lanes of the head of each Core PR queued for merge, once per head
 (`backfill_kinds` names which kinds run). Each unit gets a validation branch of its own (Core's focused-job.yml runs one
 run per ref): an empty commit on the tip, made through the API and recorded before the dispatch, deleted when its run
@@ -42,6 +42,7 @@ KIND, KEY, LOCK = "heinzel.backfill", "state", "ci.backfill"
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 KINDS = ("flaky", "main-lane", "candidate")
 RETRY_SECONDS = 1800
+BATCH_SECONDS = 600  # leave headroom below the 900 s focused pytest session limit
 KEEP_DONE_SECONDS = 2 * plan.DAY
 PER_PAGE = 100
 SUBJECT = "chore: validation only"  # the subject of `sm ci one dispatch --throwaway`: the same empty commit
@@ -51,7 +52,7 @@ class BackfillSettings(BaseModel):
     """Settings of `sm ci backfill` (mixin of the plugin's settings table)."""
 
     backfill_tests: list[str] = Field([], description="Test ids to repeat on main's tip, each `ID` or `ID@RATE` (fail rate 1/3, 5%); "
-                                                      "rounds per unit: `sm ci one repeats`, at most backfill_max_repeat.")
+                                                      "rounds from `sm ci one repeats`, at most backfill_max_repeat. E2e repeats run in batches before cooldown.")
     backfill_kinds: list[str] = Field(["flaky", "main-lane"], description="Which units run: flaky, main-lane, candidate (lanes of Core PRs queued for merge).")
     backfill_lanes: list[str] = Field(list(rules.LANES), description="The e2e lanes of a main-lane or candidate unit, one unit each.")
     backfill_labels: list[str] = Field(["heinzel-mac-ci", "heinzel-mac", "heinzel-mac-release"], description="Runner labels whose queued jobs are real "
@@ -107,7 +108,7 @@ def _settings() -> dict[str, Any]:
 def _state(rt: Any) -> dict[str, Any]:
     data = rt.providers.store.load(KIND, KEY) or {}
     return {"in_flight": data.get("in_flight", []), "done": data.get("done", {}), "made": data.get("made", {}), "days": data.get("days", {}),
-            "results": data.get("results", []), "author": data.get("author", {})}
+            "batches": data.get("batches", {}), "results": data.get("results", []), "author": data.get("author", {})}
 
 
 def _today(now: float) -> str:
@@ -237,15 +238,47 @@ def _adopt(gh: Gh, state: dict[str, Any], now: float, out: Backfill) -> None:
             continue
         run = next((r for r in (data or {}).get("workflow_runs", []) if r.get("status") in ACTIVE), None)
         if run:
-            state["in_flight"].append({"run": run["id"], "key": made.get("key", branch), "branch": branch, "at": now,
-                                       "cooldown": made.get("cooldown", 24.0)})
+            state["in_flight"].append({"run": run["id"], "key": made.get("key", branch), "branch": branch, "at": made.get("at", now),
+                                       "cooldown": made.get("cooldown", 24.0), "batch": made.get("batch")})
             out.lines.append(f"adopted run {run['id']} on {branch}")
         else:
             _delete(gh, state, branch, out)
 
 
+def _batch(unit: plan.Unit, state: dict[str, Any]) -> dict[str, Any]:
+    """Probe an e2e selector with two rounds. A single round can expand into many slow parametrized cases."""
+    if unit.kind != "flaky" or not unit.tests[0].startswith("tests/e2e/"):
+        return {}
+    previous = state["batches"].get(unit.key, {})
+    if previous.get("sha") != unit.sha or previous.get("target") != unit.repeat:
+        previous = {}
+    done = previous.get("done", 0)
+    return {"sha": unit.sha, "target": unit.repeat, "done": done, "size": min(previous.get("limit", 2), unit.repeat - done)}
+
+
+def _finish_batch(state: dict[str, Any], row: dict[str, Any], conclusion: str, now: float) -> None:
+    """Only green runs count. Use elapsed wall time including startup and polling as a conservative cost estimate."""
+    batch = row.get("batch")
+    if not batch or conclusion not in {"success", "failure", "timed_out"}:
+        return
+    size, key = batch["size"], row["key"]
+    elapsed = max(1, now - row["at"])
+    if conclusion == "success":
+        limit = max(1, min(size * 2, int(BATCH_SECONDS * size / elapsed)))
+        done = batch["done"] + size
+        if done < batch["target"]:
+            state["done"].pop(key, None)  # remainder still subject to all normal scheduling gates
+        else:
+            done = 0
+    else:
+        # Keep failures visible and the normal cooldown. Downsize a long failed session on the next attempt.
+        limit = max(1, size // 2) if conclusion == "timed_out" or elapsed >= BATCH_SECONDS else size
+        done = batch["done"] if conclusion == "timed_out" else 0
+    state["batches"][key] = {"sha": batch["sha"], "target": batch["target"], "done": done, "limit": limit}
+
+
 def _refresh(rt: Any, gh: Gh, state: dict[str, Any], now: float, out: Backfill, record: bool = True) -> list[plan.InFlight]:
-    """The backfill runs still active. A finished one leaves: success or failure marks its unit done, any other end
+    """The backfill runs still active. Failure or the last successful batch marks its unit done. Any other end
     (cancelled, timed out) makes it due again after RETRY_SECONDS; its result goes to the journal; its branch is deleted."""
     active, ended = [], []
     for row in state["in_flight"]:
@@ -257,6 +290,7 @@ def _refresh(rt: Any, gh: Gh, state: dict[str, Any], now: float, out: Backfill, 
         conclusion = (data or {}).get("conclusion") or ""
         cooldown = float(row.get("cooldown", 24.0))
         state["done"][row["key"]] = now if conclusion in plan.FINISHED else now - cooldown * 3600 + RETRY_SECONDS
+        _finish_batch(state, row, conclusion, now)
         state["results"] = [*state["results"], {"run": row["run"], "key": row["key"], "conclusion": conclusion}][-50:]
         if record:
             journal(rt, f"backfill {row['key']}: run {row['run']} {conclusion or 'ended'}")
@@ -302,13 +336,14 @@ def _start(rt: Any, gh: Gh, unit: plan.Unit, state: dict[str, Any], now: float, 
     branch = unit.validation_branch()
     try:
         branch, sha = _make_branch(gh, unit, _author(gh, state))
-        state["made"][branch] = {"sha8": sha[:8], "key": unit.key, "cooldown": unit.cooldown_hours}
+        batch = _batch(unit, state)
+        state["made"][branch] = {"batch": batch, "at": now, "sha8": sha[:8], "key": unit.key, "cooldown": unit.cooldown_hours}
         rt.providers.store.save(KIND, KEY, state)
         kwargs: dict[str, Any] = {"branch": branch}
         if unit.suite:
             kwargs["suite"] = unit.suite
         else:
-            kwargs.update(test=list(unit.tests), repeat=unit.repeat)
+            kwargs.update(test=list(unit.tests), repeat=batch.get("size", unit.repeat))
         result = call(_registry("ci one dispatch"), **kwargs)
         run = getattr(result, "run", None)
         if not run:
@@ -320,7 +355,7 @@ def _start(rt: Any, gh: Gh, unit: plan.Unit, state: dict[str, Any], now: float, 
                 _delete(gh, state, branch, out)
         rt.providers.store.save(KIND, KEY, state)
         return Started(key=unit.key, branch=branch, refused=str(error)[:300] or type(error).__name__)
-    state["in_flight"].append({"run": run, "key": unit.key, "branch": branch, "at": now, "cooldown": unit.cooldown_hours})
+    state["in_flight"].append({"run": run, "batch": batch, "key": unit.key, "branch": branch, "at": now, "cooldown": unit.cooldown_hours})
     day = _today(now)
     state["days"] = {day: int(state["days"].get(day, 0)) + 1}
     rt.providers.store.save(KIND, KEY, state)

@@ -435,3 +435,55 @@ def test_an_unreadable_jobs_list_or_an_orphan_lookup_failure_is_handled(rt, scri
     scripted.on("actions/runs/9/jobs", 502)
     doc = apply(rt)
     assert doc["hold"] == "the waiting jobs could not be read" and "validation/a" in state(rt)["made"]
+
+
+def test_slow_e2e_repeats_finish_in_batches_before_cooldown(rt, scripted, monkeypatch):
+    test = "tests/e2e/web_test.py::test_mobile"
+    rt.settings.of("heinzel").update(backfill_kinds=["flaky"], backfill_tests=[test + "@0.15"])
+    unit = backfill.flaky_units([test + "@0.15"], MAIN, 20, 6)[0]
+    scripted.on(f"git/ref/heads/{unit.validation_branch()}", {"object": {"sha": "b" * 40}})
+    scripted.on(f"git/refs/heads/{unit.validation_branch()}", "")
+    calls = dispatcher(monkeypatch, *range(101, 111))
+    apply(rt)
+    assert calls[0]["repeat"] == 2
+    for run in range(101, 111):
+        scripted.on(f"actions/runs/{run}", {"status": "completed", "conclusion": "success"})
+        monkeypatch.setattr(rt.providers.clock, "now", lambda run=run: NOW + 540 * (run - 100))
+        apply(rt)
+    assert [c["repeat"] for c in calls] == [2] * 10
+    done = state(rt)["done"]
+    assert done[unit.key] == NOW + 5400
+    # The cooldown is per test so a busy main cannot trigger another complete sample on every push.
+    # Only the cost estimate and unfinished progress are specific to the tested commit.
+    changed = backfill.flaky_units([test + "@0.15"], "c" * 40, 20, 6)[0]
+    due_at = NOW + 5400 + 6 * 3600
+    assert not plan.due(changed, facts(now=due_at - 1, done=done))
+    assert plan.due(changed, facts(now=due_at, done=done))
+
+
+def test_fast_batches_grow_but_never_mix_commits_or_exceed_the_remaining_target():
+    def unit(sha):
+        return backfill.flaky_units(["tests/e2e/a.py::t@1/3"], sha, 20, 6)[0]
+
+    candidate = unit(MAIN)
+    data = {"batches": {}, "done": {}}
+    for size in (2, 4):
+        batch = backfill._batch(candidate, data)
+        assert batch["size"] == size
+        backfill._finish_batch(data, {"batch": batch, "key": candidate.key, "at": NOW}, "success", NOW + 100)
+    assert backfill._batch(candidate, data)["size"] == 3
+    changed_target = backfill.flaky_units(["tests/e2e/a.py::t@1/5"], MAIN, 20, 6)[0]
+    for changed in (unit("c" * 40), changed_target):
+        probe = backfill._batch(changed, data)
+        assert (probe["done"], probe["size"]) == (0, 2)
+
+
+@pytest.mark.parametrize(("conclusion", "done", "size"), [("failure", 0, 1), ("timed_out", 2, 1), ("cancelled", 2, 2)])
+def test_interrupted_batches_never_count_and_do_not_erase_the_retry_or_cooldown(conclusion, done, size):
+    unit = backfill.flaky_units(["tests/e2e/a.py::t"], MAIN, 20, 6)[0]
+    data = {"batches": {unit.key: {"sha": MAIN, "target": 10, "done": 2, "limit": 2}}, "done": {unit.key: NOW}}
+    row = {"batch": backfill._batch(unit, data), "key": unit.key, "at": NOW - 910}
+    backfill._finish_batch(data, row, conclusion, NOW)
+    batch = backfill._batch(unit, data)
+    assert (batch["done"], batch["size"]) == (done, size)
+    assert data["done"][unit.key] == NOW
