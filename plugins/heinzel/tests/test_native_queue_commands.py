@@ -603,3 +603,10 @@ def test_top_level_why_can_call_queue_why_without_an_option(rt, gh):
     out = invoke(rt, ["why"])
     assert out.exit_code == 0, (out.stdout, out.exception)
     assert "RC preparation" not in out.stdout and not gh.writes()
+
+
+def test_add_repository_and_number_reach_the_repo_hint_without_queueing(rt, gh):
+    before = rt.state_file.read_bytes()
+    out = invoke(rt, ["queue", "add", "plugins", "199", "--repo", "plugins"])
+    assert out.exit_code == 2 and "sm queue add takes no --repo" in out.stderr, out
+    assert rt.state_file.read_bytes() == before and not gh.writes()
