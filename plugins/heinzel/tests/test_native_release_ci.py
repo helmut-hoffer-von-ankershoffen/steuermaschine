@@ -53,8 +53,9 @@ def run_view(status="completed", conclusion="success"):
             "jobs": [{"name": "Plan", "status": "completed", "conclusion": "success"}, {"name": "Cut v0.9.54", "status": status, "conclusion": conclusion}]}
 
 
-def dispatchable(gh, view):
-    gh.on("release list -R helmut-hoffer-von-ankershoffen/heinzel -L 10", [{"tagName": "v0.9.53"}])
+def dispatchable(gh, view, history=None):
+    rows = history or [{"tagName": "v0.9.53"}]
+    gh.on("release list", lambda args: rows[:int(args[args.index("-L") + 1])])
     gh.on(LISTING, [{"databaseId": 4}], [{"databaseId": 4}, {"databaseId": 5, "displayTitle": "Release 0.9.54"}])
     gh.on(WORKFLOW, "")
     gh.on("run view 5", view)
@@ -95,6 +96,20 @@ def test_a_run_still_going_after_the_timeout_waits(rt, gh):
     dispatchable(gh, run_view(status="in_progress", conclusion=""))
     out, done = doc(rt, area.ChainRun, "release", "0.9.54", "--timeout", "0")
     assert out.exit_code == 75 and "still in_progress" in done.lines[-1]
+
+
+def test_release_run_looks_past_candidates_for_the_final(rt, gh):
+    history = [{"tagName": f"v0.9.54rc{n}"} for n in range(10, 0, -1)] + [{"tagName": "v0.9.53"}]
+    dispatchable(gh, run_view(), history)
+    out = invoke(rt, ["release", "0.9.54"])
+    assert out.exit_code == 0, out.stderr
+
+
+def test_release_run_waits_when_the_older_releases_cannot_be_read(rt, gh):
+    gh.on("release list", [{"tagName": f"v0.9.54rc{n}"} for n in range(10, 0, -1)], 503)
+    out = invoke(rt, ["release", "0.9.54"])
+    assert out.exit_code == 75
+    assert not any("workflow" in call for call in gh.calls)
 
 
 def test_a_mistyped_version_refuses_before_any_dispatch(rt, gh):

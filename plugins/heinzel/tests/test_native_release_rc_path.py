@@ -85,6 +85,21 @@ def test_a_mistyped_rc_runs_nothing(tmp_path, monkeypatch):
         assert out.exit_code == 2 and not ran, out.stderr
 
 
+@pytest.mark.parametrize("count", [10, 101])
+def test_release_driver_looks_past_candidates_for_the_final(monkeypatch, count):
+    history = [{"tagName": f"v0.9.99rc{n}"} for n in range(count, 0, -1)] + FINAL
+
+    def read(argv):
+        return history[:int(argv[argv.index("-L") + 1])]
+
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: "ran")
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=read))
+    assert release_drive.release_drive(version=f"0.9.99rc{count + 1}", absorb=False) == "ran"
+    with pytest.raises(Refuse, match="not the next release candidate"):
+        release_drive.release_drive(version=f"0.9.99rc{count + 2}", absorb=False)
+
+
 def test_the_rc_runs_the_driver(monkeypatch):
     seen = []
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: seen.append(kw) or "ran")
@@ -212,3 +227,17 @@ def test_an_accepted_rc_drive_starts_its_ios_stage(monkeypatch):
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC))
     monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
     assert release_drive.release_drive(version="0.9.99rc3", absorb=False).ios == ["IOS-OK"] and stages == ["0.9.99rc3"]
+
+
+def test_the_driver_records_one_request_before_reading_the_release_list(tmp_path, monkeypatch):
+    from steuermaschine.subjects import Journals
+
+    moments = iter([100.0, 500.0])
+    journals = Journals(tmp_path)
+    w = SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC, now=lambda: next(moments), journals=journals)
+    monkeypatch.setattr(release_drive, "world", lambda: w)
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: "ran")
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    for _ in range(2):
+        assert release_drive.release_drive(version="0.9.99rc3", absorb=False) == "ran"
+    assert journals.events("version", "0.9.99rc3") == [{"at": 100.0, "data": {"version": "0.9.99rc3"}, "event": "requested"}]
