@@ -218,7 +218,7 @@ def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
     assert any("Mac mini: 0.9.97 live, channel unknown" in line for line in text)
     row = metrics.rc_metric(view)
     assert (row.label, row.value, row.met, row.note) == ("6", 27.0, True, head)
-    assert [s.name for s in row.stages][-1] == "TestFlight upload accepted" and row.stages[-1].minutes == 27.0
+    assert [s.name for s in row.stages][-1] == "TestFlight build in internal group" and row.stages[-1].minutes == 27.0
     named = rc.one(client(gh), REPO, "v0.9.98rc1", times(iso(19 * 60)), times(iso(18 * 60)), requests,
                    lambda version: f"{version} = TestFlight 0.9.98 (61)")[0]
     assert named.stages[-1].line().endswith("(0.9.98rc1 = TestFlight 0.9.98 (61))")  # the candidate's build as TestFlight names it
@@ -237,7 +237,7 @@ def test_an_rc_missing_a_stage_is_not_published_and_has_no_g1():
     assert by["GitHub pre-release public"].done and by["wheel attested"].done is False and by["wheel attested"].detail == "no attestation"
     assert by["Mac app signed and notarized"].done is False and by["PyPI"].detail == "not on PyPI"
     head = rc.RcView(newest=found).headline()
-    assert "not published yet: wheel attested, Mac app signed and notarized, PyPI, TestFlight upload accepted" in head and "G1 -" in head
+    assert "not published yet: wheel attested, Mac app signed and notarized, PyPI, TestFlight build in internal group" in head and "G1 -" in head
 
 
 def test_stage_edge_cases_draft_final_unreadable_attestation_and_missing_release():
@@ -350,7 +350,7 @@ def test_rc_rows_stay_out_of_the_full_release_series():
     plain, mixed = (metrics.build(NODES, rows, REPO, NOW, gate=GATE, pypi=lambda *_: "") for rows in (RELEASES, with_rc))
     by = {m.key: m for m in mixed.metrics}
     assert [r.tag for r in mixed.releases] == [r.tag for r in plain.releases]
-    assert [s.id for s in mixed.goals[0].samples] == [s.id for s in plain.goals[0].samples] and "v0.9.98rc1" not in {s.id for s in mixed.goals[0].samples}
+    assert [s.id for s in mixed.goals[0].samples] == ["v0.9.98rc1", *(s.id for s in plain.goals[0].samples)]  # G1 counts the RC; app mirrors stay out
     assert by["release_lead"].value == {m.key: m for m in plain.metrics}["release_lead"].value
     assert by["rcs_per_day"].value == {m.key: m for m in plain.metrics}["rcs_per_day"].value + 1 and "release candidates" in by["rcs_per_day"].note
 
@@ -368,11 +368,11 @@ def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(t
     w = SimpleNamespace(state_dir=tmp_path / "state", gh=None, settings={})
     names: list[str] = []
 
-    def one(gh, repo, tag, pypi, testflight, requests, ios_build=None):
+    def one(gh, repo, tag, pypi, testflight, requests, ios_build=None, upload=None):
         names.append(ios_build(tag.removeprefix("v")))
         return None, "not found"
 
-    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None):
+    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None, upload=None):
         names.append(ios_build("0.9.98rc1"))
         return rc.RcView()
     monkeypatch.setattr(rc, "one", one)
@@ -400,3 +400,43 @@ def test_rc_marker_must_prove_acceptance_for_this_release(marker, expected):
     assert view.headline().endswith(expected)
     assert view.published_1h == 1
     assert "last hour: 1 (target 4)" in "\n".join(view.render())
+
+
+def test_driver_clock_survives_retries_and_legacy_receipts_use_the_enclosing_call(tmp_path):
+    from types import SimpleNamespace
+
+    from steuermaschine.subjects import Journals
+
+    w = SimpleNamespace(state_dir=tmp_path, journals=Journals(tmp_path / "journals"))
+    for version, event, ago in [("1.0.0rc1", "receipt", 3600), ("1.0.0rc2", "receipt", 3000),
+                                ("1.0.0rc3", "requested", 2500), ("1.0.0rc3", "receipt", 2400)]:
+        w.journals.append("version", version, event, {"version": version}, NOW - ago)
+    (tmp_path / "invocations.jsonl.1").write_text(json.dumps({"command": "release drive", "duration_ms": 15000, "started_at": iso(3007)}))
+    rows = rc.driver_requests(w, ["v1.0.0", "v1.0.0rc1", "v1.0.0rc2", "v1.0.0rc3", "v1.0.0rc4"])
+    assert [r["at"] for r in rows] == [iso(3600), iso(3007), iso(2500)]
+    rows.extend([{"at": iso(120)}, {"at": iso(90), "version": "1.0.0rc2"}])
+    assert rc.requested_at(rows, NOW, "v1.0.0rc2") == iso(3007)
+    assert rc.requested_at(rows, NOW, "v1.0.0rc3") == iso(2500)
+    assert rc.driver_requests(SimpleNamespace(), []) == []
+
+
+@pytest.mark.parametrize("seconds", [None, 1801, 2871])
+def test_g1_clock_agrees_even_when_creation_was_late_and_recent_samples_were_green(seconds):
+    from test_native_status_metrics import release
+
+    gh = FakeGh().on("releases/tags/v0.9.98rc1", rc_release()).on("attestations/sha256:", {"attestations": [{}]})
+    tag = "v0.9.98rc1"
+    end = iso(18 * 60)
+    requests = [{"version": "0.9.98rc2", "at": iso(23 * 60)}]
+    if seconds:
+        requests.append({"version": tag[1:], "at": iso(18 * 60 + seconds)})
+    view = rc.view(client(gh), REPO, [(tag, iso(20 * 60))], NOW, times(iso(19 * 60)), times(end), requests, [])
+    previous = {f"v0.9.9{i}": {"order": iso(9000 + i), "start": iso(9600 + i), "published": iso(9000 + i),
+                                "testflight": iso(9000 + i), "pypi": iso(9000 + i)} for i in range(3)}
+    previous[tag] = {"start": iso(22 * 60)}
+    got = metrics.build([], [release(tag, 20 * 60)], REPO, NOW, gate="CI OK", pypi=times(iso(19 * 60)), testflight=times(end), store={"g1": previous}, rc=view)
+    g1 = got.goals[0]
+    assert g1.median5 == 10.0
+    assert g1.latest == got.metrics[-1].value == view.newest.minutes == (seconds / 60 if seconds else None)
+    assert g1.met == got.metrics[-1].met == view.newest.met == (False if seconds else None)
+    assert g1.samples[0].complete == bool(seconds)

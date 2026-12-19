@@ -92,6 +92,8 @@ def release_drive(**options: Any) -> ReleaseRun:
     version = str(options.get("version") or "")
     if not options.get("absorb"):  # --absorb names a finished release by its version: the runner checks it
         w = world()
+        journals = getattr(w, "journals", None)
+        requested = w.now() if journals is not None else 0.0
         try:
             rows = w.gh_json(["release", "list", "-R", w.repo, "-L", "10", "--json", "tagName"]) or []
         except RuntimeError:
@@ -104,6 +106,8 @@ def release_drive(**options: Any) -> ReleaseRun:
         except Refuse:
             in_flight = ""
         guard(version, rows, in_flight)
+        if journals is not None and RC.fullmatch(version):
+            journals.append("version", version, "requested", {"version": version}, requested)
     at_publish = IOS_AT_PUBLISH.set(True)  # the iOS build starts when the release is published, beside the tail
     try:
         done = release_resume(**options)

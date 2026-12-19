@@ -1,8 +1,8 @@
 """The two goals of `sm status --metrics`, with their samples (due 2026-12-15 15:30 Europe/Berlin).
 
-G1  request to RC published: from the release pull request's opening (the ticket's creation time is not recorded for a
-    release, so the request time is not measured yet) to the LATEST of the GitHub release, the PyPI upload and the
-    end of the TestFlight step (the iOS receipt's `delivered`, ios.delivered_at: VALID, in the internal group, What to Test set; a candidate's own receipt ios/vX.Y.ZrcN.json). An RC counts as signed for Mac and iOS only when all three happened: the published release is the
+G1  request to RC published: from the driver request (stable releases use the release pull request's opening) to the LATEST of the GitHub release, the PyPI upload and the
+    end of the TestFlight step (the iOS receipt's `delivered`, ios.delivered_at: VALID, in the internal group, What to Test set; a candidate's own receipt ios/vX.Y.ZrcN.json).
+    An RC counts as signed for Mac and iOS only when all three happened: the published release is the
     signed Mac build, the iOS receipt says TestFlight has the build. Hard target 30 minutes, stretch 20.
 G2  plugin merge to installable: a merged pull request of the plugins repository whose title names a plugin and its
     release (`fix(sm): ... (0.4.2)`) to the upload of that wheel on PyPI (`upload_time_iso_8601`). Target 10 minutes.
@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 from steuermaschine.models import Model
 
+from ..release_lib import rc
 from . import activity, prstats
 
 DUE = "2026-12-15 15:30"
@@ -47,6 +48,7 @@ class Sample(Model):
     value: float | None = None  # G3: utilization in percent
     complete: bool = False
     note: str = ""
+    accepted: str = ""  # G1: when TestFlight accepted the upload ("" when unknown)
 
 
 class HostUse(Model):
@@ -71,7 +73,7 @@ class Goal(Model):
     median5: float | None = None
     median10: float | None = None
     n: int = 0  # samples behind the medians
-    met: bool | None = None  # median of the last 5 against the target; None: no sample
+    met: bool | None = None  # latest RC for G1, otherwise the relevant window; None: no sample
     stretch_met: bool | None = None
     due: str = DUE
     due_at: str = DUE_AT
@@ -155,14 +157,21 @@ def summarize(key: str, label: str, title: str, target: float, stretch: float | 
 
 
 def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str],
-       testflight: Callable[[str], str], find: Callable[[list[dict[str, Any]], str], dict[str, Any] | None], limit: int, now: float = 0.0) -> Goal:
+       testflight: Callable[[str], str], find: Callable[[list[dict[str, Any]], str], dict[str, Any] | None], limit: int, now: float = 0.0,
+       accepted: Callable[[str], str] | None = None, started: Callable[[str, str], str] | None = None,
+       view: rc.RcView | None = None) -> Goal:
+    """G1 over RELEASES (full releases and release candidates). ACCEPTED(version): when TestFlight accepted the upload; STARTED(tag, published_at):
+    the version-specific start of a release candidate. The newest RC must pass the same five stages as the RC detail view."""
     for rel in releases[:limit]:
         entry = store.setdefault(rel.tag, {})
         entry.update(published=rel.published_at, order=rel.published_at)
-        node = find(core, rel.tag)
-        if node is not None and not entry.get("start"):
+        if rc.is_rc(rel.tag):
+            entry["start"] = started(rel.tag, rel.published_at) if started else ""
+        elif (node := find(core, rel.tag)) is not None and not entry.get("start"):
             entry["start"] = str(node.get("createdAt") or "")
         version = rel.tag.removeprefix("v")
+        if accepted is not None and not entry.get("accepted"):
+            entry["accepted"] = accepted(version)
         if not entry.get("pypi"):
             entry["pypi"] = pypi(CORE_PACKAGE, version)
         if not entry.get("testflight"):
@@ -173,10 +182,33 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
         end = max(ends, key=lambda t: parse(t) or 0) if ends else ""
         done = bool(e.get("published") and e.get("pypi") and e.get("testflight"))
         missing = [n for n, k in (("PyPI", "pypi"), ("TestFlight", "testflight")) if not e.get(k)]
-        samples.append(Sample(id=tag, start=str(e.get("start") or ""), end=end, minutes=minutes_between(str(e.get("start") or ""), end), complete=done,
-                              note="" if done else ("waiting for " + " and ".join(missing) if missing else "")))
-    return summarize("g1", "G1", "request to RC published (signed for Mac and iOS TestFlight)", G1_TARGET, G1_STRETCH, samples,
-                     ["request time not measured yet: the clock starts when the release pull request opens, not when the ticket is created"], now)
+        start = str(e.get("start") or "")
+        elapsed = minutes_between(start, end)
+        note = "waiting for " + " and ".join(missing) if missing else ""
+        if rc.is_rc(tag):
+            if view and view.tried == tag and not view.newest:
+                done, elapsed, note = False, None, "RC stages unread"
+            elif view and view.newest and tag == view.newest.tag:
+                item = view.newest
+                if item.minutes is not None:
+                    start = item.start
+                end, elapsed = item.end, item.minutes
+                done = item.published and elapsed is not None
+                note = "" if done else "RC stages incomplete or request unknown"
+            elif not start or not done:
+                done, elapsed = False, None
+                if not start:
+                    note = "request unknown"
+        samples.append(Sample(id=tag, start=start, end=end, minutes=elapsed, complete=done, note=note, accepted=str(e.get("accepted") or "")))
+    goal = summarize("g1", "G1", "request to RC published (build in the TestFlight internal group)", G1_TARGET, G1_STRETCH, samples,
+                     ["clock: release driver request (old runs: first driver receipt if the invocation expired), release PR opening for finals; "
+                      "second line: upload accepted by TestFlight"], now)
+    if samples and rc.is_rc(samples[0].id):
+        # The headline judges the same candidate as the RC row, never an older median or an unfinished tail.
+        goal.latest = samples[0].minutes if samples[0].complete else None
+        goal.met = None if goal.latest is None else goal.latest <= G1_TARGET
+        goal.stretch_met = None if goal.latest is None else goal.latest <= G1_STRETCH
+    return goal
 
 
 def g2(plugin_prs: list[dict[str, Any]], store: dict[str, dict[str, Any]], pypi: Callable[[str, str], str], now: float = 0.0) -> Goal:
@@ -338,3 +370,44 @@ def g3(runners: dict[str, Any] | None, now: float, cores: int, store: dict[str, 
                 met=None if total.utilization is None else total.utilization >= G3_TARGET, samples=samples[:SHOWN],
                 notes=[*notes, "latest is the last 24 h; the medians are of the finished working hours"], window_24h=day, window_1h=last)
     return goal
+
+
+# ----------------------------------------------------------------------------- job wait for a runner
+WAIT_TARGET = 1.0
+
+
+class RunnerWait(Model):
+    """Job wait for a runner: created/queued to started of the self-hosted VM jobs that started in the window (the runners view's finished jobs)."""
+
+    target: float = WAIT_TARGET
+    hour: dict[str, float | int | None] = {}  # n, median, p90 (minutes) of the last 1 h
+    day: dict[str, float | int | None] = {}  # the same, last 24 h
+
+    def line(self) -> str:
+        def show(w: dict[str, float | int | None], key: str) -> str:
+            v = w.get(key)
+            return "-" if v is None else f"{v:.1f}"
+
+        medians = [float(m) for w in (self.hour, self.day) if (m := w.get("median")) is not None]
+        mark = {True: "MET", False: "NOT MET", None: "NO DATA"}[None if not medians else all(m <= self.target for m in medians)]
+        return (f"job wait for a runner (self-hosted VM jobs, created to started): last 1 h median {show(self.hour, 'median')}, p90 {show(self.hour, 'p90')} min (n={self.hour.get('n', 0)}); "
+                f"last 24 h median {show(self.day, 'median')}, p90 {show(self.day, 'p90')} min (n={self.day.get('n', 0)})  target median <= {self.target:g} min  {mark}")
+
+
+def quantile(values: list[float], share: float) -> float:
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, round(share * (len(ordered) - 1)))]
+
+
+def runner_wait(runners: dict[str, Any] | None, now: float) -> RunnerWait | None:
+    """From the runners view's finished jobs of 24 h (`wait_minutes`: already read for G3; no GitHub call of its own). None: view unread."""
+    if runners is None:
+        return None
+    rows = [(a, float(j["wait_minutes"])) for j in (runners.get("jobs_24h") or {}).get("jobs") or []
+            if not j.get("hosted") and j.get("wait_minutes") is not None and (a := parse(str(j.get("started") or ""))) is not None and a >= now - 86400]
+
+    def window(since: float) -> dict[str, float | int | None]:
+        values = [w for a, w in rows if a >= since]
+        return {"n": len(values), "median": round(statistics.median(values), 1) if values else None, "p90": round(quantile(values, 0.9), 1) if values else None}
+
+    return RunnerWait(hour=window(now - 3600), day=window(now - 86400))

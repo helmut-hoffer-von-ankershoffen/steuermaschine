@@ -25,11 +25,11 @@ from .release_lib import rc
 from .release_lib.binding import core_repo
 
 
-def record_request(commit: str, at: float) -> None:
+def record_request(commit: str, at: float, version: str) -> None:
     store = runtime().providers.store
     kept = list((store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [])
     stamp = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"requests": [{"at": stamp, "commit": commit}, *kept][: rc.REQUESTS_KEPT]})
+    store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"requests": [{"at": stamp, "commit": commit, "version": version}, *kept][: rc.REQUESTS_KEPT]})
 
 
 @native("release rc", writes=True, help=H(
@@ -45,6 +45,7 @@ def record_request(commit: str, at: float) -> None:
     "Exit 75 NOT-READY: something is missing or unreadable (fail closed), nothing was dispatched; 0: dispatched (or --dry-run with everything ready); 2: COMMIT is not on main."))
 def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A commit on Core's main; default: main's head."),
                dry_run: bool = typer.Option(False, "--dry-run", help="Print the plan and the readiness; dispatch nothing.")) -> rc.RcPlan:
+    requested = runtime().providers.clock.now()
     gh, repo = client(), core_repo()
     sha, on_main, why = rc.resolve(gh, repo, commit or "main")
     if not sha:
@@ -72,7 +73,7 @@ def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A comm
     done = gh.run(args)
     if done.rc:
         raise Refuse(f"dispatching {rc.CUT_WORKFLOW} failed: {gh.why(done)}", "sm release rc", code=1)
-    record_request(sha, runtime().providers.clock.now())
+    record_request(sha, requested, plan.version)
     plan.dispatched = True
     plan.run_url = f"https://github.com/{repo}/actions/workflows/{rc.CUT_WORKFLOW}"
     plan.lines.append(f"DISPATCHED {rc.CUT_WORKFLOW} on main ({plan.run_url}); watch the stages: sm status --metrics")

@@ -212,3 +212,17 @@ def test_an_accepted_rc_drive_starts_its_ios_stage(monkeypatch):
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC))
     monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
     assert release_drive.release_drive(version="0.9.99rc3", absorb=False).ios == ["IOS-OK"] and stages == ["0.9.99rc3"]
+
+
+def test_the_driver_records_one_request_before_reading_the_release_list(tmp_path, monkeypatch):
+    from steuermaschine.subjects import Journals
+
+    moments = iter([100.0, 500.0])
+    journals = Journals(tmp_path)
+    w = SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC, now=lambda: next(moments), journals=journals)
+    monkeypatch.setattr(release_drive, "world", lambda: w)
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: "ran")
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    for _ in range(2):
+        assert release_drive.release_drive(version="0.9.99rc3", absorb=False) == "ran"
+    assert journals.events("version", "0.9.99rc3") == [{"at": 100.0, "data": {"version": "0.9.99rc3"}, "event": "requested"}]
