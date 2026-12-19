@@ -73,6 +73,16 @@ def test_a_waiting_real_job_cancels_queued_backfill_and_frees_vms_newest_first()
     assert plan.yield_to(facts(in_flight=flying)) == []  # no real job waits: nothing yields
 
 
+def test_a_release_that_waits_for_this_host_cancels_every_backfill_run_and_starts_none():
+    """heinzel-management-l0mt7: backfill VMs kept the load above the release's start bar until it gave up after 1800 s."""
+    flying = (plan.InFlight(1, "a", "v", "queued", NOW - 60), plan.InFlight(2, "b", "v", "in_progress", NOW - 600))
+    claim = "an exclusive run (a release or critical-path push) waits for the load to fall"
+    got = plan.decide(facts(runners=idle(5), in_flight=flying, exclusive=claim), LANES, plan.Limits(reserve=1))
+    assert got.cancel == [1, 2] and not got.start and got.hold == f"{claim}: backfill yields"
+    assert f"cancel backfill run 2: {claim}" in got.lines()
+    assert plan.decide(facts(runners=idle(5), in_flight=flying), LANES, plan.Limits(reserve=1, max_in_flight=4)).start  # without it: units start
+
+
 def test_an_idle_vm_without_the_jobs_label_does_not_count_as_free():
     ci_only = idle(1, labels=frozenset({"self-hosted", "heinzel-mac-ci"}))
     running = (plan.InFlight(5, "a", "v", "in_progress", NOW),)
@@ -131,6 +141,7 @@ def script(rt, gh, monkeypatch):
     rt.settings.of("heinzel")["backfill_kinds"] = ["main-lane"]
     rt.settings.of("heinzel")["backfill_reserve"] = 1
     monkeypatch.setattr(backfill, "_load_per_core", lambda: 0.1)
+    monkeypatch.setattr(backfill, "_exclusive_claim", lambda: "")  # no release waits on this host's run lock
     return gh
 
 
@@ -230,6 +241,31 @@ def test_apply_cancels_backfill_while_a_real_job_waits_and_never_counts_its_own_
     scripted.on("actions/runs/7/cancel", {})
     doc = apply(rt)
     assert (doc["real_queued"], doc["cancel"]) == (1, [7]) and any("/actions/runs/7/cancel" in w for w in scripted.writes())
+
+
+def test_apply_cancels_backfill_and_starts_nothing_while_a_release_waits_for_this_host(rt, scripted, monkeypatch):
+    rt.providers.store.save(backfill.KIND, backfill.KEY, {"in_flight": [{"run": 7, "key": "k", "branch": "validation/x", "at": NOW - 60}],
+                                                          "made": {"validation/x": {"sha8": "bbbbbbbb", "key": "k"}}})
+    scripted.on("actions/runs/7", {"status": "in_progress"})
+    scripted.on("actions/runs/7/cancel", {})
+    monkeypatch.setattr(backfill, "_exclusive_claim", lambda: "an exclusive run (a release or critical-path push) holds the machine")
+    calls = dispatcher(monkeypatch, 101)
+    doc = apply(rt)
+    assert doc["cancel"] == [7] and doc["start"] == [] and calls == [] and "backfill yields" in doc["hold"]
+    assert any("/actions/runs/7/cancel" in w for w in scripted.writes())
+
+
+def test_the_claim_is_read_from_the_run_lock_and_an_unreadable_lock_claims_nothing(monkeypatch):
+    from steuermaschine.commands import gate
+
+    monkeypatch.setattr(gate, "lock_of", lambda: type("L", (), {"exclusive_claim": lambda self: "a release holds it"})())
+    assert backfill._exclusive_claim() == "a release holds it"
+
+    def broken():
+        raise OSError("no lock directory")
+
+    monkeypatch.setattr(gate, "lock_of", broken)
+    assert backfill._exclusive_claim() == ""
 
 
 @pytest.mark.parametrize("answer", [404, {"workflow_runs": [{"id": n} for n in range(100)]}])

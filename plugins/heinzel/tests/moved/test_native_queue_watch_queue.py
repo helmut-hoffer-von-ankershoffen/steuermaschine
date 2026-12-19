@@ -1432,7 +1432,7 @@ def test_a_guard_authorization_is_kept_with_fixes_main_and_the_main_failure_lane
     assert queue.main(["add", *LANE_ARGS[lane], *extra, "--authorize-guard", "protected diff read", "490"]) == 0
     item = queue.load()["items"][0]
     assert item["guard_authorization"] == {"head": DIAGNOSTIC_HEAD, "base": "b" * 40, "digest": queue.findings_digest(FINDING),
-                                           "reason": "protected diff read", "findings": ["coe"]}
+                                           "reason": "protected diff read", "findings": ["coe"], "own_diff": ""}
     assert item["expected_head"] == DIAGNOSTIC_HEAD and item["guarded_head"] == DIAGNOSTIC_HEAD
     assert item["fixes_main"] is lane.startswith("fix") and bool(item["reviewed_progress_main"]) is (lane == "progress")
     assert item["reviewed_head"] == ("" if lane == "fix_unreviewed" else DIAGNOSTIC_HEAD)

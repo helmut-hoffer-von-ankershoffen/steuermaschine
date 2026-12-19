@@ -1083,15 +1083,16 @@ def test_phase_spans_name_each_stamped_phase_for_why():
 
 def test_the_wait_for_the_publish_reads_the_asc_listing_and_says_the_build_is_of_an_unpublished_tag(tmp_path):
     m = Mini(tmp_path)
-    m.processing = 3
+    m.processing = 1  # the second read while waiting finds it VALID and in the group
     answers, seen = [None, None, ""], []
 
     def gate(seconds):
-        seen.append((ios.summary(m.receipt()), dict(m.receipt()["phases"])))
+        seen.append((ios.summary(m.receipt()), dict(m.receipt()["phases"]), [c[1] for c in confirming(m)]))
         return answers.pop(0)
     done = at_tag(m, gate)
     assert done.clean, done.lines
-    # While waiting: Apple's listing is stamped and the ASC ID pinned, nothing confirming is called.
+    # While waiting: Apple's listing and VALID are stamped and the ASC ID pinned; only reads, never the group or the notes.
+    assert seen[2][2] == ["status", "status", "beta"] and "valid" in seen[2][1]
     assert seen[0][0].startswith("ios: v0.9.53 TestFlight build 32 of an unpublished tag, internal group only, waiting for the publish since ")
     assert "listed" in seen[1][1] and "published" not in seen[2][1]
     assert json.loads(ios.submission_path(m.state, "0.9.53").read_text())["asc_id"] == "x32"
@@ -1298,26 +1299,29 @@ def test_a_replaced_candidate_tag_names_the_candidate_and_the_next_candidate_not
     assert m.receipt()["build"] == "33" and len(m.uploads) == 2
 
 
-def test_rc1_timeline_the_step_from_the_tag_confirms_within_one_poll_of_apple_and_logs_each_state(tmp_path):
+def test_rc1_timeline_the_step_reads_apple_from_the_upload_on_and_logs_every_read(tmp_path):
     """0.9.99rc1 (gxtue): archived and uploaded at the tag, published 6 min later, VALID after Apple's processing, then the
-    internal beta state lagged. With a fake clock: the publish is seen within one poll, the group is asked at the first
-    VALID read, testers are told within one poll of IN_BETA_TESTING, and every change of state is in the receipt."""
+    internal beta state lagged. With a fake clock: App Store Connect is read every poll from the end of the upload on
+    (not from the publish), so `valid` is Apple's time even before the publish; the group is asked only after the
+    publish, at its first read; testers are told within one poll of IN_BETA_TESTING; every read is in the receipt."""
     m = Mini(tmp_path, version="0.9.99rc1", ios_wait_minutes=30)
     m.auto_group = False
-    m.processing = 3  # one listing read while the publish is awaited, then two after it still say PROCESSING
+    m.processing = 3  # the first three reads after the upload still say PROCESSING
     m.beta = ["PROCESSING", "PROCESSING", "IN_BETA_TESTING"]
     clock = m.rt.providers.clock
     start = clock.now()
-    running_seen = []
+    running_seen, order = [], []
 
     def published(seconds):  # the release driver's gate: the pre-release is public 6 minutes after the tag
         assert seconds == ios.CONFIRM_POLL_SECONDS == 15
         if clock.now() - start >= 360:
+            order.append("published")
             return ""
         clock.sleep(seconds)
         return None
 
     def watched(argv):
+        order.append(flight_verb(argv))
         result = m.testflight(argv)
         if flight_verb(argv) == "beta":
             running_seen.append(m.receipt())
@@ -1328,16 +1332,25 @@ def test_rc1_timeline_the_step_from_the_tag_confirms_within_one_poll_of_apple_an
     assert done.clean and done.build == "32", done.lines
     receipt = m.receipt()
     phases = receipt["phases"]
-    assert phases["upload_end"] <= phases["publish_wait"] < phases["published"]  # uploaded before the publish was awaited
+    # The first read follows the upload directly; the group is asked only after the publish.
+    assert order[:2] == ["upload", "status"] and order.index("assign") > order.index("published")
+    assert phases["upload_end"] <= phases["publish_wait"] < phases["valid"] < phases["published"]
+    assert phases["valid"] == ios.iso(start + 4 * 15)  # the 4th read after the upload, 300 s before the publish
     assert ios.iso(start + 360) == phases["published"]  # the publish is seen within one 15-second poll of the gate
-    # 24 polls of the gate; then PROCESSING x2 (15 s apart), VALID and assigned in the same poll, beta PROCESSING twice, IN_BETA_TESTING.
-    assert clock.slept == [15] * (24 + 4)
-    assert phases["valid"] == ios.iso(start + 360 + 30) and phases["group"] == ios.iso(start + 360 + 60)
-    assert receipt["delivered"] == ios.iso(start + 360 + 60)
-    assert [(p["state"], p["in_group"], p["beta"]) for p in receipt["polls"]] == [
-        ("PROCESSING", False, ""), ("VALID", False, ""), ("VALID", True, "PROCESSING"), ("VALID", True, "IN_BETA_TESTING")]
-    assert [p["at"] for p in receipt["polls"]] == [ios.iso(start + 360 + s) for s in (0, 30, 30, 60)]
-    assert running_seen[0]["running"] is True and running_seen[0]["polls"][-1]["state"] == "VALID"  # the running receipt shows it live
+    # 24 polls of the gate (one read each); after the publish VALID and assigned at once, beta PROCESSING twice, IN_BETA_TESTING.
+    assert clock.slept == [15] * (24 + 2)
+    assert phases["group"] == ios.iso(start + 360 + 30) and receipt["delivered"] == ios.iso(start + 360 + 30)
+    polls = receipt["polls"]
+    assert [(p["state"], p["in_group"], p["beta"], p.get("wait", ""), p.get("assign", "")) for p in polls] == [
+        ("PROCESSING", False, "", "publish", ""), ("VALID", False, "", "publish", ""),
+        ("VALID", False, "", "", ""), ("VALID", False, "", "", "assigned build 32"),
+        ("VALID", True, "PROCESSING", "", ""), ("VALID", True, "IN_BETA_TESTING", "", "")]
+    assert [p["reads"] for p in polls] == [3, 21, 1, 1, 2, 1]  # every read is counted: 24 before the publish, 4 after it
+    assert [(p["at"], p["last"]) for p in polls] == [(ios.iso(start + a), ios.iso(start + b)) for a, b in (
+        (15, 45), (60, 360), (360, 360), (360, 360), (360, 375), (390, 390))]
+    assert {p["run"] for p in polls} == {phases["lock"]}
+    assert running_seen[0]["running"] is True and running_seen[0]["polls"][-1]["assign"] == "assigned build 32"  # live in the running receipt
+    assert running_seen[0]["heartbeat"] == ios.iso(start + 360) and "heartbeat" not in receipt
     assert "ios: assigned build 32 to the internal group" in done.lines
 
 
@@ -1355,6 +1368,10 @@ def test_a_confirmation_that_runs_out_is_not_clean_logs_the_wait_and_a_retry_nev
     m.beta = ["IN_BETA_TESTING"]
     assert m.run().exit_code == 0
     assert m.receipt()["build"] == "32" and len(m.archived) == len(m.uploads) == 1
+    # The retry keeps what the run before it read and when Apple listed and processed the build (F3 of the sm 230 review).
+    second = m.receipt()
+    assert second["polls"][:len(first["polls"])] == first["polls"] and second["polls"][-1]["run"] != first["polls"][0]["run"]
+    assert second["phases"]["valid"] == first["phases"]["valid"] < second["phases"]["lock"]
 
 
 def test_the_poll_log_keeps_the_newest_changes_only(tmp_path):
@@ -1465,3 +1482,151 @@ def test_one_run_waits_out_apples_seventy_minutes_by_default(tmp_path):
     assert out.exit_code == 0 and m.receipt()["clean"]
     assert sum(m.rt.providers.clock.slept) == 70 * 60
     assert ios.CONFIRM_WAIT_MINUTES == 120 and release_ios.IosSettings().ios_wait_minutes == 120
+
+
+# ----------------------------------------------------------------------------- gxtue follow-ups: heartbeat, Retry-After, back-off bounds
+def test_a_running_step_beats_while_xcodebuild_blocks_and_stops_beating_before_its_final_receipt(tmp_path, monkeypatch):
+    """D-A of the sm 230 review: the running receipt carries a heartbeat from its own thread, also while one long
+    subprocess (xcodebuild, the upload) blocks the step; the final receipt has none and no beat overwrites it."""
+    import threading
+
+    monkeypatch.setattr(ios, "HEARTBEAT_SECONDS", 0.01)
+    m = Mini(tmp_path)
+    clock = m.rt.providers.clock
+    beats, beaten = [], threading.Event()
+    write = ios.write_receipt
+
+    def watched(state_dir, result, started, running=False, ended=None):
+        write(state_dir, result, started, running, ended)
+        if running and threading.current_thread().name.startswith("ios-heartbeat-") and result.heartbeat == clock.now():
+            beaten.set()
+    monkeypatch.setattr(ios, "write_receipt", watched)
+
+    def blocking_archive(argv):
+        clock.sleep(100)  # xcodebuild runs for a while: no phase, no read is written meanwhile
+        assert beaten.wait(10)  # the heartbeat thread wrote the running receipt while this call blocked
+        beats.append(m.receipt().get("heartbeat"))
+        return m.archive(argv)
+
+    m.commands.on(["xcodebuild", "archive"], blocking_archive)
+    assert m.run().exit_code == 0
+    assert beats == [ios.iso(clock.now() - sum(clock.slept) + 100)]
+    assert "heartbeat" not in m.receipt() and m.receipt()["running"] is False
+    assert not [t for t in threading.enumerate() if t.name.startswith("ios-heartbeat-")]
+
+
+def test_a_step_without_a_heartbeat_for_two_minutes_is_dead_for_the_follower_and_the_alarm():
+    now = 1_800_000_000.0
+    alive = {"version": "0.9.99rc2", "running": True, "at": ios.iso(now - 600), "started": now - 600, "heartbeat": ios.iso(now - ios.HEARTBEAT_STALE + 1)}
+    gone = dict(alive, heartbeat=ios.iso(now - ios.HEARTBEAT_STALE))
+    assert ios.HEARTBEAT_STALE == 120 and ios.HEARTBEAT_SECONDS * 3 < ios.HEARTBEAT_STALE
+    assert not ios.dead(alive, now) and ios.running_now(alive, now) and rules.ios_alarm(alive, now) is None
+    assert ios.dead(gone, now) and not ios.running_now(gone, now)
+    alarm = rules.ios_alarm(gone, now)
+    assert alarm["key"] == "ios:0.9.99rc2:stuck" and f"died: no heartbeat since {gone['heartbeat']}" in alarm["text"]
+    assert ios.dead(dict(alive, heartbeat="garbled"), now)
+    old = {k: v for k, v in alive.items() if k != "heartbeat"}  # a receipt from before the heartbeat: judged by its parts only
+    assert not ios.dead(old, now) and ios.running_now(old, now) and not ios.dead(dict(gone, running=False), now)
+
+
+@pytest.mark.parametrize(("error", "waits"), [
+    ("ASC GET request failed: HTTP 429; retry after 200 s", [200]),  # longer than the back-off: Apple's wait
+    ("ASC GET request failed: HTTP 503; retry after 5 s", [15]),  # shorter: the back-off
+    ("ASC GET request failed: HTTP 429; retry after 9000 s", [300]),  # past the bound: cut to it, then NOT-CLEAN
+])
+def test_retry_after_is_honoured_within_the_bound(tmp_path, error, waits):
+    m = Mini(tmp_path, ios_wait_minutes=5)
+    flaky(m, "status", [error] * (1 if waits != [300] else 3))
+    out = m.run()
+    assert m.rt.providers.clock.slept == waits
+    assert (out.exit_code == 0) is (waits != [300]) and len(m.uploads) == 1
+
+
+def test_the_back_off_stops_doubling_at_five_minutes(tmp_path):
+    """D5: the 300 s cap."""
+    m = Mini(tmp_path)
+    flaky(m, "status", ["ASC GET request failed: HTTP 503"] * 6)
+    assert m.run().exit_code == 0
+    assert m.rt.providers.clock.slept == [15, 30, 60, 120, 240, 300] and ios.BACKOFF_MAX == 300
+
+
+def test_a_good_read_resets_the_back_off(tmp_path):
+    """D7: the failure count starts again after App Store Connect answered."""
+    m = Mini(tmp_path)
+    m.processing = 1  # the answered read still says PROCESSING
+    answers = ["fail", "fail", "ok", "fail"]
+
+    def status(argv):
+        if flight_verb(argv) == "status" and answers and answers.pop(0) == "fail":
+            return Result(1, "", "ASC GET request failed: HTTP 503")
+        return m.testflight(argv)
+    m.on_testflight(status)
+    assert m.run().exit_code == 0
+    assert m.rt.providers.clock.slept == [15, 30, 15, 15]  # without the reset the last wait would be 60
+
+
+def test_what_to_test_is_retried_ten_minutes_at_most(tmp_path):
+    """D10: testers have the build; What to Test is retried within NOTES_WAIT_SECONDS, then NOT-CLEAN."""
+    m = Mini(tmp_path)
+    calls = flaky(m, "notes", ["ASC PATCH request failed: HTTP 429"] * 50)
+    out = m.run()
+    assert out.exit_code == 1 and "What to Test not set after 5 tries" in out.stdout and not m.notes
+    assert m.rt.providers.clock.slept == [60, 120, 240, 180] and sum(m.rt.providers.clock.slept) == ios.NOTES_WAIT_SECONDS == 600
+    assert len(calls) == 5
+
+
+def test_the_wait_for_the_publish_backs_off_and_honours_retry_after_when_app_store_connect_does_not_answer(tmp_path):
+    """F1 of the sm 235 review: a read before the publish that App Store Connect does not answer is followed by the
+    same back-off as in the confirmation (Retry-After included), not by the next 15-second poll; a good read resets it."""
+    m = Mini(tmp_path)
+    answers = ["ASC GET request failed: HTTP 429; retry after 200 s", "ASC GET request failed: HTTP 503", "", "ASC GET request failed: HTTP 503"]
+
+    def status(argv):
+        if flight_verb(argv) == "status" and answers and (error := answers.pop(0)):
+            return Result(1, "", error)
+        return m.testflight(argv)
+    m.on_testflight(status)
+    waits = []
+
+    def gate(seconds):
+        waits.append(seconds)
+        return "" if len(waits) == 6 else None
+    done = at_tag(m, gate)
+    assert done.clean, done.lines
+    # Retry-After 200; the second failure doubles the 5xx back-off; a good read resets it (15, not 60, after the next failure).
+    assert waits == [15, 200, 30, 15, 15, 15]
+    errors = [p.get("error", "") for p in m.receipt()["polls"] if p.get("wait")]
+    assert errors[0].endswith("HTTP 429; retry after 200 s") and errors[1].endswith("HTTP 503") and errors[2] == ""
+
+
+def test_the_receipt_is_written_by_one_writer_at_a_time(tmp_path):
+    """F2: the step and its heartbeat thread write the same receipt through one `.partial` file; WRITING serializes them."""
+    import threading
+
+    done = threading.Event()
+    result = ios.IosResult(version="0.9.99rc2")
+    with ios.WRITING:
+        writer = threading.Thread(target=lambda: (ios.write_receipt(tmp_path, result, 1.0, running=True), done.set()))
+        writer.start()
+        assert not done.wait(0.2)  # held while another writer is inside
+    assert done.wait(10)
+    writer.join()
+    assert ios.read_receipt(tmp_path, "0.9.99rc2")["running"] is True
+
+
+def test_the_heartbeat_keeps_beating_after_any_failed_write(monkeypatch):
+    """F2: a beat that fails for any reason (not only OSError) is tried again; the thread never dies silently."""
+    import threading
+
+    monkeypatch.setattr(ios, "HEARTBEAT_SECONDS", 0.01)
+    calls, again = [], threading.Event()
+
+    def write(w, result, started):
+        calls.append(started)
+        if len(calls) == 1:
+            raise RuntimeError("anything")
+        again.set()
+    monkeypatch.setattr(ios, "write_running", write)
+    with ios.Heartbeat(object(), ios.IosResult(version="0.9.99rc2"), 1.0):
+        assert again.wait(10)
+    assert len(calls) >= 2

@@ -14,8 +14,13 @@ Every update is a CI-bearing push, so it is rationed:
   started again at that head; the row stays queued and ALERT `queue-update:KEY` names the log's last line and the
   command to run by hand;
 - at most MAX_STARTS per PR in STARTS_WINDOW, then the same ALERT.
-A row whose operator decision is bound to its head (an independent review, a main-failure lane, an operator override or
-guard authorization), a draft or a fork is kept queued and never updated by the queue: its detail names the command.
+A row whose operator decision is bound to its head (an independent review, a main-failure lane, an operator override, or
+a guard authorization recorded without its own-diff digest), a draft or a fork is kept queued and never updated by the
+queue: its detail names the command. An operator guard authorization is bound to the PR's own change (bead u4fit): the
+queue updates such a row like any other, and `sm pr update` carries the authorization to the merge only when the PR's
+own diff (against the merge base with main, read by Git: `own_diff`) and the diff guard's findings are unchanged;
+otherwise, and for an authorization without that digest, it is dropped and the row stays at the old head until the
+operator authorizes the new one.
 Nothing here merges or arms anything.
 
 The other lanes (sm, plugins and every non-Core repository, bead 767ww): a queued PR whose checks are green and that
@@ -63,8 +68,16 @@ def bound(item: dict[str, Any], info: dict[str, Any] | None = None) -> str:
         return "it comes from a fork"
     if (info or {}).get("isDraft"):
         return "it is a draft"
-    found = next((name for name in LANES if item.get(name)), "")
+    found = next((name for name in LANES if item.get(name) and not (name == "guard_authorization" and carried(item))), "")
     return f"its {found.replace('_', ' ')} is bound to the head {str(item.get('reviewed_head') or item.get('guarded_head'))[:8]}" if found else ""
+
+
+def carried(item: dict[str, Any]) -> bool:
+    """ITEM's operator guard authorization is bound to the PR's own change (its own-diff digest), not to its head: the
+    queue's update (a clean merge of main) may carry it, and `sm pr update` keeps it only while that digest is unchanged.
+    An authorization recorded without the digest (older rows, an unreadable diff) stays bound to its head."""
+    auth = item.get("guard_authorization")
+    return isinstance(auth, dict) and bool(auth.get("own_diff"))
 
 
 def last_line(path: object) -> str:

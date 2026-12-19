@@ -167,6 +167,19 @@ def test_push_hook_without_a_host_runs_cores_script_here_marked_as_handed_over(c
     assert cwd == str(core) and env[remote.DELEGATED] == "1" and "on this machine" in done.stdout and not machine.ran("ssh")
 
 
+def test_push_hook_is_never_clamped_even_on_a_runner_vm_host(core, rt, monkeypatch):  # noqa: F811
+    """Core's pre-push script has hard limits (120 s sessions, 300 s) and no exit-75 budget: it keeps normal priority."""
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    monkeypatch.setattr(slots, "clamp", lambda mode="auto", which=None, exists=None: ["/usr/sbin/taskpolicy", "-c", "utility"])
+    monkeypatch.setattr(slots, "startable", lambda argv, cwd=None, env=None: True)
+    machine = Remote(rc=0)
+    done = invoke(rt(machine), ["check", str(core), "--push-hook"])
+    (argv, _, _), = machine.streamed
+    assert done.exit_code == 0 and argv[0] == "uv" and not [call for call in machine.calls if "taskpolicy" in call[0][0]]
+    assert "taskpolicy" not in done.stdout + done.stderr
+
+
 def test_push_hook_with_a_reviewed_local_scope_runs_here(core, rt, wheels, monkeypatch):  # noqa: F811
     monkeypatch.setenv("HZ_LOCAL_MIXED_SCOPE", "/packet.json")
     machine = Remote(rc=0)

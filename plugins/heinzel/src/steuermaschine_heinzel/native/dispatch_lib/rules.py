@@ -51,7 +51,7 @@ TOKEN = re.compile(r"\w[\w./]{0,199}(::\w{1,120}(\[[\w.,=+-]{1,80}\])?){0,2}", r
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 
 
-def protected(branch):
+def protected(branch: str | None) -> bool:
     return branch == "main" or (branch or "").startswith("release/")
 
 

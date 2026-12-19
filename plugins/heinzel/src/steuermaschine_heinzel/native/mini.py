@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import typer
+from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, Field
 
 from steuermaschine.config import child_environment, path_with
@@ -76,6 +77,7 @@ class MiniVerify(Model):
     reason: str = ""  # why not, when not live
     target: str = ""
     target_kind: str = ""  # minimum | latest
+    target_source: str = ""  # where `latest` came from: GitHub Latest | local receipts
     cli: str = ""
     web_version: str = ""
     web_ok: bool | None = None
@@ -95,7 +97,8 @@ class MiniVerify(Model):
     def render(self) -> list[str]:
         out = [f"update: {step}" for step in self.updated]
         if self.cli:
-            out.append(f"{self.target_kind}={self.target} cli={self.cli}")
+            source = f" ({self.target_source})" if self.target_source else ""
+            out.append(f"{self.target_kind}={self.target}{source} cli={self.cli}")
         if self.web_ok is not None:
             out.append(f"web={self.web_version} web_ok={self.web_ok} daemon={self.daemon_version} daemon_ok={self.daemon_ok} acceptance_run={self.acceptance_run}")
         if self.doctor:
@@ -191,6 +194,44 @@ def latest_acceptance(tail_dir: Path, legacy_receipt: dict[str, Any]) -> str:
         if exact_acceptance(version, tail_dir, legacy_receipt) is not None:
             return version
     raise Unverified("no finished accepted Core release receipt")
+
+
+def github_latest(w: probes.World) -> str | None:
+    """The newest accepted FINAL Core release: GitHub's Latest (never a draft or an rc) whose public acceptance marker
+    is positive. None when GitHub does not say, or says something less."""
+    try:
+        rows = w.gh_json(["release", "list", "-R", release_stages.CORE, "-L", "10", "--json", "tagName,isLatest,isPrerelease,isDraft"])
+    except RuntimeError:
+        return None
+    for row in rows if isinstance(rows, list) else []:
+        tag = row.get("tagName") if isinstance(row, dict) else None
+        if (isinstance(row, dict) and row.get("isLatest") is True and not row.get("isPrerelease") and not row.get("isDraft")
+                and isinstance(tag, str) and re.fullmatch(f"v{VERSION}", tag)):
+            return tag[1:] if published_acceptance(w, tag[1:], None) is not None else None
+    return None
+
+
+def newest_accepted(w: probes.World, tails: Path, legacy_receipt: dict[str, Any]) -> tuple[str, str]:
+    """(version, where it came from): the newer of GitHub's accepted Latest and the newest local receipt."""
+    published = github_latest(w)
+    try:
+        local: str | None = latest_acceptance(tails, legacy_receipt)
+    except Unverified:
+        if published is None:
+            raise
+        local = None
+    if published is not None and (local is None or version_key(published) >= version_key(local)):
+        return published, "GitHub Latest, accepted"
+    assert local is not None
+    return local, "local receipts; GitHub Latest unavailable" if published is None else "local receipts"
+
+
+def satisfies(installed: str, wanted: str) -> bool:
+    """PEP 440: the installed version is at least the wanted one."""
+    try:
+        return Version(installed) >= Version(wanted)
+    except InvalidVersion:
+        return False
 
 
 def published_acceptance(w: probes.World, version: str, tail: dict[str, Any] | None) -> int | None:
@@ -371,9 +412,12 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
         cli = versions[0]
         legacy_receipt = core_receipt(receipt(w.state_dir / "release.json") or {})
         tails = w.state_dir / "release"
-        out.target = minimum or latest_acceptance(tails, legacy_receipt)
+        if minimum:
+            out.target = minimum
+        else:
+            out.target, out.target_source = newest_accepted(w, tails, legacy_receipt)
         out.cli = cli
-        if version_key(cli) < version_key(out.target) or (minimum is None and cli != out.target):
+        if not satisfies(cli, out.target):
             held = updater_hold.held_version(s)
             if held and version_key(held) > version_key(cli) and version_key(held) >= version_key(out.target):
                 out.held = held
