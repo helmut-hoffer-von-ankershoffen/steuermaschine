@@ -25,7 +25,9 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
   only when no heavy slot is in use; while it runs no other heavy command is admitted, so its session gets the machine
 - writer preference: from the moment an exclusive request waits (for the running work to end or for the load to fall,
   not for a hold) no new fast, long or heavy run starts, so the running ones finish and it cannot be starved. Only a fast
-  or long run with a priority still starts; light commands are not held. The wait is bounded by its `max_wait_seconds`
+  or long run with a priority still starts; light commands are not held. The wait is bounded by its `max_wait_seconds`;
+  without one by `EXCLUSIVE_DEFAULT_WAIT_SECONDS`, not counting the time gated runs drain (at most
+  `EXCLUSIVE_CEILING_SECONDS` in all). `exclusive_claim` tells work outside the lock (backfill VMs) to yield too
 - a fresh hold file stops every admission except a request that is hold exempt
 - long lane (with a fast lane): a fast-eligible command that runs long never takes a fast slot. It takes the one long
   slot: load bar `max_load`, the hold, the exclusive lane and a waiting exclusive run stop it, priority goes first. A
@@ -98,7 +100,9 @@ UNTRACKED_HASHED = 200
 
 
 
-EXCLUSIVE_DEFAULT_WAIT_SECONDS = 1800  # `--exclusive` with no --max-wait gives up after 30 minutes (exit 75, nothing ran)
+EXCLUSIVE_DEFAULT_WAIT_SECONDS = 1800  # `--exclusive` with no --max-wait gives up after 30 minutes (exit 75, nothing ran),
+# not counting the time gated runs still drain: writer preference lets no new one start, so that wait ends by itself
+EXCLUSIVE_CEILING_SECONDS = 4 * 3600  # the hard end of a default exclusive wait, drain time included
 
 def bad_reason(reason: str, flag: str = "--force-rerun") -> str:
     """Why `reason` is not a reason to rerun a failed command; empty when it is one. A word that starts with `-` is an option
@@ -569,6 +573,14 @@ class RunLock:
         probe.close()
         return False
 
+    def exclusive_claim(self) -> str:
+        """What an exclusive run (a release push) claims on this machine right now: empty when none holds or waits. Work
+        outside the run lock that would keep the machine busy or its load up (backfill on runner VMs) yields to it."""
+        if self.exclusive_held():
+            return "an exclusive run (a release or critical-path push) holds the machine"
+        waits = self._exclusive_waits()
+        return f"an exclusive run (a release or critical-path push) waits for {waits}" if waits else ""
+
     def busy_slots(self) -> int:
         """Heavy, fast and long slots locked right now, including the heavy ones an older configuration may still hold."""
         return (sum(1 for number in range(max(self.p.heavy_slots, self.p.heavy_slot_limit)) if self._locked(self.p.slot_file(number)))
@@ -901,8 +913,10 @@ class RunLock:
         """The locked slot, or (None, why) after `max_wait_seconds`. An exclusive request also holds the exclusive
         file, kept in `self._exclusive_handle` until the run ends."""
         level, limit = (2 if request.exclusive else request.priority), request.max_wait_seconds
-        if request.exclusive and not limit:  # an exclusive request holds others off; it never waits without end
+        drain = request.exclusive and not limit  # the default wait: time the running gated work drains does not count
+        if drain:  # an exclusive request holds others off; it never waits without end
             limit = EXCLUSIVE_DEFAULT_WAIT_SECONDS
+        excused, looked = 0.0, start
         marker = (self.p.urgent if level == 2 else self.p.waiting) / str(self.pid())
         draining = self.p.draining / str(self.pid())
         on_load = self.p.load_waiting / str(self.pid())
@@ -914,9 +928,14 @@ class RunLock:
         slots = self.p.heavy_slots if focus else self.p.general_slots  # only a focus head reaches the reserved slots
         try:
             while True:
-                waited = self.clock.now() - start
-                if limit and waited >= limit:
-                    return None, (f"gave up after {waited:.0f}s (max wait {limit}s): {self._why_waiting(request)}. Nothing ran; run it "
+                now = self.clock.now()
+                if drain and self.busy_slots():  # real work still holds a slot and no new run starts beside it: it drains
+                    excused += now - looked
+                looked = now
+                waited = now - start - excused
+                if (limit and waited >= limit) or (drain and now - start >= EXCLUSIVE_CEILING_SECONDS):
+                    kept = f", not counting {excused:.0f}s while gated runs drained" if excused else ""
+                    return None, (f"gave up after {now - start:.0f}s (max wait {limit}s{kept}): {self._why_waiting(request)}. Nothing ran; run it "
                                   f"again later (`{self.p.status_hint}` shows who holds it).")
                 if level == 2:
                     turn = True
@@ -947,7 +966,7 @@ class RunLock:
                                 handle.close()
                                 break
                             return handle, ""
-                waited = self.clock.now() - start
+                waited = self.clock.now() - start - excused
                 why = self._why_waiting(request)
                 if why != noted:
                     noted = why

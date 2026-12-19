@@ -15,6 +15,19 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- A release push waiting for an idle machine (`sm gate run --exclusive`) no longer gives up while gated runs drain:
+  its 1800 s limit counts only time no gated run holds a slot (4 h in all at most). `sm ci backfill` holds and cancels
+  its runs while such a push waits for this host or holds it: backfill VMs kept the load above the start bar.
+
+- The TestFlight step reads App Store Connect from the end of the upload on, not from the publish: while it waits for
+  the published release it reads processing, group and beta state every 15 s (read only; the group is asked after the
+  publish), so `valid` is Apple's time. Every read is in the running receipt (`polls`: state, group, beta, the group
+  request's answer, errors; repeated reads counted with `reads` and `last`, each entry names its `run`), and a retry
+  keeps the runs before it and their `listed` and `valid` stamps. The running receipt carries a `heartbeat` (every
+  30 s, from its own thread): a step without one for 2 min is dead for the follower, which tries again, and for the
+  alarm. A 429 or 5xx `Retry-After` (ASCII delay seconds up to 6 digits or an HTTP date; anything else is ignored) is
+  honoured within the bound, also by the back-off of the reads before the publish. Tests for the 300 s back-off cap, the reset after a
+  good read and the 10-min bound of What to Test (bead gxtue).
 - An operator guard authorization (`sm queue add N --expected-head SHA --authorize-guard R`) is bound to the PR's own
   change, not its head: it records the digest of the PR's diff against its merge base with main, read by Git
   (`git diff --no-renames --full-index --binary`, mode lines included; only hunk line numbers and index blob names are

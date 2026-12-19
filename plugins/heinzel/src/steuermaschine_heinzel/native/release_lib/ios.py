@@ -29,6 +29,7 @@ import plistlib
 import re
 import shutil
 import tempfile
+import threading
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -76,11 +77,13 @@ CONFIRM_STUCK_MARGIN = 900  # a confirmation still `running` this long past its 
 BACKOFF_SECONDS = 15  # the first wait after App Store Connect did not answer (5xx, timeout); doubled per failed read, at most BACKOFF_MAX
 RATE_LIMITED_SECONDS = 60  # the first wait after HTTP 429; doubled per failed read, at most BACKOFF_MAX
 BACKOFF_MAX = 300
-UNAVAILABLE = re.compile(r"request failed(?:: HTTP (?P<code>429|5[0-9]{2}))?$|request deadline exhausted$")
+UNAVAILABLE = re.compile(r"request failed(?:: HTTP (?P<code>429|5[0-9]{2})(?:; retry after (?P<after>[0-9]+) s)?)?$|request deadline exhausted$")
 """An App Store Connect read that may answer on the next try: a rate limit, a server error, a timeout or no connection
 (release_lib/ios_inventory.py). Any other refusal (401, 403, 404, a 422 other than the known group refusal) stays final."""
 NOTES_WAIT_SECONDS = 600  # how long What to Test is retried while App Store Connect does not answer
-POLLS_KEPT = 200  # the newest state changes a receipt keeps (`polls`); 30 minutes of 15-second polls that all change is 120
+POLLS_KEPT = 200  # the newest entries a receipt keeps (`polls`): one per change, repeated reads counted in it (`reads`, `last`)
+HEARTBEAT_SECONDS = 30  # a running step stamps `heartbeat` in its receipt this often, also while xcodebuild or the upload runs
+HEARTBEAT_STALE = 120  # a `running` receipt whose heartbeat is older: the step died (the follower tries again, the alarm says so)
 BETA_OK = "IN_BETA_TESTING"
 BETA_BAD = ("MISSING_EXPORT_COMPLIANCE", "PROCESSING_EXCEPTION", "EXPIRED", "INVALID")
 PHASES = ("requested", "lock", "checkout", "archive_start", "archive_end", "upload_start", "upload_end", "publish_wait", "published",
@@ -93,6 +96,7 @@ STUCK_SECONDS = 3600  # a receipt still `running` this long after its start: the
 ARCHIVE_LOG = "xcodebuild-archive.log"  # the whole archive output, kept in the work directory of the version
 COMPILE_ERROR = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>[0-9]+)(?::[0-9]+)?: (?:fatal )?error: (?P<message>.+)$")
 ERRORS_SHOWN = 5
+LOCK_HELD = "another `sm release ios` holds the lock"
 
 
 class IosFailed(Exception):
@@ -106,15 +110,29 @@ class GroupAssignmentRefused(IosFailed):
 class AscUnavailable(IosFailed):
     """App Store Connect did not answer this time (UNAVAILABLE): the confirmation waits and reads again within its bound."""
 
-    def __init__(self, message: str, rate_limited: bool) -> None:
+    def __init__(self, message: str, rate_limited: bool, retry_after: int = 0) -> None:
         super().__init__(message)
         self.rate_limited = rate_limited
+        self.retry_after = retry_after  # App Store Connect's Retry-After in seconds (0: none sent)
 
 
 def backoff(error: AscUnavailable, failures: int) -> int:
-    """Seconds to wait after the FAILURES-th failed read in a row: doubling, longer after a rate limit, at most BACKOFF_MAX."""
+    """Seconds to wait after the FAILURES-th failed read in a row: doubling, longer after a rate limit, at most BACKOFF_MAX;
+    never shorter than the Retry-After App Store Connect sent (the caller cuts every wait to its bound)."""
     first = RATE_LIMITED_SECONDS if error.rate_limited else BACKOFF_SECONDS
-    return int(min(BACKOFF_MAX, first * 2 ** min(failures - 1, 8)))
+    return max(error.retry_after, int(min(BACKOFF_MAX, first * 2 ** min(failures - 1, 8))))
+
+
+def dead(receipt: dict[str, Any], now: float) -> bool:
+    """A `running` receipt whose step stopped beating (HEARTBEAT_STALE): its process died. Receipts from before the
+    heartbeat have none and are judged by stuck_part alone."""
+    if not receipt.get("running") or not receipt.get("heartbeat"):
+        return False
+    try:
+        beat = datetime.datetime.fromisoformat(str(receipt["heartbeat"])).timestamp()
+    except ValueError:
+        return True
+    return now - beat >= HEARTBEAT_STALE
 
 
 def confirm_minutes(w: Any) -> int:
@@ -127,7 +145,7 @@ def confirm_minutes(w: Any) -> int:
 
 def running_now(receipt: dict[str, Any], now: float, stuck: int = STUCK_SECONDS, confirm_minutes: int = CONFIRM_WAIT_MINUTES) -> bool:
     """The receipt of a step that runs now: `running` and its current part (stuck_part) not past its limit."""
-    if not receipt.get("running"):
+    if not receipt.get("running") or dead(receipt, now):
         return False
     part, limit = stuck_part(receipt, stuck, confirm_minutes)
     try:
@@ -166,7 +184,8 @@ class IosResult:
     delivered: str = ""  # when testers got this build: the end of the run that found it clean first (kept by later verify-only runs)
     steps: list[str] = field(default_factory=list)
     phases: dict[str, str] = field(default_factory=dict)  # PHASES: when each one was reached, ISO UTC
-    polls: list[dict[str, Any]] = field(default_factory=list)  # each change of (state, in_group, beta) a confirmation read: {at, state, in_group, beta}
+    polls: list[dict[str, Any]] = field(default_factory=list)  # every read of the build: {at, last, reads, state, in_group, beta[, error, assign, wait]}
+    heartbeat: float = 0.0  # the last sign of life of a running step (HEARTBEAT_SECONDS)
 
     def lines(self) -> list[str]:
         out = [f"ios: {step}" for step in self.steps]
@@ -186,7 +205,8 @@ class IosResult:
         return {"version": self.version, **marketing, "clean": self.clean, "build": self.build, "revision": self.revision, "uploaded": self.uploaded,
                 "state": self.state, "in_group": self.in_group, "beta": self.beta, "notes": self.notes, "reason": self.reason,
                 "at": stamp, "started": started, **({} if ended is None else {"ended": ended}), **({"delivered": self.delivered} if self.delivered else {}),
-                **({"phases": dict(self.phases)} if self.phases else {}), **({"polls": list(self.polls)} if self.polls else {})}
+                **({"phases": dict(self.phases)} if self.phases else {}), **({"polls": list(self.polls)} if self.polls else {}),
+                **({"heartbeat": iso(self.heartbeat)} if self.heartbeat and ended is None else {})}
 
 
 def iso(seconds: float) -> str:
@@ -325,16 +345,50 @@ def write_receipt(state_dir: Path, result: IosResult, started: float, running: b
     folder = receipt_dir(state_dir)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"v{result.version}.json"
-    partial = target.with_suffix(".json.partial")
-    partial.write_text(json.dumps({**result.receipt(started, ended), "running": running}, indent=2) + "\n")
-    partial.replace(target)
+    with WRITING:  # the heartbeat thread writes the same receipt
+        partial = target.with_suffix(".json.partial")
+        partial.write_text(json.dumps({**result.receipt(started, ended), "running": running}, indent=2) + "\n")
+        partial.replace(target)
+
+
+WRITING = threading.Lock()
+
+
+def write_running(w: Any, result: IosResult, started: float) -> None:
+    """The running receipt, with a fresh heartbeat."""
+    result.heartbeat = w.now()
+    write_receipt(w.state_dir, result, started, running=True)
+
+
+class Heartbeat:
+    """Stamps the running receipt every HEARTBEAT_SECONDS from its own thread, so that a step blocked in xcodebuild, the
+    upload or a wait still says it lives, and a step whose process died is seen within HEARTBEAT_STALE (`dead`)."""
+
+    def __init__(self, w: Any, result: IosResult, started: float) -> None:
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.beat, args=(w, result, started), name=f"ios-heartbeat-{result.version}", daemon=True)
+
+    def beat(self, w: Any, result: IosResult, started: float) -> None:
+        while not self.stop.wait(HEARTBEAT_SECONDS):
+            try:
+                write_running(w, result, started)
+            except Exception:  # a full disk, a removed directory or anything else: the next beat tries again
+                continue
+
+    def __enter__(self) -> Heartbeat:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop.set()
+        self.thread.join()
 
 
 def stamp_phase(w: Any, result: IosResult, started: float, name: str) -> None:
     if name in result.phases:
         return
     result.phases[name] = iso(w.now())
-    write_receipt(w.state_dir, result, started, running=True)
+    write_running(w, result, started)
 
 
 # ----------------------------------------------------------------------------- App Store Connect, through the tag's tool
@@ -422,7 +476,7 @@ class Context:
             if action == "assign" and internal_group_refusal(text):
                 raise GroupAssignmentRefused(f"testflight {action} failed: {exc}") from exc
             if found := UNAVAILABLE.search(text):
-                raise AscUnavailable(f"testflight {action} failed: {exc}", found["code"] == "429") from exc
+                raise AscUnavailable(f"testflight {action} failed: {exc}", found["code"] == "429", int(found["after"] or 0)) from exc
             raise IosFailed(f"testflight {action} failed: {exc}") from exc
 
     def asc_build(self, action: str, build: str, *args: str) -> str:
@@ -646,24 +700,35 @@ def confirm_read(ctx: Context, build: str, path: Path, record: dict[str, Any], c
                 added = ctx.asc_build("assign", build)
             except GroupAssignmentRefused as exc:
                 c.refusal = exc
+                poll_seen(ctx, assign=f"refused: {str(exc)[-200:]}")
             else:
                 if added:  # empty: already a member, or the group takes its builds by itself
                     r.steps.append(f"assigned build {build} to the internal group")
+                poll_seen(ctx, assign=added.strip()[:200] or "nothing to add (a member already, or the group takes its builds by itself)")
             c.assigned = True
             return "again" if ctx.w.now() < c.deadline else "wait"  # re-read ASC at once after the assignment or the known refusal
     poll_seen(ctx)
     return "wait"
 
 
-def poll_seen(ctx: Context, error: str = "") -> None:
-    """Log what this confirmation read saw (with ERROR: that App Store Connect did not answer) when it differs from the
-    last logged read (G1: where the wait for testers goes), and show it in the running receipt; the newest POLLS_KEPT are kept."""
+POLL_COUNTS = ("at", "last", "reads")
+
+
+def poll_seen(ctx: Context, error: str = "", assign: str = "", wait: str = "") -> None:
+    """Log what this read of the build saw (G1: where the wait for testers goes) in the running receipt: processing state,
+    group, beta state; ERROR: App Store Connect did not answer; ASSIGN: its answer to the group request; WAIT: read while
+    the publish was awaited. A read that saw what the entry before it saw (same run) is counted there (`reads`, `last`),
+    anything else is a new entry `at` its time; the newest POLLS_KEPT entries are kept. Every read rewrites the receipt."""
     r = ctx.result
-    seen: dict[str, Any] = {"state": r.state, "in_group": r.in_group, "beta": r.beta, **({"error": error} if error else {})}
-    if r.polls and {k: v for k, v in r.polls[-1].items() if k != "at"} == seen:
-        return
-    r.polls = [*r.polls, {"at": iso(ctx.w.now()), **seen}][-POLLS_KEPT:]
-    write_receipt(ctx.w.state_dir, r, ctx.started, running=True)
+    now = iso(ctx.w.now())
+    seen: dict[str, Any] = {"state": r.state, "in_group": r.in_group, "beta": r.beta, "run": iso(ctx.started),
+                            **{k: v for k, v in (("error", error), ("assign", assign), ("wait", wait)) if v}}
+    if r.polls and {k: v for k, v in r.polls[-1].items() if k not in POLL_COUNTS} == seen:
+        last = r.polls[-1]
+        r.polls = [*r.polls[:-1], {**last, "last": now, "reads": int(last.get("reads") or 1) + 1}]
+    else:
+        r.polls = [*r.polls, {"at": now, "last": now, "reads": 1, **seen}][-POLLS_KEPT:]
+    write_running(ctx.w, r, ctx.started)
 
 
 def listed(ctx: Context, row: dict[str, Any], path: Path, record: dict[str, Any]) -> None:
@@ -677,17 +742,34 @@ def listed(ctx: Context, row: dict[str, Any], path: Path, record: dict[str, Any]
     ctx.asc_id = row["id"]
 
 
-def watch_listing(ctx: Context, build: str, path: Path, record: dict[str, Any]) -> None:
-    """While the step waits for the publish: one read-only status read, so that `listed` is Apple's listing time and the
-    ledger knows the ASC ID of a build whose release never comes (a supersede names it). A failed read is not a failure."""
-    if "listed" in ctx.result.phases:
-        return
+def watch_before_publish(ctx: Context, build: str, path: Path, record: dict[str, Any]) -> AscUnavailable | None:
+    """While the step waits for the publish, from the end of the upload on: read the build as the confirmation does
+    (processing state, the group, the internal beta state) and log every read, so that `listed` and `valid` are Apple's
+    times and the ledger knows the ASC ID of a build whose release never comes (a supersede names it). Read only: the
+    group is never asked and nothing is confirmed before the publish. A failed read is logged, never a failure; one
+    App Store Connect did not answer is returned, so that the wait before the next read backs off."""
+    r = ctx.result
     try:
         rows = [x for x in ctx.rows(build) if x["build"] == build and x["short"] == ctx.marketing]
-    except IosFailed:
-        return
-    if len(rows) == 1:
-        listed(ctx, rows[0], path, record)
+    except IosFailed as exc:
+        poll_seen(ctx, error=str(exc)[-120:], wait="publish")
+        return exc if isinstance(exc, AscUnavailable) else None
+    row = rows[0] if len(rows) == 1 else None
+    if row:
+        listed(ctx, row, path, record)
+    r.state = row["state"] if row else "NOT-LISTED"
+    r.in_group = bool(row and row["in_group"])
+    r.beta = r.beta if r.in_group else ""
+    if row and row["state"] in DONE_STATES and not row["expired"]:
+        ctx.phase("valid")
+        if r.in_group:
+            try:
+                beta_ready(ctx, build)
+            except IosFailed as exc:  # the confirmation after the publish reads it again and ends on a bad state
+                poll_seen(ctx, error=str(exc)[-120:], wait="publish")
+                return exc if isinstance(exc, AscUnavailable) else None
+    poll_seen(ctx, wait="publish")
+    return None
 
 
 def beta_ready(ctx: Context, build: str) -> bool:
@@ -893,8 +975,13 @@ def held_for_publish(ctx: Context, core_repo: Path, gate: Gate, path: Path, reco
     run supersedes it as for a replaced tag)."""
     ctx.phase("publish_wait")
     build = ctx.result.build
-    while (reason := gate(CONFIRM_POLL_SECONDS)) is None:
-        watch_listing(ctx, build, path, record)
+    wait, failures = CONFIRM_POLL_SECONDS, 0
+    while (reason := gate(wait)) is None:  # the gate cuts every wait to its own limit and ends it at the publish
+        if (failed := watch_before_publish(ctx, build, path, record)) is None:
+            wait, failures = CONFIRM_POLL_SECONDS, 0
+        else:  # App Store Connect did not answer: back off (and honour Retry-After) as the confirmation does
+            failures += 1
+            wait = backoff(failed, failures)
     if reason:
         raise IosFailed(f"{reason}; build {build} {UNPUBLISHED}, uploaded and not confirmed")
     ctx.phase("published")
@@ -923,14 +1010,15 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         lock.close()
-        result.reason = "another `sm release ios` holds the lock; run the same command again when it is done"
+        result.reason = LOCK_HELD + "; run the same command again when it is done"
         return result
     base = work_root / f"v{version}"
     checkout, work = base / "src", base / "work"
     started = w.now()
     result.phases.update(requested=iso(requested), lock=iso(started))  # the lock is never waited for: held or NOT-CLEAN at once
     before = read_receipt(w.state_dir, version)
-    write_receipt(w.state_dir, result, started, running=True)
+    write_running(w, result, started)
+    beat = Heartbeat(w, result, started).__enter__()
     try:
         result.revision = commit_of(w, core_repo, version)
         if bool(supersede) != bool(expected_revision) or (expected_revision and expected_revision != result.revision):
@@ -952,9 +1040,12 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         build, path, record = source_build(ctx, marketing, options, supersede)
         result.build = build
         if before and before.get("build") == build and before.get("revision") == result.revision and isinstance(before.get("phases"), dict):
-            kept = {k: str(before["phases"][k]) for k in ("archive_start", "archive_end", "upload_start", "upload_end") if before["phases"].get(k)}
-            merged = {**kept, **result.phases}  # a resume keeps when its build was archived and uploaded
+            kept = {k: str(before["phases"][k]) for k in ("archive_start", "archive_end", "upload_start", "upload_end", "listed", "valid")
+                    if before["phases"].get(k)}
+            merged = {**kept, **result.phases}  # a resume keeps when its build was archived, uploaded, listed and VALID
             result.phases = {k: merged[k] for k in PHASES if k in merged}
+            if isinstance(before.get("polls"), list):  # and what the runs before it read (each entry names its run)
+                result.polls = [p for p in before["polls"] if isinstance(p, dict)][-POLLS_KEPT:]
         if gate is not None:
             held_for_publish(ctx, core_repo, gate, path, record)
         confirm(ctx, build, wait_seconds, path, record)
@@ -965,6 +1056,7 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
     except (OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
         result.reason = f"{type(exc).__name__}: {str(exc)[:200]}"
     finally:
+        beat.__exit__()  # stopped before the final receipt: no beat overwrites it with `running`
         drop_checkout(w, core_repo, checkout)
         if result.clean:
             shutil.rmtree(work, ignore_errors=True)  # a failed run keeps its archive and logs for the person who looks

@@ -75,7 +75,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -371,10 +371,132 @@ def previous_accepted(version: str) -> bool:
                f"sm release resume {other} --absorb --reason ..., or sm release train clear")
 
 
+def resolved(data: dict[str, Any]) -> bool:
+    """A finished tail with a verdict the next release may build on: ACCEPTED or explicitly absorbed."""
+    return bool(data.get("finished")) and (data.get("accepted") is True or bool(data.get("absorbed_by")))
+
+
+def open_tails_below(version: str) -> list[tuple[str, dict[str, Any]]]:
+    """Every unresolved release below `version` above the newest resolved FINAL, newest first. An ACCEPTED release
+    candidate does not end the walk: a red rc1 under an ACCEPTED rc2 (rc2 cut while rc1 ran, bead bq0vx) stays open
+    until it is absorbed. Before bq0vx each release waited for its previous one, so this was at most that release."""
+    found = [(other, data) for other, data in tail_receipts() if vkey(other) < vkey(version)]
+    legacy = legacy_finished_receipt()
+    if legacy and vkey(legacy["version"]) < vkey(version) and legacy["version"] not in {v for v, _ in found}:
+        found.append((legacy["version"], legacy))
+    out = []
+    for other, data in sorted(found, key=lambda item: vkey(item[0]), reverse=True):
+        if resolved(data):
+            if not versions.is_rc(other):
+                break
+            continue
+        out.append((other, data))
+    return out
+
+
+def not_accepted(other: str, data: dict[str, Any]) -> Stop:
+    return Stop(f"previous release {other} NOT ACCEPTED (run {data.get('acceptance_run')}): fix forward and "
+                f"sm release resume {other} --absorb --reason ..., or sm release train clear")
+
+
+TAIL_START_LIMIT = 3600
+"""Seconds after its publication by which a published release's hosted tail has at least one run; none by then means
+its dispatch was lost: the gate stops instead of waiting forever."""
+
+
+def published_age(release: dict[str, Any]) -> float | None:
+    """Seconds since GitHub published the release, else None (unreadable)."""
+    stamp = release.get("published_at")
+    try:
+        at = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) if isinstance(stamp, str) else None
+    except ValueError:
+        return None
+    return None if at is None else (datetime.now(UTC) - at).total_seconds()
+
+
+def tail_state(other: str, data: dict[str, Any]) -> str:
+    """'' when release candidate `other` is published and its tail is not red so far, else why the next RC waits.
+    Red stops: a finished NOT ACCEPTED verdict, a marker without ACCEPTED, a missing tail run past TAIL_START_LIMIT.
+    Red waits: a rejection in progress, a newest completed tail run that is not a success (a retry running after a
+    failure included). A running tail counts as green so far, never as ACCEPTED: nothing is written. Read live on every
+    call; any doubt or API error waits."""
+    if data.get("finished"):
+        if resolved(data):
+            return ""
+        raise not_accepted(other, data)
+    if data.get("rejection") or data.get("release_status") in {"REJECTING", "REJECTED"} or data.get("accepted") is False:
+        return "its rejection is in progress"
+    tag = f"v{other}"
+    release = published_release(CORE, tag)
+    if release is None or not isinstance(release.get("assets"), list):
+        return "it is not published"
+    names = [asset.get("name") if isinstance(asset, dict) else None for asset in release["assets"]]
+    if None in names:
+        return "its release assets are unreadable"
+    if ACCEPTANCE_ASSET in names:
+        marker = hosted_marker(tag)
+        if marker is None or marker.get("accepted") is not True:
+            raise Stop(f"previous release {other}: its release marker holds no ACCEPTED verdict; sm release resume {other} "
+                       f"records it (then fix forward and absorb it)")
+    rows = hzlib.ghj("run", "list", "-R", CORE, "--workflow", HOSTED_TAIL, "-L", TAIL_RUN_WINDOW, "--json",
+                     "databaseId,status,conclusion,displayTitle,createdAt", default=None)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return "its hosted tail run list is unreadable"
+    mine = sorted((row for row in rows if row.get("displayTitle") == f"Release tail v{other}"),
+                  key=lambda row: (str(row.get("createdAt") or ""), str(row.get("databaseId"))))
+    if not mine:
+        age = published_age(release)
+        if age is not None and age > TAIL_START_LIMIT:
+            raise Stop(f"previous release {other}: published {int(age // 60)} min ago and its hosted tail never started; "
+                       f"{tail_again(other)}")
+        return "its hosted tail has not started"
+    completed = [row for row in mine if row.get("status") == "completed"]
+    if completed and completed[-1].get("conclusion") != "success":
+        return f"its hosted tail run {completed[-1].get('databaseId')} ended {completed[-1].get('conclusion')}"
+    return ""
+
+
+def final_state(other: str, data: dict[str, Any]) -> str:
+    """'' when release `other` is resolved, else why it blocks: unfinished waits, finished NOT ACCEPTED stops."""
+    if resolved(data):
+        return ""
+    if data.get("finished"):
+        raise not_accepted(other, data)
+    return "its verdict is open"
+
+
+LAST_WAIT: dict[str, str] = {}
+
+
+def previous_ok(version: str) -> bool:
+    """The `previous release accepted` gate. A final (and so Latest) waits for the previous release's verdict
+    (`previous_accepted`) and for every open release below it. A release candidate (owner 18 Dec, bead bq0vx: RC after
+    RC) waits until every open release candidate below it is published and its tail is not red; an open FINAL below it
+    still needs its verdict. A rejected, NOT ACCEPTED or failed tail blocks; the wait names it."""
+    rc = versions.is_rc(version)
+    if not rc and not previous_accepted(version):
+        return False
+    for other, data in open_tails_below(version):
+        why = tail_state(other, data) if rc and versions.is_rc(other) else final_state(other, data)
+        if why:
+            line = f"wait previous release {other}: {why}"
+            if LAST_WAIT.get(version) != line:
+                LAST_WAIT[version] = line
+                hzlib.say(line)
+            return False
+    return True
+
+
 TAIL_RUN_CAP = 3
 """Core's Release tail dispatches itself again after a failure only while a version has fewer than this many runs."""
 TAIL_RUN_WINDOW = "100"
-PREVIOUS_CHECK_EVERY = 300  # seconds between two live reads of the previous release's hosted tail while N+1 waits
+PREVIOUS_CHECK_EVERY = 300  # seconds between two live reads of the previous release's hosted tail while a final waits
+RC_PREVIOUS_CHECK_EVERY = 30  # the same for a release candidate (bead zpp4m): its poll lag cost up to 5 min per cut
+
+
+def previous_check_every(version: str) -> int:
+    """Seconds between two live reads of the previous release's hosted tail: 30 for a release candidate, 300 for a final."""
+    return RC_PREVIOUS_CHECK_EVERY if versions.is_rc(version) else PREVIOUS_CHECK_EVERY
 
 
 def hosted_tail_exhausted(version: str, data: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
@@ -419,23 +541,24 @@ def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]
         found = previous_release(version)
         if found is not None:
             other = found[0]
-            hzlib.say(f"wait previous release {other}: {version} merges only after {other} is ACCEPTED or absorbed "
+            need = ("is published and its tail is not red (release candidate)"
+                    if versions.is_rc(version) and versions.is_rc(other) else "is ACCEPTED or absorbed")
+            hzlib.say(f"wait previous release {other}: {version} merges only after {other} {need} "
                       f"(sm why {other}; polling every {POLL}s)")
 
     def check() -> None:
-        if time.time() - last["at"] < PREVIOUS_CHECK_EVERY:
+        if time.time() - last["at"] < previous_check_every(version):
             return
         last["at"] = time.time()
-        found = previous_release(version)
-        if found is None or found[1].get("finished") or found[1].get("hosted_tail") is not True:
-            return
-        other, data = found
-        exhausted, _, evidence = hosted_tail_exhausted(other, data)
-        if exhausted:
-            raise Stop(f"previous release {other}: its hosted tail used all {TAIL_RUN_CAP} runs "
-                       f"({', '.join(str(run) for run in evidence['runs'])}) and ended without a verdict; it never "
-                       f"finishes by itself. Fix the cause and {tail_again(other)}; or, if {other} can never be accepted, "
-                       f"sm release resume {other} --absorb --reason \"fixed in {version} by #PR\"; then sm release resume {version}")
+        for other, data in open_tails_below(version):
+            if data.get("finished") or data.get("hosted_tail") is not True:
+                continue
+            exhausted, _, evidence = hosted_tail_exhausted(other, data)
+            if exhausted:
+                raise Stop(f"previous release {other}: its hosted tail used all {TAIL_RUN_CAP} runs "
+                           f"({', '.join(str(run) for run in evidence['runs'])}) and ended without a verdict; it never "
+                           f"finishes by itself. Fix the cause and {tail_again(other)}; or, if {other} can never be accepted, "
+                           f"sm release resume {other} --absorb --reason \"fixed in {version} by #PR\"; then sm release resume {version}")
 
     return announce, check
 
@@ -1619,8 +1742,12 @@ def runner_lost_text(run_id: int) -> str:
     return f"{cause}; {done}. Run the same command again once it is green"
 
 
-def main_tip_green() -> bool:
-    tip = hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
+def main_tip_sha() -> str:
+    return hzlib.gh("api", f"repos/{CORE}/commits/main", "--jq", ".sha")[1].strip()
+
+
+def main_tip_green(tip: str | None = None) -> bool:
+    tip = main_tip_sha() if tip is None else tip
     # The dispatched macOS lane (main_lanes) is no proof for main's push run: judge the push runs, refuse a red lane at the tip.
     push, lanes = main_lanes.split_runs(hzlib.resolve_main_runs(runs(CORE, core_facts.ci_file(), branch="main")) or [])
     latest = push[:3]
@@ -1636,6 +1763,52 @@ def main_tip_green() -> bool:
             return True  # macOS cells GitHub never gave a runner: nothing ran, nothing hidden
         raise Stop(f"main tip {tip[:8]} is red (run {latest[0]['databaseId']}); " + (runner_lost_text(latest[0]["databaseId"]) or "fix main first"))
     return bool(latest) and latest[0]["headSha"] == tip and latest[0]["conclusion"] == "success"
+
+
+def green_tip() -> str | None:
+    """Main's tip when its push runs (main_tip_green) and its Linux push and macOS lane (base_lanes) are green on
+    exactly that commit, else None (wait). A red lane stops."""
+    tip = main_tip_sha()
+    if not main_tip_green(tip):
+        return None
+    try:
+        waiting = base_lanes.check(tip, core_api)
+    except base_lanes.Red as error:
+        raise Stop(f"main tip {tip[:8]}: {error}") from error
+    if waiting:
+        hzlib.say(f"wait {waiting}")
+        return None
+    return tip
+
+
+def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], None], timeout: float) -> str:
+    """RELEASE CANDIDATES ONLY (bead zpp4m): wait with main OPEN until its tip is green including the macOS lane, then
+    take the freeze and read the tip again. A tip that moved in between is never cut: the freeze is lifted and the wait
+    starts over on the new tip. A move during the wait needs nothing, as every poll reads the tip afresh. Returns the
+    frozen green tip. A final keeps the old order: freeze first, then `main tip green`."""
+    deadline = time.time() + timeout
+    seen: dict[str, str | None] = {}
+
+    def done() -> bool:
+        seen["tip"] = green_tip()
+        return bool(seen["tip"])
+
+    while True:
+        wait("main tip green incl. macOS lane (main open)", done, max(deadline - time.time(), 0.0))
+        tip = str(seen["tip"])
+        take()
+        try:
+            moved = main_tip_sha() != tip
+        except BaseException:
+            lift()  # nothing is cut yet: an unreadable tip or an interrupt leaves main open (lift removes only ours)
+            raise
+        if not moved:
+            hzlib.say(f"ok   main tip {tip[:8]} green incl. macOS lane; freeze taken on it")
+            return tip
+        lift()
+        if time.time() > deadline:
+            raise Stop("main tip green incl. macOS lane (main open): timed out; main kept moving before the freeze held")
+        hzlib.say(f"main moved past {tip[:8]} before the freeze held; freeze lifted, waiting for the new tip")
 
 
 def base_lanes_green(tag: str) -> bool:
@@ -3376,6 +3549,36 @@ def release_core(
     # freezes main again, because PyPI, compose and acceptance are pinned to the tag, not to main.
     if has_tag(CORE, tag):
         hzlib.say("ok   freeze (not needed: tag exists, main stays open)")
+    elif (versions.is_rc(version) and not reviewed_queue and not candidate_gate
+          and not (owned_hold and state().get("freeze_token") and owned_hold_exists(version))):
+        # Bead zpp4m, release candidates only: main stays open while its tip's lanes run (rc3 waited 12 min frozen).
+        first_cut = not freeze.exists() and not state().get("freeze_token")
+        if first_cut:
+            require_fresh_prices()  # stop at once on an expired table; take() checks again after a long wait
+        took: list[bool] = []
+
+        def take() -> None:
+            if first_cut:
+                require_fresh_prices()
+            if owned_hold:
+                acquire_snapshot_freeze(version)
+            else:
+                try:
+                    freeze.open("x").close()  # exclusive: a sentinel another agent created is never taken as ours
+                    took.append(True)
+                except FileExistsError:
+                    pass
+            disarm_core_auto_merge()
+
+        def lift() -> None:
+            if owned_hold:
+                release_snapshot_freeze()
+            elif took:
+                freeze.unlink(missing_ok=True)  # only the sentinel this cut created; another hold stays
+                took.clear()
+
+        freeze_on_green_tip(take, lift, timeout)
+        hzlib.say("ok   freeze (release-owned)" if owned_hold else "ok   freeze")
     else:
         if not freeze.exists() and not state().get("freeze_token"):
             require_fresh_prices()  # a first cut: an expired table stops it with main still open
@@ -3402,7 +3605,7 @@ def release_core(
     # Open first so the candidate CI runs while the previous release's tail is judged; the merge publishes.
     step("release PR open", lambda: has_tag(CORE, tag) or bool(release_pr(tag)), lambda: open_release_pr(tag, bump, intro), timeout)
     announce, check_previous = previous_gate(version)
-    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_accepted(version), announce,
+    step("previous release accepted", lambda: has_tag(CORE, tag) or previous_ok(version), announce,
          timeout if wait_previous is None else wait_previous, check_previous)
     if reviewed_queue:
         exact_queue_release(version, tag, timeout)
@@ -3732,7 +3935,7 @@ def release_core_on_main(request: str, intro: str, timeout: float, snapshot_acce
     # Before the tag (review 2026-11-08 CHANGE 1): publish.yml holds the tag as a pre-release, promoted after ACCEPTED
     # (core ADR 0114); N+1 is tagged only after N is ACCEPTED or absorbed. Main is never held by it.
     announce, check_previous = previous_gate(version)
-    step("previous release accepted", lambda: tagged() or previous_accepted(version), announce,
+    step("previous release accepted", lambda: tagged() or previous_ok(version), announce,
          timeout if wait_previous is None else wait_previous, check_previous)
     step("tag", tagged, lambda: dispatch_tag(version), timeout, lambda: tag_check(version))
     at_tagged(version)
