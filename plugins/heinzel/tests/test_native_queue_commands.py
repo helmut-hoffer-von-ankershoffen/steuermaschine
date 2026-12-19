@@ -596,3 +596,10 @@ def test_why_rc_preparation_is_opt_in_and_keeps_verdict(rt, gh):
     assert out.exit_code == 0 and "RC preparation" in out.stdout
     assert out.stdout.splitlines()[-1] == "verdict: nothing queued"
     assert "sm pr update" not in out.stdout and not gh.writes()
+
+
+def test_top_level_why_can_call_queue_why_without_an_option(rt, gh):
+    """The factory reader invokes the aggregate command, which calls queue_why directly."""
+    out = invoke(rt, ["why"])
+    assert out.exit_code == 0, (out.stdout, out.exception)
+    assert "RC preparation" not in out.stdout and not gh.writes()
