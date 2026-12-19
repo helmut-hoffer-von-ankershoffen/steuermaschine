@@ -511,7 +511,10 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     version = tag.removeprefix("v")
     found = stages(gh, repo, release, version, pypi, testflight, ios_build)
     created = str(release.get("created_at") or "")
-    asked = requested_at(requests, _epoch(release.get("published_at") or created), tag)
+    # The release list may lag the live tag, and sm why reads the saved samples directly.
+    published = str(release.get("published_at") or "")
+    current = [r for r in requests if r.get("cached_publication", published) == published]
+    asked = requested_at(current, _epoch(published or created), tag)
     start = asked or created
     done = all(s.done for s in found)
     end = max((s.at for s in found if s.at), key=lambda t: _epoch(t) or 0.0, default="")
@@ -519,7 +522,7 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     minutes = (b - a) / 60 if asked and done and a is not None and b is not None and b >= a else None
     marked = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
     accepted = _verdict(gh, repo, tag) if marked else False
-    return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=str(release.get("published_at") or ""),
+    return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=published,
               upload_accepted=upload(version) if upload else "",
               start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
               accepted=accepted, rejected=marked and accepted is False, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,

@@ -520,3 +520,24 @@ def test_a_fresh_old_metrics_cache_cannot_hide_hourly_rc_counts(tmp_path):
     fake.on("releases/tags/v0.9.98rc1", 502)
     out = run_metrics(tmp_path, fake)
     assert out.exit_code == 0 and "GitHub RCs published in the last hour: 1 (target 4)" in out.stdout
+
+
+@pytest.mark.parametrize(("cached", "matches"), [(20, True), (25, False), (None, False)])
+def test_why_only_reuses_a_request_for_the_live_publication(tmp_path, monkeypatch, cached, matches):
+    from types import SimpleNamespace
+
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine_heinzel.native import release_ci
+    from steuermaschine_heinzel.native.status_lib import goals
+
+    gh = FakeGh().on("releases/tags/v0.9.98rc1", rc_release(assets=[]))
+    rt = make(tmp_path, monkeypatch, gh)
+    monkeypatch.setattr(why_subject, "world", lambda: SimpleNamespace(state_dir=tmp_path))
+    monkeypatch.setattr(release_ci, "client", lambda: client(gh))
+    monkeypatch.setattr(goals, "pypi_upload", times(""))
+    row = {"request_start": iso(45 * 60), "published": iso(cached * 60) if cached else ""}
+    goals.save(tmp_path / "status-metrics-samples.json", {"g1": {"v0.9.98rc1": row}})
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        item = why_subject.release_candidate("0.9.98rc1").newest
+    assert item.start == iso((45 if matches else 30) * 60)
+    assert (item.start_kind == "request") is matches

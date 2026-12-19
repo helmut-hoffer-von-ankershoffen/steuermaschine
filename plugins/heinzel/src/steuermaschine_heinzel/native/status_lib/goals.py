@@ -163,12 +163,14 @@ def _verified_start(row: dict[str, Any]) -> str:
 
 def saved_requests(store: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """Only starts explicitly bound to a candidate. Old start fields included guesses from release or PR creation."""
-    return [{"version": tag.removeprefix("v"), "at": start} for tag, row in store.items() if rc.is_rc(tag) and (start := _verified_start(row))]
+    return [{"version": tag.removeprefix("v"), "at": start, "cached_publication": row["published"]}
+            for tag, row in store.items() if rc.is_rc(tag) and (start := _verified_start(row))]
 
 
 def retain_requests(store: dict[str, dict[str, Any]], requests: list[dict[str, Any]], tags: list[tuple[str, str]]) -> None:
     """Reuse verified starts in both views when the driver journal is unavailable or the invocation log rotated."""
-    requests.extend(saved_requests(store))
+    current = {tag: store[tag] for tag, published in tags if tag in store and store[tag].get("published") == published}
+    requests.extend(saved_requests(current))
     verified = [r for r in requests if r.get("version") and not r.get("estimated")]
     for tag, published in tags:
         if rc.is_rc(tag) and (start := rc.requested_at(verified, parse(published), tag)):

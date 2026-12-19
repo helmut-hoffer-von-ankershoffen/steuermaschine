@@ -348,3 +348,11 @@ def test_g1_retains_only_version_bound_requests_across_a_journal_outage(tmp_path
     assert after.latest == 50 and after.met is False
     assert rc.requested_at(requests, NOW, candidate.tag) == iso(60 * M)
     assert goals.load(samples)["g1"][candidate.tag]["start"] == iso(60 * M)
+
+    # Republishing the same tag invalidates the old start before retention can rebind it.
+    candidate = release(candidate.tag, 5 * M)
+    tags = [(candidate.tag, candidate.published_at)]
+    store = goals.load(samples)
+    assert collect([]).latest is None
+    assert "request_start" not in goals.load(samples)["g1"][candidate.tag]
+    assert collect([{"version": "1.3.0rc1", "at": iso(19 * M)}]).latest == 14
