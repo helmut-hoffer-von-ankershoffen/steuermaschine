@@ -70,7 +70,7 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
     repo = s.get("ios_core_repo") or s.get("queue_core_repo") or w.core
     if not repo:  # NOT-CLEAN with a receipt, not a refusal: the release driver and the follower call this and must go on
         done = ios.IosResult(version=version, reason="`sm release ios` checks out the release tag: set ios_core_repo (or queue_core_repo) in [heinzel]")
-        ios.write_receipt(w.state_dir, done, w.now())  # started and ended now: nothing ran
+        ios.write_initial_failure(w.state_dir, done, w.now())  # started and ended now: nothing ran
         return ReleaseIos(version=version, clean=False, uploaded=done.uploaded, state=done.state, reason=done.reason, lines=done.lines())
     done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or ios.CONFIRM_WAIT_MINUTES) * 60,
                        supersede=supersede, expected_revision=expected_revision, gate=gate)
@@ -106,9 +106,9 @@ def stage(w: probes.World, version: str, gate: ios.Gate | None = None) -> list[s
     try:
         return run(w, version, gate=gate).lines
     except Exception as exc:  # the published release and the Mini proof must survive any failure here
-        failed = ios.IosResult(version=version, reason=f"{type(exc).__name__}: {str(exc)[:200]}")
-        with contextlib.suppress(OSError):
-            ios.write_receipt(w.state_dir, failed, w.now())
+        failed = ios.IosResult(version=version, reason=ios.fatal_reason(exc))
+        with contextlib.suppress(Exception):
+            ios.write_initial_failure(w.state_dir, failed, w.now())
         return failed.lines()
 
 
@@ -143,12 +143,12 @@ class Stage:
                 try:
                     self.found = context.run(stage, w, version, lambda seconds: self.wait_published(version, until, seconds))
                 except BaseException as exc:  # `stage` catches every Exception: this is the rest, said and never lost
-                    self.found = [f"IOS NOT-CLEAN {version}: the TestFlight step died ({type(exc).__name__}: {str(exc)[:200]}); sm release ios {version}"]
+                    self.found = [f"IOS NOT-CLEAN {version}: {ios.fatal_reason(exc)}; sm release ios {version}"]
 
             thread = threading.Thread(target=work, name=f"release-ios-{version}")
             thread.start()
         except Exception as exc:  # the release goes on; the publish hook or the fallback after ACCEPTED tries again
-            self.found = [f"ios: not started ({type(exc).__name__}: {str(exc)[:200]})"]
+            self.found = [f"ios: not started ({ios.safe_cause(exc)})"]
             return
         self.version, self.thread = version, thread
 
