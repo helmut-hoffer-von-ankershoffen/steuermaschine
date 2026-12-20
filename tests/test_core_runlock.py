@@ -481,7 +481,7 @@ def test_a_push_is_exclusive_only_when_it_is_a_full_run(tmp_path):
         fcntl.flock(taken, fcntl.LOCK_EX)
         assert rl.run(Request(argv=["git", "push"])).lane == "fast"
         out = rl.run(Request(argv=["git", "push"], full=True, max_wait_seconds=6))  # a full push waits for the machine to be idle
-        assert out.exit_code == 75 and "waits for the machine to be idle (1 heavy run(s) still going)" in out.reason
+        assert out.exit_code == 75 and "waits for the machine to be idle (1 fast run(s) still going)" in out.reason
     out = rl.run(Request(argv=["git", "push"], full=True))
     assert (out.lane, "exclusive: no other heavy run starts" in said[-1]) == ("heavy", True)
     old, said = lock(tmp_path, exclusive_commands=PUSH_COMMANDS)
@@ -575,7 +575,7 @@ def test_a_waiting_exclusive_run_holds_new_fast_runs_back_so_fast_runs_cannot_st
         fcntl.flock(running, fcntl.LOCK_EX)
         rl, _ = alive_lock(tmp_path, Clock())
         out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6))
-    assert out.exit_code == 75 and "exclusive run waits for the machine to be idle (1 heavy run(s) still going)" in out.reason
+    assert out.exit_code == 75 and "exclusive run waits for the machine to be idle (1 fast run(s) still going)" in out.reason
     waiting, normal, urgent = seen[0]
     assert waiting == 1 and normal.exit_code == 75 and "no new fast check starts before it" in normal.reason  # the writer goes first
     assert urgent.lane == "fast" and urgent.status == "ran"  # a priority run (the train's) is not held back
@@ -642,8 +642,9 @@ def test_a_default_exclusive_wait_does_not_give_up_while_gated_runs_drain(tmp_pa
 
     clock = Clock()
     clock.t = 1000.0
-    rl, _ = alive_lock(tmp_path, clock)
+    rl, said = alive_lock(tmp_path, clock)
     out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True))
+    assert "waiting 60s:" in said[1] and "1 fast run(s)" in said[1]
     assert (out.status, out.lane) == ("ran", "heavy") and clock.t - 1000 > EXCLUSIVE_DEFAULT_WAIT_SECONDS
     assert started == ["gave_up"] * 3  # ordinary checks never started while the release waited
 
@@ -890,7 +891,7 @@ def test_an_exclusive_run_waits_for_a_long_run(tmp_path):
     with rl.p.long_file.open("a+") as running:
         fcntl.flock(running, fcntl.LOCK_EX)
         out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6))
-    assert out.exit_code == 75 and "waits for the machine to be idle (1 heavy run(s) still going)" in out.reason
+    assert out.exit_code == 75 and "waits for the machine to be idle (1 long run(s) still going)" in out.reason
 
 
 def test_successful_exclusive_preparation_yields_to_the_next_exclusive_step(tmp_path):
@@ -988,3 +989,38 @@ def test_an_exclusive_hint_is_optional_never_renews_a_live_stamp_and_respects_th
     gate.hint_exclusive()
     push = gate.run(Request(argv=["git", "push"], max_wait_seconds=9))
     assert push.status == "ran" and 5 <= push.waited_seconds <= 7
+
+
+def test_status_names_the_long_blocker_before_waiters_and_keeps_its_admitted_caps(tmp_path):
+    class Inspect(Commands):
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            busy.close()  # worker caps were fixed when two runs shared this budget
+            clock.t += 90
+            other, _ = alive_lock(tmp_path, clock)
+            other.pid = os.getppid
+            other._note(Request(argv=["git", "push"], full=True, exclusive=True), "waiting", clock.t, "long slot")
+            status = other.status()
+            assert status.slots_in_use == 0 and status.fast_slots_in_use == 0
+            assert status.runs[0].worker_caps == {"WORKERS": 1, "THREADS": 2}
+            text = "\n".join(status.render())
+            assert text.index(f"long: {os.getpid()} /w bin/check") < text.index("waiting: pid")
+            assert "90s" in text and "WORKERS=1" in text and "THREADS=2" in text and "PRIVATE" not in text
+            return 0
+
+    clock = FakeClock()
+    rl, said = alive_lock(tmp_path, clock, cpu_budget=4, worker_caps={"WORKERS": 8, "THREADS": 8})
+    rl.commands = Inspect()
+    with rl.p.fast_slot_file(0).open("a+") as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX)
+        out = rl.run(Request(argv=["bin/check"], cwd="/w", environ={"WORKERS": "1", "PRIVATE": "never reported"}))
+    assert out.exit_code == 0 and "long" in said[0] and "WORKERS=1" in said[0]
+
+
+def test_an_exclusive_wait_reports_the_actual_mix_including_an_old_heavy_slot(tmp_path):
+    rl, _ = alive_lock(tmp_path, heavy_slots=1, heavy_slot_limit=3)
+    with rl.p.slot_file(2).open("a+") as heavy, rl.p.fast_slot_file(0).open("a+") as fast, rl.p.long_file.open("a+") as long_run:
+        for slot in (heavy, fast, long_run):
+            fcntl.flock(slot, fcntl.LOCK_EX)
+        out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6))
+        assert rl.busy_slots() == 3 and out.exit_code == 75
+        assert "1 heavy, 1 fast, 1 long run(s) still going" in out.reason
