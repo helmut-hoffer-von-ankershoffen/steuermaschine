@@ -113,13 +113,13 @@ def test_a_conflict_is_never_retried_at_that_head_and_alerts_and_the_next_pr_get
     assert tick(rt).exit_code == 0
     log = state(rt)["branch_update"]["log"]
     with open(log, "w") as out:
-        out.write("sm: origin/main does not merge cleanly into fix/x: conflicts in src/x.py\n")
+        out.write("sm: origin/main does not merge cleanly into fix/x: conflicts in src/x.py\n  resolve it locally\n")
     monkeypatch.setattr(branch_update, "alive", lambda pid: False)  # it ended; the row is still at the old head
     for _ in range(3):
         assert tick(rt).exit_code == 0
     assert [s[-1] for s in spawned] == ["801", "802"]  # 801 never again at this head; 802 got the slot
     rows = {i["key"]: i for i in items(rt)}
-    assert rows["801"]["status"] == "queued" and "failed: sm: origin/main does not merge cleanly" in rows["801"]["detail"]
+    assert rows["801"]["status"] == "queued" and "failed: origin/main does not merge cleanly" in rows["801"]["detail"]
     _key, level, text = next(a for a in alarms if a[0] == "queue-update:801")
     assert level == "ALERT" and "conflicts in src/x.py" in text and "sm pr update 801" in text
 
@@ -206,3 +206,21 @@ def test_an_update_still_running_after_its_window_keeps_the_slot_and_alerts(rt, 
     assert tick(rt).exit_code == 0
     assert spawned == [["pr", "update", "801"]] and state(rt)["branch_update"]["key"] == "801"
     assert any(a[0] == "queue-update:801" and "still runs" in a[2] for a in alarms)
+
+
+def test_promote_before_admission_allows_a_bounded_retry_but_not_for_stale_log_output(rt, gh, monkeypatch, spawned, green_main):  # noqa: F811
+    from pathlib import Path
+
+    queue_one(rt)
+    gh.on("pr list", [])
+    monkeypatch.setattr(main_plan, "gap", lambda pr, head="": diverged(pr, head))
+    assert tick(rt).exit_code == 0
+    log = Path(state(rt)["branch_update"]["log"])
+    log.write_text("sm: a promote (pid 23) is switching the live sm: `sm gate run` writes and waits until it is done\n  try again\n")
+    monkeypatch.setattr(branch_update, "alive", lambda pid: False)
+    assert tick(rt).exit_code == 0
+    assert len(spawned) == 2 and state(rt)["branch_update"]["log_offset"] == log.stat().st_size
+    # The second attempt dies silently. Its log contains only the previous attempt's refusal.
+    assert tick(rt).exit_code == 0
+    assert "failed: no output" in items(rt)[-1]["detail"]
+    assert len(spawned) == 2

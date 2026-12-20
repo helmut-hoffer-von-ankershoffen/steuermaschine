@@ -11,8 +11,9 @@ Every update is a CI-bearing push, so it is rationed:
 - only when main's tip is proven green (or the PR fixes main) and no other Core PR is armed: an update before an armed
   PR merges would be stale at once;
 - one attempt per PR per head: an update that ended without queuing a new head (a conflict, a refused push) is never
-  started again at that head; the row stays queued and ALERT `queue-update:KEY` names the log's last line and the
+  started again at that head; the row stays queued and ALERT `queue-update:KEY` names the refusal and the
   command to run by hand;
+- a promote that prevented the push from starting can retry under the normal admission rules and start cap;
 - at most MAX_STARTS per PR in STARTS_WINDOW, then the same ALERT.
 A row whose operator decision is bound to its head (an independent review, a main-failure lane, an operator override, or
 a guard authorization recorded without its own-diff digest), a draft or a fork is kept queued and never updated by the
@@ -41,6 +42,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 DIVERGED = re.compile(r" is (diverged|behind) against main ")
@@ -80,16 +82,6 @@ def carried(item: dict[str, Any]) -> bool:
     return isinstance(auth, dict) and bool(auth.get("own_diff"))
 
 
-def last_line(path: object) -> str:
-    from pathlib import Path
-
-    try:
-        lines = [line.strip() for line in Path(str(path)).read_text(errors="replace").splitlines() if line.strip()]
-    except OSError:
-        return "its log cannot be read"
-    return (lines[-1] if lines else "no output")[:200]
-
-
 def word(repo: str) -> str:
     """The short word `sm pr update --repo` takes for REPO ('' for Core)."""
     from . import hzlib
@@ -104,16 +96,29 @@ def command(item: dict[str, Any]) -> str:
     return f"sm pr update {item['pr']}" + (f" --repo {found}" if found else "")
 
 
-def refusal(path: object) -> str:
-    """Why the update in the log at PATH stopped: the `sm:` refusal line (the line after it is only the hint), else the last line."""
-    from pathlib import Path
+# Only this pre-admission refusal proves that Git never started. A hook or remote failure is terminal.
+PROMOTE_WAIT = re.compile(r"a promote \(pid [0-9]+\) is switching the live sm: `sm (?:gate run|pr update)` writes and waits until it is done")
 
+
+def log_offset(path: str) -> int | None:
     try:
-        lines = [line.strip() for line in Path(str(path)).read_text(errors="replace").splitlines() if line.strip()]
+        return Path(path).stat().st_size
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+
+
+def refusal(path: object, offset: int = 0) -> str:
+    """The refusal in this attempt's log (the next line is its hint), else its final status."""
+    try:
+        with Path(str(path)).open("rb") as stream:
+            stream.seek(offset)
+            lines = [line.decode(errors="replace").strip() for line in stream if line.strip()]
     except OSError:
         return "its log cannot be read"
     found = [line.removeprefix("sm: ") for line in lines if line.startswith("sm: ")]
-    return (found[-1] if found else lines[-1] if lines else "no output")[:300]
+    return (found[-1] if found else lines[-1] if lines else "no output")[:2000]
 
 
 def alive(pid: object) -> bool:
@@ -146,8 +151,13 @@ def current(q: Any, now: float) -> dict[str, Any]:
         return {}
     pinned = row.get("reviewed_head") or row.get("guarded_head")
     if not alive(record.get("pid")) and pinned == record.get("from"):
-        # the update ended and the row was not queued at a new head: never again at this head (an ALERT says why)
-        why = last_line(record.get("log"))
+        # Only the current attempt can prove the switch refused it before the push.
+        offset = record.get("log_offset")
+        why = refusal(record.get("log"), offset or 0)
+        if offset is not None and PROMOTE_WAIT.fullmatch(why):
+            q.log(f"{record['key']}: update deferred by promote before the push; the next eligible tick may retry")
+            q.update(**{KEY: {}})
+            return {}
         history = dict(data.get(HISTORY) or {})
         history[record["key"]] = {**(history.get(record["key"]) or {}), "failed": pinned, "why": why, "log": record.get("log")}
         q.update(**{KEY: {}, HISTORY: history})
@@ -287,8 +297,6 @@ def keep_lane(q: Any, item: dict[str, Any], info: dict[str, Any], *, green: bool
 
 def spawn(argv: list[str], log: str) -> int:
     """Start ARGV detached (its own session, output to LOG); its pid. Tests replace this."""
-    from pathlib import Path
-
     from steuermaschine import background
     from steuermaschine.config import child_environment
 
@@ -326,6 +334,7 @@ def keep(q: Any, item: dict[str, Any], reason: str, *, info: dict[str, Any] | No
         detail = f"not armed: diverged from main; the queue updates it once {waits}"
     else:
         log = str(statedir.root() / f"branch-update-{key}.log")
+        offset = log_offset(log)
         try:
             pid = spawn([*release_edge.sm(), "pr", "update", str(item["pr"]), "--expected-head", pinned], log)
         except OSError as error:
@@ -333,7 +342,7 @@ def keep(q: Any, item: dict[str, Any], reason: str, *, info: dict[str, Any] | No
         else:
             history = dict(q.load().get(HISTORY) or {})
             history[key] = {"starts": [*starts, int(now)]}
-            q.update(**{KEY: {"key": key, "pr": str(item["pr"]), "pid": pid, "at": int(now), "from": pinned, "log": log}, HISTORY: history})
+            q.update(**{KEY: {"key": key, "pr": str(item["pr"]), "pid": pid, "at": int(now), "from": pinned, "log_offset": offset, "log": log}, HISTORY: history})
             q.log(f"{key}: {reason.removeprefix('merge rule: ')}; started `{command(item)}` (pid {pid})")
             q.edge.clear_alarm(alarm)
             detail = f"not armed: diverged from main; the queue's update runs (log: {log}); it queues the new head again"

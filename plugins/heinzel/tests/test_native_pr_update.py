@@ -270,3 +270,23 @@ def test_an_expected_head_that_moved_is_refused_before_any_merge(rt, git):  # no
     assert out.exit_code == 1 and "not the expected head cccccccc" in out.stderr
     assert not any("merge" in c and "--no-ff" in c for c in git.calls) and not any("push" in c for c in git.calls)
     assert invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--expected-head", HEAD]).exit_code == 0
+
+
+def test_the_update_shows_hook_stdout_alongside_gits_generic_stderr(rt, git):  # noqa: F811
+    git.on("push origin HEAD:refs/heads/fix/x", Result(1, "unit tests...Failed\nFAILED tests/test_unit.py::test_colour\n",
+                                                       "sm gate: acquired after 0s\nerror: failed to push some refs"))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "FAILED tests/test_unit.py::test_colour" in out.stderr
+
+
+def test_the_pre_push_switch_refusal_stays_a_wait(rt, git):  # noqa: F811
+    message = "a promote (pid 23) is switching the live sm: `sm gate run` writes and waits until it is done"
+    git.on("push origin HEAD:refs/heads/fix/x", Result(75, "", f"sm: {message}\n  nothing was run; run the same command again in a minute"))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 75 and f"sm: {message}" in out.stderr
+
+
+def test_a_hook_that_exited_75_after_admission_remains_a_failed_push(rt, git):  # noqa: F811
+    git.on("push origin HEAD:refs/heads/fix/x", Result(75, "check...Failed", "sm gate: acquired after 0s\nsm: a promote is pending"))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "check...Failed" in out.stderr

@@ -171,12 +171,19 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     if not push:
         out.note = f"not pushed (--no-push); push it with: git -C {where} push origin HEAD:refs/heads/{branch}"
         return out
-    from .ship_lib import deps
+    from .queue_lib.branch_update import PROMOTE_WAIT
+    from .ship_lib import deps, push_failure
 
     entry = queued_entry(repo, number) if requeue_after else None
     pushed = run([*deps.gate(), "git", "-C", str(where), "push", "origin", f"HEAD:refs/heads/{branch}"], timeout=3600)
     if pushed.rc:
-        raise Refuse(f"the push of {out.after[:8]} to origin/{branch} was refused or timed out: {(pushed.err or pushed.out).strip()[-300:]}; "
+        cause = pushed.err.strip().splitlines()
+        first = cause[0].removeprefix("sm: ") if cause else ""
+        if (pushed.rc == 75 and not pushed.out.strip() and PROMOTE_WAIT.fullmatch(first)
+                and cause == [f"sm: {first}", "  nothing was run; run the same command again in a minute"]):
+            raise Refuse(first, f"the merge stays in the worktree; run sm pr update {number} after the switch", code=75)
+        detail = push_failure.digest(f"{pushed.out}\n{pushed.err}")
+        raise Refuse(f"the push of {out.after[:8]} to origin/{branch} was refused or timed out (exit {pushed.rc}): {detail}; "
                      "the merge commit stays in the worktree",
                      f"fix the cause, then run sm pr update {number} again: it pushes this merge commit and merges nothing twice", code=1)
     out.pushed = True
