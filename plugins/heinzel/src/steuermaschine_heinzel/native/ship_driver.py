@@ -137,7 +137,7 @@ def guard_note(rt: Any, subject: Any, number: int | None, authorized: bool = Fal
     return [f"GUARD    PR #{number} changes protected paths ({', '.join(changed[:6])}): CI green is not enough, the merge needs a guard "
             "authorization (an operator decision; again after main moves). Read the diff of these paths, then:",
             f'         sm queue add {number} --expected-head {subject.key} --authorize-guard "REASON"',
-            f'         (or sm ship WORKTREE --live --authorize-guard "REASON" for a head not pushed yet)']
+            '         (or sm ship WORKTREE --live --authorize-guard "REASON" for a head not pushed yet)']
 
 
 def _summary(worktree: str, report: Report, derived: list[str], pr: int | None, merged: bool) -> ShipResult:
@@ -169,15 +169,16 @@ def show_plan(rt: Any, worktree: str, given: dict[str, str], no_queue: bool, aut
                       trap="", waiting_on="", derived=[], pr=None)
 
 
-def mark_bead(rt: Any, bead: str, worktree: str, live: bool) -> list[str]:
+def mark_bead(rt: Any, bead: str, worktree: str, live: bool, plan: prepare.Plan | None = None) -> list[str]:
     """Name WORKTREE on the shipped bead (metadata `worktree`, docs/bead-schema.md 2.4): with --live and a bead only.
     Never stops a ship: a tracker that cannot be read or written is one line of the output."""
     if not live or not bead or bead == "none":
         return []
-    from .tasks_lib import fields
+    from .tasks_lib import fields, handoffs
 
     try:
-        return [f"BEAD     {fields.mark_worktree(fields.Schema(rt), bead, worktree)}"]
+        key = handoffs.branch_key(plan.repo, plan.branch) if plan else ""
+        return [f"BEAD     {fields.mark_worktree(fields.Schema(rt), bead, worktree, key)}"]
     except Refuse as exc:
         return [f"BEAD     worktree not recorded on {bead}: {exc}"]
 
@@ -206,7 +207,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     if not title:
         raise Refuse("no title: the commit subjects of the branch could not be read", f"sm ship {worktree} --set title=\"type(scope): title\"", code=2)
     early.report(rt, worktree, meta=False, reviewed=bool(given.get("reviewed")))  # head pr checks the commits itself, before its push
-    gallery += mark_bead(rt, bead, worktree, live)
+    gallery += mark_bead(rt, bead, worktree, live, plan)
     if plugins:
         gallery += gallery_sync.into_head(rt, where)  # a fresh gallery in the shipped commit, or a refusal naming the command
     done = head.head_pr(bead=bead, title=title, body_file=Path(given["body"]) if given.get("body") else None,
@@ -295,7 +296,7 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     inputs = {**plan.inputs, **kept, "no_queue": "yes" if no_queue else "",  # --set wins, then what this head remembers, then what was derived
               "authorize_guard": authorize or ""}  # --no-queue and --authorize-guard hold for this run only
     early.report(rt, worktree, meta=True, reviewed=bool(inputs.get("reviewed")))  # before the check: what the push or queue step would stop on
-    for line in mark_bead(rt, str(plan.inputs.get("bead", "none")), worktree, live):
+    for line in mark_bead(rt, str(inputs.get("bead", "none")), worktree, live, plan):
         rt.say(line)
     report = engine().advance(pl, worktree, Options(live=live, approved=approved, author=author or config.environment().steuermaschine_agent or "coordinator", inputs=inputs))
     number = _pr(store, pl, subject.key)
