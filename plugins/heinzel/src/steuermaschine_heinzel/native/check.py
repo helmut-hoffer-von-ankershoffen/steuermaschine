@@ -325,7 +325,7 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "sm ship WORKTREE --live (it runs this check again on the same head and pushes)",
     "Checks, in this order; every one runs, so one pass names every finding:\n"
     "  tree        clean tree, and the head has commits of its own over the base\n"
-    "  ruff        format and lint of the changed Python files\n"
+    "  ruff        format, lint and spelling of the changed Python files\n"
     "  types       the push hook's type checks (read from Core's scripts/scoped_checks.py) over the changed Python files\n"
     "              only, unless only web, desktop, plugins or documents changed; not gating here: a timeout reports\n"
     "              \"skipped: busy\" (PR CI's lint job runs them over the project)\n"

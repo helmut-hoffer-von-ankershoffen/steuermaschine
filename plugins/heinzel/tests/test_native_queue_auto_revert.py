@@ -80,7 +80,7 @@ def world(monkeypatch):
 
     def fake_run(argv, *a, **kw):
         gits.append((argv, kw.get("env") or {}))
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, "c" * 40 if "rev-parse" in argv else "", "")
 
     monkeypatch.setattr(hzlib, "gh", gh)
     monkeypatch.setattr(hzlib, "note", lambda text: None)
@@ -171,3 +171,183 @@ def test_a_green_main_clears_the_alerts_of_older_red_runs_only(world, monkeypatc
     monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": cleared.append(key))
     world.answers["run list"] = [run(GREEN, "success", 5), run(RED, "failure", 2)]
     assert auto_revert.check(Queue()) == "" and cleared == ["main-red:2"]
+
+
+def recovered(world, monkeypatch, guarded=False):
+    from steuermaschine_heinzel.native.queue_lib import main_tip, stall
+
+    q = Queue()
+    if guarded:
+        q.guard = [("a", "b", "guarded")]
+    auto_revert.check(q)
+    created = next(line for line in world.calls if line.startswith("pr create"))
+    title, body = created.split("--title ")[1].split(" --body ")
+    world.calls.clear()
+    world.green = dict(run(RED, "success", 2, attempt=2), event="push")
+    world.answers["run list"] = [world.green, run(GREEN, "success", 1)]
+    world.answers["git/ref/heads/main"] = {"object": {"sha": RED}}
+    world.source = dict(id=2, head_sha=RED, event="push", head_branch="main", path=".github/workflows/ci.yml",
+                        status="completed", conclusion="success", run_attempt=2)
+    world.pull = dict(number=950, state="OPEN", headRefOid="c" * 40, headRefName="revert/pr-801", baseRefName="main",
+                      isCrossRepository=False, isDraft=False, author={"login": OWNER}, title=title, body=body, autoMergeRequest=None)
+    world.cleared = []
+    world.closed = True
+    world.disarmed = True
+    world.before_close = lambda: None
+    world.after_close = lambda: None
+    monkeypatch.setattr(edge, "clear_alarm", world.cleared.append)
+    monkeypatch.setattr(stall, "load", lambda: {})
+    world.tip = main_tip.TipVerdict("green", "full proof", RED, world.green.copy())
+    monkeypatch.setattr(main_tip, "read", lambda q: world.tip)
+    gh = hzlib.gh
+
+    def fake(*args):
+        line = " ".join(args)
+        if line.startswith("pr merge 950"):
+            assert "--disable-auto" in args
+            world.calls.append(line)
+            if world.disarmed:
+                world.pull["autoMergeRequest"] = None
+            return int(not world.disarmed), ""
+        if line.startswith("pr close 950"):
+            world.calls.append(line)
+            if world.closed:
+                world.pull["state"] = "CLOSED"
+            world.after_close()
+            return int(not world.closed), ""
+        if line.startswith("pr view 950"):
+            world.calls.append(line)
+            return 0, json.dumps(world.pull)
+        if line == f"api repos/{CORE}/actions/runs/2":
+            world.calls.append(line)
+            world.before_close()
+            return 0, json.dumps(world.source)
+        return gh(*args)
+
+    monkeypatch.setattr(hzlib, "gh", fake)
+    return q
+
+
+@pytest.mark.parametrize("guarded", [True, False])
+def test_exact_green_rerun_closes_the_unchanged_owned_revert_once(world, monkeypatch, guarded):
+    q = recovered(world, monkeypatch, guarded)
+    world.pull["autoMergeRequest"] = {"enabled": True}
+    assert auto_revert.check(q) == auto_revert.check(q) == ""
+    writes = [line for line in world.calls if line.startswith(("pr merge", "pr close"))]
+    assert len(writes) == 2 and "--disable-auto" in writes[0]
+    assert f"--comment Main CI run 2 passed on attempt 2 at {RED}" in writes[1]
+    assert q.state["items"] == [] and q.state["auto_reverts"]["2"]["recovered"] == 2
+    assert world.cleared == ["main-red:2"]
+
+
+@pytest.mark.parametrize("change", [
+    {"number": 951}, {"author": {"login": "other"}}, {"isCrossRepository": True}, {"isDraft": True}, {"state": "MERGED"},
+    {"baseRefName": "dev"}, {"headRefName": "fix/other"}, {"headRefOid": "e" * 40}, {"title": "repurposed"}, {"body": "edited"},
+])
+def test_a_repurposed_or_moved_revert_is_never_touched(world, monkeypatch, change):
+    q = recovered(world, monkeypatch)
+    world.pull.update(change, autoMergeRequest={"enabled": True})
+    auto_revert.check(q)
+    assert not any(line.startswith(("pr close", "pr merge")) for line in world.calls)
+    assert q.state["items"] and not world.cleared
+
+
+@pytest.mark.parametrize("source", [
+    {"id": 3}, {"run_attempt": 1}, {"run_attempt": 3}, {"status": "in_progress"}, {"conclusion": "failure"}, {"head_sha": GREEN},
+    {"event": "workflow_dispatch"}, {"path": ".github/workflows/other.yml"}, {"head_branch": "dev"},
+])
+def test_the_exact_source_must_still_be_green_before_closing(world, monkeypatch, source):
+    q = recovered(world, monkeypatch)
+    world.source.update(source)
+    auto_revert.check(q)
+    assert not any(line.startswith("pr close") for line in world.calls)
+    assert q.state["items"] and not world.cleared
+
+
+@pytest.mark.parametrize("case", ["legacy", "tip", "tip-moved", "other-run", "other-sha", "no-new-attempt", "new-head", "requeued", "operator", "disarm", "close", "late-add"])
+def test_a_stale_or_incomplete_recovery_does_not_remove_queue_rows(world, monkeypatch, case):
+    from dataclasses import replace
+
+    q = recovered(world, monkeypatch)
+    item = q.state["items"][0]
+    if case == "legacy":
+        del q.state["auto_reverts"]["2"]["head"]
+    if case == "tip":
+        world.tip = replace(world.tip, state="unknown")
+    if case == "tip-moved":
+        world.answers["git/ref/heads/main"]["object"]["sha"] = GREEN
+    if case == "other-run":
+        world.green["databaseId"] = 3
+    if case == "other-sha":
+        world.green["headSha"] = GREEN
+    if case == "no-new-attempt":
+        world.green["attempt"] = 1
+    if case == "new-head":
+        world.before_close = lambda: world.pull.update(headRefOid="d" * 40)
+    if case == "requeued":
+        world.before_close = lambda: item.pop("revert_run")
+    if case == "operator":
+        world.before_close = lambda: item.update(reviewed_head=item["guarded_head"])
+    if case == "disarm":
+        world.pull["autoMergeRequest"] = {"enabled": True}
+        world.disarmed = False
+    if case == "close":
+        world.closed = False
+    if case == "late-add":
+        world.after_close = lambda: item.pop("revert_run")
+    auto_revert.check(q)
+    assert any(line.startswith("pr close") for line in world.calls) == (case in {"close", "late-add"})
+    assert q.state["items"] and not world.cleared and "recovered" not in q.state["auto_reverts"]["2"]
+
+
+def test_a_revert_only_arms_while_its_exact_failed_attempt_stands(world, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import revert_recovery
+
+    q = recovered(world, monkeypatch)
+    item = q.state["items"][0]
+    assert not revert_recovery.hold(q, {"pr": "801"})
+    assert revert_recovery.hold(q, item)
+    world.source.update(run_attempt=1, conclusion="failure")
+    assert not revert_recovery.hold(q, item)
+    world.source.update(status="queued")
+    assert revert_recovery.hold(q, item)
+    world.source.clear()
+    assert revert_recovery.hold(q, item)
+
+
+def test_the_created_head_must_match_the_local_commit(world):
+    world.answers["pr view 950"] = {"headRefOid": "f" * 40}
+    q = Queue()
+    assert "NOT queued" in auto_revert.check(q) and not q.state["items"]
+    assert "pr" not in q.state["auto_reverts"]["2"]
+
+
+def test_a_recovered_revert_is_disarmed_before_the_normal_merge_rule(world, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import auto_arm
+
+    q = recovered(world, monkeypatch)
+    world.pull["autoMergeRequest"] = {"enabled": True}
+    item = q.state["items"][0]
+    q.deps_met = lambda *a: True
+    q.update = lambda key, **kw: item.update(kw)
+    monkeypatch.setattr(auto_arm, "authors", lambda: {OWNER.lower()})
+    monkeypatch.setattr(auto_arm, "green_checks", lambda *a: False)
+    monkeypatch.setattr(auto_arm, "hold_reason", lambda *a: "")
+    auto_arm.one(q, item, [item])
+    assert world.pull["autoMergeRequest"] is None and "auto-revert source main run 2" in item["detail"]
+
+
+def test_a_closed_revert_is_confirmed_without_a_second_close_or_comment(world, monkeypatch):
+    q = recovered(world, monkeypatch)
+    world.pull["state"] = "CLOSED"
+    auto_revert.check(q)
+    assert q.state["items"] == [] and world.cleared == ["main-red:2"]
+    assert not any(line.startswith("pr close") for line in world.calls)
+
+
+def test_a_concurrent_queue_add_is_not_replaced_by_an_automatic_revert(world):
+    q = Queue()
+    item = {"key": "950", "status": "queued", "reviewed_head": "d" * 40}
+    q.state["items"].append(item)
+    assert "queued independently" in auto_revert.check(q)
+    assert q.state["items"] == [item] and "pr" not in q.state["auto_reverts"]["2"]

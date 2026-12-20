@@ -388,6 +388,8 @@ def tip_moved(q: Any, item: dict[str, Any]) -> str:
 
 def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[str, Any] | None = None) -> None:
     """One queued entry through the rules above; `q` is the queue module (state, log, records). SEEN gets the PR as read."""
+    from . import revert_recovery
+
     try:
         from . import batch_queue
 
@@ -455,7 +457,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
             q.update(item["key"], detail=HELD)
             q.log(f"{item['key']}: {why}; auto-merge is off")
         return
-    if why := main_hold(q, item):
+    if why := revert_recovery.hold(q, item) or main_hold(q, item):
         if armed and not disarm(item["repo"], item["pr"]):
             q.log(f"{item['key']}: {why}, and auto-merge could not be switched off; the next tick tries again")
             return
@@ -545,7 +547,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                 hold = queue_hold.current()
                 if hold and not hold.lets([queue_hold.queued_key(row) for row in q.load()["items"] if row["status"] == "queued"]):
                     return False
-                return not (hold_reason(q, item) or main_hold(q, item)
+                return not (revert_recovery.hold(q, item) or hold_reason(q, item) or main_hold(q, item)
                             or merge_rule(q, item, pinned)[0] or armed_on_github(hzlib.CORE) != [])
 
             done, detail = hzlib.load("merge_train").train(item["repo"], item["pr"], queue_core=True,
@@ -570,12 +572,16 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
     if item["repo"] == hzlib.CORE and (moved := tip_moved(q, item)):
         q.update(item["key"], detail=f"not armed: {moved}")
         return
+    if why := revert_recovery.hold(q, item):
+        q.update(item["key"], detail=f"not armed: {why}")
+        return
     done, error = arm(item["repo"], item["pr"], pinned)
-    late = hold_reason(q, item) if done else ""
+    late_recovery = revert_recovery.hold(q, item) if done else ""
+    late = (late_recovery or hold_reason(q, item)) if done else ""
     if late:
         # the freeze started between the check above and the arm, possibly after the cut's disarm_all: undo it now
         if disarm(item["repo"], item["pr"]):
-            q.update(item["key"], detail=HELD)
+            q.update(item["key"], detail=f"not armed: {late}" if late_recovery else HELD)
             q.log(f"{item['key']}: {late} began while it was armed; auto-merge is off again")
         else:
             q.update(item["key"], detail=ARMED)
