@@ -65,12 +65,12 @@ def finish(tracker: Tracker, path: Path, *, apply: bool) -> Batch:
         record = tracker.exact_record(bead)
         status = record.get("status")
         if status == "closed" and record.get("close_reason") == evidence:
-            action = "already closed"
+            action = "would clean" if tracker.placement_cleanup(record) else "already closed"
         elif status in ("open", "in_progress"):
             action = "would close"
-            records[bead] = record
         else:
             raise Refuse(f"{bead} is not open or has a different closure reason. Nothing changed.", f"sm work show {bead}")
+        records[bead] = record
         rows.append(Decision(bead=bead, title=str(record.get("title", "")), evidence=evidence, action=action))
     if apply:
         completed: list[str] = []
@@ -78,10 +78,18 @@ def finish(tracker: Tracker, path: Path, *, apply: bool) -> Batch:
             if row.action == "already closed":
                 continue
             try:
-                tracker.done(row.bead, row.evidence, expected=records[row.bead])
+                record = tracker.exact_record(row.bead)
+                if record != records[row.bead]:
+                    raise Refuse(f"{row.bead} changed after the batch check", f"sm work show {row.bead}")
+                if row.action == "would close":
+                    tracker.close(row.bead, row.evidence)
+                    completed.append(row.bead)
+                    row.action = "closed"
+                else:
+                    row.action = "cleaned"
+                if cleanup := tracker.placement_cleanup(record):
+                    tracker.run("bd", "update", row.bead, *cleanup)
             except Refuse as exc:
                 done = ", ".join(completed) or "none"
                 raise Refuse(f"Closed in this run: {done}. Stopped at {row.bead}. {exc.message}", f"sm work show {row.bead}", code=exc.code) from exc
-            row.action = "closed"
-            completed.append(row.bead)
     return Batch(rows=rows)

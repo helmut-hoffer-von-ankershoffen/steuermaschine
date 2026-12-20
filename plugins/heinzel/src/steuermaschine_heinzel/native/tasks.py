@@ -149,7 +149,7 @@ def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar
     "sm work done-batch verified.json --apply",
     'Example file: [{"bead":"abc","evidence":"Live on 0.9.58, verified in the phone gallery."}]\n'
     "Only open or in-progress beads qualify. A failure during writes stops the batch. Inspect the failed bead, then\n"
-    "retry with the same file. Matching closed entries are skipped and different closure reasons are refused."))
+    "retry with the same file. Matching closures finish pending cleanup, and different closure reasons are refused."))
 @sync.synced_write_if("apply")
 def beads_done_batch(path: Path = typer.Argument(..., metavar="FILE", help="JSON evidence file."),
                      apply: bool = typer.Option(False, "--apply", help="Close the verified beads.")) -> finish.Batch:

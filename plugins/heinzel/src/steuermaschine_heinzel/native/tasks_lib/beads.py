@@ -262,17 +262,23 @@ class Tracker:
                          "nothing changed; give the whole id", "sm work list all", code=USAGE)
         return dict(rows[0])
 
-    def done(self, bead: str, evidence: str, *, expected: dict[str, Any] | None = None) -> TaskDone:
+    @staticmethod
+    def placement_cleanup(row: dict[str, Any]) -> list[str]:
+        """Arguments that remove a bead's phase and worktree."""
+        phases = [str(x) for x in (row.get("labels") or []) if str(x).startswith("phase:")]
+        tree = ["--unset-metadata", "worktree"] if schema.metadata(row).get("worktree") else []
+        return [a for phase in phases for a in ("--remove-label", phase)] + tree
+
+    def close(self, full: str, evidence: str) -> str:
+        return self.last("bd", "close", full, "--force", "--reason", evidence)
+
+    def done(self, bead: str, evidence: str) -> TaskDone:
         """Close with the evidence; a closed bead has no phase, so its phase label goes first."""
         row = self.exact_record(bead)
         full = str(row["id"])
-        if expected is not None and row != expected:
-            raise Refuse(f"{full} changed after the batch check", f"sm work show {full}")
-        phases = [str(x) for x in (row.get("labels") or []) if str(x).startswith("phase:")]
-        tree = ["--unset-metadata", "worktree"] if schema.metadata(row).get("worktree") else []  # a closed bead is worked on nowhere
-        if phases or tree:
-            self.run("bd", "update", full, *[a for x in phases for a in ("--remove-label", x)], *tree)
-        return TaskDone(action="done", bead=bead, output=self.last("bd", "close", full, "--force", "--reason", evidence))
+        if cleanup := self.placement_cleanup(row):
+            self.run("bd", "update", full, *cleanup)
+        return TaskDone(action="done", bead=bead, output=self.close(full, evidence))
 
     # -- reads
     def due(self, minutes: int = 60) -> TaskList:

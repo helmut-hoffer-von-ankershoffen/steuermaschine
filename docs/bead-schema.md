@@ -18,7 +18,8 @@ Implementation notes (where the code differs from or adds to the design below)
   Give each issue its own verification or reason it is obsolete. The command never chooses issues for you.
   It validates the entire list before the first close and rechecks each record just before writing.
   The individual writes are not atomic as a group. If a write fails, inspect the reported issue with
-  `sm work show ID` and rerun the same file. It skips exact prior closures and refuses conflicting reasons.
+  `sm work show ID` and rerun the same file. It preserves open records when closing fails. For matching prior closures it finishes any remaining
+  phase or worktree cleanup, and it refuses conflicting reasons.
 - The cut-over is `limits.cutover` in the vocabulary file.
 - `sm work stats [--by FIELD] [--release X] [--json]` counts open and closed beads, the open ones by priority, phase,
   kind, severity, size, repo, area (top 10), tags and target, and the lint errors, from one `bd list --all`.
