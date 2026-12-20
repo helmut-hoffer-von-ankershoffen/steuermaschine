@@ -540,18 +540,16 @@ def exact_file_blob(path, head):
     return sha
 
 
-def require_unused_validation_branch(branch):
-    """Require a fresh validation ref for a parametrized repeat."""
-    if any(row.get("branch") == branch and row.get("kind") == "dispatch" for row in read_rows()):
-        raise SystemExit("refusing: use a fresh validation/* branch for a parametrized repeat")
-    history = ghj("api", f"repos/{R}/actions/workflows/{c.WORKFLOW}/runs?branch={quote(branch, safe='')}&per_page=1")
-    if (not isinstance(history, dict) or type(history.get("total_count")) is not int
-            or history["total_count"] != 0 or history.get("workflow_runs") != []):
-        raise SystemExit("refusing: validation branch is used or its focused run history is uncertain")
+def verify_dispatch_target(branch, head, *, require_unused):
+    """Check pinned bytes and the named ref. Parametrized repeats also require an unused validation branch."""
+    if require_unused:
+        if any(row.get("branch") == branch and row.get("kind") == "dispatch" for row in read_rows()):
+            raise SystemExit("refusing: use a fresh validation/* branch for a parametrized repeat")
+        history = ghj("api", f"repos/{R}/actions/workflows/{c.WORKFLOW}/runs?branch={quote(branch, safe='')}&per_page=1")
+        if (not isinstance(history, dict) or type(history.get("total_count")) is not int
+                or history["total_count"] != 0 or history.get("workflow_runs") != []):
+            raise SystemExit("refusing: validation branch is used or its focused run history is uncertain")
 
-
-def verify_dispatch_target(branch, head):
-    """Check the workflow and runner at one commit, then recheck the named ref."""
     workflow = f".github/workflows/{c.WORKFLOW}"
     if exact_file_blob(workflow, head) != EXACT_WORKFLOW_BLOB:
         raise SystemExit("refusing: focused workflow blob differs from the reviewed version (the pin in sm is stale when Core's main "
@@ -738,10 +736,9 @@ def cmd_dispatch(a):
     def start(pending):
         receipt = {"kind": "dispatch", "branch": a.branch, "workflow": c.WORKFLOW, "at": EDGE.clock.now()}
         if reviewed_head is not None:
-            require_unused_validation_branch(a.branch)
             receipt.update(head_sha=reviewed_head, attempt=1, selection_kind=kind, selector=selector,
                            repeat=a.repeat, os=a.os, stress=a.stress)
-        verify_dispatch_target(a.branch, reviewed_head or tip)
+        verify_dispatch_target(a.branch, reviewed_head or tip, require_unused=reviewed_head is not None)
         pending.write_text(json.dumps(receipt) + "\n")
         inputs = {"ref": a.branch, "os": a.os, "kind": kind, "selector": selector,
                   "repeat": str(a.repeat), "stress": str(a.stress).lower()}

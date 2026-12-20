@@ -268,7 +268,7 @@ def test_partial_job_inventory_refuses_before_start(cli, monkeypatch):
 
 @pytest.mark.parametrize("receipt", [True, False])
 def test_dispatch_binds_exact_workflow_and_requires_receipt(cli, monkeypatch, receipt):
-    monkeypatch.setattr(cli, "verify_dispatch_target", lambda *_: None)
+    monkeypatch.setattr(cli, "verify_dispatch_target", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cli, "_capacity", lambda *_: "")
     monkeypatch.setattr(cli, "gh", lambda *_a, **_kw: "a" * 40)
     calls = []
@@ -305,7 +305,7 @@ def test_dispatch_binds_exact_workflow_and_requires_receipt(cli, monkeypatch, re
     ("gh api --method POST: unexpected EOF", True),
 ])
 def test_dispatch_definite_refusal_clears_pending_ambiguous_keeps_it(cli, monkeypatch, error, kept):
-    monkeypatch.setattr(cli, "verify_dispatch_target", lambda *_: None)
+    monkeypatch.setattr(cli, "verify_dispatch_target", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cli, "_capacity", lambda *_: "")
     monkeypatch.setattr(cli, "gh", lambda *_a, **_kw: "a" * 40)
     args = SimpleNamespace(branch="validation/clock", force=False, suite="web-2", test=None, kind=None,
@@ -609,7 +609,7 @@ def guarded(cli, monkeypatch):
     """Dispatch with the real guard decision over fake remote facts; records every write."""
     facts = {"prs": [], "keys": set(), "tips": {}, "refs": {"fix/clock": TIP, "validation/clock": TIP}}
     posts, deletes = [], []
-    monkeypatch.setattr(cli, "verify_dispatch_target", lambda *_: None)
+    monkeypatch.setattr(cli, "verify_dispatch_target", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cli, "_capacity", lambda *_: "")
     monkeypatch.setattr(cli, "gh", lambda *params, **_kw: deletes.append(params) or "" if "DELETE" in params else "a" * 40)
     monkeypatch.setattr(cli, "remote_tip", lambda branch: facts["refs"][branch])
