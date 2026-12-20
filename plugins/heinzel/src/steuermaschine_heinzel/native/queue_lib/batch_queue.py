@@ -19,6 +19,8 @@ value below 2 is off); `sm queue batch` prints what a tick would combine now and
 3. The batch PR is a queue entry like any other: the diff guard reads it before it is queued, and `auto_arm.one` applies
    every rule to it (red or unknown main holds it, freezes, its own checks, the merge rule with ancestry, required checks
    and a protected verdict over the COMBINED diff). Members are not armed on their own while in a batch.
+   A ready single PR may keep testing or updating, but must not invalidate an open batch by merging first. It gets an
+   ordinary turn before the next batch. Release candidates, explicit overrides and main repairs keep priority.
 4. Merged: each member row is merged with the batch's merge commit, its bead stamped `merged_in: PR #N via #B` with the
    label merged-B (the release sweep finds the merged batch by it), and its PR closed with a comment. A member whose head
    moved is not closed: it needs work.
@@ -47,8 +49,8 @@ BISECT_FROM = 3  # a red batch of at least this many members is split in two hal
 SHA = re.compile(r"[0-9a-f]{40}")
 SUFFIX = re.compile(r" \(#\d+\)$")
 CONVENTIONAL = re.compile(r"^(?P<type>[a-z]+)(?:\([^)]+\))?!?: \S.*$")
-LANES = ("fixes_main", "fix_forward", "diagnostics_main", "safety_fix_main", "mitigation_main", "reviewed_progress_main",
-         "guard_authorization", "override", "reviewed_head", "after")
+REPAIR_LANES = ("fixes_main", "fix_forward", "diagnostics_main", "safety_fix_main", "mitigation_main", "reviewed_progress_main")
+LANES = (*REPAIR_LANES, "guard_authorization", "override", "reviewed_head", "after")
 SOLO_BRANCHES = ("release/", "integrate/", BRANCH)  # a release, an integration or a batch never joins a batch
 UPDATE_STATE = "branch_update"  # the queue's one branch update in flight (branch_update.KEY): that head moves on purpose
 # a member refusal that its head keeps: it goes alone at that head, and is not held behind the next batches
@@ -90,6 +92,25 @@ def held_by_batch(q: Any, item: dict[str, Any], items: list[dict[str, Any]]) -> 
     record = q.load().get(UPDATE_STATE) or {}
     updating = str(record.get("key") or "") if isinstance(record, dict) else ""
     return "" if plain(item, updating, q.findings_digest([])) else f"not armed: waits for batch #{batch['pr']}, then joins the next batch"
+
+
+SOLO_TURN = "a ready single PR waited for the previous batch"
+
+
+def competing_batch(item: dict[str, Any], items: list[dict[str, Any]]) -> str:
+    """A competing Core single. Check readiness separately so branch updates and failing checks still advance."""
+    if item.get("repo") != hzlib.CORE or is_batch(item):
+        return ""
+    if any(item.get(name) for name in (*REPAIR_LANES, "override")):
+        return ""
+    batch = open_batch(items)
+    return str(batch["pr"]) if batch else ""
+
+
+def turns(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One chance to run normal admission, only at the head that waited. No approval or merge rights."""
+    return [i for i in items if i.get("repo") == hzlib.CORE and i.get("status") == "queued" and i.get("batch_turn")
+            and i["batch_turn"] == (i.get("reviewed_head") or i.get("guarded_head")) and not is_batch(i)]
 
 
 def plain(item: dict[str, Any], updating: str = "", clean: str | None = None) -> str:
@@ -193,6 +214,8 @@ def blocked(q: Any, items: list[dict[str, Any]], *, dry: bool = False) -> str:
         return why
     if auto_arm.armed_on_github(hzlib.CORE) != []:
         return "a Core PR is armed or the armed PRs cannot be read"
+    if turns(items):
+        return SOLO_TURN
     if not squash_body():
         return "Core does not squash with the PR title and body (or it cannot be read): the changelog would lose the members"
     return ""
@@ -257,6 +280,9 @@ def plan(q: Any, items: list[dict[str, Any]], *, dry: bool = False) -> Plan:
 def choose(q: Any, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     """The members of the next batch and its round; a bisected half that cannot form goes alone from now."""
     found = plan(q, items)
+    if found.blocked == SOLO_TURN:
+        for waiting in turns(items):
+            q.update(waiting["key"], batch_turn=None)
     rows = {i["key"]: i for i in items}
     for key, name in found.solo:
         q.update(key, batch_solo=rows[key]["guarded_head"], batch_group=None, detail=f"goes alone: its bisected batch half {name} cannot form")

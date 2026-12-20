@@ -394,9 +394,10 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         from . import batch_queue
 
         held = batch_queue.held_by_batch(q, item, items)
+        competing = batch_queue.competing_batch(item, items)
     except Exception as error:  # noqa: BLE001 - a broken batch queue holds nobody; the single path stays
         q.log(f"{item['key']}: batch hold unreadable: {error!r}")
-        held = ""
+        held = competing = ""
     if held:  # the open batch merges it, or it joins the next one
         if item.get("detail") != held:
             q.update(item["key"], detail=held)
@@ -510,6 +511,12 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         else:
             main_plan.register_review(item["pr"])  # a missing protected verdict becomes recordable: `sm review verdict` knows the digest
             q.stuck_or_merged(item, "needs work", reason)
+        return
+    if competing and not candidate and not armed:
+        # Keep green solo PRs from racing the batch. A turn is only scheduling priority, never an authorization.
+        detail = f"not armed: waits for batch #{competing}, then goes alone"
+        if item.get("detail") != detail or item.get("batch_turn") != pinned:
+            q.update(item["key"], detail=detail, batch_turn=pinned)
         return
     if item["repo"] == hzlib.CORE:
         from . import full_pr
