@@ -190,7 +190,7 @@ def test_a_document_change_runs_the_docs_style_test_the_selector_names_and_the_h
     assert len(pytest_roots) == 1
     assert machine.ran("tests/integration/guides_test.py")  # the hook's early guard, as the hook prints it
     (selected,) = [call[0] for call in machine.ran("tests/unit/prose_rules_test.py")]  # the selector's test: no name of it exists in sm
-    assert selected[:3] == ["uv", "run", "pytest"] and selected[-1] == "tests/unit/prose_rules_test.py"
+    assert selected[:5] == ["uv", "run", "python", "-m", "pytest"] and selected[-1] == "tests/unit/prose_rules_test.py"
     assert step(found, "tests").data == {"tests": ["tests/unit/prose_rules_test.py"], "guards": 1, "selector": "core", "unit_suite": False}
     assert not machine.ran("biome") and not machine.ran("coverage run") and not machine.ran("ruff")
 
@@ -205,7 +205,7 @@ def test_a_source_change_runs_ruff_types_and_the_selected_tests_on_it_and_no_cov
     assert [call[0][-3:] for call in machine.ran("uv run mypy")] == [["run", "mypy", "src/heinzel/x.py"]]
     assert [call[0][-3:] for call in machine.ran("uv run pyright")] == [["run", "pyright", "src/heinzel/x.py"]]
     assert not machine.ran("coverage") and "coverage" not in [s.name for s in found.steps]
-    assert [call for call in machine.ran("uv run pytest") if "tests/unit/x_test.py" in call[0]]
+    assert [call for call in machine.ran("uv run python -m pytest") if "tests/unit/x_test.py" in call[0]]
     assert "clean over 1 changed Python file(s)" in step(found, "types").detail and step(found, "tests").detail == "0 early guard command(s), 1 selected test file(s)"
 
 
@@ -491,7 +491,7 @@ def test_a_check_on_a_vm_host_starts_its_commands_clamped(core, rt, monkeypatch)
     machine = src_change(core)
     done = invoke(rt(machine), ["--format", "json", "check", str(core)])
     assert report(done).ready
-    for needle in ("uv run ruff", "uv run mypy", "uv run pytest", "git rev-parse"):  # lint, types, the focused tests and git alike
+    for needle in ("uv run ruff", "uv run mypy", "uv run python -m pytest", "git rev-parse"):
         started = [argv for argv, _, _ in machine.ran(needle)]
         assert started and all(argv[:3] == UTILITY for argv in started), needle
 
@@ -601,16 +601,70 @@ def test_changed_test_fallback_runs_only_conventional_unit_files(core, rt, count
     assert not any(path in argv for argv in runs for path in outside)
 
 
-def test_a_selection_over_40_test_files_that_no_test_owns_is_exit_75_and_writes_no_receipt(core, rt):  # noqa: F811
+@pytest.mark.parametrize("outside", [False, True])
+def test_a_selection_over_40_test_files_that_no_test_owns_is_exit_75_and_writes_no_receipt(core, rt, outside):  # noqa: F811
     for n in range(41):
         (core / "tests/unit" / f"t{n}_test.py").parent.mkdir(parents=True, exist_ok=True)
         (core / "tests/unit" / f"t{n}_test.py").write_text("")
-    machine = many_tests(core, 41, owned=False).on("git diff --name-only", "src/heinzel/x.py\ntests/unit/t1_test.py")
+    machine = many_tests(core, 41, owned=False)
+    if outside:
+        target = core.parent / "outside_test.py"
+        target.write_text("")
+        path = "tests/unit/changed_test.py"
+        (core / path).symlink_to(target)
+        machine.on("git diff --name-only", f"src/heinzel/x.py\n{path}")
     runtime = rt(machine)
     done = invoke(runtime, ["--format", "json", "check", str(core)])
     assert done.exit_code == 75 and "no test owns a changed module" in done.stdout + done.stderr, done
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
-    assert not [call for call in machine.ran("pytest") if "tests/unit/t" in call[0]]  # not one of them ran
+    assert not [call for call in machine.ran("pytest")
+                if any(word.startswith("tests/unit/t") or word == "tests/unit/changed_test.py" for word in call[0])]
+
+
+@pytest.mark.parametrize("fallback", ["changed", "named", "both"])
+def test_wide_selection_runs_local_fallback_and_requires_full_ci(core, rt, tmp_path, fallback):  # noqa: F811
+    files = [f"tests/unit/t{n}_test.py" for n in range(256)]
+    (core / "tests/unit").mkdir(parents=True, exist_ok=True)
+    for path in files:
+        (core / path).write_text("")
+    machine = many_tests(core, 256, owned=False)
+    args = ["--format", "json", "check", "--extended", str(core)]
+    expected = set()
+    if fallback in {"changed", "both"}:
+        machine.on("git diff --name-only", f"src/heinzel/x.py\n{files[1]}")
+        expected.add(files[1])
+    if fallback in {"named", "both"}:
+        sel = tmp_path / "sel.json"
+        sel.write_text(json.dumps({"python": [files[2]]}))
+        machine.on("junit_family=xunit1", pytest_report(core, f'<testcase file="{files[2]}"/>'))
+        args += ["--sel", str(sel)]
+        expected.add(files[2])
+    runtime = rt(machine)
+    done = invoke(runtime, args)
+    found = report(done)
+    assert done.exit_code == 0 and found.ready and found.requires_full_pr, found
+    if fallback in {"named", "both"}:
+        (command, _, _), = machine.ran("junit_family=xunit1")
+        assert command[:5] == ["uv", "run", "python", "-m", "pytest"]
+    assert {file for argv, _, _ in machine.ran("pytest") for file in files if file in argv} == expected
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    assert receipt["deferred"] and receipt["requires_full_pr"]
+    assert receipt["ci_must_run"] == [f"{256 - len(expected)} of 256 selected test files"]
+    assert (receipt["tests_ran"], receipt["tests_selected"]) == (len(expected), 256)
+
+
+def test_wide_selection_with_only_a_locked_fallback_still_waits(core, rt):  # noqa: F811
+    locked = "tests/unit/heads/desktop_installation_test.py"
+    (core / locked).parent.mkdir(parents=True, exist_ok=True)
+    (core / locked).write_text("")
+    for n in range(41):
+        (core / f"tests/unit/t{n}_test.py").write_text("")
+    machine = many_tests(core, 41, owned=False).on("git diff --name-only", f"src/heinzel/x.py\n{locked}")
+    runtime = rt(machine)
+    done = invoke(runtime, ["--format", "json", "check", str(core)])
+    assert done.exit_code == 75 and "run lock refused every retained test file" in done.stdout, done
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+    assert all(locked not in argv for argv, _, _ in machine.ran("pytest"))
 
 
 def test_a_test_that_imports_the_changed_module_owns_it(core, rt):  # noqa: F811
@@ -877,7 +931,7 @@ def test_a_change_nothing_narrows_leaves_the_whole_unit_suite_to_pr_ci_unless_a_
     found = report(invoke(allowed, ["--format", "json", "check", str(core), "--allow-full"]))
     assert found.ready and found.receipt and step(found, "tests").data["unit_suite"] is True
     (suite, where, _), = machine.ran("unit and not perf")
-    assert suite[:5] == ["uv", "run", "pytest", "-m", "unit and not perf"] and where == str(core)
+    assert suite[:7] == ["uv", "run", "python", "-m", "pytest", "-m", "unit and not perf"] and where == str(core)
     failing = rt(checkout(core).on("git diff --name-only", "pyproject.toml").on("scripts/related_tests.py", "ALL\n").on("unit and not perf", Result(1, "1 failed\n", "")))
     found = report(invoke(failing, ["--format", "json", "check", str(core), "--allow-full"]))
     assert not found.ready and "| 1 failed" in found.failures[0].message and failing.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
@@ -1102,6 +1156,7 @@ def test_exact_pytest_limits_selection_and_preserves_guards(core, rt, tmp_path, 
     found = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact"]))
     assert found.ready and found.receipt
     (command, _, _), = machine.ran("junit_family=xunit1")
+    assert command[:5] == ["uv", "run", "python", "-m", "pytest"]
     assert command[command.index("--") + 1:] == [wanted]
     assert machine.ran("tests/integration/guides_test.py") and machine.ran("tests/unit/documentation_test.py")
     assert step(found, "standards").status == "PASS"
