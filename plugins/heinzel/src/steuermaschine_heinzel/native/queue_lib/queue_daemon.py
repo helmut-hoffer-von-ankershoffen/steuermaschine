@@ -1923,6 +1923,21 @@ def record_beadlint(now: float) -> None:
         log(f"bead lint alarm failed: {error!r}")
 
 
+def record_rc_timer(now: float) -> None:
+    """The RC timer in SHADOW mode (`native/rc_timer.py`): once per 15-minute slot in working hours it logs whether it would
+    cut a release candidate; it dispatches nothing. A failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        # by name, as the ask alarm: an import statement would put the timer code into the review digest of every queue writer
+        timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
+        timer.slot(runtime(), now, load().get("main_failure") or {}, core_facts.at_main().workflow_file, log, hzlib.note)
+    except Exception as error:  # noqa: BLE001 - a shadow read must not stop merges
+        log(f"rc timer failed: {error!r}")
+
+
 STALE_EVERY = 1800  # seconds between two reads of the open pull requests for the STALE alarm
 STALE_TIMEOUT = 10.0  # seconds one GitHub read of the STALE alarm may take
 _stale_read = 0.0
@@ -2025,6 +2040,7 @@ def tick(now: float | None = None) -> None:
     merge_direct()
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
+    record_rc_timer(now)  # shadow only: logs what it would cut, dispatches nothing
 
 
 def train_tick(now: float | None = None) -> None:
