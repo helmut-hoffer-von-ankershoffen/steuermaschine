@@ -593,3 +593,40 @@ def test_the_local_train_refuses_an_unset_records_checkout_before_its_first_step
         edge._records[:] = saved
     assert out.exit_code != 0 and "queue_records_dir" in out.stderr, out
     assert gh.writes() == []
+
+
+def test_release_status_exposes_the_current_rc_request_and_pinned_pr(rt, gh, monkeypatch):
+    from types import SimpleNamespace
+
+    version = "0.9.99rc15"
+    data = {"version": version}
+    pr = {"pr": 1390, "head": "b" * 40, "at": "2026-12-20T09:59:04Z"}
+    (statedir.root() / "release.json").write_text(json.dumps(data | {"release_pr_opened": pr}))
+    first = {"event": "requested", "at": 1797760596.57277, "data": data}
+    events = [first | {"data": {"version": "0.9.99rc14"}}, first, first | {"at": 1797760631}]
+    monkeypatch.setattr(rt.providers.store, "journals", SimpleNamespace(events=lambda kind, key: events if (kind, key) == ("version", version) else []), raising=False)
+    _, status = doc(rt, area.TrainStatus, "release")
+    assert status.candidate == version and status.candidate_requested_at == "2026-12-20T09:56:36Z"
+    assert (status.candidate_pr, status.candidate_pr_opened_at) == (1390, pr["at"])
+    assert "PR #1390" in status.lines[-2]
+    assert gh.lines() == [f"release view -R {rt.settings['repo']} --json tagName", "--version"]
+
+
+@pytest.mark.parametrize("event", [{"at": True}, {"at": -1}, {"at": 1797760999}, {"at": float("nan")}, {"event": "receipt"},
+                                   {"data": {"version": "0.9.99rc16"}}, {"at": None}])
+def test_bad_or_estimated_rc_start_never_becomes_an_observed_clock(event):
+    from types import SimpleNamespace
+
+    from steuermaschine_heinzel.native.train_status import candidate_clock
+
+    version = "0.9.99rc15"
+    data = {"version": version}
+    request = {"event": "requested", "at": 1797760596.57277, "data": data}
+    w = SimpleNamespace(now=lambda: 1797760900, journals=SimpleNamespace(events=lambda *_: [request | event]))
+    pr = {"pr": 1390, "head": "b" * 40, "at": "2026-12-20T09:59:04Z"}
+    real = SimpleNamespace(receipt=lambda: data | {"release_pr_opened": pr})
+    assert candidate_clock(w, real, version) == ("", 1390, pr["at"])
+    for other in ({"version": "0.9.99rc16"}, {"finished": True}, {"release_pr_opened": pr | {"pr": True}},
+                  {"release_pr_opened": pr | {"at": "2027-01-05T05:10:00Z"}}):
+        real.receipt = lambda row=other: data | row
+        assert candidate_clock(w, real, version) == ("", None, "")

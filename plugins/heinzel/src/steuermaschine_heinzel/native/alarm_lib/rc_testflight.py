@@ -2,12 +2,13 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 from ..release_lib import ios
 from . import rules
 
 
-def _receipt(path: Path, version: str) -> dict | None:
+def _receipt(path: Path, version: str) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text())
     except FileNotFoundError:
@@ -17,7 +18,7 @@ def _receipt(path: Path, version: str) -> dict | None:
     return data
 
 
-def missing_start(root: Path, stable: str | None, now: float) -> dict | None:
+def missing_start(root: Path, stable: str | None, now: float) -> dict[str, Any] | None:
     # The runner moves release.json into release/vVERSION.json at the tag. A pre-tag
     # candidate in release.json must neither alarm nor supersede the last tagged RC.
     try:

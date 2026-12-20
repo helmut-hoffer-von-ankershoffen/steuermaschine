@@ -444,6 +444,12 @@ def request_history(w: Any, store: Any, tags: list[str], unknown: list[str]) -> 
         return []
 
 
+def first_driver_event(journals: Any, version: str) -> dict[str, Any]:
+    """Only the opening event establishes the clock. A later resume cannot turn an old estimate into a measured request."""
+    events = journals.events("version", version)
+    return next((e for e in events if e.get("event") in ("requested", "receipt") and e.get("data") == {"version": version}), {})
+
+
 def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
     """One start per version, before guard reads and CI. A resume must never move that start.
 
@@ -459,8 +465,7 @@ def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
         if not is_rc(tag):
             continue
         version = tag.removeprefix("v")
-        events = journals.events("version", version)
-        first = next((e for e in events if e.get("event") in ("requested", "receipt") and e.get("data") == {"version": version}), None)
+        first = first_driver_event(journals, version)
         if not first or not isinstance(first.get("at"), (float, int)):
             continue
         start = first["at"]
