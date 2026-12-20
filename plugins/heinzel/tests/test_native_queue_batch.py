@@ -12,7 +12,7 @@ import pytest
 
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.protocols import Result
-from steuermaschine_heinzel.native.queue_lib import auto_arm, batch_queue, bead_stamp, combine_notes, edge, full_pr, hzlib, main_plan
+from steuermaschine_heinzel.native.queue_lib import auto_arm, batch_queue, bead_stamp, combine_notes, core_facts, edge, full_pr, hzlib, main_plan
 
 CORE = hzlib.CORE
 MAIN = "1" * 40
@@ -336,6 +336,90 @@ def test_a_batch_behind_main_closes_and_its_members_batch_again(gh):
     assert all("batch_solo" not in q.row(n) and q.row(n)["in_batch"] is None for n in ("901", "902"))
     gh.on("pr create", "https://github.com/x/heinzel/pull/951\n")
     assert batch_queue.form_batch(q, 0) == "951"
+
+
+def batch_run_setup(gh):
+    q = Queue([entry("901"), entry("902")])
+    assert batch_queue.form_batch(q, 0) == "950"
+    q.update("950", status="needs work", detail="behind against main")
+    branch = q.row("950")["batch_branch"]
+    policy = core_facts.at(BATCH_HEAD)
+    repo = {"full_name": CORE}
+    base = {"ref": "main", "repo": repo}
+    head = {"ref": branch, "sha": BATCH_HEAD, "repo": repo}
+    run = {"id": 71, "run_attempt": 1, "event": "pull_request", "head_branch": branch, "head_sha": BATCH_HEAD, "path": policy.workflow,
+           "repository": repo, "head_repository": repo, "status": "in_progress", "conclusion": None,
+           "pull_requests": [{"number": 950, "head": head, "base": base}]}
+    pull = {"number": 950, "state": "closed", "merged": False, "merged_at": None, "base": base, "head": head}
+    listing = f"repos/{CORE}/{policy.workflow_runs}?event=pull_request&branch={branch.replace('/', '%2F')}&head_sha={BATCH_HEAD}&per_page=100"
+    gh.on(listing, {"total_count": 1, "workflow_runs": [run]})
+    gh.on(f"repos/{CORE}/pulls/950", pull)
+    gh.on(f"repos/{CORE}/actions/runs/71", run)
+    gh.on(f"api -X POST repos/{CORE}/actions/runs/71/cancel", "")
+    return q, run, pull, listing
+
+
+def test_obsolete_batch_cancels_its_exact_active_run_after_the_confirmed_close(gh):
+    q, run, _, listing = batch_run_setup(gh)
+    gh.on(listing, {"total_count": 3, "workflow_runs": [run, {**run, "id": 72, "status": "completed", "conclusion": "success"},
+                                                      {**run, "id": 73, "head_branch": "main", "event": "push"}]})
+    batch_queue.settle_batch(q)
+    lines = gh.lines()
+    cancel = f"api -X POST repos/{CORE}/actions/runs/71/cancel"
+    deleted = f"api -X DELETE repos/{CORE}/git/refs/heads/{q.row('950')['batch_branch']}"
+    assert len([line for line in writes(gh) if "/cancel" in line]) == 1
+    assert lines.index(f"pr view 950 -R {CORE} --json state") < lines.index(f"api repos/{CORE}/pulls/950") < lines.index(cancel) < lines.index(deleted)
+    assert q.row("950")["batch_done"] and q.row("901")["in_batch"] is None
+    assert any("cancellation requested for CI run 71" in log for log in q.logs)
+
+
+@pytest.mark.parametrize("override", [
+    {"id": 72}, {"run_attempt": 2}, {"event": "push"}, {"head_branch": "main"}, {"head_branch": "fix/member"},
+    {"head_sha": MAIN}, {"path": ".github/workflows/release.yml"}, {"status": "completed"}, {"conclusion": "cancelled"},
+    {"repository": {"full_name": "other/repo"}}, {"head_repository": {"full_name": "other/repo"}},
+    {"pull_requests": [{"number": 901}]}, {"pull_requests": []},
+])
+def test_the_run_read_back_must_still_match_the_listed_active_batch_attempt(gh, override):
+    q, run, _, _ = batch_run_setup(gh)
+    gh.on(f"repos/{CORE}/actions/runs/71", {**run, **override})
+    batch_queue.settle_batch(q)
+    assert not any("/cancel" in line for line in writes(gh))
+    assert q.row("950")["batch_done"]
+
+
+@pytest.mark.parametrize(("target", "answer"), [
+    ("close", {"state": "OPEN"}), ("close", {"state": "MERGED"}), ("pull", {"state": "open"}),
+    ("pull", {"merged": True}), ("pull", {"number": 901}), ("pull", {"head": {"ref": "main"}}), ("pull", 502),
+    ("list", 502), ("list", {"total_count": 2, "workflow_runs": []}), ("list", "multiple"),
+    ("detail", 502), ("cancel", 409),
+])
+def test_failed_or_ambiguous_evidence_is_best_effort_without_holding_a_closed_batch(gh, target, answer):
+    q, run, pull, listing = batch_run_setup(gh)
+    endpoints = {"close": f"pr view 950 -R {CORE} --json state", "pull": f"repos/{CORE}/pulls/950", "list": listing,
+                 "detail": f"repos/{CORE}/actions/runs/71", "cancel": f"api -X POST repos/{CORE}/actions/runs/71/cancel"}
+    if target == "pull" and isinstance(answer, dict):
+        answer = {**pull, **answer}
+    elif answer == "multiple":
+        answer = {"total_count": 2, "workflow_runs": [run, {**run, "id": 72}]}
+    gh.on(endpoints[target], answer)
+    batch_queue.settle_batch(q)
+    assert sum("/cancel" in line for line in writes(gh)) == (target == "cancel")
+    assert bool(q.row("950").get("batch_done")) == (target != "close")
+    if target == "cancel":
+        assert any("could not request cancellation" in log for log in q.logs)
+
+
+def test_unexpected_error_during_cancellation_does_not_stop_batch_retirement(gh):
+    q, _, _, listing = batch_run_setup(gh)
+
+    def unreadable(_):
+        raise OSError("temporary GitHub failure")
+
+    gh.on(listing, unreadable)
+    batch_queue.settle_batch(q)
+    assert q.row("950")["batch_done"] and q.row("901")["in_batch"] is None
+    assert not any("/cancel" in line for line in writes(gh))
+    assert any("cancellation could not be checked" in log for log in q.logs)
 
 
 def test_a_protected_refusal_of_the_combined_diff_sends_the_members_alone(gh):
