@@ -3,9 +3,11 @@ own sm made there over ssh, an unreachable host refuses before anything is check
 the updater's state file) run there read-only. No process starts, no network: ssh is scripted."""
 
 import json
+import socket
 from types import SimpleNamespace
 
-from test_native_mini import Mini, not_in_an_ssh_login, update_run  # noqa: F401 (the autouse fixture)
+import pytest
+from test_native_mini import Mini, accepted_window, not_in_an_ssh_login, update_run  # noqa: F401 (the autouse fixture)
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
@@ -37,13 +39,48 @@ def remote(tmp_path, *, reach=Result(0, "", ""), answer=None, **settings):
     return here, proofs
 
 
+@pytest.mark.parametrize("roster", ["driver-only", "elsewhere", "missing", "invalid"])
+def test_verify_and_update_refuse_an_unidentified_local_target(tmp_path, monkeypatch, roster):
+    m = Mini(tmp_path)
+    window = accepted_window(m, tmp_path, monkeypatch)
+    saved = window.read_bytes()
+    hosts = tmp_path / "config/hosts.toml"
+    if roster == "driver-only":
+        hosts.write_text('driver = "live"\n' + hosts.read_text().replace('roles = ["release-test"]', "roles = []"))
+    elif roster == "elsewhere":
+        monkeypatch.setattr(socket, "gethostname", lambda: "another-mac.local")
+    elif roster == "missing":
+        hosts.unlink()
+    else:
+        hosts.write_text("invalid TOML")
+    for result in (m.run(), update_run(m, "--minimum", "0.9.39")):
+        assert result.exit_code == 1 and "NOT-LIVE" in result.stdout and "set mini_host" in result.stdout
+    assert not m.commands.calls
+    assert window.read_bytes() == saved and not mini.release_stages.read_record(m.state, "0.9.39")
+
+
+def test_delegated_proof_requires_the_selected_ssh_target_and_respects_the_role(tmp_path, monkeypatch):
+    m = Mini(tmp_path)
+    hosts = tmp_path / "config/hosts.toml"
+    hosts.write_text(hosts.read_text().replace('roles = ["release-test"]', 'ssh = "my-target"\nroles = []'))
+    monkeypatch.setenv(host.ON_HOST, "1")
+    monkeypatch.setenv(host.TARGET, "wrong-target")
+    assert m.run().exit_code == 1 and not m.commands.calls
+    monkeypatch.setenv(host.TARGET, "my-target")
+    assert m.run().exit_code == 1 and not m.commands.calls
+    monkeypatch.setenv("SSH_CONNECTION", "100.64.0.1 50000 100.64.0.2 22")
+    assert m.run().exit_code == 0
+    hosts.write_text(hosts.read_text() + '[[host]]\nname = "other"\nhostname = "other-mac"\nroles = ["release-test"]\n')
+    assert m.run().exit_code == 1
+
+
 def test_verify_prints_the_hosts_own_proof_and_asks_nothing_here(tmp_path):
     m, proofs = remote(tmp_path)
     out = m.run("--minimum", "0.9.38")
     assert out.exit_code == 0 and out.stdout.splitlines() == LIVE, out
     (argv,) = proofs
     assert argv[:3] == ["ssh", "-o", "BatchMode=yes"] and HOST in argv
-    assert argv[-1].endswith('env HZ_SM_MINI_ON_HOST=1 sm mini verify --format json --minimum 0.9.38')
+    assert argv[-1].endswith('env HZ_SM_MINI_TARGET=live.example HZ_SM_MINI_ON_HOST=1 sm mini verify --format json --minimum 0.9.38')
     assert 'export PATH="$HOME/.local/bin' in argv[-1]
     assert {call[0] for call in m.commands.calls} == {"ssh"}  # no hz, curl, ps or lsof on this machine
 
@@ -80,7 +117,7 @@ def test_update_runs_on_the_host_restarts_nothing_here_and_closes_this_machines_
     monkeypatch.setattr(mini, "reconcile_update", lambda w, proof: closed.append(proof.version))
     out = update_run(m, "--minimum", "0.9.39")
     assert out.exit_code == 0 and out.stdout.splitlines() == ["update: hz system update --channel stable --yes: ok", *LIVE]
-    assert proofs[0][-1].endswith("env HZ_SM_MINI_ON_HOST=1 /opt/sm/bin/sm mini update --format json --minimum 0.9.39")
+    assert proofs[0][-1].endswith("env HZ_SM_MINI_TARGET=live.example HZ_SM_MINI_ON_HOST=1 /opt/sm/bin/sm mini update --format json --minimum 0.9.39")
     assert closed == ["0.9.39"] and not [c for c in m.commands.calls if c[0] in ("hz", "launchctl")]
 
 
