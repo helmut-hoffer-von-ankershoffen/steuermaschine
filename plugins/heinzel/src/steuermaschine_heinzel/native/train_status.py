@@ -7,9 +7,14 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from .train_lib.names import translated
+
+if TYPE_CHECKING:
+    from .train import RcHandoff
 
 VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
@@ -47,6 +52,78 @@ def running_version(w: Any) -> str:
     return found[0] if len(found) == 1 else ""
 
 
+def candidate_clock(w: Any, real: Any, version: str) -> tuple[str, int | None, str]:
+    """Read the unfinished receipt again to catch a concurrent handoff. Never infer a start from a PR or resume."""
+    from .release_lib import rc, runner
+
+    empty = ("", None, "")
+    if not rc.is_rc(version):
+        return empty
+    now = w.now()
+    try:
+        receipt = real.receipt()
+        if not isinstance(receipt, dict) or receipt.get("version") != version or receipt.get("finished"):
+            return empty
+        pr = runner.recorded_release_pr(receipt)
+        opened = receipt["release_pr_opened"]["at"] if pr else ""
+        limit = datetime.fromisoformat(opened).timestamp() if opened else now
+        if limit > now:
+            return empty
+    except (runner.Stop, OSError, ValueError, OverflowError):
+        return empty
+    return _requested(w, version, limit), pr, opened
+
+
+def _requested(w: Any, version: str, limit: float) -> str:
+    from .release_lib import rc
+
+    if w.journals is not None:
+        try:
+            first = rc.first_driver_event(w.journals, version)
+            at = first.get("at")
+            if first.get("event") == "requested" and isinstance(at, (int, float)) and not isinstance(at, bool) and 0 < at <= limit:
+                return datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            pass  # The pinned PR remains useful on a host without a readable journal.
+    return ""
+
+
+def recent_handoffs(w: Any, directory: Path) -> list[RcHandoff]:
+    """Read only the eight newest RC receipts. Stable release control and acceptance stay independent."""
+    from .release_lib import ios, rc, runner
+    from .train import RcHandoff
+
+    try:
+        paths = (p for p in directory.iterdir() if ios.RECEIPT.fullmatch(p.name) and rc.is_rc(p.stem))
+        recent = sorted(paths, key=lambda p: ios.vtuple(p.stem[1:]), reverse=True)[:8]
+    except (OSError, ValueError):
+        return []
+    handoffs = []
+    for path in recent:
+        version = path.stem[1:]
+        try:
+            row = json.loads(path.read_text())
+            if not isinstance(row, dict) or row.get("version") != version or not (pr := runner.recorded_release_pr(row)):
+                continue
+            at = row.get("freeze_lifted_at")
+            opened = row["release_pr_opened"]["at"]
+            if not isinstance(at, str) or not at.endswith("Z"):
+                continue
+            begin = datetime.fromisoformat(opened).timestamp()
+            if not begin <= datetime.fromisoformat(at).timestamp() <= w.now():
+                continue
+            handoff = RcHandoff(version=version, pr=pr, pr_opened_at=opened, handed_off_at=at,
+                                requested_at=_requested(w, version, begin), state="published" if row.get("hosted_tail") is True else "tagged")
+            if row.get("finished") is True:
+                if type(row.get("accepted")) is not bool:
+                    continue
+                handoff.state = "accepted" if row["accepted"] else "rejected"
+            handoffs.append(handoff)
+        except (runner.Stop, OSError, ValueError, OverflowError):
+            continue  # An unreadable handoff cannot mask the next candidate or an older accepted tail.
+    return handoffs
+
+
 def status(module: Any) -> Any:
     from . import release_stages
     from .go import world
@@ -82,5 +159,13 @@ def status(module: Any) -> Any:
     where = f"published {latest or '?'}, accepted {accepted or '-'}, live {live or '-'}" + (f"; in flight: {flight}" if flight else "")
     if running_on and running_on != live:
         where += f"; the Mini runs {running_on}"
-    return TrainStatus(trains=rows, tails=[line for line in lines if " tail: " in line], tail_rows=tails, candidate=candidate, published=latest,
+    start, pr, opened = candidate_clock(w, real, candidate)
+    if start or pr:
+        lines.append(" · ".join(part for part in (candidate, f"requested {start}" if start else "", f"PR #{pr} at {opened}" if pr else "") if part))
+    handoffs = recent_handoffs(w, module.TAIL_DIR)
+    if handoffs:
+        latest_rc = handoffs[0]
+        lines.append(f"{latest_rc.version} · {latest_rc.state} · PR #{latest_rc.pr} · handed off {latest_rc.handed_off_at}")
+    return TrainStatus(rc_handoffs=handoffs, candidate_requested_at=start, candidate_pr=pr, candidate_pr_opened_at=opened,
+                       trains=rows, tails=[line for line in lines if " tail: " in line], tail_rows=tails, candidate=candidate, published=latest,
                        accepted=accepted, live=live, running=running_on, state=state, train_state=old, lines=[*lines, where])

@@ -291,9 +291,11 @@ def production(c: Ctx) -> list[str]:
 
 def changed_unit_tests(c: Ctx) -> list[str]:
     """Changed pytest modules eligible for implicit local execution."""
+    root = c.wt.resolve()
     return [
         path for path in c.plan.changed if path.startswith("tests/unit/")
         and (Path(path).match("test_*.py") or Path(path).match("*_test.py"))
+        and (c.wt / path).is_file() and (c.wt / path).resolve().is_relative_to(root)
     ]
 
 
@@ -392,7 +394,7 @@ def run_named_vitest(c: Ctx, argv: list[str]) -> tuple[int, str]:
 
 def hook_pytest_files(c: Ctx, argv: list[str]) -> set[str]:
     """The named files in a direct Core pytest hook whose original invocation can provide file evidence."""
-    if argv[:3] != ["uv", "run", "pytest"]:
+    if argv[:3] != ["uv", "run", "pytest"] and argv[:len(head.PYTEST_MODULE)] != head.PYTEST_MODULE:
         return set()
     return set(c.plan.extra).intersection(argv)
 
@@ -575,7 +577,7 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
         for index in range(batches):
             batch = files[index * len(files) // batches:(index + 1) * len(files) // batches]
             report = Path(directory) / f"results-{index + 1}.xml"
-            argv = ["uv", "run", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider",
+            argv = [*head.PYTEST_FILES_CMD,
                     "-o", "junit_family=xunit1", f"--junitxml={report}", "--", *batch]
             label = f"exact pytest {index + 1} of {batches}"
             try:
@@ -649,21 +651,26 @@ def step_tests(c: Ctx) -> Step:
     elif c.plan.narrowed and c.full:
         s.warn(c.plan.narrowed)
     files_run = files
-    if why := too_many(files):  # a wide selection: the tests that own the changed modules run here, the rest is PR CI's (a required check)
+    if why := too_many(files):
         owned = set(owning_tests(c, files))
-        if not owned:  # nothing owns the change, or nothing fits: zero tests ran, so there is no receipt (exit 75)
-            files_run = []
-            c.unrun = f"{why}, and no test owns a changed module, so none could run here"
+        retained = owned.union(c.plan.extra, changed_unit_tests(c))
+        files_run = [file for file in files if file in retained]
+        if not files_run:
+            c.unrun = f"{why}, and no test owns a changed module or was eligible as a changed or named test"
             c.ci.append(f"{len(files)} selected test files")
             s.warn(f"no receipt: {c.unrun}")
         else:
-            retained = owned.union(c.plan.extra, changed_unit_tests(c))
-            files_run = [file for file in files if file in retained]
-            rest = [f for f in files if f not in files_run]
-            c.ci.append(f"{len(rest)} of {len(files)} selected test files")
-            s.warn(f"{why}: {len(files_run)} owning, changed or explicitly named tests run here, {len(rest)} are left to PR CI")
+            rest = len(files) - len(files_run)
+            if rest:
+                c.ci.append(f"{rest} of {len(files)} selected test files")
+                if not owned:
+                    c.plan.python_deferred = True
+                s.warn(f"{why}: {len(files_run)} owning, changed or explicitly named tests run here, {rest} are left to PR CI")
     wide = len(files) - len(files_run)  # left to PR CI because the selection is too wide
     files_run = defer_locked(c, s, files_run)
+    if why and not files_run and not c.unrun:
+        c.unrun = f"{why}, and the run lock refused every retained test file"
+        s.warn(f"no receipt: {c.unrun}")
     explicit = set(c.plan.extra)
     named = [file for file in files_run if file in explicit]
     remaining = [file for file in files_run if file not in explicit]

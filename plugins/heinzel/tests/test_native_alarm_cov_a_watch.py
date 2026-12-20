@@ -263,3 +263,81 @@ def test_an_unaccepted_latest_is_quiet_and_an_unreadable_one_is_a_blind_check(tm
     assert "blind:ios-missing" in keys(watch.collect(world(tmp_path, {**QUIET, "api repos/o/r/releases/latest": "boom"}), NOW))
     no_time = {**accepted(90), "api repos/o/r/releases/tags/v0.9.40": {"assets": []}}
     assert "blind:ios-missing" in keys(watch.collect(world(tmp_path, no_time), NOW))
+
+
+def tagged(root, version, age=31, **fields):
+    target = root / "release" / f"v{version}.json"
+    target.parent.mkdir(exist_ok=True)
+    time = datetime.datetime.fromtimestamp(NOW - age * 60, datetime.UTC).isoformat()
+    target.write_text(json.dumps({"version": version, "freeze_lifted_at": time, **fields}))
+    return target
+
+
+def test_newest_tagged_rc_alarms_from_handoff_at_30_minutes_without_extra_github_reads(tmp_path, monkeypatch):
+    queries = []
+    def counted(method):
+        def read(self, args, *rest, **kwargs):
+            queries.append((method.__name__, args))
+            return method(self, args, *rest, **kwargs)
+        return read
+
+    monkeypatch.setattr(Gh, "try_json", counted(Gh.try_json))
+    monkeypatch.setattr(Gh, "run", counted(Gh.run))
+    watch.collect(world(tmp_path, accepted(1)), NOW)
+    usual = queries.copy()
+    tagged(tmp_path, "0.9.41rc9", age=90, finished=True, accepted=True)
+    tagged(tmp_path, "0.9.41rc10", age=30)
+    (tmp_path / "release.json").write_text(json.dumps({"version": "0.9.41rc11"}))  # next cut is pre-tag
+    ios_receipt(tmp_path, "0.9.41rc9", clean=True)
+    for seconds in (-1, 0):
+        queries.clear()
+        found = keys(watch.collect(world(tmp_path, accepted(1)), NOW + seconds))
+        assert queries == usual
+        alarms = [key for key in found if key.startswith("ios:")]
+        assert alarms == ([] if seconds < 0 else ["ios:0.9.41rc10:missing"])
+        if alarms:
+            assert found[alarms[0]]["cls"] == "ALERT" and "sm why 0.9.41rc10" in found[alarms[0]]["text"]
+
+
+@pytest.mark.parametrize("evidence", ["running", "clean", "failed", "submission", "newer-ios", "final-tag",
+                                      "accepted-stable", "absorbed", "rejected", "pre-tag"])
+def test_candidate_start_alarm_requires_a_current_tag_without_start_evidence(tmp_path, evidence):
+    version = "0.9.40rc1" if evidence == "accepted-stable" else "0.9.41rc1"
+    if evidence == "pre-tag":
+        (tmp_path / "release.json").write_text(json.dumps({"version": version, "release_pr_opened": True}))
+    else:
+        tagged(tmp_path, version, finished=evidence in {"absorbed", "rejected"}, absorbed_by="next" if evidence == "absorbed" else "")
+    if evidence in {"running", "clean", "failed"}:
+        ios_receipt(tmp_path, version, clean=evidence == "clean", running=evidence == "running")
+    elif evidence == "submission":
+        path = tmp_path / "ios" / "submissions" / f"v{version}.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"version": version, "status": "submitting", "build": "3"}))
+    elif evidence == "newer-ios":
+        ios_receipt(tmp_path, "0.9.41rc2", clean=True)
+    elif evidence == "final-tag":
+        tagged(tmp_path, "0.9.41")
+    found = keys(watch.collect(world(tmp_path, accepted(1)), NOW))
+    assert f"ios:{version}:missing" not in found and "blind:ios-rc-missing" not in found
+
+
+@pytest.mark.parametrize("broken", ["tag-time", "tag-version", "ios-file", "ios-state", "submission-version", "submission-state"])
+def test_unreadable_candidate_evidence_is_a_blind_check_not_a_missing_start(tmp_path, broken):
+    version = "0.9.41rc1"
+    tail = tagged(tmp_path, version)
+    if broken == "tag-time":
+        tagged(tmp_path, version, freeze_lifted_at="unknown")
+    elif broken == "tag-version":
+        tail.write_text(json.dumps({"version": "0.9.41rc2"}))
+    elif broken == "ios-file":
+        (tmp_path / "ios").mkdir()
+        (tmp_path / "ios" / tail.name).write_text("{")
+    elif broken == "ios-state":
+        ios_receipt(tmp_path, version)
+    else:
+        directory = tmp_path / "ios" / "submissions"
+        directory.mkdir(parents=True)
+        (directory / tail.name).write_text(json.dumps({"version": version if broken == "submission-state" else "0.9.41rc2"}))
+    found = keys(watch.collect(world(tmp_path, accepted(90)), NOW))
+    assert f"ios:{version}:missing" not in found and found["blind:ios-rc-missing"]["cls"] == "WARN"
+    assert found["ios:0.9.40:missing"]["cls"] == "ALERT"  # the independent Stable check still ran

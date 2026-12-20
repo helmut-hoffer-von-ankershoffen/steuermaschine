@@ -799,14 +799,15 @@ HOOK_SCRIPT, RELATED_SCRIPT = "scripts/scoped_checks.py", "scripts/related_tests
 # treats those as web inputs, but a pyright or mypy setting there can break every file, and the run is cheap.
 TYPES_EXEMPT = re.compile(r"(?:web/|desktop/|plugins/|docs/|[^/]*\.md$|mkdocs\.yml$)")
 DEFAULT_TYPES = (("mypy", ["uv", "run", "mypy"]), ("pyright", ["uv", "run", "pyright"]))
-UNIT_SUITE = ["uv", "run", "pytest", "-m", "unit and not perf", "-n", "2", "-q", "-p", "no:cacheprovider"]  # the hook's unit run (make check-fast)
+PYTEST_MODULE = ["uv", "run", "python", "-m", "pytest"]  # a copied venv's pytest launcher may still point to its source
+UNIT_SUITE = [*PYTEST_MODULE, "-m", "unit and not perf", "-n", "2", "-q", "-p", "no:cacheprovider"]  # the hook's unit run (make check-fast)
 RELATED_CAP = 30  # extras the related step runs at most; the hook's own selection is never capped
 E2E_RULES = "tests/unit/e2e_browser_output_test.py"
 DOCS_TEST = "tests/unit/documentation_test.py"
 SRC = re.compile(r"^src/heinzel/.*\.py$")
 ACCESS = re.compile(r"^src/heinzel/(?:heads/(?:cli|mcp|api|web)/|modules/[a-z_]+/(?:[a-z_]*access[a-z_]*|runner)[/.])")
 DOC_SURFACE = re.compile(r"^src/heinzel/(?:heads/cli/|modules/[a-z_]+/(?:operations?|ops)[/.]|modules/[a-z_]+/operation)")
-PYTEST_FILES_CMD = ["uv", "run", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider"]
+PYTEST_FILES_CMD = [*PYTEST_MODULE, "-q", "-n", "2", "-p", "no:cacheprovider"]
 WEB_TESTS_CMD = ["uv", "run", "--quiet", "--script", "scripts/web_build.py", "exec", "vitest", "run"]
 
 

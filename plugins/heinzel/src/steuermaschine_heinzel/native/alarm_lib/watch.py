@@ -8,7 +8,7 @@ from ..go_lib.probes import World
 from ..queue_lib import core_facts
 from ..release_lib import ios
 from ..release_lib.ios_acceptance import accepted_latest
-from . import rules
+from . import rc_testflight, rules
 
 
 def collect(w: World, now: float) -> list[dict]:
@@ -116,6 +116,7 @@ def collect(w: World, now: float) -> list[dict]:
 
     def testflight_missing() -> list[dict[str, str] | None]:
         version, why = accepted_latest(w.gh, repo)  # the same fact the release follower acts on
+        guarded("ios-rc-missing", lambda: [rc_testflight.missing_start(w.state_dir, version, now)])
         if version is None:
             if why.startswith("no readable"):
                 raise RuntimeError(why)

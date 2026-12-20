@@ -1529,18 +1529,27 @@ def test_a_running_step_beats_while_xcodebuild_blocks_and_stops_beating_before_i
     monkeypatch.setattr(ios, "HEARTBEAT_SECONDS", 0.01)
     m = Mini(tmp_path)
     clock = m.rt.providers.clock
-    beats, beaten = [], threading.Event()
+    initial = clock.now()
+    beats = []
+    before, during = threading.Event(), threading.Event()
     write = ios.write_receipt
 
     def watched(state_dir, result, started, running=False, ended=None):
         write(state_dir, result, started, running, ended)
-        if running and threading.current_thread().name.startswith("ios-heartbeat-") and result.heartbeat == clock.now():
-            beaten.set()
+        if running and threading.current_thread().name.startswith("ios-heartbeat-"):
+            stamp = m.receipt().get("heartbeat")
+            if stamp == ios.iso(initial):
+                before.set()
+            elif stamp == ios.iso(initial + 100):
+                during.set()
     monkeypatch.setattr(ios, "write_receipt", watched)
 
     def blocking_archive(argv):
-        clock.sleep(100)  # xcodebuild runs for a while: no phase, no read is written meanwhile
-        assert beaten.wait(10)  # the heartbeat thread wrote the running receipt while this call blocked
+        # Exercise a beat before advancing the clock. It must not satisfy the wait for a fresh beat.
+        assert before.wait(10)
+        assert not during.is_set()
+        clock.sleep(100)
+        assert during.wait(10)
         beats.append(m.receipt().get("heartbeat"))
         return m.archive(argv)
 
