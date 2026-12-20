@@ -2,11 +2,12 @@
 
 Until Core splits main, every run here is a push run that carries its own macOS cells; every reader below then returns what
 it always did. Once split, a push run proves the Linux side of X, and a green macOS-lane run at Y proves the macOS side for X
-when Y is X or a descendant of X. A cancelled macOS-lane run is a pending run the group replaced: it is no evidence either way.
+when Y is X or a descendant of X. Cancellation gives no positive proof and invalidates earlier green runs of the same commit.
 """
 from __future__ import annotations
 
 import re
+from typing import Any
 
 MACOS_TITLE = "CI macOS main"
 DISPATCH_JOB = "Dispatch the coalesced macOS main run"  # the push run's job that queues the lane: its presence means a split main
@@ -21,12 +22,23 @@ def is_macos_lane(row) -> bool:
     return row.get("event", "workflow_dispatch") == "workflow_dispatch"
 
 
-def split_runs(rows: list[dict]) -> tuple[list[dict], list[dict]]:
-    """(push runs, macOS-lane runs), newest first as given. Cancelled lane runs are dropped: GitHub cancels an older pending
-    one when a newer is queued, so it says nothing about the commit."""
+def split_runs(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Keep the supplied ordering. A cancellation invalidates older green proofs on that SHA only."""
     push = [r for r in rows if not is_macos_lane(r)]
-    lane = [r for r in rows if is_macos_lane(r) and r.get("conclusion") != "cancelled"]
+    lanes = [r for r in rows if is_macos_lane(r)]
+    cancelled = [r for r in lanes if r.get("conclusion") == "cancelled"]
+    lane = [r for r in lanes if r.get("conclusion") != "cancelled" and
+            (r.get("conclusion") != "success" or all(green_survives_cancel(r, c) for c in cancelled))]
     return push, lane
+
+
+def green_survives_cancel(green: dict[str, Any], cancelled: dict[str, Any]) -> bool:
+    """Different known SHA, or a provably later run on that SHA. GitHub run IDs persist across attempts."""
+    sha = cancelled.get("headSha")
+    if isinstance(sha, str) and SHA.fullmatch(sha) and sha != green.get("headSha"):
+        return True
+    latest, prior = green.get("databaseId"), cancelled.get("databaseId")
+    return type(latest) is int and type(prior) is int and latest > prior > 0
 
 
 def is_split_push(jobs: list[dict] | None) -> bool:

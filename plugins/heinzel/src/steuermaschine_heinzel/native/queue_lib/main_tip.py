@@ -34,7 +34,7 @@ an older commit never decides. Nothing here is overridden.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import main_lanes
@@ -59,7 +59,11 @@ class TipVerdict:
     pending: dict[str, Any] | None = None  # a run on the tip that has not completed (NONE: what arming waits for)
     evidence: str = ""  # GREEN on a later attempt of a push run: the failed jobs of its earlier attempts (rule 12-02)
 
+    timeout: str = ""  # Proven history detail. It grants no waiver of the missing tip proof.
+
     def line(self) -> str:
+        if self.timeout:
+            return f"main's tip {self.tip[:8]}: red: {self.timeout}"
         return f"main's tip {self.tip[:8] or '?'}: {self.state if self.state != NONE else 'red (no evidence)'}: {self.reason}"
 
 
@@ -221,6 +225,14 @@ def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
 
 LAST: list[TipVerdict] = []
 """The verdict of the last `read`, for `sm queue why` and the waivers of a red main (main_hold)."""
+
+
+def describe_timeout(red: dict[str, Any]) -> None:
+    """Surface exact-tip timeout evidence without changing eligibility for a red-main waiver."""
+    proof = red.get("timeout")
+    if proof and LAST and LAST[-1].state == NONE and LAST[-1].tip == red["sha"]:
+        text = f"run {red['run']}, {red['jobs'][0]} exceeded its {proof['limit_minutes']}-minute job timeout"
+        LAST[-1] = replace(LAST[-1], timeout=text)
 
 
 def unproven() -> bool:

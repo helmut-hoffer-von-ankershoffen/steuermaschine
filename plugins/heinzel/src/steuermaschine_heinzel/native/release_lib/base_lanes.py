@@ -29,9 +29,9 @@ def verdict(base: str, rows: Any) -> str | None:
     """
     if not SHA.fullmatch(base) or not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise Red(f"cannot read main's CI runs on the release base {base[:9]}")
-    rows = [r for r in rows if r.get("headSha") == base]
     push, lane = main_lanes.split_runs(rows)
-    push = [r for r in push if r.get("event") == "push"]
+    push = [r for r in push if r.get("event") == "push" and r.get("headSha") == base]
+    lane = [r for r in lane if r.get("headSha") == base]
     for name, found in (("Linux push", push), ("macOS lane", lane)):
         if not found:
             return f"main's {name} on the release base {base[:9]} has not started"

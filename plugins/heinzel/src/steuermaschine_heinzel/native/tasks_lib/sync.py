@@ -412,10 +412,13 @@ class TrackerSync:
     def write(self) -> Iterator[None]:
         """Pull, the command's writes, stamp, push; under the lock. A conflict refuses before any write. The queue
         count goes up and is saved before the writes, so a command killed halfway still leaves its writes queued."""
-        if _HELD.get() or not self.enabled():
+        if _HELD.get():
             yield
             return
         with self.lock():
+            if not self.enabled():
+                yield
+                return
             state = self.state()
             got = self.pull(state)
             self.save(state)

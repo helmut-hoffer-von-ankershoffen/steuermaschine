@@ -549,8 +549,8 @@ def latest_required_timeout(runs: list[dict]) -> dict:
     others = sorted(set(bad) - {policy.aggregate})
     if not dispatch and len(others) == 1 and others[0] != name:
         # bead vzuep (4584dfd3, 2026-12-16): another job of the push run hit its own job timeout (GitHub reports it
-        # "cancelled"); its limit is read from the provider's annotations, and the aggregate's log must say that exactly
-        # one required job ended cancelled (below). 0: the limit is not known yet.
+        # "cancelled"). Read the proposed limit from the provider, then verify it and the exact aggregate dependency
+        # against the workflow at the commit. Zero here marks this general push proof.
         name, minutes = others[0], 0
     if set(bad) != {name, policy.aggregate} or bad[policy.aggregate].get("conclusion") != "failure":
         return {}
@@ -601,39 +601,87 @@ def latest_required_timeout(runs: list[dict]) -> dict:
                 or hzlib.ghj("api", f"{prefix}/git/ref/heads/main", default=None) != tip):
             return {}
     elif minutes == 0:
-        if not aggregate_names_one_cancelled(aggregate_job):
+        if (not reviewed_push_timeout(policy, sha, name, limit, aggregate_job)
+                or hzlib.ghj("api", f"{prefix}/git/ref/heads/main", default=None) != tip):
             return {}
     else:
         steps = aggregate_job.get("steps")
         if (not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps)
                 or not any(s.get("name") == "Fail if any required job failed" and s.get("conclusion") == "failure" for s in steps)):
             return {}
-    return {"run": run_id, "sha": sha, "jobs": [name]}
+    proof = {"run": run_id, "sha": sha, "jobs": [name]}
+    if minutes == 0:
+        proof["timeout"] = {"job_id": job["id"], "limit_minutes": limit, "elapsed_seconds": int(elapsed)}
+    return proof
 
 
-REQUIRED_CANCELLED = re.compile(r"##\[error\]Required job [a-z][a-z0-9_-]* ended with cancelled")
+REQUIRED_CANCELLED = re.compile(r"##\[error\]Required job ([a-z][a-z0-9_-]*) ended with cancelled")
 
 
-def aggregate_names_one_cancelled(job: dict[str, Any]) -> bool:
+def cancelled_dependency(job: dict[str, Any]) -> str:
     """The aggregate failed by its one required-jobs step only, and its log names exactly one required job, ended with
-    cancelled, then the exit: the timed-out job was required, and nothing else failed. Unreadable: False."""
+    cancelled, then the exit: the timed-out job was required, and nothing else failed. Unreadable: empty."""
     from . import main_capacity
 
     steps = job.get("steps")
     if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
-        return False
+        return ""
     failed = [s for s in steps if s.get("conclusion") not in ("success", "skipped")]
     if (len(failed) != 1 or not str(failed[0].get("name") or "").startswith("Fail if any required job failed")
             or failed[0].get("conclusion") != "failure" or type(job.get("id")) is not int):
-        return False
+        return ""
     try:
         raw = main_capacity.read_aggregate_log(job["id"])
         text = raw.decode() if isinstance(raw, bytes) and 0 < len(raw) <= main_capacity.MAX_LOG_BYTES else ""
     except (ValueError, OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
-        return False
+        return ""
     lines = [main_capacity.TIMESTAMP.sub("", line, count=1) for line in text.splitlines() if main_capacity.TIMESTAMP.match(line)]
     errors = [line for line in lines if line.startswith("##[error]")]
-    return len(errors) == 2 and bool(REQUIRED_CANCELLED.fullmatch(errors[0])) and errors[1] == main_capacity.EXIT
+    if len(errors) == 2 and errors[1] == main_capacity.EXIT and (match := REQUIRED_CANCELLED.fullmatch(errors[0])):
+        return match[1]
+    return ""
+
+
+def reviewed_push_timeout(policy: core_policy.Policy, sha: str, name: str, limit: int, aggregate: dict[str, Any]) -> bool:
+    """Bind the log's required job key, its displayed matrix cell and its timeout to the workflow at SHA."""
+    from . import main_capacity, main_checkpoint
+
+    key = cancelled_dependency(aggregate)
+    if not key:
+        return False
+    try:
+        workflow = rc.source_bytes(main_checkpoint.get, policy.workflow, sha, (policy.workflow,)).decode()
+        blocks = main_capacity.workflow_jobs(workflow)
+        _, names = main_capacity.dependency_layout(blocks, policy.aggregate)
+        if [k for k, label in names.items() if label.fullmatch(name)] != [key]:
+            return False
+        return workflow_minutes(blocks[key], name) == limit
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def workflow_minutes(body: str, name: str) -> int:
+    """Read one literal job timeout, or the two limits selected by contains(matrix.os, ...)."""
+    values = re.findall(r"^    timeout-minutes: ([^#\n]+)", body, re.MULTILINE)
+    if len(values) != 1:
+        return 0
+    value = values[0].strip()
+    if re.fullmatch(r"[1-9][0-9]{0,3}", value):
+        return int(value)
+    condition = re.fullmatch(r"\$\{\{ contains\(matrix\.os, '([a-zA-Z0-9_-]+)'\) && ([1-9][0-9]{0,3}) \|\| ([1-9][0-9]{0,3}) \}\}", value)
+    labels = re.findall(r"^    name: ([^#\n]+)", body, re.MULTILINE)
+    if not condition or len(labels) != 1:
+        return 0
+    # Match the label's matrix fields to GitHub's displayed cell, retaining the OS for the conditional.
+    parts = re.split(r"(\$\{\{ matrix\.[a-z_]+ \}\})", labels[0].strip())
+    if parts.count("${{ matrix.os }}") != 1:
+        return 0
+    pattern = "".join(r"(?P<os>[\w.-]+)" if part == "${{ matrix.os }}" else
+                      r"[\w.-]+" if part.startswith("${{ matrix.") else re.escape(part) for part in parts)
+    cell = re.fullmatch(pattern, name)
+    if not cell:
+        return 0
+    return int(condition[2] if condition[1].lower() in cell["os"].lower() else condition[3])
 
 
 TIMEOUT_TEXT = re.compile(r"The job has exceeded the maximum execution time of ([1-9][0-9]{0,3})m0s")
@@ -706,7 +754,8 @@ def history_state() -> str:
             r.get("conclusion") == "success" for r in done[: done.index(found)]
         ) or superseded_by_pending(runs, found, done)):
             continue  # cancelled by a newer push (cancel-in-progress); a newer green or still-pending run covers its commits
-        elif found is runs[0] and latest_required_timeout(runs):
+        elif found is runs[0] and (timeout := latest_required_timeout(runs)):
+            main_tip.describe_timeout(timeout)
             result = "red"  # retain the literal cancelled run and the existing pin unchanged
         elif found is runs[0] and (push := cancelled_schedule_red_push(runs)):
             result, failure = "red", push
@@ -1460,6 +1509,7 @@ def main_red_facts(red: dict[str, Any]) -> dict[str, Any]:
     """The audit identities of a main-red override: the red run, its commit, its failed jobs and, for a run green only on
     a rerun, the earlier attempts that failed them."""
     return {"main_run": red["run"], "main_sha": red["sha"], "main_failed_jobs": list(red["jobs"]),
+            **({"main_timeout": red["timeout"]} if red.get("timeout") else {}),
             **({"main_attempts": red["attempts"]} if red.get("attempts") else {})}
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import typer
 
 from steuermaschine import USAGE
@@ -9,7 +11,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.native import Group, native, runtime
 
-from .tasks_lib import beads, fields, schema, sync
+from .tasks_lib import beads, fields, finish, schema, sync
 
 TASKS = Group("beads tasks", H(
     "beads tasks: create, note, claim, schedule, close and list beads with this project's conventions.",
@@ -137,6 +139,21 @@ def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar
     if not evidence.strip():
         raise Refuse("give the evidence", 'sm work done ID "what was verified"', code=USAGE)
     return beads.Tracker(runtime()).done(bead, evidence)
+
+
+@native("beads done-batch", writes=True, help=H(
+    "Preview or close several verified beads in one tracker sync.",
+    "Use after checking each fix or confirming a report is obsolete. Give a JSON list of bead and evidence pairs.",
+    "reads the local tracker by default. With --apply, checks every ID first, then closes each with its own reason.",
+    "sm work done-batch verified.json",
+    "sm work done-batch verified.json --apply",
+    'Example file: [{"bead":"abc","evidence":"Live on 0.9.58, verified in the phone gallery."}]\n'
+    "Only open or in-progress beads qualify. A failure during writes stops the batch. Inspect the failed bead, then\n"
+    "retry with the same file. Matching closures finish pending cleanup, and different closure reasons are refused."))
+@sync.synced_write_if("apply")
+def beads_done_batch(path: Path = typer.Argument(..., metavar="FILE", help="JSON evidence file."),
+                     apply: bool = typer.Option(False, "--apply", help="Close the verified beads.")) -> finish.Batch:
+    return finish.finish(beads.Tracker(runtime()), path, apply=apply)
 
 
 @native("beads tasks due", writes=False, replaces=("hz-tasks",), help=H(

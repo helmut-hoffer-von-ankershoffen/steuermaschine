@@ -96,8 +96,16 @@ def test_status_without_runs_and_with_a_paused_admission(rt, tmp_path):
 
 
 
-def test_one_dispatch_makes_exactly_these_github_calls_in_this_order(rt, registry):
+def test_one_dispatch_makes_exactly_these_github_calls_in_this_order(rt, registry, monkeypatch):
+    import base64
+    import hashlib
+
+    raw = b"reviewed runner"
+    monkeypatch.setattr(focused, "EXACT_RUNNER_SHA256", hashlib.sha256(raw).hexdigest())
     gh = idle_github(Commands())
+    gh.on(f"contents/.github/workflows?ref={TIP}", [{"type": "file", "path": f".github/workflows/{WORKFLOW}", "sha": focused.EXACT_WORKFLOW_BLOB}])
+    gh.on(f"contents/scripts?ref={TIP}", [{"type": "file", "path": focused.EXACT_RUNNER_PATH, "sha": TIP}])
+    gh.on(f"git/blobs/{TIP}", {"sha": TIP, "encoding": "base64", "content": base64.b64encode(raw).decode()})
     runtime = rt(commands=gh)
     done = invoke(runtime, ["--format", "json", "ci", "one", "dispatch", "validation/clock", "--suite", "web-2", "--os", "ubuntu-24.04"])
     assert done.exit_code == 0, done

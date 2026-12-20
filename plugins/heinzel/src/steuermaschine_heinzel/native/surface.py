@@ -33,7 +33,7 @@ SURFACE = Surface(
         "next", "check", "ship", "why", "status", "note",
         "review", "review next", "review verdict", "review sonar", "review approve-gate",
         "release", "release plugin", "release drive", "release rc",
-        "work", "work add", "work list", "work show", "work note", "work done", "work brief", "work refill", "work sweep",
+        "work", "work add", "work list", "work show", "work note", "work done", "work done-batch", "work brief", "work refill", "work sweep",
         "work set", "work triage", "work confirm", "work verify", "work lint", "work schema", "work backfill", "work stats",
         "mini", "mini verify", "mini update",
         "alarm", "alarm list", "alarm ack",
