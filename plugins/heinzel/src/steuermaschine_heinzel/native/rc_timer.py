@@ -67,9 +67,12 @@ class Facts(Model):
     unreadable: str = ""  # the first thing that could not be read
 
 
+Action = Literal["would-cut", "skipped", "off", "refused"]
+
+
 class Decision(Model):
     mode: str
-    action: Literal["would-cut", "skipped", "off", "refused"]
+    action: Action
     reason: str
     version: str = ""
     sha: str = ""
@@ -90,7 +93,7 @@ def user_facing(subjects: list[str]) -> list[str]:
     return [s for s in subjects if USER_FACING.match(s)]
 
 
-def decide(mode: str, f: Facts) -> tuple[str, str, str, str]:
+def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     """(action, reason, version, sha) for the facts, in the order of the owner's rules; the first rule that holds wins."""
     if mode == "off":
         return "off", "rc_timer is off", "", ""

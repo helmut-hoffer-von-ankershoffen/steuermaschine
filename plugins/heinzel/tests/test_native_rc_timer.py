@@ -186,3 +186,87 @@ def test_the_queue_tick_hook_never_stops_merges(monkeypatch):
     monkeypatch.setattr(q, "load", lambda: (_ for _ in ()).throw(RuntimeError("x")))
     q.record_rc_timer(NOW)
     assert lines and lines[0].startswith("rc timer failed")
+
+
+def test_lock_held_probes_a_flock_without_keeping_it(tmp_path):
+    import fcntl
+
+    path = tmp_path / "x.lock"
+    assert t.lock_held(path) is False  # missing file
+    path.write_text("")
+    assert t.lock_held(path) is False
+    with path.open() as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert t.lock_held(path) is True
+    assert t.lock_held(path) is False
+
+
+def test_local_state_reads_freeze_pending_dispatch_running_drive_and_bad_receipts(tmp_path, monkeypatch):
+    import fcntl
+
+    from steuermaschine_heinzel.native.queue_lib import hzlib
+
+    monkeypatch.undo()
+    monkeypatch.setattr(t.statedir, "path", lambda name: tmp_path / name)
+    monkeypatch.setattr(hzlib, "merge_frozen", lambda: True)
+    monkeypatch.setattr(hzlib, "freeze_scope", lambda: "release")
+    store = SimpleNamespace(load=lambda kind, key: {"pending": {"at": "10:00", "version": "0.9.99rc4"}})
+    frozen, drive, _ = t.local_state(store)
+    assert frozen == "scope release" and "unconfirmed" in drive
+
+    def boom():
+        raise RuntimeError("bad")
+
+    monkeypatch.setattr(hzlib, "merge_frozen", boom)
+    assert t.local_state(None)[0].startswith("unreadable")
+    monkeypatch.setattr(hzlib, "merge_frozen", lambda: False)
+
+    (tmp_path / "release.lock").write_text("")
+    with (tmp_path / "release.lock").open() as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert t.local_state(None)[1] == "a release command is running"
+
+    state = tmp_path / "release"
+    state.mkdir()
+    (state / "v0.9.99rc4.json").write_text("not json")
+    assert "cannot be read" in t.local_state(None)[2]
+    (state / "v0.9.99rc4.json").write_text("[]")
+    assert "cannot be read" in t.local_state(None)[2]
+    (state / "v0.9.99rc4.json").write_text(json.dumps({"version": "0.9.99rc4"}))
+    (state / "v0.9.99rc4.lock").write_text("")
+    with (state / "v0.9.99rc4.lock").open() as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        frozen, drive, previous = t.local_state(None)
+    assert drive == "the release drive of 0.9.99rc4 is running" and previous == ""
+
+
+def test_main_reading_edge_cases(gh):
+    g = Gh(gh, repo=REPO)
+    gh.on("run list", [])
+    assert t.read_main(g, REPO, "ci.yml", {})[2].startswith("main's runs (")
+    # cancelled and skipped runs are passed over; without a macOS lane the push run alone decides
+    gh.on("run list", [run(7, C, "cancelled"), run(6, B, "skipped"), run(5, A)])
+    assert t.read_main(g, REPO, "ci.yml", {}) == ("", A, "")
+
+
+def test_unreadable_tags_last_tag_and_compare_fail_closed(gh):
+    g = Gh(gh, repo=REPO)
+    gh.on("run list", [run(3, A), lane(4, A)])
+    gh.on("git/matching-refs/tags/v", "")
+    f = t.gather(g, None, REPO, "ci.yml", {}, 1.0)
+    assert f.unreadable.startswith("the tags (") and t.decide("shadow", f)[0] == "skipped"
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.98\n")
+    gh.on("/compare/", {"nope": 1})
+    assert t.gather(g, None, REPO, "ci.yml", {}, 1.0).unreadable.startswith("the commits since v0.9.98")
+
+
+def test_the_queue_tick_hook_runs_the_timer_with_the_main_failure_pin(monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import queue_daemon as q
+
+    calls = []
+    monkeypatch.setattr(q, "load", lambda: {"main_failure": {"databaseId": 1}})
+    monkeypatch.setattr(q.core_facts, "at_main", lambda: SimpleNamespace(workflow_file="ci.yml"))
+    monkeypatch.setattr(t, "slot", lambda *args: calls.append(args))
+    monkeypatch.setattr("steuermaschine.native.runtime", lambda: "rt")
+    q.record_rc_timer(NOW)
+    assert calls and calls[0][1:4] == (NOW, {"databaseId": 1}, "ci.yml")
