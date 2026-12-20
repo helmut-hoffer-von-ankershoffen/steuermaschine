@@ -97,6 +97,7 @@ ARCHIVE_LOG = "xcodebuild-archive.log"  # the whole archive output, kept in the 
 COMPILE_ERROR = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>[0-9]+)(?::[0-9]+)?: (?:fatal )?error: (?P<message>.+)$")
 ERRORS_SHOWN = 5
 LOCK_HELD = "another `sm release ios` holds the lock"
+LOCK_REASON = LOCK_HELD + "; run the same command again when it is done"
 
 
 class IosFailed(Exception):
@@ -1018,7 +1019,7 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         lock.close()
-        result.reason = LOCK_HELD + "; run the same command again when it is done"
+        result.reason = LOCK_REASON
         return result
     base = work_root / f"v{version}"
     checkout, work = base / "src", base / "work"

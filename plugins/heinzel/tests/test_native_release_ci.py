@@ -233,6 +233,24 @@ def test_the_tick_retries_until_live(rt, gh, monkeypatch):
     assert out.exit_code == 0 and "LIVE-OK 0.9.54" in tick.lines
 
 
+def test_stable_waits_for_another_version_without_losing_attempts(rt, gh, monkeypatch):
+    from steuermaschine_heinzel.native.release_lib import ios
+
+    accepted(gh)
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    locked = area.release_ios.ReleaseIos(version="0.9.54", clean=False, reason=ios.LOCK_HELD + "; run the same command again when it is done")
+    failed = area.release_ios.ReleaseIos(version="0.9.54", clean=False, reason="upload failed")
+    done = area.release_ios.ReleaseIos(version="0.9.54", clean=True)
+    results = [failed, locked, locked, locked, locked, failed, done]
+    monkeypatch.setattr(area, "call", lambda cmd, **kwargs: results.pop(0))
+    assert follow_here(rt).exit == 1
+    for _ in range(4):
+        tick = follow_here(rt)
+        assert tick.exit == 0 and not tick.ios and "deferred" in tick.lines[-1]
+    assert follow_here(rt).exit == 1
+    assert follow_here(rt).ios == "done" and not results
+
+
 def test_the_tick_runs_ios_after_live_and_stops_after_three_failures(rt, gh, monkeypatch):
     accepted(gh)
     monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
@@ -451,6 +469,12 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         state = Path(str(area.world().state_dir))
     now = rt.providers.clock.now()
+    # A different version holds the lock. No receipt for the candidate, no claim that it is running.
+    monkeypatch.setattr(area.release_ios, "stage", lambda w, version, gate: [area.release_ios.deferred(version)])
+    for _ in range(4):
+        tick = follow_here(rt)
+        assert tick.exit == 0 and not tick.rc_ios and "deferred" in tick.lines[-2] and "running" not in tick.lines[-1]
+    assert not ios_lib.read_receipt(state, "0.9.55rc1")
     ios_lib.write_receipt(state, ios_lib.IosResult(version="0.9.55rc1"), now - 60, running=True)  # the other step, a minute in
     monkeypatch.setattr(area.release_ios, "stage", lambda *a, **k: pytest.fail("a second step beside a running one"))
     for _ in range(4):
@@ -459,7 +483,7 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
 
     def locked(w, version, gate=None):  # it started between the read and the step: the lock refuses, the receipt is the other's
         ios_lib.write_receipt(state, ios_lib.IosResult(version=version), rt.providers.clock.now(), running=True)
-        return [f"IOS NOT-CLEAN {version}: another `sm release ios` holds the lock; run the same command again when it is done"]
+        return [area.release_ios.deferred(version)]
     ios_lib.write_receipt(state, ios_lib.IosResult(version="0.9.55rc1", reason="stuck"), now - 2 * ios_lib.STUCK_SECONDS)
     monkeypatch.setattr(area.release_ios, "stage", locked)
     for _ in range(4):
@@ -471,12 +495,12 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
     # gxtue: a holder whose own receipt is dead (stale heartbeat) still holds the lock: its refusal uses no attempt either.
     def locked_dead(w, version, gate=None):
         ios_lib.write_receipt(state, ios_lib.IosResult(version=version, heartbeat=now - 600), now - 900, running=True)
-        return [f"IOS NOT-CLEAN {version}: {ios_lib.LOCK_HELD}; run the same command again when it is done"]
+        return [area.release_ios.deferred(version)]
     monkeypatch.setattr(area.release_ios, "stage", locked_dead)
     tick = follow_here(rt)
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         record = json.loads(statedir.path(area.RC_IOS_FILE).read_text())
-    assert record["ios_attempts"] == 0 and tick.lines[-1].endswith("is running elsewhere; the next tick looks again")
+    assert record["ios_attempts"] == 0 and "deferred" in tick.lines[-2] and "next tick looks again" in tick.lines[-1]
     # A step whose heartbeat stopped two minutes ago died: the follower does not wait for it (D-A of the sm 230 review).
     beating = {"running": True, "started": now - 600, "heartbeat": ios_lib.iso(now - ios_lib.HEARTBEAT_STALE + 1)}
     assert area.running(beating, now) and not area.running(dict(beating, heartbeat=ios_lib.iso(now - ios_lib.HEARTBEAT_STALE)), now)

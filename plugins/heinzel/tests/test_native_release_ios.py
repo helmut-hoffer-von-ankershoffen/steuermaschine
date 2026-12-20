@@ -706,6 +706,34 @@ def test_processing_that_ends_badly_stops_at_once(tmp_path):
     assert out.exit_code == 1 and "processing of build 32 ended INVALID" in out.stdout
 
 
+def test_locked_tag_reports_only_a_fresh_same_version_completion(tmp_path):
+    import fcntl
+
+    from steuermaschine.native import NativeRuntime, using
+
+    m = Mini(tmp_path)
+    lock = m.state / "ios" / "work"
+    lock.mkdir(parents=True)
+    version = "0.9.99rc12"
+    step = release_ios.Stage()
+    with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)), (lock / "ios.lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        step.start(version)
+        step.thread.join(10)
+        assert not step.thread.is_alive()
+        assert not ios.read_receipt(m.state, version)
+    step.at_published(version)
+    now = m.rt.providers.clock.now()
+    clean = ios.IosResult(version=version, clean=True, revision=SHA, state="VALID", build="86", in_group=True, beta="IN_BETA_TESTING")
+    ios.write_receipt(m.state, clean, now - 60, ended=now - 10)
+    ios.write_receipt(m.state, ios.IosResult(version="0.9.99rc13", clean=True), now)
+    assert "deferred" in step.lines()[0] and len(step.lines()) == 1
+    ios.write_receipt(m.state, clean, now - 60, ended=now)
+    lines = step.lines()
+    assert "deferred" in lines[0] and lines[1] == ios.summary(ios.read_receipt(m.state, version))
+    assert "build 86" in lines[1] and "internal group" in lines[1] and not m.uploads
+
+
 def test_refusals_and_the_lock(tmp_path):
     m = Mini(tmp_path)
     assert m.run("0.9").exit_code == 2

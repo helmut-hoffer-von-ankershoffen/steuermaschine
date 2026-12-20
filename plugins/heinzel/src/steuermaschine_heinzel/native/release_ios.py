@@ -100,11 +100,16 @@ def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The 
     return run(world(), version, supersede=supersede, expected_revision=expected_revision)
 
 
+def deferred(version: str) -> str:
+    return f"ios: v{version} deferred because another TestFlight step held the lock"
+
+
 def stage(w: probes.World, version: str, gate: ios.Gate | None = None) -> list[str]:
     """The step as `sm release resume X --live` runs it: its lines. It never raises: a refusal (no repository set)
     or any other error is NOT-CLEAN with its reason, written to the receipt so that the alarm `ios:VERSION` holds."""
     try:
-        return run(w, version, gate=gate).lines
+        result = run(w, version, gate=gate)
+        return [deferred(version)] if result.reason == ios.LOCK_REASON else result.lines
     except Exception as exc:  # the published release and the Mini proof must survive any failure here
         failed = ios.IosResult(version=version, reason=f"{type(exc).__name__}: {str(exc)[:200]}")
         with contextlib.suppress(OSError):
@@ -122,6 +127,7 @@ class Stage:
     def __init__(self) -> None:
         self.thread: threading.Thread | None = None
         self.found: list[str] = []
+        self.blocked: tuple[probes.World, float] | None = None
         self.version = ""
         self.published = False
         self.ended = False
@@ -142,6 +148,8 @@ class Stage:
             def work() -> None:
                 try:
                     self.found = context.run(stage, w, version, lambda seconds: self.wait_published(version, until, seconds))
+                    if self.found == [deferred(version)]:
+                        self.blocked = w, w.now()
                 except BaseException as exc:  # `stage` catches every Exception: this is the rest, said and never lost
                     self.found = [f"IOS NOT-CLEAN {version}: the TestFlight step died ({type(exc).__name__}: {str(exc)[:200]}); sm release ios {version}"]
 
@@ -182,6 +190,16 @@ class Stage:
         self.release_ended()
         if self.thread is not None:
             self.thread.join()
+        # A concurrent worker may have finished while the release ran. Show its receipt
+        # only for this version and wait, never as success of this call.
+        if self.blocked is not None:
+            w, since = self.blocked
+            data = ios.read_receipt(w.state_dir, self.version) or {}
+            ended = data.get("ended")
+            if (isinstance(ended, (int, float)) and since <= ended <= w.now() and data.get("running") is False
+                    and data.get("clean") is True and data.get("state") == "VALID" and data.get("in_group") is True
+                    and data.get("beta") == "IN_BETA_TESTING" and str(data.get("build", "")).isdigit()):
+                return [*self.found, ios.summary(data)]
         return self.found
 
     def still_running(self) -> str:
