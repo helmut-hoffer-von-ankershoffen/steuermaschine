@@ -119,3 +119,85 @@ def test_the_focus_list_and_the_acks_are_migrated_and_back(tmp_path):
     assert not (tmp_path / "state" / "focus" / "list.json").exists() and subjects.migrate_singletons(tmp_path) == []
     back = subjects.unmigrate_runs(tmp_path)
     assert "journals -> state/focus/list.json" in back and json.loads((tmp_path / "state" / "alarms" / "acks.json").read_text()) == {"k": 1}
+
+
+def test_migration_reads_run_locations_once_per_pipeline_in_both_directions(tmp_path, monkeypatch):
+    store = subjects.JournalStore(tmp_path)
+    files = FileStore(tmp_path)
+    kind = "runs.head.admit"
+    store.save(kind, "changed", {"label": "fix/old first"})
+    store.save(kind, "gone", {"label": "fix/gone"})
+    store.delete(kind, "gone")
+    files.save(kind, "changed", {"label": "fix/new second"})
+    files.save("runs.release.cut", "one", {"status": "active"})
+    for key in ("z", "b", "a"):
+        files.save(kind, key, {"label": "fix/shared", "key": key})
+    reads = []
+    real = subjects.JournalStore._runs
+
+    def counted(self, pipeline):
+        reads.append(pipeline)
+        return real(self, pipeline)
+
+    monkeypatch.setattr(subjects.JournalStore, "_runs", counted)
+    moved = subjects.migrate_runs(tmp_path)
+    assert reads == ["head.admit", "release.cut"]
+    assert "runs.head.admit/changed.json -> journals/branch/fix--old.jsonl" in moved
+    assert not store.journals.events("branch", "fix/new")
+    assert [row["data"]["key"] for row in store.journals.events("branch", "fix/shared")] == ["a", "b", "z"]
+    reads.clear()
+    restored = subjects.unmigrate_runs(tmp_path)
+    assert reads == ["head.admit", "release.cut"]
+    assert restored == [f"journals -> state/{kind}/{key}.json" for key in ("a", "b", "changed", "z")] + [
+        "journals -> state/runs.release.cut/one.json"]
+    assert files.load(kind, "changed") == {"label": "fix/new second"}
+    assert files.load(kind, "gone") is None
+    assert files.load("runs.release.cut", "one") == {"status": "active"}
+    assert subjects.migrate_runs(tmp_path) == moved
+    assert len(store.journals.events("branch", "fix/old")) == 2
+
+
+def test_migration_of_an_empty_or_broken_folder_needs_no_journals(tmp_path, monkeypatch):
+    folder = tmp_path / "state" / "runs.head.admit"
+    folder.mkdir(parents=True)
+    (folder / "bad.json").write_text("{")
+    monkeypatch.setattr(subjects.JournalStore, "_runs", lambda *_: pytest.fail("unnecessary scan"))
+    assert subjects.migrate_runs(tmp_path) == []
+    assert (folder / "bad.json").exists()
+
+
+def test_admission_and_go_read_candidates_once_and_recheck_a_match_under_lock(tmp_path, monkeypatch):
+    from steuermaschine.engine import Engine, Pipeline, Refuse, Subject
+    from steuermaschine.go import run_states
+
+    store = subjects.JournalStore(tmp_path)
+    kind = "runs.head.admit"
+    for key in ("a", "b", "c"):
+        store.save(kind, key, {"arg": key, "status": "waiting", "key": key, "lane": "test"})
+    store.save(kind, "old", {"arg": "work", "status": "waiting"})
+    store.save(kind, "new", {"arg": "work", "status": "waiting"})
+    store.save(kind, "gone", {"arg": "work", "status": "waiting"})
+    store.delete(kind, "gone")
+    passes = []
+    real = store._runs
+    monkeypatch.setattr(store, "_runs", lambda pipeline: passes.append(pipeline) or real(pipeline))
+    assert len(run_states(ReadOnlyStore(store))) == 5
+    assert passes == ["head.admit"]
+    engine = Engine("demo", fake_providers(store=store), lanes={"test": 2})
+    pipeline = Pipeline("head", "admit", "Admit", [], lambda *_: Subject("new", "new"))
+    passes.clear()
+    with pytest.raises(Refuse, match="lane 'test' is full"):
+        engine._lane_check(pipeline, "test", "new")
+    assert passes == ["head.admit"]
+    # The candidate is finished by a concurrent worker before the old lock is acquired.
+    loads = []
+
+    def finished(kind, key):
+        loads.append((kind, key))
+        return {"arg": "work", "status": "finished"}
+
+    monkeypatch.setattr(store, "load", finished)
+    passes.clear()
+    engine._supersede(pipeline, Subject("new", "new"), "work", lambda _: pytest.fail("stale write"))
+    assert passes == ["head.admit"]
+    assert loads == [(kind, "old")]

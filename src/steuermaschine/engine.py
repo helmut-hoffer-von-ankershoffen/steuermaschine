@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from . import INTERNAL, OK, PROG, REFUSED, STATE_SCHEMA, USAGE, WAITING
+from .defaults import other_runs, states
 from .protocols import Busy, Providers
 
 
@@ -342,7 +343,7 @@ class Engine:
         if cap is None:
             return
         kind = self.kind(pipeline)
-        busy = [s for k in self.p.store.keys(kind) if (s := self.p.store.load(kind, k)) and s.get("lane") == lane
+        busy = [s for s in states(self.p.store, kind) if s and s.get("lane") == lane
                 and s.get("status") != "finished" and s.get("key") != key]
         if len(busy) >= cap:
             names = ", ".join(s.get("label", s["key"][:9]) for s in busy)
@@ -544,10 +545,7 @@ class Engine:
         """A new run for the same argument (the same worktree, the same version) replaces an unfinished older one:
         a moved head is a new subject. The older run is marked, never deleted; only steps not done outside are lost."""
         store, kind = self.p.store, self.kind(pipeline)
-        for key in store.keys(kind):
-            if key == subject.key:
-                continue
-            peek = store.load(kind, key)  # only a run of this very argument is touched: another worktree's run is not our business
+        for key, peek in other_runs(store, kind, subject.key):
             if not peek or peek.get("arg") != arg or peek.get("status") in ("finished", "superseded"):
                 continue
             with store.lock(f"{pipeline.id}.{key}"):  # the older run's own lock: no advance of it writes in between (Busy: wait)
