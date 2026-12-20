@@ -337,9 +337,12 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     path.write_text(json.dumps(upload))  # counted before the step: a tick killed during the upload still counts
     lines = release_ios.stage(w, version, gate=gate)
     after = ios_lib.read_receipt(receipts, version) or {}
-    if running(after, w.now(), ios_lib.confirm_minutes(w)) or any(ios_lib.LOCK_HELD in line for line in lines):  # the lock was held: the step that holds it is running, this attempt did not count
+    active = running(after, w.now(), ios_lib.confirm_minutes(w))
+    if active or lines == [release_ios.deferred(version)]:
         upload["ios_attempts"] -= 1
         path.write_text(json.dumps(upload))
+        if not active:  # the lock is global, so a different version can hold it
+            return Follow.model_validate({"rc": version, "lines": [*lines, f"follow: the next tick looks again for {version}"]})
         return Follow.model_validate({"rc": version, "lines": [*lines, f"follow: the iOS step of {version} is running elsewhere; the next tick looks again"]})
     ok = bool(after.get("clean"))
     upload["ios"] = "done" if ok else "failed"
@@ -406,8 +409,10 @@ def follow_latest(gh: Gh, dry_run: bool, ios: bool = True) -> Follow:
     elif int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:
         lines.append(f"follow: the iOS upload of {version} failed {IOS_ATTEMPTS} times; run it by hand after the fix")
     else:
-        upload["ios_attempts"] = int(upload.get("ios_attempts") or 0) + 1
         result = call(cmd, version=version)
+        if getattr(result, "reason", "") == ios_lib.LOCK_REASON:
+            return Follow(version=version, live=True, lines=[*lines, release_ios.deferred(version) + "; the next tick looks again"])
+        upload["ios_attempts"] = int(upload.get("ios_attempts") or 0) + 1
         ok = int(getattr(result, "exit_code", 0) or 0) == 0
         upload["ios"] = "done" if ok else "failed"
         lines += list(result.render()) if hasattr(result, "render") else []
