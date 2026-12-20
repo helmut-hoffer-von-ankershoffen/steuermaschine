@@ -566,10 +566,11 @@ def verify_exact_pytest(report: Path, expected: list[str]) -> None:
 
 def pytest_batches(files: list[str], other_limit: int) -> list[list[str]]:
     """Keep the input order within each group. Run smaller integration batches after the other selected tests."""
-    integration, other = [], []
+    integration: list[str] = []
+    other: list[str] = []
     for file in files:
         (integration if Path(file).parts[:2] == ("tests", "integration") else other).append(file)
-    batches = []
+    batches: list[list[str]] = []
     for group, limit in ((other, other_limit), (integration, INTEGRATION_PYTEST_BATCH_FILES)):
         count = (len(group) + limit - 1) // limit
         batches.extend(group[i * len(group) // count:(i + 1) * len(group) // count] for i in range(count))
