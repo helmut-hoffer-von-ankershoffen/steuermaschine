@@ -1,6 +1,7 @@
 """`sm release X.Y.ZrcN` on the existing release path (bead 9z155): the driver's guard, the Mini never follows an rc,
 the snapshot needs pre-releases for an rc, the exact queue and the flow record take it; finals unchanged."""
 
+import contextlib
 import hashlib
 import json
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from coord_kit import app_runtime
 
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import mini, release, release_drive, release_read
@@ -79,6 +80,7 @@ def test_a_mistyped_rc_runs_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
     c = FakeCommands()
     c.on(["gh", "release", "list"], Result(0, json.dumps(WITH_RC)))
+    c.on(["gh", "api"], Result(0, "[]"))
     rt = app_runtime(tmp_path, c)
     for version in ("0.9.99rc0", "0.9.99RC3", "0.9.99rc03", "0.9.99rc1"):
         out = invoke(rt, ["release", version])
@@ -90,6 +92,8 @@ def test_release_driver_looks_past_candidates_for_the_final(monkeypatch, count):
     history = [{"tagName": f"v0.9.99rc{n}"} for n in range(count, 0, -1)] + FINAL
 
     def read(argv):
+        if argv[0] == "api":
+            return []  # no rc tag without its GitHub release here
         return history[:int(argv[argv.index("-L") + 1])]
 
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: "ran")
@@ -106,6 +110,58 @@ def test_the_rc_runs_the_driver(monkeypatch):
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC))
     assert release_drive.release_drive(version="0.9.99rc3", absorb=False) == "ran" and seen[0]["version"] == "0.9.99rc3"
+
+
+def tag_reader(refs, seen=None):
+    """gh_json: the release list WITH_RC; the matching-refs API answers `refs` (a list, or an exception to raise)."""
+    def read(argv):
+        if argv[0] != "api":
+            return WITH_RC
+        if seen is not None:
+            seen.append(argv)
+        if isinstance(refs, Exception):
+            raise refs
+        return refs
+    return read
+
+
+def test_the_next_rc_may_start_once_the_previous_rc_is_tagged(monkeypatch):
+    """Bead bq0vx: rc3 is tagged, its GitHub release does not exist yet (publish and tail still run); rc4 is the next."""
+    seen, ran = [], []
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ran.append(kw["version"]) or "ran")
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    refs = [{"ref": "refs/tags/v0.9.99rc1"}, {"ref": "refs/tags/v0.9.99rc2"}, {"ref": "refs/tags/v0.9.99rc3"}]
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=tag_reader(refs, seen)))
+    assert release_drive.release_drive(version="0.9.99rc4", absorb=False) == "ran" and ran == ["0.9.99rc4"]
+    assert seen == [["api", "repos/o/r/git/matching-refs/tags/v0.9.99rc"]]
+    for version in ("0.9.99rc3", "0.9.99rc5"):
+        with pytest.raises(Refuse, match=r"that is 0\.9\.99rc4"):
+            release_drive.release_drive(version=version, absorb=False)
+    assert ran == ["0.9.99rc4"]
+
+
+@pytest.mark.parametrize("refs", [RuntimeError("gh: HTTP 502"), {"message": "Not Found"}, ["refs/tags/v0.9.99rc3"]])
+def test_unreadable_rc_tags_wait_and_run_nothing(monkeypatch, refs):
+    ran = []
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ran.append(kw))
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=tag_reader(refs)))
+    with pytest.raises(Wait, match="rc tags of GitHub could not be read"):
+        release_drive.release_drive(version="0.9.99rc3", absorb=False)
+    assert not ran
+
+
+@pytest.mark.parametrize("version", ["0.9.99", "0.10.0", "0.9.97", "patch"])
+def test_a_final_never_reads_the_rc_tags(monkeypatch, version):
+    """Finals byte-for-byte: no tag read, the same release list call and the same verdict as before."""
+    seen, ran = [], []
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ran.append(kw["version"]) or "ran")
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    reader = tag_reader(AssertionError("a final must not read rc tags"), seen)
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=reader))
+    with contextlib.suppress(Refuse):
+        release_drive.release_drive(version=version, absorb=False)
+    assert seen == []
 
 
 # ----------------------------------------------------------------------------- the Mini never follows an rc
