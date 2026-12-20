@@ -19,6 +19,7 @@ from typing import Any
 import typer
 from pydantic import Field
 
+from steuermaschine.config import child_environment
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
@@ -26,6 +27,7 @@ from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Result
 
 from .queue_lib import hzlib
+from .ship_lib.public_identity import check_update
 
 SUBJECT = "chore: merge origin/main"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -85,7 +87,17 @@ def main_clone(rt: Any, word: str) -> Path:
     return Path(code) / clones[word]
 
 
-def find_worktree(rt: Any, clone: Path, branch: str, number: int) -> Path:
+def verify_origin(rt: Any, worktree: Path, repo: str) -> None:
+    """Verify every effective fetch and push URL, without printing a URL that might contain credentials."""
+    urls = {f"{prefix}{repo}".lower() for prefix in ("https://github.com/", "ssh://git@github.com/", "git@github.com:")}
+    for options in (["--all"], ["--push", "--all"]):
+        result = rt.providers.commands.run(["git", "-C", str(worktree), "remote", "get-url", *options, "origin"], timeout=30)
+        destinations = result.out.splitlines()
+        if result.rc or len(destinations) != 1 or destinations[0].removesuffix(".git").lower() not in urls:
+            raise Refuse("The worktree origin does not uniquely identify the selected GitHub repository for fetch and push.")
+
+
+def find_worktree(rt: Any, clone: Path, branch: str, number: int, repo: str) -> Path:
     """The worktree of CLONE with BRANCH checked out; one is added beside the clone when there is none."""
     run = rt.providers.commands.run
     listed = run(["git", "-C", str(clone), "worktree", "list", "--porcelain"], timeout=30)
@@ -98,6 +110,7 @@ def find_worktree(rt: Any, clone: Path, branch: str, number: int) -> Path:
         elif line == f"branch refs/heads/{branch}" and path:
             return Path(path)
     target = clone.parent / f"{clone.name}-update-{number}"
+    verify_origin(rt, clone, repo)
     fetched = run(["git", "-C", str(clone), "fetch", "--quiet", "origin", branch], timeout=300)
     if fetched.rc:
         raise Refuse(f"cannot fetch origin/{branch}: {(fetched.err or fetched.out).strip()[:200]}", "pass --worktree PATH", code=1)
@@ -125,7 +138,7 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     if expected_head and head != expected_head:  # the queue's pin: a commit pushed since is never merged over unread
         raise Refuse(f"{repo}#{number} is at {head[:8]}, not the expected head {expected_head[:8]}: nothing was merged or pushed",
                      "sm why " + str(number), code=1)
-    where = Path(worktree).expanduser() if worktree else find_worktree(rt, main_clone(rt, word), branch, number)
+    where = Path(worktree).expanduser() if worktree else find_worktree(rt, main_clone(rt, word), branch, number, repo)
     out = PrUpdated(repo=repo, number=number, branch=branch, worktree=str(where), before=head)
 
     def git(*args: str, timeout: float = 120) -> Any:
@@ -141,22 +154,32 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
         raise Refuse(f"{where} has {on} checked out, not the PR's branch {branch}", "pass the PR's worktree with --worktree PATH", code=2)
     if need(git("status", "--porcelain"), "git status failed"):
         raise Refuse(f"{where} has uncommitted changes; commit them on {branch} first", f"git -C {where} status", code=1)
+    from .queue_lib.branch_update import main_tip_of
+
+    verify_origin(rt, where, repo)
     need(git("fetch", "--quiet", "origin", "main", branch, timeout=300), "cannot fetch origin")
+    main = need(git("rev-parse", "--verify", "FETCH_HEAD^{commit}"), "cannot identify fetched main")
+    if not SHA.fullmatch(main) or main != main_tip_of(repo):
+        raise Refuse("The fetched main commit could not be verified.")
     local = need(git("rev-parse", "HEAD"), "cannot read the local head")
     resumed = False
     if local != head:
         if not git("merge-base", "--is-ancestor", local, head).rc:
             need(git("merge", "--ff-only", "--quiet", head), f"cannot fast-forward to the PR head {head[:8]}")
-        elif own_merges(git, head, local):
+        elif own_merges(git, head, local, main):
             resumed = True  # an earlier run merged and was stopped before or during the push: nothing is merged twice
         else:
             raise Refuse(f"the local {branch} ({local[:8]}) has commits the PR head {head[:8]} does not; push or drop them first",
                          f"git -C {where} log {head[:8]}..HEAD", code=1)
-    current = not git("merge-base", "--is-ancestor", "origin/main", "HEAD").rc
+    current = not git("merge-base", "--is-ancestor", main, "HEAD").rc
     if current and not resumed:
         out.after, out.note = head, "already contains origin/main; nothing to do"
         return out
-    merged = Result(0, "", "") if current else git("merge", "--no-ff", "-m", SUBJECT, "origin/main", timeout=300)
+    merged = Result(0, "", "") if current else run(
+        ["git", "-C", str(where), "merge", "--no-ff", "-m", SUBJECT, main], timeout=300,
+        env=child_environment(GIT_AUTHOR_NAME=hzlib.OWNER, GIT_AUTHOR_EMAIL=hzlib.OWNER_EMAIL,
+                              GIT_COMMITTER_NAME=hzlib.OWNER, GIT_COMMITTER_EMAIL=hzlib.OWNER_EMAIL),
+    )
     if merged.rc:
         conflicts = git("diff", "--name-only", "--diff-filter=U").out.split()
         git("merge", "--abort")
@@ -168,14 +191,16 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     out.merged, out.after = True, need(git("rev-parse", "HEAD"), "cannot read the merge commit")
     if resumed:
         out.note = "resumed: the merge commit of an interrupted run"
+    check_update(rt, where, out.after, head, main)
     if not push:
-        out.note = f"not pushed (--no-push); push it with: git -C {where} push origin HEAD:refs/heads/{branch}"
+        out.note = f"not pushed (--no-push); push it with: git -C {where} push --no-follow-tags origin {out.after}:refs/heads/{branch}"
         return out
     from .queue_lib.branch_update import PROMOTE_WAIT
     from .ship_lib import deps, push_failure
 
     entry = queued_entry(repo, number) if requeue_after else None
-    pushed = run([*deps.gate(), "git", "-C", str(where), "push", "origin", f"HEAD:refs/heads/{branch}"], timeout=3600)
+    verify_origin(rt, where, repo)
+    pushed = run([*deps.gate(), "git", "-C", str(where), "push", "--no-follow-tags", "origin", f"{out.after}:refs/heads/{branch}"], timeout=3600)
     if pushed.rc:
         cause = pushed.err.strip().splitlines()
         first = cause[0].removeprefix("sm: ") if cause else ""
@@ -264,7 +289,7 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
     out.requeued = "; ".join(done.lines) + (f" at {out.after[:8]}, kept: {', '.join(flags)}" if flags else f" at {out.after[:8]}")
 
 
-def own_merges(git: Any, head: str, local: str) -> bool:
+def own_merges(git: Any, head: str, local: str, main: str) -> bool:
     """LOCAL is the PR head plus nothing but merges of origin/main this command made (subject SUBJECT, the second parent on
     origin/main): what an interrupted run leaves behind. A commit of any other kind is never pushed from here."""
     listed = git("log", "--first-parent", "--format=%P%x09%s", f"{head}..{local}")
@@ -273,9 +298,9 @@ def own_merges(git: Any, head: str, local: str) -> bool:
         return False
     for parents, subject in ([*row, ""][:2] for row in rows):
         other = parents.split()
-        if len(other) != 2 or subject != SUBJECT or git("merge-base", "--is-ancestor", other[1], "origin/main").rc:
+        if len(other) != 2 or subject != SUBJECT or git("merge-base", "--is-ancestor", other[1], main).rc:
             return False
-    own = git("rev-list", "--count", f"{head}..{local}", "^origin/main")  # every commit beyond the head that main does not have
+    own = git("rev-list", "--count", f"{head}..{local}", f"^{main}")  # every commit beyond the head that main does not have
     return not own.rc and str(own.out).strip() == str(len(rows))
 
 

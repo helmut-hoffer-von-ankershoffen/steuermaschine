@@ -19,6 +19,7 @@ from ... import state as statedir  # the plugin's state paths
 
 TOOLS = Path(__file__).resolve().parent
 OWNER = "helmut-hoffer-von-ankershoffen"
+OWNER_EMAIL = f"1826050+{OWNER}@users.noreply.github.com"
 CORE = f"{OWNER}/heinzel"
 PLUGINS = f"{OWNER}/heinzel-plugins"
 
