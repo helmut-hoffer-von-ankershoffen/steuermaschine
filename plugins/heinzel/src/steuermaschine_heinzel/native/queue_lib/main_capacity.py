@@ -68,16 +68,10 @@ def passed_steps(job: dict, *names: str) -> None:
             f"required workload step did not execute successfully: {job['name']}")
 
 
-def dependency_check(api, policy, head: str, *, workflow: str | None = None) -> DependencyCheck:
-    """Read the owning workflow's current job labels and dependency-result step.
-
-    This deliberately recognizes only the inline needs and named run steps
-    used by the reviewed workflow. A changed layout or logger needs fresh proof.
-    """
-    text = source_bytes(api, policy.workflow, head, (policy.workflow,)).decode() if workflow is None else workflow
-    blocks = workflow_jobs(text)
+def dependency_layout(blocks: dict[str, str], aggregate_name: str) -> tuple[str, dict[str, re.Pattern[str]]]:
+    """The aggregate body and the display names of its direct dependencies."""
     labels = {key: re.findall(r"^    name: ([^\n#]+)", body, re.MULTILINE) for key, body in blocks.items()}
-    aggregates = [key for key, names in labels.items() if [name.strip() for name in names] == [policy.aggregate]]
+    aggregates = [key for key, names in labels.items() if [name.strip() for name in names] == [aggregate_name]]
     require(len(aggregates) == 1, "reviewed workflow aggregate job is ambiguous")
     body = blocks[aggregates[0]]
     needs = re.findall(r"^    needs: \[([a-z0-9_, -]+)\] *(?:#.*)?$", body, re.MULTILINE)
@@ -92,6 +86,18 @@ def dependency_check(api, policy, head: str, *, workflow: str | None = None) -> 
         template = re.split(r"\$\{\{[^\n]*?\}\}", label)
         require(template[0], "reviewed dependency has no stable display-name prefix")
         names[key] = re.compile(".+?".join(map(re.escape, template)))
+
+    return body, names
+
+
+def dependency_check(api, policy, head: str, *, workflow: str | None = None) -> DependencyCheck:
+    """Read the owning workflow's current job labels and dependency-result step.
+
+    This deliberately recognizes only the inline needs and named run steps
+    used by the reviewed workflow. A changed layout or logger needs fresh proof.
+    """
+    text = source_bytes(api, policy.workflow, head, (policy.workflow,)).decode() if workflow is None else workflow
+    body, names = dependency_layout(workflow_jobs(text), policy.aggregate)
 
     steps = list(re.finditer(r"^      - name: ([^\n#]+?)[ ]*(?:#.*)?$", body, re.MULTILINE))
     step_names = tuple(step[1] for step in steps)
