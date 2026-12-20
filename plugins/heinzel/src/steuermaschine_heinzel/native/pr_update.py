@@ -19,6 +19,7 @@ from typing import Any
 import typer
 from pydantic import Field
 
+from steuermaschine.config import child_environment
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
@@ -26,6 +27,7 @@ from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Result
 
 from .queue_lib import hzlib
+from .ship_lib.public_identity import check_update
 
 SUBJECT = "chore: merge origin/main"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -142,21 +144,28 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     if need(git("status", "--porcelain"), "git status failed"):
         raise Refuse(f"{where} has uncommitted changes; commit them on {branch} first", f"git -C {where} status", code=1)
     need(git("fetch", "--quiet", "origin", "main", branch, timeout=300), "cannot fetch origin")
+    main = need(git("rev-parse", "--verify", "FETCH_HEAD^{commit}"), "cannot identify fetched main")
+    if not SHA.fullmatch(main):
+        raise Refuse("The fetched main commit could not be verified.")
     local = need(git("rev-parse", "HEAD"), "cannot read the local head")
     resumed = False
     if local != head:
         if not git("merge-base", "--is-ancestor", local, head).rc:
             need(git("merge", "--ff-only", "--quiet", head), f"cannot fast-forward to the PR head {head[:8]}")
-        elif own_merges(git, head, local):
+        elif own_merges(git, head, local, main):
             resumed = True  # an earlier run merged and was stopped before or during the push: nothing is merged twice
         else:
             raise Refuse(f"the local {branch} ({local[:8]}) has commits the PR head {head[:8]} does not; push or drop them first",
                          f"git -C {where} log {head[:8]}..HEAD", code=1)
-    current = not git("merge-base", "--is-ancestor", "origin/main", "HEAD").rc
+    current = not git("merge-base", "--is-ancestor", main, "HEAD").rc
     if current and not resumed:
         out.after, out.note = head, "already contains origin/main; nothing to do"
         return out
-    merged = Result(0, "", "") if current else git("merge", "--no-ff", "-m", SUBJECT, "origin/main", timeout=300)
+    merged = Result(0, "", "") if current else run(
+        ["git", "-C", str(where), "merge", "--no-ff", "-m", SUBJECT, main], timeout=300,
+        env=child_environment(GIT_AUTHOR_NAME=hzlib.OWNER, GIT_AUTHOR_EMAIL=hzlib.OWNER_EMAIL,
+                              GIT_COMMITTER_NAME=hzlib.OWNER, GIT_COMMITTER_EMAIL=hzlib.OWNER_EMAIL),
+    )
     if merged.rc:
         conflicts = git("diff", "--name-only", "--diff-filter=U").out.split()
         git("merge", "--abort")
@@ -168,14 +177,15 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     out.merged, out.after = True, need(git("rev-parse", "HEAD"), "cannot read the merge commit")
     if resumed:
         out.note = "resumed: the merge commit of an interrupted run"
+    check_update(rt, where, out.after, head, main)
     if not push:
-        out.note = f"not pushed (--no-push); push it with: git -C {where} push origin HEAD:refs/heads/{branch}"
+        out.note = f"not pushed (--no-push); push it with: git -C {where} push origin {out.after}:refs/heads/{branch}"
         return out
     from .queue_lib.branch_update import PROMOTE_WAIT
     from .ship_lib import deps, push_failure
 
     entry = queued_entry(repo, number) if requeue_after else None
-    pushed = run([*deps.gate(), "git", "-C", str(where), "push", "origin", f"HEAD:refs/heads/{branch}"], timeout=3600)
+    pushed = run([*deps.gate(), "git", "-C", str(where), "push", "origin", f"{out.after}:refs/heads/{branch}"], timeout=3600)
     if pushed.rc:
         cause = pushed.err.strip().splitlines()
         first = cause[0].removeprefix("sm: ") if cause else ""
@@ -264,7 +274,7 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
     out.requeued = "; ".join(done.lines) + (f" at {out.after[:8]}, kept: {', '.join(flags)}" if flags else f" at {out.after[:8]}")
 
 
-def own_merges(git: Any, head: str, local: str) -> bool:
+def own_merges(git: Any, head: str, local: str, main: str) -> bool:
     """LOCAL is the PR head plus nothing but merges of origin/main this command made (subject SUBJECT, the second parent on
     origin/main): what an interrupted run leaves behind. A commit of any other kind is never pushed from here."""
     listed = git("log", "--first-parent", "--format=%P%x09%s", f"{head}..{local}")
@@ -273,9 +283,9 @@ def own_merges(git: Any, head: str, local: str) -> bool:
         return False
     for parents, subject in ([*row, ""][:2] for row in rows):
         other = parents.split()
-        if len(other) != 2 or subject != SUBJECT or git("merge-base", "--is-ancestor", other[1], "origin/main").rc:
+        if len(other) != 2 or subject != SUBJECT or git("merge-base", "--is-ancestor", other[1], main).rc:
             return False
-    own = git("rev-list", "--count", f"{head}..{local}", "^origin/main")  # every commit beyond the head that main does not have
+    own = git("rev-list", "--count", f"{head}..{local}", f"^{main}")  # every commit beyond the head that main does not have
     return not own.rc and str(own.out).strip() == str(len(rows))
 
 

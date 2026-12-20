@@ -1,5 +1,6 @@
 """Refuse private committed identities or messages before a push or PR mutation."""
 
+import re
 from pathlib import Path
 
 from steuermaschine.config import child_environment
@@ -8,15 +9,11 @@ from steuermaschine.native import NativeRuntime
 from steuermaschine.protocols import BinaryCommands
 
 from ...confidentiality import load_terms, patterns
+from ..queue_lib import hzlib
 from ..raw_transfer import OID, GitObjects, commit_findings
 
 
-def check(rt: NativeRuntime, worktree: Path, ref: str) -> tuple[list[str], int]:
-    """Inspect the local proposed branch, not the already published PR commit list.
-
-    Public main ancestry is excluded; every other commit, including merge sides and
-    commits whose changes were reverted, is scanned. No CI-only identity exception.
-    """
+def _reader(rt: NativeRuntime, worktree: Path) -> tuple[GitObjects, list[re.Pattern[str]]]:
     env = child_environment()
     if configured := rt.settings.get("preflight_terms_file"):
         env["CONFIDENTIAL_TERMS_FILE"] = str(configured)
@@ -33,6 +30,32 @@ def check(rt: NativeRuntime, worktree: Path, ref: str) -> tuple[list[str], int]:
     git = GitObjects(commands, worktree)
     if git.read("rev-parse", "--is-shallow-repository").strip() != b"false":
         raise Refuse("A full local repository is required for push metadata checks.")
+
+    return git, compiled
+
+
+def check_update(rt: NativeRuntime, worktree: Path, head: str, published: str, main: str) -> None:
+    """Check every commit the update introduces beyond the already published PR and fetched main."""
+    if not all(OID.fullmatch(sha.encode()) for sha in (head, published, main)):
+        raise Refuse("The PR update range could not be verified.")
+    git, terms = _reader(rt, worktree)
+    commits = git.ids(head, f"^{published}", f"^{main}", "--")
+    ident = f"{hzlib.OWNER} <{hzlib.OWNER_EMAIL}>".encode()
+    for sha in commits:
+        identities = git.read("show", "-s", "--format=%an <%ae>%x00%cn <%ce>", sha).removesuffix(b"\n")
+        if identities.split(b"\x00") != [ident, ident]:
+            raise Refuse("An outgoing PR update commit lacks the project's public author or committer; nothing was pushed.")
+    if commit_findings(git, commits, terms):
+        raise Refuse("An outgoing PR update commit contains restricted metadata or message text; nothing was pushed.")
+
+
+def check(rt: NativeRuntime, worktree: Path, ref: str) -> tuple[list[str], int]:
+    """Inspect the local proposed branch, not the already published PR commit list.
+
+    Public main ancestry is excluded; every other commit, including merge sides and
+    commits whose changes were reverted, is scanned. No CI-only identity exception.
+    """
+    git, compiled = _reader(rt, worktree)
 
     def resolve(name: str) -> str:
         raw = git.read("rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}").strip()
