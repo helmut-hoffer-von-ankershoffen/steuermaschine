@@ -29,6 +29,7 @@ step either runs or fails.
 from __future__ import annotations
 
 import ast
+import fnmatch
 import functools
 import json
 import re
@@ -324,8 +325,48 @@ def defer_locked(c: Ctx, s: Step, files: list[str]) -> list[str]:
 
 # ---- steps ---------------------------------------------------------------------------------------------------------
 
+BACKUP_GLOBS = ("*.orig", "*.rej", "*-e", "*.BACKUP.*", "*.LOCAL.*", "*.BASE.*", "*.REMOTE.*")
+_MARK_OPEN, _MARK_CLOSE = re.compile(r"^<{7} ", re.M), re.compile(r"^>{7} ", re.M)
+
+
+def has_conflict_markers(text: str) -> bool:
+    """A conflict block: an opening and a closing marker line (a lone `=======` is a Markdown or RST underline)."""
+    return bool(_MARK_OPEN.search(text) and _MARK_CLOSE.search(text))
+
+
+def is_backup_name(path: str, tracked: set[str]) -> bool:
+    """`x.orig`, `x.rej`, `x.BACKUP.1`, `x.LOCAL.2`; and `x.py-e` (a sed -i backup) only beside a tracked `x.py`."""
+    name = path.rsplit("/", 1)[-1]
+    if path.endswith("-e"):
+        return path[:-2] in tracked
+    return any(fnmatch.fnmatch(name, g) for g in BACKUP_GLOBS if g != "*-e")
+
+
+def conflict_leftovers(c: Ctx, s: Step) -> None:
+    """Fail on conflict markers in the files this head changed (so fixtures and docs that show markers on the base stay
+    allowed) and in untracked, not-ignored files; fail on a changed backup file; warn on any backup file, ignored or not."""
+    changed = [p for p in c.changed(filter_="ACMR") if (c.wt / p).is_file()]
+    untracked = [p for p in c.git("ls-files", "--others", "--exclude-standard")[1].splitlines() if p.strip()]
+    tracked = {p for p in c.git("ls-files")[1].splitlines() if p.strip()}
+    for path in dict.fromkeys([*changed, *untracked]):
+        try:
+            text = (c.wt / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if has_conflict_markers(text):
+            s.fail(f"{path} contains a conflict marker block (<<<<<<< ... >>>>>>>)", f"resolve the conflict in {path} (or delete the file if it is a leftover); markers on the base are not flagged")
+    backups = {p for p in c.git("ls-files", "--others", "--", *(f":(glob)**/{g}" for g in BACKUP_GLOBS))[1].splitlines() if p.strip()}
+    backups |= {p for p in tracked if is_backup_name(p, tracked)}
+    for path in sorted(p for p in backups if is_backup_name(p, tracked)):
+        if path in changed:
+            s.fail(f"{path} is a backup/merge leftover tracked by this head", f"git rm {path}")
+        else:
+            s.warn(f"stray backup file {path} (tracked, untracked or ignored): delete it if it is a leftover")
+
+
 def step_tree(c: Ctx) -> Step:
     s = Step("tree")
+    conflict_leftovers(c, s)
     dirty = c.dirty = c.git("status", "--porcelain")[1].strip()
     if dirty:
         s.fail(f"working tree is not clean ({len(dirty.splitlines())} paths, first: {dirty.splitlines()[0].strip()})",
