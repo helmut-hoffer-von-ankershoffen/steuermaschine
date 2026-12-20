@@ -227,6 +227,8 @@ def test_plugin_release_verifies_pypi(rel, monkeypatch, lib, capsys):
             return 0, json.dumps(jobs)
         if a[:2] == ("run", "view"):
             return 0, "publish\tPublish\t2999-01-01T00:00:00Z   RELEASE_TAG: heinzel-clock/v0.9.1\n"
+        if a[0] == "api" and "/git/matching-refs/tags/" in a[1]:
+            return 0, "0"  # the plugin tag does not exist yet: GitHub lists no ref, the --jq count is 0
         # the dispatch resolves its ref to the exact commit it binds the run to (Fable review F7)
         return (0, "c" * 40) if a[0] == "api" and "/commits/" in a[1] else (0, toml) if a[0] == "api" else real(*a)
     monkeypatch.setattr(lib, "gh", gh)
@@ -234,6 +236,31 @@ def test_plugin_release_verifies_pypi(rel, monkeypatch, lib, capsys):
     monkeypatch.setattr(rel, "pypi_has", lambda n, v: any(c[:3] == ("api", "-X", "POST") for c in rel.world.calls))
     assert rel.release_plugin("clock", 60, redispatch=True) == 0
     assert "RELEASED heinzel-clock 0.9.1" in capsys.readouterr().out
+
+
+def test_plugin_dispatch_proceeds_when_the_tag_is_absent_and_stops_when_unreadable(rel, monkeypatch, lib):
+    seen = []
+
+    def gh(*a):
+        seen.append(a)
+        if "/git/matching-refs/tags/" in a[1]:
+            return gh.refs
+        if a[1].endswith("/commits/main"):
+            return 0, "c" * 40
+        if a[:3] == ("api", "-X", "POST"):
+            return 0, json.dumps({"workflow_run_id": 801})
+        return 0, "{}"
+    monkeypatch.setattr(lib, "gh", gh)
+    monkeypatch.setattr(lib, "ghj", lambda *a, default=None: default)
+    gh.refs = (0, "0\n")  # absent tag: dispatches
+    rel.plugin_dispatch("plugin-heinzel-clock-0.9.1", "heinzel-clock")
+    assert any(c[:3] == ("api", "-X", "POST") for c in seen)
+    seen.clear()
+    for bad in ((1, "HTTP 502"), (0, "")):  # a real read error stops before any dispatch
+        gh.refs = bad
+        with pytest.raises(rel.Stop, match="cannot read whether the tag"):
+            rel.plugin_dispatch("plugin-heinzel-clock-0.9.1", "heinzel-clock")
+    assert not any(c[:3] == ("api", "-X", "POST") for c in seen)
 
 
 def test_verdict_lists_each_job(rel):
