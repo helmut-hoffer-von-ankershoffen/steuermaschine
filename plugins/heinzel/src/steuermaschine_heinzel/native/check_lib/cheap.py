@@ -31,6 +31,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import functools
+import itertools
 import json
 import re
 import shlex
@@ -54,6 +55,7 @@ TIMED_OUT = 124  # the exit code of a command the run lock stopped at its time l
 FAST_SECONDS = 150  # every command of a fast check is stopped after this long: about two minutes, and a little margin
 HEAVY_SECONDS = 600  # the whole Vitest suite runs alone in the heavy lane: beside three fast slots it outgrew FAST_SECONDS
 VITEST_FILE = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$")
+MERGED_WORKERS = 4  # the fast slot's worker cap: merged documentation pytest steps use all of it
 EXACT_PYTEST_BATCH_FILES = 6  # keep focused commands small enough for their individual time cap
 INTEGRATION_PYTEST_BATCH_FILES = 3  # real subprocesses and installation fixtures can fill the fast slot on their own
 NO_SLOT = "a fast slot is free in a moment (`sm gate status` shows who holds them); run sm check again; do not bypass the run lock"
@@ -470,10 +472,47 @@ def whole_vitest(name: str, argv: list[str]) -> bool:
     return name == "web-tests" and not any(VITEST_FILE.search(arg) for arg in argv)
 
 
+def pytest_parts(argv: list[str]) -> tuple[list[str], list[str]] | None:
+    """(test files, flags) of a plain `uv run pytest FILE... FLAGS` command, or None for any other shape."""
+    if argv[:3] != ["uv", "run", "pytest"]:
+        return None
+    rest = argv[3:]
+    files = list(itertools.takewhile(lambda a: re.fullmatch(r"tests/[\w/]+_test\.py", a), rest))
+    flags = rest[len(files):]
+    return (files, flags) if files and all(a.startswith("-") or a.isdigit() for a in flags) else None
+
+
+def merge_pytest(steps: list[tuple[str, list[str]]]) -> list[tuple[str, list[str]]]:
+    """Neighbouring plain pytest steps with the same flags become one command (at most EXACT_PYTEST_BATCH_FILES files):
+    each `uv run pytest` start, import and collection costs seconds, and one session spreads the files over MERGED_WORKERS
+    workers (m1l9u: seven documentation tooling steps took 90 s one by one). Every file still runs, and a failure names
+    the merged steps."""
+    groups: list[list[tuple[str, list[str]]]] = []  # runs of steps that may share one session
+    for step in steps:
+        parts = pytest_parts(step[1])
+        last = pytest_parts(groups[-1][-1][1]) if groups else None
+        held = sum(len((pytest_parts(argv) or ([], []))[0]) for _, argv in groups[-1]) if groups else 0
+        if parts and last and last[1] == parts[1] and held + len(parts[0]) <= EXACT_PYTEST_BATCH_FILES:
+            groups[-1].append(step)
+        else:
+            groups.append([step])
+    out: list[tuple[str, list[str]]] = []
+    for group in groups:
+        if len(group) == 1:
+            out.extend(group)
+            continue
+        files = [f for _, argv in group for f in (pytest_parts(argv) or ([], []))[0]]
+        flags = list((pytest_parts(group[0][1]) or ([], []))[1])
+        if "-n" in flags and flags.index("-n") + 1 < len(flags) and flags[flags.index("-n") + 1].isdigit():
+            flags[flags.index("-n") + 1] = str(max(MERGED_WORKERS, int(flags[flags.index("-n") + 1])))
+        out.append(("+".join(name for name, _ in group), ["uv", "run", "pytest", *files, *flags]))
+    return out
+
+
 def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str, *, own_evidence: bool = False) -> None:
     """own_evidence: the caller collects and verifies its own pytest report, so no named-file report is added.
     The whole Vitest suite never runs in a fast slot: beside other suites it timed out there; it takes the heavy lane."""
-    for name, argv in steps:
+    for name, argv in merge_pytest(steps):
         if name == "web-tests" and c.plan.named_web_tests:
             rc, out = run_named_vitest(c, argv)
         elif c.heavy is not None and whole_vitest(name, argv):
@@ -843,7 +882,11 @@ def guarded(name: str, run: Any) -> Any:
         try:
             if not c.deferred:
                 c.budget.ensure()
-                return run(c)
+                began = c.budget.clock()
+                done = run(c)
+                if (took := c.budget.clock() - began) >= 1 and done.detail:  # where the 90 s went: the cost of each step that took a second or more
+                    done.detail += f" [{took:.0f} s]"
+                return done
         except OverBudget as stop:
             c.deferred = stop.reason
         c.ci.append(f"{name}")

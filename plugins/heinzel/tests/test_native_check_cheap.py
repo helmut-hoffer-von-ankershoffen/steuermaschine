@@ -450,3 +450,23 @@ def test_ignored_backup_files_only_warn(tmp_path):
     (tmp_path / "z.rej").write_text("")
     s = _leftovers(c)
     assert not s.failures and len(s.data["warnings"]) == 2
+
+
+def test_merge_pytest_joins_neighbours_with_equal_flags_and_keeps_every_file():
+    flags = ["-n", "2", "-x", "-q", "--session-timeout=120"]
+    steps = [("typos", ["uv", "run", "typos"]),
+             ("tests", ["uv", "run", "pytest", "tests/unit/a_test.py", "tests/unit/b_test.py", *flags]),
+             ("tooling-c", ["uv", "run", "pytest", "tests/unit/c_test.py", *flags]),
+             ("tooling-d", ["uv", "run", "pytest", "tests/unit/d_test.py", "-n", "4"]),
+             ("tooling-e", ["uv", "run", "pytest", "tests/unit/e_test.py", "-n", "4"])]
+    merged = cheap.merge_pytest(steps)
+    assert [name for name, _ in merged] == ["typos", "tests+tooling-c", "tooling-d+tooling-e"]
+    assert merged[1][1] == ["uv", "run", "pytest", "tests/unit/a_test.py", "tests/unit/b_test.py", "tests/unit/c_test.py", "-n", "4", *flags[2:]]  # one session: all four workers
+    assert merged[2][1][3:5] == ["tests/unit/d_test.py", "tests/unit/e_test.py"]
+
+
+def test_merge_pytest_caps_the_files_per_command_and_leaves_other_shapes():
+    one = [(f"t{i}", ["uv", "run", "pytest", f"tests/unit/f{i}_test.py", "-q"]) for i in range(cheap.EXACT_PYTEST_BATCH_FILES + 1)]
+    assert [len(argv) - 4 for _, argv in cheap.merge_pytest(one)] == [cheap.EXACT_PYTEST_BATCH_FILES, 1]
+    odd = [("a", ["uv", "run", "pytest", "tests/unit/a_test.py", "-k", "name"]), ("b", ["uv", "run", "pytest", "tests/unit/b_test.py", "-k", "name"])]
+    assert cheap.merge_pytest(odd) == odd  # "name" is no flag: a shape this does not know stays alone
