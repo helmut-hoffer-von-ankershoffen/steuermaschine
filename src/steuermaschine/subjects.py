@@ -184,10 +184,13 @@ class JournalStore(FileStore):
         if not kind.startswith("runs."):
             return super().save(kind, key, data)
         pipeline = kind.removeprefix("runs.")
-        known = self._runs(pipeline).get(key)
-        subject_kind, subject = (known[0], known[1]) if known else subject_of(pipeline, key, data)
-        self.journals.append(subject_kind, subject, RUN, {"pipeline": pipeline, "key": key, "state": data}, _now(data), repeat=False)
-        return None
+        self._save_run(pipeline, key, data, self._runs(pipeline).get(key))
+
+    def _save_run(self, pipeline: str, key: str, data: dict[str, Any],
+                  known: tuple[str, str, dict[str, Any] | None] | None) -> tuple[str, str]:
+        kind, subject = (known[0], known[1]) if known else subject_of(pipeline, key, data)
+        self.journals.append(kind, subject, RUN, {"pipeline": pipeline, "key": key, "state": data}, _now(data), repeat=False)
+        return kind, subject
 
     def keys(self, kind: str) -> list[str]:
         if not kind.startswith("runs."):
@@ -232,14 +235,17 @@ def migrate_runs(root: Path) -> list[str]:
     store = JournalStore(root)
     done = []
     for folder in sorted((Path(root) / "state").glob("runs.*")):
+        # Under the exclusive writer lock each filename occurs once. Reuse subject locations
+        # only within this folder, including those of previously deleted runs.
+        pipeline = folder.name.removeprefix("runs.")
+        runs = store._runs(pipeline)
         for file in sorted(folder.glob("*.json")):
             try:
                 state = json.loads(file.read_text())
             except ValueError:
                 continue
             if isinstance(state, dict):
-                store.save(folder.name, file.stem, state)
-                kind, subject = subject_of(folder.name.removeprefix("runs."), file.stem, state)
+                kind, subject = store._save_run(pipeline, file.stem, state, runs.get(file.stem))
                 done.append(f"{folder.name}/{file.name} -> {DIR}/{kind}/{safe(subject)}.jsonl")
             file.unlink()
         if not any(folder.iterdir()):
@@ -271,10 +277,10 @@ def unmigrate_runs(root: Path) -> list[str]:
     done = []
     for kind in store.kinds():
         if kind.startswith("runs."):
-            for key in store.keys(kind):
-                state = store.load(kind, key)
+            runs = store._runs(kind.removeprefix("runs."))
+            for key, (_, _, state) in sorted(runs.items()):
                 if state is not None:
-                    FileStore.save(store, kind, key, state)
+                    FileStore.save(store, kind, key, dict(state))
                     done.append(f"{DIR} -> state/{kind}/{key}.json")
     for kind, key in (("focus", "list"), ("alarms", "acks")):
         found = store.load(kind, key)
