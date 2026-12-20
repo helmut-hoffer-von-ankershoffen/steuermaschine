@@ -67,3 +67,27 @@ def test_core_main_reads_blob_and_digest(monkeypatch):
     assert pin.core_main() is None
     with pytest.raises(SystemExit):
         pin.pinned("nothing")
+
+
+def test_missing_gh_preserves_the_pin(monkeypatch, tmp_path):
+    target = tmp_path / "focused.py"
+    target.write_text(Path(focused.__file__).read_text())
+    original = target.read_bytes()
+    monkeypatch.setattr(pin, "TARGET", target)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert pin.main(["--check"]) == 0
+    assert pin.main(["--write"]) == 1
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("blob", [None, "bad", "a" * 41])
+def test_write_refuses_malformed_workflow_identity(monkeypatch, tmp_path, blob):
+    target = tmp_path / "focused.py"
+    target.write_text(Path(focused.__file__).read_text())
+    original = target.read_bytes()
+    monkeypatch.setattr(pin, "TARGET", target)
+    replies = {"commits/main": {"sha": "a" * 40}, f"contents/{pin.WORKFLOW}?ref={'a' * 40}": {"sha": blob},
+               f"contents/{pin.RUNNER}?ref={'a' * 40}": {"content": "YQ=="}}
+    monkeypatch.setattr(pin, "gh", replies.get)
+    assert pin.main(["--write"]) == 1
+    assert target.read_bytes() == original
