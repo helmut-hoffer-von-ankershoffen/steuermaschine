@@ -12,6 +12,13 @@ Implementation notes (where the code differs from or adds to the design below)
 - A human on a terminal is refused like an agent (no prompts yet).
 - `sm work done` removes the phase and closes; it does not run the rules yet (most open beads fail them until the
   sweep), nor does `sm work brief` refuse a bead that is not `ready` (section 7 step 6).
+- For a verified group, use `sm work done-batch evidence.json` to preview a local read, then
+  `sm work done-batch evidence.json --apply` to check and close the group under one tracker lock and sync.
+  The file is a JSON list such as `[{"bead":"abc","evidence":"Verified the gallery in build 9 on the tablet."}]`.
+  Give each issue its own verification or reason it is obsolete. The command never chooses issues for you.
+  It validates the entire list before the first close and rechecks each record just before writing.
+  The individual writes are not atomic as a group. If a write fails, inspect the reported issue with
+  `sm work show ID` and rerun the same file. It skips exact prior closures and refuses conflicting reasons.
 - The cut-over is `limits.cutover` in the vocabulary file.
 - `sm work stats [--by FIELD] [--release X] [--json]` counts open and closed beads, the open ones by priority, phase,
   kind, severity, size, repo, area (top 10), tags and target, and the lint errors, from one `bd list --all`.
