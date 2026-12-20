@@ -129,6 +129,15 @@ def states(store: Any, kind: str) -> list[dict[str, Any]]:
     return [found for key in store.keys(kind) if (found := store.load(kind, key))]
 
 
+def other_runs(store: Any, kind: str, current: str) -> list[tuple[str, dict[str, Any]]]:
+    """Candidates for supersession. The caller must reload each match under that run's own lock."""
+    bulk = getattr(store, "run_items", None)
+    if callable(bulk):
+        items: list[tuple[str, dict[str, Any]]] = list(bulk(kind))
+        return [(key, state) for key, state in items if key != current]
+    return [(key, state) for key in store.keys(kind) if key != current and (state := store.load(kind, key))]
+
+
 class ReadOnlyStore:
     """What `go` gets: reads pass through, every write is a bug."""
 
