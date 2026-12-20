@@ -312,7 +312,11 @@ def test_this_mac_is_the_follower_record_and_the_channel_stays_unknown():
     assert rc.this_mac(store, "mini") == []
     store.save(rc.FOLLOW_KIND, rc.FOLLOW_KEY, {"version": "0.9.97", "live": True})
     (mac,) = rc.this_mac(store, "")
-    assert (mac.host, mac.version, mac.live, mac.channel) == ("this Mac", "0.9.97", True, "unknown") and "not read" in mac.source
+    assert (mac.host, mac.version, mac.live, mac.channel) == ("this Mac", "", None, "unknown")
+    assert (mac.follower_version, mac.follower_live) == ("0.9.97", True)
+    row = rc.RcView(macs=[mac])
+    assert "stable follower record 0.9.97 (recorded live); current version and channel unknown" in "\n".join(row.render())
+    assert row.model_dump()["macs"][0]["live"] is None
 
 
 def test_takes_commit_walks_the_dispatch_inputs_by_indentation_in_linear_time():
@@ -372,7 +376,7 @@ def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(t
         names.append(ios_build(tag.removeprefix("v")))
         return None, "not found"
 
-    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None, upload=None):
+    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None, upload=None, history_error=""):
         names.append(ios_build("0.9.98rc1"))
         return rc.RcView()
     monkeypatch.setattr(rc, "one", one)
@@ -400,6 +404,64 @@ def test_rc_marker_must_prove_acceptance_for_this_release(marker, expected):
     assert view.headline().endswith(expected)
     assert view.published_1h == 1
     assert "last hour: 1 (target 4)" in "\n".join(view.render())
+
+
+@pytest.mark.parametrize("history", ["complete", "unread", "capped", "missing-tag", "malformed"])
+def test_named_rc_count_requires_complete_matching_github_publications(tmp_path, monkeypatch, gh, rt, history):
+    from types import SimpleNamespace
+
+    from steuermaschine_heinzel.native import driver, release_ci
+    from steuermaschine_heinzel.native.status_lib import activity, goals
+
+    rt.providers.clock.t = NOW
+    tag = "v0.9.98rc1"
+    publication = rc_release(assets=[])
+    gh.on(f"releases/tags/{tag}", publication)
+    # A full first page includes old tags. GitHub does not order these rows by publication time.
+    rows = [{"tag_name": f"v1.0.{i}", "published_at": iso(100 * 86400)} for i in range(activity.RELEASES_PAGE)]
+    recent = {"tag_name": "v0.9.98rc2", "published_at": iso(2 * 86400)}
+    rows[0] = recent
+    listing = f"repos/{REPO}/releases?per_page=100"
+    gh.on(listing, rows)
+    other = [
+        recent,
+        {"tag_name": "v0.9.98rc3", "published_at": iso(60), "draft": True},
+        {"tag_name": "app-v0.9.98rc4", "published_at": iso(60)},
+        {"tag_name": "v0.9.98rc5", "published_at": iso(7 * 86400)},
+        {"tag_name": "v0.9.98rc6", "published_at": iso(-60)},
+    ]
+    if history != "missing-tag":
+        other.append(publication)
+    if history == "malformed":
+        other.append({"tag_name": "v0.9.98rc7", "published_at": "not a time"})
+    gh.on(f"{listing}&page=2", 502 if history == "unread" else other)
+    if history == "capped":
+        monkeypatch.setattr(activity, "RELEASE_PAGES", 1)
+    monkeypatch.setattr(release_ci, "client", lambda: client(gh))
+    monkeypatch.setattr(why_subject, "world", lambda: SimpleNamespace(state_dir=tmp_path))
+    monkeypatch.setattr(driver, "this_host", lambda: SimpleNamespace(name="build-a"))
+    monkeypatch.setattr(goals, "pypi_upload", times(""))
+    rt.providers.store.save(rc.FOLLOW_KIND, rc.FOLLOW_KEY, {"version": "0.9.97", "live": True})
+    result = invoke(rt, ["--format", "json", "why", tag])
+    assert result.exit_code == 0, result.stdout
+    view = rc.RcView.model_validate_json(result.stdout)
+    assert view.newest.tag == tag and view.headline().startswith(tag)
+    text = "\n".join(view.render())
+    assert view.macs[0].live is None and view.macs[0].follower_version == "0.9.97"
+    if history == "complete":
+        assert (view.published_1h, view.published_7d) == (1, 2)
+        assert "GitHub RCs published in the last 7 days: 2" in text
+    else:
+        assert view.published_1h is None and view.published_7d is None
+        assert view.history_error and "last 7 days: unknown" in text
+    assert not gh.writes()
+
+
+def test_incomplete_release_history_cannot_report_zero_or_no_candidates():
+    view = rc.view(client(FakeGh()), REPO, [], NOW, times(""), times(""), [], [], history_error="unavailable")
+    assert view.newest is None and view.published_7d is None and view.published_1h is None
+    assert view.headline() == "Release candidate history incomplete"
+    assert "last 7 days: unknown (unavailable)" in "\n".join(view.render())
 
 
 def test_driver_clock_survives_retries_and_legacy_receipts_use_the_enclosing_call(tmp_path):
@@ -507,15 +569,17 @@ def test_an_unreadable_driver_journal_only_degrades_the_request_clock(tmp_path, 
     assert data["metrics"][0]["value"] and data["rc"] is not None
 
 
-def test_a_fresh_old_metrics_cache_cannot_hide_hourly_rc_counts(tmp_path):
+@pytest.mark.parametrize("old_marker", ["driver_clock", "rc_history_checked"])
+def test_a_fresh_old_metrics_cache_cannot_hide_hourly_rc_counts(tmp_path, old_marker):
     fake = metrics_world()
     not_ready(fake)
     assert run_metrics(tmp_path, fake).exit_code == 0
     path = next(tmp_path.rglob("status-metrics.json"))
     old = json.loads(path.read_text())
-    old.pop("driver_clock")
+    old.pop(old_marker)
     old["metrics"]["rc"].pop("published_1h", None)
     path.write_text(json.dumps(old))
+    assert status_area.rc_line(path.parent) == ""
     fake.on(f"repos/{REPO}/releases?per_page=100", [{"tag_name": "v0.9.98rc1", "published_at": iso(60)}])
     fake.on("releases/tags/v0.9.98rc1", 502)
     out = run_metrics(tmp_path, fake)

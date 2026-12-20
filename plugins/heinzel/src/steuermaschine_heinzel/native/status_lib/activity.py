@@ -282,15 +282,16 @@ def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, 
     return out, per_day, unknown
 
 
-def releases(gh: Any, names: list[str], now: float, history: Path, keep: float) -> tuple[list[Release], list[str], list[str]]:
+def releases(gh: Any, names: list[str], now: float, history: Path | None, keep: float) -> tuple[list[Release], list[str], list[str]]:
     """The published releases of each repository (drafts left out), newest first; the repositories whose list does not
     reach RELEASE_DAYS back; and what could not be read.
 
     The newest page is read every time. A repository with a full page is read on until a release older than
     RELEASE_DAYS; those rows are kept in HISTORY and reused for KEEP seconds, so the older pages cost one read a
-    KEEP and not one per call."""
+    KEEP and not one per call. Without HISTORY, read fresh pages for an exact publication count until the list ends or the page cap is
+    reached, irrespective of individual publication dates."""
     try:
-        data = json.loads(history.read_text())
+        data = json.loads(history.read_text()) if history is not None else {}
         kept = {str(n): (float(e["at"]), list(e["rows"]), bool(e["cut"])) for n, e in data.items() if now - float(e["at"]) < keep}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         kept = {}
@@ -300,11 +301,13 @@ def releases(gh: Any, names: list[str], now: float, history: Path, keep: float) 
         data, why = gh.try_json(["api", f"repos/{name}/releases?per_page={RELEASES_PAGE}{more}"], timeout=30)
         if why or not isinstance(data, list):
             return [], why or "no list in the answer"
+        if history is None and any(not isinstance(r, dict) or not r.get("tag_name") or (not r.get("draft") and epoch(r.get("published_at")) is None) for r in data):
+            return [], "incomplete GitHub release rows"
         return [{key: r.get(key) for key in ("tag_name", "published_at", "draft", "html_url")} for r in data if isinstance(r, dict)], ""
 
     def complete(rows: list[dict[str, Any]]) -> bool:
         """This page is the last one needed: the list ends on it, or it reaches RELEASE_DAYS back."""
-        return len(rows) < RELEASES_PAGE or any((at := epoch(r.get("published_at"))) is not None and at < now - RELEASE_DAYS * DAY for r in rows)
+        return len(rows) < RELEASES_PAGE or (history is not None and any((at := epoch(r.get("published_at"))) is not None and at < now - RELEASE_DAYS * DAY for r in rows))
 
     def read(name: str) -> tuple[list[dict[str, Any]], float | None, bool, str]:
         """(the rows, when the older pages were read now, whether the list is cut, why not all)"""
@@ -343,10 +346,16 @@ def releases(gh: Any, names: list[str], now: float, history: Path, keep: float) 
             store[name] = {"at": read_at, "rows": rows, "cut": cut}
         found += [Release(repo=name, tag=str(r.get("tag_name") or ""), published_at=utc(at), url=str(r.get("html_url") or ""))
                   for r in rows if not r.get("draft") and (at := epoch(r.get("published_at"))) is not None]
-    if keep > 0:
+    if keep > 0 and history is not None:
         _write(history, store)
     found.sort(key=lambda r: r.published_at, reverse=True)
     return found, cut_names, unknown
+
+
+def core_publications(gh: Any, repo: str, now: float) -> tuple[list[Release], str]:
+    """Published Core releases, with a reason when the list cannot establish exact counts."""
+    rows, cut, errors = releases(gh, [repo], now, None, 0)
+    return rows, "; ".join(errors) or ("GitHub release page limit reached" if cut else "")
 
 
 # ----------------------------------------------------------------------------- beads
