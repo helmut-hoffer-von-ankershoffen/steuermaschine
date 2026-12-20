@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import GO_SCHEMA, PROG
-from .defaults import ReadOnlyStore
+from .defaults import ReadOnlyStore, states
 from .plugins import Alarm, GoItem
 
 RANK = {"refused": 20, "dry_run": 25, "review": 30, "waiting": 40}
@@ -41,9 +41,7 @@ def is_history(state: dict[str, Any], now: float, days: float) -> bool:
 def run_states(store: Any) -> list[dict[str, Any]]:
     out = []
     for kind in sorted(k for k in _kinds(store) if k.startswith("runs.")):
-        for key in store.keys(kind):
-            if state := store.load(kind, key):
-                out.append(state)
+        out.extend(state for state in states(store, kind) if state)
     return out
 
 

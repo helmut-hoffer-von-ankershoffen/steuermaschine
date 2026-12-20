@@ -202,8 +202,12 @@ class JournalStore(FileStore):
         once per call (424 reads of 54 MB took `sm status` 90 s)."""
         if not kind.startswith("runs."):
             return [found for key in self.keys(kind) if (found := self.load(kind, key)) is not None]
+        return [state for _, state in self.run_items(kind)]
+
+    def run_items(self, kind: str) -> list[tuple[str, dict[str, Any]]]:
+        """Keep the journal key separate from the payload, including for old states without a key field."""
         runs = self._runs(kind.removeprefix("runs."))
-        return [dict(state) for _, (_, _, state) in sorted(runs.items()) if state is not None]
+        return [(key, dict(state)) for key, (_, _, state) in sorted(runs.items()) if state is not None]
 
     def delete(self, kind: str, key: str) -> None:
         if not kind.startswith("runs."):
@@ -238,13 +242,15 @@ def migrate_runs(root: Path) -> list[str]:
         # Under the exclusive writer lock each filename occurs once. Reuse subject locations
         # only within this folder, including those of previously deleted runs.
         pipeline = folder.name.removeprefix("runs.")
-        runs = store._runs(pipeline)
+        runs = None
         for file in sorted(folder.glob("*.json")):
             try:
                 state = json.loads(file.read_text())
             except ValueError:
                 continue
             if isinstance(state, dict):
+                if runs is None:
+                    runs = store._runs(pipeline)
                 kind, subject = store._save_run(pipeline, file.stem, state, runs.get(file.stem))
                 done.append(f"{folder.name}/{file.name} -> {DIR}/{kind}/{safe(subject)}.jsonl")
             file.unlink()
@@ -277,11 +283,9 @@ def unmigrate_runs(root: Path) -> list[str]:
     done = []
     for kind in store.kinds():
         if kind.startswith("runs."):
-            runs = store._runs(kind.removeprefix("runs."))
-            for key, (_, _, state) in sorted(runs.items()):
-                if state is not None:
-                    FileStore.save(store, kind, key, dict(state))
-                    done.append(f"{DIR} -> state/{kind}/{key}.json")
+            for key, state in store.run_items(kind):
+                FileStore.save(store, kind, key, state)
+                done.append(f"{DIR} -> state/{kind}/{key}.json")
     for kind, key in (("focus", "list"), ("alarms", "acks")):
         found = store.load(kind, key)
         if found:
