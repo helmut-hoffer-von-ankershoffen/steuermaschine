@@ -325,6 +325,15 @@ class Mac(Model):
     live: bool | None = None
     channel: str = "unknown"
     source: str = ""
+    follower_version: str = ""
+    follower_live: bool | None = None
+
+    def line(self) -> str:
+        host = "This Mac" if self.host == "this Mac" else f"Mac {self.host}"
+        if self.follower_version:
+            verdict = {True: "recorded live", False: "not verified live", None: "no live verdict"}[self.follower_live]
+            return f"{host}: stable follower record {self.follower_version} ({verdict}); current version and channel unknown"
+        return f"{host}: {self.version or '?'}{' live' if self.live else ''}, channel {self.channel} ({self.source})"
 
 
 class RcView(Model):
@@ -333,7 +342,9 @@ class RcView(Model):
     absent: bool = False  # `tried` does not exist (404)
     why: str = ""  # why `tried` could not be read
     published_1h: int | None = None  # only available from a release list
-    published_7d: int = 0  # RC tags among the core releases of the last 7 days
+    published_7d: int | None = None  # distinct published GitHub RC tags; None without complete history
+    history_error: str = ""
+    named: bool = False  # an explicitly requested tag need not be the newest
     checks: list[Check] = []  # only when no RC is published yet, or for `sm release rc`
     macs: list[Mac] = []
     target: float = G1_TARGET
@@ -341,8 +352,11 @@ class RcView(Model):
     unknown: list[str] = []
 
     def headline(self) -> str:
+        label = "" if self.named else ("observed " if self.history_error else "newest ")
         if self.newest is None and self.tried:
-            return f"{self.tried}: no such release" if self.absent else f"newest {self.tried} could not be read: {self.why}"
+            return f"{self.tried}: no such release" if self.absent else f"{label}{self.tried} could not be read: {self.why}"
+        if self.newest is None and self.history_error:
+            return "Release candidate history incomplete"
         if self.newest is None:
             return f"No release candidates published yet: {summary(self.checks) if self.checks else 'readiness not read'}"
         rc = self.newest
@@ -352,7 +366,7 @@ class RcView(Model):
         accepted = {True: "accepted", False: "not yet judged", None: "acceptance unread"}[rc.accepted]
         if rc.rejected:
             accepted = "NOT ACCEPTED"
-        return f"newest {rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
+        return f"{label}{rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
 
     def render(self) -> list[str]:
         out = [f"RELEASE CANDIDATES  {self.headline()}"]
@@ -361,12 +375,14 @@ class RcView(Model):
             if self.newest.upload_accepted:
                 up = minutes_between(self.newest.start, self.newest.upload_accepted)
                 out.append(f"     TestFlight accepted the upload  {self.newest.upload_accepted[:16]}" + ("" if up is None else f"  ({up:.1f} min after the start)"))
-            out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}; "
-                       f"{self.published_7d} RCs published in 7 days")
+            out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}")
+        if self.newest is not None or self.published_7d is not None or self.history_error:
+            count = str(self.published_7d) if self.published_7d is not None else f"unknown ({self.history_error or 'release history not read'})"
+            out.append(f"     GitHub RCs published in the last 7 days: {count}")
         if self.published_1h is not None:
             out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
         out += [f"     {c.line()}" for c in self.checks]
-        out += [f"     Mac {m.host}: {m.version or '?'}{' live' if m.live else ''}, channel {m.channel} ({m.source})" for m in self.macs]
+        out += [f"     {m.line()}" for m in self.macs]
         return out + [f"UNKNOWN  {u}" for u in self.unknown]
 
 
@@ -375,8 +391,8 @@ def this_mac(store: Any, host: str) -> list[Mac]:
     state = store.load(FOLLOW_KIND, FOLLOW_KEY) or {}
     if not state.get("version"):
         return []
-    return [Mac(host=host or "this Mac", version=str(state["version"]), live=bool(state.get("live")),
-                source="this Mac's follower record; hz does not report its update channel to sm yet, the other Macs are not read")]
+    return [Mac(host=host or "this Mac", follower_version=str(state["version"]), follower_live=state.get("live") if isinstance(state.get("live"), bool) else None,
+                source="stable release follower record stored on this Mac; current installation and update channel not read")]
 
 
 def _asset(assets: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
@@ -546,17 +562,23 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
               stages=found), ""
 
 
+def publication_counts(tags: list[tuple[str, str]], now: float) -> tuple[int, int]:
+    """Distinct public GitHub RC tags in the trailing hour and week, using publication time."""
+    stamped = [(tag, at) for tag, published in tags if is_rc(tag) and (at := _epoch(published)) is not None and at <= now]
+    return len({tag for tag, at in stamped if at > now - 3600}), len({tag for tag, at in stamped if at > now - 7 * 86400})
+
+
 def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
          requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None,
-         upload: Callable[[str], str] | None = None) -> RcView:
+         upload: Callable[[str], str] | None = None, history_error: str = "") -> RcView:
     """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
     rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: _epoch(tp[1]) or 0.0, reverse=True)
-    hour = len({t for t, p in rcs if (at := _epoch(p)) is not None and now - 3600 < at <= now})
-    week = sum(1 for _, p in rcs if (at := _epoch(p)) is not None and at >= now - 7 * 86400)
+    hour, week = (None, None) if history_error else publication_counts(rcs, now)
     if not rcs:
-        checks, _ = readiness(gh, repo)
-        return RcView(checks=checks, macs=macs)
+        checks, _ = readiness(gh, repo) if not history_error else ([], "")
+        return RcView(checks=checks, macs=macs, published_1h=hour, published_7d=week, history_error=history_error)
     newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build, upload, sample={"published": rcs[0][1]})
     if newest is None:  # it is in the release list, so it is published: never "none published yet"
-        return RcView(tried=rcs[0][0], why=why, published_7d=week, published_1h=hour, macs=macs, unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
-    return RcView(newest=newest, published_7d=week, published_1h=hour, macs=macs)
+        return RcView(tried=rcs[0][0], why=why, published_7d=week, published_1h=hour, history_error=history_error, macs=macs,
+                      unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
+    return RcView(newest=newest, published_7d=week, published_1h=hour, history_error=history_error, macs=macs)

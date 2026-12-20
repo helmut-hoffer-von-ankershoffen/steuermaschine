@@ -3,6 +3,7 @@
 only the fields the proof reads. No test starts a process or reads the network."""
 
 import json
+import socket
 from pathlib import Path
 
 import pytest
@@ -54,7 +55,10 @@ class Mini:
         c.on(["lsof"], lambda argv: Result(0, self.listener))
         c.on(["curl"], lambda argv: Result(0, self.codes.get(argv[-1], "000")))
         stack = stack_of(plugin)
-        table = {"legacy_state_dir": str(self.state), **({"mini_remote_url": remote} if remote else {})}
+        (tmp_path / "config").mkdir()
+        hostname = socket.gethostname().split(".")[0]
+        (tmp_path / "config/hosts.toml").write_text(f'[[host]]\nname = "live"\nhostname = {json.dumps(hostname)}\nroles = ["release-test"]\n')
+        table = {"legacy_state_dir": str(self.state), "queue_records_dir": str(tmp_path), **({"mini_remote_url": remote} if remote else {})}
         settings, _ = stack.validate({"heinzel": table}, Path("."))
         providers = fake_providers(commands=c)
         providers.clock.t = NOW
@@ -221,7 +225,8 @@ def test_go_live_carries_the_proof_into_the_decision(tmp_path):
     assert "latest release v0.9.39; Mini CLI 0.9.39; live: LIVE-OK 0.9.39" in ok.stdout, ok
     m.codes[REMOTE] = "000"
     bad = invoke(m.rt, ["go", "--live"]).stdout.splitlines()
-    assert bad[0] == "PHASE    v0.9.39 published, live proof missing: NOT-LIVE: HTTP reachability or doctor health is unverified" and bad[1] == "NEXT     sm mini verify --minimum 0.9.39"
+    assert bad[0] == "THIS MAC  live: release-test; no driver named"
+    assert bad[1] == "PHASE    v0.9.39 published, live proof missing: NOT-LIVE: HTTP reachability or doctor health is unverified" and bad[2] == "NEXT     sm mini verify --minimum 0.9.39"
 
 
 def test_unreadable_status_and_invalid_tick_are_not_evidence():

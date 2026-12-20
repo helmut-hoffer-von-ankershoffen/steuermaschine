@@ -33,6 +33,7 @@ class Driver(Model):
     driver: str = ""  # the driver's name; "" when no file or no `driver` names one
     this: str = ""  # this Mac's name in the file; "" when it is not listed
     hostname: str = ""  # `hostname -s` of this Mac
+    ssh: str = ""  # the configured ssh destination of this Mac
     file: str = ""  # the hosts file read; "" when there is none
     roles: list[str] = []  # the roles of this Mac's entry
     release_test: list[str] = []  # the names of the Macs with the role release-test
@@ -84,7 +85,7 @@ def read(path: Path | None, hostname: str | None = None) -> Driver:
         return Driver(hostname=short)
     hosts = [h for h in data.get("host") or [] if isinstance(h, dict)]
     mine = next((h for h in hosts if short.lower() in (str(h.get("hostname") or "").lower(), str(h.get("host") or "").lower())), {})
-    return Driver(driver=str(data.get("driver") or ""), this=str(mine.get("name") or ""), hostname=short, file=str(path),
+    return Driver(driver=str(data.get("driver") or ""), this=str(mine.get("name") or ""), hostname=short, ssh=str(mine.get("ssh") or ""), file=str(path),
                   roles=[str(r) for r in mine.get("roles") or []],
                   release_test=[str(h.get("name") or "") for h in hosts if RELEASE_TEST in (h.get("roles") or [])])
 

@@ -3,7 +3,7 @@
 `sm mini verify` and `sm mini update` run the host's own sm there (`sm mini verify|update --format json`), so the
 checks, the output and the receipts that host writes are exactly those of a run on it; this machine renders the same
 report. The plain probes (`hz --version`, the updater's state file) run there as the same read-only commands. With
-`mini_host` unset nothing changes: every probe runs on this machine.
+`mini_host` unset a local proof requires the release-test role in the management roster.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from typing import Any
 
 from steuermaschine.config import child_environment
 
+from .. import driver
+
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=30")
 SEARCH = 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; '  # ssh starts with a bare PATH
 REACH_SECONDS = 20
@@ -21,6 +23,7 @@ VERIFY_SECONDS = 300  # the host's whole proof, its doctor included
 UPDATE_SECONDS = 1800  # the host's update, restart and wait
 ON_HOST = "HZ_SM_MINI_ON_HOST"  # set for the host's sm: it probes its own machine, whatever its settings say (no SM_*
 # name: a host sm older than this setting would refuse an unknown one)
+TARGET = "HZ_SM_MINI_TARGET"  # the ssh destination selected by the caller
 SAID = 300  # how much of the host's refusal is quoted
 
 
@@ -33,6 +36,21 @@ def host_of(settings: dict[str, Any] | None) -> str:
     if child_environment().get(ON_HOST) == "1":
         return ""
     return str((settings or {}).get("mini_host") or "")
+
+
+def local_refusal(settings: dict[str, Any]) -> str:
+    """Require a release-test role or verify that the caller selected this SSH destination."""
+    found = driver.read(driver.hosts_file(settings))
+    env = child_environment()
+    delegated = env.get(TARGET, "") if env.get(ON_HOST) == "1" else ""
+    if delegated:
+        destination_matches = delegated in {found.ssh, found.this, found.hostname}
+        if env.get("SSH_CONNECTION") and destination_matches and (not found.release_test or driver.RELEASE_TEST in found.roles):
+            return ""
+    elif driver.RELEASE_TEST in found.roles and found.this:
+        return ""
+    return (f"this machine ({found.hostname}) is not identified as the live service host; "
+            f"check the release-test role in {driver.HOSTS_FILE} or set mini_host to the live host's configured SSH destination")
 
 
 def word(text: str) -> str:
@@ -57,7 +75,7 @@ def proof(commands: Any, settings: dict[str, Any] | None, action: str, minimum: 
     s = settings or {}
     host = host_of(s)
     sm = str(s.get("mini_host_sm") or "sm")
-    words = ["env", f"{ON_HOST}=1", sm, "mini", action, "--format", "json", *(["--minimum", minimum] if minimum else [])]
+    words = ["env", f"{TARGET}={host}", f"{ON_HOST}=1", sm, "mini", action, "--format", "json", *(["--minimum", minimum] if minimum else [])]
     res = commands.run(argv(host, words), timeout=UPDATE_SECONDS if action == "update" else VERIFY_SECONDS)
     if res.rc == 255:
         said = (res.err or res.out).strip().splitlines()

@@ -53,7 +53,7 @@ class MiniSettings(BaseModel):
                                  description="The launchd jobs `sm mini update` restarts after the update (Core's ui and daemon unit labels).")
     mini_host: str | None = Field(None, description="The ssh host (an alias with key login) the live service runs on when it is not this machine: "
                                                     "`sm mini verify`, `sm mini update` and the other probes of the live service run there, "
-                                                    "through the host's own sm. None: this machine.")
+                                                    "through the host's own sm. Without it, local proof requires the release-test role in config/hosts.toml.")
     mini_host_sm: str = Field("sm", description="The sm command on mini_host, found on that host's PATH with its ~/.local/bin and "
                                                 "/opt/homebrew/bin first; a path starting with `~/` is in that host's home.")
     mini_update_wait_seconds: int = Field(180, description="How long `sm mini update` waits after the restart for the served version to equal the installed one.")
@@ -380,6 +380,8 @@ def verify(w: probes.World, minimum: str | None = None) -> MiniVerify:
     s = w.settings or {}
     if mini_host.host_of(s):
         return on_host(w, "verify", minimum)
+    if why := mini_host.local_refusal(s):
+        return MiniVerify(target=minimum or "", target_kind="minimum" if minimum else "latest", reason=why)
     cli_name, env = product(s)
     port = int(s.get("mini_port") or 8737)
     remote = s.get("mini_remote_url")
@@ -600,6 +602,8 @@ def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
         return MiniVerify(target=minimum, target_kind="minimum", reason=rc_reason(minimum))
     if mini_host.host_of(w.settings):
         return on_host(w, "update", minimum)
+    if why := mini_host.local_refusal(w.settings or {}):
+        return MiniVerify(target=minimum or "", target_kind="minimum" if minimum else "latest", reason=why)
     before = verify(w, minimum)
     if before.live:
         return before.model_copy(update={"updated": ["nothing to do: already live"]})
@@ -663,6 +667,7 @@ def reconcile_update(w: probes.World, proof: MiniVerify) -> None:
     "Use after a release is published and before telling the owner it is live.",
     "nothing (read-only; it reads the live service's status and two URLs, never restarts or signals it).",
     "sm mini verify --minimum 0.9.39", "sm work sweep   (after LIVE-OK)",
+    "Local proof requires this machine to have the release-test role in the management hosts file.\n"
     "Without --minimum the installed version must be the latest one with a finished positive acceptance receipt; with it,\n"
     "that version or a newer accepted one. An unclosed receipt is answered by the release's published acceptance marker.\n"
     "The last line is `LIVE-OK X.Y.Z` (exit 0) or `NOT-LIVE: reason` (exit 1).\n"
