@@ -173,7 +173,8 @@ def beads_verify(bead: str = ID, how: str = typer.Argument("", metavar="HOW", he
     "sm work stats --release 0.9.59",
     "sm work lint --summary   (the failing beads)",
     "--by FIELD shows one breakdown (" + ", ".join(fields.BREAKDOWNS) + "); area shows the top 10; worktree counts the beads\n"
-    "in building and review per host and lists each with its assignee and worktree. --release X counts only\n"
+    "in building and review per host and lists each with its assignee and worktree. Its JSON includes the latest\n"
+    "100 dated assignments, one per bead, including completed work. --release X counts only\n"
     "beads with target=X. --json prints the counts as one JSON object."))
 def beads_stats(by: str = typer.Option("", "--by", metavar="FIELD", help="Only this breakdown."),
                 release: str = typer.Option("", "--release", metavar="X", help="Only beads with target=X."),

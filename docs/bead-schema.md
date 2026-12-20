@@ -180,7 +180,7 @@ filer still states `-p`. A gap of two or more is a lint warning, answered in the
 
 ### 2.4 Metadata
 
-Nine keys and one optional key (`worktree`), each one value. Versions are `0.9.58`, with a build `0.9.58+37`, or `main@<sha7>` before a release.
+The editable keys each hold one value. SM also records the assignment time automatically. Versions are `0.9.58`, with a build `0.9.58+37`, or `main@<sha7>` before a release.
 
 | Key | Question it answers | Values | Written by |
 | --- | --- | --- | --- |
@@ -199,6 +199,20 @@ Nine keys and one optional key (`worktree`), each one value. Versions are `0.9.5
 in the vocabulary), and each command that moves the bead elsewhere unsets it in the same `bd update`.
 `sm work show ID` prints it as the second line; `sm work stats --by worktree` counts the beads in `building` and
 `review` per host and lists each with its assignee and worktree.
+
+#### Worktree assignment times
+
+`sm work stats --by worktree --format json` includes the 100 most recent recorded assignments, newest first,
+one per bead. The `assignments` rows contain only `bead` (short ID), `created_at` (tracker UTC), `assigned_at`
+(SM UTC) and `branch_key` (the [public-repository branch identifier](status-activity.md#timing-from-assignment-to-pr)
+or an empty string). Assignment time measures when SM named the checkout on the bead. Git may have created
+the directory earlier. Closed and shipped beads retain that observation after their path is removed.
+
+Brief, claim, set, triage and live ship write the internal metadata `worktree_assigned` with the assignment
+in the same tracker update. It holds a UTC timestamp and, when live ship identifies a public branch, a
+vertical bar and its digest. A different branch in the same checkout marks the key ambiguous (`-`).
+A retry keeps the original time. A different checkout starts a fresh observation. There is no backfill
+from edit times or directory dates, so old assignments without a recorded clock are absent.
 
 Affected versions are computed, not stored: every release from `found_in` up to, not including, `fixed_in`.
 

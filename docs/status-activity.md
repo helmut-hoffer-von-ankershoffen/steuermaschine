@@ -17,3 +17,18 @@ tracker; the heinzel-sm plugin's Quality card reads `beads`. Field names never c
 The answer is kept for `status_activity_cache_seconds`; an answer with `unknown` (such as an unread tracker) is never kept,
 and a kept answer without `beads.contract` (an older sm) is read again. The tracker's list is parsed from its stdout
 alone: a warning on stderr does not make it unreadable.
+
+## Timing from assignment to PR
+
+`prs.open_list[]` and `prs.merged_list[]` include `opened_at` from GitHub's `createdAt` in UTC. An unavailable,
+invalid or out-of-order time gives an empty string. The age displayed for an open PR can use the time of its
+last update as a fallback. That fallback never enters the timing series.
+
+The same rows carry `branch_key` for a branch in its own public repository. This opaque identifier is the digest
+of the canonical repository and the case-sensitive branch name. It is empty on forks, on unrecognized repositories
+and when the branch is missing. Both fields come from existing GitHub queries.
+
+Match a [worktree assignment](bead-schema.md#worktree-assignment-times) only when exactly one assignment
+and one PR have the same nonempty `branch_key`, the known bead links agree and the PR opened at or after
+the assignment. A branch may have been reused. Omit ambiguous matches and missing clocks. Never treat a queue
+entry, a PR update, or a later merge as the opening of a PR.

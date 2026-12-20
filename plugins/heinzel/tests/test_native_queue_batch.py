@@ -651,3 +651,51 @@ def test_s1_an_open_batch_past_its_age_is_released_with_an_alert(gh, monkeypatch
 def test_a_ship_pin_other_than_the_guarded_head_keeps_a_row_alone():
     assert batch_queue.plain(entry("901")) == ""
     assert "expected head" in batch_queue.plain(entry("901", expected_head="9" * 40))
+
+
+def test_guarded_solo_cannot_invalidate_running_batch_and_gets_a_normal_turn(gh, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import revert_recovery
+
+    q = Queue([entry("901"), entry("902"), entry("903", guard_authorization={"head": HEADS["903"]})])
+    assert batch_queue.form_batch(q, 0) == "950"
+    solo = q.row("903")
+    assert batch_queue.competing_batch(solo, q.items) == "950"
+    monkeypatch.setattr(hzlib, "ghj", lambda *a, **k: {"author": {"login": "test"}, "state": "OPEN", "headRefOid": HEADS["903"]})
+    monkeypatch.setattr(auto_arm, "authors", lambda: {"test"})
+    monkeypatch.setattr(auto_arm, "green_checks", lambda *a: False)
+    monkeypatch.setattr(auto_arm.exact_queue, "queue_candidate", lambda *a: None)
+    for module, name in [(auto_arm, "hold_reason"), (auto_arm, "main_hold"), (revert_recovery, "hold")]:
+        monkeypatch.setattr(module, name, lambda *a: "")
+    monkeypatch.setattr(hzlib, "tool_required_checks", lambda repo: set())
+    monkeypatch.setattr(auto_arm, "merge_rule", lambda *a: ("", False))
+    q.assess = lambda *a: "wait"
+    auto_arm.one(q, solo, q.items)
+    assert not batch_queue.turns(q.items)
+    q.assess = lambda *a: "ready"
+    auto_arm.one(q, solo, q.items)
+    assert solo["detail"] == "not armed: waits for batch #950, then goes alone"
+    assert batch_queue.turns(q.items) == [solo]
+    assert batch_queue.turns([{**solo, "guarded_head": MAIN}]) == []
+    assert batch_queue.blocked(q, q.items) == "a batch is open"
+    q.update("950", batch_done=True)
+    monkeypatch.setattr(batch_queue, "limit", lambda: 5)
+    monkeypatch.setattr(auto_arm, "freeze_without_candidate", lambda repo: "")
+    monkeypatch.setattr(auto_arm, "armed_on_github", lambda repo: [])
+    monkeypatch.setattr(batch_queue, "squash_body", lambda: True)
+    q.state = "pending"
+    assert batch_queue.choose(q, q.items) == ([], 0)
+    assert batch_queue.turns(q.items) == [solo]
+    q.state = "green"
+    assert batch_queue.plan(q, q.items, dry=True).blocked == batch_queue.SOLO_TURN
+    assert batch_queue.turns(q.items) == [solo]
+    assert batch_queue.choose(q, q.items) == ([], 0)
+    assert not batch_queue.turns(q.items)
+    assert batch_queue.blocked(q, q.items) == ""
+
+
+@pytest.mark.parametrize("fields", [{"fixes_main": True}, {"reviewed_progress_main": "urgent"}, {"override": {"gate": "main-red"}}, {"repo": "o/other"}])
+def test_main_repairs_overrides_and_other_repositories_do_not_wait_for_core_batches(gh, fields):
+    q = Queue([entry("901"), entry("902")])
+    assert batch_queue.form_batch(q, 0) == "950"
+    assert not batch_queue.competing_batch(entry("903", **fields), q.items)
+    assert not batch_queue.competing_batch(q.row("950"), q.items)
