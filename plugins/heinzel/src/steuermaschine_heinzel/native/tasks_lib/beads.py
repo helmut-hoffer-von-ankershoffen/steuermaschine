@@ -244,31 +244,41 @@ class Tracker:
         return TaskDone(action="pr", bead=bead, output=out)
 
     def exact(self, bead: str) -> str:
-        """The full id of `bead` only when the tracker knows exactly that bead: bd matches a partial id (`abc` finds
+        return str(self.exact_record(bead)["id"])
+
+    def exact_record(self, bead: str) -> dict[str, Any]:
+        """The record of `bead` only when the tracker knows exactly that bead: bd matches a partial id (`abc` finds
         `abcd`), so the id bd show resolves must be the one given. Refuses anything else before a write."""
         full = self.bid(bead)
-        out = self.run("bd", "show", full, "--json")
+        out = self.stdout("bd", "show", full, "--json")
         try:
             found = json.loads(out)
         except ValueError:
             raise Refuse(f"the tracker's answer for {full} is not JSON: nothing changed", "sm work show ID") from None
         rows = found if isinstance(found, list) else [found]
         ids = [str(r.get("id", "")) for r in rows if isinstance(r, dict)]
-        if ids != [full]:
+        if len(rows) != 1 or ids != [full]:
             raise Refuse(f"{bead!r} is not the exact id of one bead (the tracker resolves {full} to {', '.join(ids) or 'nothing'}): "
                          "nothing changed; give the whole id", "sm work list all", code=USAGE)
-        return full
+        return dict(rows[0])
+
+    @staticmethod
+    def placement_cleanup(row: dict[str, Any]) -> list[str]:
+        """Arguments that remove a bead's phase and worktree."""
+        phases = [str(x) for x in (row.get("labels") or []) if str(x).startswith("phase:")]
+        tree = ["--unset-metadata", "worktree"] if schema.metadata(row).get("worktree") else []
+        return [a for phase in phases for a in ("--remove-label", phase)] + tree
+
+    def close(self, full: str, evidence: str) -> str:
+        return self.last("bd", "close", full, "--force", "--reason", evidence)
 
     def done(self, bead: str, evidence: str) -> TaskDone:
         """Close with the evidence; a closed bead has no phase, so its phase label goes first."""
-        full = self.exact(bead)
-        found = json.loads(self.run("bd", "show", full, "--json"))
-        row = ((found if isinstance(found, list) else [found]) or [{}])[0]
-        phases = [str(x) for x in (row.get("labels") or []) if str(x).startswith("phase:")] if isinstance(row, dict) else []
-        tree = ["--unset-metadata", "worktree"] if isinstance(row, dict) and schema.metadata(row).get("worktree") else []  # a closed bead is worked on nowhere
-        if phases or tree:
-            self.run("bd", "update", full, *[a for x in phases for a in ("--remove-label", x)], *tree)
-        return TaskDone(action="done", bead=bead, output=self.last("bd", "close", full, "--force", "--reason", evidence))
+        row = self.exact_record(bead)
+        full = str(row["id"])
+        if cleanup := self.placement_cleanup(row):
+            self.run("bd", "update", full, *cleanup)
+        return TaskDone(action="done", bead=bead, output=self.close(full, evidence))
 
     # -- reads
     def due(self, minutes: int = 60) -> TaskList:

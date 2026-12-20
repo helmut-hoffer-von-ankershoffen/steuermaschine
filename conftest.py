@@ -116,9 +116,15 @@ def _utc_zone(monkeypatch):
     time.tzset()
 
 
+@pytest.fixture(scope="session")
+def _sandbox_homes(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("homes")
+
+
 @pytest.fixture(autouse=True)
-def _sandbox_home(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def _sandbox_home(_sandbox_homes: Path, monkeypatch):
+    # Numbered pytest directories scan every sibling. Keep per-test homes unique without rescanning the worker root.
+    home = Path(tempfile.mkdtemp(dir=_sandbox_homes))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
