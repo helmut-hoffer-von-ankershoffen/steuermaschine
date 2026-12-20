@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from steuermaschine_heinzel import state as statedir
-from steuermaschine_heinzel.native.queue_lib import main_capacity, main_checkpoint
+from steuermaschine_heinzel.native.queue_lib import main_capacity, main_checkpoint, main_tip
 
 RUN = 42906326430
 SHA = "e3dc6ee2325505e542b1f707a371ef8896e17903"
@@ -380,6 +380,24 @@ def e2e_timeout(world, monkeypatch):
     responses["annotations"][0]["message"] = "The job has exceeded the maximum execution time of 15m0s"
     world["rows"].insert(0, {"databaseId": RUN + 9, "headSha": SHA, "status": "completed", "conclusion": "success", "attempt": 1,
                              "event": "workflow_dispatch", "displayTitle": f"CI macOS main {SHA}"})
+    world["workflow"] = """name: CI
+jobs:
+  e2e:
+    name: End-to-end ${{ matrix.suite }} (${{ matrix.os }})
+    timeout-minutes: ${{ contains(matrix.os, 'macos') && 18 || 15 }}
+  lint:
+    name: Lint
+    timeout-minutes: 5
+  ci-ok:
+    name: CI OK
+    needs: [lint, e2e]
+"""
+
+    def source(path):
+        assert path == f"contents/.github/workflows/ci.yml?ref={SHA}"
+        return {"type": "file", "encoding": "base64", "content": base64.b64encode(world["workflow"].encode()).decode()}
+
+    monkeypatch.setattr(main_checkpoint, "get", source)
     world["log"] = {"bytes": AGGREGATE_LOG}
 
     def read_log(job_id):
@@ -395,7 +413,8 @@ def e2e_timeout(world, monkeypatch):
 def test_a_required_job_timeout_of_the_push_run_is_red_not_no_evidence(e2e_timeout):
     q = e2e_timeout["queue"]
     assert q.main_state() == "red" and not q.main_is_green()
-    assert q.main_red_jobs() == {"run": RUN, "sha": SHA, "jobs": [WEB]}
+    assert q.main_red_jobs() == {"run": RUN, "sha": SHA, "jobs": [WEB], "timeout": {"job_id": JOB, "limit_minutes": 15, "elapsed_seconds": 927}}
+    assert q.main_red_facts(q.main_red_jobs())["main_timeout"] == {"job_id": JOB, "limit_minutes": 15, "elapsed_seconds": 927}
     assert e2e_timeout["state"].read_bytes() == e2e_timeout["before"]  # red evidence; the pin is kept as it was
 
 
@@ -407,7 +426,7 @@ def test_a_scheduled_run_of_the_tip_with_the_same_job_timeout_is_red_too(e2e_tim
     e2e_timeout["rows"][1]["event"] = event
     q = e2e_timeout["queue"]
     assert q.main_state() == expected and not q.main_is_green()
-    assert (q.main_red_jobs() == {"run": RUN, "sha": SHA, "jobs": [WEB]}) is (expected == "red")
+    assert (q.main_red_jobs() == {"run": RUN, "sha": SHA, "jobs": [WEB], "timeout": {"job_id": JOB, "limit_minutes": 15, "elapsed_seconds": 927}}) is (expected == "red")
     assert e2e_timeout["state"].read_bytes() == e2e_timeout["before"]
 
 
@@ -451,3 +470,49 @@ def test_a_newer_push_run_decides_over_the_job_timeout_and_the_lane_never_greens
     q = e2e_timeout["queue"]
     assert q.latest_required_timeout([r for r in e2e_timeout["rows"] if "macOS" not in str(r.get("displayTitle"))]) == {}
     assert not q.main_is_green()
+
+
+@pytest.mark.parametrize("damage", ["wrong dependency", "nonrequired job", "wrong limit", "user cancellation",
+                                    "concurrent cancellation", "alternate second annotation", "wrong exit error",
+                                    "error after exit", "unrelated aggregate step"])
+def test_push_timeout_requires_reviewed_dependency_limit_and_exact_provider_evidence(e2e_timeout, damage):
+    q = e2e_timeout["queue"]
+    responses, log = e2e_timeout["responses"], e2e_timeout["log"]
+    if damage == "wrong dependency":
+        log["bytes"] = AGGREGATE_LOG.replace(b"Required job e2e", b"Required job lint")
+    elif damage == "nonrequired job":
+        e2e_timeout["workflow"] = e2e_timeout["workflow"].replace("needs: [lint, e2e]", "needs: [lint]")
+    elif damage == "wrong limit":
+        responses["annotations"][0]["message"] = "The job has exceeded the maximum execution time of 1m0s"
+    elif damage in {"user cancellation", "concurrent cancellation"}:
+        responses["annotations"][0]["message"] = ("The run was canceled by @user." if damage == "user cancellation" else
+                                                   "Canceling since a higher priority waiting request exists")
+    elif damage == "alternate second annotation":
+        responses["annotations"][1]["message"] = "Another operation ended."
+    elif damage == "wrong exit error":
+        log["bytes"] = AGGREGATE_LOG.replace(b"exit code 1.", b"exit code 2.")
+    elif damage == "error after exit":
+        log["bytes"] += b"2026-12-16T14:02:09.7254228Z ##[error]Unrelated failure\n"
+    else:
+        responses["jobs"]["jobs"][1]["steps"][1]["name"] = "Another step"
+    assert q.latest_required_timeout(e2e_timeout["rows"][1:]) == {}
+    assert q.main_state() == "unknown"
+
+
+def test_push_timeout_appears_in_tip_advice_without_a_waiver(e2e_timeout, monkeypatch):
+    q = e2e_timeout["queue"]
+    monkeypatch.setattr(main_tip, "LAST", [main_tip.TipVerdict(main_tip.NONE, "cancelled", SHA)])
+    assert q.history_state() == "red"
+    assert WEB in main_tip.LAST[-1].line() and "15-minute job timeout" in main_tip.LAST[-1].line()
+    assert main_tip.unproven()
+
+
+@pytest.mark.parametrize(("timeout", "label", "expected"), [
+    ("15", WEB, 15), ("15 # budget", WEB, 15),
+    ("${{ contains(matrix.os, 'macos') && 18 || 15 }}", "End-to-end web-1 (macos-latest)", 18),
+    ("${{ contains(matrix.os, 'macos') && 18 || 15 }}", "End-to-end macos (ubuntu-24.04)", 15),
+    ("${{ matrix.timeout }}", WEB, 0), ("15\n    timeout-minutes: 16", WEB, 0),
+])
+def test_reviewed_timeout_reads_only_the_supported_job_shape(world, timeout, label, expected):
+    body = "    name: End-to-end ${{ matrix.suite }} (${{ matrix.os }})\n    timeout-minutes: " + timeout
+    assert world["queue"].workflow_minutes(body, label) == expected
