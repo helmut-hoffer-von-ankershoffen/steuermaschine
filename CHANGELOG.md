@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The RC timer, in shadow mode only: on the queue tick, once per 15 minutes between 07:00 and 23:00 Europe/Berlin, it logs
+  `would cut X.Y.ZrcN on <sha>: <reason>` or `skipped: <reason>` (queue log, `rc-timer.json`, a note when it changes) and
+  cuts nothing. `sm release rc-timer` shows the decision now. Setting `rc_timer`: off, shadow (default); live is refused
+  until the owner decides, after release-branch RCs exist.
+
 - `sm status --runners`: each host's history point carries the host's CPU busy % (`cpu_busy`, `cpu_from`) and the
   shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
   pressure shares), and the text prints it under each host. Samples without CPU idle fall back to load per core.
