@@ -1883,7 +1883,7 @@ def green_tip() -> str | None:
     return tip
 
 
-def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], None], timeout: float) -> str:
+def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], bool | None], timeout: float) -> str:
     """RELEASE CANDIDATES ONLY (bead zpp4m): wait with main OPEN until its tip is green including the macOS lane, then
     take the freeze and read the tip again. A tip that moved in between is never cut: the freeze is lifted and the wait
     starts over on the new tip. A move during the wait needs nothing, as every poll reads the tip afresh. Returns the
@@ -3597,14 +3597,18 @@ def prepare_release(version: str) -> int:
     return 0
 
 
-def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], None]) -> None:
+def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], bool]) -> None:
     """A release candidate that stops after taking its freeze lifts it again, unless a release branch, PR or tag of
     `tag` is on GitHub (or that cannot be ruled out): then the freeze stays, as the candidate's base must not move.
-    `lift` removes only what this run took (its own sentinel or its owned hold); another hold stays."""
+    `lift` removes only what this run took (its own sentinel or its owned hold) and returns whether it removed a hold;
+    another hold stays, and the note then says so."""
     branch = edge.run(["git", "-C", edge.release_dir(), "ls-remote", "--heads", "origin", f"refs/heads/release/{tag}"],
                       capture_output=True, text=True, check=False)
     try:
-        pushed = branch.returncode != 0 or bool(branch.stdout.strip()) or has_tag(CORE, tag) or bool(release_pr(tag))
+        # A PR list gh cannot read rules nothing out: strict call, not release_pr's lenient `default=[]` read.
+        code, _ = hzlib.gh("pr", "list", "-R", CORE, "--head", f"release/{tag}", "--state", "all", "--json", "number")
+        pushed = (branch.returncode != 0 or bool(branch.stdout.strip()) or has_tag(CORE, tag) or code != 0
+                  or bool(release_pr(tag)))
     except Stop:
         pushed = True
     if pushed:
@@ -3612,15 +3616,19 @@ def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], None]) -> None:
                   "so the candidate's base must not move; resume or drop the candidate")
         return
     try:
-        lift()
+        lifted = lift()
     except Stop as error:
         hzlib.say(f"note: the release candidate stopped before anything was pushed, but its freeze could not be lifted: {error}")
+        return
+    if not lifted:
+        hzlib.say(f"note: merge freeze was not taken by this run and stays ({tag} stopped before any release branch or "
+                  "tag was pushed): another hold owns it")
         return
     hzlib.say(f"note: merge freeze lifted: {tag} stopped before any release branch or tag was pushed; main is open again")
 
 
 def freeze_to_release_pr(version: str, tag: str, bump: str, intro: str, timeout: float, owned_hold: bool, freeze: Path,
-                         reviewed_queue: bool, candidate_gate: bool, rc_lift: list[Callable[[], None]]) -> None:
+                         reviewed_queue: bool, candidate_gate: bool, rc_lift: list[Callable[[], bool]]) -> None:
     """From the merge freeze to the open release PR. A release candidate's `take` puts its `lift` into `rc_lift`, so
     that the caller can lift that freeze when the drive stops before anything is pushed."""
     from . import exact_queue
@@ -3658,12 +3666,17 @@ def freeze_to_release_pr(version: str, tag: str, bump: str, intro: str, timeout:
                 rc_lift.append(lift)
             disarm_core_auto_merge()
 
-        def lift() -> None:
+        def lift() -> bool:
+            """Remove what this run took; True only when a hold was really removed."""
             if owned_hold:
+                had = snapshot_hold_path().exists()
                 release_snapshot_freeze()
-            elif took:
+                return had
+            if took:
                 freeze.unlink(missing_ok=True)  # only the sentinel this cut created; another hold stays
                 took.clear()
+                return True
+            return False
 
         freeze_on_green_tip(take, lift, timeout)
         hzlib.say("ok   freeze (release-owned)" if owned_hold else "ok   freeze")
@@ -3753,7 +3766,7 @@ def release_core(
     # An unsupported tagged workflow can resume on the default path. Keep its existing owned hold until default
     # acceptance finishes; do not switch to or remove a shared incident sentinel while that hold is active.
     owned_hold = snapshot_acceptance or bool(state().get("freeze_token"))
-    rc_lift: list[Callable[[], None]] = []  # set once a release candidate's freeze is taken by this run
+    rc_lift: list[Callable[[], bool]] = []  # set once a release candidate's freeze is taken by this run
     try:
         freeze_to_release_pr(version, tag, bump, intro, timeout, owned_hold, freeze, reviewed_queue, candidate_gate,
                              rc_lift)

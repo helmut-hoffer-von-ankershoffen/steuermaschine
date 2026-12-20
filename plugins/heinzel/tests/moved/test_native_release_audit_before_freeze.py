@@ -106,6 +106,7 @@ def test_an_rc_stop_after_the_freeze_lifts_it_when_nothing_was_pushed(tool, home
     order, said = [], []
     monkeypatch.setattr(rel, "has_tag", lambda repo, tag: False)
     monkeypatch.setattr(rel, "release_pr", lambda tag: None)
+    monkeypatch.setattr(rel.hzlib, "gh", lambda *a, **k: (0, "[]"))
     monkeypatch.setattr(rel.hzlib, "say", said.append)
 
     def stop(*_):
@@ -120,7 +121,28 @@ def test_an_rc_stop_after_the_freeze_lifts_it_when_nothing_was_pushed(tool, home
     assert any(line.startswith("note: merge freeze lifted: v0.9.17rc1 stopped before any release branch") for line in said)
 
 
-@pytest.mark.parametrize("pushed", ["branch", "tag", "pr", "unknown"])
+def test_an_rc_stop_does_not_claim_a_lift_for_a_freeze_it_never_took(tool, home, repos, monkeypatch):
+    rel = tool(RELEASE)
+    order, said = [], []
+    monkeypatch.setattr(rel, "has_tag", lambda repo, tag: False)
+    monkeypatch.setattr(rel, "release_pr", lambda tag: None)
+    monkeypatch.setattr(rel.hzlib, "gh", lambda *a, **k: (0, "[]"))
+    monkeypatch.setattr(rel.hzlib, "say", said.append)
+
+    def stop(*_):
+        raise rel.Stop("release notes drop combine members #12")
+
+    frozen = driven(rel, monkeypatch, "0.9.17rc1", order, stop)
+    rel.paths()[0].parent.mkdir(parents=True, exist_ok=True)
+    rel.paths()[0].touch()  # a sentinel left by an earlier run or another owner
+    with pytest.raises(rel.Stop, match="combine members #12"):
+        rel.release_core("0.9.17rc1", "Intro", 60)
+    assert frozen(), "a sentinel this run did not create stays"
+    assert not any("merge freeze lifted" in line for line in said)
+    assert any("merge freeze was not taken by this run and stays" in line for line in said)
+
+
+@pytest.mark.parametrize("pushed", ["branch", "tag", "pr", "unknown", "pr-unreadable"])
 def test_an_rc_stop_keeps_the_freeze_once_a_branch_pr_or_tag_is_pushed(tool, home, repos, monkeypatch, pushed):
     rel = tool(RELEASE)
     seed, origin, _ = repos
@@ -131,6 +153,7 @@ def test_an_rc_stop_keeps_the_freeze_once_a_branch_pr_or_tag_is_pushed(tool, hom
     stopped = []  # the drive's own reads see nothing; the reads after the stop see what was pushed
     monkeypatch.setattr(rel, "has_tag", lambda repo, tag: bool(stopped) and pushed == "tag")
     monkeypatch.setattr(rel, "release_pr", lambda tag: {"number": 7, "state": "OPEN"} if stopped and pushed == "pr" else None)
+    monkeypatch.setattr(rel.hzlib, "gh", lambda *a, **k: (1, "") if stopped and pushed == "pr-unreadable" else (0, "[]"))
     said, order = [], []
     monkeypatch.setattr(rel.hzlib, "say", said.append)
 
