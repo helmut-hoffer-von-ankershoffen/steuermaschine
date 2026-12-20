@@ -26,6 +26,9 @@ def load(name: str):
     if hasattr(module, "promote_release"):  # no test edits a public GitHub release; its own tests use real_
         module.real_promote_release = module.promote_release
         module.promote_release = lambda *_: None
+    if hasattr(module, "precut_release_pr"):  # no test cuts a release branch before the freeze; its own tests use real_
+        module.real_precut_release_pr = module.precut_release_pr
+        module.precut_release_pr = lambda *_: None
     return module
 
 
