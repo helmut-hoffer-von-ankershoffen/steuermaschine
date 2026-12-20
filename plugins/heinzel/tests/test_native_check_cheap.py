@@ -400,3 +400,53 @@ def test_the_type_checks_skip_when_no_changed_file_is_in_scope_and_pass_everythi
     assert cheap.typed_scope(tmp_path, "mypy") is None and cheap.typed_scope(tmp_path, "other") is None
     c, calls = context(tmp_path, {"uv run mypy": (1, "a.py:1: error")}, ["tests/a_test.py"])
     assert cheap.step_types(c).failures[0][0].startswith("mypy failed on the changed files (exit 1)")
+
+
+def _git_tree(tmp_path, tracked, changed):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for name, text in tracked.items():
+        (tmp_path / name).write_text(text)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+
+    def sh(argv, cwd=None, input=None, env=None):
+        if argv[:3] == ["git", "diff", "--name-only"]:
+            return 0, "\n".join(changed)
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout
+
+    return cheap.Ctx(wt=tmp_path, sh=sh, gate=sh)
+
+
+MARKED = "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> topic\n"
+
+
+def _leftovers(c):
+    s = head.Step("t") if hasattr(head, "Step") else cheap.Step("t")
+    cheap.conflict_leftovers(c, s)
+    return s
+
+
+def test_conflict_markers_in_a_changed_file_fail_and_underlines_do_not(tmp_path):
+    c = _git_tree(tmp_path, {"a.py": MARKED, "b.md": "Title\n=======\ntext\n"}, ["a.py", "b.md"])
+    assert [f[0].split()[0] for f in _leftovers(c).failures] == ["a.py"]
+
+
+def test_untracked_marker_file_fails_but_markers_unchanged_on_the_base_are_allowed(tmp_path):
+    c = _git_tree(tmp_path, {"fixture.txt": MARKED}, [])
+    (tmp_path / "new.py").write_text(MARKED)
+    assert [f[0].split()[0] for f in _leftovers(c).failures] == ["new.py"]
+
+
+def test_backup_files_fail_when_changed_and_warn_when_ignored(tmp_path):
+    c = _git_tree(tmp_path, {"x.py": "", "x.py-e": "", "y.orig": ""}, ["x.py", "x.py-e", "y.orig"])
+    assert sorted(f[0].split()[0] for f in _leftovers(c).failures) == ["x.py-e", "y.orig"]
+
+
+def test_ignored_backup_files_only_warn(tmp_path):
+    c = _git_tree(tmp_path, {"x.py": "", ".gitignore": "*-e\n*.rej\n"}, [])
+    (tmp_path / "x.py-e").write_text(MARKED)
+    (tmp_path / "z.rej").write_text("")
+    s = _leftovers(c)
+    assert not s.failures and len(s.data["warnings"]) == 2
