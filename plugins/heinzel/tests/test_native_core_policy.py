@@ -249,7 +249,7 @@ def test_a_base_that_is_not_an_ancestor_of_the_head_fails_closed(core):
 
 
 # ----------------------------------------------------------------------------- a policy without the focused-plan and merge-gate parts
-OPTIONAL = ("lanes", "focused_job", "gate_checks", "judge_workflow", "nonblocking_jobs")
+OPTIONAL = ("lanes", "focused_job", "gate_checks", "judge_workflow", "nonblocking_jobs", "focused_jobs", *core_policy.FOCUSED_RULE)
 
 
 def _slim(**override) -> bytes:
@@ -274,7 +274,7 @@ def test_a_policy_without_merge_gate_in_the_required_contexts_is_read():
 @pytest.mark.parametrize("dropped", OPTIONAL)
 def test_each_optional_key_alone_may_be_missing(dropped):
     data = kit.manifest("new")
-    data.pop(dropped)
+    data.pop(dropped, None)  # focused_jobs and its rule: the kit's manifest is a policy that predates them
     data["required_contexts"] = ["CI OK", "coverage-floor", "merge-gate"] if dropped != "gate_checks" else ["CI OK"]
     core_policy.at_commit_api(api(kit.files("new", policy=kit.encode(data))), C)
 

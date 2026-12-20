@@ -2,7 +2,7 @@
 
 Core keeps a generated manifest, `scripts/release_policy.json`, next to its candidate recorder (Core's CI regenerates
 it and refuses one that drifted). It names the workflow and the recorder, the full candidate job inventory per event,
-the quarantine lane jobs, the Test cells a full main pass needs, the focused lanes, the required status contexts, the
+the focused inventory a release-bump rc may show instead (optional), the quarantine lane jobs, the Test cells a full main pass needs, the focused lanes, the required status contexts, the
 focused-lane job name template and the paths Core classifies as definitely not CI.
 
 Trust: what binds the facts is the commit itself and its recorded review verdict, not a checksum. The manifest is read
@@ -18,7 +18,7 @@ import json
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,11 +34,16 @@ VERSION = 1
 MAX_BYTES = 4 * 1024 * 1024
 MAX_PATH = 1024  # bytes of one path, UTF-8
 EVENTS = ("pull_request", "workflow_dispatch")
+FOCUSED_RULE = ("focused_base_push_jobs", "focused_base_macos_jobs", "focused_scope")  # Core's focused base and scope
 KEYS = frozenset((
     "policy", "repository", "workflow", "recorder", "aggregate", "expected_jobs", "quarantine", "test_jobs",
     "lanes", "required_contexts", "focused_job", "not_ci", "judge_workflow", "gate_checks", "nonblocking_jobs",
+    "focused_jobs", *FOCUSED_RULE,
 ))
-OPTIONAL_KEYS = frozenset(("lanes", "focused_job", "gate_checks", "judge_workflow", "nonblocking_jobs"))  # Core's focused-plan and merge-gate parts: a policy may drop them
+OPTIONAL_KEYS = frozenset((  # Core's focused-plan, merge-gate and focused-candidate parts: a policy may drop them
+    "lanes", "focused_job", "gate_checks", "judge_workflow", "nonblocking_jobs", "focused_jobs", *FOCUSED_RULE,
+))
+FOCUSED_REQUIRED_FILES = frozenset(("pyproject.toml", "uv.lock"))  # every focused scope holds the version and the lock
 GATE_ROLES = frozenset(("coverage", "sonar"))  # what each check the merge-gate workflow posts judges
 QUARANTINE_KEYS = frozenset(("registry", "plan", "runs", "idle"))
 LANE_KEYS = frozenset(("runner", "python", "kind"))
@@ -94,11 +99,24 @@ class Policy:
     not_ci: tuple[str, ...]
     ci_except: frozenset[str]
     nonblocking: frozenset[str] = LEGACY_NONBLOCKING  # candidate jobs that run but never block; Core's nonblocking_jobs
+    focused: dict[str, dict[str, str]] = field(default_factory=dict)  # Core's focused_jobs; {} when the policy has none
+    focused_base: dict[str, frozenset[str]] = field(default_factory=dict)  # "push"/"macos" -> jobs the base ran; {} if none
+    focused_scope: frozenset[str] = frozenset()  # the files a focused rc's diff may touch; empty when the policy has none
 
     def expected_jobs(self, event: str) -> dict[str, str]:
         """The complete candidate inventory of `event`: job name -> its required conclusion."""
         require(event in self.jobs, "unsupported candidate event")
         return dict(self.jobs[event])
+
+    def focused_jobs(self, event: str) -> dict[str, str]:
+        """The focused inventory a release-bump rc may show instead of the full one ({} when the policy has none).
+
+        Only release_candidate.candidate_inventory admits it: an rc, a diff inside the release files, a tested base.
+        """
+        require(event in self.jobs, "unsupported candidate event")
+        if not (self.focused_base and self.focused_scope):  # without Core's base list and scope no focused set exists
+            return {}
+        return dict(self.focused.get(event, {}))
 
     @property
     def workflow_file(self) -> str:
@@ -154,8 +172,8 @@ def _text(value: object, what: str) -> str:
     return value  # type: ignore[return-value]
 
 
-def _jobs(value: object) -> dict[str, dict[str, str]]:
-    require(isinstance(value, dict) and set(value) == set(EVENTS), "release policy expected_jobs events differ")
+def _jobs(value: object, what: str = "expected_jobs") -> dict[str, dict[str, str]]:
+    require(isinstance(value, dict) and set(value) == set(EVENTS), f"release policy {what} events differ")
     out = {}
     for event in EVENTS:
         rows = value[event]  # type: ignore[index]
@@ -165,6 +183,21 @@ def _jobs(value: object) -> dict[str, dict[str, str]]:
         require(not set(success) & set(skipped), f"release policy {event} job is both success and skipped")
         out[event] = dict.fromkeys(success, "success") | dict.fromkeys(skipped, "skipped")
     return out
+
+
+def _focused_rule(data: dict[str, Any]) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
+    """Core's focused-rc rule: the jobs a focused base ran itself (push run, macOS lane) and the files the diff may touch.
+
+    All three keys or none: a partial rule reads as none, so the focused set is unavailable and the full one holds.
+    """
+    if not all(key in data for key in FOCUSED_RULE):
+        return {}, frozenset()
+    push = frozenset(_names(data["focused_base_push_jobs"], "focused base push jobs"))
+    macos = frozenset(_names(data["focused_base_macos_jobs"], "focused base macOS jobs"))
+    scope = frozenset(_names(data["focused_scope"], "focused scope"))
+    require(not push & macos, "release policy focused base jobs repeat across the push run and the macOS lane")
+    require(FOCUSED_REQUIRED_FILES <= scope and all(repo_path(path) for path in scope), "release policy focused scope malformed")
+    return {"push": push, "macos": macos}, scope
 
 
 def parse(raw: bytes, commit: str) -> Policy:
@@ -196,13 +229,20 @@ def parse(raw: bytes, commit: str) -> Policy:
     aggregate = _text(data["aggregate"], "aggregate")
     jobs = _jobs(data["expected_jobs"])
     require(all(job.get(aggregate) == "success" for job in jobs.values()), "release policy aggregate is not a success job")
+    focused_jobs = _jobs(data["focused_jobs"], "focused_jobs") if "focused_jobs" in data else {}
+    focused_base, focused_scope = _focused_rule(data)
+    if not focused_base:  # a focused set without Core's base jobs and scope is unavailable: the full inventory holds
+        focused_jobs = {}
+    require(all(job.get(aggregate) == "success" for job in focused_jobs.values()),
+            "release policy aggregate is not a focused success job")
     q = data["quarantine"]
     require(isinstance(q, dict) and set(q) == QUARANTINE_KEYS, "release policy quarantine malformed")
     quarantine = Quarantine(_text(q["registry"], "quarantine registry"), _text(q["plan"], "quarantine plan"),
                             frozenset(_names(q["runs"], "quarantine runs")), _text(q["idle"], "quarantine idle"))
     lane_names = {quarantine.registry, quarantine.plan, quarantine.idle, *quarantine.runs}
     require(len(lane_names) == 3 + len(quarantine.runs), "release policy quarantine names repeat")
-    require(not lane_names & {name for job in jobs.values() for name in job}, "release policy quarantine job in inventory")
+    require(not lane_names & {name for job in (*jobs.values(), *focused_jobs.values()) for name in job},
+            "release policy quarantine job in inventory")
     test_jobs = frozenset(_names(data["test_jobs"], "test jobs"))
     require(aggregate not in test_jobs, "release policy test jobs name the aggregate")
     lanes_raw = data.get("lanes", {})
@@ -239,7 +279,8 @@ def parse(raw: bytes, commit: str) -> Policy:
     nonblocking = LEGACY_NONBLOCKING
     if "nonblocking_jobs" in data:
         nonblocking = frozenset(_names(data["nonblocking_jobs"], "non-blocking jobs", empty=True))
-    require(not nonblocking & {name for job in jobs.values() for name in job}, "release policy non-blocking job in inventory")
+    require(not nonblocking & {name for job in (*jobs.values(), *focused_jobs.values()) for name in job},
+            "release policy non-blocking job in inventory")
     overlap = sorted(nonblocking & lane_names)
     require(
         not overlap,
@@ -247,7 +288,7 @@ def parse(raw: bytes, commit: str) -> Policy:
     )
     require(not nonblocking & contexts, "release policy non-blocking job is a required context")
     return Policy(commit, repository, workflow, recorder, judge, aggregate, jobs, quarantine, test_jobs, lanes, contexts,
-                  focused, dict(gates), not_ci, ci_except, nonblocking)
+                  focused, dict(gates), not_ci, ci_except, nonblocking, focused_jobs, focused_base, focused_scope)
 
 
 def at_commit_api(get: Callable[[str], Any], commit: str) -> Policy:
