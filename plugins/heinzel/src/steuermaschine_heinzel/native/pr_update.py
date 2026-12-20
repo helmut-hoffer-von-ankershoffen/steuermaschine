@@ -87,7 +87,17 @@ def main_clone(rt: Any, word: str) -> Path:
     return Path(code) / clones[word]
 
 
-def find_worktree(rt: Any, clone: Path, branch: str, number: int) -> Path:
+def verify_origin(rt: Any, worktree: Path, repo: str) -> None:
+    """Verify every effective fetch and push URL, without printing a URL that might contain credentials."""
+    urls = {f"{prefix}{repo}".lower() for prefix in ("https://github.com/", "ssh://git@github.com/", "git@github.com:")}
+    for options in (["--all"], ["--push", "--all"]):
+        result = rt.providers.commands.run(["git", "-C", str(worktree), "remote", "get-url", *options, "origin"], timeout=30)
+        destinations = result.out.splitlines()
+        if result.rc or len(destinations) != 1 or destinations[0].removesuffix(".git").lower() not in urls:
+            raise Refuse("The worktree origin does not uniquely identify the selected GitHub repository for fetch and push.")
+
+
+def find_worktree(rt: Any, clone: Path, branch: str, number: int, repo: str) -> Path:
     """The worktree of CLONE with BRANCH checked out; one is added beside the clone when there is none."""
     run = rt.providers.commands.run
     listed = run(["git", "-C", str(clone), "worktree", "list", "--porcelain"], timeout=30)
@@ -100,6 +110,7 @@ def find_worktree(rt: Any, clone: Path, branch: str, number: int) -> Path:
         elif line == f"branch refs/heads/{branch}" and path:
             return Path(path)
     target = clone.parent / f"{clone.name}-update-{number}"
+    verify_origin(rt, clone, repo)
     fetched = run(["git", "-C", str(clone), "fetch", "--quiet", "origin", branch], timeout=300)
     if fetched.rc:
         raise Refuse(f"cannot fetch origin/{branch}: {(fetched.err or fetched.out).strip()[:200]}", "pass --worktree PATH", code=1)
@@ -127,7 +138,7 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     if expected_head and head != expected_head:  # the queue's pin: a commit pushed since is never merged over unread
         raise Refuse(f"{repo}#{number} is at {head[:8]}, not the expected head {expected_head[:8]}: nothing was merged or pushed",
                      "sm why " + str(number), code=1)
-    where = Path(worktree).expanduser() if worktree else find_worktree(rt, main_clone(rt, word), branch, number)
+    where = Path(worktree).expanduser() if worktree else find_worktree(rt, main_clone(rt, word), branch, number, repo)
     out = PrUpdated(repo=repo, number=number, branch=branch, worktree=str(where), before=head)
 
     def git(*args: str, timeout: float = 120) -> Any:
@@ -143,9 +154,12 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
         raise Refuse(f"{where} has {on} checked out, not the PR's branch {branch}", "pass the PR's worktree with --worktree PATH", code=2)
     if need(git("status", "--porcelain"), "git status failed"):
         raise Refuse(f"{where} has uncommitted changes; commit them on {branch} first", f"git -C {where} status", code=1)
+    from .queue_lib.branch_update import main_tip_of
+
+    verify_origin(rt, where, repo)
     need(git("fetch", "--quiet", "origin", "main", branch, timeout=300), "cannot fetch origin")
     main = need(git("rev-parse", "--verify", "FETCH_HEAD^{commit}"), "cannot identify fetched main")
-    if not SHA.fullmatch(main):
+    if not SHA.fullmatch(main) or main != main_tip_of(repo):
         raise Refuse("The fetched main commit could not be verified.")
     local = need(git("rev-parse", "HEAD"), "cannot read the local head")
     resumed = False
@@ -179,13 +193,14 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
         out.note = "resumed: the merge commit of an interrupted run"
     check_update(rt, where, out.after, head, main)
     if not push:
-        out.note = f"not pushed (--no-push); push it with: git -C {where} push origin {out.after}:refs/heads/{branch}"
+        out.note = f"not pushed (--no-push); push it with: git -C {where} push --no-follow-tags origin {out.after}:refs/heads/{branch}"
         return out
     from .queue_lib.branch_update import PROMOTE_WAIT
     from .ship_lib import deps, push_failure
 
     entry = queued_entry(repo, number) if requeue_after else None
-    pushed = run([*deps.gate(), "git", "-C", str(where), "push", "origin", f"{out.after}:refs/heads/{branch}"], timeout=3600)
+    verify_origin(rt, where, repo)
+    pushed = run([*deps.gate(), "git", "-C", str(where), "push", "--no-follow-tags", "origin", f"{out.after}:refs/heads/{branch}"], timeout=3600)
     if pushed.rc:
         cause = pushed.err.strip().splitlines()
         first = cause[0].removeprefix("sm: ") if cause else ""

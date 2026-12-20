@@ -129,10 +129,10 @@ def test_pr_update_sets_public_identity_and_checks_each_resumed_merge(prepared, 
     repo, rt = prepared
     remote = tmp_path / "origin.git"
     git(repo, "init", "--bare", str(remote))
-    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "remote", "add", "origin", f"https://github.com/{hzlib.CORE}.git")
     published = commit(repo, f"build: published dependency update {TERM}", GIT_AUTHOR_NAME="dependabot[bot]")
     git(repo, "switch", "main")
-    commit(repo)
+    main = commit(repo)
     git(repo, "push", str(remote), "main", "fix/proposed")
     git(repo, "switch", "fix/proposed")
     git(repo, "config", "user.name", TERM)
@@ -142,14 +142,14 @@ def test_pr_update_sets_public_identity_and_checks_each_resumed_merge(prepared, 
             monkeypatch.setenv(f"GIT_{role}_NAME", "Other Identity")
             monkeypatch.setenv(f"GIT_{role}_EMAIL", "other@example.invalid")
     info = {"state": "OPEN", "headRefName": "fix/proposed", "headRefOid": published, "isCrossRepository": False}
-    monkeypatch.setattr(hzlib, "ghj", lambda *_, **__: info)
+    monkeypatch.setattr(hzlib, "ghj", lambda *args, **_: {"object": {"sha": main}} if args[0] == "api" else info)
     monkeypatch.setattr(deps, "gate", lambda: [])
     run = rt.providers.commands.run
 
     def local_transport(argv, **kwargs):
-        if "push" in argv:
-            assert argv[:5] == ["git", "-C", str(repo), "push", "origin"]
-            argv = [*argv[:4], str(remote), *argv[5:]]
+        if "push" in argv or "fetch" in argv:
+            assert argv[:3] == ["git", "-C", str(repo)]
+            argv = [str(remote) if arg == "origin" else arg for arg in argv]
         return run(argv, **kwargs)
 
     monkeypatch.setattr(rt.providers.commands, "run", local_transport)
@@ -175,5 +175,8 @@ def test_pr_update_sets_public_identity_and_checks_each_resumed_merge(prepared, 
         assert TERM not in str(refused.value)
         assert git(remote, "rev-parse", "fix/proposed") == published
     git(repo, "reset", "--hard", fresh.after)
+    git(repo, "tag", "-am", "local annotation", "local-only", fresh.after, env=public)
+    git(repo, "config", "push.followTags", "true")
     assert update(True).pushed
+    assert not git(remote, "tag", "--list")
     assert git(remote, "rev-parse", "fix/proposed") == fresh.after

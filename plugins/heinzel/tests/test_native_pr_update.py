@@ -22,12 +22,15 @@ OPEN = {"state": "OPEN", "headRefName": "fix/x", "headRefOid": HEAD, "isCrossRep
 def git(gh, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pr_update, "check_update", lambda *_: None)
     gh.on("rev-parse --verify FETCH_HEAD^{commit}", MAIN)
+    gh.on("remote get-url --all origin", f"git@github.com:{SM}.git")
+    gh.on("remote get-url --push --all origin", f"https://github.com/{SM}.git")
+    gh.on("/git/ref/heads/main", {"object": {"sha": MAIN}})
     gh.on("pr view 109", OPEN)
     gh.on("rev-parse --abbrev-ref HEAD", "fix/x\n").on("status --porcelain", "").on("fetch --quiet origin main fix/x", "")
     gh.on("rev-parse HEAD", HEAD + "\n", MERGE + "\n")
     gh.on(f"merge-base --is-ancestor {MAIN} HEAD", Result(1, "", ""))
     gh.on(f"merge --no-ff -m chore: merge origin/main {MAIN}", "")
-    gh.on(f"push origin {MERGE}:refs/heads/fix/x", "")
+    gh.on(f"push --no-follow-tags origin {MERGE}:refs/heads/fix/x", "")
     return gh
 
 
@@ -37,7 +40,7 @@ def test_it_merges_origin_main_with_the_clean_subject_and_pushes_through_the_run
     calls = [" ".join(c) for c in git.calls]
     assert f"git -C {WT} merge --no-ff -m chore: merge origin/main {MAIN}" in calls
     push = next(c for c in git.calls if "push" in c)
-    assert push[-5:] == ["-C", WT, "push", "origin", f"{MERGE}:refs/heads/fix/x"] and "gate" in push and "run" in push
+    assert push[-6:] == ["-C", WT, "push", "--no-follow-tags", "origin", f"{MERGE}:refs/heads/fix/x"] and "gate" in push and "run" in push
     assert not any(w in push for w in ("--force", "-f", "--no-verify", "--force-with-lease"))
     assert not any("update-branch" in c for c in calls) and any(f"-R {SM}" in c for c in calls)
     assert "chore: merge origin/main" in out.stdout and "pushed" in out.stdout
@@ -96,7 +99,7 @@ def test_a_run_stopped_before_the_push_is_resumed_and_merges_nothing_twice(rt, g
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 0, out
     assert any("merge" in c and "--no-ff" in c for c in git.calls) is main_moved  # only a main that moved since is merged again
-    assert any(c[-3:] == ["push", "origin", f"{MERGE}:refs/heads/fix/x"] for c in git.calls) and "pushed" in out.stdout and "resumed" in out.stdout
+    assert any(c[-4:] == ["push", "--no-follow-tags", "origin", f"{MERGE}:refs/heads/fix/x"] for c in git.calls) and "pushed" in out.stdout and "resumed" in out.stdout
 
 
 @pytest.mark.parametrize(("log", "count", "second_on_main"), [
@@ -188,7 +191,7 @@ def test_a_local_branch_behind_the_pr_head_is_fast_forwarded_first(rt, git):  # 
 
 
 def test_a_refused_push_keeps_the_commit_and_says_so(rt, git):  # noqa: F811
-    git.on(f"push origin {MERGE}:refs/heads/fix/x", Result(1, "", "pre-push: private term"))
+    git.on(f"push --no-follow-tags origin {MERGE}:refs/heads/fix/x", Result(1, "", "pre-push: private term"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 1 and "was refused" in out.stderr and "private term" in out.stderr
     assert "sm pr update 109 again" in out.stderr  # the next run pushes this merge commit
@@ -202,6 +205,8 @@ def test_a_merge_a_hook_refuses_without_conflicts_is_aborted(rt, git):  # noqa: 
 
 
 def test_core_is_the_default_repository(rt, git):  # noqa: F811
+    for options in ("--all", "--push --all"):
+        git.on(f"remote get-url {options} origin", f"https://github.com/{pr_update.hzlib.CORE}.git")
     git.on("pr view 109", OPEN)
     assert invoke(rt, ["pr", "update", "109", "--worktree", WT]).exit_code == 0
     assert any("-R helmut-hoffer-von-ankershoffen/heinzel" in " ".join(c) and "pr" in c for c in git.calls)
@@ -276,7 +281,7 @@ def test_an_expected_head_that_moved_is_refused_before_any_merge(rt, git):  # no
 
 
 def test_the_update_shows_hook_stdout_alongside_gits_generic_stderr(rt, git):  # noqa: F811
-    git.on(f"push origin {MERGE}:refs/heads/fix/x", Result(1, "unit tests...Failed\nFAILED tests/test_unit.py::test_colour\n",
+    git.on(f"push --no-follow-tags origin {MERGE}:refs/heads/fix/x", Result(1, "unit tests...Failed\nFAILED tests/test_unit.py::test_colour\n",
                                                        "sm gate: acquired after 0s\nerror: failed to push some refs"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 1 and "FAILED tests/test_unit.py::test_colour" in out.stderr
@@ -284,12 +289,28 @@ def test_the_update_shows_hook_stdout_alongside_gits_generic_stderr(rt, git):  #
 
 def test_the_pre_push_switch_refusal_stays_a_wait(rt, git):  # noqa: F811
     message = "a promote (pid 23) is switching the live sm: `sm gate run` writes and waits until it is done"
-    git.on(f"push origin {MERGE}:refs/heads/fix/x", Result(75, "", f"sm: {message}\n  nothing was run; run the same command again in a minute"))
+    git.on(f"push --no-follow-tags origin {MERGE}:refs/heads/fix/x", Result(75, "", f"sm: {message}\n  nothing was run; run the same command again in a minute"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 75 and f"sm: {message}" in out.stderr
 
 
 def test_a_hook_that_exited_75_after_admission_remains_a_failed_push(rt, git):  # noqa: F811
-    git.on(f"push origin {MERGE}:refs/heads/fix/x", Result(75, "check...Failed", "sm gate: acquired after 0s\nsm: a promote is pending"))
+    git.on(f"push --no-follow-tags origin {MERGE}:refs/heads/fix/x", Result(75, "check...Failed", "sm gate: acquired after 0s\nsm: a promote is pending"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 1 and "check...Failed" in out.stderr
+
+
+@pytest.mark.parametrize(("needle", "answers", "message", "merged"), [
+    ("remote get-url --all origin", ["https://private-token@github.com/other/repo.git"], "worktree origin", False),
+    ("remote get-url --push --all origin", [f"https://github.com/{SM}.git\nhttps://other.invalid/private-token"], "worktree origin", False),
+    ("remote get-url --push --all origin", [f"https://github.com/{SM}.git", "https://other.invalid/private-token"], "worktree origin", True),
+    ("rev-parse --verify FETCH_HEAD^{commit}", ["c" * 40], "fetched main", False),
+    ("/git/ref/heads/main", [404], "fetched main", False),
+])
+def test_unverified_origin_or_public_main_is_never_used(rt, git, needle, answers, message, merged):
+    git.on(needle, *answers)
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and message in out.stderr
+    assert "private-token" not in out.stderr
+    assert any("merge" in c and "--no-ff" in c for c in git.calls) is merged
+    assert not any("push" in c for c in git.calls)
