@@ -21,6 +21,18 @@ def test_both_green_lanes_on_the_base_let_the_release_merge():
     assert base_lanes.verdict(BASE, [push(), lane()]) is None
 
 
+@pytest.mark.parametrize("cancel_id", [10, None, "10", 0])
+def test_cancelled_lane_supersedes_an_older_green_even_after_a_rerun(cancel_id):
+    rows = [push(), lane(attempt=2), lane(databaseId=cancel_id, conclusion="cancelled")]
+    assert base_lanes.verdict(BASE, rows) is not None
+
+
+def test_a_new_green_lane_after_concurrent_cancellations_restores_the_proof():
+    rows = [push(), lane(), lane(databaseId=10, conclusion="cancelled"),
+            lane(databaseId=11, conclusion="cancelled"), lane(databaseId=12, attempt=2)]
+    assert base_lanes.verdict(BASE, rows) is None
+
+
 def test_a_rerun_up_to_the_third_attempt_counts_as_it_does_for_the_candidate():
     assert base_lanes.verdict(BASE, [push(attempt=2), lane(attempt=3)]) is None
 

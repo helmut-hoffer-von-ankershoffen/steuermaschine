@@ -140,6 +140,13 @@ def test_a_green_split_push_without_a_completed_macos_lane_is_not_green(monkeypa
     assert (main_tip.LAST[-1].pending or {}).get("databaseId") == (49200000009 if shape == "pending" else None)
 
 
+def test_newer_cancelled_lane_blocks_a_previously_green_queue_tip(monkeypatch, real_main_tip):
+    runs, jobs = green_tip()
+    runs.insert(0, lane(49200000010, TIP, "cancelled"))
+    world = World(monkeypatch, runs, jobs, history="green")
+    assert main_tip.state(world.q()) == "red" and main_tip.unproven()
+
+
 def test_a_pinned_macos_lane_failure_stays_until_a_newer_lane_proof(monkeypatch, real_main_tip):
     pin = lane(49100000005, PARENT, "failure")
     runs = [lane(49200000009, TIP, status="in_progress"), row(49200000000, TIP), pin]
