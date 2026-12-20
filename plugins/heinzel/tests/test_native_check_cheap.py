@@ -271,6 +271,15 @@ def test_ruff_and_tree_and_bound_steps(tmp_path):
     assert cheap.step_ruff(c3).detail == "no Python file changed"
 
 
+def test_changed_python_spelling_failure_is_bounded_and_blocks_the_check(tmp_path):
+    path = "fixture_test.py"
+    (tmp_path / path).write_text("value = 1")
+    ctx, calls = context(tmp_path, {"uv run typos": (2, "misspelled word")}, [path, "deleted.py"])
+    result = cheap.step_ruff(ctx)
+    assert "uv run typos --force-exclude -- fixture_test.py" in calls
+    assert "misspelled word" in result.failures[0][0]
+
+
 def test_the_checks_are_registered_in_their_order_and_reuse_the_preflights_standards_check_and_run_no_coverage():
     registry = cheap.checks()
     assert registry.names == cheap.STEPS == ("tree", "ruff", "types", "hook", "parity", "web", "docs", "standards", "tests", "bound")

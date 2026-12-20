@@ -12,7 +12,7 @@ Nothing here knows which test belongs to which path. Three sources at the commit
 
 Checks, in the order they run (every one runs, so one pass names every finding):
   tree        clean tree, head ahead of the base: the receipt is bound to the commit, so the commit must be what ran
-  ruff        format and lint of the changed Python files
+  ruff        format, lint and spelling of the changed Python files
   types       the hook's type checks over the changed Python files only (never the whole project), when the change is not
               web, desktop, plugins or documents only; no slot or a timeout fails (never skipped)
   hook        Core's hook answered for the changed paths; if it did not, its steps and guards are unknown and the run fails
@@ -345,7 +345,11 @@ def step_ruff(c: Ctx) -> Step:
         rc, out = c.sh(cmd, cwd=c.wt)
         if rc != 0:
             s.fail(f"ruff {name} failed on the changed files (exit {rc}); log {c.log(name, out)}\n{head.tail(out)}", "`make format` fixes the format and what ruff can fix; fix the rest in the source")
-    s.detail = f"{len(files)} changed Python file(s): format and lint clean" if s.status != FAIL else ""
+    rc, out = c.sh(["uv", "run", "typos", "--force-exclude", "--", *files], cwd=c.wt)
+    if rc != 0:
+        s.fail(f"typos failed on the changed Python files (exit {rc}); log {c.log('typos', out)}\n{head.tail(out)}",
+               "correct the spelling or use the repository's spelling allow-list")
+    s.detail = f"{len(files)} changed Python file(s): format, lint and spelling clean" if s.status != FAIL else ""
     return s
 
 
