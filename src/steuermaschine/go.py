@@ -39,7 +39,7 @@ def is_history(state: dict[str, Any], now: float, days: float) -> bool:
 
 
 def run_states(store: Any) -> list[dict[str, Any]]:
-    out = []
+    out: list[dict[str, Any]] = []
     for kind in sorted(k for k in _kinds(store) if k.startswith("runs.")):
         out.extend(state for state in states(store, kind) if state)
     return out
