@@ -27,6 +27,11 @@ def test_cancelled_lane_supersedes_an_older_green_even_after_a_rerun(cancel_id):
     assert base_lanes.verdict(BASE, rows) is not None
 
 
+def test_a_newer_cancelled_lane_with_an_unreadable_commit_cannot_leave_green_proof():
+    rows = [push(), lane(), lane(databaseId=10, headSha=None, conclusion="cancelled")]
+    assert base_lanes.verdict(BASE, rows) is not None
+
+
 def test_a_new_green_lane_after_concurrent_cancellations_restores_the_proof():
     rows = [push(), lane(), lane(databaseId=10, conclusion="cancelled"),
             lane(databaseId=11, conclusion="cancelled"), lane(databaseId=12, attempt=2)]
