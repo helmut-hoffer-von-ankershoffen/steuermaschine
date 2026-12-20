@@ -61,11 +61,44 @@ def test_the_five_metrics_values_weeks_targets_and_trends():
 
 
 def test_lead_time_is_the_release_pr_to_the_published_release_with_stages():
-    lead = {m.key: m for m in metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=pypi_none).metrics}["lead"]
+    result = metrics.build(NODES, RELEASES, CORE, NOW, gate=GATE, pypi=pypi_none)
+    lead = {m.key: m for m in result.metrics}["lead"]
+    assert lead.title == "stable Core release PR open to GitHub publication (last 10 median)"
     assert lead.n == 2 and lead.value == 47.5  # v1.2.0: 45 min, v1.1.0: 50 min
     assert [s.name for s in lead.stages] == ["CI", "wait for merge", "merge to published"]
     assert lead.not_measured and "TestFlight upload" in lead.not_measured and lead.met is False
-    assert "2 of the last 3" in lead.note
+    assert "2 of the last 3 stable releases" in lead.note
+    assert "7-day reference: 2 of 2 stable releases" in lead.note
+    assert any("outside this clock:" in line and "TestFlight upload" in line for line in result.render())
+
+
+def test_stable_lead_week_reference_can_include_more_than_the_last_ten_releases():
+    rows = []
+    releases = []
+    for i, duration in enumerate([10] * 5 + [30] * 5 + [100] * 2):
+        published = (i + 1) * H
+        tag = f"v1.2.{i}"
+        releases.append(release(tag, published))
+        rows.append(node("heinzel", i + 1, published + duration * M, published + M, title=f"chore(release): {tag}"))
+    releases.insert(0, release("v1.2.0rc1", M))
+    rows.append(node("heinzel", 13, H, 5 * M, title="chore(release): v1.2.0rc1"))
+
+    result = metrics.build(rows, releases, CORE, NOW, gate=GATE, pypi=pypi_none)
+    lead = result.metrics[0]
+    assert (lead.value, lead.week, lead.n) == (20.0, 30.0, 10)
+    assert "7-day reference: 12 of 12 stable releases" in lead.note
+    assert [r.tag for r in result.releases] == [r.tag for r in releases[1:11]]
+
+
+def test_publication_rate_combines_stable_releases_and_candidates_in_its_windows():
+    releases = [release("v2.0.0", -M), release("v1.3.0rc2", M), release("app-v1.2.0", 2 * M),
+                release("edge-v1.2.0", 3 * M), release("v1.2.0", metrics.DAY),
+                release("v1.3.0rc1", metrics.DAY + M), release("v1.1.0", metrics.WEEK), release("v1.0.0", metrics.WEEK + M),
+                release("v1.4.0", M, repo=f"{OWNER}/other")]
+    result = metrics.build([], releases, CORE, int(NOW), gate=GATE, pypi=pypi_none)
+    rate = {m.key: m for m in result.metrics}["rcs_per_day"]
+    assert rate.title == "stable Core releases and RCs published on GitHub per 24 h"
+    assert (rate.value, rate.week, rate.n) == (2.0, 4 / 7, 2)
 
 
 def test_release_metrics_keep_the_candidate_and_final_clocks_separate():
@@ -85,7 +118,7 @@ def test_an_empty_answer_is_not_computable_and_no_release_is_said():
     got = metrics.build([], [], CORE, NOW, gate=GATE, pypi=pypi_none)
     assert all(m.value is None or m.key in ("merged_per_day", "rcs_per_day") for m in got.metrics)
     lead = got.metrics[0]
-    assert lead.value is None and lead.met is None and lead.trend == "unknown" and "no published release" in lead.note
+    assert lead.value is None and lead.met is None and lead.trend == "unknown" and "no published stable Core release" in lead.note
     assert metrics.trend(10, 20, "lower") == "better" and metrics.trend(30, 20, "lower") == "worse" and metrics.trend(10, 0, "lower") == "unknown"
     assert metrics.release_pr(NODES, "v1.2.0")["number"] == 5 and metrics.release_pr(NODES, "v1.2") is None
 
@@ -128,8 +161,25 @@ def test_json_text_one_search_and_the_cache(tmp_path):
     run(tmp_path, fake, "--format", "json", status_metrics_cache_seconds=0)
     assert len(fake.calls) > asked
     text = run(tmp_path, world(), status_metrics_cache_seconds=0).stdout
-    assert text.startswith("GOALS  due 2026-12-15 15:30") and "G3 VM utilization" in text and "\n1. request to RC published" in text and "5b. RCs" in text and "not measured yet" in text
+    assert text.startswith("GOALS  due 2026-12-15 15:30") and "G3 VM utilization" in text
+    assert "\n1. stable Core release PR open to GitHub publication" in text
+    assert "\n5b. stable Core releases and RCs published on GitHub per 24 h" in text
+    assert "outside this clock" in text and data["metrics"][0]["title"] in text
     assert [g["key"] for g in data["goals"]] == ["g1", "g2", "g3"] and data["goals"][2]["window_24h"][-1]["host"] == "total"
+
+
+def test_recent_legacy_cache_cannot_keep_the_inaccurate_stable_metric_title(tmp_path):
+    fake = world()
+    assert run(tmp_path, fake).exit_code == 0
+    path = next(tmp_path.rglob("status-metrics.json"))
+    saved = json.loads(path.read_text())
+    del saved["stable_metrics"]
+    saved["metrics"]["metrics"][0]["title"] = "request to RC published (median of last 10)"
+    path.write_text(json.dumps(saved))
+
+    result = run(tmp_path, fake, "--format", "json")
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["metrics"][0]["title"].startswith("stable Core release PR open")
 
 
 def test_a_failed_read_is_unknown_and_not_cached(tmp_path):

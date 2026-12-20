@@ -245,7 +245,8 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
     path = Path(w.state_dir) / "status-metrics.json"
     try:
         saved = json.loads(path.read_text())
-        if keep > 0 and saved.get("driver_clock") and saved.get("rc_history_checked") and now - float(saved.get("at", 0)) < keep:
+        if (keep > 0 and saved.get("driver_clock") and saved.get("rc_history_checked") and saved.get("stable_metrics")
+                and now - float(saved.get("at", 0)) < keep):
             return metrics.Metrics.model_validate(saved["metrics"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -298,7 +299,8 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
                                   accepted=upload_accepted, started=lambda tag, published: rc.requested_at(requests, rc._epoch(published), tag))
     goals.save(samples, store)
     if keep > 0 and not found_metrics.unknown:
-        activity._write(path, {"at": now, "driver_clock": True, "rc_history_checked": True, "metrics": found_metrics.model_dump(mode="json")})
+        activity._write(path, {"at": now, "driver_clock": True, "rc_history_checked": True, "stable_metrics": True,
+                               "metrics": found_metrics.model_dump(mode="json")})
     return found_metrics
 
 
@@ -491,11 +493,12 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "conflicting, queued; merged and closed unmerged in 24h and 7d. Then the median time open->merge over 7d and how many\n"
     "merges of 7d have a red head CI now; WHY counts the first reason of `sm why PR` per open PR; then one line per open PR.\n"
     "It reads one GitHub search per page, the queue's state file without its lock and main's latest run. Also `sm pr stats`.\n"
-    "--metrics [--format json]: is development accelerating? Five numbers in order, each with value, the 7-day reference, trend and\n"
-    "target: (1) request to RC published, median of the last 10 core releases with stages (release PR opened, green, merged,\n"
-    "published; bead creation, PyPI and TestFlight uploads are marked not measured yet), target <= 20 min; (2) PR open to merge,\n"
-    "24 h median, <= 15 min; (3) green to merged, <= 2 min; (4) CI runs per merged PR, <= 1.3; (5) merged PRs and core releases\n"
-    "per 24 h, >= 30 and >= 8. One search of the PRs merged in 7 days and the `--activity` release read, kept for\n"
+    "--metrics [--format json]: is development accelerating? Historical metrics with a 7-day reference, trend and target.\n"
+    "(1) Stable Core release PR open to GitHub publication, last 10 median with CI, merge wait and publication stages, <= 20 min.\n"
+    "(1b) Core PR merge to the next stable release, 24 h median, <= 60 min. (2) PR open to merge, 24 h median, <= 15 min.\n"
+    "(3) Green to merged, 24 h median, <= 2 min. (4) CI runs per merged PR, 24 h mean, <= 1.3.\n"
+    "(5) Merged PRs per 24 h, >= 30. (5b) Stable Core releases and RCs published on GitHub per 24 h, >= 8.\n"
+    "One search of the PRs merged in 7 days and Core's GitHub publication history, kept for\n"
     "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md. Then (6) the newest release candidate:\n"
     "its stages to published (public pre-release, wheel attested, Mac app signed and notarized, PyPI, TestFlight) and\n"
     "its G1 clock, or `No release candidates published yet` with what is missing; bare `sm status` shows its headline.\n"
