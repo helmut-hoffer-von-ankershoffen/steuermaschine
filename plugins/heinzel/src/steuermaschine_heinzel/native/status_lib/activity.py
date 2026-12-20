@@ -24,6 +24,7 @@ from typing import Any
 
 from steuermaschine.models import Model
 
+from ..tasks_lib import handoffs
 from . import table
 
 DAY = 86400
@@ -32,7 +33,7 @@ MAX_PAGES = 10  # a page holds 100 pull requests
 URGENT = 1  # P0 and P1
 OPEN_STATUSES = ("open", "in_progress", "blocked")
 SEARCH = """query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) {
-  pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title url createdAt mergedAt repository { nameWithOwner } } } } }"""
+  pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title url createdAt mergedAt headRefName isCrossRepository repository { nameWithOwner } } } } }"""
 
 
 class RepoPrs(Model):
@@ -56,6 +57,8 @@ class OpenPr(Model):
     why: str = ""  # needs work and held: the reason
     url: str
     age_hours: int
+    opened_at: str = ""
+    branch_key: str = ""
 
 
 MERGED_LISTED = 300  # newest merges listed one by one, enough for two weeks
@@ -71,6 +74,8 @@ class MergedPr(Model):
     title: str = ""
     url: str = ""
     merged_at: str  # UTC
+    opened_at: str = ""
+    branch_key: str = ""
 
 
 class Release(Model):
@@ -229,6 +234,15 @@ def why_of(row: dict[str, Any]) -> str:
     return "held (hold label or the action table)" if row["group"] == "held" else ""
 
 
+def _branch(repo: str, node: dict[str, Any]) -> str:
+    return handoffs.branch_key(repo, node.get("headRefName")) if node.get("isCrossRepository") is False else ""
+
+
+def _opened(node: dict[str, Any], end: float) -> str:
+    at = handoffs.stamp(node.get("createdAt"))
+    return at if at and at <= utc(end) else ""
+
+
 def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, str], tuple[list[dict[str, Any]], str]]) -> tuple[PrActivity, dict[str, int], list[str]]:
     """(the pull request part, merges per local day, what could not be read). OPENED(owner, name) lists one repository's
     open pull requests in the shape of the status table."""
@@ -260,19 +274,22 @@ def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, 
     for name, (items, why) in zip(names, open_rows, strict=True):
         unknown += [why] if why else []
         prefix = {name.split("/")[1]: ""}
+        by_number = {item["number"]: item for item in items}
         for pr in table.rows({name.split("/")[1]: items}, {}, stamp, prefix):
             group = pr["group"]
             repo = rows[name.lower()]
             setattr(repo, group.replace(" ", "_"), getattr(repo, group.replace(" ", "_")) + 1)
-            created_at = next((i.get("createdAt") for i in items if i["number"] == pr["number"]), "") or pr["updated"]
-            age = max(0, int((now - (epoch(created_at) or now)) // 3600))
             if group != "draft":
-                title = next((str(i.get("title") or "") for i in items if i["number"] == pr["number"]), pr["summary"])
-                found.append(OpenPr(repo=name, number=pr["number"], title=title, state=group, why=why_of(pr), url=f"https://github.com/{name}/pull/{pr['number']}", age_hours=age))
+                node = by_number[pr["number"]]
+                opened_at = _opened(node, now)
+                age = max(0, int((now - (epoch(opened_at or pr["updated"]) or now)) // 3600))
+                found.append(OpenPr(repo=name, number=pr["number"], title=str(node.get("title") or ""), state=group, why=why_of(pr),
+                                    url=f"https://github.com/{name}/pull/{pr['number']}", age_hours=age, opened_at=opened_at, branch_key=_branch(name, node)))
     order = {"needs work": 0, "held": 1, "ready": 2, "pending": 3}
     found.sort(key=lambda o: (order.get(o.state, 3), -o.age_hours))
     listed_rows = list(rows.values())
-    merges = [MergedPr(repo=rows[key].repo, number=int(n["number"]), title=str(n.get("title") or ""), url=str(n.get("url") or ""), merged_at=utc(at))
+    merges = [MergedPr(repo=rows[key].repo, number=int(n["number"]), title=str(n.get("title") or ""), url=str(n.get("url") or ""),
+                       merged_at=utc(at), opened_at=_opened(n, min(at, now)), branch_key=_branch(rows[key].repo, n))
               for n in merged_nodes if (at := epoch(n.get("mergedAt"))) is not None
               and (key := str((n.get("repository") or {}).get("nameWithOwner") or "").lower()) in rows]
     merges.sort(key=lambda m: m.merged_at, reverse=True)

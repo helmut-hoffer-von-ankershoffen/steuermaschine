@@ -23,7 +23,7 @@ from steuermaschine import USAGE
 from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 
-from . import repair, schema
+from . import handoffs, repair, schema
 from .beads import Tracker, dlabel
 
 SUMMARY = "bead-lint-summary"
@@ -350,6 +350,8 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
         else:
             unset.append(key)
         changes.append(f"{key}={value}")
+    if "worktree" in patch.meta:
+        patch.meta.update(handoffs.record(meta, patch.meta["worktree"], t.clock.now()))
     if "phase" in e.keys and "worktree" not in e.keys and unset_worktree(row, v, e.keys["phase"]):
         unset.append("worktree")  # the bead leaves building and review: its worktree is history
         changes.append("worktree=")
@@ -506,28 +508,35 @@ def verify(s: Schema, bead: str, how: str, ref: str, version: str = "", still: b
 
 # -- phase moves of the commands that do the thing
 
+def _assignment(s: Schema, row: dict[str, Any], value: str, key: str = "") -> list[str]:
+    meta = schema.metadata(row)
+    changes = {"worktree": value} if meta.get("worktree") != value else {}
+    changes.update(handoffs.record(meta, value, s.t.clock.now(), key))
+    return [arg for name, val in changes.items() for arg in ("--set-metadata", f"{name}={val}")]
+
+
 def move(s: Schema, bead: str, to: str, extra: list[str] | None = None, worktree: str = "") -> str:
     """Write phase TO and its status together (claim, pr, merge); extra bd update arguments ride along. WORKTREE (a
     path on this machine) sets the metadata `worktree`; a phase outside building and review clears it."""
     row = s.fresh(bead)
     full = str(row["id"])
     drop = [x for x in schema.labels(row) if x.startswith("phase:") and x != f"phase:{to}"]
-    tree = ["--set-metadata", f"worktree={where(worktree)}"] if worktree else unset_worktree(row, s.v, to)
+    tree = _assignment(s, row, where(worktree)) if worktree else unset_worktree(row, s.v, to)
     args = [*[a for x in drop for a in ("--remove-label", x)], *(["--add-label", f"phase:{to}"] if f"phase:{to}" not in schema.labels(row) else []),
             *(["--status", s.v.phases[to]] if row.get("status") not in (s.v.phases[to], "deferred") else []), *(extra or []), *tree]
     return s.bd("update", full, *args) if args else ""
 
 
-def mark_worktree(s: Schema, bead: str, worktree: str) -> str:
+def mark_worktree(s: Schema, bead: str, worktree: str, key: str = "") -> str:
     """`sm ship WORKTREE`: name the worktree on the bead it ships, when the bead is in building or review (any other
     phase would make it stale at once). Returns what was done, for the ship output."""
     row = s.fresh(bead)
     full, phase, value = str(row["id"]), schema.phase_of(row) or "", where(worktree)
     if phase not in s.v.worktree_phases:
         return f"worktree not recorded on {suffix(full, s.t.prefix)}: phase {phase or 'none'}"
-    if schema.metadata(row).get("worktree") == value:
+    if not (args := _assignment(s, row, value, key)):
         return f"worktree {value} on {suffix(full, s.t.prefix)}"
-    s.bd("update", full, "--set-metadata", f"worktree={value}")
+    s.bd("update", full, *args)
     return f"worktree {value} recorded on {suffix(full, s.t.prefix)}"
 
 
@@ -690,6 +699,7 @@ class Stats(Model):
     lint_errors: int = 0
     failing: int = 0
     by: dict[str, dict[str, int]] = {}
+    assignments: list[handoffs.Assignment] = []
     building: list[Building] = []  # with --by worktree: the beads in building and review, with their worktree
     only: str = ""
     as_json: bool = False
@@ -748,5 +758,6 @@ def stats(s: Schema, by: str = "", release: str = "", as_json: bool = False) -> 
     errors = [f for r in opened for f in schema.lint(r, v, ctx) if f.level == "error"]
     return Stats(open=len(opened), closed=len(closed), closed_today=sum(1 for t in at if t >= midnight), closed_week=sum(1 for t in at if t >= now - 7 * schema.DAY),
                  release=release, lint_errors=len(errors), failing=len({f.bead for f in errors}), by={by: breakdown[by]} if by else breakdown, only=by, as_json=as_json,
+                 assignments=handoffs.recent(rows, s.t.prefix, now) if by == "worktree" else [],
                  building=[Building(bead=suffix(str(r.get("id")), s.t.prefix), phase=schema.phase_of(r) or "", assignee=str(r.get("assignee") or ""),
                                     worktree=schema.metadata(r).get("worktree", "")) for r in working] if by == "worktree" else [])
