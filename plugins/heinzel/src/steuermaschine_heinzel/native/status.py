@@ -236,7 +236,7 @@ def collect_stats(w: probes.World, repo: str | None = None) -> prstats.PrStats:
 
 
 def collect_metrics(w: probes.World) -> metrics.Metrics:
-    """`sm status --metrics`: one search of the pull requests merged in 7 days and the published releases (the `--activity` read, cached); kept for status_metrics_cache_seconds."""
+    """`sm status --metrics`: one search of the pull requests merged in 7 days and the Core publication history; kept for status_metrics_cache_seconds."""
     s = w.settings
     owner_name = w.repo.split("/")[0]
     names = [prstats.full_name(owner_name, r) for r in (s.get("status_stats_repos") or s.get("status_pr_repos") or prtable.DEFAULT_REPOS)]
@@ -245,12 +245,11 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
     path = Path(w.state_dir) / "status-metrics.json"
     try:
         saved = json.loads(path.read_text())
-        if keep > 0 and saved.get("driver_clock") and now - float(saved.get("at", 0)) < keep:
+        if keep > 0 and saved.get("driver_clock") and saved.get("rc_history_checked") and now - float(saved.get("at", 0)) < keep:
             return metrics.Metrics.model_validate(saved["metrics"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
     searched = prstats.searches(names, now)["merged"]
-    core = [n for n in names if n.lower() == w.repo.lower()] or names[:1]
     from .queue_lib import core_facts, hzlib
     from .release_lib import ios
 
@@ -275,29 +274,31 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         nodes = pool.submit(prstats.fetch_kind, w.gh, "merged", searched, metrics.DOC)
-        published = pool.submit(activity.releases, w.gh, core, now, Path(w.state_dir) / "status-releases.json", activity.RELEASES_KEEP)
+        published = pool.submit(activity.core_publications, w.gh, w.repo, now)
         runners_view = pool.submit(contextvars.copy_context().run, read_runners)
         found, why_merged = nodes.result()
-        releases, _, why_releases = published.result()
+        releases, history_error = published.result()
         runners_data = runners_view.result()
 
     def upload_accepted(version: str) -> str:
         return ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {})
 
-    tags = [(r.tag, r.published_at) for r in releases if r.repo.lower() == core[0].lower()]
+    tags = [(r.tag, r.published_at) for r in releases]
     candidates = [tag for tag, _ in tags if rc.is_rc(tag)][:metrics.LAST_RELEASES]
     requests = rc.request_history(w, runtime().providers.store, candidates, problems)
     samples = Path(w.state_dir) / "status-metrics-samples.json"
     store = goals.load(samples)
     goals.retain_requests(store["g1"], requests, [(tag, published) for tag, published in tags if tag in candidates])
-    rc_view = collect_rc(w, core[0], tags, now, testflight, problems, requests)
-    found_metrics = metrics.build(found, releases, core[0], now, [u for u in (why_merged, *why_releases, *problems) if u], gate=gate_name,
+    if history_error:
+        problems.append(f"RC publication counts: {history_error}")
+    rc_view = collect_rc(w, w.repo, tags, now, testflight, problems, requests, history_error)
+    found_metrics = metrics.build(found, releases, w.repo, now, [u for u in (why_merged, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
                                   cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view,
                                   accepted=upload_accepted, started=lambda tag, published: rc.requested_at(requests, rc._epoch(published), tag))
     goals.save(samples, store)
     if keep > 0 and not found_metrics.unknown:
-        activity._write(path, {"at": now, "driver_clock": True, "metrics": found_metrics.model_dump(mode="json")})
+        activity._write(path, {"at": now, "driver_clock": True, "rc_history_checked": True, "metrics": found_metrics.model_dump(mode="json")})
     return found_metrics
 
 
@@ -307,14 +308,14 @@ def this_mac() -> list[rc.Mac]:
 
 
 def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: float, testflight: Any, problems: list[str],
-               requests: list[dict[str, Any]] | None = None) -> rc.RcView | None:
+               requests: list[dict[str, Any]] | None = None, history_error: str = "") -> rc.RcView | None:
     """The RC view of `sm status --metrics`: the newest published RC, or Core's readiness for the first one."""
     from .release_lib import ios
 
     try:
         return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests or [], this_mac(),
                        lambda version: ios.mapping(ios.read_receipt(Path(w.state_dir), version)),
-                       lambda version: ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {}))
+                       lambda version: ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {}), history_error)
     except Exception as error:  # the other figures stand without it
         problems.append(f"release candidates: {error}")
         return None
@@ -324,7 +325,7 @@ def rc_line(state_dir: Path) -> str:
     """Bare `sm status`: the RC headline of the last `sm status --metrics` answer (no read of its own); "" before the first."""
     try:
         saved = json.loads((state_dir / "status-metrics.json").read_text())
-        found = (saved.get("metrics") or {}).get("rc") if saved.get("driver_clock") else None
+        found = (saved.get("metrics") or {}).get("rc") if saved.get("driver_clock") and saved.get("rc_history_checked") else None
     except (OSError, ValueError, AttributeError):
         found = None
     if not isinstance(found, dict):

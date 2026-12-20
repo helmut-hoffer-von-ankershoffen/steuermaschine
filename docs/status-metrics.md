@@ -1,9 +1,8 @@
 # `sm status --metrics`: the JSON contract
 
 `sm status --metrics` answers one question: is development accelerating (lead time down, throughput up)? It reads only
-what sm reads already: one search of the pull requests merged in the last 7 days (with the `CI OK` completion time and
-the CI check suites of each merged head) and the published releases of `sm status --activity` (shared and cached). It
-changes nothing. The answer is kept for `status_metrics_cache_seconds` (default 300) in the state directory. The
+the pull requests merged in the last 7 days (including the `CI OK` completion time and the CI check suites of each
+merged head) and pages through Core's published GitHub releases. The answer is kept for `status_metrics_cache_seconds` (default 300) in the state directory. The
 heinzel-sm plugin's Metrics tile reads `--format json`.
 
 ```sh
@@ -29,7 +28,11 @@ change; new fields may be added.
 `goals[]` (G1 `g1`, G2 `g2`, G3 `g3`): `target`, `stretch` (G1 20 min, G2 5 min), `latest`, `median5`, `median10`, `met`, `stretch_met`, `due`, `samples[]` (`id`, `start`, `end`, `minutes`, `value`, `complete`, `note`), and
 G3 (VM utilization) counts only the slots a host offers: `window_24h[]` and `window_1h[]` rows (per host label, then `total`) carry `utilization` (job VM-minutes over `offered_minutes`: a slot counts while the host's runner service is up and no gate holds it - AC, idle, memory, drain, supervisor down; time with no sample counts as offered unless a reason is logged), `utilization_raw` (over `raw_minutes`, all slots), and `up_minutes`/`job_minutes`/`idle_core_minutes` as before; the hourly samples use the offered figure.
 
-`rc` (null when not read): `newest` (null before the first RC: `tag`, `version`, `start`, `start_kind`, `end`, `minutes`, `published`, `accepted`, `met`, `stretch_met`, `stages[]` with `name`, `done`, `at`, `detail`; PUBLISHED when the pre-release is public, the wheel attested, the signed and notarized Mac app on it, the wheel on PyPI and TestFlight delivered to the internal group), `published_1h`, `published_7d`, `checks[]` (only without an RC: Core's cut job and each owner setting, `state` `ok`, `missing` or `unknown`, with `needs`), `macs[]` (`host`, `version`, `live`, `channel`: this Mac's follower record; the channel is `unknown` until hz reports it). Bare `sm status` prints its headline from the last answer.
+`rc` (null when not read): `newest` (null before the first RC: `tag`, `version`, `start`, `start_kind`, `end`, `minutes`, `published`, `accepted`, `met`, `stretch_met`, `stages[]` with `name`, `done`, `at`, `detail`; PUBLISHED when the pre-release is public, the wheel attested, the signed and notarized Mac app on it, the wheel on PyPI and TestFlight delivered to the internal group), `checks[]` (only without an RC: Core's cut job and each owner setting, `state` `ok`, `missing` or `unknown`, with `needs`). Bare `sm status` prints its headline from the last answer.
+
+`published_1h` and `published_7d` count distinct GitHub RC tags by publication time in the trailing hour and seven days. They are null when release pages are unavailable, incomplete, or inconsistent with a requested tag. `history_error` gives the reason. Both `sm status --metrics` and `sm why X.Y.ZrcN` expose these fields.
+
+Each `macs[]` row identifies the reporting host and source. `follower_version` and `follower_live` come from the stable release follower's saved record. Current `version`, `live`, and `channel` remain unknown when the current installation hasn't been inspected.
 
 `medians` (`7d`, `30d`, `90d`: median minutes of the complete samples that ended in that range, as far as the kept samples reach; null without one).
 

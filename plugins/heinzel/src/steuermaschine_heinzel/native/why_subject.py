@@ -101,7 +101,7 @@ def release_candidate(version: str) -> rc.RcView:
     from .release_ci import client
     from .release_lib import ios
     from .release_lib.binding import core_repo
-    from .status_lib import goals
+    from .status_lib import activity, goals
 
     w, repo = world(), core_repo()
     host = driver.this_host()
@@ -109,12 +109,19 @@ def release_candidate(version: str) -> rc.RcView:
     unknown: list[str] = []
     requests = rc.request_history(w, runtime().providers.store, [version], unknown)
     sample = goals.load(Path(w.state_dir) / "status-metrics-samples.json")["g1"].get(f"v{version}")
-    found, why = rc.one(client(), repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests,
+    gh = client()
+    found, why = rc.one(gh, repo, f"v{version}", goals.pypi_upload, lambda v: ios.delivered_at(ios.read_receipt(w.state_dir, v) or {}), requests,
                         lambda v: ios.mapping(ios.read_receipt(w.state_dir, v)),
                         lambda v: ios.accepted_at(ios.read_receipt(w.state_dir, v) or {}), sample=sample)
     if found is None:
-        return rc.RcView(tried=f"v{version}", absent=why == "not found", why=why, macs=macs, unknown=unknown)
-    return rc.RcView(newest=found, macs=macs, unknown=unknown)
+        return rc.RcView(tried=f"v{version}", absent=why == "not found", why=why, named=True, macs=macs, unknown=unknown)
+    now = runtime().providers.clock.now()
+    releases, history_error = activity.core_publications(gh, repo, now)
+    tags = [(row.tag, row.published_at) for row in releases]
+    if found.published_at and not any(tag == found.tag and rc._epoch(at) == rc._epoch(found.published_at) for tag, at in tags):
+        history_error = history_error or "the release list does not match the requested publication"
+    hour, week = (None, None) if history_error else rc.publication_counts(tags, now)
+    return rc.RcView(newest=found, named=True, macs=macs, published_1h=hour, published_7d=week, history_error=history_error, unknown=unknown)
 
 
 def pull_request(number: int, url: str = "") -> PullRequestWhy:
