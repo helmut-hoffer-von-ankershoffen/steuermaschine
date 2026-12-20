@@ -15,7 +15,8 @@ One check per queue tick (`auto_arm.tick`):
    PR's author), a plain push of the new branch (never a force), `gh pr create`, and then the same rules as any PR: the
    diff guard reads the revert PR; a PR that touches guarded paths is NOT queued (it needs `sm ship` with its review),
    any other is queued, and `auto_arm` applies the merge rule (checks, protected-path verdict, red-main hold) before it arms.
-5. An ALERT alarm names the run, the merge and the revert PR.
+5. An ALERT alarm names the run, the merge and the revert PR. When its exact push run recovers on the tip,
+   retire only the unchanged, owned revert after confirming its closure (revert_recovery).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import edge, hzlib, main_lanes
+from . import edge, hzlib, main_lanes, revert_recovery
 
 SQUASH = re.compile(r"^(?P<title>.+) \(#(?P<pr>\d+)\)$")
 RELEASE = re.compile(r"^(release\b|revert\b|chore\(release\)|feat(\([^)]*\))?!?: integrate\b)", re.IGNORECASE)
@@ -66,6 +67,7 @@ def turned_red(q: Any) -> dict[str, Any]:
     done = [r for r in rows if r["status"] == "completed"]
     if done and done[0]["conclusion"] == "success":
         clear_recovered(done[0]["databaseId"])
+        revert_recovery.reconcile(q, done[0])
     if len(done) < 2 or done[0]["conclusion"] not in RED:
         return {}
     before = next((r for r in done[1:] if r["headSha"] != done[0]["headSha"]), None)
@@ -116,23 +118,26 @@ def git(cwd: Path, *argv: str) -> Any:
     return edge.run(["git", "-C", str(cwd), *argv], capture_output=True, text=True, timeout=600)
 
 
-def make_revert(sha: str, merge: dict[str, Any], branch: str, subject: str, body: str) -> str:
-    """Push BRANCH with the one revert commit; '' when done, else why not. Nothing is forced."""
+def make_revert(sha: str, merge: dict[str, Any], branch: str, subject: str, body: str) -> tuple[str, str]:
+    """Push BRANCH with the one revert commit; its exact SHA and an empty reason, else an empty SHA and why. Nothing is forced."""
     with tempfile.TemporaryDirectory(prefix="sm-revert-") as tmp:
         work = Path(tmp) / "core"
         cloned = edge.run(["git", "clone", "--quiet", "--filter=blob:none", f"--depth={DEPTH}", "--branch", "main", "--single-branch",
                            f"https://github.com/{hzlib.CORE}.git", str(work)], capture_output=True, text=True, timeout=900)
         if cloned.returncode != 0:
-            return "the clone of Core failed"
+            return "", "the clone of Core failed"
         if git(work, "cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
-            return f"{sha[:8]} is not within the last {DEPTH} commits of main"
+            return "", f"{sha[:8]} is not within the last {DEPTH} commits of main"
         who = ("-c", f"user.name={OWNER_NAME}", "-c", f"user.email={OWNER_EMAIL}")  # author and committer: the owner, never the reverted PR's author
         if git(work, *who, "revert", "--no-commit", sha).returncode != 0:
-            return f"{sha[:8]} does not revert cleanly on main"
+            return "", f"{sha[:8]} does not revert cleanly on main"
         if git(work, *who, "commit", "--author", f"{OWNER_NAME} <{OWNER_EMAIL}>", "-m", subject, "-m", body).returncode != 0:
-            return "the revert commit failed"
+            return "", "the revert commit failed"
+        tip = git(work, "rev-parse", "HEAD")
+        if tip.returncode or not re.fullmatch(r"[a-f0-9]{40}", tip.stdout.strip()):
+            return "", "cannot pin the revert commit"
         pushed = git(work, "push", "origin", f"HEAD:refs/heads/{branch}")
-        return "" if pushed.returncode == 0 else f"the push of {branch} failed"
+        return (tip.stdout.strip(), "") if pushed.returncode == 0 else ("", f"the push of {branch} failed")
 
 
 def check(q: Any) -> str:
@@ -162,7 +167,8 @@ def check(q: Any) -> str:
         return finish(q, red, key, f"main run {red['run']} red at #{merge['pr']}; the revert branch {branch} has a PR already", {"branch": branch})
     body = (f"This reverts commit {red['sha']} (#{merge['pr']}).\n\nMain CI run {red['run']} turned red on that merge, and "
             f"the failing job(s) {jobs} are not known flakes. Opened by `sm` (auto-revert).")
-    if why := make_revert(red["sha"], merge, branch, subject, body):
+    created, why = make_revert(red["sha"], merge, branch, subject, body)
+    if why:
         return finish(q, red, key, f"main run {red['run']} turned red at #{merge['pr']} ({jobs}); auto-revert failed: {why}", {"why": why})
     code, out = hzlib.gh("pr", "create", "-R", hzlib.CORE, "--head", branch, "--base", "main", "--title", subject, "--body", body)
     found = re.search(r"/pull/(\d+)", out)
@@ -170,19 +176,25 @@ def check(q: Any) -> str:
         return finish(q, red, key, f"main run {red['run']} red at #{merge['pr']}; {branch} pushed, the PR could not be opened", {"branch": branch})
     number = found.group(1)
     head = (hzlib.ghj("pr", "view", number, "-R", hzlib.CORE, "--json", "headRefOid", default={}) or {}).get("headRefOid", "")
+    if head != created:
+        return finish(q, red, key, f"revert PR #{number} head changed or unreadable; NOT queued", {"branch": branch})
+    record = {"pr": number, "branch": branch, "head": created, "attempt": red["attempt"], "content": revert_recovery.digest(subject, body)}
     found, _shown = q.guard_findings(hzlib.CORE, number)  # the diff guard reads the revert PR like any other PR
     if found is None or found:
         what = "an unreadable diff" if found is None else ", ".join(sorted({f[2] for f in found}))
         return finish(q, red, key, f"main run {red['run']} turned red at #{merge['pr']} ({jobs}): revert PR #{number} opened but NOT queued: "
-                      f"it touches guarded paths ({what}); review it and ship it with `sm ship`", {"pr": number, "branch": branch})
+                      f"it touches guarded paths ({what}); review it and ship it with `sm ship`", record)
     with q.state_lock():
         data = q.load()
-        data["items"] = [i for i in data["items"] if i["key"] != number] + [{
+        if any(i["key"] == number for i in data["items"]):
+            return finish(q, red, key, f"revert PR #{number} was queued independently; leaving it alone", {"branch": branch})
+        record["queued"] = True
+        data["items"].append({
             "key": number, "repo": hzlib.CORE, "pr": number, "after": [], "status": "queued", "detail": "auto-revert", "reruns": 0, "noted": "",
-            "added": int(time.time()), "fixes_main": True, "reviewed_head": "", "guarded_head": head, "bead": ""}]
+            "added": int(time.time()), "fixes_main": True, "revert_run": str(red["run"]), "reviewed_head": "", "guarded_head": head, "bead": ""})
         q.save(data)
     return finish(q, red, key, f"main run {red['run']} turned red at #{merge['pr']} ({jobs}): revert PR #{number} opened, auto-merge follows",
-                  {"pr": number, "branch": branch})
+                  record)
 
 
 def watch_red_builders(q: Any) -> None:
