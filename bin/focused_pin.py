@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""The pin of Core's focused-job workflow and runner (the review gate of `sm ci one dispatch --reviewed-head`).
+"""The pin of Core's focused-job workflow and runner (the review gate of `sm ci one dispatch`).
 
-`sm ci one dispatch` runs a parametrized repeat only when the workflow blob and the runner digest at the reviewed head
-equal the constants EXACT_WORKFLOW_BLOB and EXACT_RUNNER_SHA256 in dispatch_lib/focused.py: unreviewed workflow code never
-runs. A Core change to either file makes the pin stale; this tool finds that and, after a human reviewed the change in
-Core, refreshes the constants to Core's main.
+`sm ci one dispatch` starts a run only when the workflow blob and the runner digest at the target commit
+equal the constants EXACT_WORKFLOW_BLOB and EXACT_RUNNER_SHA256 in dispatch_lib/focused.py. After reviewing a change to either file in Core,
+use this tool to refresh the constants to Core's main.
 
   bin/focused_pin.py --check   compare the pin with Core's main: exit 1 on drift, 0 when equal or when GitHub is unreadable
   bin/focused_pin.py --write   set the constants to Core's main (review the Core diff first; commit the result)
@@ -30,8 +29,11 @@ REFRESH = "bin/focused_pin.py --write"
 
 
 def gh(path: str):
-    done = subprocess.run(["gh", "api", f"repos/{CORE}/{path}"], capture_output=True, text=True, timeout=60, check=False)  # noqa: S603, S607
-    return json.loads(done.stdout) if done.returncode == 0 else None
+    try:
+        done = subprocess.run(["gh", "api", f"repos/{CORE}/{path}"], capture_output=True, text=True, timeout=60, check=False)  # noqa: S603, S607
+        return json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
 
 
 def core_main() -> tuple[str, str] | None:
@@ -42,7 +44,14 @@ def core_main() -> tuple[str, str] | None:
     flow, runner = gh(f"contents/{WORKFLOW}?ref={tip['sha']}"), gh(f"contents/{RUNNER}?ref={tip['sha']}")
     if not isinstance(flow, dict) or not isinstance(runner, dict) or not isinstance(runner.get("content"), str):
         return None
-    return str(flow.get("sha")), hashlib.sha256(base64.b64decode(runner["content"])).hexdigest()
+    blob = flow.get("sha")
+    if not isinstance(blob, str) or not re.fullmatch(r"[0-9a-f]{40}", blob):
+        return None
+    try:
+        raw = base64.b64decode("".join(runner["content"].split()), validate=True)
+    except ValueError:
+        return None
+    return blob, hashlib.sha256(raw).hexdigest()
 
 
 def pinned(text: str) -> tuple[str, str]:

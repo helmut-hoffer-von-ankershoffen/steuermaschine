@@ -530,18 +530,18 @@ def exact_file_blob(path, head):
     directory = path.rsplit("/", 1)[0]
     entries = ghj("api", f"repos/{R}/contents/{directory}?ref={head}")
     if not isinstance(entries, list):
-        raise SystemExit(f"refusing: {directory} contents are unavailable at --reviewed-head")
+        raise SystemExit(f"refusing: {directory} contents are unavailable at the checked commit")
     matches = [entry for entry in entries if isinstance(entry, dict) and entry.get("path") == path]
     if len(matches) != 1 or matches[0].get("type") != "file":
-        raise SystemExit(f"refusing: {path} is not an unambiguous file at --reviewed-head")
+        raise SystemExit(f"refusing: {path} is not an unambiguous file at the checked commit")
     sha = matches[0].get("sha")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise SystemExit(f"refusing: {path} has no Git blob identity at --reviewed-head")
+        raise SystemExit(f"refusing: {path} has no Git blob identity at the checked commit")
     return sha
 
 
-def exact_capability(branch, head):
-    """Verify the unused ref and reviewed bytes under the admission lock."""
+def require_unused_validation_branch(branch):
+    """Require a fresh validation ref for a parametrized repeat."""
     if any(row.get("branch") == branch and row.get("kind") == "dispatch" for row in read_rows()):
         raise SystemExit("refusing: use a fresh validation/* branch for a parametrized repeat")
     history = ghj("api", f"repos/{R}/actions/workflows/{c.WORKFLOW}/runs?branch={quote(branch, safe='')}&per_page=1")
@@ -549,6 +549,9 @@ def exact_capability(branch, head):
             or history["total_count"] != 0 or history.get("workflow_runs") != []):
         raise SystemExit("refusing: validation branch is used or its focused run history is uncertain")
 
+
+def verify_dispatch_target(branch, head):
+    """Check the workflow and runner at one commit, then recheck the named ref."""
     workflow = f".github/workflows/{c.WORKFLOW}"
     if exact_file_blob(workflow, head) != EXACT_WORKFLOW_BLOB:
         raise SystemExit("refusing: focused workflow blob differs from the reviewed version (the pin in sm is stale when Core's main "
@@ -571,7 +574,7 @@ def exact_capability(branch, head):
     expected_object = ref.get("object") if isinstance(ref, dict) else None
     if (not isinstance(expected_object, dict) or ref.get("ref") != f"refs/heads/{branch}"
             or expected_object.get("type") != "commit" or expected_object.get("sha") != head):
-        raise SystemExit("refusing: validation branch does not point at --reviewed-head")
+        raise SystemExit("refusing: validation branch does not point at the checked commit (--reviewed-head when supplied)")
 
 
 def exact_run_matches(run, branch, head):
@@ -735,9 +738,10 @@ def cmd_dispatch(a):
     def start(pending):
         receipt = {"kind": "dispatch", "branch": a.branch, "workflow": c.WORKFLOW, "at": EDGE.clock.now()}
         if reviewed_head is not None:
-            exact_capability(a.branch, reviewed_head)
+            require_unused_validation_branch(a.branch)
             receipt.update(head_sha=reviewed_head, attempt=1, selection_kind=kind, selector=selector,
                            repeat=a.repeat, os=a.os, stress=a.stress)
+        verify_dispatch_target(a.branch, reviewed_head or tip)
         pending.write_text(json.dumps(receipt) + "\n")
         inputs = {"ref": a.branch, "os": a.os, "kind": kind, "selector": selector,
                   "repeat": str(a.repeat), "stress": str(a.stress).lower()}
