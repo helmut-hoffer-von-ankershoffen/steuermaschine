@@ -241,6 +241,16 @@ def test_native_does_what_the_old_step_runner_did(name, tmp_path, monkeypatch):
         (cache / path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         (cache / path).write_text(content if isinstance(content, str) else json.dumps(content))
     pypi(monkeypatch, old["pypi"])
+    # The cut before the freeze (release branch, scope, notes audit) is newer than the old step runner and needs a release
+    # checkout (test_native_release_audit_before_freeze.py); the replayed scenarios start past it.
+    fresh = area.runner
+
+    def runner():
+        module = fresh()
+        module.precut_release_pr = lambda *_: None
+        return module
+
+    monkeypatch.setattr(area, "runner", runner)
 
     out = invoke(rt, ["--format", "json", *NATIVE[name]])
     doc = json.loads(out.stdout.replace(str(cache) + "/", "~/.cache/hz-"))  # the recorded lines name the old paths
@@ -514,7 +524,7 @@ def test_the_steps_exposed_for_a_pipeline_are_the_runners_steps_in_its_order(tmp
     assert module.hzlib.sleep == rt.providers.clock.sleep  # a pipeline's waits sleep on the clock provider too
     for _name, done, act in area.CUT_STEPS:
         assert all(callable(getattr(module, function)) for function in (*done, *act)), _name
-    core = inspect.getsource(module.release_core)
+    core = inspect.getsource(module.freeze_to_release_pr) + inspect.getsource(module.release_core)  # in the runner's order
     places = [core.index(marker) for marker in ('step("freeze"', 'step("main gate (train path)"', 'step("main tip green"', 'step("release PR open"',
                                                 'step("previous release accepted"', 'step("release PR merged"', 'step("tag"', "lift_freeze_at_tag(", 'step("release published"',
                                                 "pypi_step(", "compose_step(", "acceptance_step(", "verdict(run_id)")]

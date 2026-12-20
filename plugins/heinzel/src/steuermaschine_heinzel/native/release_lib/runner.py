@@ -1108,8 +1108,112 @@ RELEASE_PR_PUSH_ENV = {
 }
 
 
+PRECUT: dict[str, tuple[str, str]] = {}  # tag -> (head, base) of the branch this process cut with main still open
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def cut_record(tag: str) -> Path:
+    """Which local release branch a cut of `tag` created (branch, base, head): its own file, never a receipt key (the
+    pause and drop paths pin the receipt's exact key set)."""
+    return statedir.path("release-cuts") / f"{tag}.json"
+
+
+def read_cut(tag: str) -> dict[str, Any]:
+    try:
+        data = json.loads(cut_record(tag).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def record_cut(tag: str, **fields: Any) -> None:
+    target = cut_record(tag)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}")
+    try:
+        temporary.write_text(json.dumps(read_cut(tag) | fields), encoding="utf-8")
+        os.replace(temporary, target)
+    except OSError as exc:
+        temporary.unlink(missing_ok=True)
+        raise Stop(f"cannot record the release cut of {tag}; branch preserved, nothing pushed") from exc
+
+
+def set_aside_stopped_cut(work: str, tag: str, sha: str) -> bool:
+    """A local release branch that an earlier, stopped cut of this release created (its recorded base or head) and that
+    origin does not have (the caller checked) is kept under a dated name, so the next cut does not stop at "release
+    branch already exists". False, with nothing changed, when that is not proved; a pushed branch is never touched."""
+    branch = f"release/{tag}"
+    cut = read_cut(tag)
+    pending = state()
+    if (cut.get("branch") != branch or not SHA.fullmatch(sha) or sha not in (cut.get("head"), cut.get("base"))
+            or (pending.get("version") == tag.removeprefix("v") and pending.get("release_pr_opened"))):
+        return False
+    kept = f"{branch}-stopped-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    current = git_run(work, "rev-parse", "--abbrev-ref", "HEAD")
+    if current.returncode != 0:
+        return False
+    if current.stdout.strip() == branch and git_run(work, "switch", "-q", "main").returncode != 0:
+        return False
+    if git_run(work, "update-ref", f"refs/heads/{kept}", sha, "0" * 40).returncode != 0:
+        return False  # create only: an existing ref of that name is never overwritten
+    if git_run(work, "update-ref", "-d", f"refs/heads/{branch}", sha).returncode != 0:
+        raise Stop(f"{branch} moved off {sha[:12]} while it was set aside as {kept}; both are preserved, nothing pushed")
+    hzlib.say(f"note: the unpushed local {branch} at {sha[:12]}, left by a stopped cut of this release, is kept as {kept}; "
+              "cutting again from main")
+    return True
+
+
+def audit_release_notes(work: str) -> None:
+    absent = release_notes_audit.audit(work, "origin/main")
+    if absent:
+        raise Stop("release notes drop combine members " + ", ".join("#" + n for n in absent)
+                   + ": fix the combine PR body lines (Combines #N type: title), then cut again; branch preserved, nothing pushed")
+
+
+def precut_release_pr(tag: str, bump: str, intro: str) -> None:
+    """Before the merge freeze: cut the release branch on main's current tip and run every check of the cut that needs
+    no frozen main (no remote release branch, release.sh, release-PR scope, the combine notes audit). A failure stops
+    with main open. After the freeze, `prepare_release_pr` reuses the branch when main has not moved, else cuts again."""
+    if has_tag(CORE, tag) or release_pr(tag):
+        return
+    intro = intro or edge.draft_intro(CORE)
+    if not intro:
+        raise Stop(f"no release PR for {tag} yet: pass --intro \"what changed for users\"")
+    head = cut_release_branch(edge.release_dir(), tag, bump, intro)
+    base = str(read_cut(tag).get("base") or "")
+    PRECUT[tag] = (head, base)
+    hzlib.say(f"ok   release branch checked before the freeze (scope, notes audit) on main {base[:8]}")
+
+
+def reuse_precut(work: str, tag: str) -> str:
+    """The head this process cut before the freeze, when origin/main is still its base; "" to cut again."""
+    head, base = PRECUT.pop(tag, ("", ""))
+    if not head:
+        return ""
+    if git_run(work, "fetch", "-q", "origin", "main").returncode != 0:
+        return ""
+    tip = git_run(work, "rev-parse", "--verify", "refs/remotes/origin/main")
+    if tip.returncode != 0 or tip.stdout.strip() != base:
+        hzlib.say(f"note: main moved past {base[:8]} after the pre-freeze cut; cutting again on the frozen tip")
+        return ""
+    if verify_release_pr_scope(work, tag) != head:
+        return ""
+    audit_release_notes(work)
+    hzlib.say(f"ok   release branch from before the freeze reused at {head[:8]} (main unchanged)")
+    return head
+
+
 def prepare_release_pr(work: str, tag: str, bump: str, intro: str) -> str:
     """Prepare the release branch locally; the caller verifies its diff before any push."""
+    head = reuse_precut(work, tag) or cut_release_branch(work, tag, bump, intro)
+    from . import exact_queue
+
+    exact_queue.record_source_producer(head, tag.removeprefix("v"))
+    return head
+
+
+def cut_release_branch(work: str, tag: str, bump: str, intro: str) -> str:
+    """Run release.sh from main onto a new local release branch and check it (scope, notes audit); nothing is pushed."""
     status = edge.run(["git", "-C", work, "status", "--porcelain"], capture_output=True, text=True, check=False)
     if status.returncode != 0 or status.stdout.strip():
         raise Stop("release checkout is dirty or unreadable; preserving it without switching branches")
@@ -1122,7 +1226,7 @@ def prepare_release_pr(work: str, tag: str, bump: str, intro: str) -> str:
                             capture_output=True, text=True, check=False)
     if remote.returncode != 0:
         raise Stop("cannot verify the existing release branch; preserving local and remote state")
-    if local.returncode == 0 or remote.stdout.strip():
+    if remote.stdout.strip() or (local.returncode == 0 and not set_aside_stopped_cut(work, tag, local.stdout.strip())):
         raise Stop(
             f"release branch {branch} already exists; it was preserved. Inspect exact heads with "
             f"`git -C {work} rev-parse refs/heads/{branch}` and `git -C {work} ls-remote origin refs/heads/{branch}`. "
@@ -1135,6 +1239,10 @@ def prepare_release_pr(work: str, tag: str, bump: str, intro: str) -> str:
         result = edge.run(cmd, check=False, capture_output=True, text=True)
         if result.returncode != 0:
             raise Stop(f"release checkout preparation failed ({cmd[-1]}): {(result.stderr or '').strip()[-300:]}")
+    base = git_run(work, "rev-parse", "--verify", "HEAD").stdout.strip()
+    # Recorded before release.sh creates the branch: a stop anywhere below leaves a branch the next cut can prove is its
+    # own (at this base, or at the head recorded below) and set aside instead of stopping.
+    record_cut(tag, branch=branch, base=base if SHA.fullmatch(base) else "", head="")
     done = run_release_script(work, bump, intro)
     if done.returncode != 0:
         tail = (done.stderr or "").strip().splitlines()[-10:]
@@ -1145,14 +1253,11 @@ def prepare_release_pr(work: str, tag: str, bump: str, intro: str) -> str:
     output_tag = next((line.strip() for line in reversed(done.stdout.splitlines()) if line.strip()), "")
     if output_tag != tag:
         raise Stop(f"release.sh prepared {output_tag or 'no version'}, expected {tag}; branch left untouched")
+    made = git_run(work, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
+    if SHA.fullmatch(made):
+        record_cut(tag, head=made)
     head = verify_release_pr_scope(work, tag)
-    absent = release_notes_audit.audit(work, "origin/main")
-    if absent:
-        raise Stop("release notes drop combine members " + ", ".join("#" + n for n in absent)
-                   + ": fix the combine PR body lines (Combines #N type: title), then cut again; branch preserved, nothing pushed")
-    from . import exact_queue
-
-    exact_queue.record_source_producer(head, tag.removeprefix("v"))
+    audit_release_notes(work)
     return head
 
 
@@ -1473,10 +1578,7 @@ def open_reviewed_release_pr(version: str, reviewed_head: str, dry_run: bool) ->
     head = verify_release_pr_scope(work, tag)
     if head != reviewed_head:
         raise Stop(f"release head {head} is not the reviewed head {reviewed_head}; branch preserved, nothing pushed")
-    absent = release_notes_audit.audit(work, "origin/main")
-    if absent:
-        raise Stop("release notes drop combine members " + ", ".join("#" + n for n in absent)
-                   + ": fix the combine PR body lines (Combines #N type: title), then cut again; branch preserved, nothing pushed")
+    audit_release_notes(work)
     title = RELEASE_PR_TITLE.format(tag=tag)
     if dry_run:
         hzlib.say(f"DRY RUN: checks passed. Would push {head} to refs/heads/release/{tag} under `{' '.join(edge.gate())}` with the "
@@ -1781,7 +1883,7 @@ def green_tip() -> str | None:
     return tip
 
 
-def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], None], timeout: float) -> str:
+def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], bool | None], timeout: float) -> str:
     """RELEASE CANDIDATES ONLY (bead zpp4m): wait with main OPEN until its tip is green including the macOS lane, then
     take the freeze and read the tip again. A tip that moved in between is never cut: the freeze is lifted and the wait
     starts over on the new tip. A move during the wait needs nothing, as every poll reads the tip afresh. Returns the
@@ -3495,6 +3597,116 @@ def prepare_release(version: str) -> int:
     return 0
 
 
+def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], bool]) -> None:
+    """A release candidate that stops after taking its freeze lifts it again, unless a release branch, PR or tag of
+    `tag` is on GitHub (or that cannot be ruled out): then the freeze stays, as the candidate's base must not move.
+    `lift` removes only what this run took (its own sentinel or its owned hold) and returns whether it removed a hold;
+    another hold stays, and the note then says so."""
+    branch = edge.run(["git", "-C", edge.release_dir(), "ls-remote", "--heads", "origin", f"refs/heads/release/{tag}"],
+                      capture_output=True, text=True, check=False)
+    try:
+        # A PR list gh cannot read rules nothing out: strict call, not release_pr's lenient `default=[]` read.
+        code, _ = hzlib.gh("pr", "list", "-R", CORE, "--head", f"release/{tag}", "--state", "all", "--json", "number")
+        pushed = (branch.returncode != 0 or bool(branch.stdout.strip()) or has_tag(CORE, tag) or code != 0
+                  or bool(release_pr(tag)))
+    except Stop:
+        pushed = True
+    if pushed:
+        hzlib.say(f"note: merge freeze kept: release/{tag}, its PR or its tag is on GitHub (or cannot be ruled out), "
+                  "so the candidate's base must not move; resume or drop the candidate")
+        return
+    try:
+        lifted = lift()
+    except Stop as error:
+        hzlib.say(f"note: the release candidate stopped before anything was pushed, but its freeze could not be lifted: {error}")
+        return
+    if not lifted:
+        hzlib.say(f"note: merge freeze was not taken by this run and stays ({tag} stopped before any release branch or "
+                  "tag was pushed): another hold owns it")
+        return
+    hzlib.say(f"note: merge freeze lifted: {tag} stopped before any release branch or tag was pushed; main is open again")
+
+
+def freeze_to_release_pr(version: str, tag: str, bump: str, intro: str, timeout: float, owned_hold: bool, freeze: Path,
+                         reviewed_queue: bool, candidate_gate: bool, rc_lift: list[Callable[[], bool]]) -> None:
+    """From the merge freeze to the open release PR. A release candidate's `take` puts its `lift` into `rc_lift`, so
+    that the caller can lift that freeze when the drive stops before anything is pushed."""
+    from . import exact_queue
+
+    # The freeze covers only cut -> tag (research/pipelined-release-train-2026-11-07.md): a resume past the tag never
+    # freezes main again, because PyPI, compose and acceptance are pinned to the tag, not to main.
+    if has_tag(CORE, tag):
+        hzlib.say("ok   freeze (not needed: tag exists, main stays open)")
+    elif (versions.is_rc(version) and not reviewed_queue and not candidate_gate
+          and not (owned_hold and state().get("freeze_token") and owned_hold_exists(version))):
+        # Bead zpp4m, release candidates only: main stays open while its tip's lanes run (rc3 waited 12 min frozen).
+        first_cut = not freeze.exists() and not state().get("freeze_token")
+        if first_cut:
+            require_fresh_prices()  # stop at once on an expired table; take() checks again after a long wait
+        took: list[bool] = []
+
+        hint = first_cut
+
+        def take() -> None:
+            nonlocal hint
+            if first_cut:
+                require_fresh_prices()
+            if hint:
+                hint = False  # a moving tip must not hold back the queue on every retry
+                edge.hint_release()
+            if owned_hold:
+                acquire_snapshot_freeze(version)
+            else:
+                try:
+                    freeze.open("x").close()  # exclusive: a sentinel another agent created is never taken as ours
+                    took.append(True)
+                except FileExistsError:
+                    pass
+            if not rc_lift:
+                rc_lift.append(lift)
+            disarm_core_auto_merge()
+
+        def lift() -> bool:
+            """Remove what this run took; True only when a hold was really removed."""
+            if owned_hold:
+                had = snapshot_hold_path().exists()
+                release_snapshot_freeze()
+                return had
+            if took:
+                freeze.unlink(missing_ok=True)  # only the sentinel this cut created; another hold stays
+                took.clear()
+                return True
+            return False
+
+        freeze_on_green_tip(take, lift, timeout)
+        hzlib.say("ok   freeze (release-owned)" if owned_hold else "ok   freeze")
+    else:
+        if not freeze.exists() and not state().get("freeze_token"):
+            require_fresh_prices()  # a first cut: an expired table stops it with main still open
+        if owned_hold:
+            acquire_snapshot_freeze(version)
+            hzlib.say("ok   freeze (release-owned)")
+        else:
+            step("freeze", freeze.exists, lambda: freeze.touch(), 60)
+        disarm_core_auto_merge()  # 8i4oi: before the gate reads main, no Core PR can still merge by itself
+    if reviewed_queue:
+        # A previously verified merge resumes at the hosted tag check.
+        try:
+            candidate = exact_queue.read_candidate(version, str(state().get("freeze_token") or ""))
+            merged = candidate and (existing := release_pr(tag)) and existing["state"] == "MERGED"
+            ready = merged or exact_queue.base_ready(candidate.base if candidate else None)
+        except exact_queue.ExactReleaseError as error:
+            raise Stop(str(error)) from error
+        if not ready:
+            raise Stop("both original main CI lanes must pass on the current base before the release PR")
+    elif candidate_gate:
+        step("main gate (train path)", lambda: has_tag(CORE, tag) or main_candidate_gate(version), None, timeout)
+    else:
+        step("main tip green", lambda: has_tag(CORE, tag) or main_tip_green(), None, timeout)
+    # Open first so the candidate CI runs while the previous release's tail is judged; the merge publishes.
+    step("release PR open", lambda: has_tag(CORE, tag) or bool(release_pr(tag)), lambda: open_release_pr(tag, bump, intro), timeout)
+
+
 def release_core(
     request: str, intro: str, timeout: float, snapshot_acceptance: bool = False, harness_ref: str | None = None,
     replace_run: int | None = None, composite_run: int | None = None, candidate_gate: bool = False,
@@ -3548,74 +3760,20 @@ def release_core(
                 raise Stop("existing release tag or merge has no reviewed queue authorization")
             remember(merge_route=exact_queue.MODE)
     hzlib.say(f"release {tag}")
+    # Every check of the cut that needs no frozen main runs here, with main open (RC17 on 20 Dec: the notes audit
+    # stopped after release.sh with main frozen for over an hour).
+    precut_release_pr(tag, bump, intro)
     # An unsupported tagged workflow can resume on the default path. Keep its existing owned hold until default
     # acceptance finishes; do not switch to or remove a shared incident sentinel while that hold is active.
     owned_hold = snapshot_acceptance or bool(state().get("freeze_token"))
-    # The freeze covers only cut -> tag (research/pipelined-release-train-2026-11-07.md): a resume past the tag never
-    # freezes main again, because PyPI, compose and acceptance are pinned to the tag, not to main.
-    if has_tag(CORE, tag):
-        hzlib.say("ok   freeze (not needed: tag exists, main stays open)")
-    elif (versions.is_rc(version) and not reviewed_queue and not candidate_gate
-          and not (owned_hold and state().get("freeze_token") and owned_hold_exists(version))):
-        # Bead zpp4m, release candidates only: main stays open while its tip's lanes run (rc3 waited 12 min frozen).
-        first_cut = not freeze.exists() and not state().get("freeze_token")
-        if first_cut:
-            require_fresh_prices()  # stop at once on an expired table; take() checks again after a long wait
-        took: list[bool] = []
-
-        hint = first_cut
-
-        def take() -> None:
-            nonlocal hint
-            if first_cut:
-                require_fresh_prices()
-            if hint:
-                hint = False  # a moving tip must not hold back the queue on every retry
-                edge.hint_release()
-            if owned_hold:
-                acquire_snapshot_freeze(version)
-            else:
-                try:
-                    freeze.open("x").close()  # exclusive: a sentinel another agent created is never taken as ours
-                    took.append(True)
-                except FileExistsError:
-                    pass
-            disarm_core_auto_merge()
-
-        def lift() -> None:
-            if owned_hold:
-                release_snapshot_freeze()
-            elif took:
-                freeze.unlink(missing_ok=True)  # only the sentinel this cut created; another hold stays
-                took.clear()
-
-        freeze_on_green_tip(take, lift, timeout)
-        hzlib.say("ok   freeze (release-owned)" if owned_hold else "ok   freeze")
-    else:
-        if not freeze.exists() and not state().get("freeze_token"):
-            require_fresh_prices()  # a first cut: an expired table stops it with main still open
-        if owned_hold:
-            acquire_snapshot_freeze(version)
-            hzlib.say("ok   freeze (release-owned)")
-        else:
-            step("freeze", freeze.exists, lambda: freeze.touch(), 60)
-        disarm_core_auto_merge()  # 8i4oi: before the gate reads main, no Core PR can still merge by itself
-    if reviewed_queue:
-        # A previously verified merge resumes at the hosted tag check.
-        try:
-            candidate = exact_queue.read_candidate(version, str(state().get("freeze_token") or ""))
-            merged = candidate and (existing := release_pr(tag)) and existing["state"] == "MERGED"
-            ready = merged or exact_queue.base_ready(candidate.base if candidate else None)
-        except exact_queue.ExactReleaseError as error:
-            raise Stop(str(error)) from error
-        if not ready:
-            raise Stop("both original main CI lanes must pass on the current base before the release PR")
-    elif candidate_gate:
-        step("main gate (train path)", lambda: has_tag(CORE, tag) or main_candidate_gate(version), None, timeout)
-    else:
-        step("main tip green", lambda: has_tag(CORE, tag) or main_tip_green(), None, timeout)
-    # Open first so the candidate CI runs while the previous release's tail is judged; the merge publishes.
-    step("release PR open", lambda: has_tag(CORE, tag) or bool(release_pr(tag)), lambda: open_release_pr(tag, bump, intro), timeout)
+    rc_lift: list[Callable[[], bool]] = []  # set once a release candidate's freeze is taken by this run
+    try:
+        freeze_to_release_pr(version, tag, bump, intro, timeout, owned_hold, freeze, reviewed_queue, candidate_gate,
+                             rc_lift)
+    except Stop:
+        if rc_lift:
+            lift_unpushed_rc_freeze(tag, rc_lift[0])
+        raise
     announce, check_previous = previous_gate(version)
     step("previous release accepted", lambda: has_tag(CORE, tag) or previous_ok(version), announce,
          timeout if wait_previous is None else wait_previous, check_previous)
