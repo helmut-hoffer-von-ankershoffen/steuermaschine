@@ -19,10 +19,11 @@ from steuermaschine.plugins import stack_of
 from steuermaschine.protocols import Result
 from steuermaschine.testing import fake_providers, invoke
 from steuermaschine_heinzel import state as statedir
-from steuermaschine_heinzel.native import preflight as preflight_area
 from steuermaschine_heinzel.native import pr_owned
+from steuermaschine_heinzel.native import preflight as preflight_area
 from steuermaschine_heinzel.native import queue as queue_area
 from steuermaschine_heinzel.native import ship as area
+from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.native.ship_lib import deps, push_failure, push_gate
 from steuermaschine_heinzel.pipelines import head_admit
 from steuermaschine_heinzel.plugin import plugin
@@ -293,11 +294,19 @@ def test_ship_says_when_more_than_five_pr_ci_runs_are_in_flight(rt, gh):
     assert out.stdout.splitlines() == ["NOTE: 7 PR CI runs in flight > 5: queue is fine, but push nothing new until it drops", "queued 801"]
 
 
-@pytest.mark.parametrize("answer", [Result(124, "", "timed out"), Result(1, "", "gh: Bad Gateway (HTTP 502)"), "not a number\n"])
-def test_ship_counts_an_unreadable_pr_ci_listing_as_unknown_not_zero(rt, gh, answer):
+@pytest.mark.parametrize(("answer", "pauses"), [
+    (Result(124, "", "timed out"), []),
+    (Result(1, "", "gh: Bad Gateway (HTTP 502)"), [5, 20, 60]),
+    ("not a number\n", []),
+])
+def test_ship_counts_an_unreadable_pr_ci_listing_as_unknown_not_zero(rt, gh, monkeypatch, answer, pauses):
     """Bead p1mu: a gh run list timeout (exit 124) or failure is no evidence of 0 runs in flight; say unknown and wait."""
+    slept = []
+    monkeypatch.setattr(hzlib, "sleep", slept.append)
     gh.on("--event pull_request", answer)
     out = invoke(rt, ["head", "ship", "801"])
+    assert slept == pauses
+    assert sum("--event pull_request" in line for line in gh.lines()) == len(pauses) + 1
     assert out.stdout.splitlines()[0].startswith("NOTE: PR CI runs in flight unknown (") and "push nothing new until it can be read" in out.stdout
     assert out.stdout.splitlines()[-1] == "queued 801"
 
