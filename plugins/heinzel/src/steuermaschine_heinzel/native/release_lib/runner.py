@@ -4250,6 +4250,29 @@ UNBOUND = ("the plugin release was dispatched but GitHub named no run ID for it;
            "runs; when none releases this plugin version and none is active: sm release plugin NAME --redispatch")
 
 
+def plugin_tag_commit(tag: str) -> str | None:
+    """The commit an existing plugin tag names, None when the tag does not exist; an unreadable answer stops (never a guess)."""
+    code, out = hzlib.gh("api", f"repos/{PLUGINS}/git/matching-refs/tags/{tag}", "--jq", f'[.[] | select(.ref == "refs/tags/{tag}")] | length')
+    if code != 0 or not out.strip().isdigit():
+        raise Stop(f"cannot read whether the tag {tag} exists in {PLUGINS}; nothing was dispatched")
+    if out.strip() == "0":
+        return None
+    code, sha = hzlib.gh("api", f"repos/{PLUGINS}/commits/{tag}", "--jq", ".sha")
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha.strip()):
+        raise Stop(f"cannot resolve the tag {tag} of {PLUGINS} to a commit; nothing was dispatched")
+    return sha.strip()
+
+
+def refuse_moved_tag(key: str, dist: str, main_sha: str) -> None:
+    """Stop a dispatch that could only fail: it builds main's head, and publish() refuses a tag at another commit."""
+    tag = f"{dist}/v{key.removeprefix(f'plugin-{dist}-')}"
+    if (tagged := plugin_tag_commit(tag)) and tagged != main_sha:
+        old = state().get(f"{key}_run_id")
+        raise Stop(f"{tag} exists at {tagged[:9]} but main is at {main_sha[:9]}: a new dispatch would build main and publish() would refuse "
+                   f"({tag} does not point at the built commit); nothing was dispatched. Upload from the tagged commit instead: rerun the "
+                   f"failed jobs of the original run" + (f" (gh run rerun {old} --failed -R {PLUGINS}), while its artifact is retained" if old else ""))
+
+
 def plugin_dispatch(key: str, dist: str) -> None:
     """Dispatch one plugin release and bind it to exactly the run GitHub created for it (bead heinzel-management-ovvg).
 
@@ -4261,6 +4284,7 @@ def plugin_dispatch(key: str, dist: str) -> None:
     sha = sha.strip()
     if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise Stop("cannot resolve main of release.yml to an exact commit before dispatching it")
+    refuse_moved_tag(key, dist, sha)
     inputs = {"plugin": dist, "publish": "true", "registry": "pypi"}
     remember(**{key: now_iso(-5), f"{key}_run_id": None, f"{key}_run_attempt": None,
                 f"{key}_dispatch": {"repo": PLUGINS, "workflow": "release.yml", "ref": "main", "sha": sha, "event": "workflow_dispatch",

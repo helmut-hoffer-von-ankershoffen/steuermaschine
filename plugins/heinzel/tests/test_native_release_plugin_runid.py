@@ -35,6 +35,7 @@ class FakeGh:
 
     def __init__(self):
         self.calls, self.runs, self.tags, self.dispatch_ids = [], {}, {}, [GOOGLE]
+        self.tag_at = None  # the commit the plugin tag already names, None: no tag
         self.listed = [{"databaseId": TAILSCALE, "status": "completed", "conclusion": "success", "createdAt": "2099-01-01T00:00:00Z",
                         "headSha": SHA, "displayTitle": "Release one plugin", "attempt": 1, "event": "workflow_dispatch"}]
 
@@ -66,6 +67,10 @@ class FakeGh:
         if a[:2] == ("run", "view"):
             run_id = int(a[a.index("--job") + 1]) // 10
             return 0, f"publish\tPublish\t2026-11-13T18:59:39.1961713Z   RELEASE_TAG: {self.tags[run_id]}\n"
+        if a[0] == "api" and "/git/matching-refs/tags/" in a[1]:
+            return 0, "1" if self.tag_at else "0"
+        if a[0] == "api" and "/commits/heinzel-google/v" in a[1]:
+            return 0, (self.tag_at or "") + "\n"
         if a[:2] == ("run", "list"):
             return 0, json.dumps(self.listed)
         return 1, ""
@@ -325,3 +330,40 @@ def test_any_other_error_or_a_log_without_the_tag_is_not_retried(rel, monkeypatc
     assert rel.plugin_run_tag(GOOGLE) is None and len(reads) == 1
     reads = log_replies(rel, monkeypatch, [(0, "some log without the tag\n")])
     assert rel.plugin_run_tag(GOOGLE) is None and len(reads) == 1
+
+
+def _upload_disabled(rel):
+    """Run 1 ends failure after publish() created the tag (PyPI answered 403 'New uploads are temporarily disabled')."""
+    finish_after(rel, GOOGLE, "failure", None)
+    with pytest.raises(rel.Stop, match=rf"run {GOOGLE} ended failure"):
+        rel.release_plugin("google", 3600, redispatch=True)
+    rel.fake.dispatch_ids.append(AGAIN)
+    rel.fake.calls.clear()
+
+
+def test_redispatch_after_403_with_main_moved_refuses_and_names_the_rerun(rel):
+    _upload_disabled(rel)
+    rel.fake.tag_at = MOVED  # the tag sits at the candidate; main (SHA) moved on
+    with pytest.raises(rel.Stop, match=rf"exists at bbbbbbbbb but main is at aaaaaaaaa: .*gh run rerun {GOOGLE} --failed"):
+        rel.release_plugin("google", 3600, redispatch=True)
+    assert not rel.fake.dispatched()  # no run that could only fail, no wrong commit built
+    with pytest.raises(rel.Stop):  # and asking again changes nothing: no loop, no dispatch
+        rel.release_plugin("google", 3600, redispatch=True)
+    assert not rel.fake.dispatched()
+
+
+def test_redispatch_after_403_with_main_at_the_tagged_commit_dispatches_once(rel):
+    _upload_disabled(rel)
+    rel.fake.tag_at = SHA  # the tag is at main's head: the build is the tagged commit
+    finish_after(rel, AGAIN, "success", "heinzel-google/v0.9.4")
+    assert rel.release_plugin("google", 3600, redispatch=True) == 0
+    assert len(rel.fake.dispatched()) == 1
+
+
+def test_redispatch_stops_when_the_tag_cannot_be_read(rel):
+    _upload_disabled(rel)
+    real = rel.fake.__call__
+    rel.hzlib.gh = lambda *a: (1, "HTTP 403") if "/git/matching-refs/" in a[1] else real(*a)
+    with pytest.raises(rel.Stop, match="cannot read whether the tag"):
+        rel.release_plugin("google", 3600, redispatch=True)
+    assert not rel.fake.dispatched()
