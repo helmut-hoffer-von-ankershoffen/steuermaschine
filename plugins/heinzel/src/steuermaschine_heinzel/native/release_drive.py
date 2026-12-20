@@ -2,7 +2,7 @@
 (the same function runs) and refuses first what is surely a typo: a VERSION that is no version, or one that is neither
 the release in flight, the latest release, nor the next patch or minor after it. A release candidate X.Y.ZrcN is taken
 only for the next patch or minor after the latest FINAL release, with N one above its highest rc tag or GitHub
-release (else 1). The release train calls `sm release resume` itself, so its runs never pass this guard; its `daemon train` tick brings the journals up to date.
+release (else 1); naming an rc that is tagged but not yet published resumes it. The release train calls `sm release resume` itself, so its runs never pass this guard; its `daemon train` tick brings the journals up to date.
 After a run the subject journals follow the working files (journal_view.mirrored)."""
 
 from __future__ import annotations
@@ -71,9 +71,10 @@ def rc_tags(repo: str, read: Callable[[list[str]], Any]) -> Callable[[str], list
             refs = read(["api", f"repos/{repo}/git/matching-refs/tags/v{base}rc"])
         except RuntimeError:
             return None
-        if not isinstance(refs, list) or not all(isinstance(ref, dict) for ref in refs):
+        if not isinstance(refs, list) or not all(isinstance(ref, dict) and isinstance(ref.get("ref"), str)
+                                                 and ref["ref"].startswith("refs/tags/") for ref in refs):
             return None
-        return [{"tagName": str(ref.get("ref", "")).removeprefix("refs/tags/")} for ref in refs]
+        return [{"tagName": ref["ref"].removeprefix("refs/tags/")} for ref in refs]
     return tags
 
 
@@ -86,17 +87,23 @@ def guard_rc(version: str, found: re.Match[str], rows: list[dict[str, Any]], in_
     latest, base = released(rows), ".".join(found.groups()[:3])
     nexts = allowed(latest, "")[1:]
     if base not in nexts:
-        hint = f"sm release {nexts[0]}rc{next_rc(nexts[0], rows)}" if nexts else "sm release patch"
+        hint = "sm release patch"
+        if nexts:
+            seen = tags(nexts[0]) if tags is not None else []
+            hint = f"sm release {nexts[0]}rc{next_rc(nexts[0], [*rows, *seen])}" if seen is not None else f"sm release {nexts[0]}rcN"
         raise Refuse(f"{version} is no release candidate of the next patch or minor after the latest final release "
                      f"{latest or '(none known)'} ({', '.join(nexts) or 'none known'})", hint, code=2)
     if tags is not None:
         tagged = tags(base)
         if tagged is None:
             raise Wait("the rc tags of GitHub could not be read, so the release candidate number cannot be checked", "GitHub")
+        published = {str(r.get("tagName", "")) for r in rows}
+        if f"v{version}" in {str(t["tagName"]) for t in tagged} - published:
+            return  # tagged, no GitHub release yet: the same command resumes it (publish, TestFlight, gap notes, journal)
         rows = [*rows, *tagged]
     if int(found[4]) != (want := next_rc(base, rows)):
-        raise Refuse(f"{version} is not the next release candidate of {base}: that is {base}rc{want} "
-                     f"(an rc already tagged resumes with `sm release resume {version}`)", f"sm release {base}rc{want}", code=2)
+        why = f"that is {base}rc{want}" + (" (this one is already tagged and published)" if int(found[4]) < want else "")
+        raise Refuse(f"{version} is not the next release candidate of {base}: {why}", f"sm release {base}rc{want}", code=2)
 
 
 def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str,
@@ -180,7 +187,7 @@ release_drive = native("release drive", writes=True, help=H(
     "sm release 0.9.55 --live", "sm why 0.9.55",
     "VERSION must be X.Y.Z or `patch`, and the release in flight, the latest release or the next patch or minor after it;\n"
     "or a release candidate X.Y.ZrcN of the next patch or minor after the latest final release, N one above its highest\n"
-    "rc tag (else 1): it stays a pre-release, never Latest, and never runs with --live (the Mini follows stable).\n"
+    "rc tag or GitHub release (else 1; an rc tagged but not yet published resumes by naming it again): it stays a pre-release, never Latest, and never runs with --live (the Mini follows stable).\n"
     "Anything else refuses with exit 2 before anything runs. Every option of `sm release resume` works here.\n"
     "At publish it starts the iOS stage for that version, internal TestFlight group only (NOT-CLEAN is an alarm, never an\n"
     "un-publish; it never holds acceptance or the Mini update; not for a release already NOT ACCEPTED). The command\n"

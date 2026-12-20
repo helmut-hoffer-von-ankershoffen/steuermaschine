@@ -108,7 +108,7 @@ def test_the_rc_runs_the_driver(monkeypatch):
     seen = []
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: seen.append(kw) or "ran")
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
-    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC))
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: [] if argv[0] == "api" else WITH_RC))
     assert release_drive.release_drive(version="0.9.99rc3", absorb=False) == "ran" and seen[0]["version"] == "0.9.99rc3"
 
 
@@ -134,13 +134,63 @@ def test_the_next_rc_may_start_once_the_previous_rc_is_tagged(monkeypatch):
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=tag_reader(refs, seen)))
     assert release_drive.release_drive(version="0.9.99rc4", absorb=False) == "ran" and ran == ["0.9.99rc4"]
     assert seen == [["api", "repos/o/r/git/matching-refs/tags/v0.9.99rc"]]
-    for version in ("0.9.99rc3", "0.9.99rc5"):
-        with pytest.raises(Refuse, match=r"that is 0\.9\.99rc4"):
-            release_drive.release_drive(version=version, absorb=False)
+    with pytest.raises(Refuse, match=r"that is 0\.9\.99rc4") as caught:  # too high: no rc5 tag exists, no resume hint
+        release_drive.release_drive(version="0.9.99rc5", absorb=False)
+    assert "resume" not in caught.value.message and caught.value.next_cmd == "sm release 0.9.99rc4"
     assert ran == ["0.9.99rc4"]
 
 
-@pytest.mark.parametrize("refs", [RuntimeError("gh: HTTP 502"), {"message": "Not Found"}, ["refs/tags/v0.9.99rc3"]])
+def run_rc(monkeypatch, version, refs, releases=WITH_RC):
+    ran = []
+    monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ran.append(kw["version"]) or "ran")
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
+    reader = lambda argv: refs if argv[0] == "api" else releases  # noqa: E731
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=reader))
+    with contextlib.suppress(Refuse):
+        release_drive.release_drive(version=version, absorb=False)
+    return ran
+
+
+TAGS3 = [{"ref": f"refs/tags/v0.9.99rc{n}"} for n in (1, 2, 3)]
+
+
+def test_rerunning_a_tagged_unpublished_rc_resumes_it_through_the_driver(monkeypatch):
+    """F1: rc3 is tagged, no GitHub release yet; the same command (advised after exit 75) resumes it, once."""
+    assert run_rc(monkeypatch, "0.9.99rc3", TAGS3) == ["0.9.99rc3"]
+    assert run_rc(monkeypatch, "0.9.99rc4", TAGS3) == ["0.9.99rc4"]  # the next one still starts
+
+
+def test_an_older_or_published_rc_is_refused_with_the_next_number(monkeypatch):
+    assert run_rc(monkeypatch, "0.9.99rc2", TAGS3) == []  # tagged AND published
+    with pytest.raises(Refuse, match="already tagged and published") as caught:
+        release_drive.guard("0.9.99rc2", WITH_RC, "", lambda base: [{"tagName": f"v{base}rc{n}"} for n in (1, 2, 3)])
+    assert caught.value.next_cmd == "sm release 0.9.99rc4" and "resume" not in caught.value.message
+
+
+def test_the_first_rc_counts_its_tag(monkeypatch):
+    """F2: rc1 tagged without a release: rc1 resumes, rc2 is next, rc3 is refused."""
+    refs = [{"ref": "refs/tags/v0.9.99rc1"}]
+    assert run_rc(monkeypatch, "0.9.99rc1", refs, FINAL) == ["0.9.99rc1"]
+    assert run_rc(monkeypatch, "0.9.99rc2", refs, FINAL) == ["0.9.99rc2"]
+    assert run_rc(monkeypatch, "0.9.99rc3", refs, FINAL) == []
+    tags = lambda base: [{"tagName": "v0.9.99rc1"}]  # noqa: E731
+    with pytest.raises(Refuse, match=r"that is 0\.9\.99rc2"):
+        release_drive.guard("0.9.99rc3", FINAL, "", tags)
+
+
+def test_a_tag_lower_than_the_highest_release_and_malformed_tags(monkeypatch):
+    refs = [{"ref": "refs/tags/v0.9.99rc1"}, {"ref": "refs/tags/v0.9.99rc03"}, {"ref": "refs/tags/v0.9.99rc3-old"}]
+    releases = [{"tagName": f"v0.9.99rc{n}"} for n in (3, 2, 1)] + FINAL
+    assert run_rc(monkeypatch, "0.9.99rc4", refs, releases) == ["0.9.99rc4"]
+
+
+def test_the_hint_for_a_wrong_base_counts_the_tags():
+    with pytest.raises(Refuse) as caught:
+        release_drive.guard("0.9.100rc1", FINAL, "", lambda base: [{"tagName": "v0.9.99rc1"}])
+    assert caught.value.next_cmd == "sm release 0.9.99rc2"
+
+
+@pytest.mark.parametrize("refs", [RuntimeError("gh: HTTP 502"), {"message": "Not Found"}, ["refs/tags/v0.9.99rc3"], [{"message": "x"}], [{"ref": None}], [{"ref": "heads/main"}]])
 def test_unreadable_rc_tags_wait_and_run_nothing(monkeypatch, refs):
     ran = []
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ran.append(kw))
@@ -153,7 +203,7 @@ def test_unreadable_rc_tags_wait_and_run_nothing(monkeypatch, refs):
 
 @pytest.mark.parametrize("version", ["0.9.99", "0.10.0", "0.9.97", "patch"])
 def test_a_final_never_reads_the_rc_tags(monkeypatch, version):
-    """Finals byte-for-byte: no tag read, the same release list call and the same verdict as before."""
+    """Finals byte-for-byte: no tag read and the same release list call as before."""
     seen, ran = [], []
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ran.append(kw["version"]) or "ran")
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
@@ -280,7 +330,7 @@ def test_an_accepted_rc_drive_starts_its_ios_stage(monkeypatch):
     done = release.ReleaseRun(action="resume", version="0.9.99rc3", exit=0, finished=True, accepted=True)
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: done)
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
-    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC))
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: [] if argv[0] == "api" else WITH_RC))
     monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
     assert release_drive.release_drive(version="0.9.99rc3", absorb=False).ios == ["IOS-OK"] and stages == ["0.9.99rc3"]
 
@@ -290,7 +340,7 @@ def test_the_driver_records_one_request_before_reading_the_release_list(tmp_path
 
     moments = iter([100.0, 500.0])
     journals = Journals(tmp_path)
-    w = SimpleNamespace(repo="o/r", gh_json=lambda argv: WITH_RC, now=lambda: next(moments), journals=journals)
+    w = SimpleNamespace(repo="o/r", gh_json=lambda argv: [] if argv[0] == "api" else WITH_RC, now=lambda: next(moments), journals=journals)
     monkeypatch.setattr(release_drive, "world", lambda: w)
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: "ran")
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
