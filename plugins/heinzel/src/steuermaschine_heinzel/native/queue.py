@@ -613,6 +613,7 @@ def _finish_tick(module: Any, interval: float, out: io.StringIO) -> None:
     "yields tracked backfill on a release freeze when enabled, "
     "arms or disarms auto-merge (squash, pinned head), may rerun main's KNOWN failed jobs once, opens a revert PR when main turned red "
     "on a merge with an unknown failure, writes queue state, log, notes, alarms; "
+    "may cancel the exact CI run of a confirmed closed, unmerged synthetic batch PR; "
     "with the merge tier at main starts `sm queue main-proof` detached, once per green main commit (posts hz/main-proof).",
     "sm daemon queue --loop 1 --interval 300", "sm queue why"))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)

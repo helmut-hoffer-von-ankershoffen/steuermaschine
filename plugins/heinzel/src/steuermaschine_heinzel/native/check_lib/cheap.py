@@ -54,6 +54,7 @@ FAST_SECONDS = 150  # every command of a fast check is stopped after this long: 
 HEAVY_SECONDS = 600  # the whole Vitest suite runs alone in the heavy lane: beside three fast slots it outgrew FAST_SECONDS
 VITEST_FILE = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$")
 EXACT_PYTEST_BATCH_FILES = 6  # keep focused commands small enough for their individual time cap
+INTEGRATION_PYTEST_BATCH_FILES = 3  # real subprocesses and installation fixtures can fill the fast slot on their own
 NO_SLOT = "a fast slot is free in a moment (`sm gate status` shows who holds them); run sm check again; do not bypass the run lock"
 # Runs in the worktree's own interpreter: Core's hook answers for the changed paths; this code only asks.
 PROBE = """
@@ -563,6 +564,19 @@ def verify_exact_pytest(report: Path, expected: list[str]) -> None:
         raise ValueError("the pytest report must contain passing cases for exactly the requested files")
 
 
+def pytest_batches(files: list[str], other_limit: int) -> list[list[str]]:
+    """Keep the input order within each group. Run smaller integration batches after the other selected tests."""
+    integration: list[str] = []
+    other: list[str] = []
+    for file in files:
+        (integration if Path(file).parts[:2] == ("tests", "integration") else other).append(file)
+    batches: list[list[str]] = []
+    for group, limit in ((other, other_limit), (integration, INTEGRATION_PYTEST_BATCH_FILES)):
+        count = (len(group) + limit - 1) // limit
+        batches.extend(group[i * len(group) // count:(i + 1) * len(group) // count] for i in range(count))
+    return batches
+
+
 def exact_pytest(c: Ctx, s: Step) -> Step:
     files = c.plan.extra
     automatic = set(c.plan.pytest or []) | set(changed_unit_tests(c))
@@ -573,13 +587,12 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
     selected, files = files, defer_locked(c, s, files)
     verified: list[str] = []
     with tempfile.TemporaryDirectory(prefix="sm-pytest-") as directory:
-        batches = (len(files) + EXACT_PYTEST_BATCH_FILES - 1) // EXACT_PYTEST_BATCH_FILES
-        for index in range(batches):
-            batch = files[index * len(files) // batches:(index + 1) * len(files) // batches]
-            report = Path(directory) / f"results-{index + 1}.xml"
+        batches = pytest_batches(files, EXACT_PYTEST_BATCH_FILES)
+        for index, batch in enumerate(batches, start=1):
+            report = Path(directory) / f"results-{index}.xml"
             argv = [*head.PYTEST_FILES_CMD,
                     "-o", "junit_family=xunit1", f"--junitxml={report}", "--", *batch]
-            label = f"exact pytest {index + 1} of {batches}"
+            label = f"exact pytest {index} of {len(batches)}"
             try:
                 run_steps(c, s, [(label, argv)], "fix the failing tests before taking a check receipt", own_evidence=True)
             except OverBudget:
@@ -605,6 +618,22 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
     if s.status != FAIL:
         s.detail = f"{len(c.plan.guards)} early guard command(s), {len(files)} exact Python test file(s)"
     return s
+
+
+def run_selected_tests(c: Ctx, s: Step, files: list[str]) -> None:
+    """Run named files with their own evidence, stopping the selection at the first new failed batch."""
+    explicit = set(c.plan.extra)
+    named = [file for file in files if file in explicit]
+    remaining = [file for file in files if file not in explicit]
+    failures = len(s.failures)
+    for batch in pytest_batches(named, MAX_TEST_FILES):
+        run_steps(c, s, [("named tests", [*head.PYTEST_FILES_CMD, *batch])], "fix the named test or its selection")
+        if len(s.failures) > failures:
+            return
+    for batch in pytest_batches(remaining, MAX_TEST_FILES):
+        head.run_tests(c, s, "selected", batch)
+        if len(s.failures) > failures:
+            return
 
 
 def step_tests(c: Ctx) -> Step:
@@ -671,14 +700,7 @@ def step_tests(c: Ctx) -> Step:
     if why and not files_run and not c.unrun:
         c.unrun = f"{why}, and the run lock refused every retained test file"
         s.warn(f"no receipt: {c.unrun}")
-    explicit = set(c.plan.extra)
-    named = [file for file in files_run if file in explicit]
-    remaining = [file for file in files_run if file not in explicit]
-    for start in range(0, len(named), MAX_TEST_FILES):
-        batch = named[start:start + MAX_TEST_FILES]
-        run_steps(c, s, [("named tests", [*head.PYTEST_FILES_CMD, *batch])], "fix the named test or its selection")
-    for start in range(0, len(remaining), MAX_TEST_FILES):  # a spent budget stops the run between batches (exit 75)
-        head.run_tests(c, s, "selected", remaining[start:start + MAX_TEST_FILES])
+    run_selected_tests(c, s, files_run)
     if c.plan.lanes:
         s.warn(f"e2e lanes the selector names are not run here: {', '.join(c.plan.lanes)}")
     s.data.update(tests=files, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=whole and c.full)

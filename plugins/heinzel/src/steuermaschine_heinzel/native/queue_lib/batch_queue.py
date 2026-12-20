@@ -26,7 +26,8 @@ value below 2 is off); `sm queue batch` prints what a tick would combine now and
    moved is not closed: it needs work.
 5. Settling reads the batch PR first: MERGED always finishes it. Releasing takes the row out of every arm at once
    (`needs work`, "batch closed: WHY"), switches auto-merge off, closes and reads the close back; only a confirmed close
-   frees the members (an ALERT after CLOSE_TRIES ticks). An open batch older than OPEN_SECONDS is released with an
+   frees the members (an ALERT after CLOSE_TRIES ticks). Once closed unmerged, the queue attempts to cancel its exact
+   active CI run. An open batch older than OPEN_SECONDS is released with an
    ALERT; RED_STOP red batches in a row stop batching until `sm queue batch --resume`.
    Red (checks failed): the batch closes. A first-round batch of three or more is split in two halves that batch again
    once, so the failing member is dropped in one more cycle; anything else goes alone. Main moved, behind or conflicted:
@@ -40,11 +41,13 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlencode
 
-from . import auto_arm, bead_stamp, combine_notes, edge, hzlib, main_plan
+from . import auto_arm, bead_stamp, combine_notes, core_facts, edge, hzlib, main_plan
 
 BRANCH = "batch/"
 MIN_MEMBERS, MAX_MEMBERS = 2, 5
+SYNTHETIC_BRANCH = re.compile(rf"{BRANCH}[0-9a-f]{{8}}(?:-[1-9][0-9]*){{{MIN_MEMBERS},{MAX_MEMBERS}}}")
 BISECT_FROM = 3  # a red batch of at least this many members is split in two halves once; smaller ones go alone
 SHA = re.compile(r"[0-9a-f]{40}")
 SUFFIX = re.compile(r" \(#\d+\)$")
@@ -389,7 +392,76 @@ def form_batch(q: Any, now: float) -> str:
     return pr
 
 
-def close_batch(q: Any, pr: str, branch: str, why: str) -> bool:
+def _object(row: dict[str, Any], key: str) -> dict[str, Any]:
+    value = row.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _closed_batch_pr(pull: Any, number: int, branch: str, head: str) -> bool:
+    if not isinstance(pull, dict) or type(pull.get("number")) is not int or pull["number"] != number:
+        return False
+    base, source = _object(pull, "base"), _object(pull, "head")
+    return (pull.get("state") == "closed" and pull.get("merged") is False and "merged_at" in pull and pull["merged_at"] is None
+            and (_object(base, "repo").get("full_name"), base.get("ref")) == (hzlib.CORE, "main")
+            and (_object(source, "repo").get("full_name"), source.get("ref"), source.get("sha")) == (hzlib.CORE, branch, head))
+
+
+def _active_batch_run(run: dict[str, Any], number: int, branch: str, head: str, workflow: str) -> bool:
+    if (type(run.get("id")) is not int or run["id"] <= 0 or type(run.get("run_attempt")) is not int or run["run_attempt"] <= 0
+            or (run.get("event"), run.get("head_branch"), run.get("head_sha"), run.get("path")) != ("pull_request", branch, head, workflow)
+            or (_object(run, "repository").get("full_name"), _object(run, "head_repository").get("full_name")) != (hzlib.CORE, hzlib.CORE)
+            or run.get("status") not in ("queued", "in_progress", "waiting", "requested", "pending")
+            or "conclusion" not in run or run["conclusion"] is not None):
+        return False
+    pulls = run.get("pull_requests")
+    if not isinstance(pulls, list) or len(pulls) != 1 or not isinstance(pull := pulls[0], dict):
+        return False
+    source = _object(pull, "head")
+    return (type(pull.get("number")) is int and pull["number"] == number and _object(pull, "base").get("ref") == "main"
+            and (source.get("ref"), source.get("sha")) == (branch, head))
+
+
+def _cancel_batch_run(q: Any, pr: str, branch: str, head: str) -> None:
+    """Best effort on one fully identified run of a closed, unmerged synthetic batch PR."""
+    if not (re.fullmatch(r"[1-9][0-9]*", pr) and SYNTHETIC_BRANCH.fullmatch(branch) and SHA.fullmatch(head)):
+        return
+    policy = core_facts.safe(head)
+    if policy is None:
+        q.log(f"batch #{pr}: CI cancellation skipped because Core's policy at the batch head is unreadable")
+        return
+    prefix = f"repos/{hzlib.CORE}"
+    filters = urlencode({"event": "pull_request", "branch": branch, "head_sha": head, "per_page": 100})
+    listed = hzlib.ghj("api", f"{prefix}/{policy.workflow_runs}?{filters}", default=None)
+    rows = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if (not isinstance(rows, list) or type(listed.get("total_count")) is not int or listed["total_count"] != len(rows)
+            or any(not isinstance(run, dict) for run in rows)):
+        q.log(f"batch #{pr}: CI cancellation skipped because the run list is incomplete or unreadable")
+        return
+    number = int(pr)
+    candidates = [run for run in rows if _active_batch_run(run, number, branch, head, policy.workflow)]
+    if len(candidates) != 1:
+        if candidates:
+            q.log(f"batch #{pr}: CI cancellation skipped because several active runs match")
+        return
+    candidate = candidates[0]
+    endpoint = f"{prefix}/actions/runs/{candidate['id']}"
+    run = hzlib.ghj("api", endpoint, default=None)
+    if (not isinstance(run, dict) or not _active_batch_run(run, number, branch, head, policy.workflow)
+            or (run["id"], run["run_attempt"]) != (candidate["id"], candidate["run_attempt"])):
+        q.log(f"batch #{pr}: CI cancellation skipped because the active run could not be reconfirmed")
+        return
+    pull = hzlib.ghj("api", f"{prefix}/pulls/{pr}", default=None)
+    if not _closed_batch_pr(pull, number, branch, head):
+        q.log(f"batch #{pr}: CI cancellation skipped because the closed, unmerged batch identity could not be reconfirmed")
+        return
+    code, _ = hzlib.gh("api", "-X", "POST", f"{endpoint}/cancel")
+    if code:
+        q.log(f"batch #{pr}: could not request cancellation of CI run {run['id']} (exit {code})")
+    else:
+        q.log(f"batch #{pr}: cancellation requested for CI run {run['id']}")
+
+
+def close_batch(q: Any, pr: str, branch: str, why: str, *, expected_head: str = "") -> bool:
     """Switch auto-merge off, close the batch PR, read it back: True only when GitHub reports it CLOSED (then its branch
     goes). False: it may still be open, and the caller keeps the batch open with its members held."""
     hzlib.gh("pr", "merge", pr, "-R", hzlib.CORE, "--disable-auto")
@@ -398,6 +470,11 @@ def close_batch(q: Any, pr: str, branch: str, why: str) -> bool:
     if not isinstance(back, dict) or back.get("state") != "CLOSED":
         q.log(f"batch #{pr}: the close is not confirmed (GitHub says {back.get('state') if isinstance(back, dict) else 'nothing'}); the next tick tries again")
         return False
+    if expected_head:
+        try:
+            _cancel_batch_run(q, pr, branch, expected_head)
+        except Exception:  # noqa: BLE001 - cleanup cannot hold the members of a confirmed closed batch
+            q.log(f"batch #{pr}: CI cancellation could not be checked")
     if branch:
         batch_api("-X", "DELETE", f"repos/{hzlib.CORE}/git/refs/heads/{branch}")
     q.log(f"batch #{pr} closed: {why}")
@@ -462,7 +539,8 @@ def release_batch(q: Any, batch: dict[str, Any], why: str) -> None:
     release = batch.get("batch_release") or {"why": why, "red": str(batch.get("detail") or "").startswith("checks ")}
     tries = int(release.get("tries") or 0) + 1
     q.update(batch["key"], status="needs work", detail=f"batch closed: {release['why']}", batch_release={**release, "tries": tries})
-    if not close_batch(q, batch["pr"], batch.get("batch_branch") or "", release["why"]):
+    head = batch.get("guarded_head") if batch.get("repo") == hzlib.CORE else None
+    if not close_batch(q, batch["pr"], batch.get("batch_branch") or "", release["why"], expected_head=head or ""):
         if tries >= CLOSE_TRIES:
             q.edge.raise_alarm(f"queue-batch:{batch['pr']}", "ALERT", f"batch #{batch['pr']} cannot be closed after {tries} ticks "
                                f"({release['why']}); its members stay held: close it by hand (gh pr close {batch['pr']})")

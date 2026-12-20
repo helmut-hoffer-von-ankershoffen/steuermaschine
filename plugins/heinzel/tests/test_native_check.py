@@ -1320,6 +1320,60 @@ def test_exact_pytest_batches_share_the_extended_wall_budget(core, rt, tmp_path)
     assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
 
 
+@pytest.mark.parametrize("route", ["automatic", "named", "exact"])
+@pytest.mark.parametrize("outcome", ["green", "timeout", "wall-budget"])
+def test_selected_integration_batches_keep_every_file_under_the_same_limits(core, rt, tmp_path, route, outcome):  # noqa: F811
+    unit = [f"tests/unit/unit_{n}_test.py" for n in range(8)]
+    integration = [f"tests/integration/slow_{n}_test.py" for n in range(13)]
+    files = [*integration[:5], *unit, *integration[5:]]
+    machine = checkout(core, **dict.fromkeys(files, ""))
+    runtime = rt(machine)
+    args = ["--format", "json", "check", str(core), "--extended"]
+    if route == "automatic":
+        selector = SELECTOR.replace('    return {"files":', f'    pytest = {files!r}\n    return {{"files":')
+        (core / "scripts/affected.py").write_text(selector)
+    else:
+        sel = tmp_path / "sel.json"
+        sel.write_text(json.dumps({"python": files}))
+        args += ["--sel", str(sel)]
+        if route == "exact":
+            args.append("--pytest-exact")
+    batches = []
+
+    def run_batch(argv):
+        batch = [path for path in argv if path in files]
+        if not batch:
+            return "standards passed"
+        batches.append(batch)
+        if outcome == "timeout" and batch[0] in integration:
+            runtime.providers.clock.t += 150
+            return Result(124, "", "pytest stopped at its time limit")
+        if outcome == "wall-budget":
+            runtime.providers.clock.t += 120
+        if route != "automatic":
+            return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in batch))(argv)
+        return "pytest passed"
+
+    machine.on("pytest -q -n 2 -p no:cacheprovider", run_batch)
+    done = invoke(runtime, args)
+    ran = [path for batch in batches for path in batch]
+    assert ran == [*unit, *integration][:len(ran)]
+    unit_batches = 2 if route == "exact" else 1
+    assert all(1 <= len(batch) <= 3 and set(batch) <= set(integration) for batch in batches[unit_batches:])
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    if outcome == "green":
+        found = report(done)
+        assert found.ready and receipt and ran == [*unit, *integration]
+        assert len(batches) == unit_batches + 5
+        assert step(found, "tests").data["tests"] == files
+    elif outcome == "wall-budget":
+        assert done.exit_code == 75 and "local budget of 600 s is spent" in json.loads(done.stdout)["error"]
+        assert len(batches) == 5 and not receipt
+    else:
+        assert done.exit_code == 1 and "exit 124" in report(done).failures[0].message
+        assert len(batches) == unit_batches + 1 and not receipt
+
+
 def test_a_kept_receipt_names_its_own_base_not_this_runs(core, rt):  # noqa: F811
     runtime = rt(checkout(core, WEB))
     runtime.providers.store.put_receipt(verdicts.CHECKS, HEAD, {"green": True, "head": HEAD, "base": "d" * 40})
