@@ -25,7 +25,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import typer
 from pydantic import BaseModel, Field
@@ -227,6 +227,17 @@ class TailRow(Model):
     live_at: str = Field("", description="When LIVE-OK was first seen on the Mini (UTC), else empty.")
 
 
+class RcHandoff(Model):
+    """The driver's latest local milestone after tag handoff. A tag alone does not establish publication."""
+
+    version: str
+    handed_off_at: str
+    pr: int
+    pr_opened_at: str
+    requested_at: str
+    state: Literal["tagged", "published", "accepted", "rejected"]
+
+
 class TrainStatus(Model):
     """The active trains, the release tails and the candidate receipt."""
 
@@ -234,6 +245,7 @@ class TrainStatus(Model):
     tails: list[str] = Field([], description="One line per release past its tag: its verdict and acceptance run.")
     tail_rows: list[TailRow] = Field([], description="The same tails as fields, oldest first.")
     candidate: str = Field("", description="The version of an unfinished release receipt before its handoff.")
+    rc_handoffs: list[RcHandoff] = Field([], description="Recent local RC receipts after tag handoff, newest first. Independent of stable tails.")
     candidate_requested_at: str = Field("", description="First recorded request for this RC, UTC. Empty when no verified request is available.")
     candidate_pr: int | None = Field(None, description="Release PR pinned by this candidate's receipt.")
     candidate_pr_opened_at: str = Field("", description="UTC time the release driver recorded this candidate's PR.")

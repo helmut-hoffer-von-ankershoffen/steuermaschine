@@ -630,3 +630,20 @@ def test_bad_or_estimated_rc_start_never_becomes_an_observed_clock(event):
                   {"release_pr_opened": pr | {"at": "2027-01-05T05:10:00Z"}}):
         real.receipt = lambda row=other: data | row
         assert candidate_clock(w, real, version) == ("", None, "")
+
+
+def test_rc_handoffs_remain_visible_after_the_candidate_receipt_moves(rt, gh):
+    folder = statedir.root() / "release"
+    pin = {"pr": 1390, "head": "b" * 40, "at": "2026-12-20T09:59:04Z"}
+    for index, extra in enumerate(({"finished": True, "accepted": True}, {"finished": True, "accepted": False},
+                                   {"hosted_tail": True}, {}, {"version": "0.9.99rc10"}, {"freeze_lifted_at": "bad"},
+                                   {"freeze_lifted_at": "2028-01-01T00:00:00Z"}, {"release_pr_opened": pin | {"pr": False}}), 10):
+        version = f"0.9.99rc{index}"
+        row = {"version": version, "release_pr_opened": pin, "freeze_lifted_at": "2026-12-20T10:23:15Z"} | extra
+        (folder / f"v{version}.json").write_text(json.dumps(row))
+    _, result = doc(rt, area.TrainStatus, "release")
+    assert result.candidate == "" and result.accepted == "0.9.39"
+    assert [(r.version, r.state) for r in result.rc_handoffs] == [
+        ("0.9.99rc13", "tagged"), ("0.9.99rc12", "published"), ("0.9.99rc11", "rejected"), ("0.9.99rc10", "accepted")]
+    assert result.rc_handoffs[0].requested_at == "" and result.rc_handoffs[0].pr == 1390
+    assert gh.lines() == [f"release view -R {rt.settings['repo']} --json tagName", "--version"]
