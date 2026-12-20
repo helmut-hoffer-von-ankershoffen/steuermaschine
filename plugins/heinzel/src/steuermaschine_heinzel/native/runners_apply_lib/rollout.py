@@ -245,9 +245,12 @@ class Rollout:
         if rc == 0:
             state = "the old bin is back (bin.prev), the supervisor restarts on it after its drain"
         elif rc == remote.NOT_OURS:
-            state = "no switch of this SHA is on the host (no marker), so nothing was rolled back; the host keeps what it has"
+            state = "missing matching switch marker or bin.prev, so nothing was rolled back"
         else:
-            state = f"rollback failed too ({failed}): bin.prev holds the old scripts"
+            state = f"rollback failed too ({failed})"
+        if rc:
+            state += (f"; state unknown: rerun the dry run for {plan.name}, then if the plan still matches, rerun "
+                      f"{apply_command(self.src.sha, [plan.name])}")
         self.receipt(plan, "rolled-back" if rc == 0 else "failed", error=why, rollback=state)
         raise Refuse(f"{plan.name}: {why}; {state}", f"sm self runners apply --host {plan.name}")
 

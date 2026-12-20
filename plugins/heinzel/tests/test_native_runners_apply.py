@@ -158,6 +158,8 @@ class Host:
         name = self.step(script)
         self.writes.append(script)
         self.log.append(name)
+        if self.fail.get(name) == "timeout":
+            return Result(124, "", "timed out after 60s: ssh")
         if self.fail.get(name) == "before":
             return Result(255, "", "Connection reset by peer")
         res = subprocess.run(["/bin/sh", "-c", script], env={"HOME": str(self.home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
@@ -501,7 +503,7 @@ def test_a_switch_that_never_ran_rolls_nothing_back_and_never_puts_a_stale_bin_l
     small = Host(tmp_path, "small", fail={"switch": "before"}, prev=STALE)
     out = World(tmp_path, [small]).apply()
     assert out.exit_code == 1 and "switch failed (Connection reset by peer)" in out.stderr
-    assert "no switch of this SHA is on the host (no marker), so nothing was rolled back" in out.stderr
+    assert "missing matching switch marker or bin.prev, so nothing was rolled back" in out.stderr
     assert small.bin() == OLD and small.log == ["stage", "switch", "rollback"]
 
 
@@ -578,3 +580,12 @@ def test_only_this_verb_writes_to_a_runner_host():
         if path.parent.name != "runners_apply_lib":
             for name in ("stage_script", "switch_script", "rollback_script", "finish_script"):
                 assert name not in text, path
+
+
+@pytest.mark.parametrize("rollback", ["", "timeout"])
+def test_a_switch_timeout_without_a_proven_rollback_leaves_the_host_state_unknown(tmp_path, rollback):
+    small = Host(tmp_path, "small", fail={"switch": "timeout", "rollback": rollback}, prev=STALE)
+    out = World(tmp_path, [small]).apply()
+    assert out.exit_code == 1 and "state unknown" in out.stderr and "rerun the dry run" in out.stderr
+    assert "--apply --sha " + SHA in out.stderr and "keeps what it has" not in out.stderr
+    assert small.bin() == OLD and small.log == ["stage", "switch", "rollback"]

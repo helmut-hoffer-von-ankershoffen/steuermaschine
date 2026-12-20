@@ -197,7 +197,7 @@ def test_labels_and_hosts():
 GATE_LINE = "gate memory={mem} power_gate={pg} ac={ac} idle={idle} idle_min=300 softnet={sn} drain=no slots=2 label={label} release={rel}"
 PRO_GATE = GATE_LINE.format(mem="ok", pg=0, ac="", idle="", sn="ok", label="mini-pro", rel=1)
 AIR_GATE = GATE_LINE.format(mem="ok", pg=1, ac="no", idle="40", sn="not-setuid /opt/homebrew/Cellar/softnet/0.1/bin/softnet", label="air", rel=0)
-MINI_GATE = GATE_LINE.format(mem="low", pg=0, ac="", idle="", sn="ok", label="mini", rel=1)
+MINI_GATE = GATE_LINE.format(mem="low", pg=0, ac="", idle="", sn="ok", label="mini", rel=1) + " pressure=2 swap_mb=59392 swap_limit_mb=4096"
 HOSTS_TOML = """
 [[host]]
 name = "mini"
@@ -245,7 +245,7 @@ def test_without_host_every_runner_host_of_hosts_toml_is_read_this_mac_locally(t
     assert sorted(c[-2] for c in fake.calls if c[0] == "ssh") == ["air-alias", "pro-alias"]
     mini, pro, air = data["hosts"]
     assert (mini["availability"], mini["reasons"], mini["label"], mini["roles"]) == (
-        "gated", ["memory: not enough available for another VM"], "mini", ["sm", "runner-ci", "runner-release"])
+        "gated", ["memory: pressure level 2, swap used 59392 MB (limit 4096 MB)"], "mini", ["sm", "runner-ci", "runner-release"])
     assert (pro["availability"], pro["busy_slots"], pro["slots"], pro["runners_online"], pro["release_host"]) == ("busy", 1, 2, 1, True)
     assert (air["availability"], air["release_host"]) == ("gated", False)
     assert air["reasons"] == ["AC: on battery", "idle: in use (idle 0 of 5 min)"]
@@ -254,6 +254,7 @@ def test_without_host_every_runner_host_of_hosts_toml_is_read_this_mac_locally(t
                            "softnet": "not-setuid", "drain": False}
     short, _ = run(tmp_path, "status", "--runners", fake=fake, queue_records_dir=str(records))
     assert [line.split()[0] for line in short.stdout.splitlines()[:3]] == ["mini", "pro", "air"]
+    assert "memory: pressure level 2, swap used 59392 MB (limit 4096 MB)" in short.stdout
     assert "air   CI only      2 slots  waiting: AC: on battery · idle: in use (idle 0 of 5 min) · softnet not-setuid: new VMs fall back to NAT" in short.stdout, short.stdout
     assert "waiting: AC: on battery" in short.stdout and "softnet not-setuid" in short.stdout
     text, _ = run(tmp_path, "status", "--runners", "--jobs", fake=fake, queue_records_dir=str(records))
