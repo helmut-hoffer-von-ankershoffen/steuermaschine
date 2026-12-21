@@ -62,6 +62,21 @@ def _no_local_notification(monkeypatch):
     monkeypatch.setattr(stall, "OSASCRIPT", "")
 
 
+@pytest.fixture(autouse=True)
+def pr_without_a_hold(request, monkeypatch):
+    """The merge calls ask GitHub whether `sm ship --hold` holds the PR; every test that is not about it sees one without
+    the label. Tests of the hold request `real_hold`."""
+    from steuermaschine_heinzel.native.queue_lib import direct
+
+    if "real_hold" not in request.fixturenames:
+        monkeypatch.setattr(direct, "read", lambda repo, number: {"labels": [], "headRefName": "fix/x", "headRefOid": "a" * 40})
+
+
+@pytest.fixture
+def real_hold():
+    """Opt out of the not-held default: the test scripts the PR's labels itself."""
+
+
 @pytest.fixture
 def real_main_plan():
     """Opt out of the rule-holds default: the test drives main_plan itself."""

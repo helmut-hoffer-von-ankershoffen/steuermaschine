@@ -2657,6 +2657,7 @@ def add(args) -> int:
         print("refused: reviewed progress requires a known completed main observation", file=sys.stderr)
         return 1
     refused, queued = 0, []
+    held_keys: set[str] = set()
     for words in args.pr:
         repo, number, key = hzlib.split_key(words)
         if (state := pr_open_state(repo, number)) and state != "OPEN":  # a bare number names a Core PR: an old one is never queued again
@@ -2664,11 +2665,12 @@ def add(args) -> int:
             print(f"refused {key}: the PR is {state.lower()}, nothing queued" + (f"; did you mean {' or '.join(others)}?" if others else ""), file=sys.stderr)
             refused += 1
             continue
-        store = direct.running_store()
-        if store is not None and not checked_head and (why := direct.held(store, repo, number)):
-            print(f"refused {key}: {why}", file=sys.stderr)
-            refused += 1
-            continue
+        if held := direct.refusal(direct.running_store(), repo, number):
+            if not checked_head or held.startswith(direct.UNREADABLE):
+                print(f"refused {key}: {held}", file=sys.stderr)
+                refused += 1
+                continue
+            held_keys.add(key)
         # the guard's verdict is bound to this head (the merge refuses any other); a just pushed head may need a moment to show
         guarded_head, operator_base, found, shown = settled_guard(repo, number, checked_head, authorization)
         if authorization and (not operator_base or guard_base(repo, number) != operator_base or found is None):
@@ -2777,9 +2779,16 @@ def add(args) -> int:
             keys = {i["key"] for i in queued}
             data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
             save(data)
-        for item in queued:  # only what is queued at its pinned head is released
-            if (store := direct.running_store()) is not None and direct.unhold(store, item["repo"], item["pr"]):
-                print(f"released {item['key']} at {item['guarded_head'][:12]}: it was held by sm ship --hold")
+        for item in queued:  # after the entry: one that is not released is refused at the merge
+            if item["key"] not in held_keys:
+                continue
+            try:
+                store, clock = direct.running()
+                direct.release(store, clock, item["repo"], item["pr"], item["guarded_head"])
+                print(f"released {item['key']} at {item['guarded_head'][:12]}, no other head: it was held by sm ship --hold")
+            except direct.HoldFailed as error:
+                print(f"refused {item['key']}: {error}", file=sys.stderr)
+                refused += 1
     return 1 if refused else 0
 
 

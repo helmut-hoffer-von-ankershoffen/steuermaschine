@@ -156,6 +156,23 @@ def unholdable(repo: str) -> str:
     return ""
 
 
+def hold_now(store: Store, clock: Any, repo: str, head: str, number: int | None, branch: str) -> None:
+    """Record the hold; on an open PR also the label and auto-merge off. Any part that fails stops the command."""
+    try:
+        direct.hold(store, clock, repo, head, number=number, branch=branch)
+    except direct.HoldFailed as error:
+        raise Stop(1, str(error)) from None
+    if number is None:
+        return
+    if not direct.mark(repo, number):
+        raise Stop(1, f"PR #{number} is held on this Mac, but the label {direct.LABEL} could not be put on it: run this command again")
+    view = hzlib.ghj("pr", "view", str(number), "-R", repo, "--json", "state,autoMergeRequest", default=None)
+    if not isinstance(view, dict) or view.get("state") != "OPEN":
+        raise Stop(1, f"PR #{number} is not open or cannot be read: it may have merged before the hold (sm why {number})")
+    if view.get("autoMergeRequest") and not auto_arm.disarm(repo, str(number)):
+        raise Stop(1, f"PR #{number} is held here, but its auto-merge on GitHub could not be switched off: gh pr merge {number} -R {repo} --disable-auto")
+
+
 def in_queue(repo: str, number: int) -> bool:
     from .. import queue as area
 
@@ -176,7 +193,7 @@ def guard_only(key: str, lines: list[str], say: Callable[[str], None], record: C
 
 
 def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reason: str | None, *, commands, forge, live: bool, store: Store,
-            max_wait: int = 1800, critical: bool = False, queue: bool = True, authorize: str | None = None, hold: bool = False) -> Done:
+            max_wait: int = 1800, critical: bool = False, queue: bool = True, authorize: str | None = None, hold: bool = False, clock: Any = None) -> Done:
     """Run the route. `commands` is the core's process runner, `forge` the GitHub provider (`create_pr`, `.gh`).
 
     No text the user gave (title, body, branch name, commit subjects) and no text of an adopted PR is printed before
@@ -305,6 +322,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 say("  the ship step: guard, then queue" + (f" as reviewed, pinned to {head[:8]}" if reason else "")
                     + (f" with the operator's guard authorization, pinned to {head[:8]}" if authorize else ""))
                 return Done(0, "".join(f"{line}\n" for line in lines))
+            if hold:  # before the push and its wait for the run lock: a green PR merges meanwhile
+                hold_now(store, clock, repo, head, planned.pr.number if planned.pr else None, branch)
             how = "; release: a full run, exclusive, on an idle machine" if release else "; critical path: ahead of the other pushes" if critical else ""
             if planned.pr is not None and not pending:
                 pending = {"number": planned.pr.number, "url": planned.pr.url, "before": remote_sha}
@@ -330,8 +349,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             if made.pr is None or made.pr.number <= 0:
                 raise Stop(1, f"the branch is pushed but the PR was not opened: {made.state}")
             number = made.pr.number
-            if hold:  # before any later step may stop: an open PR that should be held is never left to the merge loop
-                direct.hold(store, repo, number, head)
+            if hold and planned.pr is None:  # the branch was held until now; the open PR carries the label
+                hold_now(store, clock, repo, head, number, branch)
             if not pending:
                 pending = {"number": number, "url": made.pr.url, "before": remote_sha, "pushed": True}
                 pr_owned.save_pending(store, repo, branch, head, pending)
@@ -358,10 +377,10 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             if not got or len(got) > TITLE_MAX:
                 raise Stop(1, f"PR #{number} opened but title read back as {len(got)} chars (limit {TITLE_MAX}); fix the title, then: sm head ship {number}")
             if not repos.queued(repo):  # no merge queue here: the PR merges when CI and the Gate review are green
-                if hold and view.get("autoMergeRequest") and not auto_arm.disarm(repo, str(number)):
-                    raise Stop(1, f"PR #{number} is held here, but its auto-merge on GitHub could not be switched off: gh pr merge {number} -R {repo} --disable-auto")
-                if direct.held(store, repo, number):
-                    say(f"PR #{number} is held{'' if hold else ' since an earlier sm ship --hold'}: nothing merges it until {direct.release_command(repo, number, head)}")
+                if why := direct.refusal(store, repo, number):
+                    if why.startswith(direct.UNREADABLE):
+                        raise Stop(1, why)
+                    say(f"PR #{number} is held{'' if hold else ' since an earlier sm ship --hold'}: nothing of sm merges it until {direct.release_command(repo, number, head)}")
                 elif queue:
                     direct.remember(store, repo, number, head)
                     say(f"{repo} has no merge queue: the queue loop squashes PR #{number} when its required checks are green (by hand: sm queue auto --live)")

@@ -23,7 +23,7 @@ from steuermaschine_heinzel.native import pr_owned
 from steuermaschine_heinzel.native import preflight as preflight_area
 from steuermaschine_heinzel.native import queue as queue_area
 from steuermaschine_heinzel.native import ship as area
-from steuermaschine_heinzel.native.queue_lib import hzlib
+from steuermaschine_heinzel.native.queue_lib import direct, hzlib
 from steuermaschine_heinzel.native.ship_lib import deps, push_failure, push_gate
 from steuermaschine_heinzel.pipelines import head_admit
 from steuermaschine_heinzel.plugin import plugin
@@ -933,29 +933,58 @@ def sm_pr(gh, worktree, monkeypatch):
     gh.on("remote get-url origin", f"git@github.com:{sm}.git\n")
     opened = {**OPENED, "headRepository": {"name": "steuermaschine"}}
 
-    def script(adopted=False, **view):
+    asked = f"api --method POST repos/{sm}/issues/801/labels -f labels[]={direct.LABEL}"
+    gh.on(asked, [{"name": direct.LABEL}])
+    monkeypatch.setattr(direct, "read", lambda repo, number: {"labels": [{"name": direct.LABEL}] if asked in gh.lines() else [], "headRefName": "fix/x", "headRefOid": HEAD})
+
+    def script(adopted=False, push="pushed\n", **view):
         gh.on("pr list -R " + sm + " --head fix/x", *([[opened]] if adopted else [[], [], [opened]]))
-        gh.on("gate run --max-wait", "pushed\n").on("pr create", "https://example.invalid/pull/801\n").on("pr view 801 -R " + sm + " --json number", {**opened, **view})
+        gh.on("gate run --max-wait", push).on("pr create", "https://example.invalid/pull/801\n")
+        gh.on("pr view 801 -R " + sm + " --json", {**opened, **view})
         return ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"]
     return script
 
 
-def test_ship_hold_opens_the_pr_and_only_a_pinned_queue_add_releases_it(rt, gh, sm_pr):
+def held_records(rt):
+    return rt.providers.store.load("direct-merge", "held") or {}
+
+
+def test_ship_hold_opens_the_pr_and_only_a_pinned_queue_add_releases_that_head(rt, gh, sm_pr, real_hold):
     """steuermaschine #281 (21 Dec 2026) merged green before the findings of its review were fixed."""
-    store = rt.providers.store
     out = invoke(rt, [*sm_pr(), "--hold"])
-    assert out.exit_code == 0 and f"PR #801 is held: nothing merges it until sm queue add sm 801 --expected-head {HEAD}" in out.stdout, out
-    assert not store.load("direct-merge", "pending") and store.load("direct-merge", "held") == {f"{hzlib.SM}#801": HEAD}
+    assert out.exit_code == 0 and f"PR #801 is held: nothing of sm merges it until sm queue add sm 801 --expected-head {HEAD}" in out.stdout, out
+    assert not rt.providers.store.load("direct-merge", "pending") and held_records(rt) == {f"{hzlib.SM}#801": {"head": HEAD, "released": ""}}
     unpinned = invoke(rt, ["queue", "add", "sm", "801"])
     assert unpinned.exit_code == 1 and "held by sm ship --hold; release it: sm queue add sm 801 --expected-head SHA" in unpinned.stderr and keys(rt) == []
     moved = invoke(rt, ["queue", "add", "sm", "801", "--expected-head", "f" * 40])
-    assert moved.exit_code == 1 and store.load("direct-merge", "held"), moved  # a refused release releases nothing
+    assert moved.exit_code == 1 and held_records(rt)[f"{hzlib.SM}#801"]["released"] == "", moved  # a refused release releases nothing
     done = invoke(rt, ["queue", "add", "sm", "801", "--expected-head", HEAD])
-    assert done.exit_code == 0 and "released steuermaschine #801" in done.stdout.replace("sm #801", "steuermaschine #801"), done
-    assert len(keys(rt)) == 1 and store.load("direct-merge", "held") == {}
+    assert done.exit_code == 0 and f"at {HEAD[:12]}, no other head" in done.stdout and len(keys(rt)) == 1, done
+    assert held_records(rt)[f"{hzlib.SM}#801"]["released"] == HEAD
 
 
-def test_shipping_a_held_pr_again_keeps_it_held(rt, gh, sm_pr):
+@pytest.mark.parametrize("push", [Result(75, "", "busy"), Result(1, "", "rejected")])
+@pytest.mark.parametrize("adopted", [True, False])
+def test_the_hold_is_written_before_the_push_and_survives_its_failure(rt, gh, sm_pr, real_hold, push, adopted):
+    """Review B1.1: a push that gave up on the run lock left the open PR unheld, and it merged green."""
+    out = invoke(rt, [*sm_pr(adopted=adopted, push=push), "--hold"])
+    assert out.exit_code != 0, out
+    assert set(held_records(rt)) == ({f"{hzlib.SM}#801"} if adopted else {f"{hzlib.SM}:fix/x"})
+    assert "sm ship --hold" in direct.refusal(rt.providers.store, hzlib.SM, 801)
+    if adopted:
+        order = [" ".join(c) for c in gh.calls]
+        assert next(i for i, c in enumerate(order) if "issues/801/labels" in c) < next(i for i, c in enumerate(order) if "gate run" in c)
+
+
+def test_a_label_that_cannot_be_put_on_the_pr_stops_before_the_push(rt, gh, sm_pr, real_hold):
+    argv = [*sm_pr(adopted=True), "--hold"]
+    gh.on(f"api --method POST repos/{hzlib.SM}/issues/801/labels -f labels[]={direct.LABEL}", Result(1, "", "HTTP 403"))
+    out = invoke(rt, argv)
+    assert out.exit_code == 1 and "could not be put on it" in out.stderr and held_records(rt)
+    assert not any("gate run" in " ".join(c) for c in gh.calls)
+
+
+def test_shipping_a_held_pr_again_keeps_it_held(rt, gh, sm_pr, real_hold):
     invoke(rt, [*sm_pr(), "--hold"])
     gh.on("ls-remote --heads origin refs/heads/fix/x", f"{HEAD}\trefs/heads/fix/x\n")
     again = invoke(rt, sm_pr(adopted=True))
@@ -963,13 +992,16 @@ def test_shipping_a_held_pr_again_keeps_it_held(rt, gh, sm_pr):
     assert not rt.providers.store.load("direct-merge", "pending")
 
 
-def test_hold_switches_an_armed_auto_merge_off_or_says_so(rt, gh, sm_pr):
+def test_hold_switches_an_armed_auto_merge_off_before_the_push_or_says_so(rt, gh, sm_pr, real_hold):
     armed = {"autoMergeRequest": {"enabledAt": "x"}}
     gh.on("--disable-auto", Result(1, "", "no"), "")
     failed = invoke(rt, [*sm_pr(adopted=True, **armed), "--hold"])
-    assert failed.exit_code == 1 and "could not be switched off" in failed.stderr and rt.providers.store.load("direct-merge", "held")
-    gh.on("ls-remote --heads origin refs/heads/fix/x", f"{HEAD}\trefs/heads/fix/x\n")
+    assert failed.exit_code == 1 and "could not be switched off" in failed.stderr and held_records(rt)
+    assert not any("gate run" in " ".join(c) for c in gh.calls)
     assert invoke(rt, [*sm_pr(adopted=True, **armed), "--hold"]).exit_code == 0
+    gh.on("ls-remote --heads origin refs/heads/fix/x", f"{HEAD}\trefs/heads/fix/x\n")
+    gone = invoke(rt, [*sm_pr(adopted=True, state="MERGED"), "--hold"])
+    assert gone.exit_code == 1 and "may have merged before the hold" in gone.stderr
 
 
 def test_hold_refuses_a_queued_pr_and_a_repository_with_a_queue_before_anything_is_pushed(rt, gh, sm_pr, worktree, monkeypatch):

@@ -24,7 +24,7 @@ DIFF = "diff --git a/x b/x\n+timeout: 99\n"
 
 
 def view(comments=(), trailer="Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>", state="OPEN"):
-    return {"headRefOid": HEAD, "baseRefOid": BASE, "state": state, "files": [{"path": ".github/workflows/ci.yml"}], "comments": list(comments),
+    return {"headRefOid": HEAD, "headRefName": "fix/x", "labels": [], "baseRefOid": BASE, "state": state, "files": [{"path": ".github/workflows/ci.yml"}], "comments": list(comments),
             "commits": [{"messageHeadline": "ci: x", "messageBody": trailer}]}
 
 

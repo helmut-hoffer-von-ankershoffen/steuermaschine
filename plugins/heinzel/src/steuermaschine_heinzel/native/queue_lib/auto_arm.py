@@ -47,6 +47,7 @@ the PR merges or closes, or its checks run again or turn red.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -54,9 +55,10 @@ from collections.abc import Callable
 from typing import Any
 
 from steuermaschine.engine import Refuse
+from steuermaschine.protocols import Busy
 
 from ..release_lib import exact_queue
-from . import branch_update, held_main, hzlib, main_plan, main_red
+from . import branch_update, direct, held_main, hzlib, main_plan, main_red
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -122,6 +124,8 @@ def fixes_main(q: Any, item: dict[str, Any]) -> bool:
 def hold_reason(q: Any, item: dict[str, Any]) -> str:
     """`freeze_without_candidate`, except the pre-candidate fix lane (module doc): a Core PR that fixes a red main is
     not held by a release hold whose candidate has not started."""
+    if why := direct.refusal(direct.running_store(), item["repo"], item["pr"]):
+        return why  # sm ship --hold: an entry armed before the hold is disarmed, no override lifts it
     why = freeze_without_candidate(item["repo"])
     if why and freeze_overridden(item):
         return ""
@@ -261,7 +265,14 @@ def refused(row: dict[str, Any]) -> bool:
 
 def arm(repo: str, number: str, head: str) -> tuple[bool, str]:
     """Switch GitHub auto-merge on for exactly HEAD (squash). (done, gh's error line)."""
-    code, out = hzlib.gh("pr", "merge", number, "-R", repo, "--squash", "--auto", "--match-head-commit", head)
+    store = direct.running_store()
+    try:
+        with store.lock(direct.MERGE_LOCK) if store is not None and direct.governs(repo) else contextlib.nullcontext():
+            if why := direct.refusal(store, repo, number):  # directly before the call: with green checks it merges at once
+                return False, why
+            code, out = hzlib.gh("pr", "merge", number, "-R", repo, "--squash", "--auto", "--match-head-commit", head)
+    except Busy:
+        return False, "a hold or another merge is being written; the next tick looks again"
     return code == 0, "" if code == 0 else (out.strip().splitlines() or [f"gh exit {code}"])[-1][:160]
 
 

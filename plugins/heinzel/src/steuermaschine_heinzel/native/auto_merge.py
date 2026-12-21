@@ -296,16 +296,16 @@ def handle(rt: Any, w: Any, module: Any, owner: str, pr: prtable.PrRow, mode: tu
     key = module.hzlib.split_key(words)[2] if words else ""
     if key and key in queued:
         return row("idle", "already queued")
-    if why := direct.held(rt.providers.store, full, pr.number):
-        return row("waiting", why)
     if held := hold_reason(w, full, pr.number):
         return row("skipped", held)
-    data, why = w.gh.try_json(["pr", "view", str(pr.number), "-R", full, "--json", "headRefOid,baseRefOid,baseRefName,files,comments,commits"], timeout=30)
+    data, why = w.gh.try_json(["pr", "view", str(pr.number), "-R", full, "--json", "headRefOid,headRefName,baseRefOid,baseRefName,files,comments,commits,labels"], timeout=30)
     head, base = (str(data.get("headRefOid") or ""), str(data.get("baseRefOid") or "")) if isinstance(data, dict) else ("", "")
     if why or not (re.fullmatch(r"[0-9a-f]{40}", head) and re.fullmatch(r"[0-9a-f]{40}", base)):
         return row("skipped", f"head unreadable: {why or 'no exact commits'}")
     if head != pr.head:  # CI, Sonar and threads were read for another commit: the next pass reads them again
         return row("idle", f"the head moved from {pr.head[:12]} to {head[:12]} since the checks were read")
+    if why := direct.refusal_of(rt.providers.store, full, pr.number, data):
+        return row("waiting", why)
     needs_reviewer = hzlib.requires_independent_review(full)
     reasons = auto_review.needs_review(full, pr.number, base, head, list(data.get("files") or []), errors_only=not needs_reviewer)
     if not needs_reviewer and reasons:
@@ -346,5 +346,15 @@ def handle(rt: Any, w: Any, module: Any, owner: str, pr: prtable.PrRow, mode: tu
         return row("waiting", held)
     if not live:
         return row("would-merge")
-    merged = rt.providers.commands.run(["gh", "pr", "merge", str(pr.number), "-R", full, "--squash", "--match-head-commit", head], timeout=120)
+    try:
+        with rt.providers.store.lock(direct.MERGE_LOCK):  # setting a hold takes it too: none is set between this question and the merge
+            if why := direct.refusal(rt.providers.store, full, pr.number):
+                return row("waiting", why)
+            merged = merge_now(rt, full, pr.number, head)
+    except Busy:
+        return row("waiting", "a hold or another merge is being written; the next pass looks again")
     return row("merged" if merged.rc == 0 else "skipped", "" if merged.rc == 0 else merged.err.strip()[:120])
+
+
+def merge_now(rt: Any, full: str, number: int, head: str) -> Any:
+    return rt.providers.commands.run(["gh", "pr", "merge", str(number), "-R", full, "--squash", "--match-head-commit", head], timeout=120)

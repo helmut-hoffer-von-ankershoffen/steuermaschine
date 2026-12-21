@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import edge  # moved: siblings are imported relatively, no sys.path entry
 from ... import environment  # moved: the process context is a typed model
-from . import hzlib, main_plan  # noqa: E402
+from . import direct, hzlib, main_plan  # noqa: E402
 from steuermaschine.config import child_environment
 from ... import state as statedir  # the plugin's state paths
 
@@ -280,6 +280,9 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
                 except Exception as error:  # noqa: BLE001 - missing proof must not merge
                     return False, f"full PR evidence unavailable: {error}"
             if repo == CORE and (why := main_plan.moved(pr)):
+                print(f"#{pr} NOT merged, {why}", flush=True)
+                return False, why
+            if why := direct.refusal(direct.running_store(), repo, pr):
                 print(f"#{pr} NOT merged, {why}", flush=True)
                 return False, why
             if obligation or immediate_merge:

@@ -12,7 +12,7 @@ from steuermaschine.github.testing import FakeGh
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import auto_merge as area
 from steuermaschine_heinzel.native import auto_review, queue
-from steuermaschine_heinzel.native.queue_lib import auto_arm, hzlib
+from steuermaschine_heinzel.native.queue_lib import auto_arm, direct, hzlib
 from steuermaschine_heinzel.native.status_lib import prtable
 
 OWNER = REPO.split("/")[0]
@@ -98,16 +98,35 @@ def test_a_ready_pr_in_a_repo_without_a_queue_is_listed_then_merged_on_live(worl
     assert "steuermaschine #9: merged" in out.stdout and merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD}"]
 
 
-def test_a_pr_held_by_sm_ship_is_never_merged_by_the_pass_also_after_a_new_push(world_of_prs):
-    from steuermaschine_heinzel.native.queue_lib import direct
-
+def test_a_held_pr_is_never_merged_by_the_pass(world_of_prs):
+    """The label alone holds it: the state file is empty here, as on another Mac."""
     gh = FakeGh().on("pr merge", "")
     rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
-    direct.hold(rt.providers.store, f"{OWNER}/steuermaschine", 9, "0" * 40)  # held at an earlier head
+    gh.on("pr view", {**view(), "baseRefName": "main", "files": [], "labels": [{"name": direct.LABEL}]})
     out = invoke(rt, ["queue", "auto", "--live"])
     assert "steuermaschine #9: waiting (held by sm ship --hold; release it: sm queue add sm 9 --expected-head SHA)" in out.stdout and not merged_cmds(gh)
-    direct.unhold(rt.providers.store, f"{OWNER}/steuermaschine", 9)
-    assert "steuermaschine #9: merged" in invoke(rt, ["queue", "auto", "--live"]).stdout
+
+
+def test_a_hold_set_while_the_pass_runs_stops_its_merge(world_of_prs, monkeypatch):
+    """Review B1.2: the pass checked the hold once, then read GitHub for a while, then merged."""
+    gh = FakeGh().on("pr merge", "")
+    rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
+    gap = area.required_gap
+
+    def hold_meanwhile(*args):
+        direct.hold(rt.providers.store, rt.providers.clock, f"{OWNER}/steuermaschine", HEAD, number=9)
+        return gap(*args)
+    monkeypatch.setattr(area, "required_gap", hold_meanwhile)
+    out = invoke(rt, ["queue", "auto", "--live"])
+    assert "waiting (held by sm ship --hold" in out.stdout and not merged_cmds(gh)
+
+
+def test_a_hold_being_written_makes_the_pass_wait(world_of_prs):
+    gh = FakeGh().on("pr merge", "")
+    rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
+    with rt.providers.store.lock(direct.MERGE_LOCK):
+        assert "waiting (a hold or another merge is being written" in invoke(rt, ["queue", "auto", "--live"]).stdout
+    assert not merged_cmds(gh)
 
 
 def test_live_selection_can_act_only_on_the_named_repository_and_pr(world_of_prs):
