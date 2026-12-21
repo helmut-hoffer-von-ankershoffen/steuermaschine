@@ -754,9 +754,9 @@ def test_the_runner_calls_the_tag_hook_once_the_tag_exists_on_both_paths(tmp_pat
         module = area.runner()
     source = inspect.getsource(module)
     # release_core: after the tag step of both the plain and the exact-queue branch, before the freeze lifts and the publish.
-    assert source.count('        step("tag", lambda: has_tag(CORE, tag), None, timeout)\n    at_tagged(version)\n    lift_freeze_at_tag(') == 1
+    assert source.count('        step("tag", lambda: has_tag(CORE, tag), None, timeout, tag_watch(tag))\n    at_tagged(version)\n    lift_freeze_at_tag(') == 1
     exact = source[source.index("def exact_queue_release("):]
-    assert 'step("tag", hosted_tag_ready, None, timeout)' in exact[:exact.index("\ndef ", 1)]  # the exact queue's tag step
+    assert 'step("tag", hosted_tag_ready, None, timeout, tag_watch(tag, candidate.pr))' in exact[:exact.index("\ndef ", 1)]  # the exact queue's tag step
     assert source.index("        exact_queue_release(version, tag, timeout)\n") < source.index("    at_tagged(version)\n    lift_freeze_at_tag(")
     # release_core_on_main: after its tag step, before the handoff and the publish.
     assert source.count('lambda: tag_check(version))\n    at_tagged(version)\n    hand_off_tail()\n    step("release published"') == 1

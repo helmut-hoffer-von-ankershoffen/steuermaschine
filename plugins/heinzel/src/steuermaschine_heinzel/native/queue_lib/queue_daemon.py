@@ -1939,6 +1939,14 @@ def record_rc_timer(now: float) -> None:
         timer.slot(runtime(), now, load().get("main_failure") or {}, core_facts.at_main().workflow_file, log, hzlib.note)
     except Exception as error:  # noqa: BLE001 - the timer must never stop merges
         log(f"rc timer failed: {error!r}")
+    try:  # a changed rc_timer setting the running daemon does not see: ALERT rc-timer-mode-mismatch until it restarts
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        importlib.import_module("steuermaschine_heinzel.native.rc_timer").check_mode(runtime())
+    except Exception as error:  # noqa: BLE001 - the check must never stop merges
+        log(f"rc timer mode check failed: {error!r}")
 
 
 def rebind_reviewed(now: float) -> None:
@@ -1951,6 +1959,18 @@ def rebind_reviewed(now: float) -> None:
         importlib.import_module("steuermaschine_heinzel.native.queue_lib.rebind").tick(SimpleNamespace(**globals()), now)
     except Exception as error:  # noqa: BLE001 - a re-bind is a shortcut; the held row stays as it was
         log(f"reviewed-head re-bind failed: {error!r}")
+
+
+def record_release_workflows() -> None:
+    """Core's release workflows on main (`release_watch.py`): one conditional list read per tick, the ALERT
+    release-workflow:FILE when the newest run of one ended failure or startup_failure; a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: an import statement would put the watch code into the review digest of every queue writer
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.release_watch").tick(log)
+    except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
+        log(f"release workflow watch failed: {error!r}")
 
 
 def record_stall_wake(now: float) -> None:
@@ -2073,6 +2093,7 @@ def tick(now: float | None = None) -> None:
     merge_direct()
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
+    record_release_workflows()  # one conditional read: a broken Release tag, Publish, tail, chain, candidate or edge run
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 

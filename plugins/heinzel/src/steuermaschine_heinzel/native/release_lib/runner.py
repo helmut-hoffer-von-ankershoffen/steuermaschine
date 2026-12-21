@@ -896,6 +896,22 @@ def step(name: str, done, act, timeout: float, check=None) -> None:
     hzlib.say(f"ok   {name}")
 
 
+def tag_watch(tag: str, pr: int | None = None) -> Callable[[], None]:
+    """The check of the `tag` step after the release PR merged: its Release tag run must start within 3 min, and one
+    that ended without success stops the drive at once (release_lib/tag_deadline.py)."""
+    from . import tag_deadline
+
+    watch = tag_deadline.Watch(CORE, pr if pr is not None else lambda: (release_pr(tag) or {}).get("number"))
+
+    def check() -> None:
+        try:
+            watch()
+        except tag_deadline.TagRunFailed as error:
+            raise Stop(f"{tag}: {error}") from None
+
+    return check
+
+
 SIGNING_TOLD: set[str] = set()
 
 
@@ -3783,7 +3799,7 @@ def release_core(
         # The candidate runs no macOS E2E; Core's publish admission needs main's green lanes on its base (base_lanes).
         step("base lanes green", lambda: has_tag(CORE, tag) or base_lanes_green(tag), None, timeout)
         step("release PR merged", lambda: has_tag(CORE, tag) or bool((p := release_pr(tag)) and p["state"] == "MERGED"), lambda: merge_release_pr(tag, composite_run) if composite_run else merge_release_pr(tag), timeout)
-        step("tag", lambda: has_tag(CORE, tag), None, timeout)
+        step("tag", lambda: has_tag(CORE, tag), None, timeout, tag_watch(tag))
     at_tagged(version)
     lift_freeze_at_tag(owned_hold, freeze)  # at_tagged: both branches have the tag (the exact queue proved it is the reviewed merge)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
@@ -3863,7 +3879,7 @@ def exact_queue_release(version: str, tag: str, timeout: float) -> None:
                 raise Stop(f"{tag} exists but does not point at the reviewed merge {merged}; preserve it for review")
             return True
 
-        step("tag", hosted_tag_ready, None, timeout)
+        step("tag", hosted_tag_ready, None, timeout, tag_watch(tag, candidate.pr))
     except (exact_queue.ExactReleaseError, release_candidate_policy.release_candidate.CandidateError, Refuse) as error:
         raise Stop(str(error)) from error
 
