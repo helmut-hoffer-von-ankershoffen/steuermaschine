@@ -83,7 +83,7 @@ def test_a_policy_with_focused_jobs_parses_and_names_them():
 def test_focused_jobs_without_cores_base_lists_and_scope_are_unavailable(dropped):
     """S1: a policy naming the focused set but not the base jobs or scope (Core main before them) keeps the full set."""
     data = manifest()
-    for key in core_policy.FOCUSED_RULE if not dropped else dropped:
+    for key in dropped or core_policy.FOCUSED_RULE:
         data.pop(key)
     policy = core_policy.parse(kit.encode(data), H)
     assert policy.focused_jobs("pull_request") == {} and policy.focused_jobs("workflow_dispatch") == {}
@@ -440,7 +440,12 @@ def one(path, after):
     ("pyproject.toml", PYPROJECT.format(v=RC) + "[tool.pytest]\naddopts = '-x'\n"),
     ("pyproject.toml", PYPROJECT.format(v=RC).replace('"x>=1"', f'"x>={RC}"')),
     ("uv.lock", LOCK.replace('name = "x"\nversion = "{v}"', 'name = "x"\nversion = "9.8"').format(v=RC)),
-    ("uv.lock", LOCK.replace('name = "x"\nversion = "{v}"', 'name = "x"\nversion = "9.9"').replace('name = "heinzel"\nversion = "{v}"', 'name = "heinzel"\nversion = "{v}"\nsource = "evil"').format(v=RC)),
+    (
+        "uv.lock",
+        LOCK.replace('name = "x"\nversion = "{v}"', 'name = "x"\nversion = "9.9"')
+        .replace('name = "heinzel"\nversion = "{v}"', 'name = "heinzel"\nversion = "{v}"\nsource = "evil"')
+        .format(v=RC),
+    ),
     ("scripts/acceptance/run_acceptance.py", BUMP["scripts/acceptance/run_acceptance.py"][1] + "import os\n"),
     ("scripts/acceptance/run_acceptance.py", ACC.replace(ACC_LAST, ACC_LAST + f'    "{RC}": ("ui", "headless"),\n')),
 ])
@@ -505,5 +510,5 @@ def test_merged_candidate_refuses_a_base_whose_push_run_skipped_the_workload(mon
     key = "actions/runs/70/attempts/1/jobs?per_page=100&page=1"
     for job in data[key]["jobs"]:
         job["conclusion"] = "skipped"
-    with pytest.raises(rc.CandidateError, match="the full one is required: .*did not run the full workload"):
+    with pytest.raises(rc.CandidateError, match=r"the full one is required: .*did not run the full workload"):
         chain.run_candidate(data, raw)
