@@ -1924,8 +1924,8 @@ def record_beadlint(now: float) -> None:
 
 
 def record_rc_timer(now: float) -> None:
-    """The RC timer in SHADOW mode (`native/rc_timer.py`): once per 15-minute slot in working hours it logs whether it would
-    cut a release candidate; it dispatches nothing. A failure is logged, never stops merges."""
+    """The RC timer (`native/rc_timer.py`): once per 15-minute slot in working hours it logs whether it would cut a release
+    candidate; with rc_timer = live it starts that one `sm release drive` (locked). A failure is logged, never stops merges."""
     try:
         import importlib
 
@@ -1934,7 +1934,7 @@ def record_rc_timer(now: float) -> None:
         # by name, as the ask alarm: an import statement would put the timer code into the review digest of every queue writer
         timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
         timer.slot(runtime(), now, load().get("main_failure") or {}, core_facts.at_main().workflow_file, log, hzlib.note)
-    except Exception as error:  # noqa: BLE001 - a shadow read must not stop merges
+    except Exception as error:  # noqa: BLE001 - the timer must never stop merges
         log(f"rc timer failed: {error!r}")
 
 
@@ -2065,7 +2065,7 @@ def tick(now: float | None = None) -> None:
     merge_direct()
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
-    record_rc_timer(now)  # shadow only: logs what it would cut, dispatches nothing
+    record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
 
