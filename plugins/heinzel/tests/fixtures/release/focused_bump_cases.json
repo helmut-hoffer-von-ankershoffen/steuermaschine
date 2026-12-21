@@ -1,0 +1,681 @@
+{
+  "about": "Shared vectors of the focused-rc content rule: Core scripts/release_candidate.py release_bump_only and sm queue_lib/release_candidate.py apply the same predicate. Keep this file byte-identical in both repos.",
+  "cases": [
+    {
+      "expect": "focused",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "the real release bump of every release file",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "focused",
+      "files": {
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "version and lock alone",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "focused",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "anything\nat all\r\nno final newline",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "the changelog may change freely",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    import os; os.environ[\"X\"] = \"0.9.99rc17\"\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: the added line is code naming the version",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"headless\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: an added mapping line with another value",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n  \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: an added mapping line with another indent",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc18\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: an added mapping line for another key",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: the old entry rewritten in place, no line added",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "    \"0.9.99rc17\": (\"ui\", \"serve\"),\nFOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: the one added line at the top of the file",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: two added lines",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\r\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "run_acceptance: a carriage return on the added line",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "copier.yml": {
+          "base": "_min_copier_version: \"9\"\nheinzel_version: \"0.9.99rc16\"\n",
+          "head": "_min_copier_version: \"9\"\nheinzel_version: \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "copier.yml in the diff",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\r\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "plugin.json: a carriage return on the version line",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "plugin.json: another line changed too",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "pyproject.toml: final newline dropped",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }",
+          "status": "modified"
+        }
+      },
+      "name": "uv.lock: final newline dropped",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=7\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "pyproject.toml: a dependency line changed",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.1\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "uv.lock: another package's version changed",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "no version change at all",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        }
+      },
+      "name": "the lock is missing from the diff",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "added"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "a release file added, not modified",
+      "version": "0.9.99rc17"
+    },
+    {
+      "expect": "full",
+      "files": {
+        "CHANGELOG.md": {
+          "base": "# Changelog\n\n## 0.9.99rc16\n\n- a change\n",
+          "head": "# Changelog\n\n## 0.9.99rc17\n\n- a change\n",
+          "status": "modified"
+        },
+        "agent-skills/.claude-plugin/plugin.json": {
+          "base": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc16\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "head": "{\n  \"name\": \"heinzel\",\n  \"version\": \"0.9.99rc17\",\n  \"description\": \"Install and use the CLI.\"\n}\n",
+          "status": "modified"
+        },
+        "pyproject.toml": {
+          "base": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc16\"\n",
+          "head": "[project]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\ndependencies = [\n    \"croniter>=6\",\n]\n\n[tool.bumpversion]\ncurrent_version = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "scripts/acceptance/run_acceptance.py": {
+          "base": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "head": "FOREGROUND_UI = {\n    \"0.9.99rc15\": (\"ui\", \"serve\"),\n    \"0.9.99rc16\": (\"ui\", \"serve\"),\n    \"0.9.99rc17\": (\"ui\", \"serve\"),\n}\nPROFILE_FIXTURE = {}\n",
+          "status": "modified"
+        },
+        "src/heinzel/app.py": {
+          "base": "VERSION = \"0.9.99rc16\"\n",
+          "head": "VERSION = \"0.9.99rc17\"\n",
+          "status": "modified"
+        },
+        "uv.lock": {
+          "base": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc16\"\nsource = { editable = \".\" }\n",
+          "head": "version = 1\n\n[[package]]\nname = \"croniter\"\nversion = \"6.0.0\"\n\n[[package]]\nname = \"heinzel\"\nversion = \"0.9.99rc17\"\nsource = { editable = \".\" }\n",
+          "status": "modified"
+        }
+      },
+      "name": "a file outside the release files",
+      "version": "0.9.99rc17"
+    }
+  ],
+  "new": "0.9.99rc17",
+  "old": "0.9.99rc16"
+}

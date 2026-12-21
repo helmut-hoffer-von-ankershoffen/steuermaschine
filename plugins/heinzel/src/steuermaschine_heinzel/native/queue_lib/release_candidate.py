@@ -2,7 +2,13 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Bind one full release-candidate CI run to its exact source tree and complete first-attempt job inventory."""
+"""Bind one full release-candidate CI run to its exact source tree and complete first-attempt job inventory.
+
+A final always shows the full inventory. A release candidate (rc) whose diff to its base stays inside the release
+files may show Core's focused inventory (`focused_jobs` of its policy) instead, admitted only when the base's own
+Linux push run and macOS lane ran the policy's focused base jobs with success and the diff is the bump by content, the
+same rule as Core's (the policy carries the job lists and the scope). Any doubt keeps the full inventory required.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +21,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ..release_admit_lib.release_scope import SCOPE as RELEASE_FILES
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
@@ -26,6 +34,11 @@ PROOF_FILE = "release-candidate.json"
 # [0-9], not \d: \d matches any Unicode digit; ASCII-only like Core scripts/release_candidate.py
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?")  # NOSONAR
 """A release PR's version: the final X.Y.Z or its release candidate X.Y.ZrcN (N from 1, no leading zero), as Core's."""
+RC_VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)rc[1-9][0-9]*")  # NOSONAR
+"""A release candidate's version X.Y.ZrcN: the only kind that may show the focused inventory (Core's RC_VERSION)."""
+RELEASE_BUMP = frozenset({"pyproject.toml", "uv.lock"})
+"""The version and the lock: every release diff changes both (Core's RELEASE_BUMP)."""
+MAX_COMPARE_FILES = 300  # GitHub lists at most 300 files of a comparison: a full list is shorter
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_JOBS = 1000
 MAX_PROOF = 64 * 1024
@@ -81,6 +94,216 @@ def release_version(event: str, repository: str, ref: str, payload: dict[str, An
     if event == "pull_request" and payload["pull_request"].get("title") != f"chore(release): v{version}":
         return None
     return version
+
+
+@dataclass(frozen=True, slots=True)
+class Focus:
+    """What admits an rc's focused inventory: its diff to its base and main's lanes on that base."""
+
+    files: dict[str, str] | None  # path -> GitHub compare status; None when the diff is unreadable
+    base: str | None  # None when main's Linux push run and macOS lane ran Core's focused base jobs; else why not
+    content: str | None = "the release content was not read"  # None when the diff is the version bump by content
+    scope: frozenset[str] = frozenset()  # the policy's focused_scope: the files the diff may touch
+
+
+def release_files_only(files: object, scope: frozenset[str]) -> bool:
+    """Whether a diff (path -> status) is the release bump alone: files of Core's focused scope modified in place, version
+    and lock among them (Core's release_files_only). The scope never reaches beyond sm's own release files."""
+    return (
+        isinstance(files, dict)
+        and bool(files)
+        and all(status == "modified" for status in files.values())
+        and bool(scope)
+        and set(files) <= scope & RELEASE_FILES
+        and set(files) >= RELEASE_BUMP
+    )
+
+
+def release_diff(get: Callable[[str], Any], base: str, head: str) -> dict[str, str] | None:
+    """Path -> status of `head` against `base` from GitHub's compare; None when unreadable, truncated or not ahead."""
+    if not (valid_sha(base) and valid_sha(head)):
+        return None
+    try:
+        data = get(f"compare/{base}...{head}")
+    except Exception:  # noqa: BLE001 - any read failure keeps the full inventory required, never fails open
+        return None
+    if not (
+        isinstance(data, dict)
+        and data.get("status") == "ahead"
+        and data.get("behind_by") == 0
+        and isinstance(data.get("files"), list)
+        and 0 < len(data["files"]) < MAX_COMPARE_FILES
+        and all(isinstance(row, dict) and isinstance(row.get("filename"), str) for row in data["files"])
+    ):
+        return None
+    return {row["filename"]: str(row.get("status")) for row in data["files"]}
+
+
+def missing_workload(jobs: list[dict[str, Any]], names: frozenset[str], what: str) -> str | None:
+    """Why `jobs` (one run's latest attempt) did not run every name of `names` to completed success; None when all did."""
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for job in jobs:
+        by_name.setdefault(str(job.get("name")), []).append(job)
+    short = sorted(
+        n for n in names
+        if not by_name.get(n) or not all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in by_name[n])
+    )
+    if short:
+        return f"{what} did not run the full workload with success ({len(short)} jobs, e.g. {short[:3]})"
+    return None
+
+
+def base_tested(get: Callable[[str], Any], base: str, policy: Policy | None = None) -> str | None:
+    """None when main's Linux push run and macOS lane on `base` itself ran Core's focused base jobs with success; else why.
+
+    base_lanes.check only means the two runs ended green (jobs skipped count): a docs-only base's push run is green with
+    every test job skipped. So the jobs of the deciding runs are read too, by name: every name of the policy's
+    `focused_base_push_jobs` in the push run and of `focused_base_macos_jobs` in the macOS lane needs completed success,
+    exactly Core's `focused_base`. Nothing beneath the base is read: its own runs tested its whole tree. Anything
+    unreadable, and a policy without the base lists, refuses.
+    """
+    from ..release_lib import base_lanes  # release_lib imports queue_lib: a module-level import would be a cycle
+    from . import main_lanes
+
+    try:
+        waiting = base_lanes.check(base, get)
+        if waiting is not None:
+            return waiting
+        require(policy is not None and policy.focused_base, "the policy names no focused base jobs")
+        wanted = policy.focused_base  # type: ignore[union-attr]
+        push, lane = main_lanes.split_runs(base_lanes.rows(base, get))
+        push = [r for r in push if r.get("event") == "push" and r.get("headSha") == base]
+        lane = [r for r in lane if r.get("headSha") == base]
+        require(len(push) == 1 and len(lane) == 1, "the deciding runs on the release base are not unique")
+        for what, row, names in (("main's Linux push run", push[0], wanted["push"]), ("main's macOS lane", lane[0], wanted["macos"])):
+            require(type(row.get("databaseId")) is int and type(row.get("attempt")) is int, f"cannot read {what}")
+            why = missing_workload(job_inventory(get, row["databaseId"], row["attempt"]), names, what)
+            if why is not None:
+                return why
+        return None
+    except Exception as error:  # noqa: BLE001 - red, ambiguous or unreadable: the full inventory stays required
+        return str(error) or type(error).__name__
+
+
+ACCEPTANCE = "scripts/acceptance/run_acceptance.py"
+BUMP_LINES = {
+    "pyproject.toml": r'(?:version|current_version) = "{v}"',
+    "uv.lock": r'version = "{v}"',
+    "agent-skills/.claude-plugin/plugin.json": r'\s*"version": "{v}",?',
+}
+"""Per versioned release file, the only line form a bump may change (Core's BUMP_LINES)."""
+LOCK_PROJECT = 'name = "heinzel"'
+"""The project's own entry in uv.lock: its version line follows this line; no other package's version may move."""
+PROJECT_VERSION = re.compile(r'^version = "([^"\n]+)"$', re.MULTILINE)
+ACCEPTANCE_ENTRY = re.compile(r'(\s*)"([^"]+)": (.+)')
+
+
+def bump_only(path: str, before: str, after: str, old: str, new: str) -> bool:
+    """Whether one release file changed by the version bump alone, from `old` to `new` (Core's bump_only, literally).
+
+    CHANGELOG.md may change freely; a versioned file only on its version lines (BUMP_LINES; in uv.lock only the
+    project's own entry); run_acceptance.py by exactly one added mapping line for `new`, shaped like the line above it.
+    Lines split on "\\n" alone, so a carriage return or a dropped final newline is a change.
+    """
+    if path == "CHANGELOG.md":
+        return True
+    lines, changed = before.split("\n"), after.split("\n")
+    if path == ACCEPTANCE:
+        index = next((i for i, (a, b) in enumerate(zip(lines, changed, strict=False)) if a != b), len(lines))
+        if len(changed) != len(lines) + 1 or index == 0 or changed[:index] + changed[index + 1 :] != lines:
+            return False
+        above, added = ACCEPTANCE_ENTRY.fullmatch(changed[index - 1]), ACCEPTANCE_ENTRY.fullmatch(changed[index])
+        return bool(above and added and added[2] == new and (added[1], added[3]) == (above[1], above[3]))
+    pattern = BUMP_LINES.get(path)
+    if pattern is None or len(lines) != len(changed) or lines == changed:
+        return False
+    form = re.compile(pattern.replace("{v}", re.escape(old)))
+    return all(
+        form.fullmatch(line)
+        and after_line == line.replace(f'"{old}"', f'"{new}"')
+        and (path != "uv.lock" or (index > 0 and lines[index - 1] == LOCK_PROJECT))
+        for index, (line, after_line) in enumerate(zip(lines, changed, strict=True))
+        if line != after_line
+    )
+
+
+def bump_refusal(files: dict[str, str], blob: Callable[[str, str], str], version: str, scope: frozenset[str]) -> str | None:
+    """Why a diff is not the release bump to `version` alone; None when it is (Core's release_bump_only, plus the version).
+
+    `blob(path, side)` reads one file at "base" or "head"; the versions are the project versions of pyproject.toml.
+    """
+    if not release_files_only(files, scope):
+        return f"the diff is more than the release files: {sorted(files)[:5]}"
+    found = [PROJECT_VERSION.search(blob("pyproject.toml", side)) for side in ("base", "head")]
+    if found[0] is None or found[1] is None or found[0][1] == found[1][1]:
+        return "pyproject.toml carries no version bump"
+    old, new = found[0][1], found[1][1]
+    if new != version:
+        return "pyproject version is not the release version"
+    for path in sorted(files):
+        if not bump_only(path, blob(path, "base"), blob(path, "head"), old, new):
+            return f"{path} changes more than the version bump"
+    return None
+
+
+def release_content(
+    get: Callable[[str], Any], base: str, head: str, version: str, files: dict[str, str], scope: frozenset[str]
+) -> str | None:
+    """Judge the release diff by what it changes, not by file names: None when it is the version bump alone, else why not.
+
+    The files are read through the contents API at `base` and `head`; a file unreadable at either commit refuses.
+    """
+    def blob(path: str, side: str) -> str:
+        data = contents_bytes(get, path, base if side == "base" else head, f"{path} unreadable")
+        require(data is not None, f"{path} is missing at the base or the head")
+        return data.decode("utf-8")  # type: ignore[union-attr]
+
+    try:
+        return bump_refusal(files, blob, version, scope)
+    except Exception as error:  # noqa: BLE001 - unreadable evidence never reads as a bump
+        return f"release content unreadable: {error}"
+
+
+def release_focus(get: Callable[[str], Any], base: str, head: str, version: str, policy: Policy) -> Focus:
+    """Everything that admits the focused inventory, read once: the diff, its content and the base's own runs."""
+    files, scope = release_diff(get, base, head), policy.focused_scope
+    content = "the diff to its base is unreadable" if files is None else release_content(get, base, head, version, files, scope)
+    return Focus(files, base_tested(get, base, policy), content, scope)
+
+
+def focus_refusal(version: object, focus: Focus | None) -> str | None:
+    """Why an rc may not show the focused inventory; None when it may. A final never may."""
+    if not (isinstance(version, str) and RC_VERSION.fullmatch(version)):
+        return f"v{version} is a final: it runs the full inventory"
+    if not isinstance(focus, Focus):
+        return "no release diff or base evidence was read"
+    if focus.files is None:
+        return "the diff to its base is unreadable"
+    if not release_files_only(focus.files, focus.scope):
+        return f"the diff to its base is more than the release bump: {sorted(focus.files)[:5]}"
+    if focus.content is not None:
+        return f"the diff to its base is not the version bump by content: {focus.content}"
+    if focus.base is not None:
+        return f"its base is not tested by main's own runs: {focus.base}"
+    return None
+
+
+def candidate_inventory(
+    policy: Policy, event: str, names: set[object], version: object, focus: Focus | None
+) -> tuple[dict[str, str], bool]:
+    """The inventory the candidate's jobs (`names`, lanes removed) must meet, and whether it is the focused one.
+
+    The full inventory unless the jobs are exactly the policy's focused set and focus_refusal admits it.
+
+    Raises:
+        CandidateError: The jobs show the focused set but the version, the diff or the base refuses it.
+    """
+    full, focused = policy.expected_jobs(event), policy.focused_jobs(event)
+    if not focused or names == set(full) or names != set(focused):
+        return full, False
+    why = focus_refusal(version, focus)
+    require(why is None, f"focused candidate inventory refused, the full one is required: {why}")
+    return focused, True
 
 
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -281,7 +504,7 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
     jobs = [job | {"run_attempt": 1 if job.get("run_attempt") == attempt else 0} for job in jobs]
     jobs = quarantine_lane(jobs, run["id"], expected_head, policy)
     jobs = nonblocking_lane(jobs, run["id"], expected_head, policy.nonblocking)
-    inventory = policy.expected_jobs(event)
+    inventory, focused = candidate_inventory(policy, event, {job.get("name") for job in jobs}, version, evidence.get("focus"))
     require(
         len(jobs) == len(inventory) and {job.get("name") for job in jobs} == set(inventory),
         "missing, extra or short-matrix candidate jobs",
@@ -319,7 +542,7 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
         "updated_at": finished,
         "workflow_wall_seconds": duration,
         "policy_commit": policy.commit,
-    }
+    } | ({"inventory": "focused"} if focused else {})
 
 
 def discover(get: Callable[[str], Any], expected_head: str, policy: Policy) -> int:
@@ -435,9 +658,13 @@ def verify(
     pr = get(f"pulls/{pr_number}")
     head = get(f"commits/{expected_head}")
     source = get(f"commits/{proof['source_commit']}")
+    focus = None
+    version = release_version("pull_request", REPOSITORY, "", {"pull_request": pr}) if isinstance(pr, dict) else None
+    if version and RC_VERSION.fullmatch(version) and run.get("event") in policy.jobs and policy.focused_jobs(run["event"]):
+        focus = release_focus(get, proof["base"], expected_head, version, policy)  # validate() binds the base to the PR's
     require(get(f"actions/runs/{run_id}") == run, "candidate run changed during evidence collection")
     return validate(
-        {"run": run, "jobs": inventory, "proof": proof, "pr": pr, "source": source, "head": head},
+        {"run": run, "jobs": inventory, "proof": proof, "pr": pr, "source": source, "head": head, "focus": focus},
         expected,
         policy,
     )

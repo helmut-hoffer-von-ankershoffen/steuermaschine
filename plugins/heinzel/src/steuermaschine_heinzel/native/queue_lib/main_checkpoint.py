@@ -284,7 +284,14 @@ def merged_candidate(config: dict, api: Callable, read: Callable) -> dict:
         raise rc.CandidateError(f"main's lanes on the candidate base are not green: {waiting}")
     jobs = rc.quarantine_lane([job_proof.log_proven(job, run_id, lambda job_id: read(f"actions/jobs/{job_id}/logs", MAX_JOB_LOG))
                                for job in rc.job_inventory(api, run_id)], run_id, head, policy)
-    inventory = policy.expected_jobs("pull_request")
+    # A release-bump rc may show Core's focused inventory: the diff by content and the base's jobs (full workload, rc.release_focus)
+    # must admit it; a final or any other diff needs the full inventory (rc.candidate_inventory).
+    focus = None
+    if rc.RC_VERSION.fullmatch(str(version)) and policy.focused_jobs("pull_request"):
+        focus = rc.release_focus(api, proof["base"], head, str(version), policy)
+    inventory, _focused = rc.candidate_inventory(
+        policy, "pull_request", {job.get("name") for job in jobs}, version, focus
+    )
     require(
         len(jobs) == len(inventory)
         and {job.get("name") for job in jobs} == set(inventory),
