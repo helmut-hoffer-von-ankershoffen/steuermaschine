@@ -364,3 +364,32 @@ def test_head_sonar_reads_another_repository_with_its_own_project_key_and_refuse
     assert unlisted.exit_code == 1 and "no Sonar project is configured for example/acme" in unlisted.stderr and "sonar_projects" in unlisted.stderr
     with pytest.raises(rejudge.Refuse, match="`sonar_project` is empty"):
         rejudge.sonar_project_of({"repo": REPO, "sonar_project": ""})
+
+
+# ------------------------------------------------------------------ sm why PR: the new-code security rating
+@pytest.mark.parametrize(("ratings", "start"), [
+    (("1.0", "4.0", "1.0"), "SONAR    new-code security D at the last analysis of PR 803: the Sonar ratings check needs A."),
+    (("1.0", "1.0", "1.0"), "SONAR    new-code security A at the last analysis of PR 803"),
+])
+def test_the_new_code_security_rating_is_one_read_and_one_line(tmp_path, ratings, start):
+    from steuermaschine.native import NativeRuntime, using
+
+    web = Web(ratings=ratings)
+    rt = runtime_for(tmp_path, FakeGh(), web)
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        line = rejudge.sonar_security(803)
+    assert line.startswith(start) and ("sm head sonar 803" in line) == (ratings[1] != "1.0")
+    assert len(web.asked) == 1 and "measures/component" in web.asked[0] and "metricKeys=new_security_rating" in web.asked[0] and "pullRequest=803" in web.asked[0]
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        assert rejudge.sonar_security(803) == line
+
+
+def test_an_unread_or_unreported_rating_says_so(tmp_path):
+    from steuermaschine.native import NativeRuntime, using
+
+    rt = runtime_for(tmp_path, FakeGh(), Web(down=True))
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        assert rejudge.sonar_security(803).startswith("SONAR    new-code security unknown: ")
+    empty = runtime_for(tmp_path, FakeGh(), lambda url, headers, timeout: (200, json.dumps({"component": {"measures": []}})))
+    with using(NativeRuntime(empty.providers, empty.settings, empty.project)):
+        assert rejudge.sonar_security(803) == "SONAR    new-code security not reported for PR 803 (no analysis yet?): sm head sonar 803"
