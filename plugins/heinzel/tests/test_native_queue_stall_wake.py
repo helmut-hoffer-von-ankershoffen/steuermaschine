@@ -47,8 +47,29 @@ def test_rc_due_does_not_hold(case, args):
     assert stall_wake.rc_due(*args) == "", case
 
 
-def test_rc_due_holds_over_the_night_on_the_last_slot():
-    assert stall_wake.rc_due(row(at("2026-12-20 21:49"), written=at("2026-12-20 22:45")), at("2026-12-21 06:00"), "", 0.0)
+def test_rc_due_holds_over_the_closed_hours_on_the_last_slot():
+    last = row(at("2026-12-20 21:49"), written=at("2026-12-20 22:45"))
+    assert stall_wake.rc_due(last, at("2026-12-21 06:00"), "", 0.0, "7-23")
+    assert stall_wake.rc_due(last, at("2026-12-21 06:00"), "", 0.0) == ""  # round the clock: slots are missing, the row is stale
+    assert stall_wake.rc_due(last, at("2026-12-20 23:40"), "", 0.0)
+
+
+@pytest.mark.parametrize("night", [("2027-03-27", "2027-03-28"), ("2027-10-30", "2027-10-31")])
+def test_rc_due_holds_until_the_first_slot_after_a_daylight_saving_night(night):
+    last = row(at(f"{night[0]} 21:49"), written=at(f"{night[0]} 22:45"))
+    assert stall_wake.rc_due(last, at(f"{night[1]} 07:00"), "", 0.0, "7-23")
+    assert stall_wake.rc_due(last, at(f"{night[1]} 08:00"), "", 0.0, "7-23") == ""
+
+
+@pytest.mark.parametrize("wake", ["off", "live"])
+def test_the_rc_due_alert_reads_the_hours_setting(world, wake):
+    (world.state / "rc-timer.json").write_text(json.dumps(due_row(NOW - 6 * 3600, written=NOW - 5 * 3600)))
+    world.settings.update(rc_timer="live", stall_wake=wake)
+    world.tick()
+    assert "rc-due" not in world.raised
+    world.settings["rc_timer_hours"] = "7-23"
+    world.tick()
+    assert world.raised["rc-due"][0] == "ALERT"
 
 
 # ----------------------------------------------------------------------------- coordinator-idle

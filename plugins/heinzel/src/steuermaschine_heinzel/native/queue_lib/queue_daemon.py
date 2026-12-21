@@ -1928,7 +1928,7 @@ def record_beadlint(now: float) -> None:
 
 
 def record_rc_timer(now: float) -> None:
-    """The RC timer (`native/rc_timer.py`): once per 15-minute slot in working hours it logs whether it would cut a release
+    """The RC timer (`native/rc_timer.py`): once per 15-minute slot in rc_timer_hours it logs whether it would cut a release
     candidate; with rc_timer = live it starts that one `sm release drive` (locked). A failure is logged, never stops merges."""
     try:
         import importlib

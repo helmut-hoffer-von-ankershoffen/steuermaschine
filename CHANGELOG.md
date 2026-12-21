@@ -33,10 +33,14 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   does not require an up-to-date branch, a member only diverged from main waits up to 30 min for the next batch instead
   of a branch update and CI run of its own.
 
-- The RC timer, in shadow mode only: on the queue tick, once per 15 minutes between 07:00 and 23:00 Europe/Berlin, it logs
+- The RC timer, in shadow mode only: on the queue tick, once per 15 minutes inside `rc_timer_hours`, it logs
   `would cut X.Y.ZrcN on <sha>: <reason>` or `skipped: <reason>` (queue log, `rc-timer.json`, a note when it changes) and
   cuts nothing. `sm release rc-timer` shows the decision now. Setting `rc_timer`: off, shadow (default); live is refused
   until the owner decides, after release-branch RCs exist.
+
+- Setting `rc_timer_hours`: the hours of the RC timer's slots, `OPEN-CLOSE` in Europe/Berlin, default `0-24` (round the
+  clock; before, the timer paused at night). `7-23` pauses at night, `22-6` runs over midnight. `sm release rc-timer`
+  shows it, and `rc-due` lets the timer's last row stand for the closed hours and one hour.
 
 - `sm status --runners`: each host's history point carries the host's CPU busy % (`cpu_busy`, `cpu_from`) and the
   shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
