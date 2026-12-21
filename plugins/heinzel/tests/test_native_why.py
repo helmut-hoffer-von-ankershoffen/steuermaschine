@@ -187,3 +187,22 @@ def test_a_queued_pr_of_the_sm_lane_is_queued_here_too(tmp_path):
     out = invoke(rt, ["why", "sm", "219"])
     assert out.exit_code == 0, out
     assert "not queued" not in out.stdout and "queued not armed: behind main" in out.stdout
+
+
+def test_a_red_check_shows_the_new_code_security_rating_of_the_last_sonar_analysis(tmp_path):
+    """Three of nine red CI runs on 20-21 Dec were Sonar new-code security C/D: `sm why PR` names it before the next push."""
+    view = json.dumps({"state": "OPEN", "mergeStateStatus": "BLOCKED", "headRefOid": "5e409527037b01f4fd7ad525bbfc13a39f37b7ae", "title": "fix: x"})
+    runs = "\n".join([_check("CI OK", "failure"), _check("coverage-floor", "success"), _check("merge-gate", "success")])
+    asked = []
+
+    def sonar(url, headers, timeout):
+        asked.append(url)
+        return 200, json.dumps({"component": {"measures": [{"metric": "new_security_rating", "period": {"value": "4.0"}}]}})
+
+    _, rt = runtime_for(tmp_path, view, runs, queue={"items": []})
+    rt.providers.extra["http_fetch"] = sonar
+    doc = why_mod.PullRequestWhy.model_validate_json(invoke(rt, ["--format", "json", "why", "797"]).stdout)
+    assert [line for line in doc.more if line.startswith("SONAR")] == [
+        "SONAR    new-code security D at the last analysis of PR 797: the Sonar ratings check needs A. Fix the finding before the next push "
+        "(sm head sonar 797 names it), or close a reviewed false positive once: sm review sonar --pull-request 797 --issue KEY"]
+    assert len(asked) == 1 and "metricKeys=new_security_rating" in asked[0]

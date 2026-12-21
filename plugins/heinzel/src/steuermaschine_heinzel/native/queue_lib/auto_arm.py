@@ -36,7 +36,9 @@ release/* PR is open and main is red, a PR that fixes main (the same set the red
 Every other PR stays held.
 
 While a batch of the batch queue (`batch_queue.py`, off by default) is open, its members and every other plain queued
-Core PR are not armed alone: the batch merges the members, the others join the next batch.
+Core PR are not armed alone: the batch merges the members, the others join the next batch. A batch with guard-authorized
+members merges like an authorized single PR (immediate merge, the rule read again at the merge). A PR only diverged from
+main that may join the next batch waits for it a while instead of its own branch update (`batch_queue.joins_batch`).
 
 A queued PR (or one the merge rule took out) whose checks are all green and that is still not merged after
 GREEN_WAIT_SECONDS (UNARMED_WAIT_SECONDS when it is not armed: bead giiuw) raises an ALERT `queue-green:KEY` naming what holds it and the command that clears it; it clears when
@@ -361,8 +363,9 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
         if (not refusal and branch_update.carried(item) and q.pr_head(item["repo"], item["pr"]) == auth.get("head") == pinned
                 and branch_update.diverged(gap := main_plan.gap(item["pr"], pinned))):
             reason = gap
-    else:
-        reason = main_plan.gap(item["pr"], pinned)
+    else:  # a batch with guard-authorized members: its protected files must be theirs, byte for byte (batch_queue)
+        covered = item.get("batch_authorized")
+        reason = main_plan.gap(item["pr"], pinned, authorized_blobs=covered) if covered else main_plan.gap(item["pr"], pinned)
     return reason, bool(reason) and ("required checks not green" in reason or "cannot" in reason)
 
 
@@ -498,6 +501,17 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         if armed and not disarm(item["repo"], item["pr"]):
             q.log(f"{item['key']}: {reason}, and auto-merge could not be switched off; the next tick tries again")
             return
+        try:
+            from . import batch_queue
+
+            joins = batch_queue.joins_batch(q, item, items, time.time())
+        except Exception as error:  # noqa: BLE001 - unreadable: the queue updates it as before
+            q.log(f"{item['key']}: batch join unreadable: {error!r}")
+            joins = ""
+        if joins:
+            if item.get("detail") != joins:
+                q.update(item["key"], detail=joins)
+            return
         branch_update.keep(q, item, reason, info=info, may_start=lambda: update_waits(q, item))
         return
     if reason and not (armed and wait):  # an armed PR whose checks are pending or unreadable keeps its arm: GitHub waits for the checks itself
@@ -528,7 +542,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                 disarm(item["repo"], item["pr"])
             q.update(item["key"], detail=f"not armed: local full PR obligation unavailable: {error}")
             return
-        operator_authorized = bool(item.get("guard_authorization"))
+        operator_authorized = bool(item.get("guard_authorization") or item.get("batch_authorized"))
         if obligation or operator_authorized:
             if armed:
                 proof = "operator guard authorization" if operator_authorized else "full PR proof"

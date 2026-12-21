@@ -1,23 +1,38 @@
-"""The RC timer, SHADOW mode only: every 15 minutes in working hours it decides whether it WOULD cut a Core release
-candidate and says so; it never dispatches anything (owner decision 2026-12-20, bead zpp4m).
+"""The RC timer: every 15 minutes in working hours it decides whether to cut a Core release candidate; in shadow mode
+it only says so (owner decision 2026-12-20, bead zpp4m), in live mode it starts the cut (owner decision 2026-12-21).
 
 `sm release rc-timer` evaluates one slot now (read-only). The queue supervisor tick calls `slot()` once per 15-minute
 slot between 07:00 and 23:00 Europe/Berlin: it logs "would cut X.Y.ZrcN on <sha>: <reason>" or "skipped: <reason>" to the
 queue log, writes the machine-readable row `rc-timer.json` in the state directory and, when the decision changed, one
 `sm note` line. No new LaunchAgent: the tick is the scheduler (owner rule 12-12).
 
-Setting `rc_timer`: "off" | "shadow" (default) | "live". "live" is refused with the owner decision it waits for: it
-switches on only after release-branch RCs exist. Finals are never cut here and `release_train_auto_cut` is never read.
+Setting `rc_timer`: "off" | "shadow" (default) | "live". "live" decides by the same rules as shadow; when they say
+"would cut", the tick starts exactly one detached `sm release drive X.Y.ZrcN --intro TEXT` (the coordinator's path; the
+intro drafted from the releasable commit subjects since the last tag by the release train's rule; none when the compare
+is cut off, then the drive drafts its own). The lock `rc-timer-drive.lock` (pid, the process's start time, version,
+start; created atomically) keeps a second drive from starting while one runs; every tick settles it (`settle`):
+- exit 0 (in `rc-timer-drive.exit`; output in `rc-timer-drive.log`) clears the ALERTs and the backoff;
+- exit 75 ("a fact is not true yet") runs the same drive again at the next slot, at most RETRIES times;
+- any other end, a drive that cannot start, or exit 75 past RETRIES raises the ALERT `rc-timer-drive-failed` and backs
+  off: no new drive of that version until the ALERT is acknowledged (`sm alarm ack rc-timer-drive-failed`);
+- a reused pid (another start time) counts as an ended drive; a drive older than DRIVE_MAX_SECONDS is stopped (its
+  process group, SIGTERM then SIGKILL) and a lock that cannot be read is removed, both with the ALERT
+  `rc-timer-drive-stuck`; nothing needs a hand edit.
+Start and end go to the queue log, the state row, the day's log and the audit log auto-actions.jsonl. Finals are never
+cut here and `release_train_auto_cut` is never read.
 
 Review unit: this file.
 """
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
 import re
+import signal
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -39,16 +54,20 @@ OPEN_HOUR, CLOSE_HOUR = 7, 23  # slots from 07:00 up to and including 22:45
 MAX_LOAD = 25.0
 RUNS = 40  # main's newest CI runs read for the green commit
 USER_FACING = re.compile(r"^(feat|fix|perf)(\([^)]*\))?!?:")
-LIVE_REFUSAL = ("rc_timer = live is refused: the timer switches on only after the owner decides it, and that decision waits for "
-                "release-branch RCs (owner decision 2026-12-20, bead zpp4m). Set rc_timer to shadow or off.")
 STATE_FILE = "rc-timer.json"
+DRIVE_LOCK, DRIVE_EXIT, DRIVE_LOG = "rc-timer-drive.lock", "rc-timer-drive.exit", "rc-timer-drive.log"
+DRIVE_PID, DRIVE_STATE = "rc-timer-drive.pid", "rc-timer-drive.json"  # the wrapper's own pid; the re-run and the backoff
+FAILED_ALARM, STUCK_ALARM = "rc-timer-drive-failed", "rc-timer-drive-stuck"
+STARTING_SECONDS = 300  # a lock without a pid this young is a drive being started
+DRIVE_MAX_SECONDS = 12 * 3600  # a drive older than this is stuck (it includes the iOS stage: generous)
+RETRIES = 4  # exit 75 ("a fact is not true yet"): the same drive runs again at the next slot, at most this often
 
 
 class RcTimerSettings(BaseModel):
     """Settings of the RC timer (mixin of the plugin's table)."""
 
     rc_timer: Literal["off", "shadow", "live"] = Field("shadow", description="The RC timer on the queue tick: off, shadow (log what it would cut, "
-                                                       "cut nothing; the default) or live (refused until the owner decides, after release-branch RCs exist).")
+                                                       "cut nothing; the default) or live (start one detached `sm release drive` of the next RC when it would cut).")
 
 
 class Facts(Model):
@@ -65,9 +84,10 @@ class Facts(Model):
     subjects: list[str] = []  # the commit subjects on that commit since the last tag
     since: str = ""  # the last tag
     unreadable: str = ""  # the first thing that could not be read
+    cutoff: bool = False  # the compare listed fewer commits than it counts: no basis for an intro
 
 
-Action = Literal["would-cut", "skipped", "off", "refused"]
+Action = Literal["would-cut", "cut", "cut-failed", "skipped", "off"]
 
 
 class Decision(Model):
@@ -78,10 +98,16 @@ class Decision(Model):
     sha: str = ""
     at: str = ""
     slot: str = ""
+    intro: str = ""  # live only: the --intro of the drive
+    pid: int = 0  # live only: the started drive
 
     def line(self) -> str:
         if self.action == "would-cut":
             return f"would cut {self.version} on {self.sha[:8]}: {self.reason}"
+        if self.action == "cut":
+            return f"cut {self.version}, main green at {self.sha[:8]} when decided (sm release drive, pid {self.pid}): {self.reason}"
+        if self.action == "cut-failed":
+            return f"cut of {self.version} failed: {self.reason}"
         return f"skipped: {self.reason}" if self.action == "skipped" else self.reason
 
     def render(self) -> list[str]:
@@ -93,12 +119,17 @@ def user_facing(subjects: list[str]) -> list[str]:
     return [s for s in subjects if USER_FACING.match(s)]
 
 
+def intro(subjects: list[str]) -> str:
+    """The --intro of a live cut: the releasable subjects since the last tag, by the release train's rule (`intro_from`)."""
+    from .train_lib import train
+
+    return train.intro_from([s for s in subjects if not train.NOT_RELEASABLE.match(s)])
+
+
 def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     """(action, reason, version, sha) for the facts, in the order of the owner's rules; the first rule that holds wins."""
     if mode == "off":
         return "off", "rc_timer is off", "", ""
-    if mode == "live":
-        return "refused", LIVE_REFUSAL, "", ""
     if f.load > MAX_LOAD:
         return "skipped", f"load {f.load:.1f} is above {MAX_LOAD:.0f}", "", ""
     if f.frozen:
@@ -119,7 +150,10 @@ def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     if not wanted:
         return "skipped", f"only ci/docs/test/chore since {f.since} ({len(f.subjects)} commits)", "", f.sha
     shown = "; ".join(s.split(" (#")[0][:70] for s in wanted[:3]) + (f"; +{len(wanted) - 3} more" if len(wanted) > 3 else "")
-    return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}: {shown}", rc.next_rc(f.tags), f.sha
+    version = rc.next_rc(f.tags)
+    if not rc.is_rc(version):  # never finals
+        return "skipped", f"{version} is not a release candidate", "", f.sha
+    return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}: {shown}", version, f.sha
 
 
 # ----------------------------------------------------------------------------- the facts (reads only)
@@ -236,6 +270,8 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
         f.unreadable = f"the commits since {f.since} ({why or 'no answer'})"
         return f
     f.subjects = [str((c.get("commit") or {}).get("message") or "").splitlines()[0] for c in cmp["commits"] if isinstance(c, dict)]
+    total = cmp.get("total_commits")
+    f.cutoff = type(total) is int and total > len(cmp["commits"])
     return f
 
 
@@ -254,45 +290,369 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
 
     mode = str(rt.settings.get("rc_timer") or "shadow")
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
-    if mode in ("off", "live"):
-        action, reason, version, sha = decide(mode, Facts())
+    facts = Facts()
+    if mode != "off":
+        current = os.getloadavg()[0] if load is None else load
+        holder = drive_running(now)
+        if holder:
+            facts = Facts(load=current, drive=holder)
+        else:
+            gh = Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock)
+            facts = gather(gh, rt.providers.store, core_repo(), workflow, pinned, current)
+    action, reason, version, sha = decide(mode, facts)
+    text = ""
+    if mode == "live" and action == "would-cut":
+        held = backoff(rt.providers.store, version)
+        if held:
+            action, reason = "skipped", held
+        else:
+            text = "" if facts.cutoff else safe_intro(intro(facts.subjects))
+    return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now) or "", intro=text)
+
+
+# ----------------------------------------------------------------------------- the live drive (lock, start, settle)
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path: Path, data: Any) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True) + "\n")
+    tmp.replace(path)
+
+
+def read_lock(now: float) -> dict[str, Any] | None:
+    """The drive lock: None when there is none, {} when it cannot be read or is malformed, else its fields."""
+    path = statedir.path(DRIVE_LOCK)
+    if not path.exists():
+        return None
+    data = read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    pid, at, version = data.get("pid"), data.get("at"), data.get("version")
+    if type(pid) is not int or pid < 0 or not isinstance(at, int | float) or isinstance(at, bool) or at > now + 60:
+        return {}
+    if not isinstance(version, str) or not rc.is_rc(version):
+        return {}
+    if not isinstance(data.get("started", ""), str) or type(data.get("retries", 0)) is not int:
+        return {}
+    return data
+
+
+def exit_code() -> str:
+    try:
+        return statedir.path(DRIVE_EXIT).read_text().strip()
+    except OSError:
+        return ""
+
+
+def pid_file() -> int:
+    """The pid the drive's wrapper wrote itself (its first act), 0 when none: a tick that died after the spawn still knows it."""
+    try:
+        return int(statedir.path(DRIVE_PID).read_text().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def alive(pid: int) -> bool:
+    """True while PID runs; a finished child of this process is reaped first (else it stays a zombie). Tests replace this."""
+    from steuermaschine import background
+
+    try:
+        done, _ = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        return background.alive(pid)
+    return done == 0
+
+
+def proc_start(pid: int) -> str:
+    """The start time of process PID as `ps` prints it ('' when it cannot be read): a reused pid has another. Tests replace this."""
+    try:
+        done = runtime().providers.commands.run(["ps", "-o", "lstart=", "-p", str(pid)], timeout=10)
+    except Exception:  # unknown start time: the pid alone decides
+        return ""
+    return str(done.out or "").strip() if not done.rc else ""
+
+
+def stop(pid: int, sig: int) -> None:
+    """Signal the drive's whole process group (it runs in a session of its own). Tests replace this."""
+    with contextlib.suppress(OSError):
+        os.killpg(pid, sig)
+
+
+def when(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, TZ).strftime("%m-%d %H:%M")
+
+
+def lock_state(now: float) -> tuple[str, dict[str, Any], str]:
+    """(kind, lock, text) of the drive lock. kind: none | bad (text: why) | running, stuck (text: who holds it) |
+    ended (text: the exit code, or 'unknown (why)')."""
+    lock = read_lock(now)
+    if lock is None:
+        return "none", {}, ""
+    if not lock:
+        return "bad", {}, f"the RC timer's drive lock {DRIVE_LOCK} cannot be read or is malformed"
+    code = exit_code()
+    if code:
+        return "ended", lock, code
+    version, pid = lock["version"], lock["pid"] or pid_file()
+    if not pid:
+        if now - lock["at"] < STARTING_SECONDS:
+            return "running", lock, f"the RC timer's drive of {version} is starting"
+        return "ended", lock, "unknown (it never recorded its pid)"
+    if not alive(pid):
+        return "ended", lock, "unknown (it ended without writing its exit code)"
+    started = str(lock.get("started") or "")
+    current = proc_start(pid) if started else ""
+    if started and current and current != started:
+        return "ended", lock, f"unknown (pid {pid} now belongs to another process)"
+    holder = f"the RC timer's drive of {version} runs (pid {pid} since {when(lock['at'])})"
+    if now - lock["at"] > DRIVE_MAX_SECONDS:
+        return "stuck", lock, f"{holder}, longer than {DRIVE_MAX_SECONDS // 3600} h"
+    return "running", lock, holder
+
+
+def drive_running(now: float) -> str:
+    """Who holds the timer's drive lock ('' when none, or when the drive it names has ended). Read only."""
+    kind, _, text = lock_state(now)
+    if kind == "bad":
+        return f"{text} (fails closed)"
+    return text if kind in ("running", "stuck") else ""
+
+
+def acked_at(store: Any, key: str) -> float | None:
+    acks = (store.load("alarms", "acks") or {}) if store is not None else {}
+    at = acks.get(key) if isinstance(acks, dict) else None
+    return float(at) if isinstance(at, int | float) and not isinstance(at, bool) else None
+
+
+def unack(store: Any, key: str) -> None:
+    """A new failure after an ack: the ack goes, so the ALERT is pushed again and the backoff holds again."""
+    if store is None or acked_at(store, key) is None:
+        return
+    with store.lock("alarms.acks"):
+        data = store.load("alarms", "acks") or {}
+        data.pop(key, None)
+        store.save("alarms", "acks", data)
+
+
+def backoff(store: Any, version: str) -> str:
+    """Why the timer starts no new drive of VERSION ('' when it may): a drive of it failed and the ALERT was not
+    acknowledged since."""
+    failed = (read_json(statedir.path(DRIVE_STATE)) or {}).get("failed")
+    if not isinstance(failed, dict) or failed.get("version") != version:
+        return ""
+    at = float(failed["at"]) if type(failed.get("at")) in (int, float) else 0.0
+    acked = acked_at(store, FAILED_ALARM)
+    if acked is not None and acked >= at:
+        return ""
+    return (f"the RC timer's drive of {version} failed ({failed.get('outcome')}) at {when(at)}: no new drive of it until "
+            f"sm alarm ack {FAILED_ALARM}")
+
+
+def failure(store: Any, ds: dict[str, Any], version: str, sha: str, outcome: str, now: float) -> dict[str, Any]:
+    """Record a failed drive (backoff) and push the ALERT again; the new drive state."""
+    from .queue_lib import edge
+
+    unack(store, FAILED_ALARM)
+    edge.raise_alarm(FAILED_ALARM, "ALERT", f"RC TIMER DRIVE FAILED: sm release drive {version} {outcome}; see {DRIVE_LOG}; sm why {version}; "
+                     f"no new drive of {version} until sm alarm ack {FAILED_ALARM}")
+    return {**ds, "retry": None, "failed": {"version": version, "sha": sha, "at": int(now), "outcome": outcome}}
+
+
+def remove_lock() -> None:
+    for name in (DRIVE_LOCK, DRIVE_EXIT, DRIVE_PID):
+        statedir.path(name).unlink(missing_ok=True)
+
+
+def settle(store: Any, now: float, log: Any, note: Any) -> str:
+    """Every tick: '' when no drive of the timer runs (an ended one recorded and its lock removed), else who holds the
+    lock. Exit 0 clears the ALERTs and the backoff; exit 75 runs the same drive again at the next slot, at most RETRIES
+    times; anything else, or a stopped drive, raises the ALERT rc-timer-drive-failed and backs off. A lock that cannot be
+    read is removed with the ALERT rc-timer-drive-stuck; a drive past DRIVE_MAX_SECONDS is stopped (SIGTERM, then SIGKILL)
+    with the same ALERT."""
+    from .queue_lib import edge, overrides
+
+    kind, lock, text = lock_state(now)
+    if kind == "none":
+        return ""
+    if kind == "running":
+        return text
+    if kind == "bad":
+        remove_lock()
+        line = f"rc timer (live): {text}: removed (the release's own locks still stop a second cut)"
+        log(line)
+        note(line)
+        overrides.auto_audit("rc-timer-drive-end", outcome="malformed lock removed")
+        edge.raise_alarm(STUCK_ALARM, "ALERT", f"RC TIMER DRIVE STUCK: {text}; removed it; see {DRIVE_LOG}; sm release rc-timer")
+        return ""
+    pid = int(lock["pid"] or pid_file())
+    if kind == "stuck":
+        stopped = bool(lock.get("stopped"))
+        stop(pid, signal.SIGKILL if stopped else signal.SIGTERM)
+        if not stopped:
+            write_json(statedir.path(DRIVE_LOCK), {**lock, "pid": pid, "stopped": int(now)})
+            line = f"rc timer (live): {text}: stopped (SIGTERM)"
+            log(line)
+            note(line)
+            overrides.auto_audit("rc-timer-drive-stuck", version=lock["version"], pid=pid, outcome="SIGTERM")
+            edge.raise_alarm(STUCK_ALARM, "ALERT", f"RC TIMER DRIVE STUCK: {text}; stopped it; see {DRIVE_LOG}; sm why {lock['version']}")
+        return text
+    version, sha = str(lock["version"]), str(lock.get("sha") or "")
+    stopped = bool(lock.get("stopped"))
+    hours = int((now - lock["at"]) / 3600)
+    outcome = f"stopped after {hours} h (over the {DRIVE_MAX_SECONDS // 3600} h limit)" if stopped else ("" if text == "0" else f"exit {text}")
+    remove_lock()
+    line = f"rc timer (live): the drive of {version} (pid {pid}) " + (f"failed: {outcome}" if outcome else "ended with exit 0")
+    overrides.auto_audit("rc-timer-drive-end", version=version, pid=pid, outcome=outcome or "exit 0")
+    ds = read_json(statedir.path(DRIVE_STATE))
+    ds = ds if isinstance(ds, dict) else {}
+    retries = int(lock.get("retries") or 0)
+    if not outcome:
+        ds = {}
+        edge.clear_alarm(FAILED_ALARM)
+        edge.clear_alarm(STUCK_ALARM)
+    elif text == "75" and not stopped and retries < RETRIES:
+        ds = {**ds, "retry": {"version": version, "sha": sha, "intro": str(lock.get("intro") or ""), "count": retries + 1}}
+        line = f"rc timer (live): the drive of {version} (pid {pid}) ended with exit 75 (a fact is not true yet): it runs again at the next slot ({retries + 1}/{RETRIES})"
     else:
-        gh = Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock)
-        facts = gather(gh, rt.providers.store, core_repo(), workflow, pinned, os.getloadavg()[0] if load is None else load)
-        action, reason, version, sha = decide(mode, facts)
-    return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now) or "")
+        if text == "75" and not stopped:
+            outcome = f"exit 75 after {RETRIES} re-runs"
+        ds = failure(store, ds, version, sha, outcome, now)
+    write_json(statedir.path(DRIVE_STATE), ds)
+    log(line)
+    note(line)
+    return ""
+
+
+def safe_intro(text: str) -> str:
+    """An intro the drive's option parser reads as a value, never as an option."""
+    return f"Changes: {text}" if text.startswith("-") else text
+
+
+def drive_argv(version: str, text: str) -> list[str]:
+    """`sm release drive VERSION [--intro TEXT]` by this program's own interpreter, wrapped so that the wrapper first
+    writes its pid to the pid file and at the end the exit code to the exit file. No intro: the drive drafts its own."""
+    argv = [sys.executable, "-m", "steuermaschine.app", "release", "drive", version, *(["--intro", text] if text else [])]
+    return ["/bin/sh", "-c", 'p=$0; e=$1; shift; echo $$ > "$p"; "$@"; echo $? > "$e"', str(statedir.path(DRIVE_PID)),
+            str(statedir.path(DRIVE_EXIT)), *argv]
+
+
+def spawn(argv: list[str], log: Path) -> int:
+    """Start ARGV detached (its own session, output to LOG) with this process's environment and directory; its pid.
+    Tests replace this."""
+    from steuermaschine import background
+    from steuermaschine.config import child_environment
+
+    return background.spawn_detached(argv, child_environment(), os.getcwd(), log)
+
+
+def take_lock(data: dict[str, Any]) -> bool:
+    """Create the drive lock with DATA atomically (complete or absent); False when it exists."""
+    path = statedir.path(DRIVE_LOCK)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True) + "\n")
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True
+
+
+def cut(store: Any, decision: Decision, now: float, retries: int = 0) -> Decision:
+    """Live: start the one drive of DECISION under the lock (RETRIES: the exit-75 re-runs before it); the decision as it
+    turned out. A drive that cannot start is a failure (ALERT, backoff)."""
+    from .queue_lib import overrides
+
+    base = decision.model_dump()
+    lock = {"pid": 0, "version": decision.version, "sha": decision.sha, "at": int(now), "intro": decision.intro, "retries": retries}
+    if not take_lock(lock):
+        return Decision(**{**base, "action": "skipped", "reason": f"the RC timer's drive lock {DRIVE_LOCK} is held"})
+    for name in (DRIVE_EXIT, DRIVE_PID):
+        statedir.path(name).unlink(missing_ok=True)
+    ds = read_json(statedir.path(DRIVE_STATE))
+    ds = {**(ds if isinstance(ds, dict) else {}), "retry": None}
+    try:
+        pid = spawn(drive_argv(decision.version, decision.intro), statedir.path(DRIVE_LOG))
+    except OSError as error:
+        remove_lock()
+        outcome = f"could not start: {error!r}"
+        write_json(statedir.path(DRIVE_STATE), failure(store, ds, decision.version, decision.sha, outcome, now))
+        overrides.auto_audit("rc-timer-cut", version=decision.version, green_sha=decision.sha, pid=0, intro=decision.intro, outcome=outcome)
+        return Decision(**{**base, "action": "cut-failed", "reason": outcome})
+    write_json(statedir.path(DRIVE_LOCK), {**lock, "pid": pid, "started": proc_start(pid)})
+    write_json(statedir.path(DRIVE_STATE), ds)
+    overrides.auto_audit("rc-timer-cut", version=decision.version, green_sha=decision.sha, pid=pid, intro=decision.intro, retries=retries,
+                         outcome="started")
+    return Decision(**{**base, "action": "cut", "pid": pid})
+
+
+def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None) -> Decision:
+    """Live, after exit 75: the same drive again, unless the load, a freeze, a release running or another failed RC
+    stops it (its own unfinished receipt does not: that is what the re-run resumes)."""
+    version, count = str(retry.get("version") or ""), int(retry.get("count") or 0)
+    stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
+    decision = Decision(mode="live", action="skipped", reason="", version=version, sha=str(retry.get("sha") or ""), at=stamp,
+                        slot=slot_of(now) or "", intro=str(retry.get("intro") or ""))
+    current = os.getloadavg()[0] if load is None else load
+    frozen, drive, previous = local_state(rt.providers.store)
+    held = f"load {current:.1f} is above {MAX_LOAD:.0f}" if current > MAX_LOAD else ""
+    held = held or (frozen and f"merge freeze or a cut between freeze and tag: {frozen}") or drive or drive_running(now)
+    if not held and previous and not (version in previous and "unfinished" in previous):
+        held = previous
+    if held:
+        return Decision(**{**decision.model_dump(), "reason": f"the re-run of {version} after exit 75 waits: {held}"})
+    decision = Decision(**{**decision.model_dump(), "reason": f"re-run after exit 75 ({count}/{RETRIES})"})
+    return cut(rt.providers.store, decision, now, retries=count)
 
 
 def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -> Decision | None:
-    """The tick's call: at most once per slot inside the working hours; logs, writes the state row, notes a change."""
+    """The tick's call: every tick it settles a drive the timer started (live); at most once per slot inside the working
+    hours it decides, starts the drive (or its re-run after exit 75) in live mode, logs, writes the state row and notes a
+    change."""
+    store = rt.providers.store
+    settle(store, now, log, note)
     mark = slot_of(now)
     path = statedir.path(STATE_FILE)
-    try:
-        row = json.loads(path.read_text())
-    except (OSError, ValueError):
-        row = {}
+    row = read_json(path)
     if mark is None or (isinstance(row, dict) and row.get("slot") == mark):
         return None
-    decision = evaluate(rt, now, pinned, workflow)
+    mode = str(rt.settings.get("rc_timer") or "shadow")
+    retry = (read_json(statedir.path(DRIVE_STATE)) or {}).get("retry") if mode == "live" else None
+    if isinstance(retry, dict) and rc.is_rc(str(retry.get("version") or "")):
+        decision = rerun(rt, retry, now)
+    else:
+        decision = evaluate(rt, now, pinned, workflow)
+        if decision.mode == "live" and decision.action == "would-cut":
+            decision = cut(store, decision, now)
     log(f"rc timer ({decision.mode}): {decision.line()}")
     changed = (row or {}).get("line") != decision.line()
-    if changed and decision.action in ("would-cut", "skipped", "refused"):
+    if decision.action in ("cut", "cut-failed") or (changed and decision.action in ("would-cut", "skipped")):
         note(f"rc timer ({decision.mode}): {decision.line()}")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({**decision.model_dump(), "line": decision.line(), "written": int(now)}) + "\n")
-    tmp.replace(path)
+    # since when it would cut this very commit: the stall predicate rc-due (queue_lib/stall_wake.py) reads it
+    same = isinstance(row, dict) and row.get("action") == "would-cut" and row.get("sha") == decision.sha and row.get("since")
+    since = (int(row["since"]) if same else int(now)) if decision.action == "would-cut" else 0
+    write_json(path, {**decision.model_dump(), "line": decision.line(), "written": int(now), "since": since})
     return decision
 
 
 @native("release rc-timer", writes=False, help=H(
-    "What the RC timer would do right now: would it cut a Core release candidate, or why not (shadow mode, nothing is cut).",
+    "What the RC timer would do right now: would it cut a Core release candidate, or why not (this command never cuts).",
     "Use when you want to see why the RC timer logged `skipped` or `would cut`, or to check its rules against today's main.",
     "nothing (read-only: Core's runs, tags and compare on GitHub, the release files and the load); it never dispatches an RC.",
     "sm release rc-timer", "sm release rc (the owner's manual request); the queue log holds the timer's line of every slot",
     "The queue tick decides every 15 minutes between 07:00 and 23:00 Europe/Berlin, in the queue log and the state row rc-timer.json.\n"
-    "Setting rc_timer: off | shadow (default) | live; live is refused until the owner decides, after release-branch RCs exist.\n"
+    "Setting rc_timer: off | shadow (default) | live; live: the tick starts one detached `sm release drive X.Y.ZrcN --intro ...`\n"
+    "under the lock rc-timer-drive.lock when it would cut; exit 75 re-runs it (at most 4 times); a failed drive raises the ALERT\n"
+    "rc-timer-drive-failed and no new drive of that version starts until it is acknowledged; a stuck one rc-timer-drive-stuck.\n"
     "Skips: load above 25, a merge freeze or a cut between freeze and tag, a release drive running, an unresolved failed RC, red main,\n"
-    "no commit green including the macOS lane, or nothing user-facing (feat, fix, perf) since the last tag. Never finals."))
+    "no commit green including the macOS lane, nothing user-facing (feat, fix, perf) since the last tag, or the timer's own\n"
+    "drive still running. Never finals."))
 def rc_timer_cmd() -> Decision:
     from .queue import _queue  # the queue module bound to the configured records and state, as `sm queue` builds it
 

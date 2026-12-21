@@ -65,7 +65,23 @@ def entry(command: str, gate: str, reason: str, **identities: Any) -> dict[str, 
 
 def audit(record: dict[str, Any]) -> None:
     """Append one line to the audit log, durably; a log that cannot be written refuses the override (OSError)."""
-    path = log_path()
+    append(log_path(), record)
+
+
+def auto_log_path() -> Path:
+    """The audit log of what the queue tick did or would do on its own (a re-bound review, a coordinator wake)."""
+    return statedir.path("auto-actions.jsonl")
+
+
+def auto_audit(action: str, **fields: Any) -> dict[str, Any]:
+    """One line in the audit log of the tick's own actions (auto-actions.jsonl, never rewritten); the record written."""
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "action": action, **fields}
+    append(auto_log_path(), record)
+    return record
+
+
+def append(path: Path, record: dict[str, Any]) -> None:
+    """Append RECORD as one JSON line to PATH, durably (OSError when it cannot be written)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:

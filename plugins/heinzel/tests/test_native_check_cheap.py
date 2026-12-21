@@ -240,21 +240,28 @@ def test_the_steps_stop_at_no_slot_and_name_each_failed_command(tmp_path):
     assert s.failures[0][0].startswith("web-types failed (exit 1): `tsc -p 'a b'`") and s.failures[0][1] == "fix it" and calls[-1] == "true"
 
 
-@pytest.mark.parametrize("docs_result", [0, 1, 75, None])
-def test_early_guard_reuses_only_a_successful_identical_docs_test(tmp_path, docs_result):
-    guard = ["uv", "run", "pytest", "tests/unit/ci_test.py", "-q"]
-    c, calls = context(tmp_path, {"ci_test.py": (docs_result or 0, "")}, [])
-    c.plan = cheap.Plan(pytest=[], docs=[("tooling-ci", guard)], guards=[guard, [*guard, "-x"]])
-    if docs_result is not None:
-        docs = cheap.hook_step("docs", "document(s)", "fix")(c)
-        assert bool(docs.failures) == (docs_result != 0)
-
+@pytest.mark.parametrize("guard_result", [0, 1, 75])
+def test_the_guards_step_runs_every_early_guard_once_before_the_tests_and_an_identical_docs_test_only_there(tmp_path, guard_result):
+    guard = ["uv", "run", "pytest", "tests/unit/ci_test.py", "-n", "2", "-x", "-q", "--session-timeout=120"]
+    other = ["uv", "run", "pytest", "tests/unit/lane_costs_test.py", "-n", "2", "-x", "-q", "--session-timeout=120"]
+    c, calls = context(tmp_path, {"ci_test.py": (guard_result, "")}, [])
+    c.plan = cheap.Plan(pytest=[], docs=[("tooling-ci_test", guard)], guards=[guard, other])
+    cheap.share_docs_guards(c.plan)
+    guards = cheap.step_guards(c)
+    docs = cheap.hook_step("docs", "document(s)", "fix")(c)
     tests = cheap.step_tests(c)
+    assert bool(guards.failures) == (guard_result != 0) and not docs.failures and not tests.failures
+    assert calls.count(" ".join(guard)) == 1 and calls.count(" ".join(other)) == 1  # every guard runs, so one pass names each finding
+    assert "tooling-ci_test ran as early guards" in docs.detail
+    assert guards.detail == ("2 early guard command(s) green" if guard_result == 0 else "")
 
-    assert bool(tests.failures) == (docs_result in {1, 75})
-    assert tests.data.get("guards_reused_from_docs", []) == ([guard] if docs_result == 0 else [])
-    assert calls.count(" ".join(guard)) == (2 if docs_result in {1, 75} else 1)
-    assert calls.count(" ".join([*guard, "-x"])) == 1
+
+def test_the_guards_step_is_not_run_without_the_hooks_answer_and_says_when_nothing_is_guarded(tmp_path):
+    c, calls = context(tmp_path, {}, [])
+    c.plan = cheap.Plan(hook="scripts/scoped_checks.py could not be asked (exit 1)", guards=[["uv", "run", "pytest", "g_test.py"]])
+    assert cheap.step_guards(c).status == "SKIP" and calls == []
+    c.plan = cheap.Plan()
+    assert cheap.step_guards(c).detail == "no early guard for the changed paths"
 
 
 def test_ruff_and_tree_and_bound_steps(tmp_path):
@@ -282,7 +289,9 @@ def test_changed_python_spelling_failure_is_bounded_and_blocks_the_check(tmp_pat
 
 def test_the_checks_are_registered_in_their_order_and_reuse_the_preflights_standards_check_and_run_no_coverage():
     registry = cheap.checks()
-    assert registry.names == cheap.STEPS == ("tree", "ruff", "types", "hook", "parity", "web", "docs", "standards", "tests", "bound")
+    # the cheap deterministic checks first (m1l9u): a budget that ends early has still run the consistency checks
+    assert registry.names == cheap.STEPS == ("tree", "ruff", "hook", "guards", "parity", "standards", "docs", "types", "web", "tests", "bound")
+    assert cheap.HOSTED_GIT == {"GIT_CONFIG_GLOBAL": "/dev/null"}
     by_name = {check.name: check.run for check in registry.checks}
     assert by_name["types"].__wrapped__ is cheap.step_types and by_name["standards"].__wrapped__ is head.step_standards and "coverage" not in registry.names
 
@@ -450,3 +459,23 @@ def test_ignored_backup_files_only_warn(tmp_path):
     (tmp_path / "z.rej").write_text("")
     s = _leftovers(c)
     assert not s.failures and len(s.data["warnings"]) == 2
+
+
+def test_merge_pytest_joins_neighbours_with_equal_flags_and_keeps_every_file():
+    flags = ["-n", "2", "-x", "-q", "--session-timeout=120"]
+    steps = [("typos", ["uv", "run", "typos"]),
+             ("tests", ["uv", "run", "pytest", "tests/unit/a_test.py", "tests/unit/b_test.py", *flags]),
+             ("tooling-c", ["uv", "run", "pytest", "tests/unit/c_test.py", *flags]),
+             ("tooling-d", ["uv", "run", "pytest", "tests/unit/d_test.py", "-n", "4"]),
+             ("tooling-e", ["uv", "run", "pytest", "tests/unit/e_test.py", "-n", "4"])]
+    merged = cheap.merge_pytest(steps)
+    assert [name for name, _ in merged] == ["typos", "tests+tooling-c", "tooling-d+tooling-e"]
+    assert merged[1][1] == ["uv", "run", "pytest", "tests/unit/a_test.py", "tests/unit/b_test.py", "tests/unit/c_test.py", "-n", "4", *flags[2:]]  # one session: all four workers
+    assert merged[2][1][3:5] == ["tests/unit/d_test.py", "tests/unit/e_test.py"]
+
+
+def test_merge_pytest_caps_the_files_per_command_and_leaves_other_shapes():
+    one = [(f"t{i}", ["uv", "run", "pytest", f"tests/unit/f{i}_test.py", "-q"]) for i in range(cheap.EXACT_PYTEST_BATCH_FILES + 1)]
+    assert [len(argv) - 4 for _, argv in cheap.merge_pytest(one)] == [cheap.EXACT_PYTEST_BATCH_FILES, 1]
+    odd = [("a", ["uv", "run", "pytest", "tests/unit/a_test.py", "-k", "name"]), ("b", ["uv", "run", "pytest", "tests/unit/b_test.py", "-k", "name"])]
+    assert cheap.merge_pytest(odd) == odd  # "name" is no flag: a shape this does not know stays alone

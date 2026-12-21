@@ -81,7 +81,8 @@ class PullRequestWhy(Model):
     threads_unread: str = ""  # why they could not be read
     why: str = ""
     blockers: list[str] = Field([], description="Every independent reason it does not merge, in verdict order; `why` is the first.")
-    more: list[str] = Field([], description="`sm why PR` with a red check: the CI cause and, for a red merge gate, Sonar's verdict.")
+    more: list[str] = Field([], description="`sm why PR` with a red check: the CI cause and, for a red merge gate, Sonar's verdict; "
+                                            "for any other red check, the new-code security rating of the last Sonar analysis.")
 
     def render(self) -> list[str]:
         out = [f"PR {self.number} {self.state or None} {self.head[:7]} github={self.merge_state or None}  {self.title[:50]}"]

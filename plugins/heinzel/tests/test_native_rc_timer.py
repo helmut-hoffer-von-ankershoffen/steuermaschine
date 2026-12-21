@@ -1,5 +1,5 @@
-"""The RC timer (shadow only): the decision rules, the slot schedule, the state row and the refusal of live. GitHub is `FakeGh`;
-nothing is ever dispatched."""
+"""The RC timer: the decision rules, the slot schedule, the state row, and the live drive (lock, start, settle, ALERT).
+GitHub is `FakeGh`; the drive's process is a fake `spawn`, nothing real is ever started."""
 
 import json
 from datetime import datetime
@@ -110,10 +110,10 @@ def test_a_busy_machine_or_a_freeze_reads_no_github(gh):
     assert t.gather(g, None, REPO, "ci.yml", {}, 40.0).load == 40.0 and gh.calls == []
 
 
-def test_off_decides_nothing_and_live_is_refused_with_the_owner_decision():
+def test_off_decides_nothing_and_live_decides_by_the_shadow_rules():
     assert t.decide("off", t.Facts(sha=A, subjects=["fix: x"]))[0] == "off"
-    action, reason, version, _ = t.decide("live", t.Facts(sha=A, subjects=["fix: x"]))
-    assert action == "refused" and not version and "owner decision" in reason and "release-branch RCs" in reason
+    f = t.Facts(sha=A, since="v0.9.99rc3", subjects=["fix: x"], tags=["v0.9.98", "v0.9.99rc3"])
+    assert t.decide("live", f) == t.decide("shadow", f) and t.decide("live", f)[2] == "0.9.99rc4"
 
 
 def test_the_setting_defaults_to_shadow_and_rejects_unknown_values():
@@ -139,18 +139,304 @@ def test_a_slot_logs_once_writes_the_row_and_notes_a_change(rt, gh, tmp_path, mo
     assert t.slot(rt, NOW + 60, {}, "ci.yml", logs.append, notes.append) is None and len(logs) == 1  # same slot
     again = t.slot(rt, NOW + 900, {}, "ci.yml", logs.append, notes.append)
     assert again and len(logs) == 2 and len(notes) == 1  # same line: logged, not noted again
+    assert row["since"] == int(NOW) and json.loads((tmp_path / t.STATE_FILE).read_text())["since"] == int(NOW)  # rc-due reads it
     assert t.slot(rt, at(6, 59), {}, "ci.yml", logs.append, notes.append) is None  # before 07:00
     assert gh.writes() == []
 
 
-def test_live_in_the_setting_logs_the_refusal_and_reads_no_github(rt, gh, tmp_path, monkeypatch):
+# ----------------------------------------------------------------------------- live: the drive
+@pytest.fixture
+def drive(tmp_path, monkeypatch, gh):
+    """A live runtime with a fake spawn, liveness, process start time, stop, alarms and audit log; the state directory is
+    TMP_PATH."""
+    from steuermaschine_heinzel.native.queue_lib import edge, overrides
+
     monkeypatch.setattr(t.statedir, "path", lambda name: tmp_path / name)
     monkeypatch.setenv("SM_HEINZEL__RC_TIMER", "live")
-    live = make(tmp_path, monkeypatch, gh)
-    assert live.settings.get("rc_timer") == "live"
-    logs = []
-    got = t.slot(live, NOW, {}, "ci.yml", logs.append, lambda text: None)
-    assert got.action == "refused" and "owner decision" in logs[0] and gh.calls == []
+    d = SimpleNamespace(rt=make(tmp_path, monkeypatch, gh), spawned=[], alarms={}, audit=[], running={}, stops=[], logs=[], notes=[], fail=None,
+                        pid=4242)
+
+    def spawn(argv, log):
+        if d.fail:
+            raise d.fail
+        d.spawned.append(argv)
+        d.running[d.pid] = "Mon Dec 21 15:20:00 2026"
+        return d.pid
+
+    monkeypatch.setattr(t, "spawn", spawn)
+    monkeypatch.setattr(t, "alive", lambda pid: pid in d.running)
+    monkeypatch.setattr(t, "proc_start", lambda pid: d.running.get(pid, ""))
+    monkeypatch.setattr(t, "stop", lambda pid, sig: d.stops.append((pid, sig)))
+    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": d.alarms.__setitem__(key, (level, text)))
+    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": d.alarms.pop(key, None) is not None)
+    monkeypatch.setattr(overrides, "auto_audit", lambda action, **fields: d.audit.append({"action": action, **fields}))
+    d.tick = lambda now: t.slot(d.rt, now, {}, "ci.yml", d.logs.append, d.notes.append)
+    d.end = lambda code: (tmp_path / t.DRIVE_EXIT).write_text(f"{code}\n") or d.running.pop(d.pid, None)
+    d.state = lambda: json.loads((tmp_path / t.DRIVE_STATE).read_text())
+    d.ack = lambda at: d.rt.providers.store.save("alarms", "acks", {t.FAILED_ALARM: at})
+    return d
+
+
+def test_live_starts_exactly_one_drive_of_the_next_rc_with_the_drafted_intro(drive, gh, tmp_path):
+    assert drive.rt.settings.get("rc_timer") == "live"
+    facts_for(gh, [run(3, A), lane(4, A)], ["feat(x): new thing (#2)", "fix: a bug (#3)", "ci: tune (#4)", "docs: y (#5)"])
+    got = drive.tick(NOW)
+    assert got.action == "cut" and got.version == "0.9.99rc4" and got.pid == 4242 and len(drive.spawned) == 1
+    argv = drive.spawned[0]
+    assert argv[:2] == ["/bin/sh", "-c"] and argv[3:5] == [str(tmp_path / t.DRIVE_PID), str(tmp_path / t.DRIVE_EXIT)]
+    assert argv[6:] == ["-m", "steuermaschine.app", "release", "drive", "0.9.99rc4", "--intro", "New thing; A bug."]
+    lock = json.loads((tmp_path / t.DRIVE_LOCK).read_text())
+    assert lock["pid"] == 4242 and lock["version"] == "0.9.99rc4" and lock["sha"] == A and lock["started"] == "Mon Dec 21 15:20:00 2026"
+    row = json.loads((tmp_path / t.STATE_FILE).read_text())
+    assert row["action"] == "cut" and row["pid"] == 4242 and row["intro"] == "New thing; A bug."
+    assert [a["action"] for a in drive.audit] == ["rc-timer-cut"] and drive.audit[0]["outcome"] == "started" and drive.audit[0]["green_sha"] == A
+    assert drive.logs[0].startswith("rc timer (live): cut 0.9.99rc4, main green at aaaaaaaa when decided (sm release drive, pid 4242)")
+    assert len(drive.notes) == 1 and gh.writes() == [] and drive.alarms == {}
+
+
+def test_the_wrapper_records_its_own_pid_and_the_exit_code(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(t.statedir, "path", lambda name: tmp_path / name)
+    argv = t.drive_argv("0.9.99rc4", "x")
+    script = [*argv[:5], "/bin/sh", "-c", "exit 75"]
+    subprocess.run(script, check=True)
+    assert int((tmp_path / t.DRIVE_PID).read_text()) > 0 and (tmp_path / t.DRIVE_EXIT).read_text().strip() == "75"
+
+
+def test_live_never_starts_a_second_drive_while_one_holds_the_lock(drive, gh, tmp_path):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    assert drive.tick(NOW).action == "cut"
+    calls = len(gh.calls)
+    later = drive.tick(NOW + 900)  # the next slot, still would-cut on GitHub: the running drive wins and GitHub is not read
+    assert later.action == "skipped" and "drive of 0.9.99rc4 runs (pid 4242" in later.reason and len(drive.spawned) == 1
+    assert len(gh.calls) == calls
+    assert t.take_lock({"pid": 0}) is False and len(drive.spawned) == 1
+
+
+def test_a_lock_without_a_pid_is_a_drive_being_started_then_the_wrapper_pid_counts(drive, tmp_path):
+    (tmp_path / t.DRIVE_LOCK).write_text(json.dumps({"pid": 0, "version": "0.9.99rc4", "at": int(NOW)}))
+    assert "is starting" in t.drive_running(NOW + 60)
+    # the tick died after the spawn: the wrapper's own pid file still names the drive, no false ALERT
+    (tmp_path / t.DRIVE_PID).write_text("4242\n")
+    drive.running[4242] = ""
+    assert "runs (pid 4242" in t.drive_running(NOW + 3600) and t.settle(None, NOW + 3600, drive.logs.append, drive.notes.append)
+    assert drive.alarms == {}
+    drive.running.clear()
+    (tmp_path / t.DRIVE_PID).unlink()
+    assert t.lock_state(NOW + 3600)[2] == "unknown (it never recorded its pid)"
+
+
+def test_a_drive_that_ends_with_exit_0_is_settled_and_clears_alerts_and_backoff(drive, gh, tmp_path):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    drive.alarms[t.FAILED_ALARM] = ("ALERT", "old")
+    drive.alarms[t.STUCK_ALARM] = ("ALERT", "old")
+    drive.tick(NOW)
+    drive.end(0)
+    assert t.slot(drive.rt, at(23, 30), {}, "ci.yml", drive.logs.append, drive.notes.append) is None  # settled outside the slots too
+    for name in (t.DRIVE_LOCK, t.DRIVE_EXIT, t.DRIVE_PID):
+        assert not (tmp_path / name).exists()
+    assert drive.audit[-1] == {"action": "rc-timer-drive-end", "version": "0.9.99rc4", "pid": 4242, "outcome": "exit 0"}
+    assert drive.alarms == {} and "ended with exit 0" in drive.logs[-1] and drive.state() == {}
+
+
+@pytest.mark.parametrize("code,needle", [(1, "exit 1"), (2, "exit 2"), (None, "exit unknown")])
+def test_a_failed_drive_raises_the_alert_and_backs_off_until_acknowledged(drive, gh, tmp_path, code, needle):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    drive.tick(NOW)
+    if code is None:
+        drive.running.pop(4242)  # it died without writing its exit code
+    else:
+        drive.end(code)
+    second = drive.tick(NOW + 900)  # GitHub still says would-cut: no second drive of the same version
+    level, text = drive.alarms[t.FAILED_ALARM]
+    assert level == "ALERT" and "sm release drive 0.9.99rc4" in text and needle in text and "sm alarm ack rc-timer-drive-failed" in text
+    assert drive.audit[1]["action"] == "rc-timer-drive-end" and needle in drive.audit[1]["outcome"]
+    assert not (tmp_path / t.DRIVE_LOCK).exists() and any("failed" in n for n in drive.notes)
+    assert second.action == "skipped" and "no new drive of it until sm alarm ack" in second.reason and len(drive.spawned) == 1
+    assert drive.tick(NOW + 1800).action == "skipped" and len(drive.spawned) == 1  # every later slot too
+    drive.ack(NOW + 1900)
+    assert drive.tick(NOW + 2700).action == "cut" and len(drive.spawned) == 2  # the owner acknowledged: one more try
+    drive.end(1)
+    assert drive.tick(NOW + 3600).action == "skipped" and len(drive.spawned) == 2  # failed again: the ack is gone, it backs off again
+    assert drive.rt.providers.store.load("alarms", "acks") == {}
+
+
+def test_a_failure_of_another_version_does_not_hold_the_next_one(drive, gh, tmp_path):
+    (tmp_path / t.DRIVE_STATE).write_text(json.dumps({"failed": {"version": "0.9.99rc3", "at": int(NOW), "outcome": "exit 1"}}))
+    facts_for(gh, [run(3, A), lane(4, A)])
+    assert drive.tick(NOW).action == "cut"
+
+
+def test_exit_75_runs_the_same_drive_again_at_the_next_slot_a_bounded_number_of_times(drive, gh, tmp_path, monkeypatch):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    monkeypatch.setattr(t.os, "getloadavg", lambda: (1.0, 0.0, 0.0))
+    assert drive.tick(NOW + 900).action == "cut"
+    calls = len(gh.calls)
+    # the drive left its own unfinished receipt: the normal path would skip on it, the re-run resumes it
+    monkeypatch.setattr(t, "local_state", lambda store: ("", "", "the previous RC 0.9.99rc4 stopped unfinished"))
+    for n in range(1, t.RETRIES + 1):
+        drive.end(75)
+        again = drive.tick(NOW + 900 * (n + 1))
+        assert again.action == "cut" and again.version == "0.9.99rc4" and f"({n}/{t.RETRIES})" in again.reason, n
+        assert drive.spawned[-1] == drive.spawned[0] and t.FAILED_ALARM not in drive.alarms
+        assert json.loads((tmp_path / t.DRIVE_LOCK).read_text())["retries"] == n
+    assert len(gh.calls) == calls  # a re-run reads no GitHub: the same command again
+    drive.end(75)
+    over = drive.tick(NOW + 900 * (t.RETRIES + 2))
+    assert over.action == "skipped" and len(drive.spawned) == t.RETRIES + 1
+    assert f"exit 75 after {t.RETRIES} re-runs" in drive.alarms[t.FAILED_ALARM][1] and drive.state()["retry"] is None
+
+
+def test_a_re_run_waits_for_the_load_a_freeze_or_another_failed_rc(drive, gh, tmp_path, monkeypatch):
+    (tmp_path / t.DRIVE_STATE).write_text(json.dumps({"retry": {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}}))
+    for local, load, needle in [(("", "", ""), 30.0, "load 30.0"), (("scope release", "", ""), 1.0, "merge freeze"),
+                                (("", "", "the previous RC 0.9.99rc3 failed and is unresolved"), 1.0, "0.9.99rc3 failed")]:
+        monkeypatch.setattr(t, "local_state", lambda store, local=local: local)
+        got = t.rerun(drive.rt, {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}, NOW, load=load)
+        assert got.action == "skipped" and needle in got.reason and "re-run of 0.9.99rc4 after exit 75 waits" in got.reason
+    assert drive.spawned == []
+
+
+def test_a_reused_pid_counts_as_an_ended_drive(drive, gh, tmp_path):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    drive.tick(NOW)
+    drive.running[4242] = "Tue Dec 22 03:00:00 2026"  # after a reboot another process got the pid
+    assert t.lock_state(NOW + 600)[2] == "unknown (pid 4242 now belongs to another process)"
+    t.settle(drive.rt.providers.store, NOW + 600, drive.logs.append, drive.notes.append)
+    assert not (tmp_path / t.DRIVE_LOCK).exists() and "another process" in drive.alarms[t.FAILED_ALARM][1]
+
+
+def test_a_hung_drive_is_stopped_with_the_stuck_alert_then_settled(drive, gh, tmp_path):
+    import signal
+
+    facts_for(gh, [run(3, A), lane(4, A)])
+    drive.tick(NOW)
+    late = NOW + t.DRIVE_MAX_SECONDS + 60
+    assert "longer than 12 h" in t.drive_running(late)
+    assert "longer than 12 h" in t.settle(drive.rt.providers.store, late, drive.logs.append, drive.notes.append)
+    assert drive.stops == [(4242, signal.SIGTERM)] and drive.alarms[t.STUCK_ALARM][0] == "ALERT"
+    assert drive.audit[-1]["action"] == "rc-timer-drive-stuck"
+    t.settle(drive.rt.providers.store, late + 60, drive.logs.append, drive.notes.append)
+    assert drive.stops[-1] == (4242, signal.SIGKILL)  # still there: killed
+    drive.running.pop(4242)
+    t.settle(drive.rt.providers.store, late + 120, drive.logs.append, drive.notes.append)
+    assert not (tmp_path / t.DRIVE_LOCK).exists() and "over the 12 h limit" in drive.alarms[t.FAILED_ALARM][1]
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", json.dumps({"pid": "x", "version": "0.9.99rc4", "at": 1}),
+                                     json.dumps({"pid": 1, "version": "0.9.99rc4", "at": "noon"}),
+                                     json.dumps({"pid": 0, "version": "0.9.99rc4", "at": 4e10}),
+                                     json.dumps({"pid": 1, "version": "0.9.99", "at": 1})])
+def test_a_malformed_lock_raises_the_stuck_alert_and_is_removed(drive, gh, tmp_path, content):
+    (tmp_path / t.DRIVE_LOCK).write_text(content)
+    assert "fails closed" in t.drive_running(NOW)
+    facts_for(gh, [run(3, A), lane(4, A)])
+    got = drive.tick(NOW)
+    assert drive.alarms[t.STUCK_ALARM][0] == "ALERT" and "removed" in drive.alarms[t.STUCK_ALARM][1]
+    assert got.action == "cut" and len(drive.spawned) == 1  # recovered without a hand edit
+
+
+def test_a_drive_that_cannot_start_raises_the_alert_frees_the_lock_and_backs_off(drive, gh, tmp_path):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    drive.fail = OSError("no exec")
+    got = drive.tick(NOW)
+    assert got.action == "cut-failed" and "could not start" in got.reason and drive.spawned == []
+    assert drive.alarms[t.FAILED_ALARM][0] == "ALERT" and not (tmp_path / t.DRIVE_LOCK).exists()
+    assert drive.audit[-1]["action"] == "rc-timer-cut" and drive.audit[-1]["outcome"].startswith("could not start")
+    drive.fail = None
+    assert drive.tick(NOW + 900).action == "skipped" and drive.spawned == []
+
+
+def test_a_cut_off_compare_gives_no_intro_and_a_dash_intro_is_kept_a_value(drive, gh):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    gh.on("/compare/", {"commits": [{"commit": {"message": "fix: a"}}], "total_commits": 300})
+    got = drive.tick(NOW)
+    assert got.action == "cut" and got.intro == "" and "--intro" not in drive.spawned[0]
+    assert t.safe_intro("--verbose works.") == "Changes: --verbose works." and t.safe_intro("Fine.") == "Fine."
+
+
+@pytest.mark.parametrize("facts", [
+    {"runs": [run(5, B, "failure"), run(3, A), lane(4, A)]},  # red main
+    {"runs": [run(3, A), run(4, A, "failure", "CI macOS main", "workflow_dispatch")]},  # no macOS-green commit
+    {"runs": [run(3, A), lane(4, A)], "subjects": ["ci: x (#1)", "docs: y (#2)"]},  # nothing user-facing
+    {"runs": [run(3, A), lane(4, A)], "subjects": []},  # nothing new
+    {"runs": [run(3, A), lane(4, A)], "load": 30.0}])
+def test_live_starts_nothing_when_a_skip_rule_holds(drive, gh, facts, monkeypatch):
+    load = facts.pop("load", 1.0)
+    facts_for(gh, facts.pop("runs"), **facts)
+    monkeypatch.setattr(t.os, "getloadavg", lambda: (load, 0.0, 0.0))
+    got = drive.tick(NOW)
+    assert got.action == "skipped" and drive.spawned == [] and drive.audit == []
+
+
+@pytest.mark.parametrize("local", [("scope release", "", ""), ("", "a release command is running", ""),
+                                   ("", "", "the previous RC 0.9.99rc3 failed and is unresolved")])
+def test_live_starts_nothing_under_a_freeze_a_running_drive_or_a_failed_rc(drive, gh, monkeypatch, local):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    monkeypatch.setattr(t, "local_state", lambda store: local)
+    assert drive.tick(NOW).action == "skipped" and drive.spawned == []
+
+
+def test_live_starts_nothing_outside_the_working_hours(drive, gh):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    assert drive.tick(at(6, 50)) is None and drive.tick(at(23, 0)) is None and drive.spawned == []
+
+
+def test_shadow_and_off_start_no_drive(drive, gh, tmp_path, monkeypatch):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    for mode in ("shadow", "off"):
+        monkeypatch.setenv("SM_HEINZEL__RC_TIMER", mode)
+        got = t.slot(make(tmp_path, monkeypatch, gh), NOW if mode == "shadow" else NOW + 900, {}, "ci.yml", drive.logs.append, drive.notes.append)
+        assert got.action == ("would-cut" if mode == "shadow" else "off") and not got.intro
+    assert drive.spawned == [] and drive.audit == [] and not (tmp_path / t.DRIVE_LOCK).exists()
+
+
+def test_the_intro_follows_the_release_train_rule():
+    assert t.intro(["feat(a): one (#1)", "ci: two (#2)", "perf: three (#3)"]) == "One; Three."
+    assert t.intro(["fix: a", "fix: b", "fix: c", "fix: d", "feat: e"]) == "A; B; C; D; and 1 more."
+
+
+def test_the_drive_argv_runs_this_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(t.statedir, "path", lambda name: tmp_path / name)
+    argv = t.drive_argv("0.9.99rc4", "Text.")
+    assert argv[5] == t.sys.executable and argv[-4:] == ["drive", "0.9.99rc4", "--intro", "Text."]
+    assert t.drive_argv("0.9.99rc4", "")[-1] == "0.9.99rc4"
+
+
+def test_process_helpers_read_real_processes(tmp_path):
+    import subprocess
+    import sys
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    try:
+        assert t.alive(child.pid) is True
+        t.stop(child.pid, 15)
+        deadline = t.time.time() + 5
+        while t.alive(child.pid) and t.time.time() < deadline:
+            t.time.sleep(0.05)
+        assert t.alive(child.pid) is False
+    finally:
+        child.kill()
+    t.stop(child.pid, 15)  # gone: no error
+
+
+def test_proc_start_asks_ps_through_the_runner(monkeypatch):
+    from steuermaschine.protocols import Result
+
+    calls = []
+    answers = iter([Result(0, "Mon Dec 21 15:20:00 2026\n"), Result(1, ""), RuntimeError("no ps")])
+
+    def run(argv, timeout=None, **kwargs):
+        calls.append(argv)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(t, "runtime", lambda: SimpleNamespace(providers=SimpleNamespace(commands=SimpleNamespace(run=run))))
+    assert t.proc_start(7) == "Mon Dec 21 15:20:00 2026" and t.proc_start(7) == "" and t.proc_start(7) == ""
+    assert calls[0] == ["ps", "-o", "lstart=", "-p", "7"]
 
 
 def test_the_previous_failed_rc_and_a_held_lock_are_read_from_the_release_files(tmp_path, monkeypatch):
