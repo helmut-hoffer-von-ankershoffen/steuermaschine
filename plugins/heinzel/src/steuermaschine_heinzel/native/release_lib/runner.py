@@ -920,6 +920,34 @@ def approve_signing(tag: str) -> None:
     release_signing.approve_waiting(tag, CORE, hzlib.gh, hzlib.ghj, hzlib.say, SIGNING_TOLD, core_facts.ci_file)
 
 
+def publish_watch(tag: str) -> Callable[[], None]:
+    """The check of the `release published` step: approve the signing run, and stop at once when the Release tag run of the
+    tag ended without publishing (the step waited out its two hours, holding the tail lock its recovery needs)."""
+    from . import recovery_preflight, tag_deadline
+
+    read_at = 0.0
+
+    def check() -> None:
+        nonlocal read_at
+        approve_signing(tag)
+        if time.time() - read_at < tag_deadline.READ_EVERY:
+            return
+        read_at = time.time()
+        commit = tag_commit(tag)
+        rows = tag_deadline.runs_of(CORE, commit) if commit else None
+        if not rows or any(row.get("status") in tag_deadline.GOING for row in rows):
+            return  # unreadable or still going: the step's own timeout holds
+        failed = next((row for row in rows if row.get("conclusion") in recovery_preflight.RERUNNABLE), None)
+        if failed is None or release_published(tag):
+            return
+        version = tag.removeprefix("v")
+        route = "--republish" if versions.is_rc(version) else "--replace-tag"
+        raise Stop(f"{tag} is tagged but not published: Release tag run {failed.get('id')} ended {failed.get('conclusion')} "
+                   f"({failed.get('html_url')}). Next: sm why {failed.get('id')}, then sm release resume {version} {route} --reason REASON")
+
+    return check
+
+
 def release_published(tag: str) -> bool:
     return hzlib.gh("api", f"repos/{CORE}/releases/tags/{tag}", "--jq", ".draft")[1].strip() == "false"
 
@@ -3803,7 +3831,7 @@ def release_core(
     at_tagged(version)
     lift_freeze_at_tag(owned_hold, freeze)  # at_tagged: both branches have the tag (the exact queue proved it is the reviewed merge)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
-    step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    step("release published", lambda: release_published(tag), None, timeout, publish_watch(tag))
     require_rc_prerelease(version)
     at_published(version)
     if hosted_tail_owns(tag):

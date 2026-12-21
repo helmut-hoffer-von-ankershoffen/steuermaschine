@@ -263,3 +263,31 @@ def test_only_an_unfinished_release_candidate_with_a_reason(rel, capsys):
     rel.remember(finished=True)
     assert again(rel) == 1 and "not the unfinished" in capsys.readouterr().err
     assert rel.world.posts == []
+
+
+@pytest.mark.parametrize("tag, route", [(TAG, "sm release resume 1.2.4rc3 --republish"), ("v1.2.4", "sm release resume 1.2.4 --replace-tag")])
+def test_the_drive_stops_at_a_failed_publish_and_names_the_route(rel, monkeypatch, tag, route):
+    monkeypatch.setattr(rel, "tag_commit", lambda name: COMMIT)
+    monkeypatch.setattr(rel, "release_published", lambda name: False)
+    with pytest.raises(rel.Stop, match=route):
+        rel.publish_watch(tag)()
+    assert rel.seen == ["signing"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: w.run.update(status="in_progress", conclusion=None),
+    lambda w: w.run.update(conclusion="success"),
+    lambda w: w.releases.append({"id": 7, "tag_name": TAG, "draft": False}),  # published, a later job failed
+    lambda w: setattr(w, "broken", "release-tag.yml/runs"),
+    lambda w: w.others.append(w.run | {"id": 98, "status": "queued", "conclusion": None}),
+])
+def test_the_drive_keeps_waiting_while_the_release_may_still_come(rel, monkeypatch, change):
+    asked = []
+    monkeypatch.setattr(rel, "tag_commit", lambda name: asked.append(name) or COMMIT)
+    change(rel.world)
+    check = rel.publish_watch(TAG)
+    check()
+    check()
+    assert asked == [TAG] and rel.seen == ["signing", "signing"], "the runs are read at most every 20 seconds"
+    monkeypatch.setattr(rel, "tag_commit", lambda name: "")
+    rel.publish_watch(TAG)()

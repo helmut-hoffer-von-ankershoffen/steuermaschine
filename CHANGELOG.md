@@ -16,7 +16,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm release resume X.Y.ZrcN --republish --reason R`: a tagged release candidate whose Publish failed is published again
   by the run that made its tag (failed jobs only, the same tag and finished artifacts, at most Core's 3 attempts). Only when
   no surface has it and every answer is readable; a public release, a draft and a version on PyPI are refused with the next
-  step. `--replace-tag` names this route for a tagged candidate.
+  step. `--replace-tag` names this route for a tagged candidate, and a drive waiting for the release stops with it as soon as
+  the Release tag run ended without publishing (it waited two hours).
 - `sm status --performance`: hz on every host over 30 days (command start, one operation, API response, memory and mean
   CPU of the web and daemon services, with version, channel and load). The queue loop on the controller starts a
   detached, read-only `sm performance measure --due` every `performance_interval_minutes` (default 30; 0: off) and keeps
