@@ -4638,6 +4638,8 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                         "(its heads verified first) and cut again from main's gated tip; needs --reason")
     parser.add_argument("--replace-tag", action="store_true", help="replace the unpublished tag of a failed publication after a "
                         "fresh first-attempt candidate passed (owner authorization 28 Nov 2026); needs --reason")
+    parser.add_argument("--republish", action="store_true", help="release candidate: rerun the failed Publish jobs of the run that made "
+                        "its tag, when nothing of it is published; needs --reason")
     parser.add_argument("--withdraw", action="store_true", help="take back an unpublished, untagged release, also after its "
                         "release PR opened: PR closed, branches deleted at the recorded head, freeze lifted; needs --reason")
     parser.add_argument("--override", metavar="GATE", help="operator: skip one named gate in this call, recorded in the receipt and the "
@@ -4695,7 +4697,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                 or "--timeout" in argv or any(item.startswith("--timeout=") for item in argv)):
             parser.error("--reject-release requires exact identities and no other release action options")
     elif (any(field is not None for field in rejection_fields) and not args.candidate_capacity and not args.absorb
-          and not args.drop_candidate and not args.recut and not args.withdraw and not args.override and not args.replace_tag):
+          and not args.drop_candidate and not args.recut and not args.withdraw and not args.override and not args.replace_tag and not args.republish):
         parser.error("rejection identity options require --reject-release")
     if args.drop_candidate:
         allowed = {"--drop-candidate", "--reason", "--close-pr", "--adopt-pr", "--adopt-head", "--bind-owned-candidate"}
@@ -4714,12 +4716,17 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
         if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
                 or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason):
             parser.error("--replace-tag needs an exact core version X.Y.Z and --reason, and no other release action")
+    if args.republish:
+        allowed = {"--republish", "--reason", "--timeout", "--snapshot-acceptance", "--candidate-gate"}
+        if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
+                or not args.version or not versions.is_rc(args.version) or not args.reason):
+            parser.error("--republish needs an exact release candidate X.Y.ZrcN and --reason, and no other release action")
     if args.withdraw and (any(item.startswith("--") and item.split("=", 1)[0] not in ("--withdraw", "--reason") for item in argv)
                           or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason):
         parser.error("--withdraw needs an exact core version X.Y.Z and --reason, and no other release action")
     if args.override is not None:
         if (args.plugin or args.version in (None, "patch", "migrate-legacy") or args.pause or args.prepare_only or args.reject_release
-                or args.drop_candidate or args.recut or args.withdraw or args.replace_tag or args.absorb or args.candidate_capacity or args.open_pr
+                or args.drop_candidate or args.recut or args.withdraw or args.replace_tag or args.republish or args.absorb or args.candidate_capacity or args.open_pr
                 or args.repair_receipt or args.refresh):
             parser.error("--override goes with resuming an exact core version X.Y.Z, and no other release action")
         if why := overrides.problem(overrides.RELEASE, args.override, args.reason):
@@ -4793,6 +4800,11 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
 
                 rejection_guard(args.version)
                 return replace_tag.run(This(), args.version, args.reason, args.timeout * 60, args.candidate_gate, args.snapshot_acceptance)
+            if args.republish:
+                from . import republish
+
+                rejection_guard(args.version)
+                return republish.run(This(), args.version, args.reason, args.timeout * 60, args.candidate_gate, args.snapshot_acceptance)
             if args.open_pr:  # a rejected release is never re-opened as a PR: the rejection history refuses first
                 rejection_guard(args.version)
                 return open_reviewed_release_pr(args.version, args.reviewed_head, args.dry_run)
