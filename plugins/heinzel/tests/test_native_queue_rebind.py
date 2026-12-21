@@ -222,7 +222,8 @@ def test_a_python_reindent_after_the_review_stays_held(repo):
 
 
 def test_a_yaml_key_moved_levels_inside_a_merge_stays_held(repo):
-    """Review B1: the key moved one level inside the merge commit itself (no commit of its own): the digest catches it."""
+    """Review B1: the key moved one level inside the merge commit itself (no commit of its own): held by the tree check,
+    and the digest differs too."""
     repo.git("checkout", "--quiet", "main")
     repo.edit("other.py", "x = 1", "x = 2")
     main = repo.commit("main moves")
@@ -231,8 +232,9 @@ def test_a_yaml_key_moved_levels_inside_a_merge_stays_held(repo):
     repo.edit("ci.yml", "        continue-on-error: false\n", "    continue-on-error: false\n")
     repo.git("add", "-A")
     repo.git("commit", "--quiet", "-m", "chore: merge origin/main")
-    reason = repo.carried(main, repo.git("rev-parse", "HEAD"))
-    assert reason.startswith("the PR's own change differs")
+    merged = repo.git("rev-parse", "HEAD")
+    assert "is a hand-made merge" in repo.carried(main, merged)
+    assert own_diff.digest_in(repo.path, main, merged) != own_diff.digest_in(repo.path, main, repo.reviewed)  # the second lock
 
 
 def test_a_merge_of_something_not_on_main_stays_held(repo):
@@ -251,3 +253,43 @@ def test_a_head_that_does_not_descend_from_the_review_stays_held(repo):
     rewritten = repo.commit("the same change, rebased")
     assert "does not descend from" in repo.carried(repo.base, rewritten)
     assert own_diff.carried_in(repo.path, repo.base, repo.reviewed, "0" * 40) != ""
+
+
+def test_a_hand_made_merge_that_moves_the_prs_line_to_a_twin_place_stays_held(tmp_path):
+    """Review B2 (7daaefea): two jobs with the same steps; a merge of main puts the PR's added line under the other job.
+    The own-change digest drops positions and is equal; the merge's tree is not the mechanical merge: held."""
+    steps = "    steps:\n      - uses: checkout\n      - run: setup\n      - run: make\n      - run: lint\n      - run: done\n"
+    repo = Repo.__new__(Repo)
+    repo.path = tmp_path
+    repo.git("init", "--quiet", "-b", "main")
+    (tmp_path / "ci.yml").write_text("jobs:\n  test:\n" + steps + "  deploy:\n" + steps)
+    (tmp_path / "other.py").write_text("x = 1\n")
+    repo.commit("base")
+    repo.git("checkout", "--quiet", "-b", "pr")
+    text = (tmp_path / "ci.yml").read_text()
+    test_job = text.index("      - run: setup\n") + len("      - run: setup\n")  # the same 3 lines around it in both jobs
+    (tmp_path / "ci.yml").write_text(text[:test_job] + "        continue-on-error: true\n" + text[test_job:])
+    repo.reviewed = repo.commit("the PR's change")
+    main, clean = repo.merge_main()
+    assert repo.carried(main, clean) == ""  # the mechanical merge re-binds
+    repo.git("reset", "--quiet", "--hard", repo.reviewed)
+    repo.git("merge", "--quiet", "--no-ff", "--no-commit", "main")
+    deploy = text.rindex("      - run: setup\n") + len("      - run: setup\n")
+    (tmp_path / "ci.yml").write_text(text[:deploy] + "        continue-on-error: true\n" + text[deploy:])
+    repo.git("add", "-A")
+    repo.git("commit", "--quiet", "-m", "chore: merge origin/main")
+    moved = repo.git("rev-parse", "HEAD")
+    assert own_diff.digest_in(tmp_path, main, moved) == own_diff.digest_in(tmp_path, main, repo.reviewed)  # the hole
+    assert "is a hand-made merge" in repo.carried(main, moved)
+
+
+def test_a_merge_with_a_conflict_resolved_by_hand_stays_held(repo):
+    repo.git("checkout", "--quiet", "main")
+    repo.edit("app.py", "if x:\n    pass\n", "if x:\n    pass\n    main_line()\n")
+    main = repo.commit("main touches the PR's spot")
+    repo.git("checkout", "--quiet", "pr")
+    subprocess.run(["git", "-C", str(repo.path), "merge", "--quiet", "main"], capture_output=True, check=False)
+    (repo.path / "app.py").write_text((repo.path / "app.py").read_text().split("<<<<<<<")[0] + "if x:\n    pass\n    delete_all()\n    main_line()\n")
+    repo.git("add", "-A")
+    repo.git("commit", "--quiet", "--no-edit")
+    assert "not a clean merge" in repo.carried(main, repo.git("rev-parse", "HEAD"))

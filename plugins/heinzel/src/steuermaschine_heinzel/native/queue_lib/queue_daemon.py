@@ -1939,8 +1939,8 @@ def record_rc_timer(now: float) -> None:
 
 
 def rebind_reviewed(now: float) -> None:
-    """A row held only by its reviewed head, whose new head has the same patch-id (`rebind.py`), is queued at the new
-    head; a failure is logged, never stops merges."""
+    """A row held only by its moved reviewed head, whose new head only merged main (clean merges, the same byte-exact
+    own change: `rebind.py`), is queued at the new head; a failure is logged, never stops merges."""
     try:
         import importlib
 

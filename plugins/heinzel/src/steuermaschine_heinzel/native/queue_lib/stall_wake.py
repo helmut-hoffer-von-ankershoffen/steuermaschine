@@ -20,7 +20,8 @@ Setting `stall_wake`: off | shadow (default) | live.
   would, so a shadow night gives the real count (and a switch to live right after a shadow wake waits for the next set).
 - live: `rc-due` is an ALERT; `coordinator-idle` stays WARN (it wakes an agent, not the owner). It starts one headless
   coordinator: `claude -p PROMPT` on the model stall_wake_model, permission mode dontAsk with only the tools of
-  stall_wake_tools, no MCP servers, in stall_wake_dir (required), with a minimal environment, killed (its process
+  stall_wake_tools (sm commands and reads; git, gh, uv, python and shells denied), the project's settings only (not the
+  user's allow rules), no MCP servers, in stall_wake_dir (required), with a minimal environment, killed (its process
   group) after stall_wake_minutes. The owner is pushed only when the wake did not help: ALERT `stall-wake-failed`
   after FAILED_WAKES failed wakes of one stall set (exit not 0, killed, or not started), ALERT `stall-unresolved` when
   the same stall set still holds UNRESOLVED_SECONDS after a wake that ended well.
@@ -61,6 +62,9 @@ STALL_PREFIXES = ("queue-red:", "queue-green:", "queue-update:", "stale-red:", "
 STALL_KEYS = ("main-quiet",)
 RC_DUE, IDLE, FAILED, UNRESOLVED = "rc-due", "coordinator-idle", "stall-wake-failed", "stall-unresolved"
 STATE, LOCK, LOG, EXIT = "stall-wake.json", "stall-wake.lock", "stall-wake.log", "stall-wake.exit"
+DENIED = ("Bash(git:*)", "Bash(gh:*)", "Bash(uv:*)", "Bash(uvx:*)", "Bash(pip:*)", "Bash(python:*)", "Bash(python3:*)",
+          "Bash(sh:*)", "Bash(bash:*)", "Bash(zsh:*)", "Bash(env:*)", "Bash(xargs:*)", "Write", "Edit", "NotebookEdit",
+          "WebFetch", "WebSearch")  # never allowed to a woken coordinator, whatever a setting or settings file says
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE")
 PROMPT = ("A stall woke you (the sm queue tick, setting stall_wake). Read research/HANDOVER.md and follow the coordinator "
           "skill. Run `sm` and read TRAP, then `sm alarm list --check`: work each stall line below by the command it names "
@@ -77,10 +81,11 @@ class StallWakeSettings(BaseModel):
                              "raised); shadow (WARN, and log the wake it would start; the default); live (start one rationed headless "
                              "coordinator; rc-due is then an ALERT).")
     stall_wake_command: str = Field("claude", description="The program of the live wake: run as PROGRAM -p PROMPT --model ... "
-                                    "--permission-mode dontAsk --strict-mcp-config --allowedTools TOOLS.")
+                                    "--permission-mode dontAsk --strict-mcp-config --setting-sources project --disallowedTools DENIED --allowedTools TOOLS.")
     stall_wake_model: str = Field("sonnet", description="The model of the woken coordinator (--model).")
-    stall_wake_tools: list[str] = Field(["Bash(sm:*)", "Bash(git:*)", "Bash(gh:*)", "Bash(bd:*)", "Read", "Grep", "Glob"],
-                                        description="The only tools the woken coordinator may use (--allowedTools, permission mode dontAsk).")
+    stall_wake_tools: list[str] = Field(["Bash(sm:*)", "Read", "Grep", "Glob"],
+                                        description="The only tools the woken coordinator may use (--allowedTools, permission mode dontAsk): "
+                                        "sm commands and reads. DENIED always wins: no git, gh, uv, python or shell.")
     stall_wake_dir: Path | None = Field(None, description="Working directory of the woken coordinator (where its instructions load). "
                                         "Required for live: unset, the wake is held.")
     stall_wake_minutes: int = Field(90, ge=5, le=480, description="Hard limit of one wake: its process group is stopped after it.")
@@ -177,9 +182,11 @@ def decide(mode: str, idle: str, release: str, holder: str, why_not: str) -> tup
 
 def command(program: str, model: str, tools: list[str], keys: list[str], minutes: int, exit_file: Path) -> list[str]:
     """The argv of one live wake: the fixed prompt and the stall keys (no outside text), wrapped so that its exit code
-    lands in EXIT_FILE. The prompt comes right after -p: --allowedTools takes the rest."""
+    lands in EXIT_FILE. Only the project's settings load (its hooks; not the user's allow rules), DENIED is denied
+    always, TOOLS are the only ones allowed. The prompt comes right after -p: the tool lists take the rest."""
     agent = [program, "-p", PROMPT + "; ".join(keys) + f". You have {minutes} min.", "--model", model,
-             "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", ",".join(tools)]
+             "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "project",
+             "--disallowedTools", ",".join(DENIED), "--allowedTools", ",".join(t for t in tools if t not in DENIED)]
     return ["/bin/sh", "-c", '"$@"; echo $? > "$0"', str(exit_file), *agent]
 
 
@@ -251,10 +258,10 @@ def alive(pid: int) -> bool:
     return background.alive(pid)
 
 
-def stop(pid: int) -> None:
-    """Stop the woken coordinator's whole process group (it was started in a session of its own). Tests replace this."""
+def stop(pid: int, sig: int) -> None:
+    """Signal the woken coordinator's whole process group (it was started in a session of its own). Tests replace this."""
     try:
-        os.killpg(pid, signal.SIGTERM)
+        os.killpg(pid, sig)
     except OSError:
         pass
 
@@ -267,23 +274,35 @@ def mark(key: str, level: str, text: str) -> None:
 
 
 def settle(state: dict[str, Any], now: float, limit: float, log: Callable[[str], None]) -> str:
-    """The end of a live wake: '' when none runs (its outcome recorded in STATE), else who holds the lock. A wake past
-    LIMIT is stopped; one that ended without exit 0 counts as failed for its stall set and frees that set."""
+    """The end of a live wake: '' when none runs (its outcome recorded in STATE), else who holds the lock. The exit
+    file is read first (a written one means the wake ended, whatever its pid now is). A wake past LIMIT is stopped
+    (SIGTERM, then SIGKILL on the next ticks) and counts as failed; the lock stays until its process is gone. One that
+    ended without exit 0 counts as failed for its stall set and frees that set."""
     lock_path, exit_path = statedir.path(LOCK), statedir.path(EXIT)
     lock = read_json(lock_path)
     if not isinstance(lock, dict):
         return ""
     pid, at, stall_set = lock.get("pid"), float(lock.get("at") or 0), str(lock.get("digest") or "")
-    if type(pid) is int and pid > 0 and alive(pid):
+    code = exit_path.read_text().strip() if exit_path.exists() else ""
+    stopped = bool(lock.get("stopped"))
+    if not code and type(pid) is int and pid > 0 and alive(pid):
+        if stopped:
+            stop(pid, signal.SIGKILL)
+            return f"a stopped coordinator (pid {pid}) has not ended yet"
         if now - at <= limit:
             return f"a woken coordinator runs (pid {pid} since {stamp(at)})"
-        stop(pid)
+        stop(pid, signal.SIGTERM)
         outcome = f"stopped after {int((now - at) / 60)} min"
-    else:
-        code = (exit_path.read_text().strip() if exit_path.exists() else "") or "unknown"
-        outcome = "" if code == "0" else f"exit {code}"
+        fail(state, stall_set, outcome)
+        write_json(lock_path, {**lock, "stopped": int(now)})
+        log(f"stall wake (live): the coordinator of {stamp(at)} (pid {pid}) failed: {outcome}")
+        overrides.auto_audit("stall-wake-end", pid=pid, digest=stall_set, outcome=outcome)
+        return f"a stopped coordinator (pid {pid}) has not ended yet"
     lock_path.unlink(missing_ok=True)
     exit_path.unlink(missing_ok=True)
+    if stopped:
+        return ""  # its failure was counted when it was stopped
+    outcome = "" if code == "0" else f"exit {code or 'unknown'}"
     if outcome:
         fail(state, stall_set, outcome)
     else:
@@ -345,8 +364,8 @@ def evaluate(mode: str, state: dict[str, Any], alarms: Callable[[], dict[str, An
     idle = coordinator_idle(keys, newest_transcript(Path(str(folder)) if folder else None), now)
     mark(IDLE, "WARN", idle and f"COORDINATOR IDLE: {idle}; sm alarm list --check")
     stall_set = digest(keys)
-    if not keys:
-        state["digest"] = ""  # no stall holds: the same set coming back later is a new stall
+    if not keys:  # no stall holds: the same set coming back later is a new stall, with no failures behind it
+        state.update(digest="", failures={}, ok={})
     minutes = int(edge.setting("stall_wake_minutes") or 90)
     holder = settle(state, now, minutes * 60, log) if live else ""
     folder_set = edge.setting("stall_wake_dir")

@@ -126,13 +126,27 @@ def test_decide_by_mode_and_rule():
     assert stall_wake.decide("live", "idle", "", "", "the last wake was at 12-20 22:00")[0] == "held"
 
 
-def test_the_live_command_is_pinned_and_carries_no_outside_text(tmp_path):
-    argv = stall_wake.command("claude", "sonnet", ["Bash(sm:*)", "Read"], ["queue-red:1419"], 90, tmp_path / "exit")
-    assert argv[:4] == ["/bin/sh", "-c", '"$@"; echo $? > "$0"', str(tmp_path / "exit")]
-    agent = argv[4:]
-    assert agent[:2] == ["claude", "-p"] and agent[2].startswith(stall_wake.PROMPT) and agent[2].endswith("queue-red:1419. You have 90 min.")
-    assert "research/HANDOVER.md" in agent[2] and "coordinator skill" in agent[2]
-    assert agent[3:] == ["--model", "sonnet", "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", "Bash(sm:*),Read"]
+def test_the_live_command_is_pinned_confined_and_carries_no_outside_text(tmp_path):
+    tools = stall_wake.StallWakeSettings.model_fields["stall_wake_tools"].default
+    argv = stall_wake.command("claude", "sonnet", tools, ["queue-red:1419"], 90, tmp_path / "exit")
+    assert argv == [
+        "/bin/sh", "-c", '"$@"; echo $? > "$0"', str(tmp_path / "exit"),
+        "claude", "-p", stall_wake.PROMPT + "queue-red:1419. You have 90 min.",
+        "--model", "sonnet", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "project",
+        "--disallowedTools", "Bash(git:*),Bash(gh:*),Bash(uv:*),Bash(uvx:*),Bash(pip:*),Bash(python:*),Bash(python3:*),"
+        "Bash(sh:*),Bash(bash:*),Bash(zsh:*),Bash(env:*),Bash(xargs:*),Write,Edit,NotebookEdit,WebFetch,WebSearch",
+        "--allowedTools", "Bash(sm:*),Read,Grep,Glob"]
+    assert "research/HANDOVER.md" in argv[6] and "coordinator skill" in argv[6]
+
+
+def test_the_wake_may_run_sm_and_reads_only():
+    """Review L1a (7daaefea): Bash(git:*) ran a shell through an alias, Bash(gh:*) can merge and delete, the user's
+    allow rules added uv. The default list is sm and reads; a denied tool in the setting is dropped, never allowed."""
+    tools = stall_wake.StallWakeSettings.model_fields["stall_wake_tools"].default
+    assert tools == ["Bash(sm:*)", "Read", "Grep", "Glob"]
+    assert not any(t.startswith(("Bash(git", "Bash(gh", "Bash(uv", "Bash(python", "Bash(bd")) for t in tools)
+    argv = stall_wake.command("claude", "sonnet", ["Bash(sm:*)", "Bash(git:*)", "Bash(gh:*)"], [], 90, stall_wake.Path("x"))
+    assert argv[-1] == "Bash(sm:*)" and argv[argv.index("--setting-sources") + 1] == "project"
 
 
 def test_the_woken_coordinator_gets_a_minimal_environment(monkeypatch):
@@ -193,7 +207,7 @@ def world(tmp_path, monkeypatch):
 
     monkeypatch.setattr(stall_wake, "spawn", spawn)
     monkeypatch.setattr(stall_wake, "alive", lambda pid: pid in running)
-    monkeypatch.setattr(stall_wake, "stop", lambda pid: stopped.append(pid) or running.discard(pid))
+    monkeypatch.setattr(stall_wake, "stop", lambda pid, sig: stopped.append((pid, sig)))
     logs: list[str] = []
     notes: list[str] = []
 
@@ -205,8 +219,12 @@ def world(tmp_path, monkeypatch):
         running.clear()
         (state / stall_wake.EXIT).write_text(f"{code}\n")
 
+    def gone():
+        running.clear()
+
     return type("World", (), {"state": state, "settings": settings, "raised": raised, "spawned": spawned, "logs": logs,
-                              "notes": notes, "stopped": stopped, "tick": staticmethod(tick), "finish": staticmethod(finish)})
+                              "notes": notes, "stopped": stopped, "tick": staticmethod(tick), "finish": staticmethod(finish),
+                              "gone": staticmethod(gone)})
 
 
 def audit(world):
@@ -273,14 +291,42 @@ def test_live_never_wakes_during_a_release_step(world, monkeypatch):
     assert not world.spawned and "rc-due" not in world.raised  # a running dispatch is not a missed cut either
 
 
-def test_a_hung_wake_is_stopped_at_its_limit_and_counts_as_failed(world):
+def test_a_hung_wake_is_stopped_at_its_limit_killed_if_needed_and_counts_as_failed(world):
+    import signal
+
     live(world)
     world.tick(NOW + 89 * 60)
     assert not world.stopped
-    world.tick(NOW + 91 * 60)
-    assert world.stopped == [4242] and any("failed: stopped after 91 min" in line for line in world.logs)
-    # the stopped wake freed its set and the hour passed: one new wake, with its own lock
-    assert len(world.spawned) == 2 and json.loads((world.state / "stall-wake.lock").read_text())["at"] == int(NOW + 91 * 60)
+    action, reason = world.tick(NOW + 91 * 60)
+    assert world.stopped == [(4242, signal.SIGTERM)] and action == "held" and "has not ended yet" in reason
+    assert any("failed: stopped after 91 min" in line for line in world.logs)
+    world.tick(NOW + 92 * 60)  # it ignored SIGTERM: the lock stays, SIGKILL follows, never a second wake beside it
+    assert world.stopped[-1] == (4242, signal.SIGKILL) and len(world.spawned) == 1
+    world.gone()
+    assert world.tick(NOW + 93 * 60)[0] == "wake" and len(world.spawned) == 2  # the failure freed the set, counted once
+    assert json.loads((world.state / "stall-wake.json").read_text())["failures"] == {stall_wake.digest(["queue-red:1419"]): 1}
+
+
+def test_an_exit_file_ends_the_wake_even_while_its_pid_looks_alive(world):
+    """Review N7: the ended wrapper stays a zombie of the daemon until its next subprocess; the exit file decides."""
+    live(world)
+    (world.state / stall_wake.EXIT).write_text("0\n")  # still "running" for alive()
+    world.tick(NOW + 30 * 60)
+    assert not (world.state / "stall-wake.lock").exists() and any("ended with exit 0" in line for line in world.logs)
+
+
+def test_failures_are_forgotten_when_no_stall_holds(world, monkeypatch):
+    """Review N8: two failures of a set must not block that set a week later."""
+    live(world)
+    world.finish(1)
+    world.tick(NOW + 61 * 60)
+    world.finish(1)
+    world.tick(NOW + 125 * 60)
+    assert "stall-wake-failed" in world.raised
+    monkeypatch.setattr(stall, "load", lambda: {})
+    world.tick(NOW + 130 * 60)
+    assert "stall-wake-failed" not in world.raised
+    assert json.loads((world.state / "stall-wake.json").read_text())["failures"] == {}
 
 
 def test_two_failed_wakes_of_one_stall_set_go_to_the_owner(world):
