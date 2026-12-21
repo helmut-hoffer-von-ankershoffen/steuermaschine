@@ -26,6 +26,7 @@ Review unit: this file.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -332,7 +333,9 @@ def read_lock(now: float) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         return {}
     pid, at, version = data.get("pid"), data.get("at"), data.get("version")
-    if type(pid) is not int or pid < 0 or type(at) not in (int, float) or at > now + 60 or not isinstance(version, str) or not rc.is_rc(version):
+    if type(pid) is not int or pid < 0 or not isinstance(at, int | float) or isinstance(at, bool) or at > now + 60:
+        return {}
+    if not isinstance(version, str) or not rc.is_rc(version):
         return {}
     if not isinstance(data.get("started", ""), str) or type(data.get("retries", 0)) is not int:
         return {}
@@ -367,21 +370,17 @@ def alive(pid: int) -> bool:
 
 def proc_start(pid: int) -> str:
     """The start time of process PID as `ps` prints it ('' when it cannot be read): a reused pid has another. Tests replace this."""
-    import subprocess
-
     try:
-        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
+        done = runtime().providers.commands.run(["ps", "-o", "lstart=", "-p", str(pid)], timeout=10)
+    except Exception:  # unknown start time: the pid alone decides
         return ""
-    return done.stdout.strip()
+    return str(done.out or "").strip() if not done.rc else ""
 
 
 def stop(pid: int, sig: int) -> None:
     """Signal the drive's whole process group (it runs in a session of its own). Tests replace this."""
-    try:
+    with contextlib.suppress(OSError):
         os.killpg(pid, sig)
-    except OSError:
-        pass
 
 
 def when(epoch: float) -> str:
@@ -427,7 +426,7 @@ def drive_running(now: float) -> str:
 def acked_at(store: Any, key: str) -> float | None:
     acks = (store.load("alarms", "acks") or {}) if store is not None else {}
     at = acks.get(key) if isinstance(acks, dict) else None
-    return float(at) if type(at) in (int, float) else None
+    return float(at) if isinstance(at, int | float) and not isinstance(at, bool) else None
 
 
 def unack(store: Any, key: str) -> None:
@@ -504,10 +503,8 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
         return text
     version, sha = str(lock["version"]), str(lock.get("sha") or "")
     stopped = bool(lock.get("stopped"))
-    if stopped:
-        outcome = f"stopped after {int((now - lock['at']) / 3600)} h (over the {DRIVE_MAX_SECONDS // 3600} h limit)"
-    else:
-        outcome = "" if text == "0" else f"exit {text}"
+    hours = int((now - lock["at"]) / 3600)
+    outcome = f"stopped after {hours} h (over the {DRIVE_MAX_SECONDS // 3600} h limit)" if stopped else ("" if text == "0" else f"exit {text}")
     remove_lock()
     line = f"rc timer (live): the drive of {version} (pid {pid}) " + (f"failed: {outcome}" if outcome else "ended with exit 0")
     overrides.auto_audit("rc-timer-drive-end", version=version, pid=pid, outcome=outcome or "exit 0")

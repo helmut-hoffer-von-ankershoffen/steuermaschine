@@ -410,15 +410,33 @@ def test_process_helpers_read_real_processes(tmp_path):
 
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
     try:
-        assert t.alive(child.pid) is True and t.proc_start(child.pid) != ""
+        assert t.alive(child.pid) is True
         t.stop(child.pid, 15)
         deadline = t.time.time() + 5
         while t.alive(child.pid) and t.time.time() < deadline:
             t.time.sleep(0.05)
-        assert t.alive(child.pid) is False and t.proc_start(child.pid) == ""
+        assert t.alive(child.pid) is False
     finally:
         child.kill()
     t.stop(child.pid, 15)  # gone: no error
+
+
+def test_proc_start_asks_ps_through_the_runner(monkeypatch):
+    from steuermaschine.protocols import Result
+
+    calls = []
+    answers = iter([Result(0, "Mon Dec 21 15:20:00 2026\n"), Result(1, ""), RuntimeError("no ps")])
+
+    def run(argv, timeout=None, **kwargs):
+        calls.append(argv)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(t, "runtime", lambda: SimpleNamespace(providers=SimpleNamespace(commands=SimpleNamespace(run=run))))
+    assert t.proc_start(7) == "Mon Dec 21 15:20:00 2026" and t.proc_start(7) == "" and t.proc_start(7) == ""
+    assert calls[0] == ["ps", "-o", "lstart=", "-p", "7"]
 
 
 def test_the_previous_failed_rc_and_a_held_lock_are_read_from_the_release_files(tmp_path, monkeypatch):
