@@ -390,7 +390,21 @@ def test_run_release(monkeypatch):
     assert (train.STATE_DIR / "v1.0.0.log").read_text().startswith("step one")
 
 
-def test_keep_hold_watcher_loop(monkeypatch):
+@pytest.fixture
+def watcher(monkeypatch):
+    """Scripts the waits of the keep_hold thread only (its 60 s ones: Thread.start and join use Event.wait too) and joins
+    that thread before the test's directory goes: left running it refreshed gate.hold in a later test (nhyuj)."""
+    before, wait = set(threading.enumerate()), threading.Event.wait
+    answers: list[bool] = []
+    monkeypatch.setattr(train.threading.Event, "wait",
+                        lambda self, timeout=None: (answers.pop(0) if answers else True) if timeout == 60 else wait(self, timeout))
+    yield answers
+    for thread in set(threading.enumerate()) - before:
+        thread.join(5)
+        assert not thread.is_alive(), f"{thread.name} outlives its test"
+
+
+def test_keep_hold_watcher_loop(monkeypatch, watcher):
     """The watcher thread: candidate detected once, then tag exists releases the hold."""
     monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
     train.STATE_DIR.mkdir(parents=True)
@@ -401,17 +415,21 @@ def test_keep_hold_watcher_loop(monkeypatch):
             self.stdout = self
 
         def __iter__(self):
-            release.wait(5)
+            assert release.wait(5), "the watcher never released the hold"
             return iter([])
 
         def wait(self):
             return 1
     monkeypatch.setattr(train.subprocess, "Popen", lambda cmd, **k: Proc())
-    waits = iter([False, False, True])
-    monkeypatch.setattr(train.threading.Event, "wait", lambda self, t=None: next(waits, True))
+    watcher += [False, False]
     real = train.Real()
     said = []
-    monkeypatch.setattr(real, "say", said.append)
+
+    def say(line):
+        said.append(line)
+        if line == "gate hold released: tag exists":
+            release.set()
+    monkeypatch.setattr(real, "say", say)
     calls = {"n": 0}
 
     def active(version):
@@ -424,12 +442,22 @@ def test_keep_hold_watcher_loop(monkeypatch):
     monkeypatch.setattr(train.GateHold, "ENABLED", True)
     hold = train.GateHold(train.GATE_HOLD, "t")
     fired = []
-    # no Timer here: with Event.wait patched, Thread.start returns before the thread runs and join() raises
     code, _ = real.run_release("1.0.0", "i", hold, on_candidate=lambda: fired.append(1))
-    assert code == 1
+    assert code == 1 and fired == [1]
+    assert "freeing runner slots failed: flaky" in said
 
 
-def test_keep_hold_survives_a_failing_tag_check(monkeypatch):
+def test_refreshing_a_hold_released_meanwhile_is_no_error(monkeypatch):
+    """The hold is released between the check that it is ours and the refresh (run 50886207492)."""
+    train.STATE_DIR.mkdir(parents=True)
+    monkeypatch.setattr(train.GateHold, "ENABLED", True)
+    hold = train.GateHold(train.GATE_HOLD, "t")
+    monkeypatch.setattr(hold, "ours", lambda: True)
+    hold.refresh()
+    assert not train.GATE_HOLD.exists()
+
+
+def test_keep_hold_survives_a_failing_tag_check(monkeypatch, watcher):
     """has_tag raises once (gh timeout): the watcher logs it, keeps refreshing the hold and asks again."""
     monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
     train.STATE_DIR.mkdir(parents=True)
@@ -447,7 +475,7 @@ def test_keep_hold_survives_a_failing_tag_check(monkeypatch):
         def wait(self):
             return 0
     monkeypatch.setattr(train.subprocess, "Popen", lambda cmd, **k: Proc())
-    monkeypatch.setattr(train.threading.Event, "wait", lambda self, t=None: False)
+    watcher += [False, False, False]
     real = train.Real()
     said = []
 

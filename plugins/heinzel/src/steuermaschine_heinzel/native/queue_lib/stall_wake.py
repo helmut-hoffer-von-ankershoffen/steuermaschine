@@ -22,8 +22,9 @@ Setting `stall_wake`: off | shadow (default) | live.
   would, so a shadow night gives the real count (and a switch to live right after a shadow wake waits for the next set).
 - live: `rc-due` is an ALERT; `coordinator-idle` stays WARN (it wakes an agent, not the owner). It starts one headless
   coordinator: `claude -p PROMPT` on the model stall_wake_model, permission mode dontAsk with only the tools of
-  stall_wake_tools (commands of sm and reads; git, gh, uv, python and shells denied), the project's settings only (not the
-  user's allow rules), no MCP servers, in stall_wake_dir (required), with a minimal environment, killed (its process
+  stall_wake_tools (commands of sm and reads; git, gh, uv, python and shells denied) and no other built-in tool in the
+  session at all (--tools: no Agent, Skill, Workflow, Cron, push or remote trigger), the project's settings only (not the
+  user's allow rules; held while a project settings file sets a sandbox, hooks or allow rules), no MCP servers, in stall_wake_dir (required), with a minimal environment, killed (its process
   group) after stall_wake_minutes. The owner is pushed only when the wake did not help: ALERT `stall-wake-failed`
   after FAILED_WAKES failed wakes of one stall set (exit not 0, killed, or not started), ALERT `stall-unresolved` when
   the same stall set still holds UNRESOLVED_SECONDS after a wake that ended well.
@@ -82,13 +83,14 @@ class StallWakeSettings(BaseModel):
                              "raised); shadow (WARN, and log the wake it would start; the default); live (start one rationed headless "
                              "coordinator; rc-due is then an ALERT).")
     stall_wake_command: str = Field("claude", description="The program of the live wake: run as PROGRAM -p PROMPT --model ... "
-                                    "--permission-mode dontAsk --strict-mcp-config --setting-sources project --disallowedTools DENIED --allowedTools TOOLS.")
+                                    "--permission-mode dontAsk --strict-mcp-config --setting-sources project --tools NAMES --disallowedTools DENIED --allowedTools TOOLS.")
     stall_wake_model: str = Field("sonnet", description="The model of the woken coordinator (--model).")
     stall_wake_tools: list[str] = Field(["Bash(sm:*)", "Read", "Grep", "Glob"],
                                         description="The only tools the woken coordinator may use (--allowedTools, permission mode dontAsk): "
                                         "commands of sm and reads. DENIED always wins: no git, gh, uv, python or shell.")
     stall_wake_dir: Path | None = Field(None, description="Working directory of the woken coordinator (where its instructions load). "
-                                        "Required for live: unset, the wake is held.")
+                                        "Required for live: unset, the wake is held; also while a .claude/settings.json there or above it "
+                                        "sets a sandbox, a hook, permissions beyond deny and ask or another key that may widen stall_wake_tools.")
     stall_wake_minutes: int = Field(90, ge=5, le=480, description="Hard limit of one wake: its process group is stopped after it.")
     stall_wake_rc_due: bool = Field(False, description="rc-due counts as a stall for the wake (a woken agent would cut a release "
                                     "candidate unattended: the owner's decision, bead zpp4m).")
@@ -199,11 +201,42 @@ def decide(mode: str, idle: str, release: str, holder: str, why_not: str) -> tup
 def command(program: str, model: str, tools: list[str], keys: list[str], minutes: int, exit_file: Path) -> list[str]:
     """The argv of one live wake: the fixed prompt and the stall keys (no outside text), wrapped so that its exit code
     lands in EXIT_FILE. Only the project's settings load (its hooks; not the user's allow rules), DENIED is denied
-    always, TOOLS are the only ones allowed. The prompt comes right after -p: the tool lists take the rest."""
+    always, TOOLS are the only ones allowed and their built-in tools the only ones that exist in the session. The
+    prompt comes right after -p: the tool lists take the rest."""
+    allowed = [t for t in tools if t not in DENIED]
+    names = ",".join(dict.fromkeys(t.partition("(")[0].strip() for t in allowed))
     agent = [program, "-p", PROMPT + "; ".join(keys) + f". You have {minutes} min.", "--model", model,
              "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "project",
-             "--disallowedTools", ",".join(DENIED), "--allowedTools", ",".join(t for t in tools if t not in DENIED)]
+             "--tools", names, "--disallowedTools", ",".join(DENIED), "--allowedTools", ",".join(allowed)]
     return ["/bin/sh", "-c", '"$@"; echo $? > "$0"', str(exit_file), *agent]
+
+
+HARMLESS = ("$schema", "attribution", "includeCoAuthoredBy")  # project settings that cannot widen what the wake may run
+
+
+def widened(folder: Path) -> str:
+    """Why the project settings the wake would load in FOLDER may widen its tools ('' when they cannot). Accepted in the
+    .claude/settings.json of FOLDER and of the folders above it (up to the home directory, whose file is the user's unless
+    FOLDER is the home directory): the HARMLESS keys and `permissions` with deny and ask rules only. Everything else holds
+    the wake: `sandbox` lets every Bash command through, a hook may answer `allow`, and a key unknown here may do either.
+    An unreadable file holds it too."""
+    home = Path.home().resolve()
+    for place in (folder, *folder.parents):
+        if place == home and place != folder:
+            break
+        path = place / ".claude" / "settings.json"
+        try:
+            data = json.loads(path.read_text())
+            extra = sorted(name for name, value in data.items() if name not in (*HARMLESS, "permissions") and value not in ({}, [], None))
+            extra += sorted(f"permissions.{name}" for name, value in (data.get("permissions") or {}).items()
+                            if name not in ("deny", "ask") and value not in ({}, [], None))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AttributeError):
+            return f"{path} is unreadable: its settings could widen the woken coordinator's tools"
+        if extra:
+            return f"{path} sets {', '.join(extra)}, which can widen the woken coordinator's tools: remove them or set another stall_wake_dir"
+    return ""
 
 
 def stamp(epoch: float) -> str:
@@ -403,6 +436,8 @@ def evaluate(mode: str, state: dict[str, Any], alarms: Callable[[], dict[str, An
     folder_set = edge.setting("stall_wake_dir")
     if live and not holder and not folder_set:
         holder = "stall_wake_dir is not set (the woken coordinator's working directory)"
+    if live and not holder:
+        holder = widened(Path(str(folder_set)).expanduser().resolve())
     action, reason = decide(mode, idle, release, holder, rationed(state, stall_set, now) if idle else "")
     line = f"stall wake ({mode}): {action}: {reason}"
     if action in ("would-wake", "wake"):

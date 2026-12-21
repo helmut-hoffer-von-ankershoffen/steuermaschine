@@ -14,6 +14,7 @@ import json
 import subprocess
 import time
 
+from ..queue_lib import core_facts
 from . import edge  # moved: siblings are imported relatively, no sys.path entry
 from .push_gate_rules import decide, queue_age_min, release_hold, release_run_active
 
@@ -56,7 +57,8 @@ def main():
         if pr is None:
             hit = gh("pr", "list", "-R", R, "--head", a.target, "--state", "open", "--json", "number")
             pr = hit[0]["number"] if hit else None
-        queued = gh("run", "list", "-R", R, "--status", "queued", "--branch", "main", "--limit", "50", "--json", "createdAt")
+        # Core's CI workflow only: a run of another workflow GitHub never finished (Edge release of 7 Dec 2026) read as "20061 min"
+        queued = gh("run", "list", "-R", R, "--status", "queued", "--branch", "main", "--workflow", core_facts.ci_file(), "--limit", "50", "--json", "createdAt")
         age = queue_age_min([r["createdAt"] for r in queued])
         if age is not None:
             # main CI is serial: a queued main run behind a main run whose JOBS are running is not starvation

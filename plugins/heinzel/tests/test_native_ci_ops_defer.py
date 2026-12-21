@@ -206,7 +206,7 @@ def test_a_live_deferral_makes_exactly_these_calls_in_this_order(env):
     api = f"api repos/{REPO}/actions/runs"
     assert [" ".join(call[1:]) if call[0] == "gh" else call[0] for call in world.calls] == [
         f"pr view 603 -R {REPO} --json state,headRefName",  # the PRs to keep are checked first
-        f"run list -R {REPO} --status queued --branch main --limit 50 --json createdAt",  # is main starved?
+        f"run list -R {REPO} --status queued --branch main --workflow CI --limit 50 --json createdAt",  # is main CI starved? (no other workflow: hfo3b)
         f"pr list -R {REPO} --state open --limit 200 --json headRefName",
         f"run list -R {REPO} --status queued --limit 100 --json databaseId,headBranch,workflowName,event,createdAt",
         f"run list -R {REPO} --status in_progress --limit 100 --json databaseId,headBranch,workflowName,event,createdAt",

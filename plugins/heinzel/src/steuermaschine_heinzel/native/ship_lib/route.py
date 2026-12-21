@@ -13,7 +13,7 @@ from steuermaschine import verdicts
 from steuermaschine.engine import Refuse
 
 from ...pipelines.head_admit import protected_changes, repository_review_required
-from ..queue_lib import hzlib
+from ..queue_lib import direct, hzlib
 from . import early, prepare, repos
 
 TRACKING = f"{hzlib.OWNER}/heinzel-management"
@@ -52,7 +52,9 @@ def release_step(repo: str) -> str:
     return "none by sm"
 
 
-def merge_step(repo: str, no_queue: bool) -> str:
+def merge_step(repo: str, no_queue: bool, hold: bool = False) -> str:
+    if hold:
+        return f"--hold: the PR stays open until {direct.release_command(repo, 'N')}"
     if no_queue:
         return "--no-queue: stops at the open PR, nothing is queued"
     if not repos.queued(repo):
@@ -62,7 +64,7 @@ def merge_step(repo: str, no_queue: bool) -> str:
     return "merge queue: merges on green checks; squash"
 
 
-def plan(rt: Any, worktree: str, given: dict[str, str], *, configured: str, no_queue: bool = False, authorized: bool = False) -> list[str]:
+def plan(rt: Any, worktree: str, given: dict[str, str], *, configured: str, no_queue: bool = False, authorized: bool = False, hold: bool = False) -> list[str]:
     """The lines of the route of WORKTREE's head; Refuse when the route cannot be taken. Writes nothing but what a
     fetch writes."""
     commands = rt.providers.commands
@@ -104,6 +106,6 @@ def plan(rt: Any, worktree: str, given: dict[str, str], *, configured: str, no_q
             f"2 check      {check}",
             f"3 protected  {protected}",
             f"4 push, PR   one push of the head, the PR, the diff guard: {guard}",
-            f"5 merge      {merge_step(found.repo, no_queue)}",
+            f"5 merge      {merge_step(found.repo, no_queue, hold)}",
             f"6 release    {release_step(found.repo)}",
             *findings]

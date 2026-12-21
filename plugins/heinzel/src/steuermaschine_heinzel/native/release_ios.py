@@ -22,14 +22,14 @@ from pathlib import Path
 import typer
 from pydantic import BaseModel, Field
 
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native
 
 from .go import world
 from .go_lib import probes
-from .release_lib import ios
+from .release_lib import ios, ios_reconcile
 
 PUBLISH_WAIT_MINUTES = 45  # below ios.STUCK_SECONDS: a healthy wait never raises the stuck alarm
 
@@ -98,6 +98,56 @@ def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The 
     if not ios.VERSION.fullmatch(version):
         raise Refuse("VERSION must be an exact X.Y.Z or X.Y.ZrcN", "sm release ios 0.9.54", code=2)
     return run(world(), version, supersede=supersede, expected_revision=expected_revision)
+
+
+class IosReconciled(Model):
+    """What App Store Connect shows for one uncertain upload, and whether it is settled now."""
+
+    version: str
+    settled: bool
+    lines: list[str] = []
+
+    def render(self) -> list[str]:
+        return self.lines
+
+    @property
+    def exit_code(self) -> int:
+        return 0 if self.settled else 1
+
+
+@native("release ios-reconcile", writes=True, help=H(
+    "Settle one uncertain TestFlight upload from what App Store Connect lists; until then no version gets a new build.",
+    "Use when `sm release ios` says `uncertain upload`: first without an option (it only looks), then with the option its NEXT line names.",
+    "with --build-id or --not-received: the upload ledger of VERSION on this machine; nothing at Apple. Without them: nothing.",
+    "sm release ios-reconcile 0.9.99rc3", "the NEXT line it prints, then sm release ios VERSION",
+    "--build-id ID: Apple received it. Accepted only when App Store Connect lists exactly this build number under this X.Y.Z with this ID.\n"
+    "--not-received: Apple lists no build of this number 150 min after the upload was started and no process here still uploads it;\n"
+    "the number is never used again. When Apple lists the build after all, --build-id settles that too.\n"
+    "The ledger is this Mac's: a build with the same number uploaded from another Mac cannot be told apart.\n"
+    "Exit 0 settled, 1 looked only or refused, 75 while another TestFlight step holds the lock."))
+def release_ios_reconcile(version: str = typer.Argument(..., metavar="VERSION", help="The release version whose upload is uncertain: X.Y.Z or X.Y.ZrcN."),
+        build_id: str = typer.Option("", "--build-id", metavar="ID", help="The App Store Connect build ID Apple lists for this upload: record it as received."),
+        not_received: bool = typer.Option(False, "--not-received", help="Record that Apple never received this upload.")) -> IosReconciled:
+    again = f"sm release ios-reconcile {version}"
+    if not ios.VERSION.fullmatch(version) or (build_id and not_received):
+        raise Refuse("give one exact version X.Y.Z or X.Y.ZrcN, and --build-id ID or --not-received, not both", "sm release ios-reconcile 0.9.54", code=2)
+    w = world()
+    s = w.settings or {}
+    repo = s.get("ios_core_repo") or s.get("queue_core_repo") or w.core
+    if not repo:
+        raise Refuse("the release tag is read from the Core repository: set ios_core_repo (or queue_core_repo) in [heinzel]", "sm self config")
+    work_root = ios.receipt_dir(w.state_dir) / "work"
+    work_root.mkdir(parents=True, exist_ok=True)
+    lock = ios.attempt_lock(work_root)
+    if lock is None:
+        raise Wait(ios.LOCK_REASON, "the running TestFlight step")
+    try:
+        settled, lines = ios_reconcile.reconcile(w, version, Path(str(repo)).expanduser(), work_root, build_id=build_id.strip(), not_received=not_received)
+    except ios.IosFailed as refused:
+        raise Refuse(str(refused), again) from None
+    finally:
+        lock.close()
+    return IosReconciled(version=version, settled=settled, lines=lines)
 
 
 def deferred(version: str) -> str:

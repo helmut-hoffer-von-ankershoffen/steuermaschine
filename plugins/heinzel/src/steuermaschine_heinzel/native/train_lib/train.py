@@ -79,6 +79,7 @@ candidate blocks the train after its attempts: fix forward on main, `hz-release 
 
 Exit codes: 0 done or nothing to do, 1 a step failed (next tick resumes), 2 usage, 3 blocked or refused."""
 
+import contextlib
 import fcntl
 import glob
 import json
@@ -252,7 +253,8 @@ class GateHold:
 
     def refresh(self) -> None:
         if self.ENABLED and self.ours():
-            os.utime(self.path)
+            with contextlib.suppress(FileNotFoundError):  # released between the two calls: nothing is held any more
+                os.utime(self.path)
 
     def release(self) -> bool:
         if self.ours():

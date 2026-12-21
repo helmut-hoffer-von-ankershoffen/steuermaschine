@@ -15,8 +15,8 @@ DAY = json.loads(FIXTURE.read_text())["workflow_runs"]
 BROKEN = "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/50840431791"
 
 
-def run(rid, workflow, conclusion, status="completed", branch="main"):
-    return {"id": rid, "name": workflow, "path": f".github/workflows/{workflow}", "status": status, "conclusion": conclusion,
+def run(rid, workflow, conclusion, status="completed", branch="main", event="push"):
+    return {"id": rid, "event": event, "name": workflow, "path": f".github/workflows/{workflow}", "status": status, "conclusion": conclusion,
             "head_branch": branch, "head_sha": "ab" * 20, "created_at": "2026-12-21T12:00:00Z",
             "html_url": f"https://example.invalid/runs/{rid}"}
 
@@ -33,8 +33,12 @@ def world(tmp_path, monkeypatch):
     answers: list[tuple[int, str]] = []
     settings: dict = {}
 
+    tag_answers: list[tuple[int, str]] = []
+
     def gh(*args):
         calls.append(args)
+        if "event=push" in args[1]:  # the RC tag list: no tag runs unless a test queues some
+            return tag_answers.pop(0) if tag_answers else (0, answer([], etag='W/"tags"'))
         return answers.pop(0)
 
     monkeypatch.setattr(rw.statedir, "path", lambda name, under=None: tmp_path / name)
@@ -43,7 +47,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(rw.edge, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, f"{level} {text}") or {})
     monkeypatch.setattr(rw.edge, "clear_alarm", lambda key, source="queue": cleared.append(key) or bool(raised.pop(key, None)))
     logs: list[str] = []
-    return type("World", (), {"raised": raised, "cleared": cleared, "calls": calls, "answers": answers, "logs": logs,
+    return type("World", (), {"raised": raised, "cleared": cleared, "calls": calls, "answers": answers, "tag_answers": tag_answers, "logs": logs,
                               "settings": settings, "tick": staticmethod(lambda: rw.tick(logs.append))})
 
 
@@ -54,7 +58,7 @@ def test_replay_of_21_december_raises_release_tag_within_one_tick(world):
     text = world.raised["release-workflow:release-tag.yml"]
     assert text.startswith("ALERT RELEASE WORKFLOW BROKEN: Release tag (release-tag.yml)")
     assert "ended startup_failure (6 runs in a row)" in text and BROKEN in text and "sm why 50840431791" in text
-    assert len(world.calls) == 1 and "branch=main" in world.calls[0][1] and "-i" in world.calls[0]
+    assert len(world.calls) == 2 and "branch=main" in world.calls[0][1] and "-i" in world.calls[0]
     assert any("ALERT" in line for line in world.logs)
 
 
@@ -63,7 +67,7 @@ def test_an_unchanged_list_is_one_conditional_read_answered_304(world):
     world.tick()
     world.answers.append((1, "HTTP/2.0 304 Not Modified\r\nEtag: W/\"day\"\r\n\r\n"))
     assert list(world.tick()) == ["release-workflow:release-tag.yml"]  # the kept rows decide again
-    assert world.calls[1][-2:] == ("-H", 'If-None-Match: W/"day"')
+    assert world.calls[2][-2:] == ("-H", 'If-None-Match: W/"day"')
     assert sum("ALERT" in line for line in world.logs) == 1  # logged once per failing run, raised every tick
 
 
@@ -82,7 +86,8 @@ def test_each_release_workflow_alerts_on_a_failing_newest_run(world, workflow, c
     ("skipped proves startup", [run(3, "release-tag.yml", "skipped"), run(2, "release-tag.yml", "startup_failure")], None),
     ("skipped says nothing of a failed tag", [run(3, "release-tag.yml", "skipped"), run(2, "release-tag.yml", "failure")], 2),
     ("in progress is not a verdict", [run(3, "publish.yml", None, status="in_progress"), run(2, "publish.yml", "failure")], 2),
-    ("another branch", [run(3, "publish.yml", "failure", branch="v1.0.0rc1")], {}),
+    ("another branch", [run(3, "publish.yml", "failure", branch="topic")], {}),
+    ("an RC tag", [run(3, "publish.yml", "failure", branch="v1.0.0-rc1")], 3),
     ("no run", [run(3, "ci.yml", "failure"), run(2, "publish.yml", "cancelled")], {}),
     ("only skipped", [run(3, "release-tag.yml", "skipped")], None),
 ])
@@ -133,7 +138,7 @@ def test_the_setting_narrows_the_watch_and_an_empty_list_clears_and_stops_readin
     assert world.raised == {} and world.cleared == ["release-workflow:edge.yml"]
     world.settings["release_watch_workflows"] = []
     world.tick()
-    assert len(world.calls) == 2  # off: no read at all
+    assert len(world.calls) == 4  # off: no read at all
 
 
 def test_parse_and_workflow_of():
@@ -141,3 +146,160 @@ def test_parse_and_workflow_of():
     assert rw.parse(0, "HTTP/2.0 200 OK\nEtag: x\n\n{bad") == (200, "x", None)
     assert rw.workflow_of({"path": ".github/workflows/edge.yml@refs/heads/main"}) == "edge.yml"
     assert rw.workflow_of({"path": "dynamic/dependabot/update-graph"}) == ""
+
+
+def test_failed_publish_on_an_rc_tag_raises_within_one_tick(world):
+    tag = "v0.9.54-rc1"
+    world.answers.append((0, answer([run(5, "ci.yml", "success")])))
+    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch=tag), run(8, "ci.yml", "failure", branch="topic"),
+                                         run(7, "publish.yml", "failure", branch="topic")])))
+    raised = world.tick()
+    assert list(raised) == ["release-workflow:publish.yml"]
+    assert "on Core tag v0.9.54-rc1 ended failure" in world.raised["release-workflow:publish.yml"]
+    assert "event=push" in world.calls[1][1]
+
+
+def test_rc_tag_run_that_passes_clears_and_an_unreadable_tag_list_changes_nothing(world):
+    world.answers.append((0, answer([])))
+    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch="v1.0.0-rc2")], etag='W/"t1"')))
+    world.tick()
+    assert "release-workflow:publish.yml" in world.raised
+    world.answers.append((0, answer([], etag='W/"e2"')))
+    world.tag_answers.append((1, ""))
+    world.tick()
+    assert "release-workflow:publish.yml" in world.raised and any("RC tag runs unreadable" in line for line in world.logs)
+    world.answers.append((0, answer([], etag='W/"e3"')))
+    world.tag_answers.append((0, answer([run(10, "publish.yml", "success", branch="v1.0.0-rc2")], etag='W/"t3"')))
+    world.tick()
+    assert "release-workflow:publish.yml" not in world.raised and world.cleared == ["release-workflow:publish.yml"]
+
+
+def test_only_rc_tags_count_not_final_tags_or_branches(world):
+    world.answers.append((0, answer([])))
+    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch="v1.0.0"), run(8, "publish.yml", "failure", branch="rc-fix")])))
+    assert world.tick() == {}
+
+
+# ----------------------------------------------------------------------------- steuermaschine's own main
+KEY = "sm-main-red:ci.yml"
+
+
+def jobs(*failed, passed=("lint",)):
+    return 0, json.dumps({"jobs": [*({"name": n, "conclusion": "failure"} for n in failed), *({"name": n, "conclusion": "success"} for n in passed)]})
+
+
+def sm_tick(world, rows, *more, etag='W/"s"'):
+    world.answers.extend([(0, answer(rows, etag=etag)), *more])
+    return rw.sm_tick(world.logs.append)
+
+
+def test_a_red_sm_main_alerts_within_one_tick_naming_run_and_failed_jobs(world):
+    raised = sm_tick(world, [run(9, "ci.yml", "failure"), run(8, "ci.yml", "failure"), run(7, "ci.yml", "success"), run(10, "release.yml", "failure", event="workflow_run")],
+                     jobs("Integration checks", "check"))
+    assert list(raised) == [KEY]
+    text = world.raised[KEY]
+    assert text.startswith("ALERT SM MAIN RED") and "failed: Integration checks, check;" in text and "(2 runs in a row)" in text
+    assert "https://example.invalid/runs/9" in text and "lint" not in text
+    assert f"repos/{rw.hzlib.SM}/actions/runs?branch=main" in world.calls[0][1] and f"repos/{rw.hzlib.SM}/actions/runs/9/jobs" in world.calls[1][1]
+
+
+def test_the_jobs_of_a_red_sm_main_are_read_once_and_a_green_run_clears_it(world):
+    red = [run(9, "ci.yml", "failure")]
+    sm_tick(world, red, jobs("check"))
+    world.answers.append((1, "HTTP/2.0 304 Not Modified\r\nEtag: x\r\n\r\n"))
+    assert list(rw.sm_tick(world.logs.append)) == [KEY] and len(world.calls) == 3  # raised again from the kept rows, no second jobs read
+    assert sum("ALERT" in line for line in world.logs) == 1
+    assert sm_tick(world, [run(11, "ci.yml", "success"), *red]) == {} and world.raised == {} and world.cleared == [KEY]
+
+
+def test_unreadable_jobs_never_hide_a_red_sm_main_and_are_read_again(world):
+    red = [run(9, "ci.yml", "timed_out")]
+    sm_tick(world, red, (1, ""))
+    assert "failed jobs unreadable" in world.raised[KEY]
+    sm_tick(world, red, jobs("Tests"))
+    assert "failed: Tests;" in world.raised[KEY] and world.cleared == []
+    many = sm_tick(world, [run(12, "ci.yml", "startup_failure")], (0, '{"jobs": []}'))
+    assert "no job started" in many[KEY] and world.cleared == [KEY]  # another failing run is raised anew, past an ack
+
+
+def test_a_rerun_of_the_red_run_keeps_the_alarm_until_it_ends(world):
+    older = run(7, "ci.yml", "success")
+    sm_tick(world, [run(9, "ci.yml", "failure"), older], jobs("check"))
+    sm_tick(world, [run(9, "ci.yml", None, status="in_progress"), older])
+    assert KEY in world.raised and world.cleared == []  # the older green run says nothing about this commit
+    sm_tick(world, [run(10, "ci.yml", "success"), run(9, "ci.yml", None, status="in_progress"), older])
+    assert world.raised == {}
+
+
+def test_a_failed_rerun_is_a_new_alarm_and_an_unreadable_list_changes_nothing(world):
+    sm_tick(world, [run(9, "ci.yml", "failure") | {"run_attempt": 1}], jobs("a"))
+    world.answers.append((1, ""))
+    assert rw.sm_tick(world.logs.append) == {} and KEY in world.raised and "unreadable" in world.logs[-1]
+    sm_tick(world, [run(9, "ci.yml", "failure") | {"run_attempt": 2}], jobs(*"abcdefgh"))
+    assert world.cleared == [KEY] and "a, b, c, d, e, f +2 more" in world.raised[KEY]
+
+
+def test_an_alarmed_workflow_out_of_the_window_keeps_its_alarm_and_a_setting_names_the_files(world):
+    sm_tick(world, [run(9, "ci.yml", "failure")], jobs("check"))
+    sm_tick(world, [run(20, "codeql.yml", "success")])
+    assert KEY in world.raised and KEY not in world.cleared
+    world.settings["release_watch_sm_workflows"] = ["codeql.yml"]
+    assert list(sm_tick(world, [run(21, "codeql.yml", "failure")], jobs("analyze"))) == ["sm-main-red:codeql.yml"]
+    assert list(world.raised) == ["sm-main-red:codeql.yml"]  # no longer watched: cleared
+
+
+@pytest.mark.parametrize("ended", ["cancelled", "skipped", "action_required", "stale", None])
+def test_a_rerun_that_proves_nothing_keeps_a_red_main_red(world, ended):
+    """Review B2.1: red run 9, its rerun cancelled, older run 8 green: the alarm was cleared."""
+    older = run(8, "ci.yml", "success")
+    sm_tick(world, [run(9, "ci.yml", "failure"), older], jobs("check"))
+    rerun = run(9, "ci.yml", ended, status="completed" if ended else "queued") | {"run_attempt": 2}
+    assert list(sm_tick(world, [rerun, older])) == [KEY] and world.cleared == []
+    sm_tick(world, [run(10, "ci.yml", "cancelled"), rerun, older])
+    assert KEY in world.raised and world.cleared == []
+    sm_tick(world, [run(9, "ci.yml", "success") | {"run_attempt": 3}, older])
+    assert world.raised == {}  # the rerun itself ended green
+
+
+def test_pull_requests_and_forks_never_speak_for_main(world):
+    """Review B2.2: `branch=main` also lists the pull request of a fork's own `main`."""
+    sm_tick(world, [run(9, "ci.yml", "failure")], jobs("check"))
+    foreign = [run(20, "ci.yml", "success", event="pull_request"), run(21, "ci.yml", "action_required", event="pull_request_target"),
+               run(22, "ci.yml", "success") | {"head_repository": {"full_name": "someone/steuermaschine"}}, run(23, "ci.yml", "success", event="workflow_run")]
+    sm_tick(world, [*foreign, run(9, "ci.yml", "failure")])
+    assert KEY in world.raised and world.cleared == []
+    world.answers.append((0, answer([run(30, "publish.yml", "failure", event="pull_request")])))
+    assert world.tick() == {}  # Core's watch: no false alarm either
+
+
+def test_a_green_main_clears_an_alarm_whose_record_was_lost(world):
+    world.raised[KEY] = "ALERT from before"
+    sm_tick(world, [run(9, "ci.yml", None, status="in_progress") | {"run_attempt": 2}, run(8, "ci.yml", "success")])
+    assert KEY in world.raised  # a rerun is under way: main is not proven green
+    sm_tick(world, [run(10, "ci.yml", None, status="in_progress"), run(9, "ci.yml", "success")])
+    assert world.raised == {}
+
+
+def test_an_unreadable_tag_list_does_not_hide_a_red_core_main(world):
+    world.answers.append((0, answer([run(9, "edge.yml", "failure")])))
+    world.tag_answers.append((1, ""))
+    assert list(world.tick()) == ["release-workflow:edge.yml"]
+
+
+def test_an_empty_setting_turns_the_sm_watch_off_and_clears_its_alarm(world):
+    sm_tick(world, [run(9, "ci.yml", "failure")], jobs("check"))
+    world.settings["release_watch_sm_workflows"] = []
+    assert rw.sm_tick(world.logs.append) == {} and world.raised == {} and len(world.calls) == 2
+    assert rw.sm_tick(world.logs.append) == {} and len(world.calls) == 2
+
+
+def test_the_queue_tick_runs_the_sm_watch_and_survives_its_failure(monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import queue_daemon
+
+    lines: list[str] = []
+    monkeypatch.setattr(queue_daemon, "log", lines.append)
+    monkeypatch.setattr(rw, "sm_tick", lambda log: log("watched"))
+    queue_daemon.record_sm_main()
+    monkeypatch.setattr(rw, "sm_tick", lambda log: 1 / 0)
+    queue_daemon.record_sm_main()
+    assert lines[0] == "watched" and "main failed: ZeroDivisionError" in lines[1]

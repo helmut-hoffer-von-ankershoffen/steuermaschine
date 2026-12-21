@@ -143,3 +143,20 @@ def test_a_cancelled_run_under_a_newer_red_run_is_not_unknown():
 
     rows = [run_row(2, RED, conclusion="failure"), run_row(1, GREEN, conclusion="cancelled")]
     assert explain(rows, queue_daemon) == ["run 1: cancelled, ignored (main is already red at run 2)"]
+
+
+def test_ci_main_unknown_from_a_cancelled_push_run_names_the_rerun_as_next(tmp_path):
+    jobs = {"total_count": 2, "jobs": [{"name": "web-2 (macos-latest)", "conclusion": "cancelled"}, {"name": "CI OK", "conclusion": "skipped"}]}
+    out = invoke(runtime_for(tmp_path, main_commands([run_row(12, RED, conclusion="cancelled")], jobs)), ["why", "main"])
+    assert out.exit_code == 0, out
+    lines = out.stdout.splitlines()
+    assert "merge queue main_state: unknown" in lines
+    assert lines[-1].startswith("NEXT: gh run rerun 12 --failed")
+
+
+def test_ci_main_has_no_rerun_next_when_a_test_failed_or_main_is_not_unknown(tmp_path):
+    failed = {"total_count": 1, "jobs": [{"name": "web-2 (macos-latest)", "conclusion": "failure"}]}
+    out = invoke(runtime_for(tmp_path, main_commands([run_row(12, RED, conclusion="cancelled")], failed)), ["why", "main"])
+    assert "NEXT" not in out.stdout
+    out = invoke(runtime_for(tmp_path, main_commands([run_row(12, RED, conclusion="failure"), run_row(11, GREEN)])), ["why", "main"])
+    assert "NEXT" not in out.stdout

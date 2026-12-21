@@ -88,6 +88,7 @@ from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
 from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
+from . import direct  # noqa: E402
 from . import held_main  # noqa: E402
 from . import main_red, overrides  # noqa: E402
 from . import branch_update, main_tip  # noqa: E402
@@ -1973,6 +1974,18 @@ def record_release_workflows() -> None:
         log(f"release workflow watch failed: {error!r}")
 
 
+def record_sm_main() -> None:
+    """steuermaschine's own main (`release_watch.sm_tick`): one conditional list read per tick, the ALERT sm-main-red:FILE
+    with the failed jobs while its newest CI run is red; a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: an import statement would put the watch code into the review digest of every queue writer
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.release_watch").sm_tick(log)
+    except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
+        log(f"watch of steuermaschine's main failed: {error!r}")
+
+
 def record_stall_wake(now: float) -> None:
     """The stall predicates rc-due and coordinator-idle and the rationed coordinator wake (`stall_wake.py`, setting
     stall_wake: off, shadow by default, live); a failure is logged, never stops merges."""
@@ -2094,6 +2107,7 @@ def tick(now: float | None = None) -> None:
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
     record_release_workflows()  # one conditional read: a broken Release tag, Publish, tail, chain, candidate or edge run
+    record_sm_main()  # one conditional read: a red main of steuermaschine itself blocks every sm release
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
@@ -2643,6 +2657,7 @@ def add(args) -> int:
         print("refused: reviewed progress requires a known completed main observation", file=sys.stderr)
         return 1
     refused, queued = 0, []
+    held_keys: set[str] = set()
     for words in args.pr:
         repo, number, key = hzlib.split_key(words)
         if (state := pr_open_state(repo, number)) and state != "OPEN":  # a bare number names a Core PR: an old one is never queued again
@@ -2650,6 +2665,12 @@ def add(args) -> int:
             print(f"refused {key}: the PR is {state.lower()}, nothing queued" + (f"; did you mean {' or '.join(others)}?" if others else ""), file=sys.stderr)
             refused += 1
             continue
+        if held := direct.refusal(direct.running_store(), repo, number):
+            if not checked_head or held.startswith(direct.UNREADABLE):
+                print(f"refused {key}: {held}", file=sys.stderr)
+                refused += 1
+                continue
+            held_keys.add(key)
         # the guard's verdict is bound to this head (the merge refuses any other); a just pushed head may need a moment to show
         guarded_head, operator_base, found, shown = settled_guard(repo, number, checked_head, authorization)
         if authorization and (not operator_base or guard_base(repo, number) != operator_base or found is None):
@@ -2758,6 +2779,16 @@ def add(args) -> int:
             keys = {i["key"] for i in queued}
             data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
             save(data)
+        for item in queued:  # after the entry: one that is not released is refused at the merge
+            if item["key"] not in held_keys:
+                continue
+            try:
+                store, clock = direct.running()
+                direct.release(store, clock, item["repo"], item["pr"], item["guarded_head"])
+                print(f"released {item['key']} at {item['guarded_head'][:12]}, no other head: it was held by sm ship --hold")
+            except direct.HoldFailed as error:
+                print(f"refused {item['key']}: {error}", file=sys.stderr)
+                refused += 1
     return 1 if refused else 0
 
 

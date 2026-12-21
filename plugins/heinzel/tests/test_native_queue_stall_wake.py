@@ -154,6 +154,7 @@ def test_the_live_command_is_pinned_confined_and_carries_no_outside_text(tmp_pat
         "/bin/sh", "-c", '"$@"; echo $? > "$0"', str(tmp_path / "exit"),
         "claude", "-p", stall_wake.PROMPT + "queue-red:1419. You have 90 min.",
         "--model", "sonnet", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "project",
+        "--tools", "Bash,Read,Grep,Glob",
         "--disallowedTools", "Bash(git:*),Bash(gh:*),Bash(uv:*),Bash(uvx:*),Bash(pip:*),Bash(python:*),Bash(python3:*),"
         "Bash(sh:*),Bash(bash:*),Bash(zsh:*),Bash(env:*),Bash(xargs:*),Write,Edit,NotebookEdit,WebFetch,WebSearch",
         "--allowedTools", "Bash(sm:*),Read,Grep,Glob"]
@@ -167,6 +168,7 @@ def test_the_wake_may_run_sm_and_reads_only():
     assert tools == ["Bash(sm:*)", "Read", "Grep", "Glob"]
     assert not any(t.startswith(("Bash(git", "Bash(gh", "Bash(uv", "Bash(python", "Bash(bd")) for t in tools)
     argv = stall_wake.command("claude", "sonnet", ["Bash(sm:*)", "Bash(git:*)", "Bash(gh:*)"], [], 90, stall_wake.Path("x"))
+    assert argv[argv.index("--tools") + 1] == "Bash"  # no other built-in tool exists in the session (N13: CronList ran unprompted)
     assert argv[-1] == "Bash(sm:*)" and argv[argv.index("--setting-sources") + 1] == "project"
 
 
@@ -303,6 +305,40 @@ def test_live_is_held_without_a_working_directory(world):
     world.settings["stall_wake_dir"] = None
     world.settings["stall_wake"] = "live"
     assert world.tick()[1].startswith("stall_wake_dir is not set") and not world.spawned
+
+
+@pytest.mark.parametrize(("content", "held"), [
+    ('{"permissions": {"allow": ["Bash(ls:*)"]}}', "sets permissions.allow,"),
+    ('{"permissions": {"defaultMode": "bypassPermissions", "deny": ["Write"]}}', "sets permissions.defaultMode,"),
+    ('{"permissions": ["Bash(ls:*)"]}', "is unreadable"), ("{bad", "is unreadable"),
+    ('{"permissions": {"deny": ["Bash(ls:*)"], "allow": []}, "hooks": {}}', ""), ('{"hooks": {}}', ""),
+    ('{"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true}}', "sets sandbox,"),
+    ('{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo allow"}]}]}}', "sets hooks,"),
+    ('{"hooks": {"PermissionRequest": [{}]}}', "sets hooks,"), ('{"someNewKey": true}', "sets someNewKey,"),
+    ('{"$schema": "x", "includeCoAuthoredBy": false}', ""), ("[]", "is unreadable"),
+])
+@pytest.mark.parametrize("above", [False, True])
+def test_live_is_held_while_project_settings_widen_the_tools(world, tmp_path, content, held, above):
+    """Review N12: an allow rule of the project (Bash(ls:*)) ran beside the pinned list."""
+    folder = tmp_path / "project"
+    place = (tmp_path if above else folder) / ".claude"
+    folder.mkdir()
+    place.mkdir()
+    (place / "settings.json").write_text(content)
+    world.settings.update(stall_wake="live", stall_wake_dir=str(folder))
+    action, reason = world.tick()
+    if held:
+        assert action == "held" and held in reason and not world.spawned
+    else:
+        assert action == "wake" and len(world.spawned) == 1
+
+
+def test_the_users_own_settings_file_never_holds_the_wake(tmp_path, monkeypatch):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
+    monkeypatch.setattr(stall_wake.Path, "home", lambda: tmp_path)
+    assert stall_wake.widened(tmp_path / "work") == ""  # --setting-sources project does not load it
+    assert "permissions.allow" in stall_wake.widened(tmp_path)  # started there it is the project's file
 
 
 def test_live_never_wakes_during_a_release_step(world, monkeypatch):
