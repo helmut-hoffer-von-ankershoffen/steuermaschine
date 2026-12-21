@@ -58,7 +58,8 @@ def judge(sha: str, merged_at: float, runs: list[dict[str, Any]], now: float, ve
         return ""
     return (f"no Release tag run started for the release merge {sha[:12]} within {DEADLINE_SECONDS // 60} min of the merge "
             f"({int(waited)} s ago): the tag will not come by itself. Next: sm why main; fix Release tag on main; once this merge's "
-            f"Release tag run has ended without success: {recovery(version)}")
+            f"Release tag run has ended without success: {recovery(version)}. If no run ever appears for the merge, sm has no route "
+            "(the recovery needs that one ended run): an owner decision")
 
 
 def merge_of(repo: str, number: int) -> tuple[str, float] | None:
