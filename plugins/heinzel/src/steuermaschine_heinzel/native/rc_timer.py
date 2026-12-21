@@ -1,10 +1,13 @@
-"""The RC timer: every 15 minutes in working hours it decides whether to cut a Core release candidate; in shadow mode
+"""The RC timer: every 15 minutes in its hours it decides whether to cut a Core release candidate; in shadow mode
 it only says so (owner decision 2026-12-20, bead zpp4m), in live mode it starts the cut (owner decision 2026-12-21).
 
 `sm release rc-timer` evaluates one slot now (read-only). The queue supervisor tick calls `slot()` once per 15-minute
-slot between 07:00 and 23:00 Europe/Berlin: it logs "would cut X.Y.ZrcN on <sha>: <reason>" or "skipped: <reason>" to the
+slot inside the setting `rc_timer_hours`: it logs "would cut X.Y.ZrcN on <sha>: <reason>" or "skipped: <reason>" to the
 queue log, writes the machine-readable row `rc-timer.json` in the state directory and, when the decision changed, one
 `sm note` line. No new LaunchAgent: the tick is the scheduler (owner rule 12-12).
+
+Setting `rc_timer_hours`: "OPEN-CLOSE" in Europe/Berlin wall-clock hours, default "0-24" (round the clock); "7-23" has slots
+from 07:00 up to and including 22:45, "22-6" runs over midnight.
 
 Setting `rc_timer`: "off" | "shadow" (default) | "live". "live" decides by the same rules as shadow; when they say
 "would cut", the tick starts exactly one detached `sm release drive X.Y.ZrcN --intro TEXT` (the coordinator's path; the
@@ -34,12 +37,12 @@ import re
 import signal
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
@@ -50,7 +53,7 @@ from .release_lib import rc
 
 TZ = ZoneInfo("Europe/Berlin")
 SLOT_SECONDS = 15 * 60
-OPEN_HOUR, CLOSE_HOUR = 7, 23  # slots from 07:00 up to and including 22:45
+HOURS = "0-24"  # the default of rc_timer_hours: round the clock
 MAX_LOAD = 25.0
 RUNS = 40  # main's newest CI runs read for the green commit
 USER_FACING = re.compile(r"^(feat|fix|perf)(\([^)]*\))?!?:")
@@ -63,11 +66,29 @@ DRIVE_MAX_SECONDS = 12 * 3600  # a drive older than this is stuck (it includes t
 RETRIES = 4  # exit 75 ("a fact is not true yet"): the same drive runs again at the next slot, at most this often
 
 
+def parse_hours(value: str) -> tuple[int, int]:
+    """(open, close) of an rc_timer_hours value; ValueError when it is not one."""
+    found = re.fullmatch(r"([0-9]{1,2})-([0-9]{1,2})", value)
+    first, last = (int(found[1]), int(found[2])) if found else (0, 0)
+    if first > 23 or last > 24 or first == last:
+        raise ValueError(f'rc_timer_hours must be "OPEN-CLOSE" in Europe/Berlin hours (OPEN 0 to 23, CLOSE 0 to 24, not equal), '
+                         f'like "0-24" (round the clock), "7-23" or "22-6" (over midnight); got {value!r}')
+    return first, last
+
+
 class RcTimerSettings(BaseModel):
     """Settings of the RC timer (mixin of the plugin's table)."""
 
     rc_timer: Literal["off", "shadow", "live"] = Field("shadow", description="The RC timer on the queue tick: off, shadow (log what it would cut, "
                                                        "cut nothing; the default) or live (start one detached `sm release drive` of the next RC when it would cut).")
+    rc_timer_hours: str = Field(HOURS, description='The hours of the RC timer\'s 15-minute slots, "OPEN-CLOSE" in Europe/Berlin: "0-24" (round '
+                                'the clock; the default), "7-23" (07:00 up to and including 22:45) or "22-6" (over midnight).')
+
+    @field_validator("rc_timer_hours")
+    @classmethod
+    def _hours(cls, value: str) -> str:
+        parse_hours(value)
+        return value
 
 
 class Facts(Model):
@@ -97,7 +118,8 @@ class Decision(Model):
     version: str = ""
     sha: str = ""
     at: str = ""
-    slot: str = ""
+    slot: str = ""  # "" outside the hours
+    hours: str = HOURS  # the setting rc_timer_hours
     intro: str = ""  # live only: the --intro of the drive
     pid: int = 0  # live only: the started drive
     due: bool = False  # the rules would cut (in live mode also when the cut could not start): the stall rc-due reads it
@@ -112,7 +134,8 @@ class Decision(Model):
         return f"skipped: {self.reason}" if self.action == "skipped" else self.reason
 
     def render(self) -> list[str]:
-        return [f"rc timer ({self.mode}): {self.line()}"]
+        return [f"rc timer ({self.mode}): {self.line()}",
+                f"slots: {self.hours} Europe/Berlin (rc_timer_hours), {'open' if self.slot else 'closed'} now"]
 
 
 # ----------------------------------------------------------------------------- the decision (pure)
@@ -277,12 +300,28 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
 
 
 # ----------------------------------------------------------------------------- one slot
-def slot_of(now: float) -> str | None:
-    """The 15-minute slot of NOW in Berlin as 'YYYY-MM-DD HH:MM', or None outside 07:00-23:00."""
+def hours_of(rt: Any) -> str:
+    return str(rt.settings.get("rc_timer_hours") or HOURS)
+
+
+def slot_of(now: float, hours: str = HOURS) -> str | None:
+    """The 15-minute slot of NOW in Berlin as 'YYYY-MM-DD HH:MM', or None outside HOURS. The hour that the end of summer
+    time repeats is marked ' CET' the second time, so each of its slots has its own name."""
     local = datetime.fromtimestamp(now, TZ)
-    if not OPEN_HOUR <= local.hour < CLOSE_HOUR:
+    first, last = parse_hours(hours)
+    if not (first <= local.hour < last if first < last else local.hour >= first or local.hour < last):
         return None
-    return local.replace(minute=local.minute // 15 * 15, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M")
+    mark = local.replace(minute=local.minute // 15 * 15, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M")
+    return f"{mark} CET" if local.fold else mark
+
+
+def row_max_age(hours: str, written: float, now: float) -> float:
+    """How old the state row WRITTEN may be at NOW: the closed hours (no slots; an hour longer or shorter over a
+    daylight-saving switch) and one hour."""
+    first, last = parse_hours(hours)
+    closed = (first - last) % 24 * 3600
+    offsets = [datetime.fromtimestamp(at, TZ).utcoffset() or timedelta() for at in (written, now)]
+    return 3600 + (closed + (offsets[0] - offsets[1]).total_seconds() if closed else 0)
 
 
 def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None = None) -> Decision:
@@ -309,8 +348,8 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
             action, reason = "skipped", held
         else:
             text = "" if facts.cutoff else safe_intro(intro(facts.subjects))
-    return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now) or "", intro=text,
-                    due=due)
+    return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now, hours_of(rt)) or "",
+                    hours=hours_of(rt), intro=text, due=due)
 
 
 # ----------------------------------------------------------------------------- the live drive (lock, start, settle)
@@ -601,7 +640,7 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
     version, count = str(retry.get("version") or ""), int(retry.get("count") or 0)
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
     decision = Decision(mode="live", action="skipped", reason="", version=version, sha=str(retry.get("sha") or ""), at=stamp,
-                        slot=slot_of(now) or "", intro=str(retry.get("intro") or ""), due=True)
+                        slot=slot_of(now, hours_of(rt)) or "", hours=hours_of(rt), intro=str(retry.get("intro") or ""), due=True)
     current = os.getloadavg()[0] if load is None else load
     frozen, drive, previous = local_state(rt.providers.store)
     held = f"load {current:.1f} is above {MAX_LOAD:.0f}" if current > MAX_LOAD else ""
@@ -615,12 +654,12 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
 
 
 def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -> Decision | None:
-    """The tick's call: every tick it settles a drive the timer started (live); at most once per slot inside the working
-    hours it decides, starts the drive (or its re-run after exit 75) in live mode, logs, writes the state row and notes a
-    change."""
+    """The tick's call: every tick it settles a drive the timer started (live); at most once per slot inside
+    rc_timer_hours it decides, starts the drive (or its re-run after exit 75) in live mode, logs, writes the state row
+    and notes a change."""
     store = rt.providers.store
     settle(store, now, log, note)
-    mark = slot_of(now)
+    mark = slot_of(now, hours_of(rt))
     path = statedir.path(STATE_FILE)
     row = read_json(path)
     if mark is None or (isinstance(row, dict) and row.get("slot") == mark):
@@ -697,7 +736,8 @@ def check_mode(rt: Any, configured: str | None = None) -> str:
     "Use when you want to see why the RC timer logged `skipped` or `would cut`, or to check its rules against today's main.",
     "nothing (read-only: Core's runs, tags and compare on GitHub, the release files and the load); it never dispatches an RC.",
     "sm release rc-timer", "sm release rc (the owner's manual request); the queue log holds the timer's line of every slot",
-    "The queue tick decides every 15 minutes between 07:00 and 23:00 Europe/Berlin, in the queue log and the state row rc-timer.json.\n"
+    "The queue tick decides every 15 minutes, in the queue log and the state row rc-timer.json.\n"
+    "Setting rc_timer_hours: the hours with slots, OPEN-CLOSE in Europe/Berlin; default 0-24 (round the clock), 7-23 pauses at night.\n"
     "Setting rc_timer: off | shadow (default) | live; live: the tick starts one detached `sm release drive X.Y.ZrcN --intro ...`\n"
     "under the lock rc-timer-drive.lock when it would cut; exit 75 re-runs it (at most 4 times); a failed drive raises the ALERT\n"
     "rc-timer-drive-failed and no new drive of that version starts until it is acknowledged; a stuck one rc-timer-drive-stuck.\n"
