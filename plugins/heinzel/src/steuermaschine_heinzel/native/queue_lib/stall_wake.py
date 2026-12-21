@@ -24,7 +24,7 @@ Setting `stall_wake`: off | shadow (default) | live.
   coordinator: `claude -p PROMPT` on the model stall_wake_model, permission mode dontAsk with only the tools of
   stall_wake_tools (commands of sm and reads; git, gh, uv, python and shells denied) and no other built-in tool in the
   session at all (--tools: no Agent, Skill, Workflow, Cron, push or remote trigger), the project's settings only (not the
-  user's allow rules; held while a project settings file widens the permissions), no MCP servers, in stall_wake_dir (required), with a minimal environment, killed (its process
+  user's allow rules; held while a project settings file sets a sandbox, hooks or allow rules), no MCP servers, in stall_wake_dir (required), with a minimal environment, killed (its process
   group) after stall_wake_minutes. The owner is pushed only when the wake did not help: ALERT `stall-wake-failed`
   after FAILED_WAKES failed wakes of one stall set (exit not 0, killed, or not started), ALERT `stall-unresolved` when
   the same stall set still holds UNRESOLVED_SECONDS after a wake that ended well.
@@ -90,7 +90,7 @@ class StallWakeSettings(BaseModel):
                                         "commands of sm and reads. DENIED always wins: no git, gh, uv, python or shell.")
     stall_wake_dir: Path | None = Field(None, description="Working directory of the woken coordinator (where its instructions load). "
                                         "Required for live: unset, the wake is held; also while a .claude/settings.json there or above it "
-                                        "has permissions beyond deny and ask (they would widen stall_wake_tools).")
+                                        "sets a sandbox, a hook, permissions beyond deny and ask or another key that may widen stall_wake_tools.")
     stall_wake_minutes: int = Field(90, ge=5, le=480, description="Hard limit of one wake: its process group is stopped after it.")
     stall_wake_rc_due: bool = Field(False, description="rc-due counts as a stall for the wake (a woken agent would cut a release "
                                     "candidate unattended: the owner's decision, bead zpp4m).")
@@ -211,24 +211,31 @@ def command(program: str, model: str, tools: list[str], keys: list[str], minutes
     return ["/bin/sh", "-c", '"$@"; echo $? > "$0"', str(exit_file), *agent]
 
 
+HARMLESS = ("$schema", "attribution", "includeCoAuthoredBy")  # project settings that cannot widen what the wake may run
+
+
 def widened(folder: Path) -> str:
-    """Why the project settings the wake would load in FOLDER widen its tools ('' when they do not): a `permissions`
-    block with anything but deny and ask rules, in the .claude/settings.json of FOLDER or a folder above it (below the
-    home directory, whose file is the user's and is not loaded). An unreadable file counts: its rules are unknown."""
-    home = Path.home()
+    """Why the project settings the wake would load in FOLDER may widen its tools ('' when they cannot). Accepted in the
+    .claude/settings.json of FOLDER and of the folders above it (up to the home directory, whose file is the user's unless
+    FOLDER is the home directory): the HARMLESS keys and `permissions` with deny and ask rules only. Everything else holds
+    the wake: `sandbox` lets every Bash command through, a hook may answer `allow`, and a key unknown here may do either.
+    An unreadable file holds it too."""
+    home = Path.home().resolve()
     for place in (folder, *folder.parents):
-        if place == home:
+        if place == home and place != folder:
             break
         path = place / ".claude" / "settings.json"
         try:
-            permissions = json.loads(path.read_text()).get("permissions") or {}
-            extra = sorted(name for name, value in permissions.items() if value and name not in ("deny", "ask"))
+            data = json.loads(path.read_text())
+            extra = sorted(name for name, value in data.items() if name not in (*HARMLESS, "permissions") and value not in ({}, [], None))
+            extra += sorted(f"permissions.{name}" for name, value in (data.get("permissions") or {}).items()
+                            if name not in ("deny", "ask") and value not in ({}, [], None))
         except FileNotFoundError:
             continue
         except (OSError, ValueError, AttributeError):
-            return f"{path} is unreadable: its permissions could widen the woken coordinator's tools"
+            return f"{path} is unreadable: its settings could widen the woken coordinator's tools"
         if extra:
-            return f"{path} sets permissions ({', '.join(extra)}) that widen the woken coordinator's tools: remove them or set another stall_wake_dir"
+            return f"{path} sets {', '.join(extra)}, which can widen the woken coordinator's tools: remove them or set another stall_wake_dir"
     return ""
 
 

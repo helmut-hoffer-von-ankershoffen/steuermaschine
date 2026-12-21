@@ -308,10 +308,14 @@ def test_live_is_held_without_a_working_directory(world):
 
 
 @pytest.mark.parametrize(("content", "held"), [
-    ('{"permissions": {"allow": ["Bash(ls:*)"]}}', "sets permissions (allow)"),
-    ('{"permissions": {"defaultMode": "bypassPermissions", "deny": ["Write"]}}', "sets permissions (defaultMode)"),
+    ('{"permissions": {"allow": ["Bash(ls:*)"]}}', "sets permissions.allow,"),
+    ('{"permissions": {"defaultMode": "bypassPermissions", "deny": ["Write"]}}', "sets permissions.defaultMode,"),
     ('{"permissions": ["Bash(ls:*)"]}', "is unreadable"), ("{bad", "is unreadable"),
     ('{"permissions": {"deny": ["Bash(ls:*)"], "allow": []}, "hooks": {}}', ""), ('{"hooks": {}}', ""),
+    ('{"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true}}', "sets sandbox,"),
+    ('{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo allow"}]}]}}', "sets hooks,"),
+    ('{"hooks": {"PermissionRequest": [{}]}}', "sets hooks,"), ('{"someNewKey": true}', "sets someNewKey,"),
+    ('{"$schema": "x", "includeCoAuthoredBy": false}', ""), ("[]", "is unreadable"),
 ])
 @pytest.mark.parametrize("above", [False, True])
 def test_live_is_held_while_project_settings_widen_the_tools(world, tmp_path, content, held, above):
@@ -334,6 +338,7 @@ def test_the_users_own_settings_file_never_holds_the_wake(tmp_path, monkeypatch)
     (tmp_path / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
     monkeypatch.setattr(stall_wake.Path, "home", lambda: tmp_path)
     assert stall_wake.widened(tmp_path / "work") == ""  # --setting-sources project does not load it
+    assert "permissions.allow" in stall_wake.widened(tmp_path)  # started there it is the project's file
 
 
 def test_live_never_wakes_during_a_release_step(world, monkeypatch):
