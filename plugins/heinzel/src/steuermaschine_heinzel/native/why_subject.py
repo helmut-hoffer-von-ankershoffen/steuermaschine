@@ -151,6 +151,11 @@ def pull_request(number: int, url: str = "") -> PullRequestWhy:
             more += ["SONAR"] + [f"  {line}" for line in rejudge.sonar_head(number, sonar_repo).render()]
         except Exception as error:
             more.append(f"SONAR    unknown: {type(error).__name__}: {error}")
+    elif red and (not other or sonar_repo.lower() in {str(k).lower() for k in (w.settings.get("sonar_projects") or {})}):
+        try:  # any other red check: the new-code security rating, so a Sonar C or D is seen before the next push
+            more.append(rejudge.sonar_security(number, sonar_repo))
+        except Exception as error:
+            more.append(f"SONAR    new-code security unknown: {type(error).__name__}: {error}")
     found.more = more
     return found
 
@@ -199,7 +204,8 @@ def now() -> WhyNow:
     "`main` the main branch; a full GitHub PR URL that pull request in the repository it names; a word with a slash a branch\n"
     "(its pull request); any other word a bead. Without SUBJECT: why the merge queue does not merge, and the release in\n"
     "flight. A pull request with a red required check also shows the CI cause; a red merge gate of a core PR also shows\n"
-    "Sonar's verdict."))
+    "Sonar's verdict, any other red check the new-code security rating of its last Sonar analysis (one line: a C or D\n"
+    "fails the Sonar ratings check, so fix it before the next push)."))
 def why(subject: str | None = typer.Argument(None, metavar="[SUBJECT]", help="A PR number, a version, a run id, `main`, a branch or a bead; none: the queue and the release."),
         number: str | None = typer.Argument(None, metavar="[N]", help="With a repository word as SUBJECT (plugins, acme, sf): that repository's PR N.")
         ) -> PullRequestWhy | CiWhy | WhyNow | WhyRelease | CiMain | TaskShown | rc.RcView:
