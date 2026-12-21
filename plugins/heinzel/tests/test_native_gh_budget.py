@@ -108,6 +108,14 @@ def test_hzlib_graphql_is_not_held_by_a_core_block_and_a_refusal_is_recorded(mon
     assert "retry after" in capsys.readouterr().err
 
 
+def test_a_fresh_hzlib_copy_leaves_the_real_lookup_bound(monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import edge
+
+    monkeypatch.setattr(gh_budget, "reset_lookup", hzlib._reset_of)  # put back even if the copy rebinds it
+    copy = edge.fresh(hzlib.__name__)
+    assert copy._reset_of is not hzlib._reset_of and gh_budget.reset_lookup is hzlib._reset_of
+
+
 def test_hzlib_binds_the_free_lookup_for_the_named_resource(monkeypatch):
     assert gh_budget.reset_lookup is hzlib._reset_of
     seen = []
