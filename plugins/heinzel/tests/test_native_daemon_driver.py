@@ -233,3 +233,97 @@ def test_the_release_test_mac_follows_releases_while_another_mac_drives(rt, gh, 
     assert out["lines"] == [f"the release follower runs on build-b (role release-test in {hosts}); not on build-a"]
     assert json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)["loops"] == {}
     assert followed == [("Build-B.local", False)]  # the release-test Mac proves live; the iOS uploads stay the driver's
+
+
+def bead(i, at="2026-12-20T10:00:00Z"):
+    return {"id": i, "updated_at": at}
+
+
+def tracker_fake(gh, mine, theirs_before, theirs_after=None, rsync=Result(0, "", "")):
+    """bd on the driver, ssh to the follower (first list, then the list after the copy), rsync."""
+    seen = [theirs_before, theirs_after if theirs_after is not None else theirs_before]
+    gh.on("dolt push", "")
+    gh.on("--exclude", rsync)
+
+    def listing(argv):
+        return json.dumps(mine if argv[0] == "bd" else seen.pop(0) if len(seen) > 1 else seen[0])
+
+    gh.on("list --all --json --limit 0", listing)
+    return gh
+
+
+@pytest.fixture
+def driver_with_follower(rt, gh, hosts, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "Build-A.local")
+    rt.settings.of("heinzel")["daemon_tracker_followers"] = ["build-b.example"]
+    gh.on("pull --ff-only", "")
+    return gh
+
+
+def tick(rt):
+    return json.loads(invoke(rt, ["--format", "json", "daemon", "tick"]).stdout)
+
+
+def test_the_driver_pushes_and_copies_its_tracker_to_a_follower_that_holds_nothing_new(rt, driver_with_follower):
+    gh = tracker_fake(driver_with_follower, [bead("a"), bead("b"), bead("c")], [bead("a")], [bead("a"), bead("b"), bead("c")])
+    doc = tick(rt)
+    assert doc["tracker"] == {"push": "ok", "build-b.example": "copied"}, doc["lines"]
+    assert "tracker mirror: build-b.example copied from the driver (1 -> 3 beads)" in doc["lines"]
+    rsync = next(c for c in gh.calls if c[0] == "rsync")
+    assert "--exclude=*.lock" in rsync and "--exclude=daemon.*" in rsync and "--delete" not in rsync
+    assert rsync[-1].startswith("build-b.example:") and rsync[-1].endswith("/.beads/") and rsync[-2].endswith("/.beads/")
+    assert ["bd", "dolt", "push"] in gh.calls
+
+
+def test_a_follower_in_step_is_left_alone_and_the_tick_says_nothing(rt, driver_with_follower):
+    gh = tracker_fake(driver_with_follower, [bead("a"), bead("b")], [bead("b"), bead("a")])
+    doc = tick(rt)
+    assert doc["tracker"] == {"push": "ok", "build-b.example": "ok"} and not [x for x in doc["lines"] if "tracker" in x]
+    assert not any(c[0] == "rsync" for c in gh.calls)
+
+
+def test_a_follower_with_a_bead_the_driver_lacks_or_a_newer_edit_is_an_alarm_and_nothing_is_copied(rt, driver_with_follower):
+    for theirs in ([bead("a"), bead("z")], [bead("a", "2026-12-21T09:00:00Z")]):
+        gh = tracker_fake(driver_with_follower, [bead("a")], theirs)
+        doc = tick(rt)
+        assert doc["tracker"]["build-b.example"] == "alarm"
+        assert any(x.startswith("ALARM    tracker mirror: build-b.example holds 1 bead(s) the driver lacks or has older") for x in doc["lines"])
+        assert not any(c[0] == "rsync" for c in gh.calls)
+        gh.calls.clear()
+    logged = "".join(f.read_text() for f in (rt.records / "research" / "log").glob("*.md"))
+    assert logged.count("tracker mirror: build-b.example holds 1 bead(s)") == 2  # a new alarm text is one note; the same text is not noted again
+
+
+def test_a_count_mismatch_after_the_copy_and_an_unreachable_follower_are_alarms(rt, driver_with_follower):
+    tracker_fake(driver_with_follower, [bead("a"), bead("b")], [bead("a")], [bead("a")])
+    doc = tick(rt)
+    assert doc["tracker"]["build-b.example"] == "alarm" and any("has 1 beads after the copy, the driver 2" in x for x in doc["lines"])
+    driver_with_follower.on("list --all --json --limit 0", lambda argv: json.dumps([bead("a")]) if argv[0] == "bd" else Result(255, "", "ssh: no route"))
+    assert any("did not answer `bd list` over ssh" in x for x in tick(rt)["lines"])
+    tracker_fake(driver_with_follower, [bead("a")], [], rsync=Result(23, "", "rsync: permission denied"))
+    assert any("the copy to build-b.example failed: rsync: permission denied" in x for x in tick(rt)["lines"])
+
+
+def test_a_failed_push_and_an_unreadable_driver_list_are_alarms_and_copy_nothing(rt, driver_with_follower):
+    gh = tracker_fake(driver_with_follower, [bead("a")], [])
+    gh.on("dolt push", Result(1, "", "auth failed"))
+    gh.on("list --all --json --limit 0", lambda argv: "not json" if argv[0] == "bd" else "[]")
+    doc = tick(rt)
+    assert doc["tracker"] == {"push": "alarm", "driver": "alarm"} and not any(c[0] == "rsync" for c in gh.calls)
+
+
+def test_the_mirror_is_off_without_followers_and_never_runs_off_the_driver(rt, gh, hosts):
+    gh.on("pull --ff-only", "")
+    rt.settings.of("heinzel")["daemon_tracker_followers"] = ["build-a.example"]
+    assert tick(rt)["tracker"] == {} and not any(c[:2] == ["bd", "dolt"] for c in gh.calls)  # build-b does not drive
+
+
+def test_the_follower_directory_is_the_same_place_below_home():
+    from pathlib import Path
+
+    from steuermaschine_heinzel.native.tasks_lib import mirror
+
+    assert mirror.remote_dir(Path.home() / "Code" / "x") == "$HOME/Code/x"
+    assert mirror.remote_dir(Path("/srv/x y")) == "'/srv/x y'"
+    assert mirror.rows_of('{"issues": [{"id": "a"}]}') == {"a": ""} and mirror.rows_of("x") is None and mirror.rows_of("3") is None
+    assert not mirror.later("garbage", "2026-12-20T10:00:00Z")
