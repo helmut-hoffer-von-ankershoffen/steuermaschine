@@ -246,8 +246,8 @@ def release_resume(
     refresh: bool = typer.Option(False, "--refresh", help="Tag-on-green-main only: after a refused candidate and its fix, cut the refresh commit at the same version."),
     recut: bool = typer.Option(False, "--recut", help="Drop the unpublished, untagged candidate whose first attempt failed (PR, remote and local branch verified at "
                                "its recorded head), then cut again from main's gated tip; needs --reason."),
-    replace_tag: bool = typer.Option(False, "--replace-tag", help="Replace the unpublished tag of a failed publication after a fresh first-attempt candidate "
-                                     "of current main passed; needs --reason."),
+    replace_tag: bool = typer.Option(False, "--replace-tag", help="Replace the unpublished tag of a failed publication, or tag a merged release whose Release tag "
+                                     "run failed before any tag, after a fresh first-attempt candidate of current main passed; needs --reason."),
     withdraw: bool = typer.Option(False, "--withdraw", help="Take back an unpublished, untagged release, also after its release PR opened: PR closed, branches deleted at "
                                   "the recorded head, freeze lifted, window closed; needs --reason."),
     override: str | None = typer.Option(None, "--override", metavar="GATE", help="Operator: skip one named gate in this call (first-attempt, waiver-attempt, settle-timeout), "

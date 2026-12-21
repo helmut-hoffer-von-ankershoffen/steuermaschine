@@ -901,7 +901,7 @@ def tag_watch(tag: str, pr: int | None = None) -> Callable[[], None]:
     that ended without success stops the drive at once (release_lib/tag_deadline.py)."""
     from . import tag_deadline
 
-    watch = tag_deadline.Watch(CORE, pr if pr is not None else lambda: (release_pr(tag) or {}).get("number"))
+    watch = tag_deadline.Watch(CORE, pr if pr is not None else lambda: (release_pr(tag) or {}).get("number"), version=tag.removeprefix("v"))
 
     def check() -> None:
         try:

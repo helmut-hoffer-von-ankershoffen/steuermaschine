@@ -6,6 +6,8 @@ On 21 Dec 2026 the release drive waited for the tag of 0.9.99rc19 for hours: the
   merge; else the drive stops (exit 1) with the next command;
 - a Release tag run of the merge that ended without success (startup_failure, failure, ...) stops it at once, with the
   run's conclusion and URL, unless another run of the merge is still going or passed.
+The recovery named in both texts is `sm release resume VERSION --replace-tag --reason R` (a fresh notes-only candidate on
+the fixed main is merged and tagged); a Release tag dispatch for the past merge is never advised.
 Reads: the release PR's merge (once) and the release-tag.yml runs of the merge commit, at most every READ_EVERY seconds.
 
 Review unit: this file.
@@ -36,7 +38,11 @@ def epoch(stamp: str) -> float | None:
         return None
 
 
-def judge(sha: str, merged_at: float, runs: list[dict[str, Any]], now: float) -> str:
+def recovery(version: str) -> str:
+    return f"sm release resume {version or 'VERSION'} --replace-tag --reason REASON"
+
+
+def judge(sha: str, merged_at: float, runs: list[dict[str, Any]], now: float, version: str = "") -> str:
     """'' while the tag may still come; else why it will not (with the next command). Pure."""
     mine = [r for r in runs if r.get("head_sha") == sha]
     if any(r.get("status") in GOING or r.get("conclusion") == "success" for r in mine):
@@ -46,13 +52,13 @@ def judge(sha: str, merged_at: float, runs: list[dict[str, Any]], now: float) ->
         run = ended[0]
         return (f"Release tag run {run.get('id')} of the release merge {sha[:12]} ended {run.get('conclusion')} "
                 f"({run.get('html_url')}): the tag will not come. Next: sm why {run.get('id')}; fix Release tag on main, then "
-                "dispatch it for this merge and resume the same sm release drive")
+                f"{recovery(version)}")
     waited = now - merged_at
     if waited < DEADLINE_SECONDS:
         return ""
     return (f"no Release tag run started for the release merge {sha[:12]} within {DEADLINE_SECONDS // 60} min of the merge "
-            f"({int(waited)} s ago): the tag will not come by itself. Next: sm why main; then dispatch Release tag for this "
-            "merge and resume the same sm release drive")
+            f"({int(waited)} s ago): the tag will not come by itself. Next: sm why main; fix Release tag on main; once this merge's "
+            f"Release tag run has ended without success: {recovery(version)}")
 
 
 def merge_of(repo: str, number: int) -> tuple[str, float] | None:
@@ -73,8 +79,8 @@ def runs_of(repo: str, sha: str) -> list[dict[str, Any]] | None:
 class Watch:
     """The check of the drive's `tag` step for one release PR (called on every poll, reads rationed)."""
 
-    def __init__(self, repo: str, pr: Any, clock: Any = time.time) -> None:
-        self.repo, self.pr, self.clock = repo, pr, clock
+    def __init__(self, repo: str, pr: Any, clock: Any = time.time, version: str = "") -> None:
+        self.repo, self.pr, self.clock, self.version = repo, pr, clock, version
         self.merge: tuple[str, float] | None = None
         self.read_at = 0.0
 
@@ -92,6 +98,6 @@ class Watch:
         rows = runs_of(self.repo, sha)
         if rows is None:
             return  # an unreadable list proves nothing either way
-        why = judge(sha, merged_at, rows, now)
+        why = judge(sha, merged_at, rows, now, self.version)
         if why:
             raise TagRunFailed(why)
