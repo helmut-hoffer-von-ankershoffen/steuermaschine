@@ -133,7 +133,7 @@ def collect(w: World, now: float) -> list[dict]:
             raise RuntimeError(f"when v{version} was accepted is unreadable")
         return [rules.ios_missing_alarm(version, accepted_at, now)]
 
-    def fleet_reach():
+    def fleet_reach() -> list[dict[str, str] | None]:
         from ..driver import hosts_file
 
         commands = getattr(w, "commands", None)

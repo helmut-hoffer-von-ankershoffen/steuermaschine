@@ -35,7 +35,7 @@ def ssh_ok(commands: Any, destination: str) -> tuple[bool, str]:
     return res.rc == 0, (lines[-1][:100] if lines else f"exit {res.rc}")
 
 
-def reach_alarm(entry: dict[str, str], tailnet: tuple[bool, str], lan: tuple[bool, str] | None) -> dict | None:
+def reach_alarm(entry: dict[str, str], tailnet: tuple[bool, str], lan: tuple[bool, str] | None) -> dict[str, str] | None:
     """Facts in, alarm out. `lan` is None when the alias worked and the LAN was not tried."""
     name, ssh = entry["name"], entry["ssh"]
     if tailnet[0]:
@@ -47,14 +47,14 @@ def reach_alarm(entry: dict[str, str], tailnet: tuple[bool, str], lan: tuple[boo
     return rules.alarm("WARN", key, f"FLEET {name} answers on neither ssh {ssh} ({tailnet[1]}) nor ssh {name}.local ({lan[1] if lan else 'not tried'}): asleep, off or away from this LAN")
 
 
-def alarms(commands: Any, path: Path | None, here: str | None = None) -> list[dict | None]:
+def alarms(commands: Any, path: Path | None, here: str | None = None) -> list[dict[str, str] | None]:
     """One reading of every listed Mac but this one, in parallel."""
     short = (here or socket.gethostname()).split(".")[0].lower()
     others = [h for h in hosts(path) if h["hostname"].lower() != short]
     if not others:
         return []
 
-    def one(entry: dict[str, str]) -> dict | None:
+    def one(entry: dict[str, str]) -> dict[str, str] | None:
         tail = ssh_ok(commands, entry["ssh"])
         return reach_alarm(entry, tail, None if tail[0] else ssh_ok(commands, f"{entry['name']}.local"))
 
