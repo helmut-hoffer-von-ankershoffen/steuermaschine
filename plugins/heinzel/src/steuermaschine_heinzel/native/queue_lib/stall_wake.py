@@ -6,7 +6,7 @@ existing queue tick (no new LaunchAgent), script only, from files (no GitHub cal
 
 - `rc-due`: the RC timer's row (`rc-timer.json`) says its rules would cut (`due_since`: main has user-facing commits
   since the newest tag and nothing holds the cut; older rows: `would-cut` on the same commit) for at least
-  RC_DUE_SECONDS (two slots), the row is not older than RC_ROW_MAX_AGE (no slots at night), no release step runs
+  RC_DUE_SECONDS (two slots), the row is not older than the closed hours of rc_timer_hours and one hour, no release step runs
   (`release_running`, nor the timer's own drive) and no RC receipt was written since that decision began. With
   rc_timer = live it is an ALERT in every stall_wake mode, off included (RCA 2026-12-21: "RC due for 30 min").
 - `coordinator-idle`: a stall alarm holds (an unacknowledged ALERT `queue-red:*`, `queue-green:*`, `queue-update:*`,
@@ -52,7 +52,6 @@ from . import edge, overrides
 
 TZ = ZoneInfo("Europe/Berlin")
 RC_DUE_SECONDS = 30 * 60
-RC_ROW_MAX_AGE = 9 * 3600  # the timer has no slots 23:00-07:00: its last row stands over the night
 IDLE_SECONDS = 20 * 60
 FRESH_SECONDS = 30 * 60  # an alarm the tick has not raised again for this long is history, not a stall
 WAKE_GAP_SECONDS = 60 * 60
@@ -96,10 +95,18 @@ class StallWakeSettings(BaseModel):
 
 
 # ----------------------------------------------------------------------------- the predicates (pure)
-def rc_due(row: Any, now: float, release: str, cut_since: float) -> str:
+def row_max_age(hours: str, written: float, now: float) -> float:
+    """The timer's own rule (`rc_timer.row_max_age`): its last row stands over the hours without slots."""
+    import importlib
+
+    return float(importlib.import_module("steuermaschine_heinzel.native.rc_timer").row_max_age(hours, written, now))
+
+
+def rc_due(row: Any, now: float, release: str, cut_since: float, hours: str = "0-24") -> str:
     """Why an RC is due ('' when not): ROW is rc-timer.json, RELEASE a running release step, CUT_SINCE the newest RC
-    receipt's time (0 when none). A row with `due_since` (since when the timer's rules would cut, also when live mode
-    could not start the drive) decides by it; an older row by `would-cut` and `since`."""
+    receipt's time (0 when none), HOURS the setting rc_timer_hours. A row with `due_since`
+    (since when the timer's rules would cut, also when live mode could not start the drive) decides by it; an older row
+    by `would-cut` and `since`."""
     if not isinstance(row, dict) or release:
         return ""
     if "due_since" in row:
@@ -109,7 +116,7 @@ def rc_due(row: Any, now: float, release: str, cut_since: float) -> str:
     else:
         return ""
     written = float(row.get("written") or 0)
-    if not since or now - since < RC_DUE_SECONDS or now - written > RC_ROW_MAX_AGE or cut_since >= since:
+    if not since or now - since < RC_DUE_SECONDS or now - written > row_max_age(hours, written, now) or cut_since >= since:
         return ""
     return (f"the RC timer would cut {row.get('version')} on {str(row.get('sha'))[:8]} for {int((now - since) / 60)} min and "
             "nothing cut it: sm release rc-timer, then sm release rc")
@@ -348,6 +355,12 @@ def owner_alarms(state: dict[str, Any], keys: list[str], stall_set: str, now: fl
          f"{', '.join(keys[:8])} still hold; sm alarm list --check")
 
 
+def timer_due(now: float, release: str) -> str:
+    """`rc_due` on the timer's row, its drive, the newest RC receipt and the setting rc_timer_hours."""
+    return rc_due(read_json(statedir.path("rc-timer.json")), now, release or timer_drive(now), newest_rc_receipt(),
+                  str(edge.setting("rc_timer_hours") or "0-24"))
+
+
 def tick(log: Callable[[str], None], note: Callable[[str], None], now: float) -> tuple[str, str]:
     """One tick: the predicates, then the wake by the mode (module doc); the decision."""
     from . import stall
@@ -360,7 +373,7 @@ def tick(log: Callable[[str], None], note: Callable[[str], None], now: float) ->
         for key in (IDLE, FAILED, UNRESOLVED):
             edge.clear_alarm(key)
         timer_live = edge.setting("rc_timer") == "live"
-        due = rc_due(read_json(statedir.path("rc-timer.json")), now, release_running() or timer_drive(now), newest_rc_receipt()) if timer_live else ""
+        due = timer_due(now, release_running()) if timer_live else ""
         mark(RC_DUE, "ALERT", due and f"RC DUE: {due}")  # a live timer's stall pages the owner whatever the wake does
         action, reason = decide(mode, "", "", "", "")
         line = f"stall wake (off): {reason}"
@@ -376,7 +389,7 @@ def evaluate(mode: str, state: dict[str, Any], alarms: Callable[[], dict[str, An
              note: Callable[[str], None], now: float) -> tuple[str, str, str]:
     live = mode == "live"
     release = release_running()
-    due = rc_due(read_json(statedir.path("rc-timer.json")), now, release or timer_drive(now), newest_rc_receipt())
+    due = timer_due(now, release)
     mark(RC_DUE, "ALERT" if live or edge.setting("rc_timer") == "live" else "WARN", due and f"RC DUE: {due}")
     keys = stall_keys(alarms(), now, rc=bool(edge.setting("stall_wake_rc_due")))
     folder = edge.setting("asks_transcripts_dir")
