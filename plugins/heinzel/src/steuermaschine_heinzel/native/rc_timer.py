@@ -278,8 +278,11 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     changed = (row or {}).get("line") != decision.line()
     if changed and decision.action in ("would-cut", "skipped", "refused"):
         note(f"rc timer ({decision.mode}): {decision.line()}")
+    # since when it would cut this very commit: the stall predicate rc-due (queue_lib/stall_wake.py) reads it
+    same = isinstance(row, dict) and row.get("action") == "would-cut" and row.get("sha") == decision.sha and row.get("since")
+    since = (int(row["since"]) if same else int(now)) if decision.action == "would-cut" else 0
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({**decision.model_dump(), "line": decision.line(), "written": int(now)}) + "\n")
+    tmp.write_text(json.dumps({**decision.model_dump(), "line": decision.line(), "written": int(now), "since": since}) + "\n")
     tmp.replace(path)
     return decision
 
