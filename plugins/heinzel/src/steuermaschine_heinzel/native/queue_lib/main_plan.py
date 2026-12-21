@@ -272,7 +272,7 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs:
         return f"{PREFIX}: cannot check #{pr}: {error}"
     authorized = (authorized_base == main or covered(blobs, authorized_blobs)) and not hzlib.requires_independent_review(hzlib.CORE)
     if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main), str(pr))):
-        way = "" if hzlib.requires_independent_review(hzlib.CORE) else (
+        way = "" if hzlib.requires_independent_review(hzlib.CORE) else "; a batch PR is never authorized itself: its members go alone" if authorized_blobs else (
             f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON "
             "(a PR queued with --fixes-main or a main-failure lane keeps those options and adds --authorize-guard REASON: its lane head is the pin)")
         return f"{PREFIX}: #{pr} ({head[:8]}): {reason}{way}"

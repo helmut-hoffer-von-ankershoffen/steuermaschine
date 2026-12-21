@@ -289,3 +289,96 @@ def test_git_a_changed_protected_diff_stays_held(repo):
     verdict, why = judged(repo, main, changed)
     assert verdict == "hold" and "a commit of its own" in why
     assert own_diff.digest_in(repo.path, main, changed) != own_diff.digest_in(repo.path, main, repo.reviewed)
+
+
+# ----------------------------------------------------------------------------- review of af895140
+def protected_files(monkeypatch, by_pr: dict[str, dict[str, str]]) -> None:
+    monkeypatch.setattr(main_plan, "protected_blobs", lambda pr, head, base: dict(by_pr.get(pr, {})))
+
+
+def test_f1_two_guarded_members_on_one_protected_file_go_alone_before_any_ci(protected, monkeypatch):
+    protected_files(monkeypatch, {"902": {WORKFLOW: BLOB}, "903": {WORKFLOW: "c" * 40}, "950": {WORKFLOW: "e" * 40}})
+    q = Queue([entry("901"), guarded("902"), guarded("903"), entry("904")])
+    assert batch_queue.form_batch(q, 0) == ""
+    assert any(w.startswith("pr close 950") for w in writes(protected)) and "950" not in [r["key"] for r in q.items]
+    assert [q.row(n).get("batch_solo") for n in ("901", "902", "903", "904")] == [None, HEADS["902"], HEADS["903"], None]
+    assert audit() == []  # no batch was queued
+    protected.on("pr create", "https://github.com/x/heinzel/pull/951\n")
+    assert batch_queue.form_batch(q, 0) == "951" and [m["pr"] for m in q.row("951")["batch_members"]] == ["901", "904"]
+
+
+def test_f1_a_stale_guarded_member_under_a_main_that_changed_its_protected_file_goes_alone(protected, monkeypatch):
+    lock = {"uv.lock": BLOB}
+    protected_files(monkeypatch, {"902": lock, "950": {"uv.lock": "e" * 40}})  # main changed uv.lock: the merged blob is new
+    q = Queue([entry("901"), guarded("902"), entry("903")])
+    assert batch_queue.form_batch(q, 0) == "" and q.row("902")["batch_solo"] == HEADS["902"]
+    assert "batch_solo" not in q.row("901") and "batch_solo" not in q.row("903")
+    protected.on("pr create", "https://github.com/x/heinzel/pull/951\n")
+    assert batch_queue.form_batch(q, 0) == "951" and [m["pr"] for m in q.row("951")["batch_members"]] == ["901", "903"]
+
+
+def test_f1_a_covered_combined_diff_is_queued(protected, monkeypatch):
+    protected_files(monkeypatch, {"902": {WORKFLOW: BLOB}, "950": {WORKFLOW: BLOB}})
+    q = Queue([entry("901"), guarded("902")])
+    assert batch_queue.form_batch(q, 0) == "950" and q.row("950")["batch_authorized"] == {WORKFLOW: BLOB}
+
+
+def test_f1_an_unreadable_combined_diff_sends_the_guarded_members_alone(protected, monkeypatch):
+    def blobs(pr, head, base):
+        if pr == "950":
+            raise ValueError("incomplete PR file inventory")
+        return {WORKFLOW: BLOB} if pr == "902" else {}
+
+    monkeypatch.setattr(main_plan, "protected_blobs", blobs)
+    q = Queue([entry("901"), guarded("902"), entry("903")])
+    assert batch_queue.form_batch(q, 0) == "" and q.row("902")["batch_solo"] == HEADS["902"] and "batch_solo" not in q.row("901")
+
+
+def test_f6_an_uncovered_batch_never_asks_to_authorize_the_batch_pr(real_main_plan, monkeypatch):
+    monkeypatch.setattr(hzlib, "requires_independent_review", lambda repo: False)
+    monkeypatch.setattr(hzlib, "ghj", lambda *a, default=None: {"headRefOid": BATCH_HEAD, "statusCheckRollup": [{"name": "CI OK", "conclusion": "SUCCESS"}]}
+                        if a[:2] == ("pr", "view") else {"status": "ahead"})
+    monkeypatch.setattr(main_plan, "main_tip", lambda: MAIN)
+    monkeypatch.setattr(main_plan, "required_checks", lambda: {"CI OK"})
+    monkeypatch.setattr(main_plan, "_protected", lambda pr, head, main: ({WORKFLOW: "c" * 40}, {}, set()))
+    monkeypatch.setattr(main_plan, "_verdict", lambda head, found, scope, pr="": "no verdict is recorded")
+    reason = main_plan.gap("950", BATCH_HEAD, authorized_blobs={WORKFLOW: BLOB})
+    assert "its members go alone" in reason and "--authorize-guard" not in reason
+
+
+def test_f2_an_audit_that_cannot_be_written_queues_no_guarded_batch(protected, monkeypatch):
+    monkeypatch.setattr(overrides, "auto_audit", lambda action, **fields: (_ for _ in ()).throw(OSError("disk full")))
+    q = Queue([entry("901"), guarded()])
+    assert batch_queue.form_batch(q, 0) == ""
+    assert "950" not in [r["key"] for r in q.items] and "in_batch" not in q.row("902")
+    assert any(w.startswith("pr close 950") for w in writes(protected))
+
+
+def test_f2_a_carry_whose_audit_cannot_be_written_stays_held(opened, monkeypatch):
+    monkeypatch.setattr(overrides, "auto_audit", lambda action, **fields: (_ for _ in ()).throw(OSError("disk full")))
+    q = Rebinding([held()])
+    rebind.tick(q, 1_797_900_000.0)
+    row = q.row("902")
+    assert row["status"] == "needs work" and row["guard_authorization"] == auth() and row["guarded_head"] == HEADS["902"]
+    assert "re-bind of its moved head failed" in q.logs[-1]
+
+
+def test_f3_a_member_queued_again_without_its_authorization_releases_the_batch(protected):
+    q = Queue([entry("901"), guarded()])
+    batch_queue.form_batch(q, 0)
+    q.update("902", guard_authorization=None)  # `sm queue add 902` at the same head, without --authorize-guard
+    batch_queue.settle_batch(q)
+    assert q.row("950")["batch_done"] and q.row("902")["in_batch"] is None
+    assert "without the guard authorization" in q.row("950")["detail"]
+
+
+def test_f3_an_unchanged_authorization_keeps_the_batch_open(protected):
+    q = Queue([entry("901"), guarded()])
+    batch_queue.form_batch(q, 0)
+    batch_queue.settle_batch(q)
+    assert not q.row("950").get("batch_done")
+
+
+def test_f4_no_carry_where_an_independent_review_is_required(monkeypatch):
+    monkeypatch.setattr(hzlib, "requires_independent_review", lambda repo: True)
+    assert not rebind.guard_candidate(held())

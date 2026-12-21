@@ -63,6 +63,8 @@ def guard_candidate(item: dict[str, Any]) -> bool:
         return False
     if any(item.get(name) for name in OTHER_BINDINGS if name not in ("guard_authorization", "expected_head")):
         return False
+    if hzlib.requires_independent_review(str(item.get("repo") or "")):
+        return False  # there only a verdict counts: `sm queue add` refuses the authorization, and so does the carry
     return item.get("status") == "needs work" and str(item.get("detail") or "").startswith(MOVED + head[:8])
 
 
@@ -159,13 +161,14 @@ def carry(q: Any, item: dict[str, Any], current: str, base: str, why: str) -> No
     old = str(auth["head"])
     moves = [*(auth.get("carried") or []), {"from": old, "to": current, "base": base}]
     detail = f"guard authorization carried from {old[:8]} to {current[:8]}: {why}"
+    # the audit line first: when it cannot be written the row stays held (rebind.tick logs the failure)
+    overrides.auto_audit("carry-guard-authorization", repo=repo, pr=number, old=old, new=current, base=base,
+                         own_diff=auth.get("own_diff"), reason=why, authorized=auth.get("reason", ""))
     q.update(key, status="queued", detail=detail, guarded_head=current, expected_head=current, rebind_seen=None,
              guard_authorization={**auth, "head": current, "base": base, "carried": moves})
     text = f"{key}: {detail}"
     q.log(text)
     hzlib.note(f"sm queue: {text}")
-    overrides.auto_audit("carry-guard-authorization", repo=repo, pr=number, old=old, new=current, base=base,
-                         own_diff=auth.get("own_diff"), reason=why, authorized=auth.get("reason", ""))
 
 
 def tick(q: Any, now: float) -> None:

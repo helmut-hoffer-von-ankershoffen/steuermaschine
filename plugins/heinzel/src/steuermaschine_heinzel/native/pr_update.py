@@ -282,17 +282,23 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
         out.requeue_refused = why
         return
     flags = [w for w in argv if w.startswith("--")]
+    if auth:  # the audit line first, as the queue's own carry (rebind.carry): no carried authorization goes unaudited
+        from .queue_lib import overrides
+
+        audit = {"repo": out.repo, "pr": str(out.number), "old": str(auth.get("head") or ""), "new": out.after,
+                 "base": "", "own_diff": auth.get("own_diff"), "authorized": auth.get("reason", "")}
+        try:
+            overrides.auto_audit("carry-guard-authorization", **audit, reason="sm pr update: its own merge of main, the own diff unchanged")
+        except OSError as error:
+            out.requeue_refused = f"the audit line of the carried guard authorization cannot be written ({error}): not queued; {again}"
+            return
     done = queue._changed("add", ["add", *argv], [*([word] if word and word != "core" else []), str(out.number)])
     if done.exit:
         out.requeue_refused = "; ".join(done.errors) or f"sm queue add exit {done.exit}"
+        if auth:  # the carry audited above did not happen
+            overrides.auto_audit("carry-guard-authorization-refused", **audit, reason=out.requeue_refused)
         return
     out.requeued = "; ".join(done.lines) + (f" at {out.after[:8]}, kept: {', '.join(flags)}" if flags else f" at {out.after[:8]}")
-    if auth:  # every carried authorization is in the audit log, as the queue's own carry (rebind.carry)
-        from .queue_lib import overrides
-
-        overrides.auto_audit("carry-guard-authorization", repo=out.repo, pr=str(out.number), old=str(auth.get("head") or ""),
-                             new=out.after, own_diff=auth.get("own_diff"), reason="sm pr update: its own merge of main, the own diff unchanged",
-                             authorized=auth.get("reason", ""))
 
 
 def own_merges(git: Any, head: str, local: str, main: str) -> bool:
