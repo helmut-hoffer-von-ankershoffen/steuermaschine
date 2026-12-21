@@ -35,6 +35,7 @@ class FakeGh:
 
     def __init__(self):
         self.calls, self.runs, self.tags, self.dispatch_ids = [], {}, {}, [GOOGLE]
+        self.on_rerun, self.main, self.rerun_code, self.rerun_finishes = lambda: None, SHA, 0, None  # main's head; the rerun answer; what the rerun ends as
         self.tag_at = None  # the commit the plugin tag already names, None: no tag
         self.listed = [{"databaseId": TAILSCALE, "status": "completed", "conclusion": "success", "createdAt": "2099-01-01T00:00:00Z",
                         "headSha": SHA, "displayTitle": "Release one plugin", "attempt": 1, "event": "workflow_dispatch"}]
@@ -51,7 +52,14 @@ class FakeGh:
         if "contents/" in a[1]:
             return 0, toml
         if a[1].endswith("/commits/main"):
-            return 0, SHA + "\n"
+            return 0, self.main + "\n"
+        if a[:2] == ("run", "rerun"):
+            if self.rerun_code == 0 and self.rerun_finishes:
+                run_id, conclusion, tag = self.rerun_finishes
+                self.run(run_id, "completed", conclusion, tag, head=MOVED)
+                self.runs[run_id]["run_attempt"] = 2
+                self.on_rerun()
+            return self.rerun_code, "" if self.rerun_code == 0 else "HTTP 410: artifact expired"
         if a[:3] == ("api", "-X", "POST"):
             run_id = self.dispatch_ids.pop(0)
             self.run(run_id, head=MOVED)
@@ -341,15 +349,31 @@ def _upload_disabled(rel):
     rel.fake.calls.clear()
 
 
-def test_redispatch_after_403_with_main_moved_refuses_and_names_the_rerun(rel):
+def test_redispatch_after_403_with_main_moved_resumes_the_original_run(rel):
     _upload_disabled(rel)
-    rel.fake.tag_at = MOVED  # the tag sits at the candidate; main (SHA) moved on
-    with pytest.raises(rel.Stop, match=rf"exists at bbbbbbbbb but main is at aaaaaaaaa: .*gh run rerun {GOOGLE} --failed"):
-        rel.release_plugin("google", 3600, redispatch=True)
-    assert not rel.fake.dispatched()  # no run that could only fail, no wrong commit built
-    with pytest.raises(rel.Stop):  # and asking again changes nothing: no loop, no dispatch
+    rel.fake.tag_at = MOVED  # the tag sits at the commit run GOOGLE built; main (SHA) moved on
+    rel.fake.rerun_finishes = (GOOGLE, "success", "heinzel-google/v0.9.4")
+    rel.fake.on_rerun = lambda: rel.pypi.__setitem__(0, True)  # the republished upload reaches PyPI
+    assert rel.release_plugin("google", 3600, redispatch=True) == 0
+    assert not rel.fake.dispatched()  # nothing rebuilt: the original artifact is published
+    assert [c for c in rel.fake.calls if c[:2] == ("run", "rerun")] == [("run", "rerun", str(GOOGLE), "--failed", "-R", rel.PLUGINS)]
+    assert rel.state()["plugin-heinzel-google-0.9.4_resumed"]["run"] == GOOGLE
+
+
+def test_resume_refused_rerun_stops_and_dispatches_nothing(rel):
+    _upload_disabled(rel)
+    rel.fake.tag_at, rel.fake.rerun_code = MOVED, 1  # artifact expired
+    with pytest.raises(rel.Stop, match="artifact may have expired"):
         rel.release_plugin("google", 3600, redispatch=True)
     assert not rel.fake.dispatched()
+
+
+def test_redispatch_with_the_tag_at_another_commit_than_the_run_built_refuses(rel):
+    _upload_disabled(rel)
+    rel.fake.tag_at = "c" * 40  # no recorded run built the tagged commit
+    with pytest.raises(rel.Stop, match="no recorded release run built ccccccccc"):
+        rel.release_plugin("google", 3600, redispatch=True)
+    assert not rel.fake.dispatched() and not [c for c in rel.fake.calls if c[:2] == ("run", "rerun")]
 
 
 def test_redispatch_after_403_with_main_at_the_tagged_commit_dispatches_once(rel):
