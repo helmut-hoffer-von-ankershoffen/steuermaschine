@@ -3,6 +3,7 @@ directory. No test starts a process, reads the network or sleeps."""
 
 import hashlib
 import json
+import os
 import plistlib
 from pathlib import Path
 
@@ -1793,3 +1794,90 @@ def test_unconfirmed_candidate_advice_requires_publication_at_its_submitted_comm
     reason = m.receipt()["reason"]
     assert "no verified source receipt" in reason and "rerun sm release ios" not in reason and "supersede" not in reason
     assert len(m.uploads) == 1 and len(m.notes) == 1
+
+
+# ----------------------------------------------------------------------------- an uncertain upload is settled (go90e F2)
+def uncertain_upload(tmp_path, version="0.9.53", hours=3):
+    """The upload command failed after the archive was handed over: nobody knows whether Apple has build 32."""
+    m = Mini(tmp_path, version=version)
+    m.fail["upload"] = Result(1, "", "timeout")
+    assert m.run().exit_code == 1
+    m.fail.clear()
+    ledger = m.state / f"ios/submissions/v{version}.json"
+    then = m.rt.providers.clock.now() - hours * 3600
+    os.utime(ledger, (then, then))
+    return m, ledger
+
+
+def reconcile(m, *flags, version=None):
+    return invoke(m.rt, ["release", "ios-reconcile", version or m.version, *flags])
+
+
+def test_a_received_upload_is_reconciled_by_its_exact_id_and_then_confirmed(tmp_path):
+    m, ledger = uncertain_upload(tmp_path)
+    m.asc.insert(0, row(m.version, 32))
+    blocked = m.run()
+    assert blocked.exit_code == 1 and "uncertain upload" in blocked.stdout and "sm release ios-reconcile 0.9.53" in blocked.stdout
+    before = ledger.read_text()
+    looked = reconcile(m)
+    assert looked.exit_code == 1 and looked.stdout.splitlines()[-1] == "NEXT     sm release ios-reconcile 0.9.53 --build-id x32"
+    for flags in (["--build-id", "x31"], ["--not-received"], ["--build-id", "x32", "--not-received"]):
+        assert reconcile(m, *flags).exit_code in (1, 2) and ledger.read_text() == before
+    done = reconcile(m, "--build-id", "x32")
+    assert done.exit_code == 0, done
+    assert json.loads(ledger.read_text())["status"] == "submitted" and json.loads(ledger.read_text())["asc_id"] == "x32"
+    assert m.run().exit_code == 0 and m.receipt()["build"] == "32" and len(m.archived) == 1 and not m.uploads  # confirmed, never uploaded again
+    assert "nothing to reconcile" in reconcile(m, "--build-id", "x32").stderr
+
+
+def test_an_upload_apple_never_got_frees_the_next_version_and_keeps_its_number_used(tmp_path):
+    m, ledger = uncertain_upload(tmp_path, "0.9.99rc1")
+    m.version, m.pyproject = "0.9.99rc2", "0.9.99rc2"
+    assert m.run().exit_code == 1 and "sm release ios-reconcile 0.9.99rc1" in m.receipt()["reason"]
+    looked = reconcile(m, version="0.9.99rc1")
+    assert looked.exit_code == 1 and looked.stdout.splitlines()[-1] == "NEXT     sm release ios-reconcile 0.9.99rc1 --not-received"
+    done = reconcile(m, "--not-received", version="0.9.99rc1")
+    assert done.exit_code == 0 and not ledger.exists(), done
+    kept = json.loads((ledger.parent / "history/v0.9.99rc1-build32.json").read_text())
+    assert kept["status"] == "not-received" and kept["build"] == "32"
+    assert m.run().exit_code == 0 and m.receipt()["build"] == "33"  # never 32 again: Apple may still show it
+
+
+def test_a_fresh_silence_and_a_foreign_build_number_settle_nothing(tmp_path):
+    m, ledger = uncertain_upload(tmp_path, hours=1)
+    early = reconcile(m, "--not-received")
+    assert early.exit_code == 1 and "Apple may still list it" in early.stderr and ledger.exists()
+    m.asc.insert(0, row("0.9.52", 32))
+    foreign = reconcile(m, "--build-id", "x32")
+    assert foreign.exit_code == 1 and "does not list build 32 of 0.9.53 as exactly x32" in foreign.stderr
+    assert "a person decides" in reconcile(m).stdout
+    m.asc[0] = row(m.version, 32)
+    (ledger.parent / "v0.9.52.json").write_text(json.dumps(json.loads(ledger.read_text()) | {"version": "0.9.52"}))
+    assert "also in the ledger of v0.9.52" in reconcile(m, "--build-id", "x32").stderr
+    assert json.loads(ledger.read_text())["status"] == "submitting"
+
+
+@pytest.mark.parametrize(("content", "why"), [
+    (None, "nothing to reconcile"), ("{bad", "is unreadable"), ("[]", "is malformed"), ({"version": "0.9.52"}, "is malformed"),
+    ({"artifacts": {}}, "names no verified archive"), ({"app": "other"}, "a different app")])
+def test_reconcile_refuses_a_ledger_it_cannot_trust(tmp_path, content, why):
+    m, ledger = uncertain_upload(tmp_path)
+    if content is None:
+        ledger.unlink()
+    else:
+        ledger.write_text(content if isinstance(content, str) else json.dumps(json.loads(ledger.read_text()) | content))
+    refused = reconcile(m, "--not-received")
+    assert refused.exit_code == 1 and why in refused.stderr
+
+
+def test_reconcile_waits_for_a_running_step_and_needs_the_tag_and_a_readable_inventory(tmp_path):
+    m, ledger = uncertain_upload(tmp_path)
+    held = ios.attempt_lock(m.state / "ios/work")
+    assert reconcile(m, "--not-received").exit_code == 75
+    held.close()
+    m.fail["show"] = Result(128, "", "no such tag")
+    assert "is not readable at tag" in reconcile(m, "--not-received").stderr
+    m.fail.clear()
+    m.commands.on([*ASC_CALL, "inventory"], lambda argv: Result(0, "{}"))
+    assert "malformed ASC inventory" in reconcile(m, "--not-received").stderr and ledger.exists()
+    assert reconcile(m, "--not-received", version="latest").exit_code == 2

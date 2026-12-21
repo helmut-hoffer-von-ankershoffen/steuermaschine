@@ -874,18 +874,27 @@ def keep_history(path: Path, known: dict[str, Any]) -> None:
     save_submission(kept, known)
 
 
+def highest_build(builds: dict[str, Any], ledger: Path) -> int:
+    """The highest build number App Store Connect or the ledger directory ever held; a superseded or never received
+    upload (history/) keeps its number used."""
+    kept = [json.loads(item.read_text()) for item in (*ledger.glob("v*.json"), *(ledger / "history").glob("v*.json"))]
+    return max((int(row["build"]) for row in (*builds.values(), *kept)), default=0)
+
+
+def reconcile_hint(version: object) -> str:
+    return f"reconcile it: sm release ios-reconcile {version}"
+
+
 def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersede: str) -> tuple[str, Path, dict[str, Any]]:
     inventory = json.loads(ctx.asc("inventory", timeout=180))
     app, builds = inventory["app"], inventory["builds"]
     if not isinstance(app, str) or not app or not isinstance(builds, dict):
         raise IosFailed("malformed ASC inventory")
     path = submission_path(ctx.w.state_dir, ctx.version)  # per release version: a candidate's ledger is never the final's
-    highest = max((int(row["build"]) for row in builds.values()), default=0)
     submissions = {item: json.loads(item.read_text()) for item in path.parent.glob("v*.json")}
     for known in submissions.values():
         if known["app"] != app:
             raise IosFailed("submission ledger belongs to a different app")
-        highest = max(highest, int(known["build"]))
     if path in submissions and supersede and stale_superseded(submissions[path], builds, ctx.version, supersede, ctx.result.revision):
         known = submissions.pop(path)
         keep_history(path, known)
@@ -899,6 +908,8 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
                    "a replaced candidate tag is not superseded: cut the next candidate")
             hint = (f"; build {known['build']} is from {str(known['revision'])[:12]}, not the tag's commit {ctx.result.revision[:12]}: {fix}"
                     if known.get("revision") != ctx.result.revision and known.get("status") == "submitted" and known.get("asc_id") else "")
+            if known["status"] == "submitting":
+                hint = f"; {reconcile_hint(ctx.version)}"
             raise IosFailed(f"existing submission has different source or an uncertain upload; reconcile it before retrying{hint}")
         if supersede and known.get("superseded_id") != supersede:
             raise IosFailed("replacement ASC ID differs from the submitted build receipt")
@@ -908,8 +919,8 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
             raise IosFailed("submitted build ID is missing or ambiguous in ASC")
         ctx.result.steps.append(f"resuming verified {marketing} ({build}) at {ctx.result.revision[:12]}")
         return build, path, known
-    if any(known["status"] != "submitted" for known in submissions.values()):
-        raise IosFailed("another release has an uncertain upload; reconcile it before allocating")
+    if unsettled := [known for known in submissions.values() if known["status"] != "submitted"]:
+        raise IosFailed(f"another release has an uncertain upload; reconcile it before allocating: {reconcile_hint(unsettled[0].get('version'))}")
     if any(not row["short"] and not row["expired"] for row in builds.values()):
         raise IosFailed("ASC has a build without a marketing version; wait for its identity before allocating")
     candidates, unlisted = earlier_candidates(submissions, path, ctx.version, builds)
@@ -923,7 +934,7 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
                 raise IosFailed(f"existing build has no verified source receipt; rerun sm release ios {previous} to confirm its App Store Connect ID")
             raise IosFailed(f"existing build has no verified source receipt; publication of v{previous} at the submitted commit is unverified")
         raise IosFailed("existing build has no verified source receipt; explicitly supersede its exact ASC ID and pin the release revision")
-    build = str(highest + 1)  # above every ASC and ledger build: a final never reuses its candidates' numbers
+    build = str(highest_build(builds, path.parent) + 1)  # above every ASC and ledger build: a final never reuses its candidates' numbers
     record = {"app": app, "version": ctx.version, "revision": ctx.result.revision, "build": build}
     if supersede:
         record["superseded_id"] = supersede
