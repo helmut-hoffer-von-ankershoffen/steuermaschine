@@ -3,7 +3,8 @@
 A Core PR merges only when all of these hold for the exact PINNED head:
 1. the status checks main's ruleset requires (read from GitHub, `rules/branches/main`) are green on it; an unreadable or empty ruleset refuses;
 2. main's tip is an ancestor of the head: the tree CI tested is the tree the squash produces, so a head BEHIND main is
-   updated and tested again, never merged;
+   updated and tested again, never merged. One exception (`_bumped`): main gained only pure rc bumps since the PR's merge
+   base (bump_gain, the classifier of focused release candidates), and the PR touches no release file and merges cleanly;
 3. when the head changes a protected path against main (`native/protected.py`: `.github/`, the release, publish, PyPI and
    acceptance scripts, the gate scripts, Makefile, uv.lock, the coverage and pytest config, quarantine.toml, conftest.py,
    Core's own execution inputs), a protected-review verdict exists, recorded by a different agent
@@ -20,8 +21,9 @@ from __future__ import annotations
 import importlib
 import re
 from pathlib import Path
+from typing import Any
 
-from . import hzlib
+from . import bump_gain, hzlib
 
 SETTING = "queue_core_repo"  # kept: the setting still exists, nothing reads a Core checkout for this rule any more
 PREFIX = "merge rule"
@@ -49,10 +51,13 @@ def _raw(path: str, ref: str) -> tuple[str | None, bool]:
     return None, '"status":"404"' in out.replace(" ", "") or "Not Found" in out
 
 
-def _snapshot(pr: str, head: str, main: str) -> int:
+def _snapshot(pr: str, head: str, main: str, bases: tuple[str, ...] = ()) -> int:
+    """The number of changed files of the open PR at HEAD on MAIN. GitHub keeps the base of the last push in a PR, so one
+    judged over a bump (BASES: its merge base and the bumps) may name any of those."""
     data = hzlib.ghj("api", f"repos/{hzlib.CORE}/pulls/{pr}", default={})
     count = data.get("changed_files")
-    if (data.get("state"), data.get("head", {}).get("sha"), data.get("base", {}).get("sha"), data.get("base", {}).get("ref")) != ("open", head, main, "main"):
+    if ((data.get("state"), data.get("head", {}).get("sha"), data.get("base", {}).get("ref")) != ("open", head, "main")
+            or data.get("base", {}).get("sha") not in (main, *bases)):
         raise ValueError("the PR head or base changed during file collection")
     if type(count) is not int or count < 1:
         raise ValueError("empty or unreadable PR file inventory")
@@ -168,9 +173,9 @@ def protected_blobs(pr: str, head: str, main: str) -> dict[str, str]:
     return _protected(pr, head, main)[0]
 
 
-def _protected(pr: str, head: str, main: str) -> tuple[dict[str, str], dict[str, str], set[str]]:
+def _protected(pr: str, head: str, main: str, bases: tuple[str, ...] = ()) -> tuple[dict[str, str], dict[str, str], set[str]]:
     """(protected blobs, every changed file, Core's execution inputs) of the PR at HEAD against MAIN."""
-    count = _snapshot(pr, head, main)
+    count = _snapshot(pr, head, main, bases)
     changed = _changed(pr, count)
     protected = importlib.import_module("steuermaschine_heinzel.native.protected")
     plan, absent = _raw("scripts/focused_plan.py", main)
@@ -180,7 +185,7 @@ def _protected(pr: str, head: str, main: str) -> tuple[dict[str, str], dict[str,
     found = protected.matches(list(changed), inputs)
     if "pyproject.toml" in changed and protected.pyproject_weakens(_raw("pyproject.toml", main)[0], _raw("pyproject.toml", head)[0]):
         found.add("pyproject.toml")
-    if _snapshot(pr, head, main) != count:
+    if _snapshot(pr, head, main, bases) != count:
         raise ValueError("PR file inventory changed during collection")
     return {name: changed[name] for name in found}, changed, inputs
 
@@ -238,13 +243,44 @@ def covered(blobs: dict[str, str], authorized_blobs: dict[str, str] | None) -> b
     return bool(blobs) and isinstance(authorized_blobs, dict) and all(authorized_blobs.get(path) == blob for path, blob in blobs.items())
 
 
+BUMPED: dict[str, str] = {}  # PR -> the evidence its last `gap` passed on, when main had gained only release bumps
+
+
+def _bumped(pr: str, head: str, main: str, compare: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    """(evidence, bases) when the diverged HEAD's checks still count: main gained only pure rc bumps (bump_gain), and the PR
+    changes no release file and merges without conflict.
+
+    Raises:
+        ValueError: They do not count, or it cannot be read.
+    """
+    from . import core_facts, full_pr
+
+    def get(path: str) -> Any:
+        return hzlib.ghj("api", f"repos/{hzlib.CORE}/{path}", default=None)
+
+    evidence, bases = bump_gain.gained(get, compare, main, core_facts.safe(main))
+    if full_pr.required(head):
+        raise ValueError("its local check left the whole suite to PR CI, whose proof is bound to main's tip")
+    if hit := bump_gain.touched(_changed(pr, _snapshot(pr, head, main, bases))):
+        raise ValueError(f"{evidence}, and the PR changes {', '.join(hit)} too")
+    pull = get(f"pulls/{pr}")
+    if not isinstance(pull, dict) or (pull.get("head") or {}).get("sha") != head or pull.get("mergeable") is False:
+        raise ValueError(f"{evidence}, and the PR conflicts with main or is unreadable")
+    if pull.get("mergeable") is not True:  # GitHub computes it on the first read after main moved: "cannot" waits one tick
+        raise ValueError(f"{evidence}, and GitHub cannot say yet whether the PR merges without conflict")
+    return evidence, bases
+
+
 def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs: dict[str, str] | None = None) -> str:
     """'' when the merge rule holds for the pinned head of PR, else the refusal reason (always starting with PREFIX).
     Protected changes need a verdict or a revalidated operator authorization for this head and base; a batch PR's need
     AUTHORIZED_BLOBS: its members' authorized protected files, matched path and blob (`batch_queue.covered_blobs`).
     A PR that edits the workflows can add a job with a required check's name, so green checks alone are insufficient.
-    A pass remembers the main tip it compared; `moved` reads main again before the merge."""
+    A pass remembers the main tip it compared; `moved` reads main again before the merge. A head with an operator
+    authorization (AUTHORIZED_BASE) is bound to its base: main's bumps keep it diverged, and the update carries it."""
     forget(pr)
+    BUMPED.pop(str(pr), None)
+    bases: tuple[str, ...] = ()
     try:
         info = hzlib.ghj("pr", "view", pr, "-R", hzlib.CORE, "--json", "headRefOid,statusCheckRollup", default={}) or {}
         current = info.get("headRefOid", "") if isinstance(info, dict) else ""
@@ -263,9 +299,16 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs:
             return f"{PREFIX}: #{pr} ({head[:8]}): required checks not green: {', '.join(missing)}"
         compare = hzlib.ghj("api", f"repos/{hzlib.CORE}/compare/{main}...{head}", default={}) or {}
         if compare.get("status") not in ("ahead", "identical"):
-            return (f"{PREFIX}: #{pr} ({head[:8]}) is {compare.get('status') or 'unreadable'} against main {main[:8]}: "
-                    "update the branch and let CI test it again")
-        blobs, changed, inputs = _protected(pr, head, main)
+            why = ""
+            if compare.get("status") == "diverged" and not authorized_base:
+                try:
+                    BUMPED[str(pr)], bases = _bumped(pr, head, main, compare)
+                except Exception as error:  # noqa: BLE001 - fail closed: not proven to be bumps alone, so it stays diverged
+                    why = f" ({error})"
+            if not bases:
+                return (f"{PREFIX}: #{pr} ({head[:8]}) is {compare.get('status') or 'unreadable'} against main {main[:8]}: "
+                        f"update the branch and let CI test it again{why}")
+        blobs, changed, inputs = _protected(pr, head, main, bases)
         if paths := unprovable_inputs(head, changed, main, inputs):
             return f"{PREFIX}: {unprovable_text(pr, head, paths)}"
     except Exception as error:  # noqa: BLE001 - fail closed: every error is a named refusal

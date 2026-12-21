@@ -2960,6 +2960,8 @@ def why() -> int:
         if item.get("status") == "queued" and item.get("repo") == hzlib.CORE:
             if reason := merge_rule_now(item):
                 stale.append((item["key"], reason))
+            elif bumped := main_plan.BUMPED.get(str(item["pr"])):
+                print(f"item {item['key']}: its checks still count: {bumped}")
     for key, reason in stale:
         print(f"item {key}: {reason}")
     if stale:

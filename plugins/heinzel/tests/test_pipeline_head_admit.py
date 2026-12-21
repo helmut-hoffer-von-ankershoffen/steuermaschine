@@ -332,7 +332,7 @@ def test_protected_rename_local_review_matches_hosted_digest(tmp_path, monkeypat
     blob = git("rev-parse", f"HEAD:{destination}")
     assert git("diff", "--name-status", "origin/main...HEAD") == f"R100\t{source}\t{destination}"
 
-    monkeypatch.setattr(main_plan, "_snapshot", lambda pr, checked_head, main: 1)
+    monkeypatch.setattr(main_plan, "_snapshot", lambda pr, checked_head, main, bases=(): 1)
     monkeypatch.setattr(main_plan, "_raw", lambda path, ref: (None, True))
     monkeypatch.setattr(main_plan.hzlib, "ghj", lambda *args, **kwargs: [[
         {"filename": destination, "previous_filename": source, "sha": blob, "status": "renamed"},

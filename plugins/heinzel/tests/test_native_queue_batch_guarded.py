@@ -102,7 +102,7 @@ def test_gap_lets_a_covered_batch_through_and_asks_a_verdict_otherwise(real_main
                         if a[:2] == ("pr", "view") else {"status": "ahead"})
     monkeypatch.setattr(main_plan, "main_tip", lambda: MAIN)
     monkeypatch.setattr(main_plan, "required_checks", lambda: {"CI OK"})
-    monkeypatch.setattr(main_plan, "_protected", lambda pr, head, main: (blobs, blobs, set()))
+    monkeypatch.setattr(main_plan, "_protected", lambda pr, head, main, bases=(): (blobs, blobs, set()))
     monkeypatch.setattr(main_plan, "_verdict", lambda head, found, scope, pr="": "no verdict is recorded")
     reason = main_plan.gap("950", BATCH_HEAD, authorized_blobs={WORKFLOW: BLOB})
     assert (reason == "") is authorized and (authorized or "no verdict is recorded" in reason)
@@ -340,7 +340,7 @@ def test_f6_an_uncovered_batch_never_asks_to_authorize_the_batch_pr(real_main_pl
                         if a[:2] == ("pr", "view") else {"status": "ahead"})
     monkeypatch.setattr(main_plan, "main_tip", lambda: MAIN)
     monkeypatch.setattr(main_plan, "required_checks", lambda: {"CI OK"})
-    monkeypatch.setattr(main_plan, "_protected", lambda pr, head, main: ({WORKFLOW: "c" * 40}, {}, set()))
+    monkeypatch.setattr(main_plan, "_protected", lambda pr, head, main, bases=(): ({WORKFLOW: "c" * 40}, {}, set()))
     monkeypatch.setattr(main_plan, "_verdict", lambda head, found, scope, pr="": "no verdict is recorded")
     reason = main_plan.gap("950", BATCH_HEAD, authorized_blobs={WORKFLOW: BLOB})
     assert "its members go alone" in reason and "--authorize-guard" not in reason

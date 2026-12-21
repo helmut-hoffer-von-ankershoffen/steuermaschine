@@ -86,6 +86,7 @@ from ..queue_lib import (
     core_facts,
     hzlib,  # noqa: E402
     main_lanes,
+    main_tip,
     overrides,
     release_candidate,
     release_flow,
@@ -1885,18 +1886,33 @@ def main_tip_green(tip: str | None = None) -> bool:
 
 def green_tip() -> str | None:
     """Main's tip when its push runs (main_tip_green) and its Linux push and macOS lane (base_lanes) are green on
-    exactly that commit, else None (wait). A red lane stops."""
+    exactly that commit, or its release candidate proved the same tree (main_tip.by_candidate), else None (wait). A red
+    lane stops. Only the cut starts on a candidate: the release PR still merges on its base's own lanes (base_lanes_green)."""
     tip = main_tip_sha()
     if not main_tip_green(tip):
-        return None
+        return tip if candidate_proves(tip) else None
     try:
         waiting = base_lanes.check(tip, core_api)
     except base_lanes.Red as error:
         raise Stop(f"main tip {tip[:8]}: {error}") from error
     if waiting:
+        if candidate_proves(tip):
+            return tip
         hzlib.say(f"wait {waiting}")
         return None
     return tip
+
+
+def candidate_proves(tip: str) -> bool:
+    """The release candidate of the same tree proves TIP and none of main's own runs there ended without success."""
+    try:
+        at_tip = base_lanes.rows(tip, core_api)
+    except base_lanes.Red:
+        return False
+    found = main_tip.by_candidate(main_tip.TipVerdict(main_tip.NONE, "main's own runs are not complete", tip), at_tip, core_api, core_facts.at)
+    if found.state == main_tip.GREEN:
+        hzlib.say(f"ok   {found.line()}")
+    return found.state == main_tip.GREEN
 
 
 def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], bool | None], timeout: float) -> str:
