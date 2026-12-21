@@ -23,6 +23,8 @@ from typing import Any
 
 from steuermaschine.github import Gh
 
+from ..queue_lib import core_facts
+
 
 def new_crashes(files: list[tuple[str, float]], ack_ts: float) -> list[str]:
     """Only .ips/.crash files newer than the last ack count; other diagnostics (.diag etc.) never."""
@@ -121,7 +123,7 @@ def queue_age_min(created_at_list: list[str], now: datetime | None = None) -> in
 
 def starved_age(commands: Any, clock: Any, repo: str) -> int | None:
     try:
-        r = Gh(commands, timeout=60, clock=clock).run(["run", "list", "-R", repo, "--status", "queued", "--limit", "50", "--json", "createdAt,headBranch"])
+        r = Gh(commands, timeout=60, clock=clock).run(["run", "list", "-R", repo, "--status", "queued", "--workflow", core_facts.ci_file(), "--limit", "50", "--json", "createdAt,headBranch"])
         import json
         runs = [x["createdAt"] for x in json.loads(r.out or "[]") if x["headBranch"] == "main" or x["headBranch"].startswith("release/")]
         return queue_age_min(runs, datetime.fromtimestamp(clock.now(), UTC))

@@ -112,6 +112,14 @@ def test_push_gate_says_ok_with_one_info_line_when_main_ci_is_starved(rt, gh):
     assert out.exit_code == 0 and result.verdict != "wait" and result.lines[0].startswith("OK: main CI has been queued 4")
 
 
+def test_push_gate_ignores_a_run_of_another_workflow_left_queued_on_main(rt, gh):
+    """21 Dec 2026: an Edge release run GitHub never finished (queued since 7 Dec) read as "main CI has been queued 20061 min"."""
+    gh.on("--status queued --branch main --limit 50", [{"createdAt": "2026-12-07T19:16:53Z"}])  # what a read of every workflow finds
+    out = invoke(rt, ["head", "push", "801", "--gate-only"])
+    assert out.exit_code == 0 and out.stdout.startswith("OK: main CI not starved (oldest queued none"), out
+    assert [c for c in gh.lines() if "--branch main" in c] == [f"run list -R {CORE} --status queued --branch main --workflow ci.yml --limit 50 --json createdAt"]
+
+
 def test_push_gate_never_refuses_for_a_release_candidate_a_merge_freeze_or_a_starved_main(rt, gh):
     held(gh)
     out = invoke(rt, ["head", "push", "801", "--gate-only"])

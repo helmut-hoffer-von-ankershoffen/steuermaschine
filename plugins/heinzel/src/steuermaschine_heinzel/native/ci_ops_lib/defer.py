@@ -104,8 +104,9 @@ def keep_branches(edge: Edge, keep: str) -> list[str]:
 
 
 def main_queued_minutes(edge: Edge) -> int | None:
-    """Minutes the oldest queued main run has waited; None when no main run is queued."""
-    rows, why = edge.gh.try_json(["run", "list", "-R", edge.repo, "--status", "queued", "--branch", "main", "--limit", "50", "--json", "createdAt"])
+    """Minutes the oldest queued main CI run has waited; None when none is queued. Another workflow's run on main says
+    nothing about CI (one Edge release run stayed queued for two weeks and read as a starved main)."""
+    rows, why = edge.gh.try_json(["run", "list", "-R", edge.repo, "--status", "queued", "--branch", "main", "--workflow", MAIN_WORKFLOW, "--limit", "50", "--json", "createdAt"])
     if why:
         raise Stop(f"cannot read the queued main runs: {why}")
     times = [t for t in (epoch(row.get("createdAt") or "") for row in rows or []) if t is not None]

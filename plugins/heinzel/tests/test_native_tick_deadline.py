@@ -144,7 +144,7 @@ def test_starved_age_reads_main_and_release_runs_only_and_degrades_to_none():
     gh = FakeGh().on("run list", [{"createdAt": "2026-11-07T17:42:08Z", "headBranch": "main"}, {"createdAt": "2026-11-07T17:50:00Z", "headBranch": "release/v1.2.3"},
                                   {"createdAt": "2026-11-07T10:00:00Z", "headBranch": "fix/x"}])
     assert w.starved_age(gh, Clock(), REPO) == 17
-    assert gh.lines() == [f"run list -R {REPO} --status queued --limit 50 --json createdAt,headBranch"]
+    assert gh.lines() == [f"run list -R {REPO} --status queued --workflow ci.yml --limit 50 --json createdAt,headBranch"]
     assert w.starved_age(FakeGh().on("run list", []), Clock(), REPO) is None
     assert w.starved_age(FakeGh().on("run list", "not json"), Clock(), REPO) is None
 
@@ -338,7 +338,7 @@ def test_a_starved_line_survives_only_while_a_main_or_release_run_waits_now(tmp_
     rt = digest_setup(tmp_path, monkeypatch, ["main starved 20 min: 3 runs queued"], commands=gh)
     rules(tmp_path / "research")
     assert invoke(rt, ["tick"]).stdout == "ACTION: main starved 20 min: 3 runs queued\n"
-    assert gh.lines() == [f"run list -R {REPO} --status queued --limit 50 --json createdAt,headBranch"] and not gh.writes()
+    assert gh.lines() == [f"run list -R {REPO} --status queued --workflow ci.yml --limit 50 --json createdAt,headBranch"] and not gh.writes()
     gh = FakeGh().on("run list", [])
     rt = digest_setup(tmp_path, monkeypatch, ["main starved 20 min: 3 runs queued"], commands=gh)
     rules(tmp_path / "research")
