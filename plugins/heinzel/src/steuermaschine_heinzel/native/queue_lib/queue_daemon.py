@@ -1939,6 +1939,14 @@ def record_rc_timer(now: float) -> None:
         timer.slot(runtime(), now, load().get("main_failure") or {}, core_facts.at_main().workflow_file, log, hzlib.note)
     except Exception as error:  # noqa: BLE001 - the timer must never stop merges
         log(f"rc timer failed: {error!r}")
+    try:  # a changed rc_timer setting the running daemon does not see: ALERT rc-timer-mode-mismatch until it restarts
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        importlib.import_module("steuermaschine_heinzel.native.rc_timer").check_mode(runtime())
+    except Exception as error:  # noqa: BLE001 - the check must never stop merges
+        log(f"rc timer mode check failed: {error!r}")
 
 
 def rebind_reviewed(now: float) -> None:
