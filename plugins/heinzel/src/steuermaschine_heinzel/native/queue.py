@@ -593,7 +593,19 @@ def _program_words() -> int:
     return sys.argv.index("daemon") if "daemon" in sys.argv else 1
 
 
+def _performance(module: Any, out: io.StringIO) -> None:
+    """Every half hour a detached `sm performance measure --due`; nothing here waits for it, and a failure is a log line."""
+    from . import performance
+
+    with contextlib.redirect_stdout(out):
+        try:
+            performance.start_due(module.log, _program_words())
+        except Exception as error:  # a sample must never stop the merge queue
+            module.log(f"performance: not started: {error!r}")
+
+
 def _finish_tick(module: Any, interval: float, out: io.StringIO) -> None:
+    _performance(module, out)
     frozen = module.hzlib.merge_frozen()
     _LOOP.update(due=module.time.monotonic() + interval, stamp=module.queue_stamp(), frozen=frozen)
     if frozen:  # after disarming, outside the tick lock; includes a freeze taken during the tick
@@ -614,7 +626,8 @@ def _finish_tick(module: Any, interval: float, out: io.StringIO) -> None:
     "arms or disarms auto-merge (squash, pinned head), may rerun main's KNOWN failed jobs once, opens a revert PR when main turned red "
     "on a merge with an unknown failure, writes queue state, log, notes, alarms; "
     "may cancel the exact CI run of a confirmed closed, unmerged synthetic batch PR; "
-    "with the merge tier at main starts `sm queue main-proof` detached, once per green main commit (posts hz/main-proof).",
+    "with the merge tier at main starts `sm queue main-proof` detached, once per green main commit (posts hz/main-proof); "
+    "starts `sm performance measure --due` detached every performance_interval_minutes (appends one sample per host).",
     "sm daemon queue --loop 1 --interval 300", "sm queue why"))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def daemon_queue(

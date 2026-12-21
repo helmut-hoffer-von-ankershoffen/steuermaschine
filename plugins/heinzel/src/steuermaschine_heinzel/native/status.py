@@ -25,7 +25,7 @@ from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
-from . import driver
+from . import driver, performance
 from .go import world
 from .go_lib import legacy, probes
 from .release_lib import rc
@@ -507,6 +507,9 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "P0/P1; per repository (status_stats_repos, else status_pr_repos; issue repo labels via status_bead_repos); and 14 days\n"
     "of merges and closed issues. Two GitHub searches, the open PRs and one tracker read at once; reused for\n"
     "status_activity_cache_seconds (default 60).\n"
+    "--performance: hz on every host over the last 30 days, one sample per half hour from the controller's history: command\n"
+    "start, one operation, API response, memory and mean CPU of the web and daemon services, with version, channel and load.\n"
+    "A value that could not be read is null with its reason; a host that was off has no sample. Contract: docs/status-performance.md.\n"
     "--runners [--host NAME]...: the Core repository's self-hosted runners (online or offline, busy or idle) and its variable\n"
     "SELF_HOSTED_MAC; the jobs running now on the shared label heinzel-mac; the macOS jobs of the last 24 h, self-hosted and\n"
     "hosted, with duration, wait and runner; the hosted macOS queue; over 7 days the waits for a runner and, for green jobs\n"
@@ -528,14 +531,19 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME)."),
            show_activity: bool = typer.Option(False, "--activity", help="Pull requests and issues moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached."),
            show_metrics: bool = typer.Option(False, "--metrics", help="Is development accelerating: goals G1-G3 and five lead-time and throughput metrics, each with value, 7-day figure and target."),
+           show_performance: bool = typer.Option(False, "--performance", help="hz on every host over the last 30 days: response times, memory and CPU of its services, per version."),
            runners_view: bool = typer.Option(False, "--runners", help="The self-hosted runners and their jobs: online, busy, running now, last 24 h, waits, 7-day speed against hosted."),
            jobs: bool = typer.Option(False, "--jobs", help="With --runners: the full job tables, VMs and ledgers (the default is one line per Mac)."),
            host: list[str] | None = typer.Option(None, "--host", metavar="NAME", help="With --runners: also the VM host NAME over SSH (VMs, disk, supervisor, ledger); repeat for each host, up to 4.")
-           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView | metrics.Metrics:
+           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView | metrics.Metrics | performance.Performance:
     if host and not runners_view:
         raise Refuse("--host goes with --runners", "sm status --runners --host NAME", code=2)
     if jobs and not runners_view:
         raise Refuse("--jobs goes with --runners", "sm status --runners --jobs", code=2)
+    if show_performance:
+        if prs or owner_update or write or md or check or stale or stats or repo or show_activity or show_metrics or runners_view or live:
+            raise Refuse("--performance is a view of its own; nothing goes with it", "sm status --performance", code=2)
+        return performance.collect()
     if runners_view:
         if prs or owner_update or write or check or stale or stats or repo or show_activity or show_metrics:
             raise Refuse("--runners is a view of its own; only --host and --md go with it", "sm status --runners", code=2)

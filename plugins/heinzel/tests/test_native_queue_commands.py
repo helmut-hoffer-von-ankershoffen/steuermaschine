@@ -454,7 +454,8 @@ def proof_ready(sha=MAIN, run=21, state="ready", reason="its push run is green w
 
 
 def detached(gh) -> list[list[str]]:
-    return [c for c in gh.calls if c[:2] == ["sh", "-c"]]
+    """The judges the tick started (it also starts a performance measurement: test_native_performance.py)."""
+    return [c for c in gh.calls if c[:2] == ["sh", "-c"] and "performance" not in c]
 
 
 def tier_main(rt, gh, monkeypatch, push_run: dict) -> None:

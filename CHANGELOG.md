@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm status --performance`: hz on every host over 30 days (command start, one operation, API response, memory and mean
+  CPU of the web and daemon services, with version, channel and load). The queue loop on the controller starts a
+  detached, read-only `sm performance measure --due` every `performance_interval_minutes` (default 30; 0: off) and keeps
+  the samples `performance_keep_days` (default 90). A figure that cannot be read is null with its reason; a host that is
+  off has a gap. Contract: `docs/status-performance.md`.
 - Stall predicates on the queue tick, from files only: `rc-due` (the RC timer said `would-cut` on the same commit for
   30 min, no release step runs: release lock, RC dispatch or drive, unfinished RC receipt) and `coordinator-idle` (a
   fresh unacknowledged stall ALERT holds and no top-level transcript in `asks_transcripts_dir` moved for 20 min).
