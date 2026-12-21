@@ -32,6 +32,14 @@ def test_replay_of_21_december_stops_at_once_on_the_startup_failure():
     assert "Next: sm why 50840431791" in why
 
 
+def test_the_advice_names_replace_tag_and_never_a_dispatch_for_the_past_merge():
+    ended = td.judge(MERGE, MERGED, tag_runs(), MERGED + 5, "0.9.99rc19")
+    silent = td.judge(MERGE, MERGED, [], MERGED + 200, "0.9.99rc19")
+    for why in (ended, silent):
+        assert "sm release resume 0.9.99rc19 --replace-tag --reason REASON" in why and "dispatch" not in why
+    assert "VERSION --replace-tag" in td.judge(MERGE, MERGED, tag_runs(), MERGED + 5)
+
+
 @pytest.mark.parametrize(("case", "runs", "after", "stops"), [
     ("no run yet, inside 3 min", [], 179, False),
     ("no run after 3 min", [], 180, True),
@@ -96,5 +104,6 @@ def test_the_drive_stops_non_zero_with_the_conclusion(gh, monkeypatch):
     monkeypatch.setattr(runner, "release_pr", lambda tag: {"number": 1430, "state": "MERGED"})
     monkeypatch.setattr(runner, "has_tag", lambda repo, tag: False)
     monkeypatch.setattr(runner.hzlib, "say", lambda text: None)
-    with pytest.raises(runner.Stop, match=r"v0\.9\.99rc19: Release tag run 50840431791 .* ended startup_failure"):
+    with pytest.raises(runner.Stop, match=r"v0\.9\.99rc19: Release tag run 50840431791 .* ended startup_failure.*"
+                                          r"sm release resume 0\.9\.99rc19 --replace-tag"):
         runner.step("tag", lambda: runner.has_tag(runner.CORE, "v0.9.99rc19"), None, 3600, runner.tag_watch("v0.9.99rc19"))

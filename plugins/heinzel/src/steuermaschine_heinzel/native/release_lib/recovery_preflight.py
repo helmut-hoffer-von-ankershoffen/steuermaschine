@@ -1,4 +1,5 @@
-"""Read-only observation of an unpublished tagged release. No observation authorizes a later write."""
+"""Read-only observation of an unpublished tagged release, or of a merged release that never got its tag (`verify_untagged`).
+No observation authorizes a later write."""
 import re
 from typing import Any
 
@@ -9,6 +10,8 @@ from . import rejection, runner
 
 WORKFLOW = ".github/workflows/release-tag.yml"
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
+TERMINAL_UNSUCCESSFUL = ("startup_failure", "failure", "timed_out")  # a Release tag run that ended and will not tag
+UNTAGGED_VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:rc[1-9][0-9]*)?"
 SURFACES = """query($owner:String!,$core:String!,$plugins:String!,$tag:String!,$app:String!,$ref:String!,$appref:String!){
  core:repository(owner:$owner,name:$core){nameWithOwner viewerPermission release(tagName:$tag){id}
  ref(qualifiedName:$ref){target{__typename oid ... on Tag{name target{__typename oid}}}}}
@@ -34,6 +37,10 @@ def surfaces(tag: str, tag_object: str, commit: str) -> None:
             raise Refuse(f"{repo} already has a release for this version")
     if repositories["plugins"]["ref"] is not None:
         raise Refuse("the Standard distribution tag exists")
+    if not tag_object:  # the untagged case: the Core tag must still be absent
+        if repositories["core"]["ref"] is not None:
+            raise Refuse("the Core tag exists; the merged release is no longer untagged")
+        return
     target = repositories["core"]["ref"]["target"]
     if (target["__typename"], target["name"], target["oid"], target["target"]["__typename"], target["target"]["oid"]) != (
             "Tag", tag, tag_object, "Commit", commit):
@@ -67,12 +74,34 @@ def failed_producer(commit: str, failed_run: int) -> None:
     if (sum(job["name"] == "Tag the release" and job["conclusion"] == "success" for job in jobs) != 1
             or not any(job["name"].startswith("publish / ") and job["conclusion"] == "failure" for job in jobs)):
         raise Refuse("the tag job did not complete before a failed canonical Publish job")
+    on_protected_main(commit)
+
+
+def on_protected_main(commit: str) -> None:
     branch = rejection.api(f"repos/{hzlib.CORE}/branches/main")
     if branch["name"] != "main" or branch["protected"] is not True:
         raise Refuse("cannot verify protected Core main")
     ancestry = rejection.api(f"repos/{hzlib.CORE}/compare/{commit}...{branch['commit']['sha']}")
     if ancestry["status"] not in {"ahead", "identical"} or ancestry["merge_base_commit"]["sha"] != commit:
         raise Refuse("tagged release commit is outside protected main")
+
+
+def untagged_producer(merge: str, failed_run: int) -> None:
+    """The merge's one Release tag run ended without success before any tag: no Tag job passed, no Publish job ran."""
+    rows = rejection.paginated(f"repos/{hzlib.CORE}/actions/workflows/release-tag.yml/runs?head_sha={merge}", "workflow_runs")
+    if len(rows) != 1 or rows[0]["id"] != failed_run:
+        raise Refuse("the release merge does not have exactly one Release tag run, the recorded one")
+    run = rows[0]
+    if (run["id"], run["run_attempt"], run["path"], run["head_branch"], run["head_sha"], run["repository"]["full_name"],
+            run["head_repository"]["full_name"], run["status"], run["event"]) != (
+            failed_run, 1, WORKFLOW, "main", merge, hzlib.CORE, hzlib.CORE, "completed", "push") or run["conclusion"] not in TERMINAL_UNSUCCESSFUL:
+        raise Refuse("the Release tag run is not the ended, unsuccessful first push run of the release merge on protected main")
+    jobs = rejection.paginated(f"repos/{hzlib.CORE}/actions/runs/{failed_run}/attempts/1/jobs", "jobs")
+    if any(job["name"] == "Tag the release" and job["conclusion"] == "success" for job in jobs):
+        raise Refuse("the Release tag run of the merge tagged it")
+    if any(job["name"].startswith("publish / ") and job["conclusion"] not in {"skipped", None} for job in jobs):
+        raise Refuse("the Release tag run of the merge ran Publish")
+    on_protected_main(merge)
 
 
 def quiet(version: str) -> None:
@@ -118,3 +147,20 @@ def verify(version: str, tag_object: str, commit: str, failed_run: int) -> None:
         raise Refuse("PyPI did not verify absence of the exact version") from exc
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise Refuse("unpublished recovery evidence incomplete or unavailable") from exc
+
+
+def verify_untagged(version: str, merge: str, failed_run: int) -> None:
+    """A merged release PR whose Release tag run ended without success before any tag existed: nothing is published,
+    the tag is absent (before and after every other probe), and nothing else produces this version."""
+    if not re.fullmatch(UNTAGGED_VERSION, version) or not re.fullmatch(r"[0-9a-f]{40}", merge) or failed_run < 1:
+        raise Refuse("expected an exact version, a full release merge and a positive failed run")
+    try:
+        surfaces(f"v{version}", "", merge)
+        untagged_producer(merge, failed_run)
+        runner.verify_drop_unpublished_on_pypi(version)
+        quiet(version)
+        surfaces(f"v{version}", "", merge)
+    except runner.Stop as exc:
+        raise Refuse("PyPI did not verify absence of the exact version") from exc
+    except (KeyError, TypeError, AttributeError, ValueError, IndexError) as exc:
+        raise Refuse("untagged recovery evidence incomplete or unavailable") from exc

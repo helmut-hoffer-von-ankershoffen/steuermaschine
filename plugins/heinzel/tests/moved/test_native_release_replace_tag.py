@@ -875,3 +875,143 @@ def test_a_step_that_stopped_after_its_submission_was_written_still_refuses(rel,
     sub.parent.mkdir(parents=True, exist_ok=True)
     sub.write_text(json.dumps({"version": V, "revision": OLD, "build": "40", "status": "submitting"}))
     assert replace(rel) == 1 and "an iOS build" in capsys.readouterr().err and record(rel) is None
+
+
+# ----------------------------------------------------------------------------- the untagged merge (21 Dec 2026)
+DAY21 = json.loads((__import__("pathlib").Path(__file__).parents[1] / "fixtures" / "release_runs_2026-12-21.json").read_text())
+DAY21_RUN = next(row for row in DAY21["workflow_runs"] if row["id"] == 50840431791)
+
+
+@pytest.fixture
+def day21(monkeypatch):
+    """0.9.99rc19: release PR #1430 merged as 26317ba1, its one Release tag run ended startup_failure, no tag exists.
+    The module's identities are swapped for the real ones before `rel` builds its world and receipt."""
+    module = __import__("sys").modules[__name__]
+    for name, value in (("V", "0.9.99rc19"), ("TAG", "v0.9.99rc19"), ("BRANCH", "release/v0.9.99rc19"), ("ORIGINAL_PR", 1430),
+                        ("OLD", DAY21_RUN["head_sha"]), ("FAILED", DAY21_RUN["id"])):
+        monkeypatch.setattr(module, name, value)
+
+
+@pytest.fixture
+def untagged(day21, rel, monkeypatch):
+    w = rel.world
+    w.tag, w.tag_runs = ("", "", ""), [dict(DAY21_RUN)]
+    w.message = f"{TAG}\n\nRelease {TAG}\n"  # Core's plain create: no "Replaces tag object"
+    w.original = {"state": "MERGED", "headRefOid": ORIGINAL_HEAD, "mergeCommit": {"oid": OLD}}
+    plain = w.ghj
+
+    def ghj(*a, default=None):
+        if a[:3] == ("pr", "view", str(ORIGINAL_PR)):
+            w.calls.append(("ghj", *a))
+            return dict(w.original)
+        return plain(*a, default=default)
+
+    monkeypatch.setattr(rel.hzlib, "ghj", ghj)
+    w.untagged_preflights = []
+
+    def preflight(version, merge, failed):
+        w.untagged_preflights.append((version, merge, failed, w.tag_now()[0]))
+        if w.preflight_refusal:
+            raise Refuse(w.preflight_refusal)
+
+    monkeypatch.setattr(rt.recovery_preflight, "verify_untagged", preflight)
+    monkeypatch.setattr(rt.recovery_preflight, "verify", lambda *a: pytest.fail("the tagged preflight on an untagged release"))
+    return rel
+
+
+def test_replay_of_21_december_the_untagged_merge_is_tagged_by_a_fresh_candidate(untagged, capsys):
+    rel, w = untagged, untagged.world
+    assert replace(rel) == 0
+    data = rel.state()
+    original = data[rt.FIELD]["original"]
+    assert {k: original[k] for k in ("tag", "tag_object", "untagged", "commit", "merge", "failed_run", "conclusion", "pr", "failed_run_url")} == {
+        "tag": "v0.9.99rc19", "tag_object": "", "untagged": True, "commit": "26317ba1130b4f6c7153057ef0b48c5b12e900c9",
+        "merge": "26317ba1130b4f6c7153057ef0b48c5b12e900c9", "failed_run": 50840431791, "conclusion": "startup_failure", "pr": 1430,
+        "failed_run_url": DAY21_RUN["html_url"]}
+    assert data[rt.FIELD]["replaced"] | {"at": ""} == {"tag_object": NEW_OBJ, "commit": MERGE, "publisher_run": PUBLISHER, "at": ""}
+    assert data["release_pr_opened"]["pr"] == PR and data["candidate_ci"] == w.evidence
+    assert w.published == [("v0.9.99rc19", HEAD, BASE)]
+    # compare and swap: every observation up to the last one before the merge saw no tag
+    assert w.untagged_preflights and all(seen == ("0.9.99rc19", OLD, FAILED, "") for seen in w.untagged_preflights)
+    assert w.trains[0]["immutable_recovery"] and not freeze(rel).exists()
+    assert w.local_tag == (NEW_OBJ, MERGE) and rel.seen[-1] == ("tail", "0.9.99rc19", {"candidate_gate": True})
+    assert not any(argv[0] == "gh" for argv in w.git), "a create has no release-retag record to read"
+    out = capsys.readouterr().out
+    assert "recorded the untagged release merge 26317ba1130b4f6c7153057ef0b48c5b12e900c9, Release tag run 50840431791 (startup_failure)" in out
+    assert "v0.9.99rc19 created: tag object 333333333333 on the merge 444444444444" in out
+    assert replace(rel) == 0 and len(w.published) == 1, "the same command again changes nothing"
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out"])
+def test_a_failed_or_timed_out_tag_run_is_terminal_too(untagged, conclusion):
+    untagged.world.tag_runs[0]["conclusion"] = conclusion
+    assert replace(untagged) == 0 and record(untagged)["original"]["conclusion"] == conclusion
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda w: w.tag_runs.append(dict(DAY21_RUN, id=7)), "2 Release tag runs of the merge 26317ba1130b, not exactly one"),
+    (lambda w: w.tag_runs.append(dict(DAY21_RUN, id=7, status="queued", conclusion=None)), "is still running"),
+    (lambda w: w.tag_runs[0].update(status="in_progress", conclusion=None), "is still running"),
+    (lambda w: setattr(w, "tag_runs", []), "0 Release tag runs"),
+    (lambda w: w.tag_runs[0].update(conclusion="success"), "ended success, not"),
+    (lambda w: w.tag_runs[0].update(conclusion="cancelled"), "ended cancelled, not"),
+    (lambda w: w.original.update(state="OPEN", mergeCommit=None), "does not exist; an untagged candidate is recut"),
+    (lambda w: w.original.update(state="CLOSED", mergeCommit=None), "is not merged"),
+    (lambda w: w.original.update(headRefOid=OTHER), "merged another head than the recorded one"),
+    (lambda w: w.releases.append({"tag_name": TAG, "draft": True}), "the GitHub release (draft)"),
+    (lambda w: setattr(w, "preflight_refusal", "the Core tag exists; the merged release is no longer untagged"), "no longer untagged"),
+])
+def test_anything_but_one_ended_unsuccessful_run_of_the_merged_pr_refuses(untagged, capsys, change, said):
+    change(untagged.world)
+    assert replace(untagged) == 1
+    assert said in capsys.readouterr().err
+    assert record(untagged) is None and untagged.world.published == [] and not freeze(untagged).exists()
+
+
+def test_without_a_recorded_release_pr_the_untagged_version_is_refused(untagged, capsys):
+    untagged.write_state({"version": V})
+    assert replace(untagged) == 1 and "does not exist; an untagged candidate is recut" in capsys.readouterr().err
+
+
+def test_a_tag_that_appeared_before_the_merge_merges_nothing(untagged, capsys, monkeypatch):
+    w = untagged.world
+
+    def appeared(number, *a, **k):
+        w.tag = (OTHER, "tag", OLD)
+        return dict(w.evidence)
+
+    monkeypatch.setattr(untagged.release_candidate_policy, "verify_pr", appeared)
+    assert replace(untagged) == 1
+    out = capsys.readouterr()
+    assert "v0.9.99rc19 appeared (999999999999 on 26317ba1130b) since it was recorded absent; nothing is merged" in out.out
+    assert "not merged" in out.err and w.pr["state"] == "OPEN" and record(untagged).get("merge") is None
+
+
+def test_core_not_tagging_the_new_merge_stops_with_the_tag_absent(untagged, capsys):
+    w = untagged.world
+    w.replace_on_merge = None
+    w.publisher |= {"conclusion": "startup_failure"}
+    assert replace(untagged) == 1
+    assert "is still absent: Core did not tag the merge" in capsys.readouterr().err and record(untagged).get("replaced") is None
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda w: setattr(w, "message", f"{TAG}\n\nReplaces tag object {OTHER} (commit {OLD}) after failed release run 1"),
+     "replaced a tag object although it was recorded absent"),
+    (lambda w: w.publisher.update(event="workflow_dispatch"), "is not the push run of protected main"),
+    (lambda w: w.publisher.update(head_branch="release/v0.9.99rc19"), "is not the push run of protected main"),
+    (lambda w: setattr(w, "replace_on_merge", (NEW_OBJ, "tag", OTHER)), "neither the recorded original nor the merge"),
+    (lambda w: setattr(w, "replace_on_merge", (MERGE, "commit", MERGE)), "neither the recorded original nor the merge"),
+])
+def test_the_created_tag_must_be_annotated_on_the_merge_by_the_push_run_of_main(untagged, capsys, change, said):
+    change(untagged.world)
+    assert replace(untagged) == 1
+    assert said in capsys.readouterr().err and record(untagged).get("replaced") is None
+
+
+def test_a_failed_candidate_of_the_untagged_release_says_it_stays_untagged(untagged):
+    w = untagged.world
+    w.attempt = {"status": "completed", "conclusion": "failure"}
+    assert replace(untagged) == 1
+    comment = next(c for c in w.calls if c[:3] == ("gh", "pr", "comment"))
+    assert "v0.9.99rc19 is still untagged" in comment[-1] and "tag object" not in comment[-1]

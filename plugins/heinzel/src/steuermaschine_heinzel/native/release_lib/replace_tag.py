@@ -25,6 +25,12 @@ exactly this, in this order; every step is checked first, so the same command co
              `tag_replacement.original`, and the normal tail continues: publish, PyPI, compose, acceptance.
 
 A version that any surface already contains is refused: it keeps its tag, and the fix ships as a new version.
+
+The untagged case (21 Dec 2026: v0.9.99rc19, Release tag run 50840431791 ended startup_failure on the merge 26317ba1, no tag):
+the recorded release PR merged and its merge has exactly one Release tag run, ended startup_failure, failure or timed_out,
+and no tag exists. Step 1 records the merge (as `commit`), that run and its conclusion, with `untagged: true` and no tag
+object; step 3 compares and swaps on "the tag is still absent"; step 4 accepts Core's plain create (no `release-retag`
+record), still bound to an annotated tag that peels to the new merge, made by the push run of protected main.
 """
 
 from __future__ import annotations
@@ -48,6 +54,7 @@ TAG_WORKFLOW = "release-tag.yml"
 RETAG_ARTIFACT = "release-retag"
 SHA = re.compile(r"[0-9a-f]{40}")
 ACTIVE = {"queued", "in_progress", "waiting", "pending", "requested"}
+TERMINAL_UNSUCCESSFUL = set(recovery_preflight.TERMINAL_UNSUCCESSFUL)
 NEW_VERSION = "it is never replaced: keep its tag and ship the fix as a new version (sm release resume patch)"
 
 
@@ -66,8 +73,12 @@ def run(r: Any, version: str, reason: str, timeout: float, candidate_gate: bool,
         record_original(r, version, reason, data)
     record = current(r)
     original = record["original"]
-    r.hzlib.say(f"release v{version}: replacing the unpublished tag object {original['tag_object'][:12]} (commit "
-              f"{original['commit'][:12]}, failed run {original['failed_run']})")
+    if original.get("untagged"):
+        r.hzlib.say(f"release v{version}: tagging anew; the release merge {original['commit'][:12]} stayed untagged (Release tag run "
+                  f"{original['failed_run']} ended {original.get('conclusion')})")
+    else:
+        r.hzlib.say(f"release v{version}: replacing the unpublished tag object {original['tag_object'][:12]} (commit "
+                  f"{original['commit'][:12]}, failed run {original['failed_run']})")
     if record.get("replaced"):
         r.hzlib.say("ok   tag replaced (already)")
     else:
@@ -101,6 +112,14 @@ def sole_writer(r: Any, version: str) -> None:
     if other and other.get("version") not in (None, version) and not other.get("finished"):
         raise r.Stop(f"replace-tag refused: release {other.get('version')} is unfinished (another release writer); "
                      "finish or withdraw it first")
+
+
+def preflight(version: str, original: dict[str, Any]) -> None:
+    """The read-only recovery observation of the recorded original: tagged, or the untagged merge."""
+    if original.get("untagged"):
+        recovery_preflight.verify_untagged(version, original["commit"], original["failed_run"])
+    else:
+        recovery_preflight.verify(version, original["tag_object"], original["commit"], original["failed_run"])
 
 
 def refuse(r: Any, exc: Exception) -> Exception:
@@ -175,11 +194,47 @@ def failed_producer(r: Any, commit: str) -> dict[str, Any]:
     return dict(failed[0])
 
 
-def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> dict[str, Any]:
+def untagged_producer(r: Any, merge: str) -> dict[str, Any]:
+    """The one Release tag run of the release merge, ended without success; anything running or ambiguous refuses."""
+    try:
+        rows = rejection.paginated(f"repos/{r.CORE}/actions/workflows/{TAG_WORKFLOW}/runs?head_sha={merge}", "workflow_runs")
+    except (rejection.InvalidRejection, KeyError, TypeError, ValueError) as exc:
+        raise r.Stop("replace-tag: the Release tag runs of the release merge are unreadable") from exc
+    if any(row.get("status") in ACTIVE for row in rows):
+        raise r.Stop(f"replace-tag refused: a Release tag run of the merge {merge[:12]} is still running; it may still tag")
+    if len(rows) != 1 or type(rows[0].get("id")) is not int:
+        raise r.Stop(f"replace-tag refused: {len(rows)} Release tag runs of the merge {merge[:12]}, not exactly one")
+    if rows[0].get("status") != "completed" or rows[0].get("conclusion") not in TERMINAL_UNSUCCESSFUL:
+        raise r.Stop(f"replace-tag refused: the Release tag run {rows[0]['id']} of the merge {merge[:12]} ended "
+                     f"{rows[0].get('conclusion')}, not {', '.join(sorted(TERMINAL_UNSUCCESSFUL))}")
+    return dict(rows[0])
+
+
+def untagged_original(r: Any, version: str, data: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """No tag: only a merged recorded release PR whose one Release tag run ended without success qualifies."""
+    tag, number = f"v{version}", r.recorded_release_pr(data)
+    untagged = f"replace-tag refused: {tag} does not exist; an untagged candidate is recut (--recut) or withdrawn (--withdraw)"
+    if number is None:
+        raise r.Stop(untagged)
+    pr = pr_state(r, str(number))
+    merge = str((pr.get("mergeCommit") or {}).get("oid") or "")
+    if pr.get("state") != "MERGED" or not SHA.fullmatch(merge):
+        raise r.Stop(f"{untagged}; its release PR #{number} is not merged")
+    if pr.get("headRefOid") != (data.get("release_pr_opened") or {}).get("head"):
+        raise r.Stop(f"replace-tag refused: release PR #{number} merged another head than the recorded one")
+    if surfaces := published_on(r, version, data, merge):
+        raise r.Stop(f"replace-tag refused: {tag} is already on {', '.join(surfaces)}; {NEW_VERSION}")
+    failed = untagged_producer(r, merge)
+    try:
+        recovery_preflight.verify_untagged(version, merge, int(failed["id"]))
+    except Refuse as exc:
+        raise refuse(r, exc) from None
+    return {"tag": tag, "tag_object": "", "untagged": True, "commit": merge, "merge": merge, "failed_run": int(failed["id"]),
+            "failed_run_url": str(failed.get("html_url") or ""), "conclusion": str(failed.get("conclusion")), "pr": number}, merge
+
+
+def tagged_original(r: Any, version: str, data: dict[str, Any], obj: str, kind: str, commit: str) -> dict[str, Any]:
     tag = f"v{version}"
-    obj, kind, commit = read_tag(r, tag)
-    if not obj:
-        raise r.Stop(f"replace-tag refused: {tag} does not exist; an untagged candidate is recut (--recut) or withdrawn (--withdraw)")
     if kind != "tag":
         raise r.Stop(f"replace-tag refused: {tag} is a lightweight tag; only an annotated release tag is replaced")
     if surfaces := published_on(r, version, data, commit):
@@ -192,9 +247,18 @@ def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> 
         recovery_preflight.verify(version, obj, commit, int(failed["id"]))
     except Refuse as exc:
         raise refuse(r, exc) from None
-    original = {"tag": tag, "tag_object": obj, "commit": commit, "failed_run": int(failed["id"]),
-                "failed_run_url": str(failed.get("html_url") or ""), "pr": number,
-                "release_pr_opened": data.get("release_pr_opened"), "candidate_ci": data.get("candidate_ci")}
+    return {"tag": tag, "tag_object": obj, "commit": commit, "failed_run": int(failed["id"]),
+            "failed_run_url": str(failed.get("html_url") or ""), "pr": number}
+
+
+def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> dict[str, Any]:
+    tag = f"v{version}"
+    obj, kind, commit = read_tag(r, tag)
+    if obj:
+        original = tagged_original(r, version, data, obj, kind, commit)
+    else:
+        original, commit = untagged_original(r, version, data)
+    original |= {"release_pr_opened": data.get("release_pr_opened"), "candidate_ci": data.get("candidate_ci")}
     root = statedir.root()
     if unconfirmed := ios.unconfirmed_build(root, version, commit):
         original["ios_unconfirmed"] = unconfirmed  # the build of the old tag that never saw its release published
@@ -205,7 +269,11 @@ def record_original(r: Any, version: str, reason: str, data: dict[str, Any]) -> 
                                            + (f" ({ios.UNPUBLISHED})" if unconfirmed["build"] else ""))
         r.hzlib.say(f"ok   iOS receipt of the old tag marked NOT-CLEAN, superseded ({what}); its receipt and any submission kept")
     r.remember(**{FIELD: record})
-    r.hzlib.say(f"ok   recorded the original tag object {obj}, commit {commit}, failed run {failed['id']} and the reason")
+    if obj:
+        r.hzlib.say(f"ok   recorded the original tag object {obj}, commit {commit}, failed run {original['failed_run']} and the reason")
+    else:
+        r.hzlib.say(f"ok   recorded the untagged release merge {commit}, Release tag run {original['failed_run']} "
+                  f"({original['conclusion']}) and the reason")
     return record
 
 
@@ -352,7 +420,7 @@ def guard_open(r: Any, version: str, pushed: bool) -> None:
     original, candidate = record["original"], record["candidate"]
     try:
         recovery_pr.local(r.edge.release_dir(), version, original["commit"], candidate["base"], candidate["head"])
-        recovery_preflight.verify(version, original["tag_object"], original["commit"], original["failed_run"])
+        preflight(version, original)
         recovery_pr.remote(version, original["commit"], original["pr"], candidate["base"], candidate["head"], pushed)
     except Refuse as exc:
         raise refuse(r, exc) from None
@@ -450,8 +518,10 @@ def reroll(r: Any, version: str, run: dict[str, Any]) -> None:
     if not isinstance(pr, dict) or pr.get("headRefOid") != head:
         raise r.Stop(f"replace-tag: release PR #{number} is not at the candidate head {head[:12]}; it is preserved")
     if pr.get("state") == "OPEN":
+        kept = (f"v{version} is still untagged" if record["original"].get("untagged")
+                else f"The unpublished tag object {record['original']['tag_object']} is untouched")
         comment = (f"Replacement candidate of v{version}: run {run['id']} ended {run['conclusion']} on its first attempt at {head}. "
-                   f"The unpublished tag object {record['original']['tag_object']} is untouched. {record['reason']}")
+                   f"{kept}. {record['reason']}")
         if r.hzlib.gh("pr", "comment", number, "-R", r.CORE, "--body", comment)[0] or r.hzlib.gh("pr", "close", number, "-R", r.CORE)[0]:
             raise r.Stop(f"replace-tag: closing the failed replacement PR #{number} failed; run the same command again")
     if r.git_ref(work, "ls-remote", "--heads", "origin", f"refs/heads/{branch}"):
@@ -470,8 +540,13 @@ def reroll(r: Any, version: str, run: dict[str, Any]) -> None:
 
 # ----------------------------------------------------------------------------- 3 merge
 def tag_unchanged(r: Any, version: str) -> None:
+    """Compare and swap: the tag is still the recorded object, or (untagged case) still absent."""
     original = current(r)["original"]
     obj, _, commit = read_tag(r, f"v{version}")
+    if original.get("untagged"):
+        if obj:
+            raise r.Stop(f"replace-tag: v{version} appeared ({obj[:12]} on {commit[:12]}) since it was recorded absent; nothing is merged")
+        return
     if (obj, commit) != (original["tag_object"], original["commit"]):
         raise r.Stop(f"replace-tag: v{version} is no longer the recorded tag object {original['tag_object'][:12]}; nothing is merged")
 
@@ -482,7 +557,7 @@ def merge_guard(r: Any, version: str, evidence: dict[str, Any]) -> bool:
     original, candidate = record["original"], record["candidate"]
     try:
         tag_unchanged(r, version)
-        recovery_preflight.verify(version, original["tag_object"], original["commit"], original["failed_run"])
+        preflight(version, original)
         pr = rejection.api(f"repos/{r.CORE}/pulls/{candidate['pr']}")
         if (pr["state"], pr["draft"], pr["head"]["sha"], pr["head"]["ref"], pr["head"]["repo"]["full_name"], pr["base"]["ref"],
                 pr["base"]["sha"], pr["auto_merge"], pr["title"]) != ("open", False, candidate["head"], f"release/v{version}", r.CORE,
@@ -567,39 +642,50 @@ def retag_record(r: Any, run_id: int) -> dict[str, Any] | None:
 def verify_replaced(r: Any, version: str, timeout: float) -> None:
     record, tag = current(r), f"v{version}"
     original, merge_sha = record["original"], record["merge"]
+    untagged = bool(original.get("untagged"))
     seen: dict[str, Any] = {}
 
     def replaced() -> bool:
         obj, kind, commit = read_tag(r, tag)
         run = publisher_run(r, merge_sha)
-        if obj == original["tag_object"]:
+        if obj == original["tag_object"]:  # untagged: "" while the tag is still absent
             if run and run.get("status") == "completed" and run.get("conclusion") != "success":
+                still = "still absent: Core did not tag the merge" if untagged else "still the old object: Core refused the replacement"
                 raise r.Stop(f"Core's Release tag run {run.get('id')} of the merge {merge_sha[:12]} ended {run.get('conclusion')} and "
-                             f"{tag} is still the old object: Core refused the replacement; read that run (sm why {version})")
+                             f"{tag} is {still}; read that run (sm why {version})")
             return False
         if commit != merge_sha or kind != "tag":
             raise r.Stop(f"replace-tag: {tag} now points at {commit[:12] or 'nothing'}, neither the recorded original nor the merge "
                          f"{merge_sha[:12]}; nothing more is done")
+        if untagged:  # Core's plain create: there was no object to replace, so there is no release-retag record
+            seen.update(obj=obj, run=run, retag=None)
+            return bool(run)
         seen.update(obj=obj, run=run, retag=retag_record(r, int(run["id"])) if run else None)
         return bool(run) and seen["retag"] is not None
 
-    r.wait(f"replaced tag {tag} on {merge_sha[:12]}", replaced, timeout)
+    r.wait(f"{'new' if untagged else 'replaced'} tag {tag} on {merge_sha[:12]}", replaced, timeout)
     run, retag = seen["run"], seen["retag"]
     annotated = r.hzlib.ghj("api", f"repos/{r.CORE}/git/tags/{seen['obj']}", default=None)
     message = str(annotated.get("message") or "") if isinstance(annotated, dict) else ""
-    expected = {"tag": tag, "replaced_object": original["tag_object"], "replaced_commit": original["commit"],
-                "failed_run": original["failed_run"], "commit": merge_sha}
-    if f"Replaces tag object {original['tag_object']} (commit {original['commit']}) after failed release run {original['failed_run']}" not in message \
-            or {key: retag.get(key) for key in expected} != expected:
-        raise r.Stop(f"replace-tag: {tag} replaced another object than the recorded {original['tag_object'][:12]}; review run {run['id']}")
+    if untagged:
+        if "Replaces tag object" in message:
+            raise r.Stop(f"replace-tag: {tag} on the merge {merge_sha[:12]} replaced a tag object although it was recorded absent; "
+                         f"review run {run['id']}")
+    else:
+        expected = {"tag": tag, "replaced_object": original["tag_object"], "replaced_commit": original["commit"],
+                    "failed_run": original["failed_run"], "commit": merge_sha}
+        if f"Replaces tag object {original['tag_object']} (commit {original['commit']}) after failed release run {original['failed_run']}" not in message \
+                or {key: retag.get(key) for key in expected} != expected:
+            raise r.Stop(f"replace-tag: {tag} replaced another object than the recorded {original['tag_object'][:12]}; review run {run['id']}")
     if (run.get("path"), run.get("head_branch"), run.get("event"), (run.get("repository") or {}).get("full_name")) != (
             f".github/workflows/{TAG_WORKFLOW}", "main", "push", r.CORE):
         raise r.Stop(f"replace-tag: the publisher run {run.get('id')} is not the push run of protected main")
     candidate, evidence = record["candidate"], record["evidence"]
     save(r, replaced={"tag_object": seen["obj"], "commit": merge_sha, "publisher_run": run["id"], "at": r.now_iso()})
     r.remember(release_pr_opened={"pr": candidate["pr"], "head": candidate["head"], "at": candidate.get("opened_at")}, candidate_ci=evidence)
-    r.hzlib.say(f"ok   {tag} replaced: tag object {seen['obj'][:12]} on the merge {merge_sha[:12]}, publisher run {run['id']}; "
-              f"the original {original['tag_object'][:12]} and run {original['failed_run']} stay recorded")
+    before = f"the untagged merge {original['commit'][:12]}" if untagged else f"the original {original['tag_object'][:12]}"
+    r.hzlib.say(f"ok   {tag} {'created' if untagged else 'replaced'}: tag object {seen['obj'][:12]} on the merge {merge_sha[:12]}, "
+              f"publisher run {run['id']}; {before} and run {original['failed_run']} stay recorded")
 
 
 def sync_local_tag(r: Any, version: str) -> None:
