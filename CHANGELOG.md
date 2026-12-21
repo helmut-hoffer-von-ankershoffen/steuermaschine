@@ -15,7 +15,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   Setting `stall_wake`: off (nothing raised), shadow (default: both WARN, never pushed; "would wake" with the reason
   goes to the queue log, the day's log and `auto-actions.jsonl`, and counts against the rationing, so a switch to live
   right after a shadow wake waits for the next stall set), live (`rc-due` is an ALERT; one headless coordinator:
-  `claude -p` on `stall_wake_model`, permission mode dontAsk with only `stall_wake_tools` (sm commands and reads; git,
+  `claude -p` on `stall_wake_model`, permission mode dontAsk with only `stall_wake_tools` (commands of sm and reads; git,
   gh, uv, python and shells always denied), the project's settings only, no MCP servers, in the required `stall_wake_dir`, a minimal environment, stopped after `stall_wake_minutes`). Rationing: one per hour, one
   per stall set, 4 per night, 8 per day, a lock file, never during a release step. The owner gets ALERT
   `stall-wake-failed` after two failed wakes of one set and `stall-unresolved` when a set outlives a good wake by 2 h.

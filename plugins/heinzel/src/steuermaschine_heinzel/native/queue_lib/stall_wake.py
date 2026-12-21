@@ -20,7 +20,7 @@ Setting `stall_wake`: off | shadow (default) | live.
   would, so a shadow night gives the real count (and a switch to live right after a shadow wake waits for the next set).
 - live: `rc-due` is an ALERT; `coordinator-idle` stays WARN (it wakes an agent, not the owner). It starts one headless
   coordinator: `claude -p PROMPT` on the model stall_wake_model, permission mode dontAsk with only the tools of
-  stall_wake_tools (sm commands and reads; git, gh, uv, python and shells denied), the project's settings only (not the
+  stall_wake_tools (commands of sm and reads; git, gh, uv, python and shells denied), the project's settings only (not the
   user's allow rules), no MCP servers, in stall_wake_dir (required), with a minimal environment, killed (its process
   group) after stall_wake_minutes. The owner is pushed only when the wake did not help: ALERT `stall-wake-failed`
   after FAILED_WAKES failed wakes of one stall set (exit not 0, killed, or not started), ALERT `stall-unresolved` when
@@ -85,7 +85,7 @@ class StallWakeSettings(BaseModel):
     stall_wake_model: str = Field("sonnet", description="The model of the woken coordinator (--model).")
     stall_wake_tools: list[str] = Field(["Bash(sm:*)", "Read", "Grep", "Glob"],
                                         description="The only tools the woken coordinator may use (--allowedTools, permission mode dontAsk): "
-                                        "sm commands and reads. DENIED always wins: no git, gh, uv, python or shell.")
+                                        "commands of sm and reads. DENIED always wins: no git, gh, uv, python or shell.")
     stall_wake_dir: Path | None = Field(None, description="Working directory of the woken coordinator (where its instructions load). "
                                         "Required for live: unset, the wake is held.")
     stall_wake_minutes: int = Field(90, ge=5, le=480, description="Hard limit of one wake: its process group is stopped after it.")
