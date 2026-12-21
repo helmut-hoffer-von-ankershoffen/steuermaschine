@@ -6,7 +6,9 @@
 2. pull request open to merge, median of the merges of the last 24 hours.
 3. green to merged: the CI aggregate check's completion to `mergedAt`, median of the last 24 hours.
 4. CI runs per merged pull request: the CI workflow's check suites on the merged head, mean of the last 24 hours.
-5. merged pull requests and GitHub publications of stable Core releases and RCs per 24 hours.
+5. merged pull requests per 24 hours.
+5b. GitHub publications of stable Core releases and RCs per working hour (rolling hour of working time, 07:00-23:00
+   Europe/Berlin; the 24-hour count stays as `per_day`).
 6. G1 of the newest RC, from its recorded request through all its publication stages.
 
 Built only from what sm reads already: one search of the pull requests merged in 7 days (the same search `--stats`
@@ -20,6 +22,7 @@ from __future__ import annotations
 import re
 import statistics
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 from steuermaschine.models import Model
@@ -35,8 +38,8 @@ CI_WORKFLOW = "CI"
 FLAT = 0.05  # a change below 5 % is "flat"
 OUTSIDE_STABLE_CLOCK = ["request (ticket creation) to the release PR", "PyPI upload", "TestFlight upload"]
 
-# targets (the owner's, 13 Dec 2026): minutes, minutes, minutes, runs, per day, per day
-TARGETS = {"rc_g1": goals.G1_TARGET, "lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0, "rcs_per_day": 8.0}
+# targets (the owner's, 13 Dec 2026; RC rate per working hour 21 Dec 2026): minutes, minutes, minutes, runs, per day, per working hour
+TARGETS = {"rc_g1": goals.G1_TARGET, "lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0, "rcs_per_hour": 4.0}
 
 CONTEXTS = """commits(last: 1) { nodes { commit { oid checkSuites(first: 30) { nodes { workflowRun { workflow { name } } } }
   statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion completedAt } } } } } } }"""
@@ -53,7 +56,7 @@ class Metric(Model):
     key: str
     label: str  # 1 ... 5, and 5b
     title: str
-    unit: str  # min | runs | per day
+    unit: str  # min | runs | per day | per working hour
     better: str  # lower | higher
     value: float | None = None  # None: not computable (n == 0)
     week: float | None = None  # the same over 7 days (metric 1: the releases published in 7 days); the reference of the trend
@@ -64,13 +67,14 @@ class Metric(Model):
     stages: list[Stage] = []
     not_measured: list[str] = []
     note: str = ""
+    per_day: float | None = None  # second figure of metric 5b: the count of the last 24 h
 
     def line(self) -> str:
         shown = "-" if self.value is None else f"{self.value:.1f}"
         week = "-" if self.week is None else f"{self.week:.1f}"
         sign = "<=" if self.better == "lower" else ">="
         mark = {True: "MET", False: "not met", None: "?"}[self.met]
-        return f"{self.title}: {shown} {self.unit} (n={self.n})  7d {week}  trend {self.trend}  target {sign} {self.target:g}  {mark}"
+        return f"{self.title}: {shown} {self.unit} (n={self.n})  7d {week}  trend {self.trend}  target {sign} {self.target:g}  {mark}" + ("" if self.per_day is None else f"  (24 h: {self.per_day:g})")
 
 
 class Lead(Model):
@@ -174,11 +178,31 @@ def trend(value: float | None, week: float | None, better: str) -> str:
     return "better" if (change < 0) == (better == "lower") else "worse"
 
 
+WORK_OPEN, WORK_CLOSE, WORK_HOURS = 7, 23, 16  # the working day, Europe/Berlin
+
+
+def working_start(now: float, seconds: float = 3600) -> float:
+    """The instant SECONDS of working time (07:00-23:00 Berlin) before NOW: the start of the rolling working hour."""
+    t, need = now, float(seconds)
+    while need > 0:
+        dt = datetime.fromtimestamp(t, goals.BERLIN)
+        opens = dt.replace(hour=WORK_OPEN, minute=0, second=0, microsecond=0)
+        closes = dt.replace(hour=WORK_CLOSE, minute=0, second=0, microsecond=0)
+        if dt > closes:
+            t = closes.timestamp()
+        elif dt <= opens:
+            t = (closes - timedelta(days=1)).timestamp()
+        else:
+            step = min(need, (dt - opens).total_seconds())
+            t, need = t - step, need - step
+    return t
+
+
 def met(value: float | None, target: float, better: str) -> bool | None:
     return None if value is None else (value <= target if better == "lower" else value >= target)
 
 
-LABELS = {"rc_g1": "6", "lead": "1", "release_lead": "1b", "open_to_merge": "2", "green_to_merged": "3", "ci_runs": "4", "merged_per_day": "5", "rcs_per_day": "5b"}
+LABELS = {"rc_g1": "6", "lead": "1", "release_lead": "1b", "open_to_merge": "2", "green_to_merged": "3", "ci_runs": "4", "merged_per_day": "5", "rcs_per_hour": "5b"}
 
 
 def make(key: str, title: str, unit: str, better: str, value: float | None, week: float | None, n: int, **more: Any) -> Metric:
@@ -265,6 +289,8 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
             if mine else "no published stable Core release in the answer")
     published_day = sum(1 for _, at in cut if at >= now - DAY)
     published_week = sum(1 for _, at in cut if at >= now - WEEK)
+    hour_start = working_start(now)
+    published_hour = sum(1 for _, at in cut if at >= hour_start)
     out = [make("lead", "stable Core release PR open to GitHub publication (last 10 median)", "min", "lower", median(totals), median(recent), len(totals),
                 stages=stages, not_measured=OUTSIDE_STABLE_CLOCK, note=note),
            make("release_lead", "merge to stable release (24 h median)", "min", "lower", median(released(day)), median(released(merged)), len(released(day)),
@@ -274,9 +300,10 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
            make("ci_runs", "CI runs per merged PR (24 h mean)", "runs", "lower", mean(runs(day)), mean(runs(merged)), len(runs(day)),
                 note="counts the CI check suites of the merged head; a rerun inside one suite is not visible to the GraphQL read, so this is a lower bound"),
            make("merged_per_day", "merged PRs per 24 h", "per day", "higher", float(len(day)), len(merged) / 7, len(day)),
-           make("rcs_per_day", "stable Core releases and RCs published on GitHub per 24 h", "per day", "higher",
-                float(published_day), published_week / 7, published_day,
-                note="counts Core's stable versions X.Y.Z and release candidates X.Y.ZrcN by GitHub publication time"),
+           make("rcs_per_hour", "stable Core releases and RCs published on GitHub per working hour (rolling)", "per working hour", "higher",
+                float(published_hour), published_week / (7 * WORK_HOURS), published_hour, per_day=float(published_day),
+                note="counts Core's stable versions X.Y.Z and release candidates X.Y.ZrcN by GitHub publication time in the last 60 minutes of working time "
+                     "(07:00-23:00 Europe/Berlin); 7d is the week's count over its 112 working hours; per_day is the count of the last 24 h"),
            *([rc_metric(rc)] if rc is not None else [])]
     store = store if store is not None else {"g1": {}, "g2": {}}
     plugins = [n for n in nodes if plugins_repo and str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == plugins_repo.lower()]
