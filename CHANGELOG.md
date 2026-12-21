@@ -24,6 +24,15 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   is a clean, unmodified merge of main (its tree is `git merge-tree` of its parents), the PR's own change is byte-identical (whitespace counts) and the diff guard reads the recorded
   findings (the #1421 case), audit-logged; the PR is read at most every 15 min for a day.
 
+- Batch queue: a PR whose operator guard authorization covers its head (bound to the guarded head and the PR's own
+  diff, given over no diff guard findings, no independent review required) joins a batch instead of going alone. The
+  batch records the members' protected files (path and blob) and merges, like an authorized single PR, only while every
+  protected file of the combined diff is byte-identical to an authorized one; audit-logged. The authorization carries
+  to a new head when only clean merges of main follow (each merge tree is `git merge-tree` of its parents) and the own
+  and protected diff are byte-identical, audit-logged (also `sm pr update`'s carry). With batching on and a ruleset that
+  does not require an up-to-date branch, a member only diverged from main waits up to 30 min for the next batch instead
+  of a branch update and CI run of its own.
+
 - The RC timer, in shadow mode only: on the queue tick, once per 15 minutes between 07:00 and 23:00 Europe/Berlin, it logs
   `would cut X.Y.ZrcN on <sha>: <reason>` or `skipped: <reason>` (queue log, `rc-timer.json`, a note when it changes) and
   cuts nothing. `sm release rc-timer` shows the decision now. Setting `rc_timer`: off, shadow (default); live is refused
