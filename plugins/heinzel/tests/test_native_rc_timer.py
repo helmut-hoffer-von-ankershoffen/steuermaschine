@@ -556,3 +556,85 @@ def test_the_queue_tick_hook_runs_the_timer_with_the_main_failure_pin(monkeypatc
     monkeypatch.setattr("steuermaschine.native.runtime", lambda: "rt")
     q.record_rc_timer(NOW)
     assert calls and calls[0][1:4] == (NOW, {"databaseId": 1}, "ci.yml")
+
+
+# ----------------------------------------------------------------------------- RCA 2026-12-21: RC due, mode mismatch
+def test_live_keeps_the_rc_due_since_while_the_cut_cannot_start_and_clears_it_while_a_drive_runs(drive, gh, tmp_path):
+    from steuermaschine_heinzel.native.queue_lib import stall_wake
+
+    facts_for(gh, [run(3, A), lane(4, A)])
+    drive.tick(NOW)
+    row = lambda: json.loads((tmp_path / t.STATE_FILE).read_text())  # noqa: E731
+    assert row()["action"] == "cut" and row()["due_since"] == int(NOW)
+    drive.end(1)  # the drive failed: the backoff holds the next cut, nothing drives, the RC stays due
+    assert drive.tick(NOW + 900).action == "skipped" and row()["due_since"] == int(NOW)
+    assert drive.tick(NOW + 1800).action == "skipped" and row()["due_since"] == int(NOW)
+    assert "for 30 min and nothing cut it" in stall_wake.rc_due(row(), NOW + 1800, "", 0.0)
+    drive.ack(NOW + 1900)
+    drive.tick(NOW + 2700)  # cut again: its drive runs
+    assert drive.tick(NOW + 3600).action == "skipped" and row()["due_since"] == 0  # the running drive is not due
+
+
+def test_a_re_run_after_exit_75_is_due_also_while_it_waits(drive):
+    retry = {"version": "0.9.99rc4", "sha": A, "count": 1}
+    held = t.rerun(drive.rt, retry, NOW, load=99.0)
+    assert held.action == "skipped" and "waits: load 99.0" in held.reason and held.due
+
+
+@pytest.mark.parametrize(("configured", "running", "row", "alarm"), [
+    ("live", "shadow", {"mode": "shadow", "at": "2026-12-21 18:00"}, True),  # 21 Dec: set live at 17:25, the daemon kept shadow
+    ("live", "shadow", None, True),
+    ("live", "live", {"mode": "shadow"}, False),  # restarted: the next slot prints live
+    ("shadow", "shadow", {"mode": "shadow"}, False),
+    ("", "shadow", {"mode": "shadow"}, False),  # the setting cannot be read: no alarm on a guess
+    ("off", "live", {"mode": "off"}, False),
+])
+def test_mode_mismatch(configured, running, row, alarm):
+    text = t.mode_mismatch(configured, running, row)
+    assert bool(text) is alarm
+    if alarm:
+        assert f"the setting rc_timer is {configured}, but the queue daemon runs {running}" in text and "restart the queue daemon" in text
+
+
+def test_check_mode_raises_and_clears_the_alert(drive, tmp_path):
+    (tmp_path / t.STATE_FILE).write_text(json.dumps({"mode": "shadow", "at": "2026-12-21 18:00"}))
+    stale = SimpleNamespace(settings={"rc_timer": "shadow"})
+    text = t.check_mode(stale, "live")
+    assert drive.alarms[t.MODE_ALARM] == ("ALERT", text) and "its log last printed `rc timer (shadow)` at 2026-12-21 18:00" in text
+    assert t.check_mode(SimpleNamespace(settings={"rc_timer": "live"}), "live") == "" and t.MODE_ALARM not in drive.alarms
+
+
+def test_configured_mode_reads_the_environment_then_the_files_fresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("SM_HEINZEL__RC_TIMER", "live")
+    assert t.configured_mode() == "live"
+    monkeypatch.delenv("SM_HEINZEL__RC_TIMER")
+    project = tmp_path / "proj"
+    project.mkdir()
+    file = project / "steuermaschine.toml"
+    file.write_text('[project]\nname = "p"\nplugin = "heinzel"\n\n[heinzel]\nrc_timer = "shadow"\n')
+    monkeypatch.setenv("STEUERMASCHINE_PROJECT", str(project))
+    monkeypatch.setenv("STEUERMASCHINE_USER_CONFIG", str(tmp_path / "none.toml"))
+    assert t.configured_mode() == "shadow"
+    file.write_text(file.read_text().replace('"shadow"', '"live"'))
+    assert t.configured_mode() == "live"  # a changed file is seen without a restart
+    file.write_text("[project\n")
+    assert t.configured_mode() == ""
+    file.write_text('[project]\nname = "p"\nplugin = "heinzel"\n\n[heinzel]\nrc_timer = "bogus"\n')
+    assert t.configured_mode() == ""
+
+
+def test_the_queue_tick_checks_the_mode_after_the_slot(monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import queue_daemon as q
+
+    calls, lines = [], []
+    monkeypatch.setattr(q, "log", lines.append)
+    monkeypatch.setattr(q, "load", lambda: {})
+    monkeypatch.setattr(q.core_facts, "at_main", lambda: SimpleNamespace(workflow_file="ci.yml"))
+    monkeypatch.setattr(t, "slot", lambda *args: calls.append("slot"))
+    monkeypatch.setattr(t, "check_mode", lambda rt: calls.append(("mode", rt)))
+    monkeypatch.setattr("steuermaschine.native.runtime", lambda: "rt")
+    q.record_rc_timer(NOW)
+    assert calls == ["slot", ("mode", "rt")] and lines == []
+    monkeypatch.setattr(t, "check_mode", lambda rt: (_ for _ in ()).throw(RuntimeError("x")))
+    q.record_rc_timer(NOW)
+    assert lines == ["rc timer mode check failed: RuntimeError('x')"]

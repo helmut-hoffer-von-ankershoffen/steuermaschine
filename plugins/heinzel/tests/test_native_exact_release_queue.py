@@ -141,8 +141,8 @@ def test_runner_waits_for_the_hosted_tag_and_rejects_a_different_commit(monkeypa
     monkeypatch.setattr(runner, "has_tag", lambda repo, tag: bool(hosted_tag))
     monkeypatch.setattr(runner, "tag_commit", lambda tag: hosted_tag[0])
 
-    def step(name, done, act, timeout):
-        assert name == "tag" and act is None and timeout == 1
+    def step(name, done, act, timeout, check=None):
+        assert name == "tag" and act is None and timeout == 1 and callable(check)
         if not hosted_tag:
             assert not done()
             hosted_tag.append(MERGE)

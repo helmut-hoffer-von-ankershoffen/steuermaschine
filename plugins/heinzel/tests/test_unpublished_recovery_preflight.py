@@ -181,3 +181,76 @@ def test_active_runs_of_other_versions_do_not_block_and_an_acceptance_of_this_on
     evidence["acceptance"] = [{"head_branch": "main", "display_title": f"Acceptance {VERSION}"}]
     with pytest.raises(Refuse, match="acceptance run already exists"):
         audit.verify(VERSION, OBJ, COMMIT, RUN)
+
+
+# ----------------------------------------------------------------------------- the untagged merge (21 Dec 2026)
+RC, MERGE21, RUN21 = "0.9.99rc19", "26317ba1130b4f6c7153057ef0b48c5b12e900c9", 50840431791
+
+
+@pytest.fixture
+def untagged(evidence, monkeypatch):
+    evidence["core"]["ref"] = None
+    run = evidence["runs"][0]
+    run.update(id=RUN21, head_sha=MERGE21, conclusion="startup_failure")
+    evidence["jobs"] = []  # a startup_failure run has no jobs
+    monkeypatch.setattr(audit.rejection, "api", lambda path: {"name": "main", "protected": True, "commit": {"sha": MERGE21}}
+                        if path.endswith("/branches/main") else {"status": "identical", "merge_base_commit": {"sha": MERGE21}})
+    return evidence
+
+
+@pytest.mark.parametrize("conclusion", ["startup_failure", "failure", "timed_out"])
+def test_an_untagged_merge_whose_one_tag_run_ended_unsuccessfully_is_observed(untagged, conclusion):
+    untagged["runs"][0]["conclusion"] = conclusion
+    untagged["jobs"] = [{"name": "Tag the release", "conclusion": "failure"}, {"name": "publish / Build", "conclusion": "skipped"}]
+    audit.verify_untagged(RC, MERGE21, RUN21)
+
+
+@pytest.mark.parametrize("fault", ["tag", "two_runs", "other_run", "active_run", "success", "cancelled", "rerun", "dispatch",
+                                   "tagged", "published", "pypi", "release", "active_producer", "rc0", "short"])
+def test_an_untagged_observation_refuses_anything_else(untagged, fault):
+    run = untagged["runs"][0]
+    version, merge = RC, MERGE21
+    if fault == "tag":
+        untagged["core"]["ref"] = {"target": {"__typename": "Tag", "name": "v" + RC, "oid": OBJ, "target": {"__typename": "Commit", "oid": MERGE21}}}
+    elif fault == "two_runs":
+        untagged["runs"].append(run | {"id": 9})
+    elif fault == "other_run":
+        run["id"] = 9
+    elif fault == "active_run":
+        run.update(status="in_progress", conclusion=None)
+    elif fault in ("success", "cancelled"):
+        run["conclusion"] = fault
+    elif fault == "rerun":
+        run["run_attempt"] = 2
+    elif fault == "dispatch":
+        run["event"] = "workflow_dispatch"
+    elif fault == "tagged":
+        untagged["jobs"] = [{"name": "Tag the release", "conclusion": "success"}]
+    elif fault == "published":
+        untagged["jobs"] = [{"name": "publish / Build", "conclusion": "failure"}]
+    elif fault == "pypi":
+        untagged["pypi"] = True
+    elif fault == "release":
+        untagged["core"]["release"] = {"id": "draft"}
+    elif fault == "active_producer":
+        untagged["active"].append({"path": ".github/workflows/release-tag.yml", "head_branch": "main", "id": 78})
+    elif fault == "rc0":
+        version = "0.9.99rc0"
+    else:
+        merge = MERGE21[:12]
+    with pytest.raises(Refuse):
+        audit.verify_untagged(version, merge, RUN21)
+
+
+def test_a_tag_that_appears_during_the_untagged_probes_refuses(untagged, monkeypatch):
+    def appear(_version):
+        untagged["core"]["ref"] = {"target": {"__typename": "Tag", "name": "v" + RC, "oid": OBJ, "target": {"__typename": "Commit", "oid": MERGE21}}}
+
+    monkeypatch.setattr(audit.runner, "verify_drop_unpublished_on_pypi", appear)
+    with pytest.raises(Refuse, match="no longer untagged"):
+        audit.verify_untagged(RC, MERGE21, RUN21)
+
+
+def test_the_tagged_observation_still_needs_a_tag_object(untagged):
+    with pytest.raises(Refuse, match="expected an exact version"):
+        audit.verify(RC, "", MERGE21, RUN21)

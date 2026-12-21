@@ -358,3 +358,46 @@ def test_a_wake_that_cannot_start_is_rationed_and_counted(world, monkeypatch):
     assert world.tick()[0] == "wake"
     assert "could not start" in world.logs[-1]
     assert "at most one per 60 min" in world.tick(NOW + 5 * 60)[1]  # no retry on every tick
+
+
+# ----------------------------------------------------------------------------- RCA 2026-12-21: a live timer's RC due
+def due_row(due_since, written=NOW, action="skipped"):
+    return {"action": action, "mode": "live", "version": "0.9.99rc18", "sha": SHA, "since": 0, "due_since": due_since, "written": written}
+
+
+@pytest.mark.parametrize(("case", "row_", "due"), [
+    ("due for 30 min, cut held", due_row(NOW - 30 * 60), True),
+    ("due for 15 min", due_row(NOW - 15 * 60), False),
+    ("not due", due_row(0, action="would-cut"), False),  # due_since decides over the old would-cut rule
+    ("due on a cut row", due_row(NOW - 3600, action="cut"), True),
+])
+def test_rc_due_reads_due_since(case, row_, due):
+    assert bool(stall_wake.rc_due(row_, NOW, "", 0.0)) is due, case
+
+
+@pytest.mark.parametrize("wake", ["off", "shadow", "live"])
+def test_a_live_timer_due_for_30_min_with_nothing_driving_is_an_alert_in_every_wake_mode(world, wake):
+    (world.state / "rc-timer.json").write_text(json.dumps(due_row(NOW - 40 * 60)))
+    world.settings.update(rc_timer="live", stall_wake=wake)
+    world.tick()
+    level, text = world.raised["rc-due"]
+    assert level == "ALERT" and text.startswith("RC DUE: the RC timer would cut 0.9.99rc18 on b6148c85 for 40 min")
+
+
+def test_off_with_a_shadow_timer_still_raises_nothing(world):
+    (world.state / "rc-timer.json").write_text(json.dumps(due_row(NOW - 40 * 60)))
+    world.settings.update(rc_timer="shadow", stall_wake="off")
+    world.tick()
+    assert "rc-due" not in world.raised
+
+
+def test_the_timers_own_running_drive_is_driving(world, monkeypatch):
+    (world.state / "rc-timer.json").write_text(json.dumps(due_row(NOW - 40 * 60)))
+    world.settings.update(rc_timer="live", stall_wake="off")
+    monkeypatch.setattr(stall_wake, "timer_drive", lambda now: "the RC timer's drive of 0.9.99rc18 runs (pid 1)")
+    world.tick()
+    assert "rc-due" not in world.raised
+
+
+def test_timer_drive_reads_the_timers_lock(world):
+    assert stall_wake.timer_drive(NOW) == ""  # no lock in the state directory

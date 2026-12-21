@@ -100,6 +100,7 @@ class Decision(Model):
     slot: str = ""
     intro: str = ""  # live only: the --intro of the drive
     pid: int = 0  # live only: the started drive
+    due: bool = False  # the rules would cut (in live mode also when the cut could not start): the stall rc-due reads it
 
     def line(self) -> str:
         if self.action == "would-cut":
@@ -300,6 +301,7 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
             gh = Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock)
             facts = gather(gh, rt.providers.store, core_repo(), workflow, pinned, current)
     action, reason, version, sha = decide(mode, facts)
+    due = action == "would-cut"
     text = ""
     if mode == "live" and action == "would-cut":
         held = backoff(rt.providers.store, version)
@@ -307,7 +309,8 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
             action, reason = "skipped", held
         else:
             text = "" if facts.cutoff else safe_intro(intro(facts.subjects))
-    return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now) or "", intro=text)
+    return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now) or "", intro=text,
+                    due=due)
 
 
 # ----------------------------------------------------------------------------- the live drive (lock, start, settle)
@@ -598,7 +601,7 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
     version, count = str(retry.get("version") or ""), int(retry.get("count") or 0)
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
     decision = Decision(mode="live", action="skipped", reason="", version=version, sha=str(retry.get("sha") or ""), at=stamp,
-                        slot=slot_of(now) or "", intro=str(retry.get("intro") or ""))
+                        slot=slot_of(now) or "", intro=str(retry.get("intro") or ""), due=True)
     current = os.getloadavg()[0] if load is None else load
     frozen, drive, previous = local_state(rt.providers.store)
     held = f"load {current:.1f} is above {MAX_LOAD:.0f}" if current > MAX_LOAD else ""
@@ -637,8 +640,56 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     # since when it would cut this very commit: the stall predicate rc-due (queue_lib/stall_wake.py) reads it
     same = isinstance(row, dict) and row.get("action") == "would-cut" and row.get("sha") == decision.sha and row.get("since")
     since = (int(row["since"]) if same else int(now)) if decision.action == "would-cut" else 0
-    write_json(path, {**decision.model_dump(), "line": decision.line(), "written": int(now), "since": since})
+    # since when the rules would cut at all (any commit; live: also when its cut could not start): the stall rc-due
+    was_due = int(row.get("due_since") or 0) if isinstance(row, dict) else 0
+    due_since = (was_due or int(now)) if decision.due else 0
+    write_json(path, {**decision.model_dump(), "line": decision.line(), "written": int(now), "since": since, "due_since": due_since})
     return decision
+
+
+# ----------------------------------------------------------------------------- the daemon's mode against the setting
+MODE_ALARM = "rc-timer-mode-mismatch"
+MODES = ("off", "shadow", "live")
+
+
+def configured_mode() -> str:
+    """The rc_timer setting as the files and the environment say NOW ('' when they cannot be read): the daemon keeps
+    the settings it started with, so a changed file is only seen by a fresh read."""
+    from steuermaschine import config
+
+    value = config.prefixed("SM_HEINZEL__").get("rc_timer")  # the environment layer wins over the files, as in the stack
+    if not value:
+        try:
+            project = config.load()
+        except config.ConfigError:
+            return ""
+        value = str(((project.raw_settings.get("heinzel") if project else None) or {}).get("rc_timer") or "shadow")
+    return value if value in MODES else ""
+
+
+def mode_mismatch(configured: str, running: str, row: Any) -> str:
+    """Why the daemon must restart ('' when not): the setting CONFIGURED differs from the mode the queue log last
+    printed (the state row's mode, written by the daemon) and from the mode the daemon RUNNING holds. Pure."""
+    printed = str(row.get("mode") or "") if isinstance(row, dict) else ""
+    if not configured or configured == running or (printed and printed == configured):
+        return ""
+    at = f" at {row.get('at')}" if isinstance(row, dict) and row.get("at") else ""
+    shown = f"its log last printed `rc timer ({printed})`{at}" if printed else f"it runs `rc timer ({running})`"
+    return (f"RC TIMER MODE MISMATCH: the setting rc_timer is {configured}, but the queue daemon runs {running} ({shown}): "
+            f"restart the queue daemon; the switch is done when the queue log prints `rc timer ({configured})`")
+
+
+def check_mode(rt: Any, configured: str | None = None) -> str:
+    """Every tick: raise or clear the ALERT rc-timer-mode-mismatch; its text ('' when the modes agree)."""
+    from .queue_lib import edge
+
+    running = str(rt.settings.get("rc_timer") or "shadow")
+    text = mode_mismatch(configured_mode() if configured is None else configured, running, read_json(statedir.path(STATE_FILE)))
+    if text:
+        edge.raise_alarm(MODE_ALARM, "ALERT", text)
+    else:
+        edge.clear_alarm(MODE_ALARM)
+    return text
 
 
 @native("release rc-timer", writes=False, help=H(
