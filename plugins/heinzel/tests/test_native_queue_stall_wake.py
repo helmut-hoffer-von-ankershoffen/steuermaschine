@@ -60,7 +60,10 @@ def test_stall_keys_are_fresh_unacknowledged_stall_alerts_only():
     alarms = {"queue-red:1415": alarm(), "queue-green:1421": alarm(), "rc-due": alarm(), "queue-update:9": alarm(),
               "queue-red:1188": alarm(last=NOW - 3 * 3600),  # 12-12 history the tick no longer raises
               "queue-red:7": alarm(acked=True), "queue-green:8": alarm(cls="WARN"), "lint:01c8u": alarm(), "asks:open": alarm()}
-    assert stall_wake.stall_keys(alarms, NOW) == ["queue-green:1421", "queue-red:1415", "queue-update:9", "rc-due"]
+    assert stall_wake.stall_keys(alarms, NOW) == ["queue-green:1421", "queue-red:1415", "queue-update:9"]
+    # rc-due wakes an agent only by the owner's decision (stall_wake_rc_due); in shadow it is a WARN
+    alarms["rc-due"] = alarm(cls="WARN")
+    assert "rc-due" in stall_wake.stall_keys(alarms, NOW, rc=True)
 
 
 def test_coordinator_idle_holds_when_a_stall_holds_and_no_transcript_moved_for_20_min():
@@ -83,37 +86,33 @@ def test_newest_transcript_reads_top_level_jsonl_only(tmp_path):
     assert stall_wake.newest_transcript(tmp_path) == NOW - 600
 
 
-# ----------------------------------------------------------------------------- rationing and the lock
-def wakes(*times, stall_set="other"):
-    return {"digest": stall_set, "wakes": [{"at": t} for t in times]}
 
 
-def test_rationing_one_per_hour_one_per_stall_set_four_per_night():
+# ----------------------------------------------------------------------------- rationing
+def wakes(*times, stall_set="other", **fields):
+    return {"digest": stall_set, "wakes": [{"at": t} for t in times], **fields}
+
+
+def test_rationing_one_per_hour_one_per_stall_set_four_per_night_eight_per_day():
     assert stall_wake.rationed({}, "d1", NOW) == ""
     assert "at most one per 60 min" in stall_wake.rationed(wakes(NOW - 59 * 60), "d1", NOW)
     assert stall_wake.rationed(wakes(NOW - 61 * 60), "d1", NOW) == ""
     assert "no second wake" in stall_wake.rationed(wakes(NOW - 5 * 3600, stall_set="d1"), "d1", NOW)
+    assert "2 wakes for this stall set failed" in stall_wake.rationed(wakes(NOW - 5 * 3600, failures={"d1": 2}), "d1", NOW)
     night = at("2026-12-21 04:30")
     four = wakes(at("2026-12-20 23:10"), at("2026-12-21 00:20"), at("2026-12-21 01:30"), at("2026-12-21 02:40"))
-    assert "4 wakes this night already" in stall_wake.rationed(four, "d1", night)
+    assert "4 wakes this night (23:00-07:00) already" in stall_wake.rationed(four, "d1", night)
     three_and_yesterday = wakes(at("2026-12-20 22:10"), at("2026-12-21 00:20"), at("2026-12-21 01:30"), at("2026-12-21 02:40"))
     assert stall_wake.rationed(three_and_yesterday, "d1", night) == ""  # 22:10 was the day before the night
-    assert stall_wake.rationed(four, "d1", at("2026-12-21 09:00")) == ""  # by day only the hourly rule
+    assert stall_wake.rationed(four, "d1", at("2026-12-21 09:00")) == ""
+    day = wakes(*(at(f"2026-12-21 {h:02d}:00") for h in range(7, 15)))
+    assert "8 wakes this day (07:00-23:00) already" in stall_wake.rationed(day, "d1", at("2026-12-21 16:30"))
 
 
-def test_night_start():
-    assert stall_wake.night_start(at("2026-12-21 12:00")) is None
-    assert stall_wake.night_start(at("2026-12-20 23:30")) == at("2026-12-20 23:00")
-    assert stall_wake.night_start(at("2026-12-21 06:59")) == at("2026-12-20 23:00")
-
-
-def test_the_lock_holds_while_the_woken_pid_lives_and_at_most_four_hours():
-    lock = {"pid": 4242, "at": NOW - 600}
-    assert "pid 4242" in stall_wake.lock_holder(lock, NOW, lambda pid: True)
-    assert stall_wake.lock_holder(lock, NOW, lambda pid: False) == ""
-    assert stall_wake.lock_holder({"pid": 4242, "at": NOW - 5 * 3600}, NOW, lambda pid: True) == ""
-    assert stall_wake.lock_holder(None, NOW, lambda pid: True) == ""
-    assert stall_wake.lock_holder({"pid": "x", "at": NOW}, NOW, lambda pid: True) == ""
+def test_windows():
+    assert stall_wake.window_start(at("2026-12-21 12:00")) == (at("2026-12-21 07:00"), stall_wake.DAY_WAKES)
+    assert stall_wake.window_start(at("2026-12-20 23:30")) == (at("2026-12-20 23:00"), stall_wake.NIGHT_WAKES)
+    assert stall_wake.window_start(at("2026-12-21 06:59")) == (at("2026-12-20 23:00"), stall_wake.NIGHT_WAKES)
 
 
 def test_decide_by_mode_and_rule():
@@ -127,7 +126,44 @@ def test_decide_by_mode_and_rule():
     assert stall_wake.decide("live", "idle", "", "", "the last wake was at 12-20 22:00")[0] == "held"
 
 
-# ----------------------------------------------------------------------------- the tick: shadow vs live
+def test_the_live_command_is_pinned_and_carries_no_outside_text(tmp_path):
+    argv = stall_wake.command("claude", "sonnet", ["Bash(sm:*)", "Read"], ["queue-red:1419"], 90, tmp_path / "exit")
+    assert argv[:4] == ["/bin/sh", "-c", '"$@"; echo $? > "$0"', str(tmp_path / "exit")]
+    agent = argv[4:]
+    assert agent[:2] == ["claude", "-p"] and agent[2].startswith(stall_wake.PROMPT) and agent[2].endswith("queue-red:1419. You have 90 min.")
+    assert "research/HANDOVER.md" in agent[2] and "coordinator skill" in agent[2]
+    assert agent[3:] == ["--model", "sonnet", "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", "Bash(sm:*),Read"]
+
+
+def test_the_woken_coordinator_gets_a_minimal_environment(monkeypatch):
+    monkeypatch.setenv("HZ_MAIN_BATCH_PUBLISH", "1")
+    monkeypatch.setenv("SM_HEINZEL__STALL_WAKE", "live")
+    monkeypatch.setenv("GH_TOKEN", "secret")
+    env = stall_wake.environment()
+    assert "PATH" in env and "HOME" in env and set(env) <= set(stall_wake.ENVIRONMENT)
+
+
+# ----------------------------------------------------------------------------- the release step (S2)
+def test_a_pending_rc_dispatch_or_an_unfinished_receipt_is_a_running_release_step(monkeypatch):
+    import importlib
+
+    timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
+    stores = []
+    store = object()
+    monkeypatch.setattr(stall_wake, "release_store", lambda: store)
+    answers = {"drive": ("", "an RC dispatch at 22:56 for 0.9.99rc18 is unconfirmed", ""),
+               "unfinished": ("", "", "the previous RC 0.9.99rc18 stopped unfinished"),
+               "failed": ("", "", "the previous RC 0.9.99rc17 failed and is unresolved"), "none": ("", "", "")}
+    for name, expected in [("drive", "unconfirmed"), ("unfinished", "unfinished"), ("failed", ""), ("none", "")]:
+        monkeypatch.setattr(timer, "local_state", lambda s, name=name: stores.append(s) or answers[name])
+        got = stall_wake.release_running()
+        assert (expected in got) if expected else got == "", name
+    assert stores == [store] * 4  # the release store is read: a pending dispatch is seen
+    monkeypatch.setattr(stall_wake, "release_store", lambda: None)
+    assert "fails closed" in stall_wake.release_running()
+
+
+# ----------------------------------------------------------------------------- the tick: off, shadow, live
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """A state directory, a transcript folder idle for an hour, one fresh red PR alarm, the timer's would-cut row."""
@@ -137,26 +173,40 @@ def world(tmp_path, monkeypatch):
     (transcripts / "s.jsonl").write_text("{}")
     os.utime(transcripts / "s.jsonl", (NOW - 3600, NOW - 3600))
     (state / "rc-timer.json").write_text(json.dumps(row(NOW - 40 * 60)))
-    settings = {"stall_wake": "shadow", "asks_transcripts_dir": str(transcripts), "stall_wake_command": ["claude", "-p"],
-                "stall_wake_dir": str(tmp_path)}
-    raised: dict[str, str] = {}
+    settings = {"stall_wake": "shadow", "asks_transcripts_dir": str(transcripts), "stall_wake_dir": str(tmp_path)}
+    raised: dict[str, tuple[str, str]] = {}
     monkeypatch.setattr(stall_wake.statedir, "path", lambda name, under=None: state / name)
     monkeypatch.setattr(stall_wake.edge, "setting", settings.get)
-    monkeypatch.setattr(stall_wake.edge, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, text) or {})
+    monkeypatch.setattr(stall_wake.edge, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, (level, text)) or {})
     monkeypatch.setattr(stall_wake.edge, "clear_alarm", lambda key, source="queue": bool(raised.pop(key, None)))
-    monkeypatch.setattr(stall, "load", lambda: {"queue-red:1419": alarm(), **({"rc-due": alarm()} if "rc-due" in raised else {})})
+    fresh = {"last": NOW}
+    monkeypatch.setattr(stall, "load", lambda: {"queue-red:1419": alarm(last=fresh["last"])})
     monkeypatch.setattr(stall_wake, "release_running", lambda: "")
     spawned: list = []
-    monkeypatch.setattr(stall_wake, "spawn", lambda argv, cwd, log: spawned.append((argv, cwd)) or 4242)
-    monkeypatch.setattr(stall_wake, "alive", lambda pid: pid == 4242)
+    running: set[int] = set()
+    stopped: list[int] = []
+
+    def spawn(argv, cwd, log):
+        spawned.append((argv, cwd))
+        running.add(4242)
+        return 4242
+
+    monkeypatch.setattr(stall_wake, "spawn", spawn)
+    monkeypatch.setattr(stall_wake, "alive", lambda pid: pid in running)
+    monkeypatch.setattr(stall_wake, "stop", lambda pid: stopped.append(pid) or running.discard(pid))
     logs: list[str] = []
     notes: list[str] = []
 
     def tick(now=NOW):
+        fresh["last"] = now
         return stall_wake.tick(logs.append, notes.append, now)
 
+    def finish(code):
+        running.clear()
+        (state / stall_wake.EXIT).write_text(f"{code}\n")
+
     return type("World", (), {"state": state, "settings": settings, "raised": raised, "spawned": spawned, "logs": logs,
-                              "notes": notes, "tick": staticmethod(tick)})
+                              "notes": notes, "stopped": stopped, "tick": staticmethod(tick), "finish": staticmethod(finish)})
 
 
 def audit(world):
@@ -164,48 +214,101 @@ def audit(world):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def test_shadow_raises_both_alerts_and_logs_the_wake_it_would_start(world):
+def test_off_raises_nothing_and_wakes_nothing(world):
+    world.raised["coordinator-idle"] = ("WARN", "from before")
+    world.settings["stall_wake"] = "off"
+    assert world.tick()[0] == "off" and not world.spawned and not audit(world) and not world.raised
+
+
+def test_shadow_warns_only_and_logs_the_wake_it_would_start(world):
     action, reason = world.tick()
     assert action == "would-wake" and not world.spawned
-    assert set(world.raised) == {"rc-due", "coordinator-idle"}
-    assert world.raised["rc-due"].startswith("RC DUE: the RC timer would cut 0.9.99rc18")
-    assert "queue-red:1419" in world.raised["coordinator-idle"] and "rc-due" in world.raised["coordinator-idle"]
+    assert {key: level for key, (level, _) in world.raised.items()} == {"rc-due": "WARN", "coordinator-idle": "WARN"}  # no owner push
+    assert world.raised["rc-due"][1].startswith("RC DUE: the RC timer would cut 0.9.99rc18")
+    assert "queue-red:1419" in world.raised["coordinator-idle"][1]
     assert world.logs == [f"stall wake (shadow): would wake a coordinator: {reason}"] and world.notes == world.logs
     [entry] = audit(world)
     assert entry["action"] == "stall-wake" and entry["mode"] == "shadow" and not entry["woke"] and entry["reason"] == reason
     assert not (world.state / "stall-wake.lock").exists()
-    assert world.tick(NOW + 300)[0] == "held"  # the shadow wake counts against the rationing as a live one would
+    assert world.tick(NOW + 2 * 3600)[0] == "held"  # the shadow wake counts against the rationing as a live one would
     assert len(audit(world)) == 1
 
 
-def test_live_starts_one_headless_coordinator_and_takes_the_lock(world):
+def test_a_moving_transcript_does_not_free_the_stall_set(world):
+    """Review L3: the woken session's own transcript moves; the same set must not wake again within the hour after."""
+    world.tick()
+    os.utime(next((world.state.parent / "transcripts").glob("*.jsonl")), (NOW, NOW))
+    assert world.tick(NOW + 60)[0] == "none" and "coordinator-idle" not in world.raised
+    assert "no second wake" in world.tick(NOW + 2 * 3600)[1]
+
+
+def live(world):
     world.settings["stall_wake"] = "live"
     action, _ = world.tick()
     assert action == "wake"
+
+
+def test_live_starts_one_pinned_headless_coordinator_and_takes_the_lock(world):
+    live(world)
     [(argv, cwd)] = world.spawned
-    assert argv[:2] == ["claude", "-p"] and argv[2].startswith(stall_wake.PROMPT) and "queue-red:1419" in argv[2]
-    assert "Run `sm`" in argv[2] and cwd == world.settings["stall_wake_dir"]
+    assert argv[4:6] == ["claude", "-p"] and "queue-red:1419" in argv[6] and "--permission-mode" in argv and "dontAsk" in argv
+    assert cwd == world.settings["stall_wake_dir"]
     assert json.loads((world.state / "stall-wake.lock").read_text())["pid"] == 4242
-    assert audit(world)[0]["woke"] is True
-    # the woken coordinator still runs: never a second one (the lock is read before the rationing)
-    action, reason = world.tick(NOW + 25 * 60)
+    assert audit(world)[0]["woke"] is True and world.raised["rc-due"][0] == "ALERT"
+    assert world.raised["coordinator-idle"][0] == "WARN"
+    action, reason = world.tick(NOW + 25 * 60)  # it runs: never a second one, the lock is read before the rationing
     assert (action, len(world.spawned)) == ("held", 1) and "pid 4242" in reason
+
+
+def test_live_is_held_without_a_working_directory(world):
+    world.settings["stall_wake_dir"] = None
+    world.settings["stall_wake"] = "live"
+    assert world.tick()[1].startswith("stall_wake_dir is not set") and not world.spawned
 
 
 def test_live_never_wakes_during_a_release_step(world, monkeypatch):
     world.settings["stall_wake"] = "live"
-    monkeypatch.setattr(stall_wake, "release_running", lambda: "a release command is running")
-    assert world.tick() == ("held", "a release step runs: a release command is running")
-    assert not world.spawned and "rc-due" not in world.raised  # a running drive is not a missed cut either
+    monkeypatch.setattr(stall_wake, "release_running", lambda: "an RC dispatch at 22:56 for 0.9.99rc18 is unconfirmed")
+    assert world.tick() == ("held", "a release step runs: an RC dispatch at 22:56 for 0.9.99rc18 is unconfirmed")
+    assert not world.spawned and "rc-due" not in world.raised  # a running dispatch is not a missed cut either
 
 
-def test_off_raises_the_alerts_and_wakes_nothing(world):
-    world.settings["stall_wake"] = "off"
-    assert world.tick()[0] == "off" and not world.spawned and not audit(world)
-    assert "coordinator-idle" in world.raised
+def test_a_hung_wake_is_stopped_at_its_limit_and_counts_as_failed(world):
+    live(world)
+    world.tick(NOW + 89 * 60)
+    assert not world.stopped
+    world.tick(NOW + 91 * 60)
+    assert world.stopped == [4242] and any("failed: stopped after 91 min" in line for line in world.logs)
+    # the stopped wake freed its set and the hour passed: one new wake, with its own lock
+    assert len(world.spawned) == 2 and json.loads((world.state / "stall-wake.lock").read_text())["at"] == int(NOW + 91 * 60)
 
 
-def test_a_moving_transcript_clears_coordinator_idle(world):
-    world.tick()
-    os.utime(next((world.state.parent / "transcripts").glob("*.jsonl")), (NOW, NOW))
-    assert world.tick(NOW + 60)[0] == "none" and "coordinator-idle" not in world.raised
+def test_two_failed_wakes_of_one_stall_set_go_to_the_owner(world):
+    live(world)
+    world.finish(1)  # e.g. not signed in: exit 1 at once
+    assert world.tick(NOW + 61 * 60)[0] == "wake"  # the failed wake freed the set; the hourly gap passed
+    assert "stall-wake-failed" not in world.raised
+    world.finish(1)
+    action, reason = world.tick(NOW + 125 * 60)
+    assert action == "held" and "2 wakes for this stall set failed" in reason and len(world.spawned) == 2
+    assert world.raised["stall-wake-failed"][0] == "ALERT" and "exit 1" in world.raised["stall-wake-failed"][1]
+
+
+def test_a_stall_that_outlives_a_good_wake_by_two_hours_goes_to_the_owner(world):
+    live(world)
+    world.finish(0)
+    world.tick(NOW + 30 * 60)
+    assert "stall-unresolved" not in world.raised
+    world.tick(NOW + 30 * 60 + 2 * 3600)
+    assert world.raised["stall-unresolved"][0] == "ALERT" and len(world.spawned) == 1
+
+
+def test_a_wake_that_cannot_start_is_rationed_and_counted(world, monkeypatch):
+    def broken(argv, cwd, log):
+        raise OSError("no such file: claude")
+
+    monkeypatch.setattr(stall_wake, "spawn", broken)
+    world.settings["stall_wake"] = "live"
+    assert world.tick()[0] == "wake"
+    assert "could not start" in world.logs[-1]
+    assert "at most one per 60 min" in world.tick(NOW + 5 * 60)[1]  # no retry on every tick

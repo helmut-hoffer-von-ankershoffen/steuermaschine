@@ -1938,14 +1938,14 @@ def record_rc_timer(now: float) -> None:
         log(f"rc timer failed: {error!r}")
 
 
-def rebind_reviewed() -> None:
+def rebind_reviewed(now: float) -> None:
     """A row held only by its reviewed head, whose new head has the same patch-id (`rebind.py`), is queued at the new
     head; a failure is logged, never stops merges."""
     try:
         import importlib
 
         # by name, as the ask alarm: an import statement would put the re-bind code into the review digest of every queue writer
-        importlib.import_module("steuermaschine_heinzel.native.queue_lib.rebind").tick(SimpleNamespace(**globals()))
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.rebind").tick(SimpleNamespace(**globals()), now)
     except Exception as error:  # noqa: BLE001 - a re-bind is a shortcut; the held row stays as it was
         log(f"reviewed-head re-bind failed: {error!r}")
 
@@ -2047,7 +2047,7 @@ def tick(now: float | None = None) -> None:
         batch_queue.batch_tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - the batch queue is a shortcut; the single path stays
         log(f"batch queue failed: {error!r}")
-    rebind_reviewed()  # before the arms: a reviewed row whose new head carries the same own change is queued at it
+    rebind_reviewed(now)  # before the arms: a reviewed row whose new head only merged main is queued at it
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     try:  # after the arms: main_state may just have pinned or cleared a failure
         record_pin_hold(now)
@@ -2431,11 +2431,12 @@ def own_diff_digest(repo: str, head: str) -> str:
     return own_diff.digest(repo, head)
 
 
-def patch_ids(repo: str, heads: list[str]) -> list[str]:
-    """`git patch-id --stable` of each head's own change (`own_diff.patch_ids`); '' for one that cannot be read."""
+def own_change_carried(repo: str, old: str, new: str) -> str:
+    """Why NEW does not carry OLD's own change (`own_diff.carried`: only merges of main after OLD, the same byte-exact
+    own diff); '' when it does."""
     from . import own_diff
 
-    return own_diff.patch_ids(repo, heads)
+    return own_diff.carried(repo, old, new)
 
 
 def authorization_current(item: dict) -> bool:

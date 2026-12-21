@@ -49,12 +49,10 @@ def _git_in(clone: Path) -> Callable[..., str | None]:
 
     env = object_environment()
 
-    def git(*args: str, stdin: str | None = None) -> str | None:
+    def git(*args: str) -> str | None:
         argv = ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", "-c", "core.quotePath=false",
                 "-c", "core.attributesFile=/dev/null", "-c", "diff.noprefix=false", "-C", str(clone), *args]
-        extra = {} if stdin is None else {"input": stdin}
-        done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env,
-                        check=False, **extra)
+        done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env, check=False)
         return done.stdout if done.returncode == 0 else None
 
     return git
@@ -81,13 +79,30 @@ def digest_in(clone: Path, main: str, head: str) -> str:
     return hashlib.sha256(normalized(patch).encode("utf-8", "surrogateescape")).hexdigest() if patch else ""
 
 
-def patch_id_in(clone: Path, main: str, head: str) -> str:
-    """`git patch-id --stable` of HEAD's own change (merge-base...HEAD against MAIN) in CLONE; '' when unreadable. The
-    re-bind of a reviewed head (`rebind.py`) compares it: Git's own identity of a change, blind to line numbers."""
-    patch = own_patch(clone, main, head)
-    found = _git_in(clone)("patch-id", "--stable", stdin=patch) if patch else None
-    words = (found or "").split()
-    return words[0] if words and SHA.fullmatch(words[0]) else ""
+def carried_in(clone: Path, main: str, old: str, new: str) -> str:
+    """Why NEW does not carry OLD's own change ('' when it does), all commits present in CLONE: NEW descends from OLD,
+    every commit after OLD is a two-parent merge whose other parent is on MAIN (a merge of main and nothing else), and
+    the byte-exact digest of the own change (`digest_in`; whitespace counts) is the same at both heads. The re-bind
+    of a reviewed head (`rebind.py`) asks this."""
+    git = _git_in(clone)
+    if not all(SHA.fullmatch(sha or "") for sha in (main, old, new)):
+        return "a commit name cannot be read"
+    if git("merge-base", "--is-ancestor", old, new) is None:
+        return f"{new[:8]} does not descend from {old[:8]}"
+    rows = [line.split() for line in (git("rev-list", "--first-parent", "--parents", f"{old}..{new}") or "").splitlines() if line.strip()]
+    if not rows:
+        return f"no commit after {old[:8]} can be read"
+    for row in rows:
+        if len(row) != 3:
+            return f"{row[0][:8]} after the reviewed head is a commit of its own, not a merge of main"
+        if git("merge-base", "--is-ancestor", row[2], main) is None:
+            return f"{row[0][:8]} merges {row[2][:8]}, which is not on main"
+    before, after = digest_in(clone, main, old), digest_in(clone, main, new)
+    if not before or not after:
+        return f"the own change of {old[:8]} or {new[:8]} cannot be read"
+    if before != after:
+        return f"the PR's own change differs: digest {before[:12]} at {old[:8]}, {after[:12]} at {new[:8]}"
+    return ""
 
 
 def main_tip(repo: str) -> str:
@@ -96,35 +111,35 @@ def main_tip(repo: str) -> str:
     return sha if SHA.fullmatch(sha) else ""
 
 
-def in_clone(repo: str, heads: list[str], read: Callable[[Path, str, str], str]) -> list[str]:
-    """READ(clone, main, head) for each of HEADS in REPO, after one fetch of main's tip and the heads (module doc: the
-    same clone for every caller); '' for each when anything cannot be read."""
+def with_clone(repo: str, shas: list[str], read: Callable[[Path, str], str], failed: str) -> str:
+    """READ(clone, main) in REPO's clone after one fetch of main's tip and SHAS (module doc: the same clone for every
+    caller); FAILED when anything cannot be read."""
     from .diff_guard import fetch_commits, object_environment
 
     main = main_tip(repo)
-    if not (main and heads and all(SHA.fullmatch(head or "") for head in heads)):
-        return ["" for _ in heads]
+    if not (main and shas and all(SHA.fullmatch(sha or "") for sha in shas)):
+        return failed
     if repo == hzlib.CORE:
         clone = edge.setting("core_repo_dir")
         if not clone:
-            return ["" for _ in heads]
+            return failed
         path = Path(str(clone)).expanduser()
-        fetch_commits(path, [main, *heads])
-        return [read(path, main, head) for head in heads]
+        fetch_commits(path, [main, *shas])
+        return read(path, main)
     with tempfile.TemporaryDirectory(prefix="sm-own-diff-") as scratch:
         for args in (("init", "--quiet", "--bare", "--template=", scratch),
                      ("-C", scratch, "remote", "add", "origin", f"https://github.com/{repo}.git")):
             if edge.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
-                return ["" for _ in heads]
-        fetch_commits(Path(scratch), [main, *heads])
-        return [read(Path(scratch), main, head) for head in heads]
+                return failed
+        fetch_commits(Path(scratch), [main, *shas])
+        return read(Path(scratch), main)
 
 
 def digest(repo: str, head: str) -> str:
     """The digest of HEAD's own change in REPO (module doc); '' when anything cannot be read."""
-    return in_clone(repo, [head], digest_in)[0]
+    return with_clone(repo, [head], lambda clone, main: digest_in(clone, main, head), "")
 
 
-def patch_ids(repo: str, heads: list[str]) -> list[str]:
-    """`git patch-id --stable` of each head's own change in REPO, against main's tip read once; '' when unreadable."""
-    return in_clone(repo, heads, patch_id_in)
+def carried(repo: str, old: str, new: str) -> str:
+    """Why NEW does not carry OLD's own change in REPO (`carried_in`); '' when it does."""
+    return with_clone(repo, [old, new], lambda clone, main: carried_in(clone, main, old, new), "the commits cannot be read")
