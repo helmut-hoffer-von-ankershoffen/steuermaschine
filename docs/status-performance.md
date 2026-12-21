@@ -33,9 +33,30 @@ Another host asks the controller over ssh; when that fails, `problem` says why a
 | `cli_op_ms` | wall time of `hz system daemon status --json`, the faster of two runs |
 | `api_p50_ms`, `api_p95_ms` | median and 95th percentile of 20 requests to the local web service's API without a credential. The answer is the API's refusal, so this is the response time of the web process, not of an operation |
 | `web_rss_mb`, `daemon_rss_mb` | resident memory of the web and the daemon process (not of the jobs the daemon starts) |
+| `web_footprint_mb`, `daemon_footprint_mb` | the memory footprint of the same processes (macOS `footprint`). It includes compressed memory: resident memory shrinks when macOS compresses an idle process, the footprint does not |
 | `web_cpu_pct`, `daemon_cpu_pct` | mean CPU of that process since the previous sample, in percent of one core, from its total CPU time |
 | `missing` | field name to the reason, for every figure above that is null |
 
 A figure that could not be read is null, never 0. The mean CPU is null on the first sample and when the process
 restarted since the previous one. A host that did not answer has no sample for that time. Field names never change; new
 fields may be added.
+
+## Memory leaks
+
+`leaks[]` names each process that keeps growing now: `host`, `service` (`web`, `daemon`), `hz_version`, `measure`
+(`footprint`, or `resident memory` when the life has no footprint), `mb_per_hour`, `since`, `hours`, `from_mb`, `to_mb`.
+After each measurement the controller raises the ALERT `memory-leak:HOST:SERVICE` for it and clears it when it no longer
+holds. File a bug with the figures before any restart: a restart hides the leak.
+
+- One life of a process is judged: same start, same hz version. A restart or an update starts the judgement again.
+- Samples under high load and the first hour of a life do not count. Neither does a jump across a gap of more than two
+  hours (sleep, host off, a stretch of high load), nor the hours of that gap.
+- A leak is steady growth over 8 measured hours (at least 200 MB), 24 or 72 (100 MB), and at least 20 % of the
+  start. Each quarter of that time must lie above the one before by more than the noise and by half of the mean rise, so a
+  plateau, a single step, a cache that fills or a daily wave is none. So 25 MB per hour shows after about 9 hours, 5 MB per
+  hour after a day, 1.5 MB per hour after three.
+- When four measurements in a row add no sample of any host, the ALERT `memory-watch-blind` says that nothing is watched.
+
+This replaces the sampler `sm mini leakwatch sample` and its files (`samples.jsonl` of the leak watch state directory and
+the job's log in `~/Library/Logs`): it ran on one Mac only, and it stopped unseen when the driver role moved. The old files
+are history; nothing reads them for this. `sm mini leakwatch check` stays a look by hand at one Mac: file descriptors, sockets, children.

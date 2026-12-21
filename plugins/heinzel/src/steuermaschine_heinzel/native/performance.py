@@ -6,10 +6,15 @@ The queue loop on the controller starts `sm performance measure --due` detached,
 config/hosts.toml are measured at once: this one directly, the others over ssh. A host that does not answer gets no
 sample, so its line in a chart has a gap. The controller holds the history; `sm status --performance` on another host
 reads the controller's over ssh. Contract: docs/status-performance.md.
+
+The same history is the leak watch of the long-running hz processes (performance_lib/leaks.py; it replaces the sampler
+`sm mini leakwatch sample`, which ran on one Mac only and stopped unseen): after each measurement on the controller, a process
+that keeps growing raises the ALERT memory-leak:HOST:SERVICE, and it clears when that no longer holds.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 import socket
 import sys
@@ -32,10 +37,12 @@ from steuermaschine.native import Group, native, runtime
 from .. import state as statedir
 from . import driver
 from .mini_lib import host as fleet
-from .performance_lib import history, probe
+from .performance_lib import history, leaks, probe
 
 KIND, KEY, LOCK = "heinzel.performance", "measure", "performance-measure"
 SHOWN_DAYS = 30
+SILENT_STARTS = 4  # measurements started in a row that added no sample at all: the memory watch is blind
+LEAK_SOURCE, WATCH_SOURCE, WATCH_KEY = "performance", "performance-watch", "memory-watch-blind"
 READ_SECONDS = 30  # another host's answer to `sm status --performance`
 ON_CONTROLLER = "HZ_SM_PERFORMANCE_LOCAL"  # set for the controller's sm: it answers from its own file and asks nobody
 DETACH = "import os, sys\ntry:\n    os.setsid()\nexcept OSError:\n    pass\nos.execv(sys.argv[1], sys.argv[1:])"
@@ -72,6 +79,8 @@ class Sample(Model):
     api_p95_ms: float | None = None
     web_rss_mb: float | None = None
     daemon_rss_mb: float | None = None
+    web_footprint_mb: float | None = None
+    daemon_footprint_mb: float | None = None
     web_cpu_pct: float | None = None
     daemon_cpu_pct: float | None = None
     missing: dict[str, str] = {}
@@ -84,7 +93,8 @@ class Sample(Model):
         load = "" if self.load_1m is None else f", load {self.load_1m:g} on {self.cores or '?'} cores" + (" (HIGH LOAD)" if self.high_load else "")
         return (f"{self.host}  hz {self.hz_version or '?'} ({self.channel}): start {shown('cli_start_ms', 'ms')} (CPU {shown('cli_start_cpu_ms', 'ms')}), "
                 f"operation {shown('cli_op_ms', 'ms')}, API p50 {shown('api_p50_ms', 'ms')} p95 {shown('api_p95_ms', 'ms')}, "
-                f"web {shown('web_rss_mb', 'MB')} {shown('web_cpu_pct', '% CPU')}, daemon {shown('daemon_rss_mb', 'MB')} {shown('daemon_cpu_pct', '% CPU')}{load}")
+                f"web {shown('web_rss_mb', 'MB')} (footprint {shown('web_footprint_mb', 'MB')}) {shown('web_cpu_pct', '% CPU')}, "
+                f"daemon {shown('daemon_rss_mb', 'MB')} (footprint {shown('daemon_footprint_mb', 'MB')}) {shown('daemon_cpu_pct', '% CPU')}{load}")
 
 
 class HostState(Model):
@@ -93,6 +103,24 @@ class HostState(Model):
     host: str
     attempted_at: str = ""
     error: str = ""  # why the last try gave no sample; "" when it did
+
+
+class Leak(Model):
+    """A process whose memory keeps growing within one life (same start, same hz version)."""
+
+    host: str
+    service: str  # web | daemon
+    hz_version: str = ""
+    measure: str = ""  # footprint | resident memory
+    mb_per_hour: float
+    since: str  # the first sample of the growth
+    hours: float  # measured hours of growth; gaps and high load are not in them
+    from_mb: float
+    to_mb: float
+
+    def line(self) -> str:
+        return (f"MEMORY LEAK {self.host} hz {self.service}: +{self.mb_per_hour:g} MB per hour since {self.since[:16]}Z ({self.from_mb:g} to "
+                f"{self.to_mb:g} MB {self.measure}, {self.hours:g} h measured, hz {self.hz_version or '?'}, no restart)")
 
 
 class Performance(Model):
@@ -104,11 +132,12 @@ class Performance(Model):
     days: int = SHOWN_DAYS
     hosts: list[HostState] = []
     samples: list[Sample] = []
+    leaks: list[Leak] = []
     problem: str = ""  # why there is no history to show
     read_only: bool = True
 
     def render(self) -> list[str]:
-        lines = [f"PROBLEM  {self.problem}"] if self.problem else []
+        lines = ([f"PROBLEM  {self.problem}"] if self.problem else []) + [leak.line() for leak in self.leaks]
         for host in self.hosts:
             own = [s for s in self.samples if s.host == host.host]
             lines.append((own[-1].line() + f"  [{own[-1].time}, {len(own)} samples in {self.days} days]") if own else f"{host.host}  no sample in {self.days} days")
@@ -122,10 +151,13 @@ class Measured(Model):
 
     samples: list[Sample] = []
     hosts: list[HostState] = []
+    leaks: list[Leak] = []
+    alarm_error: str = ""  # why the leak alarm could not be recorded
     skipped: list[str] = Field(default=[], description="Hosts whose last try is younger than the interval (`--due`).")
 
     def render(self) -> list[str]:
         lines = [s.line() for s in self.samples] + [f"{h.host}  no sample: {h.error}" for h in self.hosts if h.error]
+        lines += [leak.line() for leak in self.leaks] + ([f"the leak alarm was not recorded: {self.alarm_error}"] if self.alarm_error else [])
         return lines + [f"{name}  not due yet" for name in self.skipped] or ["no host to measure"]
 
 
@@ -161,6 +193,16 @@ def _hosts(s: dict[str, Any]) -> list[tuple[str, str]]:
     return found or [("this host", "")]
 
 
+def _leaks(rows: list[dict[str, Any]], now: float, s: dict[str, Any]) -> list[Leak]:
+    return [Leak.model_validate({**found, "since": _iso(found["since"])}) for found in leaks.find(rows, now, _interval(s) or 30)]
+
+
+def _alarm(alarms: list[dict[str, str]], source: str, now: float) -> None:
+    """Record the alarms that hold; those of this source that no longer hold are cleared. The queue's alarm state is loaded by
+    name, as the queue does it: an import would put the queue into the review digest of `sm status`."""
+    importlib.import_module("steuermaschine_heinzel.native.queue_lib.stall").process(alarms, source, now, complete=True)
+
+
 def _line(s: dict[str, Any]) -> str:
     owner = str(s.get("repo") or "").split("/")[0]
     label = str(s.get("leakwatch_daemon_label") or f"io.github.{owner}.heinzel.daemon")
@@ -170,7 +212,8 @@ def _line(s: dict[str, Any]) -> str:
 @native("performance measure", writes=True, help=H(
     "Measure hz on every host now: command start, one operation, API response, memory and CPU of its services.",
     "Use after an update, to add a sample by hand; the queue loop adds one every 30 minutes.",
-    "appends one sample per host to performance.jsonl in the state directory of this host; on the hosts it only reads.",
+    "appends one sample per host to performance.jsonl in the state directory of this host; on the controller records or clears the "
+    "ALERT memory-leak:HOST:SERVICE of a process that keeps growing. On the hosts it only reads.",
     "sm performance measure --host NAME", "sm status --performance"))
 def performance_measure(
     host: str | None = typer.Option(None, "--host", metavar="NAME", help="Only this host of config/hosts.toml."),
@@ -212,6 +255,13 @@ def performance_measure(
             out.hosts.append(HostState(host=name, attempted_at=_iso(now), error=error))
         if rows:
             history.append(path, rows, now, int(s.get("performance_keep_days") or 90))
+            out.leaks = _leaks(history.read(path, now - leaks.KEPT_DAYS * history.DAY), now, s)
+            if driver.current().drives:  # another host's own file is no watch, and its alarm state nobody reads
+                try:
+                    _alarm([{"cls": "ALERT", "key": f"memory-leak:{leak.host}:{leak.service}",
+                             "text": f"{leak.line()}; file a bug with these figures before any restart: sm status --performance"} for leak in out.leaks], LEAK_SOURCE, now)
+                except Exception as error:  # the sample is kept whatever the alarm state says
+                    out.alarm_error = f"{type(error).__name__}: {error}"
         store.save(KIND, KEY, {**(store.load(KIND, KEY) or {}), "hosts": tried})
     return out
 
@@ -227,11 +277,15 @@ def start_due(log: Callable[[str], None], program_words: int) -> None:
     saved = dict(rt.providers.store.load(KIND, "start") or {})
     if now - float(saved.get("at") or 0) < interval * 60:
         return
-    rt.providers.store.save(KIND, "start", {"at": now})
+    newest = max((history.at(row) for row in history.read(_path(s), now - history.DAY)), default=0.0)
+    silent = int(saved.get("silent") or 0) + 1 if saved and newest < float(saved.get("at") or 0) else 0
+    rt.providers.store.save(KIND, "start", {"at": now, "silent": silent})
     output = _path(s).with_name("performance.log")
     child = [sys.executable, *sys.argv[:program_words], "performance", "measure", "--due"]
     done = rt.providers.commands.run(["sh", "-c", 'nohup "$@" >"$0" 2>&1 </dev/null &', str(output), sys.executable, "-c", DETACH, *child], timeout=10)
     log("performance: measurement started detached" if done.rc == 0 else f"performance: could not start the measurement (exit {done.rc})")
+    _alarm([{"cls": "ALERT", "key": WATCH_KEY, "text": f"MEMORY WATCH BLIND: the last {silent} performance measurements added no sample of any host, "
+             "so no memory leak would be seen; sm performance measure says why"}] if silent >= SILENT_STARTS else [], WATCH_SOURCE, now)
 
 
 def _from_controller(found: driver.Driver, s: dict[str, Any]) -> Performance:
@@ -269,6 +323,6 @@ def collect() -> Performance:
     rows = history.read(_path(s), now - SHOWN_DAYS * history.DAY)
     names = list(dict.fromkeys([name for name, _ in _hosts(s)] + [r["host"] for r in rows]))
     hosts = [HostState(host=n, attempted_at=_iso(tried[n]["at"]) if n in tried else "", error=str((tried.get(n) or {}).get("error") or "")) for n in names]
-    return Performance(read_at=_iso(now), source=found.this or found.hostname, interval_minutes=_interval(s), hosts=hosts,
+    return Performance(read_at=_iso(now), leaks=_leaks(rows, now, s), source=found.this or found.hostname, interval_minutes=_interval(s), hosts=hosts,
                        samples=[Sample.model_validate({k: v for k, v in r.items() if k != "processes"}) for r in rows],
                        problem="" if rows else "no performance sample yet: the queue loop on the controller takes them")

@@ -21,7 +21,7 @@ from steuermaschine.native import Group, native, runtime
 from .leakwatch_lib import watch
 
 LEAKWATCH = Group("mini leakwatch", H("Leak watch of the live hz on this machine: file descriptors, sockets, children, memory, CPU, restarts.",
-                                      "Use at every tick (check), and when a finding needs its trend (report).",
+                                      "Use at every tick (check), and when a finding needs its trend (report). Memory growth over hours needs no call: sm performance measure watches every host and raises memory-leak:HOST:SERVICE.",
                                       "nothing by itself; `sample` appends one line to the samples file.", "sm mini leakwatch check", "sm mini leakwatch report"))
 
 
@@ -152,7 +152,7 @@ def leakwatch_check() -> LeakCheck:
 
 @native("mini leakwatch sample", writes=True, replaces=("hz-leakwatch",), help=H(
     "Take one sample of the live hz and append it to the samples file. For the service manager, every five minutes.",
-    "Use for the sampler job; by hand only to prove the sampler works.",
+    "Use for a sampler job on one Mac when file descriptors or sockets are suspected; no Mac needs one for memory (sm performance measure).",
     "appends one JSON line to samples.jsonl in the leak watch state directory (rotated at 20 MB). Read-only toward hz: ps, lsof, netstat, launchctl list, one local GET.",
     "sm mini leakwatch sample", "sm mini leakwatch check"))
 def leakwatch_sample() -> LeakSample:
