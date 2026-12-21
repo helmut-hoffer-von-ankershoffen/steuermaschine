@@ -74,6 +74,7 @@ from typing import Any
 
 from . import edge  # moved: siblings are imported relatively, no sys.path entry
 from . import combine_notes as hz_combine_notes  # noqa: E402
+from . import gh_budget  # noqa: E402
 from . import hzlib  # noqa: E402
 from . import known_main_infra  # noqa: E402
 from . import main_batch  # noqa: E402
@@ -2032,6 +2033,11 @@ def tick(now: float | None = None) -> None:
     from . import auto_arm
 
     now = time.time() if now is None else now
+    try:
+        log(gh_budget.summary())  # the calls of the previous tick by caller: which loop spends the GitHub budget
+        gh_budget.CALLS.clear()
+    except Exception as error:  # noqa: BLE001 - a log line never stops a tick
+        log(f"gh budget line failed: {error!r}")
     try:  # one rerun of main's failed KNOWN jobs (policy 2026-11-07); a failure here never stops merges
         _main_rerun(auto=True)
     except Exception as error:
@@ -2931,6 +2937,11 @@ def main(argv: list[str]) -> int:
     except StateUnreadable as error:
         print(f"sm queue: REFUSED: {error}", file=sys.stderr)
         return 1
+    except core_facts.CoreUnreadable as error:
+        if argv[:1] == ["checkpoint"]:
+            raise
+        print(f"sm queue: WAIT: {error}", file=sys.stderr)
+        return 75  # transient: run the same command again
     except rc.CandidateError as error:
         if argv[:1] == ["checkpoint"]:
             raise  # the checkpoint command reports its own refusal (sm queue checkpoint)
