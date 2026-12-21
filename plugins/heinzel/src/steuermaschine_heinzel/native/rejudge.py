@@ -159,6 +159,31 @@ class SonarHead(Model):
         return [*out, f"NEXT     {self.next}"]
 
 
+def new_code_value(measure: dict[str, Any]) -> Any:
+    """The new-code value of one Sonar measure: its period (new code) first, else its plain value."""
+    return (measure.get("period") or {}).get("value") or ((measure.get("periods") or [{}])[0].get("value")) or measure.get("value")
+
+
+def sonar_security(pr: int, repo: str = "") -> str:
+    """One line for `sm why PR`: the new-code security rating of the PR's last Sonar analysis, so a C or D is seen
+    before the next push (three of nine red CI runs on 20-21 Dec were Sonar new-code security C/D). One read."""
+    rt = runtime()
+    fetch = getattr(rt.providers, "extra", {}).get("http_fetch") or urllib_fetch
+    project = sonar_project_of(rt.settings, repo)
+    data, why = Sonar(project, fetch=fetch, clock=rt.providers.clock).get(
+        "measures/component", {"component": project, "pullRequest": pr, "metricKeys": "new_security_rating"})
+    if why:
+        return f"SONAR    new-code security unknown: {why}"
+    found = [m for m in (data.get("component") or {}).get("measures") or [] if m.get("metric") == "new_security_rating"]
+    grade = letter(new_code_value(found[0])) if found else "?"
+    if grade == "A":
+        return f"SONAR    new-code security A at the last analysis of PR {pr}"
+    if grade == "?":
+        return f"SONAR    new-code security not reported for PR {pr} (no analysis yet?): sm head sonar {pr}"
+    return (f"SONAR    new-code security {grade} at the last analysis of PR {pr}: the Sonar ratings check needs A. Fix the finding before "
+            f"the next push (sm head sonar {pr} names it), or close a reviewed false positive once: sm review sonar --pull-request {pr} --issue KEY")
+
+
 def letter(raw: Any) -> str:
     return LETTERS.get(str(raw).split(".")[0], "?") if raw not in (None, "") else "?"
 
@@ -199,8 +224,7 @@ def sonar_head(pr: int, repo: str = "") -> SonarHead:
     else:
         for m in (data.get("component") or {}).get("measures") or []:
             if m.get("metric") in RATINGS:
-                raw = (m.get("period") or {}).get("value") or ((m.get("periods") or [{}])[0].get("value")) or m.get("value")
-                report.ratings[RATINGS[m["metric"]]] = letter(raw)
+                report.ratings[RATINGS[m["metric"]]] = letter(new_code_value(m))
         missing = [name for name in RATINGS.values() if name not in report.ratings]
         report.unknown += [f"ratings not reported: {', '.join(missing)}"] if missing else []
     data, why = sonar.get("issues/search", {"componentKeys": project, "pullRequest": pr, "resolved": "false", "types": "BUG,VULNERABILITY", "ps": 20})
