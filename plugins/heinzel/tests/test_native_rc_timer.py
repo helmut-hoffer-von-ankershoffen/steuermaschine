@@ -122,10 +122,50 @@ def test_the_setting_defaults_to_shadow_and_rejects_unknown_values():
         t.RcTimerSettings(rc_timer="auto")
 
 
-def test_slots_cover_seven_to_twenty_three_berlin():
-    assert t.slot_of(NOW) == "2026-12-20 15:15"
-    assert t.slot_of(at(7)) == "2026-12-20 07:00" and t.slot_of(at(6, 59, 59)) is None
-    assert t.slot_of(at(22, 59, 59)) == "2026-12-20 22:45" and t.slot_of(at(23)) is None
+def test_slots_run_round_the_clock_by_default_and_over_midnight():
+    assert t.RcTimerSettings().rc_timer_hours == "0-24"
+    assert t.slot_of(at(2, 15)) == "2026-12-20 02:15" and t.slot_of(at(23, 59, 59)) == "2026-12-20 23:45"
+    assert t.slot_of(at(23, 59, 59) + 1) == "2026-12-21 00:00"
+
+
+def test_slots_with_seven_to_twenty_three():
+    assert t.slot_of(NOW, "7-23") == "2026-12-20 15:15" and t.slot_of(at(2, 15), "7-23") is None
+    assert t.slot_of(at(7), "7-23") == "2026-12-20 07:00" and t.slot_of(at(6, 59, 59), "7-23") is None
+    assert t.slot_of(at(22, 59, 59), "7-23") == "2026-12-20 22:45" and t.slot_of(at(23), "7-23") is None
+
+
+def test_a_window_may_run_over_midnight():
+    slots = [t.slot_of(at(hour), "22-6") for hour in (21, 22, 0, 5, 6)]
+    assert [bool(s) for s in slots] == [False, True, True, True, False]
+
+
+@pytest.mark.parametrize(("day", "hours", "count"), [
+    ((2027, 3, 28), "0-24", 92), ((2027, 10, 31), "0-24", 100), ((2027, 3, 28), "7-23", 64), ((2027, 10, 31), "7-23", 64),
+    ((2027, 3, 28), "0-6", 20), ((2027, 10, 31), "0-6", 28)])
+def test_daylight_saving_days_have_every_slot_once(day, hours, count):
+    start = datetime(*day, tzinfo=t.TZ).timestamp()
+    end = datetime(day[0], day[1], day[2] + 1, tzinfo=t.TZ).timestamp() if day[1] == 3 else datetime(2027, 11, 1, tzinfo=t.TZ).timestamp()
+    slots = [s for s in (t.slot_of(now, hours) for now in range(int(start), int(end), t.SLOT_SECONDS)) if s]
+    assert len(slots) == len(set(slots)) == count
+
+
+@pytest.mark.parametrize("value", ["", "7", "7-25", "24-6", "7-7", "7:00-23:00", "-1-5", "a-b"])
+def test_invalid_hours_are_refused_with_a_clear_message(value):
+    with pytest.raises(ValueError, match='rc_timer_hours must be "OPEN-CLOSE"'):
+        t.RcTimerSettings(rc_timer_hours=value)
+
+
+def test_a_slot_at_night_decides_by_default_and_is_skipped_with_seven_to_twenty_three(rt, gh, tmp_path, monkeypatch):
+    monkeypatch.setattr(t.statedir, "path", lambda name: tmp_path / name)
+    facts_for(gh, [run(3, A), lane(4, A)])
+    logs = []
+    monkeypatch.setenv("SM_HEINZEL__RC_TIMER_HOURS", "7-23")
+    day = make(tmp_path, monkeypatch, gh)
+    assert t.slot(day, at(2, 15), {}, "ci.yml", logs.append, logs.append) is None and logs == []
+    assert t.evaluate(day, at(2, 15), {}, "ci.yml", 1.0).render()[1] == "slots: 7-23 Europe/Berlin (rc_timer_hours), closed now"
+    decision = t.slot(rt, at(2, 15), {}, "ci.yml", logs.append, logs.append)
+    assert decision.action == "would-cut" and decision.slot == "2026-12-20 02:15" and decision.hours == "0-24"
+    assert decision.render()[1] == "slots: 0-24 Europe/Berlin (rc_timer_hours), open now"
 
 
 def test_a_slot_logs_once_writes_the_row_and_notes_a_change(rt, gh, tmp_path, monkeypatch):
@@ -140,7 +180,6 @@ def test_a_slot_logs_once_writes_the_row_and_notes_a_change(rt, gh, tmp_path, mo
     again = t.slot(rt, NOW + 900, {}, "ci.yml", logs.append, notes.append)
     assert again and len(logs) == 2 and len(notes) == 1  # same line: logged, not noted again
     assert row["since"] == int(NOW) and json.loads((tmp_path / t.STATE_FILE).read_text())["since"] == int(NOW)  # rc-due reads it
-    assert t.slot(rt, at(6, 59), {}, "ci.yml", logs.append, notes.append) is None  # before 07:00
     assert gh.writes() == []
 
 
@@ -227,12 +266,14 @@ def test_a_lock_without_a_pid_is_a_drive_being_started_then_the_wrapper_pid_coun
     assert t.lock_state(NOW + 3600)[2] == "unknown (it never recorded its pid)"
 
 
-def test_a_drive_that_ends_with_exit_0_is_settled_and_clears_alerts_and_backoff(drive, gh, tmp_path):
+def test_a_drive_that_ends_with_exit_0_is_settled_and_clears_alerts_and_backoff(drive, gh, tmp_path, monkeypatch):
     facts_for(gh, [run(3, A), lane(4, A)])
     drive.alarms[t.FAILED_ALARM] = ("ALERT", "old")
     drive.alarms[t.STUCK_ALARM] = ("ALERT", "old")
     drive.tick(NOW)
     drive.end(0)
+    monkeypatch.setenv("SM_HEINZEL__RC_TIMER_HOURS", "7-23")
+    drive.rt = make(tmp_path, monkeypatch, gh)
     assert t.slot(drive.rt, at(23, 30), {}, "ci.yml", drive.logs.append, drive.notes.append) is None  # settled outside the slots too
     for name in (t.DRIVE_LOCK, t.DRIVE_EXIT, t.DRIVE_PID):
         assert not (tmp_path / name).exists()
@@ -378,7 +419,9 @@ def test_live_starts_nothing_under_a_freeze_a_running_drive_or_a_failed_rc(drive
     assert drive.tick(NOW).action == "skipped" and drive.spawned == []
 
 
-def test_live_starts_nothing_outside_the_working_hours(drive, gh):
+def test_live_starts_nothing_outside_the_hours(drive, gh, tmp_path, monkeypatch):
+    monkeypatch.setenv("SM_HEINZEL__RC_TIMER_HOURS", "7-23")
+    drive.rt = make(tmp_path, monkeypatch, gh)
     facts_for(gh, [run(3, A), lane(4, A)])
     assert drive.tick(at(6, 50)) is None and drive.tick(at(23, 0)) is None and drive.spawned == []
 
