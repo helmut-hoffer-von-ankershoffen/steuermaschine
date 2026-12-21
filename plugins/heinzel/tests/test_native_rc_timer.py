@@ -139,6 +139,7 @@ def test_a_slot_logs_once_writes_the_row_and_notes_a_change(rt, gh, tmp_path, mo
     assert t.slot(rt, NOW + 60, {}, "ci.yml", logs.append, notes.append) is None and len(logs) == 1  # same slot
     again = t.slot(rt, NOW + 900, {}, "ci.yml", logs.append, notes.append)
     assert again and len(logs) == 2 and len(notes) == 1  # same line: logged, not noted again
+    assert row["since"] == int(NOW) and json.loads((tmp_path / t.STATE_FILE).read_text())["since"] == int(NOW)  # rc-due reads it
     assert t.slot(rt, at(6, 59), {}, "ci.yml", logs.append, notes.append) is None  # before 07:00
     assert gh.writes() == []
 
