@@ -896,14 +896,26 @@ def day21(monkeypatch):
 def untagged(day21, rel, monkeypatch):
     w = rel.world
     w.tag, w.tag_runs = ("", "", ""), [dict(DAY21_RUN)]
-    w.message = f"{TAG}\n\nRelease {TAG}\n"  # Core's plain create: no "Replaces tag object"
+    w.message = f"{TAG}\n"  # Core's plain create (release_retag.py message()): the tag name only
+    w.annotation = {}  # fields that override Core's annotated tag object after read_tag peeled it once; None: unreadable
+    w.tag_reads = 0
     w.original = {"state": "MERGED", "headRefOid": ORIGINAL_HEAD, "mergeCommit": {"oid": OLD}}
+    w.publisher["run_attempt"] = 1
+    w.tag_job = {"name": "Tag the release", "status": "completed", "conclusion": "success"}  # None: the jobs are unreadable
     plain = w.ghj
 
     def ghj(*a, default=None):
+        path = a[1] if len(a) > 1 else ""
         if a[:3] == ("pr", "view", str(ORIGINAL_PR)):
             w.calls.append(("ghj", *a))
             return dict(w.original)
+        if a[0] == "api" and path.endswith(f"runs/{PUBLISHER}/attempts/1/jobs?per_page=100"):
+            return None if w.tag_job is None else {"jobs": [{"name": "publish / Build", "status": "queued"}, dict(w.tag_job)]}
+        if a[0] == "api" and "/git/tags/" in path:
+            w.tag_reads += 1
+            if w.tag_reads == 1:  # read_tag's peel; the annotation check reads it again
+                return plain(*a, default=default) | {"tag": TAG}
+            return None if w.annotation is None else plain(*a, default=default) | {"tag": TAG} | w.annotation
         return plain(*a, default=default)
 
     monkeypatch.setattr(rel.hzlib, "ghj", ghj)
@@ -997,7 +1009,7 @@ def test_core_not_tagging_the_new_merge_stops_with_the_tag_absent(untagged, caps
 
 @pytest.mark.parametrize("change, said", [
     (lambda w: setattr(w, "message", f"{TAG}\n\nReplaces tag object {OTHER} (commit {OLD}) after failed release run 1"),
-     "replaced a tag object although it was recorded absent"),
+     "is unreadable or not Core's plain create"),
     (lambda w: w.publisher.update(event="workflow_dispatch"), "is not the push run of protected main"),
     (lambda w: w.publisher.update(head_branch="release/v0.9.99rc19"), "is not the push run of protected main"),
     (lambda w: setattr(w, "replace_on_merge", (NEW_OBJ, "tag", OTHER)), "neither the recorded original nor the merge"),
@@ -1015,3 +1027,81 @@ def test_a_failed_candidate_of_the_untagged_release_says_it_stays_untagged(untag
     assert replace(untagged) == 1
     comment = next(c for c in w.calls if c[:3] == ("gh", "pr", "comment"))
     assert "v0.9.99rc19 is still untagged" in comment[-1] and "tag object" not in comment[-1]
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: setattr(w, "annotation", None),  # unreadable
+    lambda w: setattr(w, "annotation", {"message": None}),
+    lambda w: setattr(w, "message", f"{TAG}\n\nReplaces tag object {OTHER} (commit {OLD}) after failed release run 1"),
+    lambda w: setattr(w, "message", f"{TAG}\n\nsomething else\n"),
+    lambda w: setattr(w, "annotation", {"tag": "v0.9.99rc18"}),
+    lambda w: setattr(w, "annotation", {"object": {"type": "commit", "sha": OTHER}}),
+    lambda w: setattr(w, "annotation", {"object": {"type": "tree", "sha": MERGE}}),
+], ids=["unreadable", "no-message", "replaces", "other-message", "other-name", "other-commit", "not-a-commit"])
+def test_the_created_tag_needs_a_readable_annotation_of_cores_plain_create(untagged, capsys, change):
+    change(untagged.world)
+    assert replace(untagged) == 1
+    assert "is unreadable or not Core's plain create on the merge 444444444444" in capsys.readouterr().err
+    assert record(untagged).get("replaced") is None
+
+
+def test_the_tag_job_of_the_publisher_run_must_have_passed(untagged, capsys):
+    w = untagged.world
+    w.tag_job |= {"conclusion": "failure"}
+    assert replace(untagged) == 1
+    assert "v0.9.99rc19 exists but the Tag job of the publisher run 5151 ended failure" in capsys.readouterr().err
+    assert record(untagged).get("replaced") is None
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: setattr(w, "tag_job", None),  # unreadable jobs: never proof
+    lambda w: w.tag_job.update(status="in_progress", conclusion=None),
+    lambda w: w.tag_job.update(name="Tag"),  # no job of that name
+], ids=["unreadable", "running", "absent"])
+def test_a_tag_without_a_passed_tag_job_is_waited_for_never_accepted(untagged, capsys, change):
+    change(untagged.world)
+    assert replace(untagged, "--timeout", "0") == 1
+    assert "new tag v0.9.99rc19" in capsys.readouterr().err and record(untagged).get("replaced") is None
+
+
+def test_a_publisher_run_that_is_not_its_first_attempt_stops(untagged, capsys):
+    untagged.world.publisher["run_attempt"] = 2
+    assert replace(untagged) == 1
+    assert "is attempt 2, not its first attempt" in capsys.readouterr().err and record(untagged).get("replaced") is None
+
+
+def test_a_tag_that_appeared_before_the_pr_opened_pushes_nothing(untagged, capsys, monkeypatch):
+    w, calls = untagged.world, []
+
+    def verify(version, merge, failed):
+        calls.append(merge)
+        if len(calls) > 1:  # recorded absent; the push guard of the PR sees it
+            raise Refuse("the Core tag exists; the merged release is no longer untagged")
+
+    monkeypatch.setattr(rt.recovery_preflight, "verify_untagged", verify)
+    assert replace(untagged) == 1
+    assert "no longer untagged" in capsys.readouterr().err
+    assert w.open == [] and w.published == [] and w.trains == [] and record(untagged)["original"]["untagged"] is True
+
+
+def test_after_a_failed_candidate_the_same_command_cuts_a_fresh_one_from_the_record(untagged, capsys):
+    w = untagged.world
+    w.attempt = {"status": "completed", "conclusion": "failure"}
+    assert replace(untagged) == 1
+    recorded = record(untagged)["original"]
+    capsys.readouterr()
+    w.attempt = {"status": "completed", "conclusion": "success"}
+    w.pr = {"state": "OPEN", "headRefOid": HEAD, "mergeCommit": None}
+    w.main, w.evidence, w.merge_parents = OTHER, w.evidence | {"base": OTHER}, [OTHER]  # the fix landed on main
+    assert replace(untagged) == 0
+    assert record(untagged)["original"] == recorded and record(untagged)["replaced"]["tag_object"] == NEW_OBJ
+    assert w.published[-1] == ("v0.9.99rc19", HEAD, OTHER) and len(w.published) == 2
+
+
+def test_a_failed_candidate_names_the_freeze_of_the_stopped_drive_that_still_holds(untagged, capsys):
+    freeze(untagged).parent.mkdir(parents=True, exist_ok=True)
+    freeze(untagged).touch()  # set by the stopped release drive, not by this command
+    untagged.world.attempt = {"status": "completed", "conclusion": "failure"}
+    assert replace(untagged) == 1
+    assert "The merge freeze of the stopped release drive still holds main" in capsys.readouterr().err
+    assert freeze(untagged).exists(), "a freeze this command did not set is never lifted by it"

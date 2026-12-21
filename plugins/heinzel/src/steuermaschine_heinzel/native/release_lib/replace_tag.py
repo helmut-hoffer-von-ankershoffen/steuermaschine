@@ -368,7 +368,8 @@ def prepare(r: Any, version: str) -> dict[str, Any]:
         raise r.Stop(f"replace-tag refused: main {base[:12]} is not protected main ({tip[:12]}) or does not follow the tagged {original['commit'][:12]}")
     if base in {failed.get("base") for failed in record.get("failed_candidates", [])}:
         lift_own_freeze(r)  # the fix has to merge first
-        raise r.Stop(f"replace-tag: main is still {base[:12]}, where a replacement candidate failed; fix forward on main first")
+        raise r.Stop(f"replace-tag: main is still {base[:12]}, where a replacement candidate failed; fix forward on main first."
+                     + held_freeze(r))
     save(r, preparing=base)
     git(r, work, "switch", "-q", "-c", branch)
     write_notes(r, work, version)
@@ -535,7 +536,7 @@ def reroll(r: Any, version: str, run: dict[str, Any]) -> None:
     lift_own_freeze(r)
     raise r.Stop(f"replacement candidate run {run['id']} ended {run['conclusion']} on its first attempt; PR #{number} closed, its "
                  f"branch deleted, the old tag untouched and nothing published. Fix forward on main, then run the same command "
-                 "again: it cuts a fresh candidate from the new main")
+                 "again: it cuts a fresh candidate from the new main." + held_freeze(r))
 
 
 # ----------------------------------------------------------------------------- 3 merge
@@ -639,6 +640,25 @@ def retag_record(r: Any, run_id: int) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def tag_job_passed(r: Any, run: dict[str, Any], tag: str) -> bool:
+    """Attempt 1 of the publisher run has its one `Tag the release` job passed; False while it has not ended or the
+    jobs are unreadable (the wait times out: no answer is never proof); a Tag job that ended otherwise stops."""
+    listed = r.hzlib.ghj("api", f"repos/{r.CORE}/actions/runs/{run['id']}/attempts/1/jobs?per_page=100", default=None)
+    jobs = [job for job in (listed or {}).get("jobs", []) if job.get("name") == "Tag the release"] if isinstance(listed, dict) else []
+    if len(jobs) != 1 or jobs[0].get("status") != "completed":
+        return False
+    if jobs[0].get("conclusion") != "success":
+        raise r.Stop(f"replace-tag: {tag} exists but the Tag job of the publisher run {run['id']} ended {jobs[0].get('conclusion')}; "
+                     "review that run")
+    return True
+
+
+def held_freeze(r: Any) -> str:
+    """The stop text's note on a merge freeze this command did not set (the stopped release drive's): it still holds."""
+    return (" The merge freeze of the stopped release drive still holds main (this command did not set it): a fix can merge "
+            "only once it is lifted.") if r.paths()[0].exists() else ""
+
+
 def verify_replaced(r: Any, version: str, timeout: float) -> None:
     record, tag = current(r), f"v{version}"
     original, merge_sha = record["original"], record["merge"]
@@ -657,9 +677,9 @@ def verify_replaced(r: Any, version: str, timeout: float) -> None:
         if commit != merge_sha or kind != "tag":
             raise r.Stop(f"replace-tag: {tag} now points at {commit[:12] or 'nothing'}, neither the recorded original nor the merge "
                          f"{merge_sha[:12]}; nothing more is done")
-        if untagged:  # Core's plain create: there was no object to replace, so there is no release-retag record
+        if untagged:  # Core's plain create: no release-retag record; the run's own Tag job is the proof
             seen.update(obj=obj, run=run, retag=None)
-            return bool(run)
+            return run is not None and tag_job_passed(r, run, tag)
         seen.update(obj=obj, run=run, retag=retag_record(r, int(run["id"])) if run else None)
         return bool(run) and seen["retag"] is not None
 
@@ -668,9 +688,13 @@ def verify_replaced(r: Any, version: str, timeout: float) -> None:
     annotated = r.hzlib.ghj("api", f"repos/{r.CORE}/git/tags/{seen['obj']}", default=None)
     message = str(annotated.get("message") or "") if isinstance(annotated, dict) else ""
     if untagged:
-        if "Replaces tag object" in message:
-            raise r.Stop(f"replace-tag: {tag} on the merge {merge_sha[:12]} replaced a tag object although it was recorded absent; "
-                         f"review run {run['id']}")
+        target = (annotated.get("object") or {}) if isinstance(annotated, dict) else {}
+        if not isinstance(annotated, dict) or (annotated.get("tag"), target.get("type"), target.get("sha"), message.strip()) != (
+                tag, "commit", merge_sha, tag):
+            raise r.Stop(f"replace-tag: the annotation of {tag} ({seen['obj'][:12]}) is unreadable or not Core's plain create on the merge "
+                         f"{merge_sha[:12]}; review run {run['id']}")
+        if run.get("run_attempt") != 1:
+            raise r.Stop(f"replace-tag: the publisher run {run.get('id')} is attempt {run.get('run_attempt')}, not its first attempt")
     else:
         expected = {"tag": tag, "replaced_object": original["tag_object"], "replaced_commit": original["commit"],
                     "failed_run": original["failed_run"], "commit": merge_sha}

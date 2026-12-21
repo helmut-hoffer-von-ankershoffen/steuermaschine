@@ -38,6 +38,7 @@ def test_the_advice_names_replace_tag_and_never_a_dispatch_for_the_past_merge():
     for why in (ended, silent):
         assert "sm release resume 0.9.99rc19 --replace-tag --reason REASON" in why and "dispatch" not in why
     assert "VERSION --replace-tag" in td.judge(MERGE, MERGED, tag_runs(), MERGED + 5)
+    assert "If no run ever appears for the merge, sm has no route" in silent and "no route" not in ended
 
 
 @pytest.mark.parametrize(("case", "runs", "after", "stops"), [
