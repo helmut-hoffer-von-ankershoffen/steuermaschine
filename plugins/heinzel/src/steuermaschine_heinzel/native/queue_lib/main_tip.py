@@ -363,6 +363,10 @@ def judged(q: Any) -> str:
     if tip.state == UNKNOWN:
         return "unknown"
     data = q.load()
+    if tip.state == GREEN and tip.run is None and (data.get("main_failure") or data.get("red_batch")):
+        # a failure recorded while the candidate was read: a candidate never clears one, and its proof does not count here
+        LAST[:] = [TipVerdict(NONE, "a failure was recorded while its candidate was read", tip.tip, None, tip.pending)]
+        return "red"
     if tip.state == GREEN:
         if data.get("main_failure") or data.get("red_batch"):
             q.update(main_failure={}, red_batch={})  # the tip's own full pass: an older failure no longer holds

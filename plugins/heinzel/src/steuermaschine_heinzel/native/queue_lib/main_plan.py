@@ -4,7 +4,8 @@ A Core PR merges only when all of these hold for the exact PINNED head:
 1. the status checks main's ruleset requires (read from GitHub, `rules/branches/main`) are green on it; an unreadable or empty ruleset refuses;
 2. main's tip is an ancestor of the head: the tree CI tested is the tree the squash produces, so a head BEHIND main is
    updated and tested again, never merged. One exception (`_bumped`): main gained only pure rc bumps since the PR's merge
-   base (bump_gain, the classifier of focused release candidates), and the PR touches no release file and merges cleanly;
+   base (bump_gain, the classifier of focused release candidates), and the PR touches no release file and merges cleanly.
+   A PR test that hardcodes the old version still turns main red then; no release carries it, the next cut needs main's own runs;
 3. when the head changes a protected path against main (`native/protected.py`: `.github/`, the release, publish, PyPI and
    acceptance scripts, the gate scripts, Makefile, uv.lock, the coverage and pytest config, quarantine.toml, conftest.py,
    Core's own execution inputs), a protected-review verdict exists, recorded by a different agent

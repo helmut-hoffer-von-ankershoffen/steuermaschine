@@ -5,7 +5,7 @@ from the tested one in version strings and the changelog alone, so the checks st
 classifier that admits a focused release candidate (release_candidate: release_files_only and bump_only): every commit
 between the merge base and main is a `chore(release): vXrcN (#N)` with one parent that modifies the release files, version
 and lock among them, by the version bump alone. A final (it moves copier.yml), a CHANGELOG-only recut and anything
-unreadable are no bump. Verdicts are kept per commit; an unreadable one is read again.
+unreadable are no bump. Verdicts are kept per commit and per range; an unreadable one is read again.
 """
 
 from __future__ import annotations
@@ -21,11 +21,13 @@ from .release_candidate import CandidateError, require
 CLASSIFIED = frozenset({*rc.BUMP_LINES, rc.ACCEPTANCE, "CHANGELOG.md"})
 """The files bump_only has a rule for: the scope while Core's policy names none; a policy's focused_scope narrows it."""
 _CHAINS: dict[tuple[str, str], tuple[tuple[str, str, str], ...]] = {}  # (base, main) -> (parent, sha, version) oldest first
+_OTHER: dict[tuple[str, str], str] = {}  # (base, main) -> why main gained something else: definite, never an unreadable read
 _VERDICTS: dict[tuple[str, frozenset[str]], str] = {}  # (commit, scope) -> '' for a pure bump, else why not
 
 
 def forget() -> None:
     _CHAINS.clear()
+    _OTHER.clear()
     _VERDICTS.clear()
 
 
@@ -33,6 +35,8 @@ def _chain(get: Callable[[str], Any], base: str, main: str, count: object) -> tu
     """The COUNT commits from BASE to MAIN when each is an rc release squash by its subject, in one unbroken line."""
     if (base, main) in _CHAINS:
         return _CHAINS[base, main]
+    if (base, main) in _OTHER:
+        raise CandidateError(_OTHER[base, main])
     data = get(f"compare/{base}...{main}")
     require(isinstance(data, dict) and data.get("status") == "ahead" and data.get("behind_by") == 0, "what main gained is unreadable")
     commits = data.get("commits")
@@ -43,8 +47,10 @@ def _chain(get: Callable[[str], Any], base: str, main: str, count: object) -> tu
         sha, parents = commit.get("sha"), [p.get("sha") for p in commit.get("parents") or []]
         require(rc.valid_sha(sha) and parents == [parent], "main's new commits are not one line from the merge base")
         named = release_subject(commit)
-        require(named is not None and rc.RC_VERSION.fullmatch(named[0]), f"main gained {sha[:8]}, which is no rc release bump")
-        found.append((parent, sha, named[0]))  # type: ignore[index]
+        if named is None or not rc.RC_VERSION.fullmatch(named[0]):
+            _OTHER[base, main] = f"main gained {sha[:8]}, which is no rc release bump"
+            raise CandidateError(_OTHER[base, main])
+        found.append((parent, sha, named[0]))
         parent = sha
     require(parent == main, "main's new commits do not end at its tip")
     _CHAINS[base, main] = tuple(found)

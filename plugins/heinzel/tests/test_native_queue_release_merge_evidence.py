@@ -122,6 +122,48 @@ def test_missing_or_other_evidence_leaves_main_unproven_and_names_why(monkeypatc
     assert why in main_tip.LAST[-1].reason and main_tip.LAST[-1].pending["databaseId"] == NIGHT["push"]["id"]
 
 
+@pytest.mark.parametrize("field", ["main_failure", "red_batch"])
+def test_a_failure_recorded_while_the_candidate_is_read_stays_and_holds(monkeypatch, real_main_tip, field):
+    """Review of 51fb1d38, 1: the pin written during the reads was erased and main read green."""
+    world, recorded = Night(monkeypatch), {**tips.OLD_PIN}
+    policy = world.policy
+
+    def pinned_meanwhile(commit):
+        world.data[field] = recorded
+        return policy
+
+    monkeypatch.setattr(core_facts, "at", pinned_meanwhile)
+    assert main_tip.judged(world.q()) == "red"
+    assert world.data[field] == recorded and main_tip.unproven() and not world.logged
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_policy_that_skips_three_of_the_four_macos_jobs_is_not_enough(monkeypatch, real_main_tip, named):
+    """Review of 51fb1d38, 2: one macOS job was enough. NAMED: the policy itself lists the macOS jobs of a full base."""
+    world = Night(monkeypatch)
+    for name in candidate_main.MACOS_JOBS - {"macOS tests"}:
+        job_of(world, name).update(conclusion="skipped")
+        world.policy.jobs["pull_request"][name] = "skipped"
+    if named:
+        object.__setattr__(world.policy, "focused_base", {"push": frozenset(), "macos": candidate_main.MACOS_JOBS})
+    assert main_tip.judged(world.q()) == "red"
+    assert "macOS apps and CLI end-to-end, macOS supervised" in main_tip.LAST[-1].reason
+
+
+def test_a_definite_refusal_is_read_once_and_an_unreadable_one_again(monkeypatch, real_main_tip):
+    """Review of 51fb1d38, 3: a refused candidate cost 7 calls on every tick."""
+    world = Night(monkeypatch)
+    q = world.q()
+    listing = world.table.pop(JOBS)
+    assert main_tip.judged(q) == "red"  # unreadable: never kept
+    world.table[JOBS] = listing
+    world.table[f"actions/runs/{RUN}"].update(conclusion="failure")
+    assert main_tip.judged(q) == "red" and "has not passed" in main_tip.LAST[-1].reason
+    world.calls.clear()
+    assert main_tip.judged(q) == "red" and "has not passed" in main_tip.LAST[-1].reason
+    assert len(world.calls) == 2  # the ref and the run list
+
+
 def test_a_full_candidate_without_macos_jobs_proves_nothing(monkeypatch, real_main_tip):
     """A policy whose full inventory names no macOS job (Core before it moved them into the candidate)."""
     world = Night(monkeypatch)
@@ -263,6 +305,19 @@ def test_unreadable_compares_and_conflicts_stay_diverged(gap, field, value):  # 
     world = Moved()
     setattr(world, field, value)
     assert branch_update.diverged(gap(world))
+
+
+def test_a_gain_that_is_no_bump_is_read_once_and_an_unreadable_one_again(gap):  # noqa: F811
+    """Review of 51fb1d38, 3: a refused range cost one more compare per PR on every tick."""
+    world = Moved(commits=[commit(MAIN, FORK, "fix: x (#9)")])
+    gained, world.gained = world.gained, None
+    assert "unreadable" in gap(world)
+    world.gained = gained
+    assert "no rc release bump" in gap(world)
+    world.calls.clear()
+    reason = gap(world)
+    assert branch_update.diverged(reason) and "no rc release bump" in reason
+    assert not [c for c in world.calls if f"compare/{FORK}" in c]
 
 
 def test_a_mergeability_github_still_computes_waits_a_tick(gap):  # noqa: F811
