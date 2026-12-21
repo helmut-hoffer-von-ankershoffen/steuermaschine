@@ -4276,7 +4276,7 @@ def refuse_moved_tag(key: str, dist: str, main_sha: str) -> None:
 PLUGIN_RESUME_POLLS = 20  # polls (3 s apart) to see a requested rerun leave `completed`
 
 
-def resume_original_run(key: str, dist: str, version: str, run: dict | None) -> bool:
+def resume_original_run(key: str, dist: str, version: str, run: dict[str, Any] | None) -> bool:
     """A release run that failed after its tag exists (PyPI outage, 403) is resumed, never rebuilt: --redispatch would build
     main's head, which publish() refuses once main is past the tag. The failed jobs of the ORIGINAL run are rerun; its publish
     job reuses that run's attested artifact of the tagged commit. False: no tag, or the tag is main's head (a plain dispatch
@@ -4289,12 +4289,13 @@ def resume_original_run(key: str, dist: str, version: str, run: dict | None) -> 
         raise Stop("cannot resolve main of release.yml to an exact commit before dispatching it")
     if tagged == main.strip():
         return False
-    run_id = (run or {}).get("databaseId")
-    if type(run_id) is not int or run_id <= 0 or (run or {}).get("headSha") != tagged:
+    run = run or {}
+    run_id = run.get("databaseId")
+    if type(run_id) is not int or run_id <= 0 or run.get("headSha") != tagged:
         raise Stop(f"{tag} exists at {tagged[:9]} but main is at {main.strip()[:9]} and no recorded release run built {tagged[:9]}: a new "
                    f"dispatch would build main and publish() would refuse; nothing was dispatched. Rerun the failed jobs of the run that "
                    f"built the tag: gh run list -R {PLUGINS} --workflow release.yml, then gh run rerun RUN --failed -R {PLUGINS}")
-    attempt = run.get("attempt") if type(run.get("attempt")) is int else 1
+    attempt: int = run["attempt"] if type(run.get("attempt")) is int else 1
     code, out = hzlib.gh("run", "rerun", str(run_id), "--failed", "-R", PLUGINS)
     if code != 0:
         raise Stop(f"{tag} exists at {tagged[:9]} (main is at {main.strip()[:9]}): rerunning the failed jobs of run {run_id} was refused "
@@ -4303,7 +4304,7 @@ def resume_original_run(key: str, dist: str, version: str, run: dict | None) -> 
     remember(**{f"{key}_resumed": {"run": run_id, "attempt": attempt, "tag": tag, "at": now_iso()}})
     for _ in range(PLUGIN_RESUME_POLLS):  # the next poll must not read the old completed state as the verdict
         now = hzlib.ghj("api", f"repos/{PLUGINS}/actions/runs/{run_id}", default=None)
-        if isinstance(now, dict) and (now.get("status") != "completed" or (now.get("run_attempt") or 1) > attempt):
+        if isinstance(now, dict) and (now.get("status") != "completed" or int(now.get("run_attempt") or 1) > attempt):
             break
         hzlib.sleep(3)
     hzlib.say(f"{tag} exists at {tagged[:9]} (main is at {main.strip()[:9]}): resumed the original run {run_id} (failed jobs rerun, "
