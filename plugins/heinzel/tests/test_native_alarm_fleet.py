@@ -8,11 +8,11 @@ HOSTS = """
 [[host]]
 name = "mini"
 ssh = "mini"
-hostname = "Helmuts-Mac-Mini"
+hostname = "host-a"
 [[host]]
 name = "pro"
 ssh = "pro"
-hostname = "Helmuts-Mac-Mini-Pro"
+hostname = "host-b"
 """
 
 
@@ -34,7 +34,7 @@ def hosts_file(tmp_path):
 
 
 def test_lan_only_is_an_alert_with_the_fallback(tmp_path):
-    found = fleet.alarms(Commands({"mini.local"}), hosts_file(tmp_path), here="Helmuts-Mac-Mini-Pro")
+    found = fleet.alarms(Commands({"mini.local"}), hosts_file(tmp_path), here="host-b")
     assert [a["cls"] for a in found] == ["ALERT"]
     assert found[0]["key"] == "fleet-reach:mini"
     assert "mini dropped off Tailscale" in found[0]["text"]
@@ -43,12 +43,12 @@ def test_lan_only_is_an_alert_with_the_fallback(tmp_path):
 
 def test_reachable_is_quiet_and_skips_this_mac(tmp_path):
     commands = Commands({"mini"})
-    assert fleet.alarms(commands, hosts_file(tmp_path), here="Helmuts-Mac-Mini-Pro.local") == [None]
+    assert fleet.alarms(commands, hosts_file(tmp_path), here="host-b.local") == [None]
     assert commands.seen == ["mini"]
 
 
 def test_neither_is_a_warn(tmp_path):
-    found = fleet.alarms(Commands(set()), hosts_file(tmp_path), here="Helmuts-Mac-Mini-Pro")
+    found = fleet.alarms(Commands(set()), hosts_file(tmp_path), here="host-b")
     assert found[0]["cls"] == "WARN" and "neither" in found[0]["text"]
 
 
