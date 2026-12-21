@@ -218,19 +218,18 @@ def _plain(value: Any) -> Any:
     "Where is the ship pipeline, and what is the ONE next command? The front door.",
     "Use at every tick, cold start and context reset, and whenever you are unsure what to type next.",
     "nothing (read-only: git and GitHub reads, the process list, state files; no lock, no write).",
-    "sm go            (machines: sm --format json go; prove the live Mini too: sm go --live)",
+    "sm next          (machines: sm --format json next; prove the production host too: sm next --live)",
     "the command on the NEXT line, after reading the TRAP line.",
     "Prints PHASE, NEXT, WAITING, THEN, TRAP, ALSO (the other things in flight), ASIDE (not on the ship path), STATE and\n"
     "UNKNOWN (probes that failed: the decision is made on what is left). Unacknowledged ALERTs come first.\n"
-    "A declared focus head (sm focus add WORKTREE --for X.Y.Z) is followed through its steps, including a packet built by\n"
-    "the predict -> bind route and a prepare or admission that is still running; no rehearsal and no cut is offered while\n"
-    "it is unmerged. Until the first `sm focus add` the focus file of the scripted era is read.\n"
+    "A change the owner declared the critical path is followed through its steps, including the merge queue's preparation\n"
+    "while it still runs; no rehearsal and no cut is offered while it is unmerged.\n"
     "--view start|next|prs|wait|tick prints one read-only view from the same probes: the cold-start route with the latest\n"
     "checkpoint and timers; the ranked next actions (owner's order; claims of the scripted era are shown, never written);\n"
     "the pull request table of sm status; the biggest wait and what unblocks it; the anomaly digest of a tick (it never\n"
     "defers or cancels CI)."))
 def go(all_: bool = typer.Option(False, "--all", help="List every item, not the first 8."),
-       live: bool = typer.Option(False, "--live", help="Also prove that the Mini runs the latest accepted release (the reads of sm mini verify)."),
+       live: bool = typer.Option(False, "--live", help="Also prove that the production host runs the latest accepted release (the reads of sm mini verify)."),
        view: str | None = typer.Option(None, "--view", metavar="|".join(views.VIEWS), help=(
            "Print one view instead: start (cold-start route, latest checkpoint, timers), next (ranked next actions), "
            "prs (the pull request table), wait (the biggest wait and what unblocks it), tick (the anomaly digest).")),

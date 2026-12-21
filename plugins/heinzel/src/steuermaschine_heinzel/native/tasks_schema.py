@@ -34,7 +34,7 @@ class SchemaShown(Model):
 
 
 @native("beads schema", writes=False, help=H(
-    "The bead vocabulary: kinds, label groups, metadata keys and values; --export writes the schema file for other readers.",
+    "The issue vocabulary: kinds, label groups, metadata keys and values; --export writes the schema file for other readers.",
     "Use before filing or correcting a bead, and to give the hz Issues plugin the same vocabulary.",
     "nothing; with --export PATH one file (bead-schema.toml) at PATH.",
     "sm work schema --export plugins/heinzel-issues/bead-schema.toml",
@@ -55,7 +55,7 @@ def beads_schema(export: str = typer.Option("", "--export", metavar="PATH", help
 
 
 @native("beads lint", writes=True, help=H(
-    "Check beads against the schema: one line per finding, `ID RULE message -> fix`; exit 1 on any error.",
+    "Check issues against the schema: one line per finding, `ID RULE message -> fix`; exit 1 on any error.",
     "Use at every tick (--summary), after filing or triaging a bead (ID), and as the CI gate (--since the cut-over).",
     "nothing; with --fix one bd update per bead for the repairs that need no judgment (renames, type from kind,\n"
     "status from phase, due labels to due_at, the confirmed tag).",

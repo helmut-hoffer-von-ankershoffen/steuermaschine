@@ -344,7 +344,7 @@ def root_help(surface: Surface, prog: str, project_line: str) -> str:
               f"  -h              works on every command: what it does, what it changes, an example. `{prog} X -h` runs nothing.",
               *surface.rules, "",
               "Exit codes: 0 done; 1 refused (the line says why and which command fixes it); 2 usage (a wrong or renamed",
-              "command: the line names the right one); 3 an alarm holds; 70 tool error; 75 try again later (the same command)."]
+              "command: the line names the right one); 3 an alert holds; 70 tool error; 75 try again later (the same command)."]
     if project_line:
         lines += ["", project_line]
     return "\b\n" + "\n".join(lines)

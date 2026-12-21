@@ -469,13 +469,13 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
 
 
 @native("status", writes=True, writes_if="write", replaces=("hz-status",), help=H(
-    "The hourly view: merge gate per repository, focused slot usage, every open pull request with its action and owner.",
+    "The hourly view: required checks and quality gate per repository, every open pull request with its action and owner.",
     "Use for the hourly owner update and the handoff, and when you need every open pull request on one screen.",
     "without --write nothing (GitHub reads only). With --write: caps the tracking document (older checkpoints and log lines move to"
     " the dated log file) and writes the hourly facts; with --write --live also commits and pushes the handoff.",
     "sm status            (markdown: sm status --md; all repositories: sm status --prs; the 2-hourly owner update: sm status --owner; every hour: sm status --write --live)",
     "sm why NUMBER for one pull request under Needs work.",
-    "The first lines are the merge gate: Sonar ratings, coverage, what main requires. `<<< NOT A`, `RED`, `BYPASS` or\n"
+    "The first lines are the required checks and quality gate: Sonar ratings, coverage, what main requires. `<<< NOT A`, `RED`, `BYPASS` or\n"
     "`NO RULESET` is what to act on. Then `Focused slots`: bytes used per registry variable and about how many heads\n"
     "still fit. Then the pull requests, grouped Ready, Needs work, Pending, Held and Draft. A failing `review` check and a\n"
     "diagnostic `Focused ...` run never put a pull request under Needs work; the checks merge-gate and coverage-floor\n"
@@ -487,12 +487,12 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "--prs: one table over gh of every repository (setting status_pr_repos): merge state, CI (the advisory review check and\n"
     "Focused runs never count), Sonar, unresolved review threads, age as a duration, author. Nothing is stored.\n"
     "--owner [--since 2h]: the owner update, rendered from reads only: releases since the time, pull requests per repository,\n"
-    "bead counts, main's CI, merges today against yesterday, and the open lines of the decisions file (status_decisions_file).\n"
+    "issue counts, main's CI, merges today against yesterday, and the open lines of the decisions file (status_decisions_file).\n"
     "--stats [--repo NAME]: pull request statistics over status_stats_repos (else status_pr_repos); the first line is `open PRs: N`.\n"
     "Per repository: open, drafts, bots, age (<1d, 1-2d, 2-7d, >7d), CI (green, red, pending, none), mergeable, behind,\n"
     "conflicting, queued; merged and closed unmerged in 24h and 7d. Then the median time open->merge over 7d and how many\n"
     "merges of 7d have a red head CI now; WHY counts the first reason of `sm why PR` per open PR; then one line per open PR.\n"
-    "It reads one GitHub search per page, the queue's state file without its lock and main's latest run. Also `sm pr stats`.\n"
+    "It reads one GitHub search per page, the queue's state file without its lock and main's latest run.\n"
     "--metrics [--format json]: is development accelerating? Historical metrics with a 7-day reference, trend and target.\n"
     "(1) Stable Core release PR open to GitHub publication, last 10 median with CI, merge wait and publication stages, <= 20 min.\n"
     "(1b) Core PR merge to the next stable release, 24 h median, <= 60 min. (2) PR open to merge, 24 h median, <= 15 min.\n"
@@ -503,18 +503,18 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "its stages to published (public pre-release, wheel attested, Mac app signed and notarized, PyPI, TestFlight) and\n"
     "its G1 clock, or `No release candidates published yet` with what is missing; bare `sm status` shows its headline.\n"
     "--activity: today (since local midnight) and this week (the last 7 days): pull requests merged and opened, open ones\n"
-    "ready, needs work, pending and held, with URL and reason; beads opened and closed, open by priority and kind, the oldest open\n"
-    "P0/P1; per repository (status_stats_repos, else status_pr_repos; bead repo labels via status_bead_repos); and 14 days\n"
-    "of merges and closed beads. Two GitHub searches, the open PRs and one tracker read at once; reused for\n"
+    "ready, needs work, pending and held, with URL and reason; issues opened and closed, open by priority and kind, the oldest open\n"
+    "P0/P1; per repository (status_stats_repos, else status_pr_repos; issue repo labels via status_bead_repos); and 14 days\n"
+    "of merges and closed issues. Two GitHub searches, the open PRs and one tracker read at once; reused for\n"
     "status_activity_cache_seconds (default 60).\n"
     "--runners [--host NAME]...: the Core repository's self-hosted runners (online or offline, busy or idle) and its variable\n"
     "SELF_HOSTED_MAC; the jobs running now on the shared label heinzel-mac; the macOS jobs of the last 24 h, self-hosted and\n"
     "hosted, with duration, wait and runner; the hosted macOS queue; over 7 days the waits for a runner and, for green jobs\n"
     "whose name ran on both sides, the median duration and wait, self-hosted against hosted. GitHub reads only; finished runs are kept in the state directory. Each --host NAME\n"
-    "(up to 4; `localhost` is this Mac) adds a VM host over one read-only SSH call: VMs, free disk, supervisor, ledger tail.\n"
+    "(up to 4; `localhost` is this host) adds a VM host over one read-only SSH call: VMs, free disk, supervisor, ledger tail.\n"
     "Without --host: every runner host of config/hosts.toml in the management checkout (queue_records_dir), in parallel.\n"
     "Each host gets its availability, computed here: offline, gated (memory, AC power, idle, drain), busy or idle, with\n"
-    "its slots, runners online and jobs of 24 h; softnet without setuid root is a warning.\n"
+    "its VM slots, runners online and jobs of 24 h; softnet without setuid root is a warning.\n"
     "`--format json` is a stable contract: docs/status-runners.md."))
 def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the handoff document."),
            check: bool = typer.Option(False, "--check", help="Exit 1 when a pull request has no owner."),
@@ -522,11 +522,11 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            write: bool = typer.Option(False, "--write", help="Cap the tracking document and write the hourly facts (local)."),
            live: bool = typer.Option(False, "--live", help="With --write: also commit and push the handoff."),
            prs: bool = typer.Option(False, "--prs", help="One table of the open pull requests of every repository: state, CI, Sonar, unresolved threads, age, author."),
-           owner_update: bool = typer.Option(False, "--owner", help="The 2-hourly owner update: releases, pull requests per repository, beads, main CI, merges, open decisions."),
+           owner_update: bool = typer.Option(False, "--owner", help="The 2-hourly owner update: releases, pull requests per repository, issues, main CI, merges, open decisions."),
            since: str = typer.Option("2h", "--since", metavar="TIME", help="With --owner: releases since 2h, 90m, 1d or an ISO time with its zone."),
            stats: bool = typer.Option(False, "--stats", help="Pull request statistics: open PRs by age, CI, merge state, queue and reason; merges and closes of 24h and 7d."),
            repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME)."),
-           show_activity: bool = typer.Option(False, "--activity", help="Pull requests and beads moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached."),
+           show_activity: bool = typer.Option(False, "--activity", help="Pull requests and issues moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached."),
            show_metrics: bool = typer.Option(False, "--metrics", help="Is development accelerating: goals G1-G3 and five lead-time and throughput metrics, each with value, 7-day figure and target."),
            runners_view: bool = typer.Option(False, "--runners", help="The self-hosted runners and their jobs: online, busy, running now, last 24 h, waits, 7-day speed against hosted."),
            jobs: bool = typer.Option(False, "--jobs", help="With --runners: the full job tables, VMs and ledgers (the default is one line per Mac)."),

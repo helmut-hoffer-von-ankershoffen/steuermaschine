@@ -663,7 +663,7 @@ def reconcile_update(w: probes.World, proof: MiniVerify) -> None:
 
 
 @native("mini verify", writes=False, replaces=("hz-verify-mini",), help=H(
-    "Prove the Mini runs a healthy, accepted Core release (LIVE-OK).",
+    "Prove the production host runs a healthy, accepted Core release (LIVE-OK).",
     "Use after a release is published and before telling the owner it is live.",
     "nothing (read-only; it reads the live service's status and two URLs, never restarts or signals it).",
     "sm mini verify --minimum 0.9.39", "sm work sweep   (after LIVE-OK)",
@@ -697,8 +697,8 @@ def reachable(w: probes.World, command: str) -> None:
 
 
 @native("mini update", writes=True, help=H(
-    "Bring the Mini to a healthy, accepted Core release and prove it (LIVE-OK).",
-    "Use after a release is accepted, when `sm mini verify` says NOT-LIVE; `sm release resume VERSION --live` runs it itself.",
+    "Bring the production host to a healthy, accepted Core release and prove it (LIVE-OK).",
+    "Use after a release is accepted, when `sm mini verify` says NOT-LIVE; `sm release drive VERSION --live` runs it itself.",
     "runs `hz system update --channel stable --yes` (from an ssh login without a GUI: as a one-shot launchd job in the GUI login session); "
     "restarts the web job to clear a stale mutation marker it owns, and web and daemon jobs if needed; records LIVE-OK and closes its matching release window after checking public acceptance.",
     "sm mini update --minimum 0.9.53", "sm work sweep   (after LIVE-OK)",

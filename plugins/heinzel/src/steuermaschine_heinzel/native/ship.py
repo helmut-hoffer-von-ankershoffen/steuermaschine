@@ -108,7 +108,7 @@ def head_guard(pr: list[str] = typer.Argument(..., metavar="PR", help="A PR numb
     "Guard the diff, then queue the PR for merge; with a reason from an independent review, queue as reviewed.",
     "Use when a PR is open and its head is final.",
     "adds the PR to the merge queue (and a note when a reason is given); nothing when the guard answers NEEDS_REVIEW.",
-    "sm head ship 801", "sm go   (it shows the queue wait and flags a stall)",
+    "sm head ship 801", "sm next   (it shows the merge queue wait and flags a stall)",
     "Exit 0 queued or already cleared, 2 NEEDS_REVIEW (start an independent reviewer; ship again with its written reason),\n"
     "1 the queue refused (moved head, combine notes, `sm queue hold`). --fix-forward passes PR, REASON and every option to the queue's\n"
     "fix-forward lane, which refuses REASON and --reviewed-head there (exit 1, nothing queued)."))

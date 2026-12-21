@@ -27,7 +27,7 @@ ID = typer.Argument(..., metavar="ID", help="The bead id, full or the short suff
 
 
 @native("beads tasks add", writes=True, replaces=("hz-tasks",), help=H(
-    "Create a complete bead (docs/bead-schema.md): kind, priority, size, repo, area, description, origin and version are required.",
+    "Create a complete issue (docs/bead-schema.md): kind, priority, size, repo, area, description, origin and version are required.",
     "Use for every actionable owner message and every new piece of work; an open bead with the same title is refused.",
     "creates one bead (bd create with type, priority, labels, metadata, actor); --owner also adds one ask row to the\n"
     "tracking document and, for a bug, the confirmation comment.",
