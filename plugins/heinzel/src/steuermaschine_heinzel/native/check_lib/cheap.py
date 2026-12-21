@@ -10,19 +10,25 @@ Nothing here knows which test belongs to which path. Three sources at the commit
                  type-check commands
   the standards  Core's scripts/preflight_standards.txt, else the setting `preflight_standards`
 
-Checks, in the order they run (every one runs, so one pass names every finding):
+Checks, in the order they run (every one runs, so one pass names every finding). The cheap, deterministic ones come
+first, so a loaded machine whose 90 s budget ends early has still run the global consistency checks hosted CI fails on
+(bead m1l9u: the lane cost table, the hygiene and standards tests); what the budget leaves is named "not run":
   tree        clean tree, head ahead of the base: the receipt is bound to the commit, so the commit must be what ran
   ruff        format, lint and spelling of the changed Python files
-  types       the hook's type checks over the changed Python files only (never the whole project), when the change is not
-              web, desktop, plugins or documents only; no slot or a timeout fails (never skipped)
   hook        Core's hook answered for the changed paths; if it did not, its steps and guards are unknown and the run fails
+  guards      the hook's early guards of the changed paths: Core's cheap consistency tests (the lane cost table for a
+              changed integration file, the command hints for a changed command, the CI tests for a workflow change)
   parity      what PR CI fails on that the hook does not run: the lockfile (`uv lock --check`), the template
               (scripts/sync_template.py --check) and the import contracts (`uv run lint-imports`), each when a path it reads changed
-  web         the hook's web steps when web files changed: lint, generated client, types, the selected Vitest files
-  docs        the hook's document steps when documents or the site's tooling changed
   standards   the repository-wide standards tests
-  tests       the hook's early guards and the selector's tests of the changed paths
+  docs        the hook's document steps when documents or the site's tooling changed
+  types       the hook's type checks over the changed Python files only (never the whole project), when the change is not
+              web, desktop, plugins or documents only; no slot or a timeout fails (never skipped)
+  web         the hook's web steps when web files changed: lint, generated client, types, the selected Vitest files
+  tests       the selector's tests of the changed paths
   bound       HEAD and the tree are still what the checks began with
+Every test command runs as on a hosted runner without a git identity (GIT_CONFIG_GLOBAL=/dev/null): a test that needs
+the developer's global git configuration fails here, not in CI (bead h1x3g).
 Coverage and the whole-project type checks are not run here: PR CI enforces them before merge (owner decision 2026-11-21: fast local checks, CI is the gate). Every
 step either runs or fails.
 """
@@ -50,7 +56,8 @@ from ..lock_lib import refuse
 from ..preflight_lib import head
 from .budget import MAX_TEST_FILES, OverBudget, too_many
 
-STEPS = ("tree", "ruff", "types", "hook", "parity", "web", "docs", "standards", "tests", "bound")
+STEPS = ("tree", "ruff", "hook", "guards", "parity", "standards", "docs", "types", "web", "tests", "bound")
+HOSTED_GIT = {"GIT_CONFIG_GLOBAL": "/dev/null"}  # what a hosted runner has: no global git configuration, so no identity
 TIMED_OUT = 124  # the exit code of a command the run lock stopped at its time limit
 FAST_SECONDS = 150  # every command of a fast check is stopped after this long: about two minutes, and a little margin
 HEAVY_SECONDS = 600  # the whole Vitest suite runs alone in the heavy lane: beside three fast slots it outgrew FAST_SECONDS
@@ -103,7 +110,7 @@ class Plan:
     web: list[tuple[str, list[str]]] = field(default_factory=list)  # (step name, argv) of the hook's web steps
     docs: list[tuple[str, list[str]]] = field(default_factory=list)
     guards: list[list[str]] = field(default_factory=list)
-    docs_in_guards: list[tuple[str, list[str]]] = field(default_factory=list)  # pending until the matching early guard passes
+    docs_in_guards: list[tuple[str, list[str]]] = field(default_factory=list)  # docs steps identical to an early guard: run once, as the guard
     web_files: list[str] = field(default_factory=list)
     docs_files: list[str] = field(default_factory=list)
     hook: str = ""  # why the hook's steps could not be read; "": they were
@@ -120,7 +127,7 @@ class Plan:
 @dataclass
 class Ctx(head.Ctx):
     plan: Plan = field(default_factory=Plan)
-    passed_docs_guards: set[tuple[str, ...]] = field(default_factory=set)
+    passed_guards: set[tuple[str, ...]] = field(default_factory=set)  # early guards that passed: a docs step identical to one is not run again
     dirty: str = ""  # `git status --porcelain` as the tree check saw it
     full: bool = False  # the hidden --full: the whole unit suite may run here, through the heavy lane
     budget: Any = None  # check_lib.budget.Budget: the wall time of the local run (None: no budget, as with --full)
@@ -205,7 +212,8 @@ def plan(c: Ctx, selection: dict[str, Any], extra: list[str], *, web_tests: list
 
 
 def share_docs_guards(p: Plan) -> None:
-    """Schedule an identical full-file docs tooling test once, at the guard. Both run in the same check environment."""
+    """Run an identical full-file docs tooling test once, as the early guard (which runs first, in the same check
+    environment); the docs step names it."""
     docs = []
     for name, argv in p.docs:
         if (len(argv) == 9 and argv[:3] == ["uv", "run", "pytest"]
@@ -527,8 +535,6 @@ def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str, *, 
         if rc != 0:
             log = c.log(name, out)
             s.fail(f"{name} failed (exit {rc}): `{shlex.join(argv)}`{'; log ' + log if log else ''}\n{head.tail(out)}", fix)
-        elif s.name == "docs" and argv[:3] == ["uv", "run", "pytest"] and argv in c.plan.guards:
-            c.passed_docs_guards.add(tuple(argv))
 
 
 PREK_PIN = re.compile(r'^PREK="([^"]+)"\s*$', re.M)  # the prek a prek-generated git hook calls first
@@ -576,6 +582,24 @@ def step_hook(c: Ctx) -> Step:
     return s
 
 
+def step_guards(c: Ctx) -> Step:
+    """The hook's early guards of the changed paths, before every slower step: Core's own cheap consistency tests (which
+    paths need which guard is Core's scripts/scoped_checks.py at the commit; never listed here)."""
+    s = Step("guards")
+    if c.plan.hook:
+        return Step("guards", SKIP, "not run: the hook did not answer (see the hook check)")
+    if not c.plan.guards:
+        s.detail = "no early guard for the changed paths"
+        return s
+    for argv in c.plan.guards:
+        failures = len(s.failures)
+        run_steps(c, s, [("the hook's early guard", argv)], "fix the code, never the test: the push hook runs these guards before anything else")
+        if len(s.failures) == failures:
+            c.passed_guards.add(tuple(argv))
+    s.detail = f"{len(c.plan.guards)} early guard command(s) green" if s.status != FAIL else ""
+    return s
+
+
 PARITY = (  # (name, regex of the paths it reads, argv, the script it needs in the checkout, fix)
     ("lock", r"(.*/)?(pyproject\.toml|uv\.lock)", ["uv", "lock", "--check"], "", "`uv lock` and commit the lockfile"),
     ("template", r"Makefile|pyproject\.toml|\.github/workflows/ci\.yml|template/.*|\.gitignore|src/heinzel/bootstrap_pyyaml\.py|scripts/(sync_template\.py|template_.*)",
@@ -609,6 +633,11 @@ def hook_step(name: str, files: str, fix: str) -> Any:
         if not steps and not shared:
             s.detail = f"no {files} changed"
             return s
+        reused = [(label, argv) for label, argv in steps if tuple(argv) in c.passed_guards]  # passed as an early guard in this run
+        if reused:
+            s.data["reused_from_guards"] = [argv for _, argv in reused]
+            shared += [label for label, _ in reused]
+            steps = [step for step in steps if step not in reused]
         run_steps(c, s, steps, fix)
         if name == "web" and c.plan.note:
             s.warn(c.plan.note)
@@ -618,7 +647,7 @@ def hook_step(name: str, files: str, fix: str) -> Any:
         if s.status != FAIL:
             details = [f"{', '.join(n for n, _ in steps)} green"] if steps else []
             if shared:
-                details.append(f"{', '.join(shared)} scheduled in tests")
+                details.append(f"{', '.join(shared)} ran as early guards")
             s.detail = f"{len(touched)} changed {files}: {', '.join(details)}"
         if s.detail and name == "web" and c.plan.named_web_tests:
             s.detail += " (named Vitest files: " + ", ".join(c.plan.named_web_tests) + ")"
@@ -696,7 +725,7 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
     if len(files) != len(selected):
         s.data.update(tests_ran=len(files), tests_selected=len(selected))
     if s.status != FAIL:
-        s.detail = f"{len(c.plan.guards)} early guard command(s), {len(files)} exact Python test file(s)"
+        s.detail = f"{len(files)} exact Python test file(s)"
     return s
 
 
@@ -729,14 +758,6 @@ def step_tests(c: Ctx) -> Step:
     if missing:
         return s.fail(f"named Python test files are missing or outside the worktree: {', '.join(missing)}",
                       "correct the Python test paths in the --sel file")
-    for argv in c.plan.guards:
-        if tuple(argv) in c.passed_docs_guards:
-            s.data.setdefault("guards_reused_from_docs", []).append(argv)
-            continue
-        failures = len(s.failures)
-        run_steps(c, s, [("the hook's early guard", argv)], "fix the code, never the test: the push hook runs these guards before anything else")
-        if len(s.failures) == failures:
-            c.plan.docs_in_guards = [entry for entry in c.plan.docs_in_guards if entry[1] != argv]
     if c.plan.error:
         s.fail(c.plan.error, "run it by hand in the worktree and fix the cause; the tests of a change are never guessed")
     if c.plan.pytest_exact:
@@ -792,7 +813,7 @@ def step_tests(c: Ctx) -> Step:
         where = (f"{len(files_run)} of {len(files)} selected test file(s) ran, "
                  f"{len(files) - len(files_run)} deferred to PR CI ({', '.join(why_left)})")
     suite = "the whole unit suite, " if whole and c.full else "the whole unit suite left to PR CI, " if whole else ""
-    s.detail = f"{len(c.plan.guards)} early guard command(s), {suite}{where}" if s.status != FAIL else ""
+    s.detail = f"{suite}{where}" if s.status != FAIL else ""
     return s
 
 
@@ -890,7 +911,7 @@ def guarded(name: str, run: Any) -> Any:
         except OverBudget as stop:
             c.deferred = stop.reason
         c.ci.append(f"{name}")
-        if name == "tests":
+        if name == "guards":
             c.ci.extend(f"docs/{label} ({shlex.join(argv)})" for label, argv in c.plan.docs_in_guards)
         return Step(name, SKIP, f"deferred to CI: {c.deferred}")
 
@@ -898,7 +919,7 @@ def guarded(name: str, run: Any) -> Any:
 
 
 def checks() -> Preflight:
-    table = {"tree": step_tree, "ruff": step_ruff, "types": step_types, "hook": step_hook, "parity": step_parity,
+    table = {"tree": step_tree, "ruff": step_ruff, "types": step_types, "hook": step_hook, "guards": step_guards, "parity": step_parity,
              "web": hook_step("web", "web file(s)", "fix the reported lint or type errors; a stale generated client: regenerate it as the step's message says"),
              "docs": hook_step("docs", "document(s)", "fix the document or regenerate the generated file the step names"),
              "standards": head.step_standards, "tests": step_tests, "bound": step_bound}
