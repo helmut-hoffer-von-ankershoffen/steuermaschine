@@ -64,14 +64,14 @@ def dispatch(gh: Gh, repo: str, args: list[str], plan: rc.RcPlan, at: float, tag
 
 @native("release rc", writes=True, help=H(
     "Request one release candidate (RC) of Core on its PR-tested base: the plan, Core's readiness, then the dispatch.",
-    "Use when a merged change should reach the edge Macs, PyPI and TestFlight as an RC now (G1: request to published <= 30 min).",
+    "Use when a merged change should reach the Edge hosts, PyPI and TestFlight as an RC now (G1: request to published <= 30 min).",
     "only when Core's cut job and the owner's settings are in place: dispatches Core's cut workflow on main and records the "
     "request time in the state store. Otherwise nothing (GitHub reads only); it never changes a setting.",
     "sm release rc", "sm status --metrics (the RC view: stages and G1); sm why X.Y.ZrcN",
     "COMMIT: a commit on main (default: main's head); Core's cut job takes the newest tested base at or before it.\n"
     "The version is X.Y.ZrcN: X.Y.Z the next stable, N from the tags. READINESS lists, read only, Core's cut job on main\n"
     "and each owner setting (the deploy key secret, the release/* and v* rulesets, the Mac signing environment's tag rule,\n"
-    "the channel variable); no iOS setting: the driver's follower uploads the candidate's iOS build. `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
+    "the channel variable); no iOS setting: the controller's follower uploads the RC's iOS build. `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
     "Exit 75 NOT-READY: something is missing or unreadable (fail closed), nothing was dispatched; 0: dispatched (or --dry-run with everything ready); 2: COMMIT is not on main."))
 def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A commit on Core's main; default: main's head."),
                dry_run: bool = typer.Option(False, "--dry-run", help="Print the plan and the readiness; dispatch nothing.")) -> rc.RcPlan:

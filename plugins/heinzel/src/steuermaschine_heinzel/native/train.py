@@ -407,7 +407,7 @@ class TrainNext(Model):
     "without --start nothing; with --start queues the green PRs (`sm queue add`) and writes the batch record next-vX.json in the train's state directory.",
     "sm release train next", "sm release train next --start   (queue the green PRs, record the batch)",
     "Without a version: the newest train that has been cut. It never touches a train's state file or the release.\n"
-    "Blockers come from `sm go --view tick`; when that gives nothing the view lists an UNKNOWN blocker. The GO messages of\n"
+    "Blockers come from `sm next --view tick`; when that gives nothing the view lists an UNKNOWN blocker. The GO messages of\n"
     "the old view are retired."))
 def release_train_next(version: str | None = typer.Argument(None, metavar="[X.Y.Z]", help="The cut train; default: the newest one."),
                        start: bool = typer.Option(False, "--start", help="Queue the green PRs and record the batch.")) -> TrainNext:

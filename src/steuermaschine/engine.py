@@ -245,7 +245,7 @@ class Pipeline:
     inputs: dict[str, str] = field(default_factory=dict)  # name -> help; given as --set name=value
     when: str = ""
     example_arg: str = "."
-    done_next: str = f"{PROG} go"
+    done_next: str = f"{PROG} next"
     unit: object = None  # the code of the pipeline itself (`native.unit(...)`): what `sm self reviews` follows for this write path
 
     @property

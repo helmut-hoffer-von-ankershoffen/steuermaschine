@@ -344,7 +344,7 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
 
 
 @native("check", writes=True, help=H(
-    "The fast checks of exactly what a Core head changes, in one pass: READY and a receipt for the commit, or every failure with its fix.",
+    "The fast checks of exactly what a Core change changes, in one pass: READY and a receipt for the commit, or every failure with its fix.",
     "Use before you ask for a review and before any push, on your committed head; again after every new commit.",
     "writes the check receipt of the commit on this machine when every check is green (written once per commit; "
     "`sm review verdict --approve` needs it); runs local checks through the run lock; with a validation host, sends the "
@@ -366,7 +366,7 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "              only, unless only web, desktop, plugins or documents changed\n"
     "  web         when web files changed: the hook's own web steps (lint, generated client, types) and the Vitest files\n"
     "              the selector names\n"
-    "  tests       the tests `sm head select` names for the changed paths, the docs style test for a document among them\n"
+    "  tests       the tests Core's selector names for the changed paths, the docs style test for a document among them\n"
     "  bound       HEAD and the tree did not change while the checks ran\n"
     "Every command runs without a global git configuration (GIT_CONFIG_GLOBAL=/dev/null), as on a hosted runner: a test\n"
     "that needs a git identity fails here, not in CI.\n"

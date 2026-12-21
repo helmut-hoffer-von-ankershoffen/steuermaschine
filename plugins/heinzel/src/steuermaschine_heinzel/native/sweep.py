@@ -13,7 +13,7 @@ from .sweep_lib import evidence
 
 
 @native("beads sweep", writes=False, replaces=("hz-bead-sweep",), help=H(
-    "Evidence table for a bead sweep: per open bead its pull requests, the release that contains each, age, assignee, due.",
+    "Evidence table for an issue sweep: per open issue its pull requests, the release that contains each, age, assignee, due.",
     "Use at each learn pass and after every release's LIVE-OK, before any bead is closed.",
     "nothing outside this tool (keeps the pull request list for 10 minutes in its own state); it never closes a bead.",
     "sm work sweep --all --propose-close --prs 796,795",

@@ -36,6 +36,7 @@ from . import (
     listopts,
     localtime,
     models,
+    naming,
     plugins,
     reviewgraph,
     statemove,
@@ -161,7 +162,7 @@ def build(rt: Runtime) -> typer.Typer:
         "Where is the project, and what is the ONE next command? The front door.",
         "Use at every tick, cold start and context reset, and whenever you are unsure what to type next.",
         "nothing (read-only; it reads run states and asks the plugin's read-only probes).",
-        f"{PROG} go            (machines: {PROG} go --json)",
+        f"{PROG} next          (machines: {PROG} next --json)",
         "the command on the NEXT line, after reading the TRAP line."))
     def go(as_json: bool = JSON) -> None:
         run_go(as_json)
@@ -209,13 +210,13 @@ def build(rt: Runtime) -> typer.Typer:
     for pl in (rt.pipelines() if rt.project else []):
         by_subject.setdefault(pl.subject, []).append(pl)
     for subject, (purpose, when, _example_arg) in words.items():
-        sub = group(app, subject, purpose, when, "nothing by itself; see each command.", f"{PROG} {subject} status", f"{PROG} go")
+        sub = group(app, subject, purpose, when, "nothing by itself; see each command.", f"{PROG} {subject} status", f"{PROG} next")
         _status_command(rt, sub, subject)
         for pl in by_subject.pop(subject, []):
             _pipeline_command(rt, sub, pl)
     for subject, pls in by_subject.items():  # a plugin may name its own subject
         sub = group(app, subject, f"{subject}: pipelines of plugin {rt.plugin.name if rt.plugin else 'none'}.", "Use when the plugin's help says so.", "see each command.",
-                    f"{PROG} {subject} status", f"{PROG} go")
+                    f"{PROG} {subject} status", f"{PROG} next")
         _status_command(rt, sub, subject)
         for pl in pls:
             _pipeline_command(rt, sub, pl)
@@ -236,7 +237,7 @@ def build(rt: Runtime) -> typer.Typer:
 def _status_command(rt: Runtime, sub: typer.Typer, subject: str) -> None:
     @sub.command("status", context_settings=CTX, short_help=f"Every {subject} with a run: where it stands and its next command.", help=H(
         f"Every {subject} with a run: where it stands and its next command.",
-        f"Use when `{PROG} go` names more than one {subject}, or to find a run again.",
+        f"Use when `{PROG} next` names more than one {subject}, or to find a run again.",
         "nothing (read-only; it reads the state files only).",
         f"{PROG} {subject} status --json",
         "the NEXT of the row you care about."))
@@ -262,7 +263,7 @@ def _pipeline_command(rt: Runtime, sub: typer.Typer, pl: Pipeline) -> None:
     @sub.command(pl.verb, context_settings=CTX, short_help=pl.purpose, help=H(
         pl.purpose, pl.when or f"Use when a {pl.subject} is ready for this pipeline.",
         f"state on this machine; without --live nothing else. With --live: {writes}",
-        f"{cmd} {pl.example_arg}", f"the NEXT line it prints; {PROG} go shows it again", more))
+        f"{cmd} {pl.example_arg}", f"the NEXT line it prints; {PROG} next shows it again", more))
     def run(subject: str = typer.Argument(..., metavar=pl.subject.upper(), help="A worktree for a head; a version for a release."),
             live: bool = typer.Option(False, "--live", help="Also run the steps that write outside this machine."),
             dry_run: bool = typer.Option(False, "--dry-run", help="The default, stated: stop before the first step that writes outside this machine."),
@@ -391,7 +392,7 @@ def core_write(rt: Runtime, path: str) -> Iterator[None]:
 
 
 def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
-    review = group(app, "review", "review: verdicts of independent reviewers on exact digests.", "Use when a run stopped at a review.",
+    review = group(app, "review", "review: independent reviews of exact digests.", "Use when a run stopped at a review.",
                    ("verdict writes one receipt on this machine; paid on/off --live sets a CI repository variable; "
                     "list and paid status are read-only."), f"{PROG} review list", "the run's command with --approved SHA256", hidden)
 
@@ -539,11 +540,11 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
 
 def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     focus = group(app, "focus", "focus: the heads or versions the owner declared the critical path.", "Use when the owner names what ships next.",
-                  "add and done edit the focus list on this machine; list is read-only.", f"{PROG} focus list", f"{PROG} go", hidden)
+                  "add and done edit the focus list on this machine; list is read-only.", f"{PROG} focus list", f"{PROG} next", hidden)
 
     @focus.command("add", context_settings=CTX, short_help="Put one head or version on the critical path.", help=H(
-        "Put one head or version on the critical path: `go` ranks it first.", "Use when the owner sets the destination.",
-        "the focus list on this machine.", f"{PROG} focus add ~/work/fix-login --for 1.4.0 --note \"blocks the cut\"", f"{PROG} go"))
+        "Put one head or version on the critical path: `next` ranks it first.", "Use when the owner sets the destination.",
+        "the focus list on this machine.", f"{PROG} focus add ~/work/fix-login --for 1.4.0 --note \"blocks the cut\"", f"{PROG} next"))
     def add(key: str = typer.Argument(..., metavar="KEY", help="A worktree path (stored resolved) or a version."),
             for_: str = typer.Option("", "--for", metavar="VERSION", help="The version this entry ships in."),
             note: str = typer.Option("", "--note", help="Why it is on the critical path."),
@@ -557,7 +558,7 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
 
     @focus.command("done", context_settings=CTX, short_help="Take one entry off the critical path.", help=H(
         "Take one entry off the critical path.", "Use when it shipped or the owner changed course.", "the focus list on this machine.",
-        f"{PROG} focus done ~/work/fix-login", f"{PROG} go"))
+        f"{PROG} focus done ~/work/fix-login", f"{PROG} next"))
     def done(key: str = typer.Argument(..., metavar="KEY", help="The entry as `focus list` shows it, or its worktree path."), as_json: bool = JSON) -> None:
         store = rt.providers.store
         with locked(store, "focus.list"):
@@ -572,14 +573,14 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
 
     @focus.command("list", context_settings=CTX, short_help="The critical path as declared.", help=H(
         "The critical path as declared.", "Use when you are unsure what the owner asked to ship first.", "nothing (read-only).",
-        f"{PROG} focus list --json", f"{PROG} go"))
+        f"{PROG} focus list --json", f"{PROG} next"))
     def list_(as_json: bool = JSON) -> None:
         data = rt.providers.store.load("focus", "list") or {}
         emit(as_json, data, [f"{k}  for {v.get('for') or '-'}  {v.get('note', '')}" for k, v in data.items()] or ["no focus declared"], models.FocusList)
 
 
 def _alarm(rt: Runtime, app: typer.Typer) -> None:
-    alarm = group(app, "alarm", "alarm: stalls and failures that need someone now.", f"Use when `{PROG} go` shows an ALERT, and at every tick.",
+    alarm = group(app, "alarm", "alarm: stalls and failures that need someone now.", f"Use when `{PROG} next` shows an ALERT, and at every tick.",
                   "ack edits the acknowledged list on this machine; list is read-only.", f"{PROG} alarm list", "the command the alarm names")
 
     def rows() -> list[dict[str, Any]]:
@@ -596,7 +597,7 @@ def _alarm(rt: Runtime, app: typer.Typer) -> None:
 
     @alarm.command("ack", context_settings=CTX, short_help="Acknowledge one alarm: it stays listed, without exit 3.", help=H(
         "Acknowledge one alarm: it stays listed, without exit 3.", "Use after you started acting on it.",
-        "the acknowledged list on this machine.", f"{PROG} alarm ack stall:head.ship:3f2a9c1d0b7e", f"{PROG} go"))
+        "the acknowledged list on this machine.", f"{PROG} alarm ack stall:head.ship:3f2a9c1d0b7e", f"{PROG} next"))
     def ack(key: str = typer.Argument(..., metavar="KEY", help="The alarm key as `alarm list` prints it."), as_json: bool = JSON) -> None:
         if key not in {a["key"] for a in rows()}:
             fail(f"no alarm {key} holds now", USAGE)
@@ -611,14 +612,14 @@ def _alarm(rt: Runtime, app: typer.Typer) -> None:
 def _self(rt: Runtime, app: typer.Typer) -> None:
     self_ = group(app, "self", "self: the tool about itself; configuration, plugins, help lint, the command tree.",
                   "Use when a command is missing, the wrong project is selected, or you change the tool or a plugin.",
-                  "nothing, except migrate-state, which moves state files to the names of this release.", f"{PROG} self config", f"{PROG} go")
+                  "nothing, except migrate-state, which moves state files to the names of this release.", f"{PROG} self config", f"{PROG} next")
 
     @self_.command("migrate-state", context_settings=CTX, short_help="Move state files to the names of this release, or back.", help=H(
         "Move the state files an earlier release used to the names of this release, in one pass, or back with --back.",
         "Use when a command refuses because state is not migrated; bin/promote runs it before the switch and bin/rollback runs --back.",
         "state files: each old path moves to its new name and becomes a link to it, and pipeline run states move into their subject journals"
         " (--back: the reverse). --check and --list change nothing.",
-        f"{PROG} self migrate-state --check", f"{PROG} go"))
+        f"{PROG} self migrate-state --check", f"{PROG} next"))
     def migrate_state(back: bool = typer.Option(False, "--back", help="Move every new path back to its old name (for an older release)."),
                       check: bool = typer.Option(False, "--check", help="Only say which paths still hold state at the old name; exit 3 if any."),
                       listing: bool = typer.Option(False, "--list", help="Only list every move with its state."),
@@ -672,7 +673,7 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
     @self_.command("config", context_settings=CTX, short_help="The effective settings and where each value came from.", help=H(
         "The effective settings and where each value came from (command line, environment, project file, user file, default).",
         "Use when commands are missing, a setting seems ignored, or state seems to belong to another project.", "nothing (read-only).",
-        f"{PROG} --format json self config", f"{PROG} go"))
+        f"{PROG} --format json self config", f"{PROG} next"))
     def config(as_json: bool = JSON) -> None:
         pr = rt.project
         core: dict[str, dict[str, Any]] = {} if pr is None else {
@@ -726,8 +727,8 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
     @self_.command("stats", context_settings=CTX, short_help="How the tool itself is used: calls, durations, refusals, gate time, top friction.", help=H(
         "How `sm` itself is used: calls, p50/p95 durations, refusals, reruns, flaky commands, gate time, top friction.",
         "Use at the start of each day to find what to improve in the tooling; a repeated refusal of one command is a signal that someone routes by hand.",
-        "nothing (read-only; it reads invocations.jsonl in the state directory and the run lock's history file; reports unchanged reruns and flaky candidates by tree SHA).",
-        f"{PROG} self stats --since 7d", "file a bead for each Top friction line"))
+        "nothing (read-only; it reads invocations.jsonl in the state directory and the run lock's history file; reports unchanged reruns and likely flaky tests by tree SHA).",
+        f"{PROG} self stats --since 7d", "file an issue for each Top friction line"))
     def stats(since: str = typer.Option("1d", "--since", metavar="1d|7d|30d", help="The window to report: the last 1, 7 or 30 days."),
               calls: bool = typer.Option(False, "--calls", help="Calls per command over 30 days (or --since), every command listed; says whether the counts are trusted."),
               as_json: bool = JSON) -> None:
@@ -867,8 +868,10 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
     @self_.command("lint", context_settings=CTX, short_help="Check every command's help against the help contract.", help=H(
         "Check every command's help against the help contract (purpose, Use when, Changes:, Example:, Next:).",
         "Use when you add or change a command, in core or in a plugin.", "nothing (read-only; it runs no command).",
-        f"{PROG} self lint", "fix the first line it prints, then run it again"))
-    def lint(as_json: bool = JSON) -> None:
+        f"{PROG} self lint", "fix the first line it prints, then run it again",
+        "--naming FILE also checks every command's help against a glossary of banned synonyms (this repository: docs/naming.toml)."))
+    def lint(as_json: bool = JSON, naming_file: Path | None = typer.Option(None, "--naming", metavar="FILE",
+                                                                             help="A naming glossary (TOML): fail on a banned synonym in any help text.")) -> None:
         rows = helpdoc.tree(command_tree(rt), PROG, writes_of(rt))  # strict: hidden commands too
         problems = [line for row in rows if (line := helpdoc.finding(row))]
         problems += [f"{row['path']}: {found}" for row in rows if (found := helpdoc.disagrees(row))]
@@ -880,7 +883,13 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
                      for found in (undeclared_injections(rt) if rt.project is not None else [])]
         if surface.of(natives(rt))[0] is not None:  # the `sm -h` contract of a declared surface replaces the root's five lines
             problems += surface.help_findings(root.help or "")
-        emit(as_json, problems, problems or ["help contract: every command passes"], models.LintFindings)
+        if naming_file is not None:
+            try:
+                glossary = naming.load(naming_file.expanduser())
+            except (OSError, ValueError) as exc:
+                fail(f"cannot read the naming glossary {naming_file}: {exc}", USAGE)
+            problems += naming.scan(naming.texts(root, PROG), glossary, PROG)
+        emit(as_json, problems, problems or ["help contract: every command passes" + (" (naming too)" if naming_file else "")], models.LintFindings)
         raise typer.Exit(1 if problems else 0)
 
 

@@ -219,8 +219,8 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
 
 
 @native("ship", writes=True, help=H(
-    "Take one change from its worktree to a merged PR: check, push, open the PR, arm auto-merge (via the queue); optionally wait.",
-    "Use when a head is committed in its own worktree and should go out; type it again after every stop.",
+    "Take one change from its worktree to a merged PR: check, push, open the PR, arm auto-merge (via the merge queue); optionally wait.",
+    "Use when a change is committed in its own worktree and should go out; type it again after every stop.",
     "state on this machine; with --live also one push, the PR and one queue entry. Waiting only reads.",
     "sm ship ~/Code/heinzel-fix --live --wait 45 --set bead=abc --set title=\"fix(web): short title\"",
     "the NEXT line it prints (a review stop names the digest and the brief); exit 75: the same command again",
@@ -236,15 +236,15 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "DERIVED in the output says what was found. A plugins worktree first gets every stale screenshot\n"
     "gallery regenerated (deterministic capture, no agent) and the regenerated files into the head commit (amended while unpushed,\n"
     "else one docs(screenshots) commit); a gallery that cannot be regenerated refuses, naming the exact command.\n"
-    "The queue loop arms GitHub auto-merge (squash, pinned to the guarded head; off during a Core release freeze) only when the train's checks, the\n"
-    "merge rule (main an ancestor of a Core head, the protected-path verdict) and the red-main hold pass, one Core PR at a time; a red main is reverted.\n"
+    "The queue loop arms GitHub auto-merge (squash, pinned to the guarded head; off during a Core release freeze) only when the merge queue's checks, the\n"
+    "merge rule (main an ancestor of a Core change, the protected-path verdict) and the red-main hold pass, one Core PR at a time; a red main is reverted.\n"
     "steuermaschine and heinzel-management have no queue entry: their PR merges when its required checks are green.\n"
     "No packet, no plan slot: Core's CI runs the full matrix on every PR. One blocking stop is kept: a head that changes .github/, the\n"
     "release, publish, PyPI or acceptance scripts, quarantine.toml, the coverage config or a conftest.py stops with the digest of exactly\n"
     "those paths; a different agent records `sm review verdict DIGEST --approve`, then run this again with --approved DIGEST.\n"
     "The diff guard stays too: a flagged PR is queued only with --set reviewed=\"review: FILE\" or the operator's\n"
     "--authorize-guard REASON, which the queue step receives with the pushed head (as `sm queue add [REPO] N --expected-head SHA\n"
-    "--authorize-guard REASON`); it also covers a Core head that changes protected paths. It does not waive CI. Only with a\n"
+    "--authorize-guard REASON`); it also covers a Core change that changes protected paths. It does not waive CI. Only with a\n"
     "WORKTREE: an open PR's operator authorization is `sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\"`.\n"
     "--plan: print the route of this head (main, check, protected paths, push and PR, merge tier, release) and check it, then stop:\n"
     "no step runs and nothing is written but a fetch. A route that cannot be taken (dirty tree, main as branch, a merge conflict,\n"
@@ -253,7 +253,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
     "Also before the first check: the commits are read as the push step will read them (a subject over the limit refuses here), and\n"
     "what the diff guard will flag is named (GUARD lines; authorized only by --authorize-guard).\n"
-    "A Core head that changes protected paths ends with a GUARD line naming the paths and the authorization command.\n"
+    "A Core change that changes protected paths ends with a GUARD line naming the paths and the authorization command.\n"
     "A check step the run lock refuses as a repeat of a failure on the same tree: when only the machine's load failed a test,\n"
     "`sm check WORKTREE --rerun-flaky REASON` runs it once more and writes the receipt; then this command again.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"

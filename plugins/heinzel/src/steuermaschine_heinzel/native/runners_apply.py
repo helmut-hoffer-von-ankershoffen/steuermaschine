@@ -30,14 +30,14 @@ class RunnersApplySettings(BaseModel):
 
 RUNNERS = Group("runners", H(
     "runners: the VM runner hosts' own scripts and settings, rolled from the reviewed management repository.",
-    "Use when a reviewed change of the runner scripts or of a host's values (VM size, memory gate) must reach the Macs.",
+    "Use when a reviewed change of the runner scripts or of a host's values (VM size, memory gate) must reach the hosts.",
     "nothing by itself; `runners apply --apply` installs and restarts the runner supervisor.",
     "sm self runners apply", "sm self runners apply --apply"))
 
 
 @native("runners apply", writes=True, writes_if="apply", replaces=("distribute.sh",), help=H(
     "Roll the reviewed runner scripts (management origin/main) to each VM host: a dry-run diff, or --apply.",
-    "Use when a reviewed change of the runner scripts or config.sh (VM size, memory gate, labels) must reach the Macs.",
+    "Use when a reviewed change of the runner scripts or config.sh (VM size, memory gate, labels) must reach the hosts.",
     "nothing without --apply (it reads each host over ssh). --apply, per host, one at a time: stages the files in "
     "gh-vm-runner/bin.new, drains the runner supervisor (running jobs finish, none is cancelled), switches bin (the old one "
     "stays as bin.prev), moves a host.env that only repeats git aside, waits for the supervisor's restart and writes a "

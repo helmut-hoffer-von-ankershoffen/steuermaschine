@@ -20,14 +20,14 @@ SURFACE = Surface(
         ("check [WORKTREE]", "the cheap checks of a change, before it goes out: READY, or every failure with its fix"),
         ("ship WORKTREE|PR", "push the change, open its pull request and queue it for merge (--live); --wait to see the merge"),
         ("review next|verdict|sonar|approve-gate PR", "what waits for an independent review; record a verdict; close reviewed Sonar findings; approve a routine gate change"),
-        ("release [VERSION]", "release a version in GitHub Actions and watch it (the Mini follows by itself); `release plugin NAME`"),
-        ("why [SUBJECT]", "why something does not move: a PR number, a version, a run id, `main`, a branch, a bead"),
+        ("release [VERSION]", "release a version in GitHub Actions and watch it (the production host deploys it by itself); `release plugin NAME`"),
+        ("why [SUBJECT]", "why something does not move: a PR number, a version, a run id, `main`, a branch, an issue"),
         ("status", "every open pull request with its action and owner; --write: the hourly update (--live: push it)"),
-        ("work add|list|show|note|done", "the work items (beads); `work set|triage|confirm|verify|lint|stats|schema` keep them true; `work brief|refill|sweep` hand out work"),
+        ("work add|list|show|note|done", "the issues (beads tracker); `work set|triage|confirm|verify|lint|stats|schema` keep them true; `work brief|refill|sweep` hand out work"),
         ("mini verify|update", "prove what runs on the Mini; repair it (it updates itself)"),
         ("alarm list|ack", "what needs someone now (--check: read GitHub now); acknowledge one"),
         ("note TEXT", "one dated line in the log of the tracking document"),
-        ("self config|tree|stats|lint|tokens|doc|runners apply", "the tool itself: settings, all commands, use counts, help lint, a reference; roll the runner scripts to the Macs"),
+        ("self config|tree|stats|lint|tokens|doc|runners apply", "the tool itself: settings, all commands, use counts, help lint, a reference; roll the runner scripts to the hosts"),
     ),
     visible=(
         "next", "check", "ship", "why", "status", "note",
@@ -39,11 +39,20 @@ SURFACE = Surface(
         "alarm", "alarm list", "alarm ack",
         "self", "self config", "self tree", "self stats", "self lint", "self tokens", "self doc", "self runners", "self runners apply",
     ),
-    helps=(("release", H(
-        "release: one version from main to Latest, in GitHub Actions; bare: where the recent releases stand.",
+    helps=(("review", H(
+        "review: independent reviews of exact digests.",
+        "Use when a run stopped at a review.",
+        "verdict writes one receipt on this machine; paid on/off --live sets a CI repository variable; next and paid status are read-only.",
+        "sm review next", "the run's command with --approved SHA256")),
+        ("review next", H(
+        "Runs stopped at a review, and the review recorded for each digest.",
+        "Use when you wait for a reviewer, or to find the brief again.",
+        "nothing (read-only).", "sm review next --format json", "the run's command with --approved SHA256 once a review is recorded")),
+        ("release", H(
+        "release: one version from main to Stable, in GitHub Actions; bare: where the recent releases stand.",
         "Use when a release is due, running or stopped: the same command continues where it stopped.",
         "`release VERSION` dispatches Core's workflow \"Release\", which cuts, merges, tags, publishes and accepts; bare: nothing (read-only).",
-        "sm release 0.9.55", "sm why 0.9.55 while it runs; the Mini follows an accepted release by itself",
+        "sm release 0.9.55", "sm why 0.9.55 while it runs; the production host deploys an accepted release by itself",
         "VERSION is X.Y.Z or `next` (the release in flight, else the next patch), and the release in flight, the latest\n"
         "release or the next patch or minor after it. --dry-run checks the cut and the tail and publishes nothing.\n"
         "`sm release plugin NAME` releases one plugin whose version on main is not published yet.\n"
