@@ -15,8 +15,8 @@ DAY = json.loads(FIXTURE.read_text())["workflow_runs"]
 BROKEN = "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/50840431791"
 
 
-def run(rid, workflow, conclusion, status="completed", branch="main"):
-    return {"id": rid, "name": workflow, "path": f".github/workflows/{workflow}", "status": status, "conclusion": conclusion,
+def run(rid, workflow, conclusion, status="completed", branch="main", event="push"):
+    return {"id": rid, "event": event, "name": workflow, "path": f".github/workflows/{workflow}", "status": status, "conclusion": conclusion,
             "head_branch": branch, "head_sha": "ab" * 20, "created_at": "2026-12-21T12:00:00Z",
             "html_url": f"https://example.invalid/runs/{rid}"}
 
@@ -178,3 +178,90 @@ def test_only_rc_tags_count_not_final_tags_or_branches(world):
     world.answers.append((0, answer([])))
     world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch="v1.0.0"), run(8, "publish.yml", "failure", branch="rc-fix")])))
     assert world.tick() == {}
+
+
+# ----------------------------------------------------------------------------- steuermaschine's own main
+KEY = "sm-main-red:ci.yml"
+
+
+def jobs(*failed, passed=("lint",)):
+    return 0, json.dumps({"jobs": [*({"name": n, "conclusion": "failure"} for n in failed), *({"name": n, "conclusion": "success"} for n in passed)]})
+
+
+def sm_tick(world, rows, *more, etag='W/"s"'):
+    world.answers.extend([(0, answer(rows, etag=etag)), *more])
+    return rw.sm_tick(world.logs.append)
+
+
+def test_a_red_sm_main_alerts_within_one_tick_naming_run_and_failed_jobs(world):
+    raised = sm_tick(world, [run(9, "ci.yml", "failure"), run(8, "ci.yml", "failure"), run(7, "ci.yml", "success"), run(10, "release.yml", "failure", event="workflow_run")],
+                     jobs("Integration checks", "check"))
+    assert list(raised) == [KEY]
+    text = world.raised[KEY]
+    assert text.startswith("ALERT SM MAIN RED") and "failed: Integration checks, check;" in text and "(2 runs in a row)" in text
+    assert "https://example.invalid/runs/9" in text and "lint" not in text
+    assert f"repos/{rw.hzlib.SM}/actions/runs?branch=main" in world.calls[0][1] and f"repos/{rw.hzlib.SM}/actions/runs/9/jobs" in world.calls[1][1]
+
+
+def test_the_jobs_of_a_red_sm_main_are_read_once_and_a_green_run_clears_it(world):
+    red = [run(9, "ci.yml", "failure")]
+    sm_tick(world, red, jobs("check"))
+    world.answers.append((1, "HTTP/2.0 304 Not Modified\r\nEtag: x\r\n\r\n"))
+    assert list(rw.sm_tick(world.logs.append)) == [KEY] and len(world.calls) == 3  # raised again from the kept rows, no second jobs read
+    assert sum("ALERT" in line for line in world.logs) == 1
+    assert sm_tick(world, [run(11, "ci.yml", "success"), *red]) == {} and world.raised == {} and world.cleared == [KEY]
+
+
+def test_unreadable_jobs_never_hide_a_red_sm_main_and_are_read_again(world):
+    red = [run(9, "ci.yml", "timed_out")]
+    sm_tick(world, red, (1, ""))
+    assert "failed jobs unreadable" in world.raised[KEY]
+    sm_tick(world, red, jobs("Tests"))
+    assert "failed: Tests;" in world.raised[KEY] and world.cleared == []
+    many = sm_tick(world, [run(12, "ci.yml", "startup_failure")], (0, '{"jobs": []}'))
+    assert "no job started" in many[KEY] and world.cleared == [KEY]  # another failing run is raised anew, past an ack
+
+
+def test_a_rerun_of_the_red_run_keeps_the_alarm_until_it_ends(world):
+    older = run(7, "ci.yml", "success")
+    sm_tick(world, [run(9, "ci.yml", "failure"), older], jobs("check"))
+    sm_tick(world, [run(9, "ci.yml", None, status="in_progress"), older])
+    assert KEY in world.raised and world.cleared == []  # the older green run says nothing about this commit
+    sm_tick(world, [run(10, "ci.yml", "success"), run(9, "ci.yml", None, status="in_progress"), older])
+    assert world.raised == {}
+
+
+def test_a_failed_rerun_is_a_new_alarm_and_an_unreadable_list_changes_nothing(world):
+    sm_tick(world, [run(9, "ci.yml", "failure") | {"run_attempt": 1}], jobs("a"))
+    world.answers.append((1, ""))
+    assert rw.sm_tick(world.logs.append) == {} and KEY in world.raised and "unreadable" in world.logs[-1]
+    sm_tick(world, [run(9, "ci.yml", "failure") | {"run_attempt": 2}], jobs(*"abcdefgh"))
+    assert world.cleared == [KEY] and "a, b, c, d, e, f +2 more" in world.raised[KEY]
+
+
+def test_an_alarmed_workflow_out_of_the_window_keeps_its_alarm_and_a_setting_names_the_files(world):
+    sm_tick(world, [run(9, "ci.yml", "failure")], jobs("check"))
+    sm_tick(world, [run(20, "codeql.yml", "success")])
+    assert KEY in world.raised and world.cleared == []
+    world.settings["release_watch_sm_workflows"] = ["release.yml"]
+    assert list(sm_tick(world, [run(21, "release.yml", "failure", event="workflow_run")], jobs("publish"))) == ["sm-main-red:release.yml"]
+    assert list(world.raised) == ["sm-main-red:release.yml"]  # no longer watched: cleared
+
+
+def test_an_empty_setting_turns_the_sm_watch_off_and_clears_its_alarm(world):
+    sm_tick(world, [run(9, "ci.yml", "failure")], jobs("check"))
+    world.settings["release_watch_sm_workflows"] = []
+    assert rw.sm_tick(world.logs.append) == {} and world.raised == {} and len(world.calls) == 2
+    assert rw.sm_tick(world.logs.append) == {} and len(world.calls) == 2
+
+
+def test_the_queue_tick_runs_the_sm_watch_and_survives_its_failure(monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import queue_daemon
+
+    lines: list[str] = []
+    monkeypatch.setattr(queue_daemon, "log", lines.append)
+    monkeypatch.setattr(rw, "sm_tick", lambda log: log("watched"))
+    queue_daemon.record_sm_main()
+    monkeypatch.setattr(rw, "sm_tick", lambda log: 1 / 0)
+    queue_daemon.record_sm_main()
+    assert lines[0] == "watched" and "main failed: ZeroDivisionError" in lines[1]

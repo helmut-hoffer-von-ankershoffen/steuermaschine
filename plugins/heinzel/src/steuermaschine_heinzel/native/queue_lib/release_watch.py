@@ -17,6 +17,11 @@ read in a second conditional list read (`event=push`, kept as tag_etag/tag_runs)
 A workflow without a run in the listed window keeps its last verdict. A failing run newer than the one an ALERT was
 acknowledged for raises it again. An unreadable list changes nothing (it is logged): no verdict from a missing answer.
 
+`sm_tick` watches steuermaschine's own main the same way (21 Dec 2026: its CI was red for 5.5 hours, nobody saw it, and
+every sm release waited, because a release starts only after a green main). Its state is sm-main-watch.json, its ALERT
+`sm-main-red:FILE` names the run and its failed jobs (read once per run attempt). A rerun of the alarmed run keeps the
+alarm until it ends: only a green newest run clears it. Which workflows: those a push to its main starts, read from the runs.
+
 Review unit: this file.
 """
 
@@ -40,7 +45,10 @@ PER_PAGE = 50
 RC_TAG = re.compile(r"^v\d[^/]*rc[^/]*$")
 STATE = "release-watch.json"
 PREFIX = "release-workflow:"
-FIELDS = ("id", "name", "path", "event", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url")
+SM_STATE = "sm-main-watch.json"
+SM_PREFIX = "sm-main-red:"
+JOBS_SHOWN = 6
+FIELDS = ("id", "name", "path", "event", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url", "run_attempt")
 
 
 class ReleaseWatchSettings(BaseModel):
@@ -49,6 +57,10 @@ class ReleaseWatchSettings(BaseModel):
     release_watch_workflows: list[str] = Field(list(WORKFLOWS), description="Core's release workflow files the queue tick watches "
                                                "on main: the newest completed run of each that ended failure, startup_failure or "
                                                "timed_out raises the ALERT release-workflow:FILE; an empty list turns the watch off.")
+    release_watch_sm_workflows: list[str] | None = Field(None, description="steuermaschine's own workflow files the queue tick watches on its main: "
+                                                         "the newest completed run that ended failure, startup_failure or timed_out raises the "
+                                                         "ALERT sm-main-red:FILE with the failed jobs. None: every workflow a push to its main "
+                                                         "starts; an empty list turns this watch off.")
 
 
 def workflows() -> tuple[str, ...]:
@@ -124,11 +136,11 @@ def parse(code: int, out: str) -> tuple[int, str, Any]:
     return int(first[1]) if first[1].isdigit() else 0, etag, data
 
 
-def read(known: dict[str, Any], tags: bool = False) -> tuple[list[dict[str, Any]] | None, str, str]:
-    """(rows, etag, why): the newest runs on Core's main (TAGS: the newest push runs, kept when their branch is an RC tag)
+def read(known: dict[str, Any], tags: bool = False, repo: str = hzlib.CORE) -> tuple[list[dict[str, Any]] | None, str, str]:
+    """(rows, etag, why): the newest runs on REPO's main (TAGS: the newest push runs, kept when their branch is an RC tag)
     in ONE conditional read; the kept rows on 304."""
     selector = "event=push" if tags else "branch=main"
-    url = f"repos/{hzlib.CORE}/actions/runs?{selector}&per_page={PER_PAGE}&exclude_pull_requests=true"
+    url = f"repos/{repo}/actions/runs?{selector}&per_page={PER_PAGE}&exclude_pull_requests=true"
     prefix = "tag_" if tags else ""
     etag = str(known.get(prefix + "etag") or "")
     kept = known.get(prefix + "runs")
@@ -210,3 +222,72 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
     write_state(path, {"etag": etag, "runs": [r for r in rows if r.get("head_branch") == "main"], "tag_etag": tag_etag,
                        "tag_runs": [r for r in rows if r.get("head_branch") != "main"], "alarmed": after})
     return raise_
+
+
+# ----------------------------------------------------------------------------- steuermaschine's own main
+def failed_jobs(run: dict[str, Any]) -> list[str] | None:
+    """The names of RUN's failed jobs (its newest attempt); None when they cannot be read. A run that never started has none."""
+    code, out = hzlib.gh("api", f"repos/{hzlib.SM}/actions/runs/{run.get('id')}/jobs?filter=latest&per_page=100")
+    try:
+        jobs = json.loads(out)["jobs"] if code == 0 else None
+        return None if jobs is None else [str(j["name"]) for j in jobs if j.get("conclusion") in BAD]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def sm_text(workflow: str, run: dict[str, Any], streak_: int, jobs: list[str] | None) -> str:
+    named = "failed jobs unreadable" if jobs is None else "no job started" if not jobs else (
+        f"failed: {', '.join(jobs[:JOBS_SHOWN])}" + (f" +{len(jobs) - JOBS_SHOWN} more" if len(jobs) > JOBS_SHOWN else ""))
+    more = f" ({streak_} runs in a row)" if streak_ > 1 else ""
+    return (f"SM MAIN RED: steuermaschine's {run.get('name') or workflow} ({workflow}) on main ended {run.get('conclusion')}{more}; {named}; "
+            f"{run.get('html_url')} (commit {str(run.get('head_sha') or '')[:8]}, {run.get('created_at')}); no sm release until main is green: "
+            "fix it on main")
+
+
+def sm_tick(log: Callable[[str], None]) -> dict[str, str]:
+    """One tick over steuermaschine's main (module doc): the ALERTs raised now, by key."""
+    path = statedir.path(SM_STATE)
+    known = read_state(path)
+    configured = edge.setting("release_watch_sm_workflows")
+    alarmed = {str(k): dict(v) for k, v in (known.get("alarmed") or {}).items() if isinstance(v, dict)}
+    off = configured == []
+    if off and not alarmed:
+        return {}
+    rows, etag, why = ([], "", "") if off else read(known, repo=hzlib.SM)
+    if rows is None:
+        log(f"steuermaschine's main: its runs are unreadable ({why}); verdict unchanged")
+        return {}
+    pushed = [w for r in rows if r.get("event") == "push" and (w := workflow_of(r))]
+    watched = [str(w) for w in configured] if isinstance(configured, list) else [*pushed, *alarmed]  # an alarmed one may have left the window
+    raised: dict[str, str] = {}
+    for workflow in dict.fromkeys([*watched, *alarmed]):
+        name, before = f"{SM_PREFIX}{workflow}", alarmed.get(workflow)
+        found = verdict(rows, workflow) if workflow in watched else None
+        if before and workflow in watched and any(r.get("id") == before.get("run") and r.get("status") != "completed" for r in rows) and not newer_green(rows, workflow, before):
+            continue  # its rerun is under way: red until that ends
+        if found == {}:
+            continue  # no verdict in the window: the last one stands
+        if found is None:
+            if alarmed.pop(workflow, None):
+                edge.clear_alarm(name)
+                log(f"steuermaschine's main: {name} cleared")
+            continue
+        entry = {"run": int(found.get("id") or 0), "attempt": int(found.get("run_attempt") or 1)}
+        same = before is not None and {k: before.get(k) for k in entry} == entry
+        jobs = before.get("jobs") if same and before else None
+        jobs = failed_jobs(found) if jobs is None else jobs
+        message = sm_text(workflow, found, streak(rows, workflow, str(found.get("conclusion"))), jobs)
+        if not same:
+            if before:
+                edge.clear_alarm(name)  # another failing run: the ack of the older one does not cover it
+            log(f"steuermaschine's main: ALERT {message}")
+        edge.raise_alarm(name, "ALERT", message)
+        raised[name], alarmed[workflow] = message, {**entry, "jobs": jobs}
+    write_state(path, {"etag": etag, "runs": rows, "alarmed": alarmed})
+    return raised
+
+
+def newer_green(rows: list[dict[str, Any]], workflow: str, before: dict[str, Any]) -> bool:
+    """Whether a run of WORKFLOW newer than the alarmed one already ended well."""
+    return any(workflow_of(r) == workflow and int(r.get("id") or 0) > int(before.get("run") or 0) and r.get("status") == "completed"
+               and r.get("conclusion") == "success" for r in rows)

@@ -1973,6 +1973,18 @@ def record_release_workflows() -> None:
         log(f"release workflow watch failed: {error!r}")
 
 
+def record_sm_main() -> None:
+    """steuermaschine's own main (`release_watch.sm_tick`): one conditional list read per tick, the ALERT sm-main-red:FILE
+    with the failed jobs while its newest CI run is red; a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: an import statement would put the watch code into the review digest of every queue writer
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.release_watch").sm_tick(log)
+    except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
+        log(f"watch of steuermaschine's main failed: {error!r}")
+
+
 def record_stall_wake(now: float) -> None:
     """The stall predicates rc-due and coordinator-idle and the rationed coordinator wake (`stall_wake.py`, setting
     stall_wake: off, shadow by default, live); a failure is logged, never stops merges."""
@@ -2094,6 +2106,7 @@ def tick(now: float | None = None) -> None:
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
     record_release_workflows()  # one conditional read: a broken Release tag, Publish, tail, chain, candidate or edge run
+    record_sm_main()  # one conditional read: a red main of steuermaschine itself blocks every sm release
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
