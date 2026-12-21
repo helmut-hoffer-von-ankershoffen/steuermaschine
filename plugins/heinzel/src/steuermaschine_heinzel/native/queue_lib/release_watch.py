@@ -19,8 +19,10 @@ acknowledged for raises it again. An unreadable list changes nothing (it is logg
 
 `sm_tick` watches steuermaschine's own main the same way (21 Dec 2026: its CI was red for 5.5 hours, nobody saw it, and
 every sm release waited, because a release starts only after a green main). Its state is sm-main-watch.json, its ALERT
-`sm-main-red:FILE` names the run and its failed jobs (read once per run attempt). A rerun of the alarmed run keeps the
-alarm until it ends: only a green newest run clears it. Which workflows: those a push to its main starts, read from the runs.
+`sm-main-red:FILE` names the run and its failed jobs (read once per run attempt). Only push runs of the repository's own
+main count: the repository is public, and a pull request from a fork's `main` is listed under `branch=main` too. Only a
+green run clears an alarm, and only the alarmed run itself or a newer one: a cancelled, skipped or running rerun leaves
+main red. Which workflows: those a push to its main starts, read from the runs.
 
 Review unit: this file.
 """
@@ -49,6 +51,7 @@ SM_STATE = "sm-main-watch.json"
 SM_PREFIX = "sm-main-red:"
 JOBS_SHOWN = 6
 FIELDS = ("id", "name", "path", "event", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url", "run_attempt")
+GREEN = ("success", "neutral")
 
 
 class ReleaseWatchSettings(BaseModel):
@@ -57,8 +60,8 @@ class ReleaseWatchSettings(BaseModel):
     release_watch_workflows: list[str] = Field(list(WORKFLOWS), description="Core's release workflow files the queue tick watches "
                                                "on main: the newest completed run of each that ended failure, startup_failure or "
                                                "timed_out raises the ALERT release-workflow:FILE; an empty list turns the watch off.")
-    release_watch_sm_workflows: list[str] | None = Field(None, description="steuermaschine's own workflow files the queue tick watches on its main: "
-                                                         "the newest completed run that ended failure, startup_failure or timed_out raises the "
+    release_watch_sm_workflows: list[str] | None = Field(None, description="steuermaschine's own workflow files whose push runs on its main the queue tick watches: "
+                                                         "the newest completed one that ended failure, startup_failure or timed_out raises the "
                                                          "ALERT sm-main-red:FILE with the failed jobs. None: every workflow a push to its main "
                                                          "starts; an empty list turns this watch off.")
 
@@ -93,6 +96,12 @@ def verdict(rows: list[dict[str, Any]], workflow: str) -> dict[str, Any] | None:
             return run
         return None
     return None if seen_skip else {}
+
+
+def is_own(run: dict[str, Any], repo: str) -> bool:
+    """Whether RUN is REPO's own: no pull request run and none of a fork (its `main` has the same branch name)."""
+    source = (run.get("head_repository") or {}).get("full_name")
+    return not str(run.get("event") or "").startswith("pull_request") and (source is None or str(source).lower() == repo.lower())
 
 
 def is_release_ref(branch: Any) -> bool:
@@ -152,7 +161,7 @@ def read(known: dict[str, Any], tags: bool = False, repo: str = hzlib.CORE) -> t
     runs = data.get("workflow_runs") if isinstance(data, dict) and status == 200 else None
     if not isinstance(runs, list):
         return None, etag, f"gh api exit {code}, HTTP {status or '?'}"
-    rows = [{name: run.get(name) for name in FIELDS} for run in runs if isinstance(run, dict)]
+    rows = [{name: run.get(name) for name in FIELDS} for run in runs if isinstance(run, dict) and is_own(run, repo)]
     return [r for r in rows if not tags or is_release_ref(r.get("head_branch"))], new_etag, ""
 
 
@@ -204,8 +213,8 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
         return {}
     tag_rows, tag_etag, tag_why = read(known, tags=True) if watched else ([], "", "")
     if tag_rows is None:
-        log(f"release workflows: RC tag runs unreadable ({tag_why}); verdicts unchanged")
-        return {}
+        log(f"release workflows: RC tag runs unreadable ({tag_why}); judged by the ones kept")
+        tag_rows, tag_etag = [r for r in known.get("tag_runs") or [] if isinstance(r, dict)], str(known.get("tag_etag") or "")
     rows = [*rows, *(r for r in tag_rows if r.get("id") not in {m.get("id") for m in rows})]
     alarmed = {str(k): int(v) for k, v in (known.get("alarmed") or {}).items() if isinstance(v, int)}
     raise_, clear, after = judge(rows, alarmed, watched)
@@ -257,20 +266,22 @@ def sm_tick(log: Callable[[str], None]) -> dict[str, str]:
     if rows is None:
         log(f"steuermaschine's main: its runs are unreadable ({why}); verdict unchanged")
         return {}
-    pushed = [w for r in rows if r.get("event") == "push" and (w := workflow_of(r))]
+    rows = [r for r in rows if r.get("event") == "push"]
+    pushed = [w for r in rows if (w := workflow_of(r))]
     watched = [str(w) for w in configured] if isinstance(configured, list) else [*pushed, *alarmed]  # an alarmed one may have left the window
     raised: dict[str, str] = {}
     for workflow in dict.fromkeys([*watched, *alarmed]):
         name, before = f"{SM_PREFIX}{workflow}", alarmed.get(workflow)
-        found = verdict(rows, workflow) if workflow in watched else None
-        if before and workflow in watched and any(r.get("id") == before.get("run") and r.get("status") != "completed" for r in rows) and not newer_green(rows, workflow, before):
-            continue  # its rerun is under way: red until that ends
-        if found == {}:
-            continue  # no verdict in the window: the last one stands
-        if found is None:
-            if alarmed.pop(workflow, None):
-                edge.clear_alarm(name)
+        state, found = main_verdict(rows, workflow, before) if workflow in watched else ("green", {})
+        if state == "unknown":
+            if before and before.get("text"):  # still red: raised again, so it stays fresh for the stall predicates
+                edge.raise_alarm(name, "ALERT", str(before["text"]))
+                raised[name] = str(before["text"])
+            continue
+        if state == "green":
+            if edge.clear_alarm(name) or before:  # also an alarm whose record here was lost
                 log(f"steuermaschine's main: {name} cleared")
+            alarmed.pop(workflow, None)
             continue
         entry = {"run": int(found.get("id") or 0), "attempt": int(found.get("run_attempt") or 1)}
         same = before is not None and {k: before.get(k) for k in entry} == entry
@@ -282,12 +293,23 @@ def sm_tick(log: Callable[[str], None]) -> dict[str, str]:
                 edge.clear_alarm(name)  # another failing run: the ack of the older one does not cover it
             log(f"steuermaschine's main: ALERT {message}")
         edge.raise_alarm(name, "ALERT", message)
-        raised[name], alarmed[workflow] = message, {**entry, "jobs": jobs}
+        raised[name], alarmed[workflow] = message, {**entry, "jobs": jobs, "text": message}
     write_state(path, {"etag": etag, "runs": rows, "alarmed": alarmed})
     return raised
 
 
-def newer_green(rows: list[dict[str, Any]], workflow: str, before: dict[str, Any]) -> bool:
-    """Whether a run of WORKFLOW newer than the alarmed one already ended well."""
-    return any(workflow_of(r) == workflow and int(r.get("id") or 0) > int(before.get("run") or 0) and r.get("status") == "completed"
-               and r.get("conclusion") == "success" for r in rows)
+def main_verdict(rows: list[dict[str, Any]], workflow: str, before: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """(red, the run) | (green, {}) | (unknown, {}: what was said last stands) of WORKFLOW's push runs, newest first. BEFORE is
+    the alarmed run: an older one says nothing about it. A run that is not a verdict (running, cancelled, skipped) is passed
+    over to an older red one, never to an older green one: main's newest commit is then not proven."""
+    unproven = False
+    for run in sorted((r for r in rows if workflow_of(r) == workflow), key=lambda r: int(r.get("id") or 0), reverse=True):
+        if before and int(run.get("id") or 0) < int(before.get("run") or 0):
+            break
+        conclusion = run.get("conclusion") if run.get("status") == "completed" else None
+        if conclusion in BAD:
+            return "red", run
+        if conclusion in GREEN:
+            return ("unknown" if unproven else "green"), {}
+        unproven = unproven or conclusion is not None or int(run.get("run_attempt") or 1) > 1  # a first run still going judges nothing yet
+    return "unknown", {}

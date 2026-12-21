@@ -242,10 +242,48 @@ def test_a_failed_rerun_is_a_new_alarm_and_an_unreadable_list_changes_nothing(wo
 def test_an_alarmed_workflow_out_of_the_window_keeps_its_alarm_and_a_setting_names_the_files(world):
     sm_tick(world, [run(9, "ci.yml", "failure")], jobs("check"))
     sm_tick(world, [run(20, "codeql.yml", "success")])
+    assert KEY in world.raised and KEY not in world.cleared
+    world.settings["release_watch_sm_workflows"] = ["codeql.yml"]
+    assert list(sm_tick(world, [run(21, "codeql.yml", "failure")], jobs("analyze"))) == ["sm-main-red:codeql.yml"]
+    assert list(world.raised) == ["sm-main-red:codeql.yml"]  # no longer watched: cleared
+
+
+@pytest.mark.parametrize("ended", ["cancelled", "skipped", "action_required", "stale", None])
+def test_a_rerun_that_proves_nothing_keeps_a_red_main_red(world, ended):
+    """Review B2.1: red run 9, its rerun cancelled, older run 8 green: the alarm was cleared."""
+    older = run(8, "ci.yml", "success")
+    sm_tick(world, [run(9, "ci.yml", "failure"), older], jobs("check"))
+    rerun = run(9, "ci.yml", ended, status="completed" if ended else "queued") | {"run_attempt": 2}
+    assert list(sm_tick(world, [rerun, older])) == [KEY] and world.cleared == []
+    sm_tick(world, [run(10, "ci.yml", "cancelled"), rerun, older])
     assert KEY in world.raised and world.cleared == []
-    world.settings["release_watch_sm_workflows"] = ["release.yml"]
-    assert list(sm_tick(world, [run(21, "release.yml", "failure", event="workflow_run")], jobs("publish"))) == ["sm-main-red:release.yml"]
-    assert list(world.raised) == ["sm-main-red:release.yml"]  # no longer watched: cleared
+    sm_tick(world, [run(9, "ci.yml", "success") | {"run_attempt": 3}, older])
+    assert world.raised == {}  # the rerun itself ended green
+
+
+def test_pull_requests_and_forks_never_speak_for_main(world):
+    """Review B2.2: `branch=main` also lists the pull request of a fork's own `main`."""
+    sm_tick(world, [run(9, "ci.yml", "failure")], jobs("check"))
+    foreign = [run(20, "ci.yml", "success", event="pull_request"), run(21, "ci.yml", "action_required", event="pull_request_target"),
+               run(22, "ci.yml", "success") | {"head_repository": {"full_name": "someone/steuermaschine"}}, run(23, "ci.yml", "success", event="workflow_run")]
+    sm_tick(world, [*foreign, run(9, "ci.yml", "failure")])
+    assert KEY in world.raised and world.cleared == []
+    world.answers.append((0, answer([run(30, "publish.yml", "failure", event="pull_request")])))
+    assert world.tick() == {}  # Core's watch: no false alarm either
+
+
+def test_a_green_main_clears_an_alarm_whose_record_was_lost(world):
+    world.raised[KEY] = "ALERT from before"
+    sm_tick(world, [run(9, "ci.yml", None, status="in_progress") | {"run_attempt": 2}, run(8, "ci.yml", "success")])
+    assert KEY in world.raised  # a rerun is under way: main is not proven green
+    sm_tick(world, [run(10, "ci.yml", None, status="in_progress"), run(9, "ci.yml", "success")])
+    assert world.raised == {}
+
+
+def test_an_unreadable_tag_list_does_not_hide_a_red_core_main(world):
+    world.answers.append((0, answer([run(9, "edge.yml", "failure")])))
+    world.tag_answers.append((1, ""))
+    assert list(world.tick()) == ["release-workflow:edge.yml"]
 
 
 def test_an_empty_setting_turns_the_sm_watch_off_and_clears_its_alarm(world):
