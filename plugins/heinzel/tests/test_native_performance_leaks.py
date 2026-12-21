@@ -109,11 +109,27 @@ def test_restarts_every_few_hours_never_add_up():
     assert replay(rows) == []
 
 
-def test_high_load_and_unknown_load_do_not_count():
-    assert replay(series(30, lambda h: 200 + 30 * h, load=True)) == [] == replay(series(30, lambda h: 200 + 30 * h, load=None))
-    # flat at rest, high only while the machine is busy
-    busy = [row(n / 2, 200 + (12 * n if n % 3 else 0), load=bool(n % 3)) for n in range(100)]
-    assert replay(busy) == []
+def test_the_footprint_counts_under_high_load_and_resident_memory_does_not():
+    for load in (True, None):
+        assert replay(series(30, lambda h: 200 + 30 * h, load=load)), "a busy Mac is watched"
+        assert replay(series(30, lambda h: 200 + 30 * h, load=load, footprint=False)) == []
+    spikes = [row(n / 2, 200 + (150 if n % 3 else 0), load=bool(n % 3)) for n in range(100)]  # more in use while the Mac is busy
+    assert replay(spikes) == []
+    assert replay([row(n / 2, 200 if n < 50 else 350, load=n >= 50) for n in range(150)]) == [], "work begins and stays: one step"
+
+
+def test_a_host_nobody_watches_is_named():
+    def named(rows, now=None):
+        return leaks.blind(rows, history.at(rows[-1]) if now is None else now, ["build-b", "never-seen"])
+
+    flat = series(30, lambda h: 200)
+    assert named(flat) == {} == named(series(30, lambda h: 200, load=True)), "the footprint is read under load"
+    assert "say nothing about the hz" in named(series(30, lambda h: 200, load=True, footprint=False))["build-b"]
+    assert named([row(n / 2, 200, footprint=False, load=n % 40 >= 20) for n in range(80)]) == {}, "half of the day is enough"
+    assert named([row(n / 2, 200, footprint=False, load=n % 40 >= 4) for n in range(80)]), "two hours of a day are not"
+    assert named(series(5, lambda h: 200, load=True, footprint=False)) == {}, "only just started"
+    assert named([row(n / 2, None) for n in range(60)]) == {}, "no hz runs there"
+    assert named(flat, history.at(flat[-1]) + 25 * 3600) == {"build-b": "no sample for 24 hours"}
 
 
 def test_a_jump_across_a_gap_is_no_evidence_and_its_hours_are_not_measured():
@@ -193,7 +209,81 @@ def test_a_measurement_raises_the_alarm_and_a_restart_clears_it(rt):
     assert "MEMORY LEAK build-a hz web" in invoke(rt, ["status", "--performance"]).stdout
     rt.providers.clock.t += HALF
     rt.providers.commands.on(["sh", "-c"], Result(0, sample(200, pid=777), ""))
-    assert run(rt, "performance", "measure")["leaks"] == [] and "memory-leak:build-a:web" not in rt.alarms()
+    assert run(rt, "performance", "measure")["leaks"] == [] and KEY not in rt.alarms()
+
+
+KEY = "memory-leak:build-a:web"
+
+
+def judge(rt, *rows):
+    """One judgement per sample, as the measurements make them."""
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        for new in rows:
+            rt.providers.clock.t = history.at(new)
+            history.append(rt.path, [new], T0, 90)
+            performance._judge(history.read(rt.path), history.at(new), performance._settings(), {new["host"]})
+
+
+def acks(rt, key=None):
+    if key:
+        rt.providers.store.save("alarms", "acks", {key: rt.providers.clock.t})
+    return rt.providers.store.load("alarms", "acks") or {}
+
+
+def at_a(hour, web, **more):
+    return row(hour, web, host="build-a", **more)
+
+
+def test_an_alarm_does_not_flap_and_keeps_its_acknowledgement(rt):
+    judge(rt, at_a(14.5, 635))
+    first = rt.alarms()[KEY]["first"]
+    acks(rt, KEY)
+    judge(rt, at_a(15, None), at_a(15.5, None))  # the process could not be read twice
+    assert rt.alarms()[KEY]["first"] == first and "MEMORY LEAK" in rt.alarms()[KEY]["text"]
+    judge(rt, at_a(16, 680), at_a(16.5, None), at_a(17, None))
+    assert rt.alarms()[KEY]["first"] == first and KEY in acks(rt), "seen again: the count starts again"
+    judge(rt, at_a(17.5, None))
+    assert KEY not in rt.alarms(), "the third in a row clears it"
+    judge(rt, *[at_a(18 + n / 2, 740 + 15 * n) for n in range(18)])
+    assert KEY in rt.alarms() and KEY in acks(rt), "the same process, the same incident"
+
+
+def test_a_new_process_clears_at_once_and_its_own_leak_needs_a_new_acknowledgement(rt):
+    judge(rt, at_a(14.5, 635))
+    acks(rt, KEY)
+    judge(rt, at_a(15, 200, pid=777))
+    assert KEY not in rt.alarms()
+    judge(rt, *[at_a(15 + n / 2, 200 + 15 * n, pid=777) for n in range(1, 24)])
+    assert KEY in rt.alarms() and KEY not in acks(rt)
+
+
+def test_other_hosts_samples_never_clear_an_alarm(rt):
+    judge(rt, at_a(14.5, 635), *[row(15 + n / 2, 200) for n in range(8)])
+    assert KEY in rt.alarms()
+
+
+def test_an_acknowledged_alarm_is_not_pushed_again(rt, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import stall
+
+    pushed = []
+    monkeypatch.setattr(stall, "push", lambda text: pushed.append(text) or True)
+    monkeypatch.setattr(stall, "quiet_hours", lambda now: False)
+    judge(rt, at_a(14.5, 635))
+    assert len(pushed) == 1
+    acks(rt, KEY)
+    judge(rt, *[at_a(15 + n / 2, 650 + 15 * n) for n in range(12)])
+    assert KEY in rt.alarms() and len(pushed) == 1
+
+
+def test_a_blind_host_is_a_warning_that_clears_after_three_good_looks(rt):
+    name = f"{performance.WATCH_KEY}:build-a"
+    judge(rt, *[at_a(20 + n / 2, 200, footprint=False, load=True) for n in range(50)])
+    assert rt.alarms()[name]["cls"] == "WARN" and "MEMORY WATCH BLIND build-a" in rt.alarms()[name]["text"]
+    acks(rt, name)
+    judge(rt, *[at_a(45 + n / 2, 200) for n in range(16)])
+    assert name in rt.alarms()
+    judge(rt, *[at_a(53 + n / 2, 200) for n in range(4)])
+    assert name not in rt.alarms()
 
 
 def test_only_the_controller_records_and_a_failing_alarm_keeps_the_sample(rt, monkeypatch):
@@ -204,7 +294,7 @@ def test_only_the_controller_records_and_a_failing_alarm_keeps_the_sample(rt, mo
     def broken(*_):
         raise OSError("disk full")
 
-    monkeypatch.setattr(performance, "_alarm", broken)
+    monkeypatch.setattr(performance, "_judge", broken)
     rt.providers.clock.t += HALF
     rt.providers.commands.on(["sh", "-c"], Result(0, sample(650), ""))
     out = invoke(rt, ["performance", "measure"])

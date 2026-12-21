@@ -41,6 +41,8 @@ from .performance_lib import history, leaks, probe
 
 KIND, KEY, LOCK = "heinzel.performance", "measure", "performance-measure"
 SHOWN_DAYS = 30
+LEAKS_KEY = "leaks"  # the store record of the alarms held: {key: {"process", "misses", "held", "text", "cls"}}
+MISSES = 3  # judgements in a row without the finding before an alarm clears
 SILENT_STARTS = 4  # measurements started in a row that added no sample at all: the memory watch is blind
 LEAK_SOURCE, WATCH_SOURCE, WATCH_KEY = "performance", "performance-watch", "memory-watch-blind"
 READ_SECONDS = 30  # another host's answer to `sm status --performance`
@@ -194,13 +196,59 @@ def _hosts(s: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _leaks(rows: list[dict[str, Any]], now: float, s: dict[str, Any]) -> list[Leak]:
-    return [Leak.model_validate({**found, "since": _iso(found["since"])}) for found in leaks.find(rows, now, _interval(s) or 30)]
+    return [Leak.model_validate({k: v for k, v in found.items() if k != "process"} | {"since": _iso(found["since"])}) for found in leaks.find(rows, now, _interval(s) or 30)]
 
 
 def _alarm(alarms: list[dict[str, str]], source: str, now: float) -> None:
-    """Record the alarms that hold; those of this source that no longer hold are cleared. The queue's alarm state is loaded by
-    name, as the queue does it: an import would put the queue into the review digest of `sm status`."""
-    importlib.import_module("steuermaschine_heinzel.native.queue_lib.stall").process(alarms, source, now, complete=True)
+    """Record the alarms that hold; those of this source that no longer hold are cleared. An acknowledged one is never pushed
+    again. The queue's alarm state is loaded by name, as the queue does it: an import would put the queue into the review
+    digest of `sm status`."""
+    stall = importlib.import_module("steuermaschine_heinzel.native.queue_lib.stall")
+    acks = runtime().providers.store.load("alarms", "acks") or {}
+    quiet = {f"ALERT {alarm['text']}" for alarm in alarms if alarm["key"] in acks}
+    stall.process(alarms, source, now, notify=lambda text: text in quiet or stall.push(text), complete=True)
+
+
+def _unack(key: str) -> None:
+    """A new incident under an old key: an acknowledgement of the earlier one does not cover it."""
+    store = runtime().providers.store
+    if key in (store.load("alarms", "acks") or {}):
+        with store.lock("alarms.acks"):
+            data = store.load("alarms", "acks") or {}
+            data.pop(key, None)
+            store.save("alarms", "acks", data)
+
+
+def _judge(rows: list[dict[str, Any]], now: float, s: dict[str, Any], sampled: set[str]) -> None:
+    """Hold, raise and clear the alarms of the leak watch from the history. An alarm clears after MISSES judgements in a row
+    without its finding, counted only when its host gave a new sample, and at once when another process or version runs. A leak
+    that comes back in the same process is the same incident and keeps its acknowledgement; one in a new process does not."""
+    interval, store = _interval(s) or 30, runtime().providers.store
+    before: dict[str, Any] = dict((store.load(KIND, LEAKS_KEY) or {}).get("alarms") or {})
+    found: dict[str, dict[str, Any]] = {}
+    for raw, leak in zip(leaks.find(rows, now, interval), _leaks(rows, now, s), strict=True):
+        found[f"memory-leak:{leak.host}:{leak.service}"] = {"cls": "ALERT", "host": leak.host, "service": leak.service, "process": raw["process"],
+            "text": f"{leak.line()}; file a bug with these figures before any restart: sm status --performance"}
+    for host, why in leaks.blind(rows, now, [name for name, _ in _hosts(s)], interval).items():
+        found[f"{WATCH_KEY}:{host}"] = {"cls": "WARN", "host": host, "service": "", "process": "",
+            "text": f"MEMORY WATCH BLIND {host}: {why}, so a memory leak there would not be seen; sm status --performance"}
+    after: dict[str, Any] = {}
+    for key, item in found.items():
+        old = before.get(key)
+        if old is None or old["process"] != item["process"]:
+            _unack(key)
+        after[key] = {**item, "misses": 0, "held": True}
+    for key, old in before.items():
+        if key in found:
+            continue
+        runs = leaks.process(leaks.of_host(rows, old["host"], now), old["service"]) if old["service"] else ""
+        misses = old["misses"] + (old["host"] in sampled)
+        if old["held"] and misses < MISSES and (not runs or runs == old["process"]):
+            after[key] = {**old, "misses": misses}
+        elif old["service"]:  # remembered, so the same process keeps its acknowledgement when the leak shows again
+            after[key] = {**old, "held": False}
+    store.save(KIND, LEAKS_KEY, {"alarms": after})
+    _alarm([{"cls": item["cls"], "key": key, "text": item["text"]} for key, item in after.items() if item["held"]], LEAK_SOURCE, now)
 
 
 def _line(s: dict[str, Any]) -> str:
@@ -255,11 +303,11 @@ def performance_measure(
             out.hosts.append(HostState(host=name, attempted_at=_iso(now), error=error))
         if rows:
             history.append(path, rows, now, int(s.get("performance_keep_days") or 90))
-            out.leaks = _leaks(history.read(path, now - leaks.KEPT_DAYS * history.DAY), now, s)
+            week = history.read(path, now - leaks.KEPT_DAYS * history.DAY)
+            out.leaks = _leaks(week, now, s)
             if driver.current().drives:  # another host's own file is no watch, and its alarm state nobody reads
                 try:
-                    _alarm([{"cls": "ALERT", "key": f"memory-leak:{leak.host}:{leak.service}",
-                             "text": f"{leak.line()}; file a bug with these figures before any restart: sm status --performance"} for leak in out.leaks], LEAK_SOURCE, now)
+                    _judge(week, now, s, {row["host"] for row in rows})
                 except Exception as error:  # the sample is kept whatever the alarm state says
                     out.alarm_error = f"{type(error).__name__}: {error}"
         store.save(KIND, KEY, {**(store.load(KIND, KEY) or {}), "hosts": tried})
@@ -280,6 +328,8 @@ def start_due(log: Callable[[str], None], program_words: int) -> None:
     newest = max((history.at(row) for row in history.read(_path(s), now - history.DAY)), default=0.0)
     silent = int(saved.get("silent") or 0) + 1 if saved and newest < float(saved.get("at") or 0) else 0
     rt.providers.store.save(KIND, "start", {"at": now, "silent": silent})
+    if silent == SILENT_STARTS:
+        _unack(WATCH_KEY)
     output = _path(s).with_name("performance.log")
     child = [sys.executable, *sys.argv[:program_words], "performance", "measure", "--due"]
     done = rt.providers.commands.run(["sh", "-c", 'nohup "$@" >"$0" 2>&1 </dev/null &', str(output), sys.executable, "-c", DETACH, *child], timeout=10)

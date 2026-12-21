@@ -9,7 +9,8 @@ Every step is checked first, so the same command continues where it stopped:
              ended with a failed Publish job; no other producer runs. An unreadable GitHub or PyPI answer refuses.
 2. rerun     the intent (run, attempt, tag object, commit, reason) goes to the receipt under `republish` before the one
              request, so a stop in between never asks twice for the same attempt. Core signs at most 3 attempts of a run.
-3. verify    the run succeeded, the tag is unchanged, and the published manifest names this commit, run and attempt.
+3. verify    the run succeeded, the tag is unchanged, and the published manifest names this commit and the run and attempt
+             that made it, which passed.
 4. tail      the normal tail continues: PyPI, compose, acceptance. Core's own gates (hold, source, signing) ran as always.
 
 Partly published is never published again here: a public release goes on with its tail, a draft is deleted by hand first, and
@@ -50,6 +51,36 @@ def run(r: Any, version: str, reason: str, timeout: float, candidate_gate: bool,
 def give_up(version: str) -> str:
     return (f"keep the tag, record it with sm release resume {version} --absorb --reason \"review: WHY\", then cut the next "
             "release candidate")
+
+
+def rerun(r: Any, version: str, run_id: Any) -> str:
+    """GitHub's own rerun of the failed jobs: it takes every ended run of the tag that has an attempt left."""
+    return f"fix the cause, then gh run rerun {run_id} --failed -R {r.CORE}, and once it runs: sm release resume {version}"
+
+
+def next_step(r: Any, version: str, failed: list[dict[str, Any]]) -> str:
+    """The next step after a Publish that ended without a release, by what each route accepts; `failed`: the ended runs of the
+    tag's commit, oldest first. --republish and --replace-tag are named only when their own first checks would pass."""
+    run, tag = failed[-1], f"v{version}"
+    attempt = run.get("run_attempt")
+    releases = r.hzlib.ghj("api", f"repos/{r.CORE}/releases?per_page=100", default=None)
+    drafts = [row for row in releases if isinstance(row, dict) and row.get("tag_name") == tag and row.get("draft") is True] if isinstance(releases, list) else []
+    first = "".join(f"delete the draft the failed Publish left (never the tag): gh api -X DELETE repos/{r.CORE}/releases/{row.get('id')}; " for row in drafts)
+    if type(attempt) is int and attempt >= recovery_preflight.MAX_ATTEMPTS:
+        if versions.is_rc(version):
+            return f"its {attempt} attempts are used up: {give_up(version)}"
+        return (f"its {attempt} attempts are used up: keep the tag, record it with sm release resume {version} --absorb --reason \"review: WHY\", "
+                "then ship the fix as a new version (sm release resume patch)")
+    listed = r.hzlib.ghj("api", f"repos/{r.CORE}/actions/runs/{run.get('id')}/attempts/1/jobs?per_page=100", default=None)
+    jobs = [job for job in listed.get("jobs") or [] if isinstance(job, dict)] if isinstance(listed, dict) else []
+    made = any(job.get("name") == "Tag the release" and job.get("conclusion") == "success" for job in jobs)
+    if len(failed) == 1 and made and versions.is_rc(version):
+        return f"{first}sm release resume {version} --republish --reason REASON"
+    publish_failed = any(str(job.get("name")).startswith("publish / ") and job.get("conclusion") == "failure" for job in jobs)
+    if len(failed) == 1 and made and publish_failed and attempt == 1 and run.get("conclusion") == "failure":
+        return (f"{first}when main needs a fix first: sm release resume {version} --replace-tag --reason REASON; when only the infrastructure "
+                f"failed: {rerun(r, version, run.get('id'))}")
+    return first + rerun(r, version, run.get("id"))
 
 
 def tagged(r: Any, version: str, record: Any) -> tuple[str, str]:
@@ -105,6 +136,10 @@ def producer(r: Any, version: str, commit: str) -> dict[str, Any]:
         raise r.Stop("republish: the Release tag runs of the tagged commit are unreadable; run the same command again") from exc
     active = [row for row in rows if row.get("status") in ACTIVE]
     found = active or [row for row in rows if row.get("conclusion") in recovery_preflight.RERUNNABLE]
+    if len(found) > 1 and not active:
+        newest = max(found, key=lambda row: int(row["id"]))
+        raise r.Stop(f"republish refused: {len(found)} Release tag runs of {commit[:12]} failed, so the run to resume is ambiguous here. By hand: "
+                     + (rerun(r, version, newest["id"]) if (newest.get("run_attempt") or 0) < recovery_preflight.MAX_ATTEMPTS else give_up(version)))
     if len(found) != 1 or type(found[0].get("run_attempt")) is not int:
         raise r.Stop(f"republish refused: {len(found)} running or failed Release tag runs of {commit[:12]}, not exactly one. A candidate cut on its "
                      f"release branch is published by the Publish run of its own tag, which sm does not resume: sm why {version}")

@@ -224,7 +224,7 @@ def tell_ios_runs(testflight: release_ios.Stage) -> None:
     "candidate is closed and the freeze lifted: fix main, run the same command again. A published version is refused.\n"
     "--republish --reason R: a tagged release candidate X.Y.ZrcN whose Publish failed and that no surface has: reruns the failed\n"
     "jobs of the Release tag run that made the tag (same tag, same finished artifacts, at most 3 attempts), checks that the\n"
-    "published manifest names that commit, run and attempt, then continues the tail. A public release, a draft or a version on\n"
+    "published manifest names that commit and a passed run, then continues the tail. A public release, a draft or a version on\n"
     "PyPI is refused with its next step; an unreadable answer refuses.\n"
     "--override GATE --reason R (operator): skips one named gate in this call; written to the receipt (overrides) and to the\n"
     "audit log overrides.jsonl of the state directory with the reason, the time and the exact version, PR, head, run and\n"

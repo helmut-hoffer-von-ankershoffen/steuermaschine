@@ -923,7 +923,7 @@ def approve_signing(tag: str) -> None:
 def publish_watch(tag: str) -> Callable[[], None]:
     """The check of the `release published` step: approve the signing run, and stop at once when the Release tag run of the
     tag ended without publishing (the step waited out its two hours, holding the tail lock its recovery needs)."""
-    from . import recovery_preflight, tag_deadline
+    from . import recovery_preflight, republish, tag_deadline
 
     read_at = 0.0
 
@@ -937,13 +937,14 @@ def publish_watch(tag: str) -> Callable[[], None]:
         rows = tag_deadline.runs_of(CORE, commit) if commit else None
         if not rows or any(row.get("status") in tag_deadline.GOING for row in rows):
             return  # unreadable or still going: the step's own timeout holds
-        failed = next((row for row in rows if row.get("conclusion") in recovery_preflight.RERUNNABLE), None)
-        if failed is None or release_published(tag):
+        if any(row.get("conclusion") == "success" for row in rows):
+            return  # the release may just not be readable yet
+        failed = sorted((row for row in rows if row.get("conclusion") in recovery_preflight.RERUNNABLE), key=lambda row: int(row.get("id") or 0))
+        if not failed or release_published(tag):
             return
-        version = tag.removeprefix("v")
-        route = "--republish" if versions.is_rc(version) else "--replace-tag"
-        raise Stop(f"{tag} is tagged but not published: Release tag run {failed.get('id')} ended {failed.get('conclusion')} "
-                   f"({failed.get('html_url')}). Next: sm why {failed.get('id')}, then sm release resume {version} {route} --reason REASON")
+        newest = failed[-1]
+        raise Stop(f"{tag} is tagged but not published: Release tag run {newest.get('id')} ended {newest.get('conclusion')} "
+                   f"({newest.get('html_url')}). Next: sm why {newest.get('id')}; {republish.next_step(This(), tag.removeprefix('v'), failed)}")
 
     return check
 

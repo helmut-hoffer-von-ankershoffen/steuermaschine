@@ -49,12 +49,17 @@ After each measurement the controller raises the ALERT `memory-leak:HOST:SERVICE
 holds. File a bug with the figures before any restart: a restart hides the leak.
 
 - One life of a process is judged: same start, same hz version. A restart or an update starts the judgement again.
-- Samples under high load and the first hour of a life do not count. Neither does a jump across a gap of more than two
-  hours (sleep, host off, a stretch of high load), nor the hours of that gap.
+- The first hour of a life does not count. Neither does a jump across a gap of more than two hours (sleep, host off), nor
+  the hours of that gap. The footprint counts under high load too; resident memory does not.
 - A leak is steady growth over 8 measured hours (at least 200 MB), 24 or 72 (100 MB), and at least 20 % of the
   start. Each quarter of that time must lie above the one before by more than the noise and by half of the mean rise, so a
-  plateau, a single step, a cache that fills or a daily wave is none. So 25 MB per hour shows after about 9 hours, 5 MB per
+  plateau, a single step, a cache that fills within a few hours or a moderate daily wave is none.
+  A swing of some 240 MB and more within a day can still raise it. So 25 MB per hour shows after about 9 hours, 5 MB per
   hour after a day, 1.5 MB per hour after three.
+- The alarm clears after three judgements in a row without the leak, and at once when another process or version runs. An
+  acknowledgement holds as long as the same process runs; a leak in a new process needs a new one.
+- A host without a sample for 24 hours, or whose samples of a day say too little about a running process (under eight
+  measured hours), shows as the WARN `memory-watch-blind:HOST`.
 - When four measurements in a row add no sample of any host, the ALERT `memory-watch-blind` says that nothing is watched.
 
 This replaces the sampler `sm mini leakwatch sample` and its files (`samples.jsonl` of the leak watch state directory and

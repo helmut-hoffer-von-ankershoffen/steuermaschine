@@ -147,7 +147,7 @@ def test_replace_tag_names_this_route_for_a_tagged_candidate(rel, capsys):
     (lambda w: w.run.update(run_attempt=3) or w.jobs.update({2: [], 3: w.jobs[1]}), "used its 3 attempts"),
     (lambda w: w.run.update(conclusion="success"), "0 running or failed Release tag runs"),
     (lambda w: w.run.update(conclusion="startup_failure"), "0 running or failed Release tag runs"),
-    (lambda w: w.others.append(w.run | {"id": 98}), "2 running or failed Release tag runs"),
+    (lambda w: w.others.append(w.run | {"id": 98}), "By hand: fix the cause, then gh run rerun"),
     (lambda w: w.run.update(head_branch="topic"), "not the ended protected-main Release tag run"),
     (lambda w: w.run.update(event="pull_request"), "not the ended protected-main Release tag run"),
     (lambda w: w.jobs.update({1: [("Tag the release", "failure"), ("publish / Build", "failure")]}), "did not make the tag"),
@@ -265,18 +265,40 @@ def test_only_an_unfinished_release_candidate_with_a_reason(rel, capsys):
     assert rel.world.posts == []
 
 
-@pytest.mark.parametrize("tag, route", [(TAG, "sm release resume 1.2.4rc3 --republish"), ("v1.2.4", "sm release resume 1.2.4 --replace-tag")])
-def test_the_drive_stops_at_a_failed_publish_and_names_the_route(rel, monkeypatch, tag, route):
+
+RERUN = f"gh run rerun {RUN} --failed"
+FINAL = "v1.2.4"
+
+
+@pytest.mark.parametrize("tag, change, said, never", [
+    (TAG, lambda w: None, "sm release resume 1.2.4rc3 --republish", "--replace-tag"),
+    (TAG, lambda w: w.run.update(conclusion="cancelled"), "--republish", RERUN),
+    (TAG, lambda w: w.others.append(w.run | {"id": 98}), RERUN, "--republish"),
+    (TAG, lambda w: w.run.update(run_attempt=3), "--absorb", "--republish"),
+    (FINAL, lambda w: None, "sm release resume 1.2.4 --replace-tag", "--republish"),
+    (FINAL, lambda w: w.run.update(conclusion="cancelled"), RERUN, "--replace-tag"),
+    (FINAL, lambda w: w.run.update(conclusion="timed_out"), RERUN, "--replace-tag"),
+    (FINAL, lambda w: w.run.update(run_attempt=2), RERUN, "--replace-tag"),
+    (FINAL, lambda w: w.others.append(w.run | {"id": 98}), RERUN, "--replace-tag"),
+    (FINAL, lambda w: w.jobs.update({1: [("Tag the release", "failure")]}), RERUN, "--replace-tag"),
+    (FINAL, lambda w: setattr(w, "broken", "attempts/1/jobs"), RERUN, "--replace-tag"),
+    (FINAL, lambda w: w.run.update(run_attempt=3), "sm release resume patch", "--replace-tag"),
+    (FINAL, lambda w: w.releases.append({"id": 7, "tag_name": FINAL, "draft": True}), "releases/7; when main needs", "--republish"),
+])
+def test_the_drive_stops_at_a_failed_publish_and_names_a_step_that_works(rel, monkeypatch, tag, change, said, never):
     monkeypatch.setattr(rel, "tag_commit", lambda name: COMMIT)
     monkeypatch.setattr(rel, "release_published", lambda name: False)
-    with pytest.raises(rel.Stop, match=route):
+    change(rel.world)
+    with pytest.raises(rel.Stop) as stop:
         rel.publish_watch(tag)()
+    assert said in str(stop.value) and never not in str(stop.value)
     assert rel.seen == ["signing"]
 
 
 @pytest.mark.parametrize("change", [
     lambda w: w.run.update(status="in_progress", conclusion=None),
     lambda w: w.run.update(conclusion="success"),
+    lambda w: w.others.append(w.run | {"id": 98, "conclusion": "success"}),  # published beside the failed run, not readable yet
     lambda w: w.releases.append({"id": 7, "tag_name": TAG, "draft": False}),  # published, a later job failed
     lambda w: setattr(w, "broken", "release-tag.yml/runs"),
     lambda w: w.others.append(w.run | {"id": 98, "status": "queued", "conclusion": None}),

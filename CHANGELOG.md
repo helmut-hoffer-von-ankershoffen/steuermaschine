@@ -13,6 +13,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   keeps growing over 8, 24 or 72 measured hours of one life raises the ALERT `memory-leak:HOST:SERVICE` with the growth per
   hour and since when; `sm status --performance` lists it in `leaks`. Samples now hold the footprint too (`web_footprint_mb`,
   `daemon_footprint_mb`). Four measurements in a row without any sample raise `memory-watch-blind`.
+  An alarm clears after three judgements without its finding and keeps its acknowledgement while the same process runs; a
+  host that cannot be watched shows as `memory-watch-blind:HOST`.
 - `sm release resume X.Y.ZrcN --republish --reason R`: a tagged release candidate whose Publish failed is published again
   by the run that made its tag (failed jobs only, the same tag and finished artifacts, at most Core's 3 attempts). Only when
   no surface has it and every answer is readable; a public release, a draft and a version on PyPI are refused with the next
