@@ -162,6 +162,7 @@ def is_focus(worktree: Path) -> bool:
     "it starts only on an idle machine below the load bars and no other command starts beside it.\n"
     "Exit 2 after the PR is open: the guard answered NEEDS_REVIEW. It does not run the repository's `make pr`.\n"
     "--no-queue: push and open the PR, run the diff guard, and leave the PR out of the merge queue; shipping the same head later queues it.\n"
+    "--hold (a repository without a merge queue): open the PR and hold it, later heads too, until `sm queue add sm N --expected-head SHA`.\n"
     "While `sm queue hold` holds the queue, --live refuses with the hold's reason (exit 1, nothing pushed)."))
 def head_pr(
     bead: str = typer.Argument(..., metavar="BEAD", help="The bead this head closes; the default body names it."),
@@ -171,6 +172,7 @@ def head_pr(
     worktree: Path = typer.Option(Path("."), "--worktree", metavar="DIR", help="The worktree of the head (default: here)."),
     live: bool = typer.Option(False, "--live", help="Push, open the PR and queue it. Without it: checks and the plan only."),
     no_queue: bool = typer.Option(False, "--no-queue", help="Push and open the PR (and run the diff guard), but do not queue it."),
+    hold: bool = typer.Option(False, "--hold", help="A repository without a merge queue: open the PR, and nothing merges it until `sm queue add sm N --expected-head SHA`."),
     authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
                                                help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI. "
                                                     "An open PR: `sm queue add [REPO] N --expected-head SHA --authorize-guard R`."),
@@ -186,7 +188,7 @@ def head_pr(
     forge = GitHub(commands, repo=repos.repo_of_checkout(commands, str(Path(worktree).expanduser().resolve()), ship=True) or str(conf.get("repo") or hzlib.CORE))
     done = pr.open_pr(worktree, bead, title, body_file, reason, commands=commands, forge=forge, live=live, store=runtime().providers.store,
                       max_wait=int(conf.get("head_pr_lock_max_wait_seconds") or ShipSettings.model_fields["head_pr_lock_max_wait_seconds"].default),
-                      critical=is_focus(worktree), queue=not no_queue, authorize=authorize_guard)
+                      critical=is_focus(worktree), queue=not no_queue, authorize=authorize_guard, hold=hold is True)
     verdict = "done" if live and done.returncode == 0 else {0: "dry_run", 2: "needs_review" if "NEEDS_REVIEW" in done.stdout else "refused", 75: "wait"}.get(done.returncode, "refused")
     return _result("pr", bead, done, {}, default=verdict)
 

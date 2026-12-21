@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from steuermaschine.github.testing import FakeGh
 from steuermaschine.helpdoc import disorder, missing
 from steuermaschine_heinzel.native import ship_driver
 from steuermaschine_heinzel.native.queue import QueueEntry, QueueList
+from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.native.ship_lib import early
 from steuermaschine_heinzel.pipelines import common
 
@@ -52,7 +54,7 @@ def drive(tmp_path, monkeypatch, set_=None, fake=None, **options):
     monkeypatch.setattr(ship_driver, "engine", lambda: fake)
     with native(rt):
         return fake, ship_driver.ship(options.pop("target", None) or worktree(tmp_path), live=options.pop("live", False), approved="", author="", set_=set_,
-                                      wait=options.pop("wait", None), no_queue=options.pop("no_queue", False),
+                                      wait=options.pop("wait", None), no_queue=options.pop("no_queue", False), hold=options.pop("hold", False),
                                       authorize_guard=options.pop("authorize_guard", None))
 
 
@@ -222,6 +224,26 @@ def test_the_approved_digest_and_the_author_reach_the_pipeline(tmp_path, monkeyp
     with native(rt):
         ship_driver.ship(worktree(tmp_path), live=True, approved="d" * 64, author="builder-1", set_=None, wait=None, no_queue=False)
     assert fake.calls[0][2].approved == "d" * 64 and fake.calls[0][2].author == "builder-1"
+
+
+@pytest.mark.parametrize(("options", "origin", "why"), [
+    ({"target": "812"}, hzlib.SM, "not with a PR number"), ({"wait": 5}, hzlib.SM, "--wait"), ({"no_queue": True}, hzlib.SM, "--no-queue"),
+    ({}, None, "a Core worktree"), ({}, hzlib.PLUGINS, "has one: --no-queue opens the PR")])
+def test_hold_is_refused_where_nothing_could_hold(tmp_path, monkeypatch, options, origin, why):
+    monkeypatch.setattr(ship_driver, "other_repo", lambda rt, worktree: origin)
+    with pytest.raises(Refuse, match=re.escape(why)) as stop:
+        drive(tmp_path, monkeypatch, live=True, hold=True, **options)
+    assert stop.value.code == 2
+
+
+def test_hold_reaches_the_pr_step_and_the_plan_of_another_repository(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ship_driver, "other_repo", lambda rt, worktree: hzlib.SM)
+    monkeypatch.setattr(ship_driver, "open_elsewhere", lambda *a: seen.append(a[-1]) or ship_driver.ShipResult(worktree="w"))
+    drive(tmp_path, monkeypatch, live=True, hold=True)
+    drive(tmp_path, monkeypatch, live=True)
+    assert seen == [True, False]
+    assert ship_driver.route.merge_step(hzlib.SM, False, True) == "--hold: the PR stays open until sm queue add sm N --expected-head SHA"
 
 
 def test_no_queue_asks_the_pipeline_to_stop_before_the_queue_and_reports_the_open_pr(tmp_path, monkeypatch):

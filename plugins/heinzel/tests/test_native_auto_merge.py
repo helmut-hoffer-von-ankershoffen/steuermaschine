@@ -98,6 +98,18 @@ def test_a_ready_pr_in_a_repo_without_a_queue_is_listed_then_merged_on_live(worl
     assert "steuermaschine #9: merged" in out.stdout and merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD}"]
 
 
+def test_a_pr_held_by_sm_ship_is_never_merged_by_the_pass_also_after_a_new_push(world_of_prs):
+    from steuermaschine_heinzel.native.queue_lib import direct
+
+    gh = FakeGh().on("pr merge", "")
+    rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
+    direct.hold(rt.providers.store, f"{OWNER}/steuermaschine", 9, "0" * 40)  # held at an earlier head
+    out = invoke(rt, ["queue", "auto", "--live"])
+    assert "steuermaschine #9: waiting (held by sm ship --hold; release it: sm queue add sm 9 --expected-head SHA)" in out.stdout and not merged_cmds(gh)
+    direct.unhold(rt.providers.store, f"{OWNER}/steuermaschine", 9)
+    assert "steuermaschine #9: merged" in invoke(rt, ["queue", "auto", "--live"]).stdout
+
+
 def test_live_selection_can_act_only_on_the_named_repository_and_pr(world_of_prs):
     gh = FakeGh().on("pr merge", "")
     rt = world_of_prs([row(number=9), row(repo="steuermaschine", number=10), row(repo="steuermaschine", number=9)], gh)

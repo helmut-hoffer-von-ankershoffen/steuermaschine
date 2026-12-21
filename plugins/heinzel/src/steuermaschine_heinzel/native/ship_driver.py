@@ -23,7 +23,7 @@ from steuermaschine.native import native, runtime, switch_pending
 from ..pipelines.common import run
 from ..pipelines.head_admit import identify, pipeline, protected_changes, repository_review_required
 from .release_lib.binding import core_repo
-from .ship_lib import early, prepare, route
+from .ship_lib import early, pr, prepare, route
 
 POLL_SECONDS = 60  # between two reads of the PR and the queue while waiting for the merge
 
@@ -157,14 +157,14 @@ def queue_pr(number: str, live: bool, reason: str | None) -> ShipResult:
                       next=f"sm why {number}", lines=[*done.lines, *done.errors])
 
 
-def show_plan(rt: Any, worktree: str, given: dict[str, str], no_queue: bool, authorized: bool) -> ShipResult:
+def show_plan(rt: Any, worktree: str, given: dict[str, str], no_queue: bool, authorized: bool, hold: bool = False) -> ShipResult:
     """`sm ship WORKTREE --plan`: the checked route and no step."""
     if other_repo(rt, worktree) is None:
         store, pl = rt.providers.store, pipeline()
         _given(store, pl, "", [f"{name}={value}" for name, value in given.items()])  # the names the pipeline takes
         given = {**_given(store, pl, identify(rt.providers, rt.settings, worktree).key, None), **given}
-    lines = route.plan(rt, worktree, given, configured=core_repo(), no_queue=no_queue, authorized=authorized)
-    again = f"sm ship {worktree} --live" + (" --no-queue" if no_queue else "")
+    lines = route.plan(rt, worktree, given, configured=core_repo(), no_queue=no_queue, authorized=authorized, hold=hold)
+    again = f"sm ship {worktree} --live" + (" --no-queue" if no_queue else "") + (" --hold" if hold else "")
     return ShipResult(worktree=worktree, status="plan", phase="route checked, nothing run", next=again, lines=[*lines, f"NEXT     {again}"],
                       trap="", waiting_on="", derived=[], pr=None)
 
@@ -193,7 +193,7 @@ def other_repo(rt: Any, worktree: str) -> str | None:
 
 
 def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[str, str], no_queue: bool = False,
-                   authorize: str | None = None) -> ShipResult:
+                   authorize: str | None = None, hold: bool = False) -> ShipResult:
     """Another repository: the old `sm head pr` (checks, one push, the PR, the queue entry)."""
     from pathlib import Path
 
@@ -211,7 +211,7 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     if plugins:
         gallery += gallery_sync.into_head(rt, where)  # a fresh gallery in the shipped commit, or a refusal naming the command
     done = head.head_pr(bead=bead, title=title, body_file=Path(given["body"]) if given.get("body") else None,
-                        reason=given.get("reviewed") or None, worktree=Path(worktree), live=live, no_queue=no_queue, authorize_guard=authorize)
+                        reason=given.get("reviewed") or None, worktree=Path(worktree), live=live, no_queue=no_queue, authorize_guard=authorize, hold=hold)
     number = next((int(m.group(1)) for line in done.lines if (m := re.search(r"PR #(\d+)", line))), None)
     return ShipResult(worktree=worktree, status=done.verdict, phase=f"{repo}: {done.verdict}", pr=number, exit=done.exit_code,
                       next=f"sm why {number}" if number else f"sm ship {worktree} --live", derived=plan.derived,
@@ -251,6 +251,8 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "no title, a commit the push step refuses) is refused.\n"
     "--no-queue: everything up to the open PR (check, push, PR, diff guard), then stop before the queue with exit 0: the PR is\n"
     "open and not queued. The same command without --no-queue queues it. Not with a PR number or --wait.\n"
+    "--hold, for a repository without a merge queue (steuermaschine): opens the PR, and neither the queue loop nor `sm queue auto` merges\n"
+    "it, also after a new push, until `sm queue add sm N --expected-head SHA` releases that head. Use it while a review is open.\n"
     "Also before the first check: the commits are read as the push step will read them (a subject over the limit refuses here), and\n"
     "what the diff guard will flag is named (GUARD lines; authorized only by --authorize-guard).\n"
     "A Core change that changes protected paths ends with a GUARD line naming the paths and the authorization command.\n"
@@ -265,6 +267,7 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
          set_: list[str] | None = typer.Option(None, "--set", metavar="NAME=VALUE", help="An input of `head admit` (remembered)."),
          wait: int | None = typer.Option(None, "--wait", min=1, metavar="MINUTES", help="After the queue step, wait up to MINUTES for the PR to merge."),
          no_queue: bool = typer.Option(False, "--no-queue", help="Open the PR (check, push, PR, diff guard) and stop before the merge queue."),
+         hold: bool = typer.Option(False, "--hold", help="A repository without a merge queue: open the PR and hold it until `sm queue add sm N --expected-head SHA`."),
          authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
                                                     help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI."),
          plan_only: bool = typer.Option(False, "--plan", help="Print the checked route of this head and run no step.")) -> ShipResult:
@@ -272,6 +275,12 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     given = {pair.partition("=")[0]: pair.partition("=")[2] for pair in set_ or []}
     if no_queue and (worktree.isdigit() or wait is not None or "no_queue" in given):
         raise Refuse("--no-queue opens a PR from a worktree: not with a PR number, --wait or --set no_queue", f"sm ship {worktree} --live --no-queue", code=2)
+    hold = hold is True  # a direct call leaves the option unset
+    if hold and (worktree.isdigit() or wait is not None or no_queue or other_repo(rt, worktree) is None):
+        raise Refuse("--hold opens a PR from a worktree of a repository without a merge queue: not with a PR number, --wait, --no-queue or "
+                     "a Core worktree (there --no-queue opens the PR and queues nothing)", f"sm ship {worktree} --live --no-queue", code=2)
+    if hold and (why := pr.unholdable(str(other_repo(rt, worktree)))):
+        raise Refuse(why, f"sm ship {worktree} --live --no-queue", code=2)
     authorize = authorize_guard.strip() if isinstance(authorize_guard, str) else None  # a direct call leaves the option unset
     if authorize is not None and (not authorize or worktree.isdigit() or no_queue or given.get("reviewed") or "authorize_guard" in given):
         fix = (f'sm queue add {worktree} --expected-head SHA --authorize-guard "REASON"   (another repository: sm queue add REPO {worktree} ...)'
@@ -282,11 +291,11 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     if plan_only is True:  # a direct call leaves the option unset
         if live or wait is not None or worktree.isdigit():
             raise Refuse("--plan reads one worktree and runs no step: not with --live, --wait or a PR number", "sm ship WORKTREE --plan", code=2)
-        return show_plan(rt, worktree, given, no_queue, bool(authorize))
+        return show_plan(rt, worktree, given, no_queue, bool(authorize), hold)
     if worktree.isdigit():
         return queue_pr(worktree, live, given.get("reviewed"))
     if (origin := other_repo(rt, worktree)) is not None:
-        return open_elsewhere(rt, worktree, origin, live, given, no_queue, authorize)
+        return open_elsewhere(rt, worktree, origin, live, given, no_queue, authorize, hold)
     pl = pipeline()
     _given(rt.providers.store, pl, "", set_)  # refuses a --set of a name the pipeline does not take, before anything is touched
     plan = prepare.prepare(rt.providers.commands, worktree, given, configured=core_repo(), live=live)  # main merged when behind; repository, bead, title found; ONE refusal, before the check

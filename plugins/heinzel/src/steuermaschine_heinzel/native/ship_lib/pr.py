@@ -46,7 +46,7 @@ from steuermaschine.protocols import Store
 from ... import dropped_release
 from ... import state as statedir
 from .. import pr_owned
-from ..queue_lib import direct, hzlib
+from ..queue_lib import auto_arm, direct, hzlib
 from . import deps, push_failure, push_gate, repos
 from .deps import Done
 
@@ -147,6 +147,22 @@ def unqueued_authorization(repo: str, head: str) -> str:
     return start + f"a PR the diff guard flags then needs an independent review (sm review dispatch N -R {repo} --live)"
 
 
+def unholdable(repo: str) -> str:
+    """Why `--hold` cannot hold a PR of REPO ("" when it can)."""
+    if repos.queued(repo):
+        return f"--hold is for a repository without a merge queue; {repo} has one: --no-queue opens the PR and queues nothing. Nothing was pushed"
+    if not direct.release_command(repo, "N"):
+        return f"--hold: sm queue add has no word for {repo} that could release the PR again; --no-queue leaves it open. Nothing was pushed"
+    return ""
+
+
+def in_queue(repo: str, number: int) -> bool:
+    from .. import queue as area
+
+    items = area._queue().load().get("items", [])
+    return any(str(i.get("pr")) == str(number) and str(i.get("repo")).lower() == repo.lower() and i.get("status") == "queued" for i in items)
+
+
 def guard_only(key: str, lines: list[str], say: Callable[[str], None], record: Callable[[str], None]) -> Done:
     """The ship step without the queue (`--no-queue`): the diff guard's verdict on the open PR, recorded for a later ship."""
     say(f"guard {key} (--no-queue: the PR is not queued)")
@@ -160,7 +176,7 @@ def guard_only(key: str, lines: list[str], say: Callable[[str], None], record: C
 
 
 def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reason: str | None, *, commands, forge, live: bool, store: Store,
-            max_wait: int = 1800, critical: bool = False, queue: bool = True, authorize: str | None = None) -> Done:
+            max_wait: int = 1800, critical: bool = False, queue: bool = True, authorize: str | None = None, hold: bool = False) -> Done:
     """Run the route. `commands` is the core's process runner, `forge` the GitHub provider (`create_pr`, `.gh`).
 
     No text the user gave (title, body, branch name, commit subjects) and no text of an adopted PR is printed before
@@ -169,6 +185,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
     (a private copy written after the check), and the PR is shipped only when it is this repository's, on that
     branch, at that commit, into main. `queue=False` (`--no-queue`): the diff guard runs and the PR stays out of the
     queue (exit 0 PASS, 2 NEEDS_REVIEW); a later ship of the same head queues it.
+    `hold` (`--hold`, a repository without a merge queue): the PR is opened and held: the queue loop and `sm queue auto`
+    leave it open, later heads too, until `sm queue add WORD N --expected-head SHA` releases it.
     `critical`: the head is a declared focus head: its push goes ahead of the other fast checks. A release/* push is a full,
     exclusive run under the load bars; every other push is a fast check (beside others, at any load)."""
     lines: list[str] = []
@@ -207,6 +225,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 raise Stop(2, f"the worktree's origin is not {repo}, the repository the PR would be opened on; nothing was pushed (setting repo, or the right worktree)")
             if repo.lower() == hzlib.CORE.lower() and (retired := dropped_release.dropped_heads(statedir.root()).get(head)):
                 raise Stop(1, retired.reason())
+            if hold and (why := unholdable(repo)):
+                raise Stop(2, why)
             if repos.queued(repo):
                 try:
                     repos.pr_key(repo, 1)  # refuse before publishing if the ship step cannot name this repository
@@ -275,6 +295,9 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 planned = forge.create_pr(branch, title, str(body_copy), live=False)
             if str(planned.state).startswith("unknown"):
                 raise Stop(1, f"cannot tell whether {branch} has a pull request: {planned.state}; nothing was pushed")
+            if hold and planned.pr is not None and in_queue(repo, planned.pr.number):
+                words = direct.release_command(repo, planned.pr.number).split()[3:5]
+                raise Stop(1, f"PR #{planned.pr.number} is in the merge queue already, nothing was pushed: sm queue drop {' '.join(words)}, then this command again")
             if not live:
                 say("dry run; with --live it would run, in this order:")
                 say("  " + " ".join(["sm", *push[3:]]) + f"   (in {worktree})")
@@ -307,6 +330,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             if made.pr is None or made.pr.number <= 0:
                 raise Stop(1, f"the branch is pushed but the PR was not opened: {made.state}")
             number = made.pr.number
+            if hold:  # before any later step may stop: an open PR that should be held is never left to the merge loop
+                direct.hold(store, repo, number, head)
             if not pending:
                 pending = {"number": number, "url": made.pr.url, "before": remote_sha, "pushed": True}
                 pr_owned.save_pending(store, repo, branch, head, pending)
@@ -333,7 +358,11 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             if not got or len(got) > TITLE_MAX:
                 raise Stop(1, f"PR #{number} opened but title read back as {len(got)} chars (limit {TITLE_MAX}); fix the title, then: sm head ship {number}")
             if not repos.queued(repo):  # no merge queue here: the PR merges when CI and the Gate review are green
-                if queue:
+                if hold and view.get("autoMergeRequest") and not auto_arm.disarm(repo, str(number)):
+                    raise Stop(1, f"PR #{number} is held here, but its auto-merge on GitHub could not be switched off: gh pr merge {number} -R {repo} --disable-auto")
+                if direct.held(store, repo, number):
+                    say(f"PR #{number} is held{'' if hold else ' since an earlier sm ship --hold'}: nothing merges it until {direct.release_command(repo, number, head)}")
+                elif queue:
                     direct.remember(store, repo, number, head)
                     say(f"{repo} has no merge queue: the queue loop squashes PR #{number} when its required checks are green (by hand: sm queue auto --live)")
                 else:

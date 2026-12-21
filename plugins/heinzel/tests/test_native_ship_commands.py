@@ -924,6 +924,70 @@ def test_a_steuermaschine_worktree_opens_its_pr_and_ends_without_a_queue_entry(r
     assert out.stdout.splitlines()[-1] == "801" and not any("pr diff 801" in line for line in gh.lines()) and keys(rt) == []  # no guard, no queue entry
 
 
+@pytest.fixture
+def sm_pr(gh, worktree, monkeypatch):
+    """A steuermaschine worktree whose push opens PR #801."""
+    sm = hzlib.SM
+    configure = deps.configure
+    monkeypatch.setattr(deps, "configure", lambda: {**configure(), "repo": sm})
+    gh.on("remote get-url origin", f"git@github.com:{sm}.git\n")
+    opened = {**OPENED, "headRepository": {"name": "steuermaschine"}}
+
+    def script(adopted=False, **view):
+        gh.on("pr list -R " + sm + " --head fix/x", *([[opened]] if adopted else [[], [], [opened]]))
+        gh.on("gate run --max-wait", "pushed\n").on("pr create", "https://example.invalid/pull/801\n").on("pr view 801 -R " + sm + " --json number", {**opened, **view})
+        return ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"]
+    return script
+
+
+def test_ship_hold_opens_the_pr_and_only_a_pinned_queue_add_releases_it(rt, gh, sm_pr):
+    """steuermaschine #281 (21 Dec 2026) merged green before the findings of its review were fixed."""
+    store = rt.providers.store
+    out = invoke(rt, [*sm_pr(), "--hold"])
+    assert out.exit_code == 0 and f"PR #801 is held: nothing merges it until sm queue add sm 801 --expected-head {HEAD}" in out.stdout, out
+    assert not store.load("direct-merge", "pending") and store.load("direct-merge", "held") == {f"{hzlib.SM}#801": HEAD}
+    unpinned = invoke(rt, ["queue", "add", "sm", "801"])
+    assert unpinned.exit_code == 1 and "held by sm ship --hold; release it: sm queue add sm 801 --expected-head SHA" in unpinned.stderr and keys(rt) == []
+    moved = invoke(rt, ["queue", "add", "sm", "801", "--expected-head", "f" * 40])
+    assert moved.exit_code == 1 and store.load("direct-merge", "held"), moved  # a refused release releases nothing
+    done = invoke(rt, ["queue", "add", "sm", "801", "--expected-head", HEAD])
+    assert done.exit_code == 0 and "released steuermaschine #801" in done.stdout.replace("sm #801", "steuermaschine #801"), done
+    assert len(keys(rt)) == 1 and store.load("direct-merge", "held") == {}
+
+
+def test_shipping_a_held_pr_again_keeps_it_held(rt, gh, sm_pr):
+    invoke(rt, [*sm_pr(), "--hold"])
+    gh.on("ls-remote --heads origin refs/heads/fix/x", f"{HEAD}\trefs/heads/fix/x\n")
+    again = invoke(rt, sm_pr(adopted=True))
+    assert again.exit_code == 0 and "is held since an earlier sm ship --hold" in again.stdout, again
+    assert not rt.providers.store.load("direct-merge", "pending")
+
+
+def test_hold_switches_an_armed_auto_merge_off_or_says_so(rt, gh, sm_pr):
+    armed = {"autoMergeRequest": {"enabledAt": "x"}}
+    gh.on("--disable-auto", Result(1, "", "no"), "")
+    failed = invoke(rt, [*sm_pr(adopted=True, **armed), "--hold"])
+    assert failed.exit_code == 1 and "could not be switched off" in failed.stderr and rt.providers.store.load("direct-merge", "held")
+    gh.on("ls-remote --heads origin refs/heads/fix/x", f"{HEAD}\trefs/heads/fix/x\n")
+    assert invoke(rt, [*sm_pr(adopted=True, **armed), "--hold"]).exit_code == 0
+
+
+def test_hold_refuses_a_queued_pr_and_a_repository_with_a_queue_before_anything_is_pushed(rt, gh, sm_pr, worktree, monkeypatch):
+    _put(rt, key="sm #801", repo=hzlib.SM, pr="801")
+    queued = invoke(rt, [*sm_pr(adopted=True), "--hold"])
+    assert queued.exit_code == 1 and "sm queue drop sm 801" in queued.stderr, queued
+    configure = deps.configure
+    monkeypatch.setattr(deps, "configure", lambda: {**configure(), "repo": CORE})
+    gh.on("remote get-url origin", f"git@github.com:{CORE}.git\n")
+    core = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live", "--hold"])
+    assert core.exit_code == 2 and "--no-queue opens the PR" in core.stderr
+    assert not any("gate run" in " ".join(c) for c in gh.calls) and not rt.providers.store.load("direct-merge", "held")
+    from steuermaschine_heinzel.native.ship_lib import pr as ship_pr
+
+    monkeypatch.setattr(ship_pr.repos, "queued", lambda repo: False)
+    assert "has no word for o/unknown" in ship_pr.unholdable("o/unknown")
+
+
 def test_a_guard_authorization_for_a_repository_without_a_queue_is_refused_before_anything_is_published(rt, gh, worktree, monkeypatch):
     """steuermaschine #138 (2026-12-08): the authorization was dropped without a word and the flagged PR waited."""
     sm = "helmut-hoffer-von-ankershoffen/steuermaschine"

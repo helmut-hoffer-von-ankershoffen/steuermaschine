@@ -32,7 +32,7 @@ from steuermaschine.protocols import Busy
 
 from . import auto_review, merge_ready, queue, queue_hold
 from .go import world
-from .queue_lib import auto_arm, hzlib
+from .queue_lib import auto_arm, direct, hzlib
 from .status_lib import prtable
 
 READY_STATES = ("CLEAN", "BEHIND")
@@ -296,6 +296,8 @@ def handle(rt: Any, w: Any, module: Any, owner: str, pr: prtable.PrRow, mode: tu
     key = module.hzlib.split_key(words)[2] if words else ""
     if key and key in queued:
         return row("idle", "already queued")
+    if why := direct.held(rt.providers.store, full, pr.number):
+        return row("waiting", why)
     if held := hold_reason(w, full, pr.number):
         return row("skipped", held)
     data, why = w.gh.try_json(["pr", "view", str(pr.number), "-R", full, "--json", "headRefOid,baseRefOid,baseRefName,files,comments,commits"], timeout=30)
