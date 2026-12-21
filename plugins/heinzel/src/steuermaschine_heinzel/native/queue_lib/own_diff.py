@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import edge, hzlib
@@ -42,18 +43,26 @@ def normalized(patch: str) -> str:
     return "\n".join(out)
 
 
-def digest_in(clone: Path, main: str, head: str) -> str:
-    """The digest of HEAD's own change against its merge base with MAIN, both commits present in CLONE ('' when not)."""
+def _git_in(clone: Path) -> Callable[..., str | None]:
+    """A Git runner on CLONE that reads objects only, with no user or system configuration: stdout, or None on failure."""
     from .diff_guard import object_environment
 
     env = object_environment()
 
-    def git(*args: str) -> str | None:
+    def git(*args: str, stdin: str | None = None) -> str | None:
         argv = ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", "-c", "core.quotePath=false",
                 "-c", "core.attributesFile=/dev/null", "-c", "diff.noprefix=false", "-C", str(clone), *args]
-        done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env, check=False)
+        extra = {} if stdin is None else {"input": stdin}
+        done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env,
+                        check=False, **extra)
         return done.stdout if done.returncode == 0 else None
 
+    return git
+
+
+def own_patch(clone: Path, main: str, head: str) -> str:
+    """HEAD's own change against its one merge base with MAIN, both commits present in CLONE ('' when not)."""
+    git = _git_in(clone)
     if not (SHA.fullmatch(main or "") and SHA.fullmatch(head or "")):
         return ""
     for sha in (main, head):
@@ -63,9 +72,22 @@ def digest_in(clone: Path, main: str, head: str) -> str:
     if len(bases) != 1 or not SHA.fullmatch(bases[0]):
         return ""  # no merge base, or a criss-cross: no one own change to read
     patch = git(*DIFF, bases[0], head, "--")
-    if not patch or not patch.startswith("diff --git "):
-        return ""
-    return hashlib.sha256(normalized(patch).encode("utf-8", "surrogateescape")).hexdigest()
+    return patch if patch and patch.startswith("diff --git ") else ""
+
+
+def digest_in(clone: Path, main: str, head: str) -> str:
+    """The digest of HEAD's own change against its merge base with MAIN, both commits present in CLONE ('' when not)."""
+    patch = own_patch(clone, main, head)
+    return hashlib.sha256(normalized(patch).encode("utf-8", "surrogateescape")).hexdigest() if patch else ""
+
+
+def patch_id_in(clone: Path, main: str, head: str) -> str:
+    """`git patch-id --stable` of HEAD's own change (merge-base...HEAD against MAIN) in CLONE; '' when unreadable. The
+    re-bind of a reviewed head (`rebind.py`) compares it: Git's own identity of a change, blind to line numbers."""
+    patch = own_patch(clone, main, head)
+    found = _git_in(clone)("patch-id", "--stable", stdin=patch) if patch else None
+    words = (found or "").split()
+    return words[0] if words and SHA.fullmatch(words[0]) else ""
 
 
 def main_tip(repo: str) -> str:
@@ -74,24 +96,35 @@ def main_tip(repo: str) -> str:
     return sha if SHA.fullmatch(sha) else ""
 
 
-def digest(repo: str, head: str) -> str:
-    """The digest of HEAD's own change in REPO (module doc); '' when anything cannot be read."""
+def in_clone(repo: str, heads: list[str], read: Callable[[Path, str, str], str]) -> list[str]:
+    """READ(clone, main, head) for each of HEADS in REPO, after one fetch of main's tip and the heads (module doc: the
+    same clone for every caller); '' for each when anything cannot be read."""
     from .diff_guard import fetch_commits, object_environment
 
     main = main_tip(repo)
-    if not (main and SHA.fullmatch(head or "")):
-        return ""
+    if not (main and heads and all(SHA.fullmatch(head or "") for head in heads)):
+        return ["" for _ in heads]
     if repo == hzlib.CORE:
         clone = edge.setting("core_repo_dir")
         if not clone:
-            return ""
+            return ["" for _ in heads]
         path = Path(str(clone)).expanduser()
-        fetch_commits(path, [main, head])
-        return digest_in(path, main, head)
+        fetch_commits(path, [main, *heads])
+        return [read(path, main, head) for head in heads]
     with tempfile.TemporaryDirectory(prefix="sm-own-diff-") as scratch:
         for args in (("init", "--quiet", "--bare", "--template=", scratch),
                      ("-C", scratch, "remote", "add", "origin", f"https://github.com/{repo}.git")):
             if edge.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
-                return ""
-        fetch_commits(Path(scratch), [main, head])
-        return digest_in(Path(scratch), main, head)
+                return ["" for _ in heads]
+        fetch_commits(Path(scratch), [main, *heads])
+        return [read(Path(scratch), main, head) for head in heads]
+
+
+def digest(repo: str, head: str) -> str:
+    """The digest of HEAD's own change in REPO (module doc); '' when anything cannot be read."""
+    return in_clone(repo, [head], digest_in)[0]
+
+
+def patch_ids(repo: str, heads: list[str]) -> list[str]:
+    """`git patch-id --stable` of each head's own change in REPO, against main's tip read once; '' when unreadable."""
+    return in_clone(repo, heads, patch_id_in)

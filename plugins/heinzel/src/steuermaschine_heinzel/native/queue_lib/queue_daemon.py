@@ -1938,6 +1938,30 @@ def record_rc_timer(now: float) -> None:
         log(f"rc timer failed: {error!r}")
 
 
+def rebind_reviewed() -> None:
+    """A row held only by its reviewed head, whose new head has the same patch-id (`rebind.py`), is queued at the new
+    head; a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: an import statement would put the re-bind code into the review digest of every queue writer
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.rebind").tick(SimpleNamespace(**globals()))
+    except Exception as error:  # noqa: BLE001 - a re-bind is a shortcut; the held row stays as it was
+        log(f"reviewed-head re-bind failed: {error!r}")
+
+
+def record_stall_wake(now: float) -> None:
+    """The stall predicates rc-due and coordinator-idle and the rationed coordinator wake (`stall_wake.py`, setting
+    stall_wake: off, shadow by default, live); a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: an import statement would put the wake code into the review digest of every queue writer
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.stall_wake").tick(log, hzlib.note, now)
+    except Exception as error:  # noqa: BLE001 - a stall read must not stop merges
+        log(f"stall wake failed: {error!r}")
+
+
 STALE_EVERY = 1800  # seconds between two reads of the open pull requests for the STALE alarm
 STALE_TIMEOUT = 10.0  # seconds one GitHub read of the STALE alarm may take
 _stale_read = 0.0
@@ -2023,6 +2047,7 @@ def tick(now: float | None = None) -> None:
         batch_queue.batch_tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - the batch queue is a shortcut; the single path stays
         log(f"batch queue failed: {error!r}")
+    rebind_reviewed()  # before the arms: a reviewed row whose new head carries the same own change is queued at it
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     try:  # after the arms: main_state may just have pinned or cleared a failure
         record_pin_hold(now)
@@ -2041,6 +2066,7 @@ def tick(now: float | None = None) -> None:
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
     record_rc_timer(now)  # shadow only: logs what it would cut, dispatches nothing
+    record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
 
 def train_tick(now: float | None = None) -> None:
@@ -2403,6 +2429,13 @@ def own_diff_digest(repo: str, head: str) -> str:
     from . import own_diff
 
     return own_diff.digest(repo, head)
+
+
+def patch_ids(repo: str, heads: list[str]) -> list[str]:
+    """`git patch-id --stable` of each head's own change (`own_diff.patch_ids`); '' for one that cannot be read."""
+    from . import own_diff
+
+    return own_diff.patch_ids(repo, heads)
 
 
 def authorization_current(item: dict) -> bool:
