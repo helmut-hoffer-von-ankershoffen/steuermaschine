@@ -4266,6 +4266,68 @@ UNBOUND = ("the plugin release was dispatched but GitHub named no run ID for it;
            "runs; when none releases this plugin version and none is active: sm release plugin NAME --redispatch")
 
 
+def plugin_tag_commit(tag: str) -> str | None:
+    """The commit an existing plugin tag names, None when the tag does not exist; an unreadable answer stops (never a guess)."""
+    code, out = hzlib.gh("api", f"repos/{PLUGINS}/git/matching-refs/tags/{tag}", "--jq", f'[.[] | select(.ref == "refs/tags/{tag}")] | length')
+    if code != 0 or not out.strip().isdigit():
+        raise Stop(f"cannot read whether the tag {tag} exists in {PLUGINS}; nothing was dispatched")
+    if out.strip() == "0":
+        return None
+    code, sha = hzlib.gh("api", f"repos/{PLUGINS}/commits/{tag}", "--jq", ".sha")
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha.strip()):
+        raise Stop(f"cannot resolve the tag {tag} of {PLUGINS} to a commit; nothing was dispatched")
+    return sha.strip()
+
+
+def refuse_moved_tag(key: str, dist: str, main_sha: str) -> None:
+    """Stop a dispatch that could only fail: it builds main's head, and publish() refuses a tag at another commit."""
+    tag = f"{dist}/v{key.removeprefix(f'plugin-{dist}-')}"
+    if (tagged := plugin_tag_commit(tag)) and tagged != main_sha:
+        old = state().get(f"{key}_run_id")
+        raise Stop(f"{tag} exists at {tagged[:9]} but main is at {main_sha[:9]}: a new dispatch would build main and publish() would refuse "
+                   f"({tag} does not point at the built commit); nothing was dispatched. Upload from the tagged commit instead: rerun the "
+                   f"failed jobs of the original run" + (f" (gh run rerun {old} --failed -R {PLUGINS}), while its artifact is retained" if old else ""))
+
+
+PLUGIN_RESUME_POLLS = 20  # polls (3 s apart) to see a requested rerun leave `completed`
+
+
+def resume_original_run(key: str, dist: str, version: str, run: dict[str, Any] | None) -> bool:
+    """A release run that failed after its tag exists (PyPI outage, 403) is resumed, never rebuilt: --redispatch would build
+    main's head, which publish() refuses once main is past the tag. The failed jobs of the ORIGINAL run are rerun; its publish
+    job reuses that run's attested artifact of the tagged commit. False: no tag, or the tag is main's head (a plain dispatch
+    builds the tagged commit). Stops, naming the fix, when the original run cannot serve (other commit, no run, artifact gone)."""
+    tag = f"{dist}/v{version}"
+    if not (tagged := plugin_tag_commit(tag)):
+        return False
+    code, main = hzlib.gh("api", f"repos/{PLUGINS}/commits/main", "--jq", ".sha")
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", main.strip()):
+        raise Stop("cannot resolve main of release.yml to an exact commit before dispatching it")
+    if tagged == main.strip():
+        return False
+    run = run or {}
+    run_id = run.get("databaseId")
+    if type(run_id) is not int or run_id <= 0 or run.get("headSha") != tagged:
+        raise Stop(f"{tag} exists at {tagged[:9]} but main is at {main.strip()[:9]} and no recorded release run built {tagged[:9]}: a new "
+                   f"dispatch would build main and publish() would refuse; nothing was dispatched. Rerun the failed jobs of the run that "
+                   f"built the tag: gh run list -R {PLUGINS} --workflow release.yml, then gh run rerun RUN --failed -R {PLUGINS}")
+    attempt: int = run["attempt"] if type(run.get("attempt")) is int else 1
+    code, out = hzlib.gh("run", "rerun", str(run_id), "--failed", "-R", PLUGINS)
+    if code != 0:
+        raise Stop(f"{tag} exists at {tagged[:9]} (main is at {main.strip()[:9]}): rerunning the failed jobs of run {run_id} was refused "
+                   f"({out.strip()[:200]}); its artifact may have expired. Nothing was dispatched; the tagged commit needs a fresh "
+                   f"attested build: ask the coordinator")
+    remember(**{f"{key}_resumed": {"run": run_id, "attempt": attempt, "tag": tag, "at": now_iso()}})
+    for _ in range(PLUGIN_RESUME_POLLS):  # the next poll must not read the old completed state as the verdict
+        now = hzlib.ghj("api", f"repos/{PLUGINS}/actions/runs/{run_id}", default=None)
+        if isinstance(now, dict) and (now.get("status") != "completed" or int(now.get("run_attempt") or 1) > attempt):
+            break
+        hzlib.sleep(3)
+    hzlib.say(f"{tag} exists at {tagged[:9]} (main is at {main.strip()[:9]}): resumed the original run {run_id} (failed jobs rerun, "
+              f"attempt {attempt + 1}); nothing was dispatched or rebuilt")
+    return True
+
+
 def plugin_dispatch(key: str, dist: str) -> None:
     """Dispatch one plugin release and bind it to exactly the run GitHub created for it (bead heinzel-management-ovvg).
 
@@ -4277,6 +4339,7 @@ def plugin_dispatch(key: str, dist: str) -> None:
     sha = sha.strip()
     if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise Stop("cannot resolve main of release.yml to an exact commit before dispatching it")
+    refuse_moved_tag(key, dist, sha)
     inputs = {"plugin": dist, "publish": "true", "registry": "pypi"}
     remember(**{key: now_iso(-5), f"{key}_run_id": None, f"{key}_run_attempt": None,
                 f"{key}_dispatch": {"repo": PLUGINS, "workflow": "release.yml", "ref": "main", "sha": sha, "event": "workflow_dispatch",
@@ -4406,6 +4469,8 @@ def release_plugin(name: str, timeout: float, redispatch: bool = False, forget_r
             if not run or run["status"] != "completed":
                 raise Stop(f"--redispatch refused: the recorded release run of {dist} {version} is not completed"
                            + (f": sm ci watch {run['databaseId']} -R {PLUGINS}" if run else ""))
+            if resume_original_run(key, dist, version, run):
+                return  # follow the same run: its rerun publishes the original artifact
             remember(**{f"{key}_replaced": [*(data.get(f"{key}_replaced") or []), {"run": run["databaseId"], "conclusion": run.get("conclusion"), "at": now_iso()}]})
         elif data.get(key) and not redispatch:
             raise Stop(f"the plugin receipt holds only a dispatch time for {dist} {version} (an older sm) and no run of its own; "
