@@ -47,7 +47,7 @@ from steuermaschine.engine import Refuse
 
 from ... import state as statedir
 from ..queue_lib import core_policy, release_candidate
-from . import ios, recovery_pr, recovery_preflight, rejection
+from . import ios, recovery_pr, recovery_preflight, rejection, versions
 
 FIELD = "tag_replacement"
 TAG_WORKFLOW = "release-tag.yml"
@@ -129,21 +129,21 @@ def refuse(r: Any, exc: Exception) -> Exception:
 
 
 # ----------------------------------------------------------------------------- 1 record
-def read_tag(r: Any, tag: str) -> tuple[str, str, str]:
+def read_tag(r: Any, tag: str, route: str = "replace-tag") -> tuple[str, str, str]:
     """(object, its type, peeled commit) of the remote tag ref; ("", "", "") when there is no tag."""
     if not r.has_tag(r.CORE, tag):
         return "", "", ""
     ref = r.hzlib.ghj("api", f"repos/{r.CORE}/git/ref/tags/{tag}", default=None)
     target = ref.get("object") if isinstance(ref, dict) else None
     if not isinstance(target, dict) or not SHA.fullmatch(str(target.get("sha"))):
-        raise r.Stop(f"replace-tag: cannot read the tag ref {tag}")
+        raise r.Stop(f"{route}: cannot read the tag ref {tag}")
     kind, obj = str(target.get("type")), str(target["sha"])
     if kind != "tag":
         return obj, kind, obj
     annotated = r.hzlib.ghj("api", f"repos/{r.CORE}/git/tags/{obj}", default=None)
     peeled = annotated.get("object") if isinstance(annotated, dict) else None
     if not isinstance(peeled, dict) or peeled.get("type") != "commit" or not SHA.fullmatch(str(peeled.get("sha"))):
-        raise r.Stop(f"replace-tag: the tag object {obj[:12]} does not peel to a commit")
+        raise r.Stop(f"{route}: the tag object {obj[:12]} does not peel to a commit")
     return obj, kind, str(peeled["sha"])
 
 
@@ -235,6 +235,9 @@ def untagged_original(r: Any, version: str, data: dict[str, Any]) -> tuple[dict[
 
 def tagged_original(r: Any, version: str, data: dict[str, Any], obj: str, kind: str, commit: str) -> dict[str, Any]:
     tag = f"v{version}"
+    if versions.is_rc(version):  # its tag is never replaced: the run that made it publishes it again
+        raise r.Stop(f"replace-tag refused: {tag} is a tagged release candidate; publish the same tag again: "
+                     f"sm release resume {version} --republish --reason REASON")
     if kind != "tag":
         raise r.Stop(f"replace-tag refused: {tag} is a lightweight tag; only an annotated release tag is replaced")
     if surfaces := published_on(r, version, data, commit):

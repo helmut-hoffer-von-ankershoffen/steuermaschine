@@ -8,7 +8,9 @@ One `sh` script per host (here directly, elsewhere over the fleet's ssh route) p
 - API_CALLS requests to the local web's API without a credential. The answer is the API's own refusal (HTTP 401), so the
   figure is the response time of the web process and its API entry, not of an operation behind it;
 - resident memory and total CPU time of the web and the daemon process that launchd runs (the process itself, not the jobs
-  it starts). The mean CPU since the previous sample comes from two such totals of the same process.
+  it starts). The mean CPU since the previous sample comes from two such totals of the same process;
+- the memory footprint of the same processes (`footprint`, some 30 ms each): resident memory shrinks when macOS compresses
+  idle memory, the footprint does not, so only it shows what a process really holds.
 
 Every command has its own limit (perl's alarm: macOS has no `timeout`), so the script ends even when its ssh is gone.
 A value that cannot be read is None with a reason in `missing`, never 0.
@@ -26,10 +28,12 @@ from ..mini_lib import host as fleet
 RUNS = 2
 API_CALLS = 20
 COMMAND_SECONDS = 20  # one hz command
+FOOTPRINT_SECONDS = 5  # one `footprint` of one process
 API_SECONDS = 2  # one API request
 HOST_SECONDS = 150  # the whole script on one host, ssh included; above the sum of its own limits
 MB = 1024  # ps prints KiB
-METRICS = ("cli_start_ms", "cli_start_cpu_ms", "cli_op_ms", "api_p50_ms", "api_p95_ms", "web_rss_mb", "daemon_rss_mb", "web_cpu_pct", "daemon_cpu_pct")
+METRICS = ("cli_start_ms", "cli_start_cpu_ms", "cli_op_ms", "api_p50_ms", "api_p95_ms", "web_rss_mb", "daemon_rss_mb",
+           "web_footprint_mb", "daemon_footprint_mb", "web_cpu_pct", "daemon_cpu_pct")
 SERVICES = ("web", "daemon")
 
 SCRIPT = fleet.SEARCH + r"""export LC_ALL=C
@@ -42,6 +46,7 @@ for service in web daemon; do
   pid=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | head -1)
   [ -n "$pid" ] || continue
   echo "@@$service $pid $(date +%s) $(ps -o rss=,time=,lstart= -p "$pid")"
+  echo "@@${service}_footprint $(perl -e 'alarm shift; exec @ARGV' $7 footprint -f bytes -p "$pid" 2>/dev/null | sed -n 's/.*Footprint: \([0-9][0-9]*\) B.*/\1/p' | head -1)"
   [ "$service" = web ] && port=$(ps -ww -o command= -p "$pid" | sed -n 's/.*--port[= ]\([0-9][0-9]*\).*/\1/p')
 done
 limited() { /usr/bin/time -p perl -e 'alarm shift; open STDERR, ">", "/dev/null"; exec @ARGV or exit 127' "$@"; }
@@ -67,7 +72,7 @@ echo "@@end"
 
 def command(daemon_label: str, web_label: str) -> str:
     """The probe as one shell command line."""
-    words = ["sh", "-c", SCRIPT, "sm-performance", daemon_label, web_label, str(RUNS), str(COMMAND_SECONDS), str(API_CALLS), str(API_SECONDS)]
+    words = ["sh", "-c", SCRIPT, "sm-performance", daemon_label, web_label, str(RUNS), str(COMMAND_SECONDS), str(API_CALLS), str(API_SECONDS), str(FOOTPRINT_SECONDS)]
     return join(words)
 
 
@@ -165,9 +170,13 @@ def parse(host: str, text: str, now: str, high_load: float) -> dict[str, Any]:
         used = seconds(words[3]) if len(words) == 5 else None
         rss = _number(words[2]) if len(words) == 5 else None
         if used is None or not rss:
-            missing[f"{service}_rss_mb"] = missing[f"{service}_cpu_pct"] = f"the hz {service} service is not running"
+            missing[f"{service}_rss_mb"] = missing[f"{service}_footprint_mb"] = missing[f"{service}_cpu_pct"] = f"the hz {service} service is not running"
             continue
         sample[f"{service}_rss_mb"] = round(rss / MB, 1)
+        if held := _number(first.get(f"{service}_footprint", "")):
+            sample[f"{service}_footprint_mb"] = round(held / MB / MB, 1)
+        else:
+            missing[f"{service}_footprint_mb"] = "macOS `footprint` gave no answer"
         processes[service] = {"id": f"{words[0]} {' '.join(words[4].split())}", "at": int(words[1]), "cpu_seconds": used}
     sample["missing"], sample["processes"] = missing, processes
     return sample

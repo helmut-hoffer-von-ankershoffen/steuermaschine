@@ -37,7 +37,9 @@ NOW = 1_800_000_000.0
 def answer(version="1.4.2", start=NOW, web_cpu="0:30.00", pid=501, load="2.00", api="401 0.0020", ops="0", calls=probe.API_CALLS):
     lines = [f"@@load {{ {load} 3.00 3.00 }}", "@@cores 10", "@@channel edge",
              f"@@web {pid} {int(start)} 204800 {web_cpu} Mon Jan  5 09:00:00 2026    ",
+             "@@web_footprint 314572800",
              f"@@daemon 502 {int(start)} 51200 1-02:03:04.50 Mon Jan  5 09:00:00 2026    ",
+             "@@daemon_footprint 78643200",
              "@@start 0", f"hz {version}", "real 1.50", "user 0.90", "sys 0.20", "@@start 0", f"hz {version}", "real 1.20", "user 0.80", "sys 0.10",
              f"@@op {ops}", "real 2.00", "user 1.00", "sys 0.50", *[f"@@api {api}"] * calls, "@@end"]
     return "\n".join(lines) + "\n"
@@ -74,7 +76,7 @@ def run(rt, *words):
 def test_a_sample_holds_every_figure_and_the_faster_run_counts():
     got = probe.parse("build-a", answer(), "2026-01-05T10:00:00+00:00", 1.0)
     assert {k: got[k] for k in probe.METRICS} == {"cli_start_ms": 1200, "cli_start_cpu_ms": 900, "cli_op_ms": 2000, "api_p50_ms": 2.0, "api_p95_ms": 2.0,
-                                                  "web_rss_mb": 200.0, "daemon_rss_mb": 50.0, "web_cpu_pct": None, "daemon_cpu_pct": None}
+                                                  "web_rss_mb": 200.0, "daemon_rss_mb": 50.0, "web_footprint_mb": 300.0, "daemon_footprint_mb": 75.0, "web_cpu_pct": None, "daemon_cpu_pct": None}
     assert (got["hz_version"], got["channel"], got["load_1m"], got["cores"], got["high_load"]) == ("1.4.2", "edge", 2.0, 10, False)
     assert got["processes"]["daemon"]["cpu_seconds"] == 86400 + 2 * 3600 + 3 * 60 + 4.5
     assert probe.parse("build-a", answer(load="12.5"), "t", 1.0)["high_load"] is True
@@ -88,6 +90,9 @@ def test_what_cannot_be_read_is_null_with_a_reason_never_zero():
     assert got["missing"]["cli_op_ms"] == "hz system daemon status: not measured"
     assert got["missing"]["api_p50_ms"] == "the hz web service is not running" == got["missing"]["web_rss_mb"]
     assert set(got["missing"]) == set(probe.METRICS)
+    no_tool = probe.parse("a", answer().replace("@@web_footprint 314572800", "@@web_footprint "), "t", 1.0)
+    assert (no_tool["web_rss_mb"], no_tool["web_footprint_mb"], no_tool["daemon_footprint_mb"]) == (200.0, None, 75.0)
+    assert "gave no answer" in no_tool["missing"]["web_footprint_mb"]
     assert probe.parse("a", answer(ops="3"), "t", 1.0)["missing"]["cli_op_ms"].endswith("exit 3")
     refused = probe.parse("a", answer(api="000 0.0001", calls=1), "t", 1.0)
     assert refused["api_p50_ms"] is None and refused["missing"]["api_p95_ms"] == "0 of 1 API requests were answered"

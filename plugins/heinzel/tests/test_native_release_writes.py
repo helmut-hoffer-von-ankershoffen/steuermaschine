@@ -669,11 +669,14 @@ def test_the_runner_calls_the_publish_hook_right_after_the_release_is_published_
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         module = area.runner()
     source = inspect.getsource(module)
-    published = '    step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))\n'
+    step = '    step("release published", lambda: release_published(tag), None, timeout, {})\n'
+    # The release-PR path also stops at a failed Publish; the tag-on-main path only approves the signing run.
+    published = (step.format("publish_watch(tag)"), step.format("lambda: approve_signing(tag)"))
     # Both release paths: straight after the publish step (and the release candidate's pre-release check, a no-op for a
     # final), before the hosted tail is followed or PyPI is dispatched.
     checked = "    require_rc_prerelease(version)\n"
-    assert source.count(published) == 2 == source.count(published + checked + "    at_published(version)\n    if hosted_tail_owns(tag):")
+    for line in published:
+        assert source.count(line) == 1 == source.count(line + checked + "    at_published(version)\n    if hosted_tail_owns(tag):")
     seen: list[str] = []
     receipt: dict = {}
     module.state = lambda: receipt
