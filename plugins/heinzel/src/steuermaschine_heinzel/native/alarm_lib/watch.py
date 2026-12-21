@@ -8,7 +8,7 @@ from ..go_lib.probes import World
 from ..queue_lib import core_facts
 from ..release_lib import ios
 from ..release_lib.ios_acceptance import accepted_latest
-from . import rc_testflight, rules
+from . import fleet, rc_testflight, rules
 
 
 def collect(w: World, now: float) -> list[dict]:
@@ -133,6 +133,12 @@ def collect(w: World, now: float) -> list[dict]:
             raise RuntimeError(f"when v{version} was accepted is unreadable")
         return [rules.ios_missing_alarm(version, accepted_at, now)]
 
+    def fleet_reach():
+        from ..driver import hosts_file
+
+        commands = getattr(w, "commands", None)
+        return fleet.alarms(commands, hosts_file(getattr(w, "settings", None) or {})) if commands is not None else []
+
     guarded("queue-stall", stalls)
     guarded("main-red", main_red)
     guarded("candidate", lambda: rules.candidate_alarms(runs(), jobs_of, now, dropped=dropped))
@@ -141,6 +147,7 @@ def collect(w: World, now: float) -> list[dict]:
     guarded("release", release)
     guarded("ios", lambda: [rules.ios_alarm(ios.latest_receipt(w.state_dir), now, ios.STUCK_SECONDS, ios.confirm_minutes(w))])
     guarded("ios-missing", testflight_missing)
+    guarded("fleet-reach", fleet_reach)
     return out
 
 
