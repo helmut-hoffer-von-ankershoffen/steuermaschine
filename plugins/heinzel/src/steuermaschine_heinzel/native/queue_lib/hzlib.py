@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
 from . import edge  # moved: records, processes and what used to be separate scripts
-from . import ruleset
+from . import gh_budget, ruleset
 from ... import state as statedir  # the plugin's state paths
 
 TOOLS = Path(__file__).resolve().parent
@@ -320,6 +320,7 @@ def _gh_process(*args: str, timeout: float | None = None) -> subprocess.Complete
 
 GH_READ_TIMEOUT = 120  # seconds; a stalled gh must not hold the queue or release lock while launchd sees a live process
 GH_WRITE_TIMEOUT = 300  # a merge or another write may take longer on a busy forge, never unbounded
+GH_RATE_LIMITED = 75  # a rate-limit refusal (or its backoff still holding): wait, exit 75 style
 GH_TIMED_OUT = 124  # the exit code a timed-out gh call reports, as `timeout(1)` does
 PROCESS_ERRORS: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError)  # what a failed child process raises here
 
@@ -362,7 +363,12 @@ def gh(*args: str) -> tuple[int, str]:
     """One bounded gh call: (exit code, stdout). A call past its bound is refused as exit 124 with a line on stderr.
     A read answered with a server error is tried again (GH_RETRY_PAUSES); a write is never repeated."""
     limit = gh_timeout(args)
+    resource = gh_budget.resource_of(args)
+    if (wait := gh_budget.blocked_for(resource)) and not gh_budget.is_safety(args):  # a safety action always tries GitHub
+        print(f"refused: {gh_budget.message(wait)}", file=sys.stderr, flush=True)
+        return GH_RATE_LIMITED, ""
     for pause in (*GH_RETRY_PAUSES, None):
+        gh_budget.count()
         try:
             done = _gh_process(*args, timeout=limit)
         except subprocess.TimeoutExpired:
@@ -371,7 +377,21 @@ def gh(*args: str) -> tuple[int, str]:
         if done.returncode == 0 or pause is None or not gh_is_read(args) or not GH_TRANSIENT.search(str(getattr(done, "stderr", "") or "")):
             break
         sleep(pause)
+    if done.returncode != 0 and gh_budget.is_rate_limit(str(getattr(done, "stderr", "") or "")):
+        print(f"refused: {gh_budget.message(gh_budget.record(str(done.stderr), resource))}", file=sys.stderr, flush=True)
+        return GH_RATE_LIMITED, ""
     return done.returncode, done.stdout
+
+
+def _reset_of(resource: str) -> int | None:
+    """When `resource` resets, from `gh api rate_limit` (free), only while its remaining budget is 0; else None."""
+    done = _gh_process("api", "rate_limit", "--jq", f'.resources.{resource} | select(.remaining == 0) | .reset', timeout=20)
+    return int(str(done.stdout).strip()) if done.returncode == 0 and str(done.stdout).strip() else None
+
+
+gh_budget.reset_lookup = _reset_of
+gh_budget.alarm = edge.raise_alarm  # type: ignore[assignment]
+gh_budget.clear_alarm = edge.clear_alarm  # type: ignore[assignment]
 
 
 def ghj(*args: str, default=None):
