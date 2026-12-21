@@ -121,7 +121,9 @@ class IosReconciled(Model):
     "with --build-id or --not-received: the upload ledger of VERSION on this machine; nothing at Apple. Without them: nothing.",
     "sm release ios-reconcile 0.9.99rc3", "the NEXT line it prints, then sm release ios VERSION",
     "--build-id ID: Apple received it. Accepted only when App Store Connect lists exactly this build number under this X.Y.Z with this ID.\n"
-    "--not-received: Apple lists no build of this number 120 min after the upload was tried; the number is never used again.\n"
+    "--not-received: Apple lists no build of this number 150 min after the upload was started and no process here still uploads it;\n"
+    "the number is never used again. When Apple lists the build after all, --build-id settles that too.\n"
+    "The ledger is this Mac's: a build with the same number uploaded from another Mac cannot be told apart.\n"
     "Exit 0 settled, 1 looked only or refused, 75 while another TestFlight step holds the lock."))
 def release_ios_reconcile(version: str = typer.Argument(..., metavar="VERSION", help="The release version whose upload is uncertain: X.Y.Z or X.Y.ZrcN."),
         build_id: str = typer.Option("", "--build-id", metavar="ID", help="The App Store Connect build ID Apple lists for this upload: record it as received."),

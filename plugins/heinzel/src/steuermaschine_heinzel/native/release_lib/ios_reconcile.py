@@ -5,9 +5,12 @@ failed after the archive was handed to Apple. `sm release ios` then neither uplo
 no later version gets a build number. An operator settles it here; nothing is uploaded, assigned or deleted at Apple:
 - received (its App Store Connect ID given): Apple lists exactly this build number, under this X.Y.Z and this ID, no
   other ledger holds the number: the ledger becomes `submitted` with that ID, and `sm release ios VERSION` confirms it;
-- not received: Apple lists no build of this number SILENT_SECONDS after the upload was tried: the ledger moves to
-  submissions/history/ and its build number stays used (ios.highest_build), so a build Apple shows later is never taken
-  for another one.
+- not received: Apple lists no build of this number SILENT_SECONDS after the upload was stopped at the latest, and no
+  process on this Mac still uses its archive: the ledger moves to submissions/history/ and its build number stays used
+  (ios.highest_build), so a build Apple shows later is never taken for another one;
+- received late: Apple lists the build after all. The same --build-id settles the receipt in history/: it is the ledger
+  again, or, when VERSION has a newer upload, a known build that blocks no later version (ios.received_late).
+The ledger is this Mac's own: a build of the same number uploaded elsewhere cannot be told apart here.
 Without a decision it only looks and names the command that fits. Review unit: this file, with ios.py.
 """
 
@@ -21,7 +24,7 @@ from steuermaschine.config import child_environment
 
 from . import ios
 
-SILENT_SECONDS = ios.CONFIRM_WAIT_MINUTES * 60  # Apple lists a received build within minutes; the wait of a confirmation is far past that
+SILENT_SECONDS = ios.UPLOAD_SECONDS + ios.CONFIRM_WAIT_MINUTES * 60  # from the start of the upload; Apple lists a received build within minutes; the wait of a confirmation is far past that
 
 
 def uncertain(state_dir: Path, version: str) -> tuple[Path, dict[str, Any]]:
@@ -42,6 +45,51 @@ def uncertain(state_dir: Path, version: str) -> tuple[Path, dict[str, Any]]:
     return path, known
 
 
+def lost(state_dir: Path, version: str) -> list[tuple[Path, dict[str, Any]]]:
+    """VERSION's receipts recorded as never received."""
+    found = []
+    for item in sorted((ios.submission_path(state_dir, version).parent / "history").glob(f"v{version}-build*.json")):
+        known = json.loads(item.read_text())
+        if isinstance(known, dict) and known.get("status") == "not-received" and known.get("version") == version:
+            found.append((item, known))
+    return found
+
+
+def still_uploading(w: Any, version: str, build: str) -> bool:
+    """Whether a process of this Mac still names the archive (an upload stopped by its timeout leaves its child running)."""
+    seen = w.commands.run(["pgrep", "-f", f"Heinzel-{version}-{build}.xcarchive".replace(".", r"\.")], timeout=30)
+    if seen.rc not in (0, 1):
+        raise ios.IosFailed(f"cannot tell whether the upload of {version} build {build} still runs (pgrep exited {seen.rc})")
+    return bool(seen.rc == 0)
+
+
+def settle_late(w: Any, version: str, core_repo: Path, work_root: Path, build_id: str) -> tuple[bool, list[str]] | None:
+    """An upload recorded as never received that Apple lists after all; None when VERSION has no such build."""
+    receipts = lost(w.state_dir, version)
+    if not receipts:
+        return None
+    seen = inventory(w, version, core_repo, work_root)
+    marketing = ios.marketing_of(version)
+    for item, known in receipts:
+        build = str(known["build"])
+        ids = [key for key, row in seen["builds"].items() if str(row.get("build")) == build]
+        if known.get("app") != seen["app"] or len(ids) != 1 or seen["builds"][ids[0]].get("short") != marketing:
+            continue
+        line = f"ios: {version} build {build}: recorded as never received, but App Store Connect lists it (id={ids[0]})"
+        if not build_id:
+            return False, [line, f"NEXT     sm release ios-reconcile {version} --build-id {ids[0]}"]
+        if build_id != ids[0]:
+            continue
+        ledger = ios.submission_path(w.state_dir, version)
+        if ledger.exists():  # a newer upload of VERSION: this one is only known, so it blocks nothing
+            ios.save_submission(item, {**known, "asc_id": build_id, "status": "submitted", "reconciled": "received-late"})
+            return True, [line, "ios: recorded as received late; it blocks no later version"]
+        ios.save_submission(ledger, {**known, "asc_id": build_id, "status": "submitted", "reconciled": "received"})
+        item.unlink()
+        return True, [line, f"ios: recorded as received ({build_id}); confirm it: sm release ios {version}"]
+    return None
+
+
 def inventory(w: Any, version: str, core_repo: Path, work_root: Path) -> dict[str, Any]:
     """App Store Connect's builds as VERSION's own tagged tool identifies the app (the script is read, never run)."""
     checkout = work_root / "reconcile"
@@ -60,6 +108,8 @@ def inventory(w: Any, version: str, core_repo: Path, work_root: Path) -> dict[st
 
 def reconcile(w: Any, version: str, core_repo: Path, work_root: Path, *, build_id: str = "", not_received: bool = False) -> tuple[bool, list[str]]:
     """(whether the upload is settled now, the lines to say). The caller holds ios.lock. IosFailed: refused, nothing changed."""
+    if not not_received and (late := settle_late(w, version, core_repo, work_root, build_id)):
+        return late
     path, known = uncertain(w.state_dir, version)
     seen = inventory(w, version, core_repo, work_root)
     if known.get("app") != seen["app"]:
@@ -83,6 +133,8 @@ def reconcile(w: Any, version: str, core_repo: Path, work_root: Path, *, build_i
             raise ios.IosFailed(f"App Store Connect lists it, so it was received: {listed}; {command} --build-id ID")
         if silent < SILENT_SECONDS:
             raise ios.IosFailed(f"the upload was tried {max(silent, 0) // 60} min ago; Apple may still list it: again after {SILENT_SECONDS // 60} min")
+        if still_uploading(w, version, build):
+            raise ios.IosFailed(f"a process on this Mac still uses the archive of build {build}: the upload may still arrive; again when it ended")
         ios.keep_history(path, {**known, "status": "not-received", "reconciled": "not-received"})
         path.unlink()
         return True, [*lines, f"ios: recorded as never received, build number {build} stays used; the next upload may start: sm release ios VERSION"]

@@ -93,6 +93,7 @@ xcodebuild archive, the upload, the wait for the signed Mac release (a step star
 the build, processing VALID, the internal group with IN_BETA_TESTING, What to Test set. A stage a run skips (a resume of a
 submitted build has no archive) has no stamp."""
 STUCK_SECONDS = 3600  # a receipt still `running` this long after its start: the step died or hangs
+UPLOAD_SECONDS = 1800  # the upload command is stopped after this; its child process may go on
 ARCHIVE_LOG = "xcodebuild-archive.log"  # the whole archive output, kept in the work directory of the version
 COMPILE_ERROR = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>[0-9]+)(?::[0-9]+)?: (?:fatal )?error: (?P<message>.+)$")
 ERRORS_SHOWN = 5
@@ -644,7 +645,7 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
     record.update(status="submitting", artifacts=digests)
     save_submission(path, record)
     ctx.phase("upload_start")
-    ctx.testflight("upload", str(archive), "--plist", str(plist), "--export-path", str(ctx.work / "export"), timeout=1800)
+    ctx.testflight("upload", str(archive), "--plist", str(plist), "--export-path", str(ctx.work / "export"), timeout=UPLOAD_SECONDS)
     record["status"] = "submitted"
     save_submission(path, record)
     ctx.phase("upload_end")
@@ -881,6 +882,20 @@ def highest_build(builds: dict[str, Any], ledger: Path) -> int:
     return max((int(row["build"]) for row in (*builds.values(), *kept)), default=0)
 
 
+def received_late(ledger: Path, version: str, app: str, builds: dict[str, Any]) -> set[str]:
+    """The ASC build IDs of uploads of VERSION or an earlier candidate of its X.Y.Z that were recorded as never received and
+    that `ios-reconcile --build-id` settled when Apple listed them after all: bound to their source by that receipt."""
+    found = set()
+    for item in (ledger / "history").glob("v*.json"):
+        known = json.loads(item.read_text())
+        other, row = str(known.get("version") or ""), builds.get(str(known.get("asc_id") or ""))
+        if (known.get("reconciled") == "received-late" and known.get("app") == app and VERSION.fullmatch(other) and marketing_of(other) == marketing_of(version)
+                and vtuple(other) <= vtuple(version) and isinstance(row, dict) and str(row.get("build")) == str(known.get("build"))
+                and row.get("short") == marketing_of(version)):
+            found.add(str(known["asc_id"]))
+    return found
+
+
 def reconcile_hint(version: object) -> str:
     return f"reconcile it: sm release ios-reconcile {version}"
 
@@ -924,7 +939,8 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
     if any(not row["short"] and not row["expired"] for row in builds.values()):
         raise IosFailed("ASC has a build without a marketing version; wait for its identity before allocating")
     candidates, unlisted = earlier_candidates(submissions, path, ctx.version, builds)
-    mine = [r for r in builds_of([dict(row, id=key) for key, row in builds.items()], marketing) if r["id"] not in candidates]
+    late = received_late(path.parent, ctx.version, app, builds)
+    mine = [r for r in builds_of([dict(row, id=key) for key, row in builds.items()], marketing) if r["id"] not in candidates | late]
     if mine and all(r["state"] in BAD_STATES for r in mine):
         raise IosFailed(f"every build of {marketing} in App Store Connect failed processing ({', '.join(r['build'] for r in mine)}); a person decides")
     if (mine or supersede) and (len(mine) != 1 or mine[0]["id"] != supersede):
@@ -933,6 +949,10 @@ def source_build(ctx: Context, marketing: str, options: dict[str, Any], supersed
             if published_candidate(ctx, previous, revision):
                 raise IosFailed(f"existing build has no verified source receipt; rerun sm release ios {previous} to confirm its App Store Connect ID")
             raise IosFailed(f"existing build has no verified source receipt; publication of v{previous} at the submitted commit is unverified")
+        lost = [str(json.loads(item.read_text()).get("version")) for item in (path.parent / "history").glob(f"v*-build{mine[0]['build']}.json")
+                if json.loads(item.read_text()).get("status") == "not-received"] if mine else []
+        if lost:
+            raise IosFailed(f"existing build has no verified source receipt; Apple lists build {mine[0]['build']} of {lost[0]}, recorded as never received: {reconcile_hint(lost[0])}")
         raise IosFailed("existing build has no verified source receipt; explicitly supersede its exact ASC ID and pin the release revision")
     build = str(highest_build(builds, path.parent) + 1)  # above every ASC and ledger build: a final never reuses its candidates' numbers
     record = {"app": app, "version": ctx.version, "revision": ctx.result.revision, "build": build}

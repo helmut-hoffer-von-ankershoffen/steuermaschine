@@ -1806,6 +1806,7 @@ def uncertain_upload(tmp_path, version="0.9.53", hours=3):
     ledger = m.state / f"ios/submissions/v{version}.json"
     then = m.rt.providers.clock.now() - hours * 3600
     os.utime(ledger, (then, then))
+    m.commands.on(["pgrep", "-f"], Result(1))  # no process uses the archive any more
     return m, ledger
 
 
@@ -1841,6 +1842,44 @@ def test_an_upload_apple_never_got_frees_the_next_version_and_keeps_its_number_u
     kept = json.loads((ledger.parent / "history/v0.9.99rc1-build32.json").read_text())
     assert kept["status"] == "not-received" and kept["build"] == "32"
     assert m.run().exit_code == 0 and m.receipt()["build"] == "33"  # never 32 again: Apple may still show it
+
+
+def test_an_upload_whose_process_still_runs_is_never_declared_lost(tmp_path):
+    """The upload command is stopped after 30 min, its child goes on: silence counts from then, and never while it runs."""
+    m, ledger = uncertain_upload(tmp_path, hours=2.25)
+    assert "Apple may still list it: again after 150 min" in reconcile(m, "--not-received").stderr
+    m, ledger = uncertain_upload(tmp_path / "later")
+    asked = ["pgrep", "-f", r"Heinzel-0\.9\.53-32\.xcarchive"]
+    for answer, why in ((Result(0, "4242\n"), "still uses the archive"), (Result(127, "", "no pgrep"), "cannot tell whether")):
+        m.commands.on(asked, answer)
+        assert why in reconcile(m, "--not-received").stderr and ledger.exists()
+    m.commands.on(asked, Result(1))
+    assert reconcile(m, "--not-received").exit_code == 0
+
+
+def test_a_build_apple_lists_after_not_received_is_settled_by_its_id(tmp_path):
+    m, ledger = uncertain_upload(tmp_path, "0.9.99rc1")
+    assert reconcile(m, "--not-received").exit_code == 0
+    m.asc.insert(0, row("0.9.99", 32))
+    m.version = m.pyproject = "0.9.99rc2"
+    assert m.run().exit_code == 1 and m.receipt()["reason"].endswith("reconcile it: sm release ios-reconcile 0.9.99rc1")
+    looked = reconcile(m, version="0.9.99rc1")
+    assert looked.stdout.splitlines()[-1] == "NEXT     sm release ios-reconcile 0.9.99rc1 --build-id x32"
+    assert reconcile(m, "--build-id", "x31", version="0.9.99rc1").exit_code == 1 and not ledger.exists()
+    assert reconcile(m, "--build-id", "x32", version="0.9.99rc1").exit_code == 0
+    assert json.loads(ledger.read_text())["asc_id"] == "x32" and not list((ledger.parent / "history").glob("*"))
+    assert m.run().exit_code == 0 and m.receipt()["build"] == "33"  # the next candidate is free
+
+
+def test_a_late_build_beside_a_newer_upload_of_its_version_blocks_no_later_one(tmp_path):
+    m, ledger = uncertain_upload(tmp_path, "0.9.99rc1")
+    assert reconcile(m, "--not-received").exit_code == 0 and m.run().exit_code == 0 and m.receipt()["build"] == "33"
+    m.asc.insert(0, row("0.9.99", 32))
+    late = reconcile(m, "--build-id", "x32")
+    assert late.exit_code == 0 and "blocks no later version" in late.stdout
+    assert json.loads(ledger.read_text())["build"] == "33"
+    m.version = m.pyproject = "0.9.99rc2"
+    assert m.run().exit_code == 0 and m.receipt()["build"] == "34"
 
 
 def test_a_fresh_silence_and_a_foreign_build_number_settle_nothing(tmp_path):
