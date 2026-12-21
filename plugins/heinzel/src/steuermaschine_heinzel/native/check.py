@@ -32,7 +32,7 @@ from steuermaschine.preflight import SKIP, PreflightReport, Step
 from . import affected, gallery_sync, lock
 from . import preflight as _preflight
 from .affected_lib import select
-from .check_lib import budget, cheap, remote, slots
+from .check_lib import budget, cheap, remote, slots, sm_repo
 from .preflight_lib import head
 from .startload import start_load
 
@@ -127,11 +127,12 @@ def bound(rt: Any, wt: Path, base: str, allow_full: bool = False, full: bool = F
 
 @contextmanager
 def isolated_gate(gate: _preflight.Shell) -> Iterator[_preflight.Shell]:
-    """Give this check and all its gated children a private pytest cleanup namespace."""
+    """Give this check and all its gated children a private pytest cleanup namespace, and a hosted runner's git
+    configuration: none global (cheap.HOSTED_GIT), so a test that needs an identity fails here as in CI."""
     parent = child_environment().get("PYTEST_DEBUG_TEMPROOT") or None
     with tempfile.TemporaryDirectory(prefix="sm-check-", dir=parent, ignore_cleanup_errors=True) as root:
         def run(cmd: Sequence[object], cwd: object = None, env: dict[str, str] | None = None) -> tuple[int, str]:
-            return gate(cmd, cwd=cwd, env={**(env or {}), "PYTEST_DEBUG_TEMPROOT": root})
+            return gate(cmd, cwd=cwd, env={**(env or {}), **cheap.HOSTED_GIT, "PYTEST_DEBUG_TEMPROOT": root})
 
         yield run
 
@@ -174,6 +175,33 @@ def plugins_check(rt: Any, wt: Path) -> HeadCheck:
     report = HeadCheck.of(f"sm check {sha[:9]} ({branch or 'detached'}) in the plugins repository", [step], [], [],
                           worktree=str(wt), head=sha, branch=branch)
     report.receipt_note = "none: a plugins head has no check receipt; its commit and push hooks run the owning checks"
+    return report
+
+
+def sm_check(rt: Any, wt: Path, base: str) -> HeadCheck:
+    """A steuermaschine worktree: the repository's own hosted static gate (bin/check --hosted-static) and the touched
+    tests, through the run lock, as on a hosted runner (check_lib/sm_repo.py). No receipt: sm's CI and hooks gate it."""
+    commands = rt.providers.commands
+
+    def git(*args: str) -> tuple[int, str]:
+        done = commands.run(["git", *args], cwd=str(wt), timeout=30)
+        return int(done.rc), str(done.out)
+
+    sha = git("rev-parse", "HEAD")[1].strip()
+    rc, merge_base = git("merge-base", base, "HEAD")
+    if rc != 0 or not sha or not merge_base.strip():
+        raise Refuse(f"{wt} has no merge-base with {base}: is it a git worktree with that ref?", f"git -C {wt} fetch origin", code=USAGE)
+    found = merge_base.strip().split()[0]
+    changed = [p for p in git("diff", "--name-only", "--diff-filter=d", found, "HEAD")[1].splitlines() if p.strip()]
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")[1].strip()
+    tree, dirty = sm_repo.step_tree(git, base, changed)
+    with isolated_gate(_preflight.gated(False, False, cheap.FAST_SECONDS)) as gate:
+        steps = [tree, sm_repo.step_static(gate, wt), sm_repo.step_tests(gate, wt, changed)]
+    steps.append(sm_repo.step_bound(git, sha, dirty))
+    report = HeadCheck.of(f"sm check {sha[:9]} ({branch or 'detached'}) in the steuermaschine repository vs {base} {found[:9]}", steps, [], [],
+                          worktree=str(wt), head=sha, branch="" if branch == "HEAD" else branch, base=found, changed=len(changed),
+                          generated_at=datetime.fromtimestamp(rt.providers.clock.now()).astimezone().isoformat(timespec="seconds"))
+    report.receipt_note = "none: a steuermaschine head has no check receipt; its pre-push hook and hosted CI (whole suite, coverage) gate it"
     return report
 
 
@@ -316,30 +344,32 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
 
 
 @native("check", writes=True, help=H(
-    "The fast checks of exactly what a Core head changes, in one pass: READY and a receipt for the commit, or every failure with its fix.",
+    "The fast checks of exactly what a Core change changes, in one pass: READY and a receipt for the commit, or every failure with its fix.",
     "Use before you ask for a review and before any push, on your committed head; again after every new commit.",
     "writes the check receipt of the commit on this machine when every check is green (written once per commit; "
     "`sm review verdict --approve` needs it); runs local checks through the run lock; with a validation host, sends the "
     "worktree's tree to it and writes only under ~/sm-validate there.",
     "sm check ~/Code/heinzel-chat-composer",
     "sm ship WORKTREE --live (it runs this check again on the same head and pushes)",
-    "Checks, in this order; every one runs, so one pass names every finding:\n"
+    "Checks, in this order, the cheap deterministic ones first; every one runs, so one pass names every finding:\n"
     "  tree        clean tree, and the head has commits of its own over the base\n"
     "  ruff        format, lint and spelling of the changed Python files\n"
-    "  types       the push hook's type checks (read from Core's scripts/scoped_checks.py) over the changed Python files\n"
-    "              only, unless only web, desktop, plugins or documents changed; not gating here: a timeout reports\n"
-    "              \"skipped: busy\" (PR CI's lint job runs them over the project)\n"
     "  hook        Core's scripts/scoped_checks.py answered for the changed paths: which are web files and documents, their\n"
     "              steps and the early guards. A hook that is missing or fails is a failure, never a pass\n"
+    "  guards      the hook's early guards: Core's cheap consistency tests of a changed path (the lane cost table for an\n"
+    "              integration file, the command hints, the CI tests), as Core's pre-push hook runs them first\n"
     "  parity      what PR CI fails on that the hook leaves out, each when a path it reads changed: the lockfile\n"
     "              (uv lock --check), the template (scripts/sync_template.py --check), the import contracts (lint-imports)\n"
+    "  standards   the repository-wide standards and hygiene tests (Core's scripts/preflight_standards.txt, else the setting)\n"
+    "  docs        when documents, ADRs or the site's tooling changed: the hook's own document steps\n"
+    "  types       the push hook's type checks (read from Core's scripts/scoped_checks.py) over the changed Python files\n"
+    "              only, unless only web, desktop, plugins or documents changed\n"
     "  web         when web files changed: the hook's own web steps (lint, generated client, types) and the Vitest files\n"
     "              the selector names\n"
-    "  docs        when documents, ADRs or the site's tooling changed: the hook's own document steps\n"
-    "  standards   the repository-wide standards tests (Core's scripts/preflight_standards.txt, else the setting)\n"
-    "  tests       the hook's early guards (the contract tests of a changed path) and the tests `sm head select` names\n"
-    "              for the changed paths, the docs style test for a document among them\n"
+    "  tests       the tests Core's selector names for the changed paths, the docs style test for a document among them\n"
     "  bound       HEAD and the tree did not change while the checks ran\n"
+    "Every command runs without a global git configuration (GIT_CONFIG_GLOBAL=/dev/null), as on a hosted runner: a test\n"
+    "that needs a git identity fails here, not in CI.\n"
     "Which test belongs to which path is never listed here: Core's selector, hook and standards list at the commit say it.\n"
     "The head is compared with its merge-base with the base. When the selector selects the full set, Core's\n"
     "scripts/related_tests.py narrows the unit tests; when it says everything too, the whole unit suite is left to PR CI (a\n"
@@ -370,6 +400,8 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "The receipt is bound to the commit and names the base it was measured from: any new commit needs a new run, and\n"
     "an approval needs the receipt's base to be the base the reviewed packet builds the head on. A run with --skip or\n"
     "with another --base than the setting preflight_base, a red run and a dirty tree write none.\n"
+    "A worktree of steuermaschine itself: its own hosted static gate (bin/check --hosted-static) and the test files the\n"
+    "head touches or that own a changed module, as on a hosted runner (GIT_CONFIG_GLOBAL=/dev/null TZ=UTC); no receipt.\n"
     "A worktree of the plugins repository: the gallery check only. Every screenshot gallery whose UI inputs changed (the\n"
     "repository's own `screenshots-check --all`) is regenerated with the frozen capture of `sm plugin gallery`;\n"
     "deterministic, no agent. `sm ship` then takes exactly the regenerated files into the head commit.\n"
@@ -427,6 +459,10 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if pytest_exact:
             raise Refuse("--pytest-exact applies to Core checks", usage, code=USAGE)
         return plugins_check(rt, target)
+    if (target / ".git").exists() and sm_repo.is_sm(gallery_sync.origin_repo(providers.commands, target)):
+        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
+            raise Refuse("a steuermaschine worktree takes only --base: its own static gate and the touched tests run", usage, code=USAGE)
+        return sm_check(rt, target, base or str(_preflight.setting(rt, "preflight_base")))
     # The one start of every process a Core check runs here (tests, lint, types, installs, git): below the runner VMs.
     # Only here, where the budget turns the clamp's slowdown into exit 75: the push hook (Core's hard 120 s / 300 s
     # limits) and the plugins check (no budget) stay unclamped. Replaced for the rest of this command only.
@@ -469,7 +505,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             except select.RepoError as why:
                 raise Refuse(f"the selector of {wt} cannot be read: {why}", f"sm head select --repo {wt} --base {ref}", code=USAGE) from None
             c.plan = cheap.plan(c, selection, extra, web_tests=web_tests, vitest_exact=vitest_exact, pytest_exact=pytest_exact)
-            if "tests" not in skipped and "docs" not in skipped:
+            if "guards" not in skipped and "docs" not in skipped:
                 cheap.share_docs_guards(c.plan)
             with isolated_gate(c.gate) as c.gate:
                 steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
@@ -494,7 +530,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         else:
             recovery += " An admission receipt requires the default base and every check."
         raise Wait(
-            f"sm check ran out of its local budget with nothing failed: {c.deferred}; not run here: {', '.join(c.ci)}. {recovery}",
+            f"sm check ran out of its local budget with nothing failed: {c.deferred}; {ran_and_not(steps, c.ci)}. {recovery}",
             "a quieter machine for the ordinary retry", next_cmd=retry,
         )
     if c.unrun and not [s for s in steps if s.failures]:  # zero tests ran: never a receipt
@@ -504,6 +540,13 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                           requires_full_pr=c.plan.web_deferred or c.plan.python_deferred,
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
     return settle(rt, report, ref, default, reason)
+
+
+def ran_and_not(steps: Sequence[Any], unrun: Sequence[str]) -> str:
+    """What a run the budget cut short did and did not do, by name: the cheap checks run first, so a loaded machine still
+    says which of them are green (bead m1l9u)."""
+    green = [s.name for s in steps if s.status != SKIP and not s.failures]
+    return f"green before the budget ended: {', '.join(green) or 'nothing'}; not run: {', '.join(unrun) or 'nothing'}"
 
 
 def hosted(report: HeadCheck) -> dict[str, Any]:

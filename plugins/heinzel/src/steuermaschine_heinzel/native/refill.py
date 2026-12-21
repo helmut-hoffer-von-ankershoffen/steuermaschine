@@ -45,7 +45,7 @@ class Refill(Model):
 
 
 @native("beads refill", writes=False, replaces=("hz-refill",), help=H(
-    "Ready beads against free builder slots: owners that stopped, and which bead to start next with which agent tier.",
+    "Ready issues against free builder slots: owners that stopped, and which issue to start next with which agent tier.",
     "Use when a builder finished or stopped, and at every tick while slots are free.",
     "nothing (read-only: the issue tracker, open pull requests, the agent routing table, the load).",
     "sm work refill",

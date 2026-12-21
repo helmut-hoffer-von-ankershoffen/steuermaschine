@@ -9,13 +9,14 @@ each caller fails closed in its own way (a hold, a NO-GO, "unknown").
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
-from . import core_policy
+from . import core_policy, gh_budget
 from .release_candidate import REPOSITORY, CandidateError, require
 
 GH_DIRS = "/opt/homebrew/bin:/usr/local/bin:/usr/bin"
@@ -24,25 +25,57 @@ _BY_COMMIT: dict[str, core_policy.Policy] = {}
 _MAIN: list[tuple[float, str]] = []
 
 
+class CoreUnreadable(CandidateError):
+    """Core could not be read just now (rate limit, network, server error): a transient wait, never "no policy"."""
+
+
+ATTEMPTS, BACKOFF = 3, 2.0  # transient failures (network, 5xx): seconds, doubled
+
+
+def _absent(stderr: str, head: str) -> bool:
+    return "HTTP 404" in stderr or "Not Found" in stderr or head.startswith("HTTP/") and " 404" in head.splitlines()[0]
+
+
 def _gh_json(path: str) -> Any:
-    """One read-only `gh api` call on the Core repository; None when it fails (the readers fail closed)."""
+    """One read-only `gh api -i` call on the Core repository. None when the path is absent (HTTP 404). A rate-limit
+    refusal (403/429) keeps GitHub's reset time (gh_budget: every sm reader of every process waits for it, no hammering)
+    and raises CoreUnreadable naming it; other failures are retried briefly, then raise CoreUnreadable with GitHub's words."""
+    if wait := gh_budget.blocked_for("core"):
+        raise CoreUnreadable(gh_budget.message(wait))
     gh = shutil.which("gh") or shutil.which("gh", path=GH_DIRS)  # a launchd job's PATH has no Homebrew directory
     if not gh:
-        return None
-    try:
-        done = subprocess.run([gh, "api", f"repos/{REPOSITORY}/{path}"], capture_output=True, text=True, timeout=60,  # noqa: S603
-                              check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    try:
-        return json.loads(done.stdout) if done.returncode == 0 else None
-    except ValueError:
-        return None
+        raise CoreUnreadable("Core cannot be read: gh is not installed; try again later")
+    why = ""
+    for attempt in range(ATTEMPTS):
+        if attempt:
+            time.sleep(BACKOFF * 2 ** (attempt - 1))
+        gh_budget.count()
+        try:
+            done = subprocess.run([gh, "api", "-i", f"repos/{REPOSITORY}/{path}"], capture_output=True, text=True,
+                                  timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            why = f"{type(exc).__name__}: {exc}"
+            continue
+        head, body = re.split(r"\r?\n\r?\n", done.stdout, maxsplit=1) if done.stdout.startswith("HTTP/") and re.search(r"\r?\n\r?\n", done.stdout) else ("", done.stdout)
+        if done.returncode == 0:
+            try:
+                return json.loads(body)
+            except ValueError:
+                why = "GitHub answered with something that is not JSON"
+                continue
+        if _absent(done.stderr, head):
+            return None
+        if gh_budget.is_rate_limit(f"{done.stderr}\n{head}\n{body}"):
+            raise CoreUnreadable(gh_budget.message(gh_budget.record(f"{done.stderr}\n{head}")))
+        why = (done.stderr.strip().splitlines() or [f"gh exited {done.returncode}"])[0][:200]
+    raise CoreUnreadable(f"Core cannot be read now ({why}); try again later: {path}")
 
 
 def _get(path: str) -> Any:
     value = _gh_json(path)
-    require(value is not None, f"{path} unreadable")
+    if value is None and path.startswith("contents/"):
+        return None  # the file is absent at that commit: the caller words it ("missing at")
+    require(value is not None, f"{path} not found")
     return value
 
 
@@ -75,9 +108,9 @@ def at_main() -> core_policy.Policy:
     try:
         return at(sha)
     except CandidateError as exc:
-        if core_policy.PATH in str(exc) and "JSON" not in str(exc) and "keys" not in str(exc):  # absent, not garbled
+        if not isinstance(exc, CoreUnreadable) and f"{core_policy.PATH} missing at" in str(exc):  # absent, not garbled
             raise CandidateError(NO_POLICY) from None
-        raise
+        raise  # unreadable keeps its cause; garbled names its fault
 
 
 def safe(commit: str | None = None) -> core_policy.Policy | None:

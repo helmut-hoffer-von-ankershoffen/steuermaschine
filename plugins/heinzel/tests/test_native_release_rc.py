@@ -356,7 +356,7 @@ def test_rc_rows_stay_out_of_the_full_release_series():
     assert [r.tag for r in mixed.releases] == [r.tag for r in plain.releases]
     assert [s.id for s in mixed.goals[0].samples] == ["v0.9.98rc1", *(s.id for s in plain.goals[0].samples)]  # G1 counts the RC; app mirrors stay out
     assert by["release_lead"].value == {m.key: m for m in plain.metrics}["release_lead"].value
-    assert by["rcs_per_day"].value == {m.key: m for m in plain.metrics}["rcs_per_day"].value + 1 and "release candidates" in by["rcs_per_day"].note
+    assert by["rcs_per_hour"].per_day == {m.key: m for m in plain.metrics}["rcs_per_hour"].per_day + 1 and "release candidates" in by["rcs_per_hour"].note
 
 
 def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(tmp_path, monkeypatch):

@@ -17,10 +17,11 @@ sm --format json status --metrics
 | 2 `open_to_merge` | median minutes PR open to merge, merges of 24 h | <= 15 |
 | 3 `green_to_merged` | median minutes from `CI OK` completion to `mergedAt`, merges of 24 h | <= 2 |
 | 4 `ci_runs` | mean CI check suites per merged head, merges of 24 h (a lower bound: a rerun inside one suite is not visible) | <= 1.3 |
-| 5 `merged_per_day`, 5b `rcs_per_day` | merged PRs and GitHub publications of stable Core releases (`X.Y.Z`) and RCs (`X.Y.ZrcN`) in the last 24 h, respectively | >= 30, >= 8 |
+| 5 `merged_per_day` | merged PRs in the last 24 h | >= 30 |
+| 5b `rcs_per_hour` | GitHub publications of stable Core releases (`X.Y.Z`) and RCs (`X.Y.ZrcN`) per working hour: the last 60 minutes of working time (07:00-23:00 Europe/Berlin; the night is skipped). `week` is the week's count over its 112 working hours. `per_day` is the count of the last 24 h, shown as a second figure (`(24 h: N)`) | >= 4 per working hour |
 | 6 `rc_g1` | G1 of the newest release candidate (`X.Y.ZrcN`): minutes from its recorded request to the last of its five stages, unknown without a start; `stages` per stage; `note` the RC headline (`No release candidates published yet: ...` with what is missing) | <= 30 |
 
-Each historical metric has `value`, `week` (the same over 7 days; per day for 5 and 5b), `trend` (`better`, `worse`, `flat`, `unknown`:
+Each historical metric has `value`, `week` (the same over 7 days; per day for 5, per working hour for 5b), `trend` (`better`, `worse`, `flat`, `unknown`:
 value against week, 5 % band), `target`, `better` (`lower` or `higher`), `met` (null when not computable), `n`, `unit`,
 `note`. For metric 1, `week` covers all stable Core publications in the past 7 days with a matching PR. `releases[]` lists
 the releases behind the last-10 median. `unknown[]` names what GitHub did not answer. Field names never

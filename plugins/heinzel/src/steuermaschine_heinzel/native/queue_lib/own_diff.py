@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import edge, hzlib
@@ -42,11 +43,11 @@ def normalized(patch: str) -> str:
     return "\n".join(out)
 
 
-def digest_in(clone: Path, main: str, head: str) -> str:
-    """The digest of HEAD's own change against its merge base with MAIN, both commits present in CLONE ('' when not)."""
+def _git_in(clone: Path, **extra: str) -> Callable[..., str | None]:
+    """A Git runner on CLONE with no user or system configuration (EXTRA: more environment): stdout, or None on failure."""
     from .diff_guard import object_environment
 
-    env = object_environment()
+    env = {**object_environment(), **extra}
 
     def git(*args: str) -> str | None:
         argv = ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", "-c", "core.quotePath=false",
@@ -54,6 +55,12 @@ def digest_in(clone: Path, main: str, head: str) -> str:
         done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env, check=False)
         return done.stdout if done.returncode == 0 else None
 
+    return git
+
+
+def own_patch(clone: Path, main: str, head: str) -> str:
+    """HEAD's own change against its one merge base with MAIN, both commits present in CLONE ('' when not)."""
+    git = _git_in(clone)
     if not (SHA.fullmatch(main or "") and SHA.fullmatch(head or "")):
         return ""
     for sha in (main, head):
@@ -63,9 +70,63 @@ def digest_in(clone: Path, main: str, head: str) -> str:
     if len(bases) != 1 or not SHA.fullmatch(bases[0]):
         return ""  # no merge base, or a criss-cross: no one own change to read
     patch = git(*DIFF, bases[0], head, "--")
-    if not patch or not patch.startswith("diff --git "):
-        return ""
-    return hashlib.sha256(normalized(patch).encode("utf-8", "surrogateescape")).hexdigest()
+    return patch if patch and patch.startswith("diff --git ") else ""
+
+
+def digest_in(clone: Path, main: str, head: str) -> str:
+    """The digest of HEAD's own change against its merge base with MAIN, both commits present in CLONE ('' when not)."""
+    patch = own_patch(clone, main, head)
+    return hashlib.sha256(normalized(patch).encode("utf-8", "surrogateescape")).hexdigest() if patch else ""
+
+
+def carried_in(clone: Path, main: str, old: str, new: str) -> str:
+    """Why NEW does not carry OLD's own change ('' when it does), all commits present in CLONE: NEW descends from OLD,
+    every commit after OLD is a two-parent merge whose other parent is on MAIN and whose tree is the mechanical merge of
+    its parents (a merge of main and nothing else, `hand_made`), and
+    the byte-exact digest of the own change (`digest_in`; whitespace counts) is the same at both heads. The re-bind
+    of a reviewed head (`rebind.py`) asks this."""
+    git = _git_in(clone)
+    if not all(SHA.fullmatch(sha or "") for sha in (main, old, new)):
+        return "a commit name cannot be read"
+    if git("merge-base", "--is-ancestor", old, new) is None:
+        return f"{new[:8]} does not descend from {old[:8]}"
+    rows = [line.split() for line in (git("rev-list", "--first-parent", "--parents", f"{old}..{new}") or "").splitlines() if line.strip()]
+    if not rows:
+        return f"no commit after {old[:8]} can be read"
+    for row in rows:
+        if len(row) != 3:
+            return f"{row[0][:8]} after the reviewed head is a commit of its own, not a merge of main"
+        if git("merge-base", "--is-ancestor", row[2], main) is None:
+            return f"{row[0][:8]} merges {row[2][:8]}, which is not on main"
+        if why := hand_made(clone, row):
+            return why
+    before, after = digest_in(clone, main, old), digest_in(clone, main, new)
+    if not before or not after:
+        return f"the own change of {old[:8]} or {new[:8]} cannot be read"
+    if before != after:
+        return f"the PR's own change differs: digest {before[:12]} at {old[:8]}, {after[:12]} at {new[:8]}"
+    return ""
+
+
+def hand_made(clone: Path, row: list[str]) -> str:
+    """Why the merge commit ROW (commit, parent 1, parent 2) is not the mechanical merge of its parents ('' when it
+    is): its tree must be exactly what `git merge-tree --write-tree` makes of them, without a conflict. The digest
+    drops where a hunk sits; a hand-made merge could move the PR's line to another place with the same context
+    (review of 7daaefea, B2). merge-tree writes objects: into a scratch object directory, the clone as alternate."""
+    git = _git_in(clone)
+    objects = (git("rev-parse", "--path-format=absolute", "--git-path", "objects") or "").strip()
+    tree = (git("rev-parse", "--verify", "--quiet", f"{row[0]}^{{tree}}") or "").strip()
+    if not objects or not SHA.fullmatch(tree):
+        return f"the tree of {row[0][:8]} cannot be read"
+    with tempfile.TemporaryDirectory(prefix="sm-merge-tree-") as scratch:
+        made = _git_in(clone, GIT_OBJECT_DIRECTORY=scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)(
+            "merge-tree", "--write-tree", "--no-messages", row[1], row[2])
+    lines = (made or "").split()
+    if not lines:
+        return f"{row[0][:8]} is not a clean merge of {row[1][:8]} and {row[2][:8]} (a conflict, resolved by hand)"
+    if lines[0] != tree:
+        return f"{row[0][:8]} is a hand-made merge: its tree is not the merge of {row[1][:8]} and {row[2][:8]}"
+    return ""
 
 
 def main_tip(repo: str) -> str:
@@ -74,24 +135,35 @@ def main_tip(repo: str) -> str:
     return sha if SHA.fullmatch(sha) else ""
 
 
-def digest(repo: str, head: str) -> str:
-    """The digest of HEAD's own change in REPO (module doc); '' when anything cannot be read."""
+def with_clone(repo: str, shas: list[str], read: Callable[[Path, str], str], failed: str) -> str:
+    """READ(clone, main) in REPO's clone after one fetch of main's tip and SHAS (module doc: the same clone for every
+    caller); FAILED when anything cannot be read."""
     from .diff_guard import fetch_commits, object_environment
 
     main = main_tip(repo)
-    if not (main and SHA.fullmatch(head or "")):
-        return ""
+    if not (main and shas and all(SHA.fullmatch(sha or "") for sha in shas)):
+        return failed
     if repo == hzlib.CORE:
         clone = edge.setting("core_repo_dir")
         if not clone:
-            return ""
+            return failed
         path = Path(str(clone)).expanduser()
-        fetch_commits(path, [main, head])
-        return digest_in(path, main, head)
+        fetch_commits(path, [main, *shas])
+        return read(path, main)
     with tempfile.TemporaryDirectory(prefix="sm-own-diff-") as scratch:
         for args in (("init", "--quiet", "--bare", "--template=", scratch),
                      ("-C", scratch, "remote", "add", "origin", f"https://github.com/{repo}.git")):
             if edge.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
-                return ""
-        fetch_commits(Path(scratch), [main, head])
-        return digest_in(Path(scratch), main, head)
+                return failed
+        fetch_commits(Path(scratch), [main, *shas])
+        return read(Path(scratch), main)
+
+
+def digest(repo: str, head: str) -> str:
+    """The digest of HEAD's own change in REPO (module doc); '' when anything cannot be read."""
+    return with_clone(repo, [head], lambda clone, main: digest_in(clone, main, head), "")
+
+
+def carried(repo: str, old: str, new: str) -> str:
+    """Why NEW does not carry OLD's own change in REPO (`carried_in`); '' when it does."""
+    return with_clone(repo, [old, new], lambda clone, main: carried_in(clone, main, old, new), "the commits cannot be read")

@@ -74,6 +74,7 @@ from typing import Any
 
 from . import edge  # moved: siblings are imported relatively, no sys.path entry
 from . import combine_notes as hz_combine_notes  # noqa: E402
+from . import gh_budget  # noqa: E402
 from . import hzlib  # noqa: E402
 from . import known_main_infra  # noqa: E402
 from . import main_batch  # noqa: E402
@@ -1877,6 +1878,8 @@ def merge_rule_now(item: dict) -> str:
     authorization = item.get("guard_authorization") or {}
     if head and authorization.get("head") == head and authorization_current(item):
         return main_plan.gap(item["pr"], head, authorized_base=authorization.get("base", ""))
+    if covered := item.get("batch_authorized"):  # a batch with guard-authorized members (batch_queue)
+        return main_plan.gap(item["pr"], head, authorized_blobs=covered)
     return main_plan.gap(item["pr"], head)
 
 
@@ -1921,6 +1924,45 @@ def record_beadlint(now: float) -> None:
             log(f"bead lint fixed {line}")
     except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
         log(f"bead lint alarm failed: {error!r}")
+
+
+def record_rc_timer(now: float) -> None:
+    """The RC timer (`native/rc_timer.py`): once per 15-minute slot in working hours it logs whether it would cut a release
+    candidate; with rc_timer = live it starts that one `sm release drive` (locked). A failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        # by name, as the ask alarm: an import statement would put the timer code into the review digest of every queue writer
+        timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
+        timer.slot(runtime(), now, load().get("main_failure") or {}, core_facts.at_main().workflow_file, log, hzlib.note)
+    except Exception as error:  # noqa: BLE001 - the timer must never stop merges
+        log(f"rc timer failed: {error!r}")
+
+
+def rebind_reviewed(now: float) -> None:
+    """A row held only by its moved reviewed head, whose new head only merged main (clean merges, the same byte-exact
+    own change: `rebind.py`), is queued at the new head; a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: an import statement would put the re-bind code into the review digest of every queue writer
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.rebind").tick(SimpleNamespace(**globals()), now)
+    except Exception as error:  # noqa: BLE001 - a re-bind is a shortcut; the held row stays as it was
+        log(f"reviewed-head re-bind failed: {error!r}")
+
+
+def record_stall_wake(now: float) -> None:
+    """The stall predicates rc-due and coordinator-idle and the rationed coordinator wake (`stall_wake.py`, setting
+    stall_wake: off, shadow by default, live); a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: an import statement would put the wake code into the review digest of every queue writer
+        importlib.import_module("steuermaschine_heinzel.native.queue_lib.stall_wake").tick(log, hzlib.note, now)
+    except Exception as error:  # noqa: BLE001 - a stall read must not stop merges
+        log(f"stall wake failed: {error!r}")
 
 
 STALE_EVERY = 1800  # seconds between two reads of the open pull requests for the STALE alarm
@@ -1991,6 +2033,11 @@ def tick(now: float | None = None) -> None:
     from . import auto_arm
 
     now = time.time() if now is None else now
+    try:
+        log(gh_budget.summary())  # the calls of the previous tick by caller: which loop spends the GitHub budget
+        gh_budget.CALLS.clear()
+    except Exception as error:  # noqa: BLE001 - a log line never stops a tick
+        log(f"gh budget line failed: {error!r}")
     try:  # one rerun of main's failed KNOWN jobs (policy 2026-11-07); a failure here never stops merges
         _main_rerun(auto=True)
     except Exception as error:
@@ -2008,6 +2055,7 @@ def tick(now: float | None = None) -> None:
         batch_queue.batch_tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - the batch queue is a shortcut; the single path stays
         log(f"batch queue failed: {error!r}")
+    rebind_reviewed(now)  # before the arms: a reviewed row whose new head only merged main is queued at it
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     try:  # after the arms: main_state may just have pinned or cleared a failure
         record_pin_hold(now)
@@ -2025,6 +2073,8 @@ def tick(now: float | None = None) -> None:
     merge_direct()
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
+    record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
+    record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
 
 def train_tick(now: float | None = None) -> None:
@@ -2387,6 +2437,14 @@ def own_diff_digest(repo: str, head: str) -> str:
     from . import own_diff
 
     return own_diff.digest(repo, head)
+
+
+def own_change_carried(repo: str, old: str, new: str) -> str:
+    """Why NEW does not carry OLD's own change (`own_diff.carried`: only merges of main after OLD, the same byte-exact
+    own diff); '' when it does."""
+    from . import own_diff
+
+    return own_diff.carried(repo, old, new)
 
 
 def authorization_current(item: dict) -> bool:
@@ -2879,6 +2937,11 @@ def main(argv: list[str]) -> int:
     except StateUnreadable as error:
         print(f"sm queue: REFUSED: {error}", file=sys.stderr)
         return 1
+    except core_facts.CoreUnreadable as error:
+        if argv[:1] == ["checkpoint"]:
+            raise
+        print(f"sm queue: WAIT: {error}", file=sys.stderr)
+        return 75  # transient: run the same command again
     except rc.CandidateError as error:
         if argv[:1] == ["checkpoint"]:
             raise  # the checkpoint command reports its own refusal (sm queue checkpoint)

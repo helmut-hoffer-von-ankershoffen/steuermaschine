@@ -9,6 +9,35 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- Stall predicates on the queue tick, from files only: `rc-due` (the RC timer said `would-cut` on the same commit for
+  30 min, no release step runs: release lock, RC dispatch or drive, unfinished RC receipt) and `coordinator-idle` (a
+  fresh unacknowledged stall ALERT holds and no top-level transcript in `asks_transcripts_dir` moved for 20 min).
+  Setting `stall_wake`: off (nothing raised), shadow (default: both WARN, never pushed; "would wake" with the reason
+  goes to the queue log, the day's log and `auto-actions.jsonl`, and counts against the rationing, so a switch to live
+  right after a shadow wake waits for the next stall set), live (`rc-due` is an ALERT; one headless coordinator:
+  `claude -p` on `stall_wake_model`, permission mode dontAsk with only `stall_wake_tools` (commands of sm and reads; git,
+  gh, uv, python and shells always denied), the project's settings only, no MCP servers, in the required `stall_wake_dir`, a minimal environment, stopped after `stall_wake_minutes`). Rationing: one per hour, one
+  per stall set, 4 per night, 8 per day, a lock file, never during a release step. The owner gets ALERT
+  `stall-wake-failed` after two failed wakes of one set and `stall-unresolved` when a set outlives a good wake by 2 h.
+  `rc-due` wakes an agent only with `stall_wake_rc_due` (owner decision). `rc-timer.json` keeps `since`.
+- A queue row held only by its moved reviewed head is queued at the new head when every commit after the reviewed head
+  is a clean, unmodified merge of main (its tree is `git merge-tree` of its parents), the PR's own change is byte-identical (whitespace counts) and the diff guard reads the recorded
+  findings (the #1421 case), audit-logged; the PR is read at most every 15 min for a day.
+
+- Batch queue: a PR whose operator guard authorization covers its head (bound to the guarded head and the PR's own
+  diff, given over no diff guard findings, no independent review required) joins a batch instead of going alone. The
+  batch records the members' protected files (path and blob) and merges, like an authorized single PR, only while every
+  protected file of the combined diff is byte-identical to an authorized one; audit-logged. The authorization carries
+  to a new head when only clean merges of main follow (each merge tree is `git merge-tree` of its parents) and the own
+  and protected diff are byte-identical, audit-logged (also `sm pr update`'s carry). With batching on and a ruleset that
+  does not require an up-to-date branch, a member only diverged from main waits up to 30 min for the next batch instead
+  of a branch update and CI run of its own.
+
+- The RC timer, in shadow mode only: on the queue tick, once per 15 minutes between 07:00 and 23:00 Europe/Berlin, it logs
+  `would cut X.Y.ZrcN on <sha>: <reason>` or `skipped: <reason>` (queue log, `rc-timer.json`, a note when it changes) and
+  cuts nothing. `sm release rc-timer` shows the decision now. Setting `rc_timer`: off, shadow (default); live is refused
+  until the owner decides, after release-branch RCs exist.
+
 - `sm status --runners`: each host's history point carries the host's CPU busy % (`cpu_busy`, `cpu_from`) and the
   shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
   pressure shares), and the text prints it under each host. Samples without CPU idle fall back to load per core.

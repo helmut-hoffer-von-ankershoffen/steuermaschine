@@ -36,10 +36,10 @@ class Checkpoint(Model):
 
 @native("doc checkpoint", writes=False, replaces=("hz-start",), help=H(
     "The latest checkpoint written to the tracking document: where the last session stopped.",
-    "Use at a cold start or after a context reset, before `sm go`.",
+    "Use at a cold start or after a context reset, before `sm next`.",
     "nothing (read-only).",
     "sm doc checkpoint",
-    "sm go   (a checkpoint is history; the live state decides)",
+    "sm next   (a checkpoint is history; the live state decides)",
     "The checkpoint is the first `### ` block of the section named by the setting doc_checkpoint_section, up to the\n"
     "line named by doc_checkpoint_end; its first lines are shown (setting doc_checkpoint_lines)."))
 def doc_checkpoint() -> Checkpoint:

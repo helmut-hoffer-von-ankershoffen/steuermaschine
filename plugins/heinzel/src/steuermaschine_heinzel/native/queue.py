@@ -38,7 +38,7 @@ from .queue_lib.eta import QueueEta, QueueStats
 GROUP = Group("queue", H(
     "queue: the merge queue; what is in it, why it does not merge, add and drop.",
     "Use when a PR should merge, or did not.",
-    "list and why only read; add and drop edit the queue's state file. The loop (`sm daemon queue`) arms GitHub auto-merge; GitHub merges on green.",
+    "list and why only read; add and drop edit the queue's state file. The merge queue loop arms GitHub auto-merge; GitHub merges on green.",
     "sm queue why", "sm queue list"))
 
 
@@ -428,7 +428,7 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
 
 @native("queue add", writes=True, replaces=("hz-queue",), help=H(
     "Queue PRs for merge; the loop then updates, waits for green checks and squash-merges them.",
-    "Use after the diff guard passed or an independent review gave a written reason (`sm head ship` does both).",
+    "Use after the diff guard passed or an independent review gave a written reason (`sm ship --live` does both).",
     "adds entries to the queue's state file; with --reviewed it also writes a note. No merge happens here.",
     "sm queue add --reviewed \"review: research/review-pr801.md\" --reviewed-head e9c943810ea75cfad155a431a2f168b2a9559828 801",
     "sm queue list",

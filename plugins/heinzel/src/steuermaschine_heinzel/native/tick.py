@@ -215,7 +215,7 @@ def queued_prs(root: Path | None) -> set[int]:
 
 
 @native("tick", writes=False, replaces=("hz-tick",), help=H(
-    "The deadline watch: what a tick must look at beyond `sm go`. New crash reports, a changed tool environment, watch actions.",
+    "The deadline watch: what a tick must look at beyond `sm next`. New crash reports, a changed tool environment, watch actions.",
     "Use at every watch tick, after bare `sm` and its ALERT lines.",
     "nothing (read-only).",
     "sm tick",
@@ -273,7 +273,7 @@ TIMING = Group("timing", H(
     "Use for the velocity review, and before you claim that something is slow or fast.",
     "nothing (read-only).",
     "sm timing gate",
-    "sm timing hosted RUN   (what waits now: sm go)"))
+    "sm timing hosted RUN   (what waits now: sm next)"))
 
 
 def bound(lines: list[str], problems: list[str]) -> timing.Edge:

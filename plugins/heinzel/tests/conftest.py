@@ -42,6 +42,19 @@ _install_records_default()
 
 
 @pytest.fixture(autouse=True)
+def gh_alarms(tmp_path, monkeypatch):
+    """No test reads or writes this machine's GitHub rate-limit file; the counter starts empty."""
+    from steuermaschine_heinzel.native.queue_lib import gh_budget
+
+    monkeypatch.setattr(gh_budget, "LIMIT_FILE", tmp_path / "gh-limit.json")
+    gh_budget.CALLS.clear()
+    alarms: list[tuple[str, str]] = []
+    monkeypatch.setattr(gh_budget, "alarm", lambda key, level, text: alarms.append(("raise", key)))
+    monkeypatch.setattr(gh_budget, "clear_alarm", lambda key: alarms.append(("clear", key)))
+    return alarms
+
+
+@pytest.fixture(autouse=True)
 def _no_local_notification(monkeypatch):
     """No test shows a notification on this machine; the test of the fallback names its own path."""
     from steuermaschine_heinzel.native.queue_lib import stall

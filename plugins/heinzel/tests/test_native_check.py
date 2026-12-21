@@ -76,8 +76,13 @@ def test_a_web_change_runs_the_hooks_web_steps_and_the_selected_vitest_file_and_
     assert json.loads(probe[-1]) == {"changed": ["web/src/a.ts"], "vitest": ["web/src/a.test.ts"]} and probe[-2] == str(core) and where == str(core)
     # its steps ran as it printed them, through the run lock, in the worktree
     history = [json.loads(line)["cmd"] for line in (tmp_path / "history.jsonl").read_text().splitlines()]
-    assert history[:4] == [step.split("=", 1)[1] for step in WEB["web"]]
+    web_steps = [step.split("=", 1)[1] for step in WEB["web"]]
+    assert [cmd for cmd in history if cmd in web_steps] == web_steps
+    assert history.index(web_steps[0]) > max(i for i, cmd in enumerate(history) if "standards" in cmd)  # the cheap checks ran first (m1l9u)
     assert all(call[1] == str(core) and call[2]["HZ_GATE_HELD"] for call in machine.ran("web_build.py"))
+    # every gated command runs as on a hosted runner: no global git configuration, so no identity (h1x3g)
+    gated = [call for call in machine.calls if (call[2] or {}).get("HZ_GATE_HELD")]
+    assert gated and all(call[2]["GIT_CONFIG_GLOBAL"] == "/dev/null" for call in gated)
     assert not machine.ran("ruff") and not machine.ran("mypy") and not machine.ran("coverage run")  # nothing a web change does not need
     # the diff is against the merge-base, and nothing is pushed or read from GitHub
     assert machine.ran("git merge-base origin/main HEAD") and machine.ran(f"git diff --name-only {MAIN} HEAD")
@@ -206,7 +211,7 @@ def test_a_source_change_runs_ruff_types_and_the_selected_tests_on_it_and_no_cov
     assert [call[0][-3:] for call in machine.ran("uv run pyright")] == [["run", "pyright", "src/heinzel/x.py"]]
     assert not machine.ran("coverage") and "coverage" not in [s.name for s in found.steps]
     assert [call for call in machine.ran("uv run python -m pytest") if "tests/unit/x_test.py" in call[0]]
-    assert "clean over 1 changed Python file(s)" in step(found, "types").detail and step(found, "tests").detail == "0 early guard command(s), 1 selected test file(s)"
+    assert "clean over 1 changed Python file(s)" in step(found, "types").detail and step(found, "tests").detail == "1 selected test file(s)"
 
 
 def src_change(core, **rules):  # noqa: F811
@@ -758,7 +763,9 @@ def test_a_budget_spent_between_steps_exits_75_and_is_never_ready(core, rt):  # 
     machine.on("ruff format", slow_ruff)
     done = invoke(runtime, ["check", str(core)])
     assert done.exit_code == 75, done
-    assert "local budget of 90 s is spent" in done.stderr and "types, hook, parity, web, docs, standards, tests" in done.stderr
+    assert "local budget of 90 s is spent" in done.stderr
+    # what ran and what did not, by name (m1l9u): the run says it, it does not fail
+    assert "green before the budget ended: tree, ruff, bound; not run: hook, guards, parity, standards, docs, types, web, tests" in " ".join(done.stderr.split())
     assert split(done.stderr.splitlines()[-1]) == ["sm", "check", str(core), "--extended"]
     assert "the same focused checks more time" in done.stderr
     assert "rerun your original sm head admit command to adopt that receipt" in done.stderr
@@ -890,9 +897,9 @@ def test_every_finding_comes_in_one_pass_and_a_red_run_writes_no_receipt(core, r
     runtime = rt(machine)
     done = invoke(runtime, ["check", str(core)])
     assert done.exit_code == 1 and "NOT READY: 3 failure(s)" in done.stdout
-    assert "  1. web: web-lint failed (exit 1): `uv run --script scripts/web_build.py exec biome ci .`" in done.stdout and "| a.ts:1 lint/style" in done.stdout
-    assert "  2. web: web-types failed (exit 2)" in done.stdout and "| a.ts(1,1): error TS2322" in done.stdout
-    assert "  3. standards: standards tests failed (exit 1)" in done.stdout
+    assert "  1. standards: standards tests failed (exit 1)" in done.stdout  # the cheap deterministic checks first
+    assert "  2. web: web-lint failed (exit 1): `uv run --script scripts/web_build.py exec biome ci .`" in done.stdout and "| a.ts:1 lint/style" in done.stdout
+    assert "  3. web: web-types failed (exit 2)" in done.stdout and "| a.ts(1,1): error TS2322" in done.stdout
     assert done.stdout.splitlines()[-1] == "receipt: none: fix every numbered failure in one commit, then run sm check again"
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
     assert runtime.providers.store.load(check.SUMMARY_KIND, HEAD)["ready"] is False  # the red report is kept, as state
@@ -1021,7 +1028,7 @@ def test_named_python_needs_its_own_passing_case(core, rt, tmp_path, outcome, ro
     assert bool(runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)) is passed
     calls = [argv for argv, *_ in machine.calls if "pytest" in argv and wanted in argv]
     assert len(calls) == (2 if docs and not passed else 1)
-    assert step(found, "tests").data.get("guards_reused_from_docs", []) == ([cmd] if docs and passed else [])
+    assert step(found, "docs").data.get("reused_from_guards", []) == ([cmd] if docs and passed else [])  # the guards run first now
     if not passed:
         assert "pytest reported no passing case from" in found.failures[0].message
 
@@ -1199,7 +1206,7 @@ def test_exact_pytest_rejects_invalid_paths_without_running_the_selection(core, 
 
 @pytest.mark.parametrize(("guard_suffix", "skipped", "guard_failure", "executions"), [
     ([], [], False, 1),
-    ([], ["--skip", "tests"], False, 1),
+    ([], ["--skip", "guards"], False, 1),
     (["-k", "one"], [], False, 2),
     ([], [], True, 1),
 ])
@@ -1217,31 +1224,22 @@ def test_docs_tooling_and_guards_share_only_an_identical_scheduled_pytest(
     runtime = rt(machine)
     result = report(invoke(runtime, ["--format", "json", "check", str(core), "--sel", str(sel), "--pytest-exact", *skipped]))
     assert len(machine.ran(" ".join(cmd))) == executions
-    assert ("scheduled in tests" in step(result, "docs").detail) == (not skipped and not guard_suffix)
+    assert ("ran as early guards" in step(result, "docs").detail) == (not skipped and not guard_suffix)
     # The docs step may verify the named file through its own JUnit report; only the exact batch uses "--".
-    assert any("--" in argv for argv, _, _ in machine.ran("junit_family=xunit1")) == (not skipped)
+    assert any("--" in argv for argv, _, _ in machine.ran("junit_family=xunit1"))
     assert bool(result.receipt) == (not skipped and not guard_failure)
     if guard_failure:
-        assert step(result, "tests").status == "FAIL"
+        assert step(result, "guards").status == "FAIL"
 
 
-def test_shared_docs_guard_reads_current_workspace_and_env_wrappers_stay_separate(core, rt):  # noqa: F811
+def test_shared_docs_guard_runs_once_as_a_guard_and_env_wrappers_stay_separate(core, rt):  # noqa: F811
     file = "tests/unit/x_test.py"
     command = ["uv", "run", "pytest", file, "-n", "2", "-x", "-q", "--session-timeout=120"]
     hook = {**DOCS, "docs": [f"tooling-x_test={' '.join(command)}"], "guards": [command, ["env", "MODE=extra", *command]]}
-    machine = checkout(core, hook)
-
-    def change_file(argv):
-        (core / file).write_text("changed after docs")
-        return ""
-
-    def verify(argv):
-        return Result(1, "", "changed after docs") if (core / file).read_text() else ""
-
-    machine.on("tests/unit/standards_test.py", change_file).on(" ".join(command), verify)
+    machine = checkout(core, hook).on(" ".join(command), lambda argv: Result(1, "", "wrapped guard failed") if argv[0] == "env" else "")
     result = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
-    assert [call[0] for call in machine.ran(" ".join(command))] == hook["guards"]
-    assert step(result, "tests").status == "FAIL" and not result.receipt
+    assert [call[0] for call in machine.ran(" ".join(command))] == hook["guards"]  # each guard once; the docs copy is not run again
+    assert step(result, "guards").status == "FAIL" and "tooling-x_test ran as early guards" in step(result, "docs").detail and not result.receipt
 
 
 def test_budget_ending_before_shared_docs_guard_names_the_unrun_command_and_withholds_receipt(core, rt):  # noqa: F811
@@ -1254,10 +1252,10 @@ def test_budget_ending_before_shared_docs_guard_names_the_unrun_command_and_with
         runtime.providers.clock.t += 91
         return Result(0, "", "")
 
-    machine.on("tests/unit/standards_test.py", spend_budget)
+    machine.on("git status --porcelain", spend_budget)  # the tree check: the budget ends before the guards
     result = invoke(runtime, ["check", str(core)])
     assert result.exit_code == 75
-    assert f"docs/tooling-x_test ({command})" in result.stderr
+    assert f"docs/tooling-x_test ({command})" in " ".join(result.stderr.split())
     assert not machine.ran(command)
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
 
@@ -1618,7 +1616,7 @@ def test_a_command_the_run_lock_never_admits_ends_the_check_with_75_and_no_recei
         return real(self, request)
 
     monkeypatch.setattr(RunLock, "run", run)
-    machine = src_change(core, **({"uv run pyright": Result(1, "bad\n", "")} if failing else {}))
+    machine = src_change(core, **({"ruff check": Result(1, "bad\n", "")} if failing else {}))  # found before the first test command
     runtime = rt(machine)
     done = invoke(runtime, ["check", str(core)])
     assert done.exit_code == (1 if failing else 75), done

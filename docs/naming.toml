@@ -1,0 +1,284 @@
+# The sm glossary as data: one term per concept on every help surface (`sm -h`, `sm X -h`, every Next line).
+# `sm self lint --naming docs/naming.toml` (bin/check) and plugins/heinzel/tests/test_naming.py check the command tree
+# against it. A banned regex matches case-insensitively unless `case = true`. `scope = "visible"`: only the root and the
+# visible commands (words that stay internal may stay in hidden plumbing); `"all"`: every command.
+# [[allow]] exempts one term on the command paths its glob matches; `until` is the audit row (research
+# sm-naming-audit) or the batch that removes it, `keep` a permanent exemption. A row that matches nothing fails the
+# check: delete it in the change that removes the word (the ratchet: the list only gets shorter).
+
+[[term]]
+concept = "issue"
+canonical = "issue"
+banned = ['\btickets?\b', '\bwork items?\b', '\bbeads?\b(?![^()]*\))']  # "issues (beads tracker)" names the tool in parentheses
+scope = "visible"
+
+[[term]]
+concept = "pull request"
+canonical = "pull request (PR)"
+banned = ['\bmerge requests?\b', '\bchange requests?\b']
+
+[[term]]
+concept = "pull request abbreviation"
+canonical = "PR"
+banned = ['\bMRs?\b']
+case = true
+
+[[term]]
+concept = "change"
+canonical = "change"
+banned = ['\b(?:a|Core|focus|focused|stacked) heads?\b', '\bpackets?\b']
+scope = "visible"
+
+[[term]]
+concept = "worktree"
+canonical = "worktree"
+banned = ['\blanes?\b']
+scope = "visible"
+
+[[term]]
+concept = "merge queue"
+canonical = "merge queue"
+banned = ['\btrains?\b', '\badmission\b']
+scope = "visible"
+
+[[term]]
+concept = "required checks"
+canonical = "required checks"
+banned = ['\bmerge gates?\b']
+scope = "visible"
+
+[[term]]
+concept = "CI run"
+canonical = "CI run"
+banned = ['\bpipeline runs?\b']
+
+[[term]]
+concept = "digest"
+canonical = "digest"
+banned = ['\bfingerprints?\b']
+
+[[term]]
+concept = "release candidate"
+canonical = "release candidate (RC)"
+banned = ['(?<!release )\bcandidates?\b', '\bnightly\b']
+scope = "visible"
+
+[[term]]
+concept = "release channel"
+canonical = "channel: Edge, Stable"
+banned = ['\bLatest\b']
+case = true
+scope = "visible"
+
+[[term]]
+concept = "production host"
+canonical = "production host"
+banned = ['\bthe Mini\b']
+case = true
+scope = "visible"
+
+[[term]]
+concept = "host"
+canonical = "host"
+banned = ['\b(?:this|each|every|the|a|edge|other|stable) Macs?\b', '\bMacs\b']
+scope = "visible"
+
+[[term]]
+concept = "fleet"
+canonical = "fleet"
+banned = ['\bcontrol plane\b']
+
+[[term]]
+concept = "controller"
+canonical = "controller"
+banned = ['\bdrivers?\b']
+scope = "visible"
+
+[[term]]
+concept = "runner"
+canonical = "runner"
+banned = ['\bexecutors?\b']
+
+[[term]]
+concept = "VM slot"
+canonical = "VM slot"
+banned = ['(?<!VM )\bslots?\b']
+scope = "visible"
+
+[[term]]
+concept = "pipeline"
+canonical = "pipeline"
+banned = ['\bfactory\b']
+
+[[term]]
+concept = "alert"
+canonical = "alert"
+banned = ['\balarms?\b']
+scope = "visible"
+
+[[term]]
+concept = "incident"
+canonical = "incident"
+banned = ['\boutages?\b']
+
+[[term]]
+concept = "issue kind"
+canonical = "bug, feature, chore"
+banned = ['\bdefects?\b']
+
+[[term]]
+concept = "next command"
+canonical = "sm next"
+banned = ['\bsm go\b']
+
+# ----------------------------------------------------------------------------- allow: permanent
+[[allow]]
+path = "self migrate-state"
+term = "CI run"
+reason = "sm's own pipeline run states (engine runs), not a CI run"
+until = "keep"
+
+[[allow]]
+path = "release rc"
+term = "host"
+reason = "macOS fact: the Mac signing environment of the macOS app"
+until = "keep"
+
+[[allow]]
+path = "status"
+term = "VM slot"
+reason = "`Focused slots` is an output heading agents read (registry variable bytes, not VMs)"
+until = "keep"
+
+# ----------------------------------------------------------------------------- allow: the ratchet (delete with the batch)
+[[allow]]
+path = ""
+term = "alert"
+reason = "the verbs line names the visible group `alarm list|ack` until the verb is renamed"
+until = "C13 (S2)"
+
+[[allow]]
+path = "alarm*"
+term = "alert"
+reason = "the `sm alarm` group itself"
+until = "C1, C2 (S2)"
+
+[[allow]]
+path = ""
+term = "production host"
+reason = "the verbs line names the visible group `mini verify|update`"
+until = "C12 (S2)"
+
+[[allow]]
+path = "mini"
+term = "production host"
+reason = "the `sm mini` group itself"
+until = "C12 (S2)"
+
+[[allow]]
+path = ""
+term = "host"
+reason = "the THIS MAC keyword of bare `sm`, which agents parse"
+until = "C29 (S2)"
+
+[[allow]]
+path = "work*"
+term = "issue"
+reason = "the `sm work` group speaks of beads and work items until it becomes `sm issue`"
+until = "C11 (S2)"
+
+[[allow]]
+path = "ship"
+term = "issue"
+reason = "the flag key `--set bead=` and its explanation"
+until = "C31 (S3)"
+
+[[allow]]
+path = "status"
+term = "issue"
+reason = "the `--activity` JSON keys (`beads`) its help names"
+until = "J1 (S4)"
+
+[[allow]]
+path = "work refill"
+term = "VM slot"
+reason = "builder slots (agent seats), a concept the glossary lacks; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "check"
+term = "VM slot"
+reason = "the run lock's check slots, a concept the glossary lacks; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "ship"
+term = "VM slot"
+reason = "Core's former plan slot in the ship explanation; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "check"
+term = "change"
+reason = "the reviewed admission packet in the check receipt explanation; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "ship"
+term = "change"
+reason = "head and packet in the review-stop explanation; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "check"
+term = "worktree"
+reason = "the run lock's heavy lane and Core's lane cost table; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "release drive"
+term = "merge queue"
+reason = "the release train in the long body; the purpose line is C20"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "release drive"
+term = "release candidate"
+reason = "body text; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "release drive"
+term = "release channel"
+reason = "body text names GitHub's Latest; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "release drive"
+term = "production host"
+reason = "body text; the deployment wording follows C21/C12"
+until = "C12 (S2)"
+
+[[allow]]
+path = "release drive"
+term = "controller"
+reason = "the release driver in the purpose line; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "release drive"
+term = "alert"
+reason = "names `sm alarm` until it is renamed"
+until = "C1 (S2)"
+
+[[allow]]
+path = "review sonar"
+term = "required checks"
+reason = "re-judges Core's merge-gate check after a Sonar closure; not in the audit"
+until = "heinzel-management-vq922"
+
+[[allow]]
+path = "why"
+term = "required checks"
+reason = "a red merge gate of a Core PR (Core's merge-gate check); not in the audit"
+until = "heinzel-management-vq922"

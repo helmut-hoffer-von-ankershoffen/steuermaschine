@@ -424,7 +424,7 @@ class ComposeReplacement(Model):
 
 @native("release replace-compose", writes=True, help=H(
     "Request one fresh compose after an exact failed run and independently reviewed test-only fix.",
-    "Use when a completed compose failed because of a reviewed acceptance-test defect.",
+    "Use when a completed compose failed because of a reviewed acceptance-test bug.",
     "records the failed compose and dispatches one fresh compose; does not accept a release.",
     "sm release replace-compose 0.9.40 --failed-run 123 --failed-attempt 1 --reviewed-head SHA --core-source SHA --receipt-sha256 DIGEST --reason 'review: test fixture fix'",
     "sm release resume VERSION --snapshot-acceptance",
@@ -464,7 +464,7 @@ def release_replace_compose(
     "nothing without --redispatch (a dispatch recorded earlier is followed) but a corrected run ID in the receipt; --forget-run\n"
     "clears it. With --redispatch: one dispatch of the plugins\n"
     "repository's release workflow, recorded with its run ID in the plugin release receipt.",
-    "sm release plugin audio", "sm release verify --package heinzel-audio VERSION --surface pypi",
+    "sm release plugin audio", "sm release plugin audio again until it says released",
     "A rerun follows only the run of its own dispatch (by its recorded ID), never the newest release run of another plugin.\n"
     "Success needs the version on PyPI AND that run's RELEASE_TAG equal to heinzel-NAME/vVERSION.\n"
     "On PyPI but the recorded run released another tag: a recent release run that released this one is recorded instead;\n"

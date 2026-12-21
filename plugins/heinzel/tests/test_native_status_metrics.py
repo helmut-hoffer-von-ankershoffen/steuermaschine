@@ -57,7 +57,7 @@ def test_the_five_metrics_values_weeks_targets_and_trends():
     assert by["green_to_merged"].value == 2.0 and by["green_to_merged"].met is True and by["green_to_merged"].n == 2
     assert abs(by["ci_runs"].value - 4 / 3) < 1e-9 and by["ci_runs"].met is False and by["ci_runs"].note
     assert (by["merged_per_day"].value, by["merged_per_day"].week, by["merged_per_day"].met) == (3.0, 6 / 7, False)
-    assert by["merged_per_day"].trend == "better" and by["rcs_per_day"].value == 0.0 and by["rcs_per_day"].week == 2 / 7
+    assert by["merged_per_day"].trend == "better" and by["rcs_per_hour"].value == 0.0 and by["rcs_per_hour"].week == 2 / 112 and by["rcs_per_hour"].target == 4.0 and by["rcs_per_hour"].per_day == 0.0
 
 
 def test_lead_time_is_the_release_pr_to_the_published_release_with_stages():
@@ -96,9 +96,28 @@ def test_publication_rate_combines_stable_releases_and_candidates_in_its_windows
                 release("v1.3.0rc1", metrics.DAY + M), release("v1.1.0", metrics.WEEK), release("v1.0.0", metrics.WEEK + M),
                 release("v1.4.0", M, repo=f"{OWNER}/other")]
     result = metrics.build([], releases, CORE, int(NOW), gate=GATE, pypi=pypi_none)
-    rate = {m.key: m for m in result.metrics}["rcs_per_day"]
-    assert rate.title == "stable Core releases and RCs published on GitHub per 24 h"
-    assert (rate.value, rate.week, rate.n) == (2.0, 4 / 7, 2)
+    rate = {m.key: m for m in result.metrics}["rcs_per_hour"]
+    assert rate.title.endswith("per working hour (rolling)") and rate.unit == "per working hour" and rate.target == 4.0
+    assert (rate.value, rate.week, rate.n, rate.per_day) == (1.0, 4 / 112, 1, 2.0)
+    assert "rcs_per_day" not in metrics.TARGETS and rate.met is False and "(24 h: 2)" in rate.line()
+
+
+def berlin(day, hour, minute=0):
+    from zoneinfo import ZoneInfo
+    return datetime(2026, 11, day, hour, minute, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()
+
+
+def test_the_rolling_working_hour_skips_the_night():
+    assert metrics.working_start(berlin(12, 12)) == berlin(12, 11)
+    assert metrics.working_start(berlin(12, 23, 30)) == berlin(12, 22)  # after close: the last working hour
+    assert metrics.working_start(berlin(12, 7, 20)) == berlin(11, 22, 20)  # 20 min today, 40 min before 23:00
+    assert metrics.working_start(berlin(12, 3)) == berlin(11, 22)
+    rows = [release("v1.3.0rc1", 0)]
+    at_0720 = berlin(12, 7, 20)
+    late = [activity.Release(repo=CORE, tag="v1.3.0rc1", published_at=datetime.fromtimestamp(berlin(11, 22, 30), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
+            activity.Release(repo=CORE, tag="v1.3.0rc2", published_at=datetime.fromtimestamp(berlin(11, 21, 30), UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))]
+    got = {m.key: m for m in metrics.build([], rows + late, CORE, int(at_0720), gate=GATE, pypi=pypi_none).metrics}["rcs_per_hour"]
+    assert (got.value, got.per_day) == (1.0, 2.0)
 
 
 def test_release_metrics_keep_the_candidate_and_final_clocks_separate():
@@ -116,7 +135,7 @@ def test_release_metrics_skip_mirror_tags_and_accept_a_bare_version():
 
 def test_an_empty_answer_is_not_computable_and_no_release_is_said():
     got = metrics.build([], [], CORE, NOW, gate=GATE, pypi=pypi_none)
-    assert all(m.value is None or m.key in ("merged_per_day", "rcs_per_day") for m in got.metrics)
+    assert all(m.value is None or m.key in ("merged_per_day", "rcs_per_hour") for m in got.metrics)
     lead = got.metrics[0]
     assert lead.value is None and lead.met is None and lead.trend == "unknown" and "no published stable Core release" in lead.note
     assert metrics.trend(10, 20, "lower") == "better" and metrics.trend(30, 20, "lower") == "worse" and metrics.trend(10, 0, "lower") == "unknown"
@@ -163,7 +182,7 @@ def test_json_text_one_search_and_the_cache(tmp_path):
     text = run(tmp_path, world(), status_metrics_cache_seconds=0).stdout
     assert text.startswith("GOALS  due 2026-12-15 15:30") and "G3 VM utilization" in text
     assert "\n1. stable Core release PR open to GitHub publication" in text
-    assert "\n5b. stable Core releases and RCs published on GitHub per 24 h" in text
+    assert "\n5b. stable Core releases and RCs published on GitHub per working hour" in text
     assert "outside this clock" in text and data["metrics"][0]["title"] in text
     assert [g["key"] for g in data["goals"]] == ["g1", "g2", "g3"] and data["goals"][2]["window_24h"][-1]["host"] == "total"
 
