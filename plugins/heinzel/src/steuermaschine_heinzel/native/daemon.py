@@ -2,7 +2,8 @@
 
 Every tick (launchd, every 5 minutes): run the release follower (the setting `daemon_follow_command`), pull the
 management checkout (`git pull --ff-only`, never a stash, reset or force; a pull that cannot fast-forward writes one
-`sm note` until it can again), then the loops of the setting `daemon_loops` (`train`), where `config/hosts.toml` says so:
+`sm note` until it can again), then, on the driver, the tracker mirror (setting `daemon_tracker_followers`:
+push, compare, copy to followers, ALARM when a follower holds beads the driver lacks), then the loops of the setting `daemon_loops` (`train`), where `config/hosts.toml` says so:
 the release follower on the Mac with the role `release-test`, without such a Mac on the driver. The merge queue keeps its own loop (`sm daemon queue`), which idles on a Mac that
 does not drive.
 """
@@ -28,6 +29,7 @@ from .coord_lib import journal
 
 PULL_KIND, PULL_KEY = "heinzel.daemon", "pull"
 LOOPS = ("train", "backfill")
+TRACKER_KIND, TRACKER_KEY = "heinzel.daemon", "tracker-mirror"
 
 
 class DaemonSettings(BaseModel):
@@ -37,6 +39,8 @@ class DaemonSettings(BaseModel):
                                                                      "(e.g. python3 .../bin/release_ci.py follow); empty: none.")
     daemon_loops: list[str] = Field(default=[], description="The writing loops of each tick: `train` (runs on the release-test Mac, else on the driver), `backfill` (the driver). Empty: none "
                                                             "(their own launchd jobs run them).")
+    daemon_tracker_followers: list[str] = Field(default=[], description="ssh aliases of the Macs whose bead tracker the driver keeps in step each tick "
+                                                                        "(push, compare, copy `.beads`; ALARM when a follower holds beads the driver lacks). Empty: off. Name no personal laptop.")
     daemon_label: str = Field(default="sm.daemon", description="The launchd label `sm daemon install` writes and loads.")
     daemon_interval_seconds: int = Field(default=300, ge=60, description="Seconds between two ticks of the installed service.")
 
@@ -47,6 +51,7 @@ class DaemonTick(Model):
     driver: str = ""
     drives: bool = True
     loops: dict[str, int] = Field(default={}, description="Each loop run on this tick and its exit code.")
+    tracker: dict[str, str] = Field(default={}, description="The tracker mirror: `push` and each follower with ok, copied or alarm; empty when off or not the driver.")
     lines: list[str] = []
 
     def render(self) -> list[str]:
@@ -79,7 +84,8 @@ def pull(records: Path) -> str:
     "Use for the launchd job `sm daemon install` writes (every 5 minutes); by hand for one tick.",
     "runs the follower command (installs a new sm release), `git pull --ff-only` in the management checkout (a failed "
     "pull writes one `sm note`), and the loops of daemon_loops (`train`: makes an accepted Core release live, on the "
-    "release-test Mac, else on the driver; `backfill`: `sm ci backfill --apply` on the driver).",
+    "release-test Mac, else on the driver; `backfill`: `sm ci backfill --apply` on the driver); on the driver with `daemon_tracker_followers` "
+    "set, `bd dolt push` and a copy of the tracker's .beads to each follower that holds nothing the driver lacks (else an ALARM line and one `sm note`).",
     "sm daemon tick", "sm daemon install",
     "Every Mac runs the same service. Which Mac drives is `driver` in config/hosts.toml of the management checkout;\n"
     "the Mac with the role `release-test` follows releases (without one: the driver); another Mac says which Mac does."))
@@ -96,6 +102,8 @@ def daemon_tick() -> DaemonTick:
         out.lines.append(f"pull {records}: {out.pull}")
     found = driver.current()
     out.driver, out.drives = found.driver, found.drives
+    if found.drives and s.get("daemon_tracker_followers"):
+        _tracker(out, s)
     if "backfill" in (s.get("daemon_loops") or []) and found.drives:  # idle VMs: the driver, whichever Mac follows releases
         _backfill(out)
     if not found.follows_releases:  # the follower is the only loop
@@ -175,3 +183,30 @@ def daemon_install(dry_run: bool = typer.Option(False, "--dry-run", help="Print 
     found.loaded = True
     found.lines = [f"installed {path} ({label}: sm daemon tick every {int(s.get('daemon_interval_seconds') or 300)} s), loaded in {domain}"]
     return found
+
+
+def _tracker(out: DaemonTick, s: dict[str, Any]) -> None:
+    """The driver pushes its tracker and copies it to each follower; the first line of a new alarm is one `sm note`, a recovery clears it."""
+    from .coord_lib.base import child_env, tracker_dir
+    from .tasks_lib import mirror
+
+    rt = runtime()
+    root = tracker_dir(s)
+    env = {**child_env(s), "BEADS_DIR": str(root / ".beads")}
+    try:
+        results = mirror.Mirror(rt.providers.commands, root, env, [str(h) for h in s.get("daemon_tracker_followers") or []]).run()
+    except Exception as error:  # the tracker never ends the tick
+        out.lines.append(f"ALARM    tracker mirror: {error!r}"[:300])
+        return
+    known = dict(rt.providers.store.load(TRACKER_KIND, TRACKER_KEY) or {})
+    now: dict[str, str] = {}
+    for name, (state, line) in results.items():
+        out.tracker[name] = state
+        if line:
+            out.lines.append(line)
+        if state == "alarm":
+            now[name] = line
+            if known.get(name) != line:
+                journal.note(f"sm daemon: {line.strip()}")
+    if now != known:
+        rt.providers.store.save(TRACKER_KIND, TRACKER_KEY, now)
