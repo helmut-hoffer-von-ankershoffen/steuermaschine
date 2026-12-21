@@ -33,8 +33,12 @@ def world(tmp_path, monkeypatch):
     answers: list[tuple[int, str]] = []
     settings: dict = {}
 
+    tag_answers: list[tuple[int, str]] = []
+
     def gh(*args):
         calls.append(args)
+        if "event=push" in args[1]:  # the RC tag list: no tag runs unless a test queues some
+            return tag_answers.pop(0) if tag_answers else (0, answer([], etag='W/"tags"'))
         return answers.pop(0)
 
     monkeypatch.setattr(rw.statedir, "path", lambda name, under=None: tmp_path / name)
@@ -43,7 +47,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(rw.edge, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, f"{level} {text}") or {})
     monkeypatch.setattr(rw.edge, "clear_alarm", lambda key, source="queue": cleared.append(key) or bool(raised.pop(key, None)))
     logs: list[str] = []
-    return type("World", (), {"raised": raised, "cleared": cleared, "calls": calls, "answers": answers, "logs": logs,
+    return type("World", (), {"raised": raised, "cleared": cleared, "calls": calls, "answers": answers, "tag_answers": tag_answers, "logs": logs,
                               "settings": settings, "tick": staticmethod(lambda: rw.tick(logs.append))})
 
 
@@ -54,7 +58,7 @@ def test_replay_of_21_december_raises_release_tag_within_one_tick(world):
     text = world.raised["release-workflow:release-tag.yml"]
     assert text.startswith("ALERT RELEASE WORKFLOW BROKEN: Release tag (release-tag.yml)")
     assert "ended startup_failure (6 runs in a row)" in text and BROKEN in text and "sm why 50840431791" in text
-    assert len(world.calls) == 1 and "branch=main" in world.calls[0][1] and "-i" in world.calls[0]
+    assert len(world.calls) == 2 and "branch=main" in world.calls[0][1] and "-i" in world.calls[0]
     assert any("ALERT" in line for line in world.logs)
 
 
@@ -63,7 +67,7 @@ def test_an_unchanged_list_is_one_conditional_read_answered_304(world):
     world.tick()
     world.answers.append((1, "HTTP/2.0 304 Not Modified\r\nEtag: W/\"day\"\r\n\r\n"))
     assert list(world.tick()) == ["release-workflow:release-tag.yml"]  # the kept rows decide again
-    assert world.calls[1][-2:] == ("-H", 'If-None-Match: W/"day"')
+    assert world.calls[2][-2:] == ("-H", 'If-None-Match: W/"day"')
     assert sum("ALERT" in line for line in world.logs) == 1  # logged once per failing run, raised every tick
 
 
@@ -82,7 +86,8 @@ def test_each_release_workflow_alerts_on_a_failing_newest_run(world, workflow, c
     ("skipped proves startup", [run(3, "release-tag.yml", "skipped"), run(2, "release-tag.yml", "startup_failure")], None),
     ("skipped says nothing of a failed tag", [run(3, "release-tag.yml", "skipped"), run(2, "release-tag.yml", "failure")], 2),
     ("in progress is not a verdict", [run(3, "publish.yml", None, status="in_progress"), run(2, "publish.yml", "failure")], 2),
-    ("another branch", [run(3, "publish.yml", "failure", branch="v1.0.0rc1")], {}),
+    ("another branch", [run(3, "publish.yml", "failure", branch="topic")], {}),
+    ("an RC tag", [run(3, "publish.yml", "failure", branch="v1.0.0-rc1")], 3),
     ("no run", [run(3, "ci.yml", "failure"), run(2, "publish.yml", "cancelled")], {}),
     ("only skipped", [run(3, "release-tag.yml", "skipped")], None),
 ])
@@ -133,7 +138,7 @@ def test_the_setting_narrows_the_watch_and_an_empty_list_clears_and_stops_readin
     assert world.raised == {} and world.cleared == ["release-workflow:edge.yml"]
     world.settings["release_watch_workflows"] = []
     world.tick()
-    assert len(world.calls) == 2  # off: no read at all
+    assert len(world.calls) == 4  # off: no read at all
 
 
 def test_parse_and_workflow_of():
@@ -141,3 +146,35 @@ def test_parse_and_workflow_of():
     assert rw.parse(0, "HTTP/2.0 200 OK\nEtag: x\n\n{bad") == (200, "x", None)
     assert rw.workflow_of({"path": ".github/workflows/edge.yml@refs/heads/main"}) == "edge.yml"
     assert rw.workflow_of({"path": "dynamic/dependabot/update-graph"}) == ""
+
+
+def test_failed_publish_on_an_rc_tag_raises_within_one_tick(world):
+    tag = "v0.9.54-rc1"
+    world.answers.append((0, answer([run(5, "ci.yml", "success")])))
+    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch=tag), run(8, "ci.yml", "failure", branch="topic"),
+                                         run(7, "publish.yml", "failure", branch="topic")])))
+    raised = world.tick()
+    assert list(raised) == ["release-workflow:publish.yml"]
+    assert "on Core tag v0.9.54-rc1 ended failure" in world.raised["release-workflow:publish.yml"]
+    assert "event=push" in world.calls[1][1]
+
+
+def test_rc_tag_run_that_passes_clears_and_an_unreadable_tag_list_changes_nothing(world):
+    world.answers.append((0, answer([])))
+    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch="v1.0.0-rc2")], etag='W/"t1"')))
+    world.tick()
+    assert "release-workflow:publish.yml" in world.raised
+    world.answers.append((0, answer([], etag='W/"e2"')))
+    world.tag_answers.append((1, ""))
+    world.tick()
+    assert "release-workflow:publish.yml" in world.raised and any("RC tag runs unreadable" in line for line in world.logs)
+    world.answers.append((0, answer([], etag='W/"e3"')))
+    world.tag_answers.append((0, answer([run(10, "publish.yml", "success", branch="v1.0.0-rc2")], etag='W/"t3"')))
+    world.tick()
+    assert "release-workflow:publish.yml" not in world.raised and world.cleared == ["release-workflow:publish.yml"]
+
+
+def test_only_rc_tags_count_not_final_tags_or_branches(world):
+    world.answers.append((0, answer([])))
+    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch="v1.0.0"), run(8, "publish.yml", "failure", branch="rc-fix")])))
+    assert world.tick() == {}

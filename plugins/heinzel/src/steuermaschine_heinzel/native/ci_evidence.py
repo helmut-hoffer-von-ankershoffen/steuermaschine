@@ -8,6 +8,7 @@ queue_lib/merge_gate.py (never its flip or harden: those change a ruleset), and 
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from steuermaschine.helpdoc import H
@@ -79,10 +80,13 @@ class CiMain(Model):
     notes: list[str]  # what makes main unknown, or what is ignored and why
     queue_state: str  # green | red | unknown: the merge queue's verdict on main
     queue_would_record: dict[str, Any] = {}  # what the queue's tick would pin from this evidence (this command writes nothing)
+    next: str = ""  # the way out when main is unknown only because jobs of its push run were cancelled
     read_only: bool = True
 
     def render(self) -> list[str]:
         out = [r.line() for r in self.runs] + [f"  note: {n}" for n in self.notes] + [f"merge queue main_state: {self.queue_state}"]
+        if self.next:
+            out.append(f"NEXT: {self.next}")
         if self.queue_would_record:
             out.append(f"  (the next queue tick records {', '.join(sorted(self.queue_would_record))}; this command did not)")
         return out
@@ -110,7 +114,24 @@ def main_evidence_of(module: Any) -> CiMain:
                             title=str(r.get("displayTitle") or ""), failing=failing))
     notes = main_evidence.explain(runs, module)
     state = module.main_state()
-    return CiMain(runs=rows, notes=notes, queue_state=state, queue_would_record=_plain(caught))
+    return CiMain(runs=rows, notes=notes, queue_state=state, queue_would_record=_plain(caught),
+                  next=rerun_next(runs, notes, state, module))
+
+
+def rerun_next(runs: Any, notes: list[str], state: str, module: Any) -> str:
+    """`gh run rerun RUN --failed` when main is unknown only because its newest run was cancelled and none of its jobs
+    failed (21 Dec 2026: run 50840431767 left main unknown for 2.5 h); '' otherwise."""
+    if state != "unknown":
+        return ""
+    for note in notes:
+        found = re.match(r"run (\d+): cancelled with no newer green or pending run -> UNKNOWN$", note)
+        row = next((r for r in runs or [] if str(r.get("databaseId")) == found.group(1)), None) if found else None
+        if row is None:
+            continue
+        jobs = module.attempt_jobs(row["databaseId"], row.get("attempt") or 1)
+        if jobs is not None and not any(j.get("conclusion") in ("failure", "timed_out") for j in jobs):
+            return f"gh run rerun {row['databaseId']} --failed -R {module.hzlib.CORE}"
+    return ""
 
 
 def _plain(value: dict[str, Any]) -> dict[str, Any]:

@@ -12,6 +12,8 @@ limit, and the kept rows are used). For every release workflow (setting release_
 - cancelled: skipped over (a newer push replaced it);
 - skipped: skipped over, but it proves the workflow file started, so an older `startup_failure` behind it no longer
   holds (an older `failure` does: a skipped push run after a failed tag says nothing about that tag).
+Runs whose head branch is an RC tag (`v*rc*`, release-branch RCs publish this way) count like runs on main: they are
+read in a second conditional list read (`event=push`, kept as tag_etag/tag_runs), and an unreadable one changes nothing.
 A workflow without a run in the listed window keeps its last verdict. A failing run newer than the one an ALERT was
 acknowledged for raises it again. An unreadable list changes nothing (it is logged): no verdict from a missing answer.
 
@@ -21,6 +23,7 @@ Review unit: this file.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,6 +37,7 @@ WORKFLOWS = ("release-tag.yml", "publish.yml", "release-tail.yml", "release-chai
 BAD = ("failure", "startup_failure", "timed_out")
 PASSED_OVER = ("cancelled",)
 PER_PAGE = 50
+RC_TAG = re.compile(r"^v\d[^/]*rc[^/]*$")
 STATE = "release-watch.json"
 PREFIX = "release-workflow:"
 FIELDS = ("id", "name", "path", "event", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url")
@@ -65,7 +69,7 @@ def workflow_of(run: dict[str, Any]) -> str:
 def verdict(rows: list[dict[str, Any]], workflow: str) -> dict[str, Any] | None:
     """The run that breaks WORKFLOW now, None when its newest completed run is fine, {} when RUNS has no verdict for it."""
     seen_skip = False
-    mine = [r for r in rows if workflow_of(r) == workflow and r.get("status") == "completed" and r.get("head_branch") == "main"]
+    mine = [r for r in rows if workflow_of(r) == workflow and r.get("status") == "completed" and is_release_ref(r.get("head_branch"))]
     for run in sorted(mine, key=lambda r: int(r.get("id") or 0), reverse=True):
         conclusion = run.get("conclusion")
         if conclusion in PASSED_OVER:
@@ -79,10 +83,15 @@ def verdict(rows: list[dict[str, Any]], workflow: str) -> dict[str, Any] | None:
     return None if seen_skip else {}
 
 
+def is_release_ref(branch: Any) -> bool:
+    return branch == "main" or bool(isinstance(branch, str) and RC_TAG.match(branch))
+
+
 def text(workflow: str, run: dict[str, Any], streak: int) -> str:
     name = run.get("name") or workflow
+    on = "main" if run.get("head_branch") == "main" else f"tag {run.get('head_branch')}"
     more = f" ({streak} runs in a row)" if streak > 1 else ""
-    return (f"RELEASE WORKFLOW BROKEN: {name} ({workflow}) on Core main ended {run.get('conclusion')}{more}: {run.get('html_url')} "
+    return (f"RELEASE WORKFLOW BROKEN: {name} ({workflow}) on Core {on} ended {run.get('conclusion')}{more}: {run.get('html_url')} "
             f"(commit {str(run.get('head_sha') or '')[:8]}, {run.get('created_at')}); no release can pass it: fix it on main, "
             f"then sm why {run.get('id')}")
 
@@ -115,11 +124,14 @@ def parse(code: int, out: str) -> tuple[int, str, Any]:
     return int(first[1]) if first[1].isdigit() else 0, etag, data
 
 
-def read(known: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str, str]:
-    """(rows, etag, why): the newest runs on Core's main in ONE conditional read; the kept rows on 304."""
-    url = f"repos/{hzlib.CORE}/actions/runs?branch=main&per_page={PER_PAGE}&exclude_pull_requests=true"
-    etag = str(known.get("etag") or "")
-    kept = known.get("runs")
+def read(known: dict[str, Any], tags: bool = False) -> tuple[list[dict[str, Any]] | None, str, str]:
+    """(rows, etag, why): the newest runs on Core's main (TAGS: the newest push runs, kept when their branch is an RC tag)
+    in ONE conditional read; the kept rows on 304."""
+    selector = "event=push" if tags else "branch=main"
+    url = f"repos/{hzlib.CORE}/actions/runs?{selector}&per_page={PER_PAGE}&exclude_pull_requests=true"
+    prefix = "tag_" if tags else ""
+    etag = str(known.get(prefix + "etag") or "")
+    kept = known.get(prefix + "runs")
     header = ["-H", f"If-None-Match: {etag}"] if etag and isinstance(kept, list) else []
     code, out = hzlib.gh("api", url, "-i", *header)
     status, new_etag, data = parse(code, out)
@@ -128,7 +140,8 @@ def read(known: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str, str]:
     runs = data.get("workflow_runs") if isinstance(data, dict) and status == 200 else None
     if not isinstance(runs, list):
         return None, etag, f"gh api exit {code}, HTTP {status or '?'}"
-    return [{name: run.get(name) for name in FIELDS} for run in runs if isinstance(run, dict)], new_etag, ""
+    rows = [{name: run.get(name) for name in FIELDS} for run in runs if isinstance(run, dict)]
+    return [r for r in rows if not tags or is_release_ref(r.get("head_branch"))], new_etag, ""
 
 
 def read_state(path: Path) -> dict[str, Any]:
@@ -177,6 +190,11 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
     if rows is None:
         log(f"release workflows: main's runs unreadable ({why}); verdicts unchanged")
         return {}
+    tag_rows, tag_etag, tag_why = read(known, tags=True) if watched else ([], "", "")
+    if tag_rows is None:
+        log(f"release workflows: RC tag runs unreadable ({tag_why}); verdicts unchanged")
+        return {}
+    rows = [*rows, *(r for r in tag_rows if r.get("id") not in {m.get("id") for m in rows})]
     alarmed = {str(k): int(v) for k, v in (known.get("alarmed") or {}).items() if isinstance(v, int)}
     raise_, clear, after = judge(rows, alarmed, watched)
     for name in clear:
@@ -189,5 +207,6 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
         if alarmed.get(workflow) != after[workflow]:
             log(f"release workflows: ALERT {message}")
         edge.raise_alarm(name, "ALERT", message)
-    write_state(path, {"etag": etag, "runs": rows, "alarmed": after})
+    write_state(path, {"etag": etag, "runs": [r for r in rows if r.get("head_branch") == "main"], "tag_etag": tag_etag,
+                       "tag_runs": [r for r in rows if r.get("head_branch") != "main"], "alarmed": after})
     return raise_
