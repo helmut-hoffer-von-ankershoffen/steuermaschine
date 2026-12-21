@@ -288,8 +288,10 @@ def test_a_merge_with_a_conflict_resolved_by_hand_stays_held(repo):
     repo.edit("app.py", "if x:\n    pass\n", "if x:\n    pass\n    main_line()\n")
     main = repo.commit("main touches the PR's spot")
     repo.git("checkout", "--quiet", "pr")
-    subprocess.run(["git", "-C", str(repo.path), "merge", "--quiet", "main"], capture_output=True, check=False)
+    with pytest.raises(subprocess.CalledProcessError):  # the identity is the test's own: no machine's git config decides
+        repo.git("merge", "--quiet", "main")
+    assert (repo.path / ".git" / "MERGE_HEAD").exists() and "<<<<<<<" in (repo.path / "app.py").read_text()
     (repo.path / "app.py").write_text((repo.path / "app.py").read_text().split("<<<<<<<")[0] + "if x:\n    pass\n    delete_all()\n    main_line()\n")
     repo.git("add", "-A")
-    repo.git("commit", "--quiet", "--no-edit")
+    repo.git("commit", "--quiet", "-m", "chore: merge origin/main")
     assert "not a clean merge" in repo.carried(main, repo.git("rev-parse", "HEAD"))
