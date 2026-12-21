@@ -389,7 +389,9 @@ def _reset_of(resource: str) -> int | None:
     return int(str(done.stdout).strip()) if done.returncode == 0 and str(done.stdout).strip() else None
 
 
-gh_budget.reset_lookup = _reset_of
+# gh_budget is shared; a fresh copy (edge.fresh, named `...hzlib__N`) must not take its lookup over from the real module.
+if __name__ == f"{edge.PACKAGE}.queue_lib.hzlib" or gh_budget.reset_lookup is gh_budget._no_lookup:
+    gh_budget.reset_lookup = _reset_of
 gh_budget.alarm = edge.raise_alarm  # type: ignore[assignment]
 gh_budget.clear_alarm = edge.clear_alarm  # type: ignore[assignment]
 
