@@ -9,6 +9,15 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- Stall predicates on the queue tick: ALERT `rc-due` (the RC timer said `would-cut` on the same commit for 30 min, no
+  release step runs, no RC receipt since) and ALERT `coordinator-idle` (a fresh unacknowledged stall ALERT holds and no
+  top-level transcript in `asks_transcripts_dir` moved for 20 min). Setting `stall_wake`: off, shadow (default: logs
+  "would wake" with the reason to the queue log, the day's log and `auto-actions.jsonl`), live (starts one headless
+  coordinator, `stall_wake_command` + a fixed prompt, in `stall_wake_dir`): at most one per hour, one per stall set,
+  four per night, a lock file `stall-wake.lock`, never during a release step. `rc-timer.json` keeps `since`.
+- A queue row held only by its reviewed head is queued at the PR's new head when `git patch-id --stable` of the PR's
+  own change is the same at both heads and the diff guard reads the recorded findings (the #1421 case), audit-logged.
+
 - The RC timer, in shadow mode only: on the queue tick, once per 15 minutes between 07:00 and 23:00 Europe/Berlin, it logs
   `would cut X.Y.ZrcN on <sha>: <reason>` or `skipped: <reason>` (queue log, `rc-timer.json`, a note when it changes) and
   cuts nothing. `sm release rc-timer` shows the decision now. Setting `rc_timer`: off, shadow (default); live is refused
