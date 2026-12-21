@@ -21,7 +21,8 @@ from steuermaschine.native import Group, native, runtime
 from .leakwatch_lib import watch
 
 LEAKWATCH = Group("mini leakwatch", H("Leak watch of the live hz on this machine: file descriptors, sockets, children, memory, CPU, restarts.",
-                                      "Use at every tick (check), and when a finding needs its trend (report). Memory growth over hours needs no call: sm performance measure watches every host and raises memory-leak:HOST:SERVICE.",
+                                      "Use at every tick (check), and when a finding needs its trend (report). "
+                                      "Memory growth over hours needs no call: sm performance measure watches every host and raises memory-leak:HOST:SERVICE.",
                                       "nothing by itself; `sample` appends one line to the samples file.", "sm mini leakwatch check", "sm mini leakwatch report"))
 
 
