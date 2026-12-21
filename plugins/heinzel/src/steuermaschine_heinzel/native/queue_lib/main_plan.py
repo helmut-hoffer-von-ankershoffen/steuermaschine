@@ -233,9 +233,15 @@ def queue_gap(pr: str, head: str) -> str:
     return unprovable_text(pr, head, paths) if paths else ""
 
 
-def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
+def covered(blobs: dict[str, str], authorized_blobs: dict[str, str] | None) -> bool:
+    """Every protected file of BLOBS (path: blob) is byte-identical to one an operator authorization covers."""
+    return bool(blobs) and isinstance(authorized_blobs, dict) and all(authorized_blobs.get(path) == blob for path, blob in blobs.items())
+
+
+def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs: dict[str, str] | None = None) -> str:
     """'' when the merge rule holds for the pinned head of PR, else the refusal reason (always starting with PREFIX).
-    Protected changes need a verdict or a revalidated operator authorization for this head and base.
+    Protected changes need a verdict or a revalidated operator authorization for this head and base; a batch PR's need
+    AUTHORIZED_BLOBS: its members' authorized protected files, matched path and blob (`batch_queue.covered_blobs`).
     A PR that edits the workflows can add a job with a required check's name, so green checks alone are insufficient.
     A pass remembers the main tip it compared; `moved` reads main again before the merge."""
     forget(pr)
@@ -264,7 +270,7 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "") -> str:
             return f"{PREFIX}: {unprovable_text(pr, head, paths)}"
     except Exception as error:  # noqa: BLE001 - fail closed: every error is a named refusal
         return f"{PREFIX}: cannot check #{pr}: {error}"
-    authorized = authorized_base == main and not hzlib.requires_independent_review(hzlib.CORE)
+    authorized = (authorized_base == main or covered(blobs, authorized_blobs)) and not hzlib.requires_independent_review(hzlib.CORE)
     if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main), str(pr))):
         way = "" if hzlib.requires_independent_review(hzlib.CORE) else (
             f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON "

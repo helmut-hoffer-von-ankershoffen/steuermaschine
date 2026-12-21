@@ -287,6 +287,12 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
         out.requeue_refused = "; ".join(done.errors) or f"sm queue add exit {done.exit}"
         return
     out.requeued = "; ".join(done.lines) + (f" at {out.after[:8]}, kept: {', '.join(flags)}" if flags else f" at {out.after[:8]}")
+    if auth:  # every carried authorization is in the audit log, as the queue's own carry (rebind.carry)
+        from .queue_lib import overrides
+
+        overrides.auto_audit("carry-guard-authorization", repo=out.repo, pr=str(out.number), old=str(auth.get("head") or ""),
+                             new=out.after, own_diff=auth.get("own_diff"), reason="sm pr update: its own merge of main, the own diff unchanged",
+                             authorized=auth.get("reason", ""))
 
 
 def own_merges(git: Any, head: str, local: str, main: str) -> bool:
