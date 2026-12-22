@@ -98,9 +98,43 @@ def test_a_run_on_the_tip_that_did_not_end_green_always_wins(monkeypatch, real_m
     assert main_tip.judged(world.q()) == "red"
 
 
-def test_a_pinned_failure_is_never_cleared_by_a_candidate(monkeypatch, real_main_tip):
+def test_an_older_pinned_failure_holds_nothing_after_a_release_merge_and_its_record_stays(monkeypatch, real_main_tip):
+    """22 Dec 2026: rc23 merged with its candidate's tree, the pin of an older commit was still recorded, and the next
+    green PR waited for main's own runs. The release driver counted the same tip green at once."""
     world = Night(monkeypatch, pin=tips.OLD_PIN)
-    assert main_tip.judged(world.q()) == "red" and world.data["main_failure"] == tips.OLD_PIN
+    q = world.q()
+    assert main_tip.judged(q) == "green" and not main_tip.unproven()
+    assert f"newer than the pinned failure run {tips.OLD_PIN['databaseId']}" in main_tip.LAST[-1].line()
+    assert world.data["main_failure"] == tips.OLD_PIN  # a candidate never clears a record
+    q.main_state, q.strict_red_recovery = lambda: main_tip.judged(q), lambda: False
+    assert auto_arm.main_hold(q, {"repo": hzlib.CORE, "pr": "801"}) == ""  # the next green PR is armed at once
+
+
+@pytest.mark.parametrize("change", [
+    {"databaseId": RUN + 1}, {"databaseId": RUN}, {"databaseId": None}, {"databaseId": str(RUN - 1)}, {"headSha": TIP}, {"headSha": ""},
+    {"cancelled_schedule": True},
+])
+def test_a_pin_the_candidate_does_not_supersede_holds(monkeypatch, real_main_tip, change):
+    pin = {**tips.OLD_PIN, **change}
+    world = Night(monkeypatch, pin=pin)
+    assert main_tip.judged(world.q()) == "red" and world.data["main_failure"] == pin
+    assert "the pinned failure run" in main_tip.LAST[-1].reason
+
+
+def test_an_older_pin_with_a_red_batch_or_an_unreadable_candidate_holds(monkeypatch, real_main_tip):
+    world = Night(monkeypatch, pin=tips.OLD_PIN)
+    world.data["red_batch"] = {"prs": ["1"]}
+    assert main_tip.judged(world.q()) == "red"
+    world.data["red_batch"] = {}
+    world.table.pop(f"commits/{TESTED}")
+    assert main_tip.judged(world.q()) == "red" and "unreadable" in main_tip.LAST[-1].reason
+
+
+def test_another_failure_pinned_while_the_candidate_is_read_holds(monkeypatch, real_main_tip):
+    world, newer = Night(monkeypatch, pin=tips.OLD_PIN), {**tips.OLD_PIN, "databaseId": RUN + 1}
+    policy = world.policy
+    monkeypatch.setattr(core_facts, "at", lambda commit: world.data.update(main_failure=newer) or policy)
+    assert main_tip.judged(world.q()) == "red" and world.data["main_failure"] == newer and main_tip.unproven()
 
 
 def job_of(world, name):
@@ -193,9 +227,9 @@ def test_an_ordinary_merge_is_no_release_and_is_read_once(monkeypatch, real_main
     assert world.calls.count(f"commits/{TIP}") == 1 and "candidate" not in main_tip.LAST[-1].reason
 
 
-@pytest.mark.parametrize("base_why", [None, "main's macOS lane on the release base has not started"])
-def test_a_focused_candidate_counts_only_with_its_green_base(monkeypatch, real_main_tip, base_why):
-    world = Night(monkeypatch)
+def focus_night(monkeypatch, pin=None):
+    """The night with the focused candidate: its release PR ran a few jobs, its base ran the rest."""
+    world = Night(monkeypatch, pin=pin)
     ran = {"CI OK", "Build", "Lint, contracts and types"}
     inventory = {j["name"]: "success" if j["name"] in ran else "skipped" for j in NIGHT["jobs"]}
     lanes = {"Quarantine registry", "Quarantine plan", "Quarantine (${{ matrix.os }})", "Browser journey (Xvfb)"}
@@ -206,10 +240,106 @@ def test_a_focused_candidate_counts_only_with_its_green_base(monkeypatch, real_m
     world.policy.focused["pull_request"] = focused
     object.__setattr__(world.policy, "focused_base", {"push": frozenset({"Build"}), "macos": frozenset({"macOS tests"})})
     object.__setattr__(world.policy, "focused_scope", rc.RELEASE_BUMP)
+    return world
+
+
+@pytest.mark.parametrize("base_why", [None, "main's macOS lane on the release base has not started"])
+def test_a_focused_candidate_counts_only_with_its_green_base(monkeypatch, real_main_tip, base_why):
+    world = focus_night(monkeypatch)
     monkeypatch.setattr(rc, "release_focus", lambda get, base, head, version, policy: rc.Focus(
         dict.fromkeys(rc.RELEASE_BUMP, "modified"), base_why, None, rc.RELEASE_BUMP) if base == BASE else None)
     assert main_tip.judged(world.q()) == ("red" if base_why else "green")
     assert ("not tested by main" if base_why else "focused candidate run") in main_tip.LAST[-1].reason
+
+
+BASE_RUNS = f"actions/workflows/ci.yml/runs?head_sha={BASE}&per_page=100"
+ENDED, BEGUN, AFTER = "2026-12-21T20:59:59Z", "2026-12-21T21:00:00Z", "2026-12-21T21:50:00Z"
+
+
+def on_base(run, event="push", conclusion="success", created=BEGUN, title=None):
+    return {"id": run, "event": event, "display_title": title or f"CI {BASE}", "head_sha": BASE, "head_branch": "main", "status": "completed",
+            "conclusion": conclusion, "run_attempt": 1, "created_at": created}
+
+
+def base_night(monkeypatch, pin=None, ended=ENDED):
+    """The focused night with its base's real run reading; only the content of the release diff is given."""
+    world = focus_night(monkeypatch, pin)
+    push, lane = RUN - 20, RUN - 19
+    world.rows = [on_base(push), on_base(lane, "workflow_dispatch", created=AFTER, title=f"CI macOS main {BASE}")]
+    world.table[BASE_RUNS] = {"total_count": 2, "workflow_runs": world.rows}
+    for run, name in ((push, "Build"), (lane, "macOS tests")):
+        world.table[f"actions/runs/{run}/attempts/1/jobs?per_page=100&page=1"] = {"total_count": 1, "jobs": [
+            {"id": 1, "name": name, "run_id": run, "run_attempt": 1, "head_sha": BASE, "status": "completed", "conclusion": "success"}]}
+    if pin:
+        world.table[f"actions/runs/{pin['databaseId']}"] = {"id": pin["databaseId"], "status": "completed", "updated_at": ended}
+    monkeypatch.setattr(rc, "release_diff", lambda get, base, head: dict.fromkeys(rc.RELEASE_BUMP, "modified"))
+    monkeypatch.setattr(rc, "release_content", lambda *a: None)
+    return world
+
+
+def add_run(world, run):
+    world.rows.append(run)
+    world.table[BASE_RUNS] = {"total_count": len(world.rows), "workflow_runs": world.rows}
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("number", [RUN - 25, RUN - 5])
+def test_a_daily_run_that_failed_on_the_base_is_never_passed_over(monkeypatch, real_main_tip, pinned, number):
+    """Review of 0753f4f0: the daily full run on the base started before the focused candidate and failed in a job the
+    candidate skips ("Plugin template"); run numbers alone called it older, and without a pin nothing named it."""
+    red = {**tips.OLD_PIN, "databaseId": number, "headSha": BASE, "event": "schedule"}
+    world = base_night(monkeypatch, red if pinned else None, ended=AFTER)
+    add_run(world, on_base(number, "schedule", "failure"))
+    q = world.q()
+    assert main_tip.judged(q) == "red" and f"main's schedule run {number} on the release base" in main_tip.LAST[-1].reason
+    q.main_state, q.strict_red_recovery = lambda: main_tip.judged(q), lambda: False
+    q.red_main_fixes = q.fix_forward_ready = q.red_main_exceptions = lambda items: []
+    q.main_tip = main_tip
+    assert "has not completed" in auto_arm.main_hold(q, {"repo": hzlib.CORE, "pr": "801", "key": "801"})
+
+
+def test_a_daily_run_that_fails_after_the_focused_pass_was_kept_holds_from_then_on(monkeypatch, real_main_tip):
+    world = base_night(monkeypatch)
+    q = world.q()
+    assert main_tip.judged(q) == main_tip.judged(q) == "green"
+    add_run(world, on_base(RUN - 5, "schedule", "failure"))
+    assert main_tip.judged(q) == "red" and "its base is not tested" in main_tip.LAST[-1].reason
+    world.table.pop(BASE_RUNS)
+    assert main_tip.judged(q) == "red"  # unreadable holds too
+
+
+def test_a_pin_that_ended_before_both_base_runs_began_does_not_hold_a_focused_candidate(monkeypatch, real_main_tip):
+    world = base_night(monkeypatch, tips.OLD_PIN)
+    assert main_tip.judged(world.q()) == "green" and world.data["main_failure"] == tips.OLD_PIN
+
+
+@pytest.mark.parametrize("ended", [BEGUN, AFTER, None, "", "yesterday", 5])
+def test_a_pin_not_proven_older_than_the_base_runs_holds_a_focused_candidate(monkeypatch, real_main_tip, ended):
+    """It ended after a base run began (also: an old run rerun later), or its time cannot be read."""
+    world = base_night(monkeypatch, tips.OLD_PIN, ended=ended)
+    assert main_tip.judged(world.q()) == "red" and "is not proven older" in main_tip.LAST[-1].reason
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: w.table.pop(f"actions/runs/{tips.OLD_PIN['databaseId']}"),
+    lambda w: w.table[f"actions/runs/{tips.OLD_PIN['databaseId']}"].update(status="in_progress"),
+    lambda w: w.rows[0].pop("created_at"),
+    lambda w: w.rows[1].update(created_at="soon"),
+    lambda w: w.rows[0].update(created_at="2026-12-01T00:00:00Z"),
+    lambda w: w.data["main_failure"].update(databaseId=RUN - 19),
+])
+def test_missing_times_or_a_pin_that_is_a_base_run_hold(monkeypatch, real_main_tip, change):
+    world = base_night(monkeypatch, dict(tips.OLD_PIN))
+    change(world)
+    assert main_tip.judged(world.q()) == "red" and "is not proven older" in main_tip.LAST[-1].reason
+
+
+def test_a_base_that_turns_unreadable_while_the_pin_is_weighed_holds(monkeypatch, real_main_tip):
+    world = base_night(monkeypatch, tips.OLD_PIN)
+    found = candidate_main.Evidence(RUN, TESTED, "0.9.99rc19", True, BASE)
+    world.table.pop(BASE_RUNS)
+    with pytest.raises(rc.CandidateError, match="cannot be weighed"):
+        main_tip.weigh_pin(tips.OLD_PIN, TIP, found, main_tip.api)
 
 
 @pytest.mark.parametrize(("runs", "expected"), [

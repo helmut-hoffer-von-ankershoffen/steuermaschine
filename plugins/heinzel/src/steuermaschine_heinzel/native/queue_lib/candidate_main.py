@@ -8,7 +8,8 @@ own runs of that merge repeat it. `evidence` names the candidate run when all of
   (signing.candidate_mismatch), and its latest attempt's jobs are the full inventory of Core's policy at that head, macOS jobs included, or the
   focused one with everything that admits it (release_candidate.release_focus: the bump by content, the base's own runs).
 Main's own completed failures are the caller's to check first (main_tip): a red run on the tip always wins.
-A pass is kept per SHA (commits, trees and a merged PR's head never change), so a tick pays for it once. So is a refusal
+A pass is kept per SHA (commits, trees and a merged PR's head never change), so a tick pays for it once; only the runs on
+a focused candidate's base are read again each time, because a daily run there can still end red. Kept too is a refusal
 no later read can lift (`Settled`): main's own runs then decide. An unreadable or unfinished fact is read again.
 """
 
@@ -31,6 +32,7 @@ class Evidence:
     head: str
     version: str
     focused: bool
+    base: str  # the release's parent: what a focused candidate leaves out ran there
 
     def line(self) -> str:
         kind = "focused candidate" if self.focused else "candidate"
@@ -90,6 +92,8 @@ def evidence(tip: str, get: Callable[[str], Any], policy_at: Callable[[str], Any
         CandidateError: Any condition of the module doc does not hold or cannot be read (NotARelease: no release merge).
     """
     if tip in _FOUND:
+        if _FOUND[tip].focused:  # its base's runs can still turn red: read again, never kept
+            _base_still_green(_FOUND[tip].base, get)
         return _FOUND[tip]
     if tip in _REFUSED:
         raise Settled(_REFUSED[tip])
@@ -109,6 +113,13 @@ def evidence(tip: str, get: Callable[[str], Any], policy_at: Callable[[str], Any
         raise CandidateError(f"candidate evidence unreadable: {error!r}") from error
     _FOUND[tip] = found
     return found
+
+
+def _base_still_green(base: str, get: Callable[[str], Any]) -> None:
+    try:
+        rc.base_runs(get, base)
+    except Exception as error:
+        raise CandidateError(f"its base is not tested by main's own runs: {error}") from error
 
 
 def _evidence(tip: str, get: Callable[[str], Any], policy_at: Callable[[str], Any]) -> Evidence:
@@ -146,4 +157,4 @@ def _evidence(tip: str, get: Callable[[str], Any], policy_at: Callable[[str], An
     # a focused set leaves the rest to the base's own Linux and macOS runs, which release_focus read by name
     missing = sorted((policy.test_jobs | policy.focused_base.get("macos", MACOS_JOBS)) - passed)
     settle(focused or not missing, f"the candidate did not run the required Linux and macOS jobs: {', '.join(missing)}")
-    return Evidence(run_id, head, version, focused)
+    return Evidence(run_id, head, version, focused, parent)

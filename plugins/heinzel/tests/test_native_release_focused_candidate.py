@@ -297,7 +297,7 @@ def test_verify_reads_no_diff_for_a_final_or_a_policy_without_focused_jobs(monke
 
 
 def test_base_tested_turns_a_raising_reader_into_a_reason(monkeypatch):
-    monkeypatch.setattr(base_lanes, "check", lambda base, api: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(base_lanes, "rows", lambda base, api: (_ for _ in ()).throw(OSError()))
     assert rc.base_tested(lambda p: None, B, POLICY) == "OSError"
     assert rc.release_diff(lambda p: (_ for _ in ()).throw(OSError("down")), B, H) is None
     assert rc.release_diff(lambda p: compare(), "x", H) is None
@@ -414,6 +414,43 @@ def test_nothing_beneath_the_base_is_read(run):
         return table[path]
     assert rc.verify(get, download, cand.EXPECTED, POLICY)["inventory"] == "focused"
     assert not [p for p in seen if "5" * 40 in p or p == f"commits/{B}"]
+
+
+def daily(conclusion, event="schedule"):
+    return {"id": 95, "event": event, "display_title": f"CI {B}", "head_sha": B, "head_branch": "main", "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion, "run_attempt": 1}
+
+
+def with_run(world, run, jobs=None):
+    table = world[0]
+    path = f"actions/workflows/ci.yml/runs?head_sha={B}&per_page=100"
+    runs = [run, *table[path]["workflow_runs"]]
+    table[path] = {"total_count": len(runs), "workflow_runs": runs}
+    if jobs is not None:
+        table["actions/runs/95/attempts/1/jobs?per_page=100&page=1"] = {"total_count": len(jobs), "jobs": [
+            {"id": i, "name": n, "run_id": 95, "run_attempt": 1, "head_sha": B, "status": "completed", "conclusion": c}
+            for i, (n, c) in enumerate(jobs.items(), start=1)]}
+    return world
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure"])
+def test_any_red_run_of_main_on_the_base_refuses(event, conclusion):
+    """The two deciding runs are green, a daily or dispatched full run on the same commit is not."""
+    verify_refusal(with_run(rc_world(diff=compare()), daily(conclusion, event)), f"main's {event} run 95 on the release base .* ended {conclusion}")
+
+
+def test_a_cancelled_run_on_the_base_is_red_only_with_a_failed_job():
+    verify_refusal(with_run(rc_world(diff=compare()), daily("cancelled"), {"Plugin template": "timed_out", "Build": "cancelled"}), "cancelled after a failed job")
+    verify_refusal(with_run(rc_world(diff=compare()), daily("cancelled")), "actions/runs/95/attempts/1/jobs")  # unreadable jobs
+    _t, get, download = with_run(rc_world(diff=compare()), daily("cancelled"), {"Plugin template": "success", "Build": "cancelled"})
+    assert rc.verify(get, download, cand.EXPECTED, POLICY)["inventory"] == "focused"
+
+
+@pytest.mark.parametrize("conclusion", ["success", None])
+def test_a_green_or_running_daily_run_on_the_base_changes_nothing(conclusion):
+    _t, get, download = with_run(rc_world(diff=compare()), daily(conclusion))
+    assert rc.verify(get, download, cand.EXPECTED, POLICY)["inventory"] == "focused"
 
 
 def test_unreadable_job_pages_refuse():
