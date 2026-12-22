@@ -1,6 +1,6 @@
 """The budget of a local check: local is a signal, CI is the gate.
 
-A local `sm check` looks at the changed files only and has `BUDGET_SECONDS` (90) of wall time in total, however many
+A local `sm check` looks at the changed files only and has `BUDGET_SECONDS` (120) of wall time in total, however many
 commands that takes. Extended focused mode allows up to 600 s for those same commands.
 
 If the wall budget expires before a step starts or stops a command, the remaining steps do not run. The check
@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-BUDGET_SECONDS = 90.0
+BUDGET_SECONDS = 120.0  # about 60 of them are the repository's own rules, at a load of 33 on 18 cores
 EXTENDED_SECONDS = 600.0
 MAX_TEST_FILES = 40
 TIMED_OUT = 124

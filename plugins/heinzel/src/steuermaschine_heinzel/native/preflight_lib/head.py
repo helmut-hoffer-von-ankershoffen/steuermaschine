@@ -808,6 +808,7 @@ SRC = re.compile(r"^src/heinzel/.*\.py$")
 ACCESS = re.compile(r"^src/heinzel/(?:heads/(?:cli|mcp|api|web)/|modules/[a-z_]+/(?:[a-z_]*access[a-z_]*|runner)[/.])")
 DOC_SURFACE = re.compile(r"^src/heinzel/(?:heads/cli/|modules/[a-z_]+/(?:operations?|ops)[/.]|modules/[a-z_]+/operation)")
 PYTEST_FILES_CMD = [*PYTEST_MODULE, "-q", "-n", "2", "-p", "no:cacheprovider"]
+STANDARDS_SESSION = 55  # files that only read the repository, in one test session
 WEB_TESTS_CMD = ["uv", "run", "--quiet", "--script", "scripts/web_build.py", "exec", "vitest", "run"]
 
 
@@ -926,10 +927,11 @@ def step_types(c: Ctx) -> Step:
     return s
 
 
-def run_tests(c: Ctx, s: Step, label: str, files: list[str]) -> None:
+def run_tests(c: Ctx, s: Step, label: str, files: list[str], workers: int = 2) -> None:
     py = [f for f in files if f.endswith(".py")]
     web = [f for f in files if f.endswith(".ts")]
-    for cmd, group in (([*PYTEST_FILES_CMD, *py], py),
+    start = [str(workers) if before == "-n" else word for before, word in zip(["", *PYTEST_FILES_CMD], PYTEST_FILES_CMD, strict=False)]
+    for cmd, group in (([*start, *py], py),
                        ([*WEB_TESTS_CMD, "--maxWorkers=2", *[f.removeprefix("web/") for f in web]], web)):
         if group:
             run_group(c, s, label, cmd, group)
@@ -957,7 +959,8 @@ def step_standards(c: Ctx) -> Step:
     elif empty:
         s.warn(f"standards pattern(s) with no file in this checkout: {', '.join(empty)}")
     if s.status != FAIL:
-        run_tests(c, s, "standards", files)
+        for at in range(0, len(files), STANDARDS_SESSION):  # about 100 files took 123 s in one session at load 45, and a command is stopped after 150 s
+            run_tests(c, s, "standards", files[at:at + STANDARDS_SESSION], workers=4)
     s.detail = f"{len(files)} repository-wide standards test file(s)" if s.status != FAIL else ""
     return s
 

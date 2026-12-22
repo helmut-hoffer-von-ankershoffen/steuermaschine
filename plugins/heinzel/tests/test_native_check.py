@@ -442,7 +442,7 @@ def test_the_budget_names_the_clamp_when_it_runs_out():
     now[0] = 91
     with pytest.raises(budget.OverBudget, match="spent \\(slow under the clamp"):
         spent.ensure()
-    assert budget.Budget(lambda: 0.0).reason() == "the local budget of 90 s is spent"
+    assert budget.Budget(lambda: 0.0).reason() == "the local budget of 120 s is spent"
 
 
 def test_only_a_command_that_can_start_is_clamped(tmp_path):
@@ -742,14 +742,14 @@ def test_a_budget_spent_between_steps_exits_75_and_is_never_ready(core, rt):  # 
     runtime = rt(machine)
     clock = runtime.providers.clock
 
-    def slow_ruff(argv):  # the formatter "takes" 91 s: the budget is gone before the next step starts
-        clock.t += 91
+    def slow_ruff(argv):  # the formatter "takes" 121 s: the budget is gone before the next step starts
+        clock.t += 121
         return Result(0, "", "")
 
     machine.on("ruff format", slow_ruff)
     done = invoke(runtime, ["check", str(core)])
     assert done.exit_code == 75, done
-    assert "local budget of 90 s is spent" in done.stderr
+    assert "local budget of 120 s is spent" in done.stderr
     # what ran and what did not, by name (m1l9u): the run says it, it does not fail
     assert "green before the budget ended: tree, ruff, bound; not run: hook, guards, parity, standards, docs, types, web, tests" in " ".join(done.stderr.split())
     assert split(done.stderr.splitlines()[-1]) == ["sm", "check", str(core), "--extended"]
@@ -772,7 +772,7 @@ def test_budget_next_is_a_runnable_command_that_preserves_non_receipting_options
         options += ["--skip", "web", "--skip", "docs"]
     machine = src_change(wt)
     runtime = rt(machine)
-    machine.on("ruff format", lambda argv: (setattr(runtime.providers.clock, "t", runtime.providers.clock.t + 91), Result(0, "", ""))[1])
+    machine.on("ruff format", lambda argv: (setattr(runtime.providers.clock, "t", runtime.providers.clock.t + 121), Result(0, "", ""))[1])
 
     done = invoke(runtime, ["--format", "json", "check", str(wt), *options])
     assert done.exit_code == 75, done
@@ -792,7 +792,7 @@ def test_extended_budget_runs_selected_guards_without_the_whole_suite(core, rt, 
     runtime = rt(machine)
 
     def slow_docs(argv):
-        runtime.providers.clock.t += 91
+        runtime.providers.clock.t += 121
         return Result(0, "", "")
 
     calls = []
@@ -861,7 +861,7 @@ def test_extended_refuses_plugin_gallery_checks_before_running_them(core, rt):  
 def test_a_failure_before_the_budget_ends_still_fails_the_run(core, rt):  # noqa: F811
     machine = src_change(core)
     runtime = rt(machine)
-    machine.on("ruff format", lambda argv: (setattr(runtime.providers.clock, "t", runtime.providers.clock.t + 91), Result(1, "would reformat\n", ""))[1])
+    machine.on("ruff format", lambda argv: (setattr(runtime.providers.clock, "t", runtime.providers.clock.t + 121), Result(1, "would reformat\n", ""))[1])
     done = invoke(runtime, ["--format", "json", "check", str(core)])
     found = report(done)
     assert done.exit_code == 1 and not found.ready and [f.step for f in found.failures] == ["ruff"] and found.deferred
@@ -871,7 +871,7 @@ def test_a_type_check_stopped_at_the_budgets_end_exits_75_but_one_stopped_at_its
     machine = src_change(core)
     runtime = rt(machine)
     clock = runtime.providers.clock
-    machine.on("uv run mypy", lambda argv: (setattr(clock, "t", clock.t + 91), Result(124, "", ""))[1])  # stopped when the 90 s were up
+    machine.on("uv run mypy", lambda argv: (setattr(clock, "t", clock.t + 121), Result(124, "", ""))[1])  # stopped when the 120 s were up
     assert invoke(runtime, ["check", str(core)]).exit_code == 75
     plain = report(invoke(rt(src_change(core, **{"uv run mypy": Result(124, "", "")})), ["--format", "json", "check", str(core)]))
     assert not plain.ready and [f.step for f in plain.failures] == ["types"] and "ran out of time" in plain.failures[0].message
@@ -1235,7 +1235,7 @@ def test_budget_ending_before_shared_docs_guard_names_the_unrun_command_and_with
     runtime = rt(machine)
 
     def spend_budget(argv):
-        runtime.providers.clock.t += 91
+        runtime.providers.clock.t += 121
         return Result(0, "", "")
 
     machine.on("git status --porcelain", spend_budget)  # the tree check: the budget ends before the guards
@@ -1585,7 +1585,7 @@ def test_a_queued_command_holds_no_check_slot_and_its_queue_time_is_not_budget(t
         assert lease.fd is not None
         now[0] = 200.0
         lease.queued(150.0)
-        assert spent.left() == 40.0 and lease.left() == pytest.approx(390.0, abs=1.0)
+        assert spent.left() == 70.0 and lease.left() == pytest.approx(390.0, abs=1.0)
 
 
 @pytest.mark.parametrize("failing", [False, True])
