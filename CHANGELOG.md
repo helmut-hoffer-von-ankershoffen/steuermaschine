@@ -38,6 +38,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `bin/promote --wait-idle`) and announces itself only then, for at most 20 seconds for each of its two moves of the state; a
   write command that meets it waits it out. A ship or a follower that finds another version live ends with exit 75; the suite's
   receipt and the candidate's request stay. A copy that a switch which gave up left behind no longer replaces a newer state.
+- A write command that starts while the live sm is being switched ends with exit 75 instead of running on in the old version: the
+  launcher now says which release was live when it started the command (`STEUERMASCHINE_LIVE`).
 - The default of `release_dir` is `release-work/heinzel` in the project's state directory, a folder only this account may open. It
   was a fixed name under `/private/tmp`, which another program could make first. The setting and `HZ_RELEASE_DIR` are unchanged;
   whoever used the default clones Core at the new place. `bin/promote` and `bin/merge-slice` no longer use guessable names either.

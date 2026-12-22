@@ -343,6 +343,32 @@ def test_another_release_counts_from_the_begin_of_the_run_not_from_the_one_this_
         assert pending is None and not native_mod.live_changed()  # the next run begins with b
 
 
+@pytest.mark.parametrize(("runs", "live", "at_start", "refused"), [
+    ("a", "b", "a", True),  # a switch between the launcher and the first look of this process: it would go on in the old version
+    ("a", "a", "a", False),
+    ("b", "a", "a", False),  # the canary
+    ("a", "b", "b", False),  # started by an sm of the release before, after the switch: one process tree, one release
+    ("a", "b", "", False),  # a launcher from before the variable
+])
+def test_a_command_that_starts_while_the_live_sm_is_switched_is_refused(tmp_path, monkeypatch, runs, live, at_start, refused):
+    """Review of fec1be5: `sm` needs about 0.6 s from its launcher to `writing`; a switch in that time went unseen."""
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "current").symlink_to(tmp_path / live)
+    monkeypatch.setenv("STEUERMASCHINE_RELEASE", str(tmp_path / "current"))
+    monkeypatch.setenv("STEUERMASCHINE_PINNED", str(tmp_path / runs))
+    if at_start:
+        monkeypatch.setenv("STEUERMASCHINE_LIVE", str(tmp_path / at_start))
+    r = rt(allow_unreviewed=True)
+    done = invoke(r, ["demo", "write", "x"])
+    assert (done.exit_code, done.stdout) == ((75, "") if refused else (0, "did: x\n")), done.stderr
+    assert invoke(r, ["demo", "list"]).exit_code == 0  # a read goes on
+    monkeypatch.delenv("STEUERMASCHINE_RELEASE")  # no install: nothing is switched here
+    assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n"
+
+
 def test_a_run_that_got_the_lock_only_after_a_whole_switch_is_refused(tmp_path, monkeypatch):
     from steuermaschine import native as native_mod
 
