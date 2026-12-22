@@ -25,8 +25,8 @@ from .. import state as statedir
 from .check_lib import suite
 from .flakes_lib import first_try, ledger
 from .flakes_lib.reads import Reads
-from .measure_lib import compute, sources
-from .measure_lib.model import DayValue, Mark, Measure, ReleaseMeasurements
+from .measure_lib import compute, sources, token_links, token_records, tokens
+from .measure_lib.model import DayValue, Mark, Measure, ReleaseMeasurements, TokenUse
 from .performance_lib import history
 
 ANSWER = "release-measurements.json"
@@ -80,6 +80,20 @@ def with_history(reader: sources.Sources, found: list[Measure], days: list[str])
         older = [DayValue(date=day, value=row.get("value"), n=int(row.get("n") or 0)) for day, row in kept[m.key].items() if day < days[0]]
         m.days = [*older, *m.days]
     reader.remember(HISTORY, kept)
+
+
+def token_use(settings: Any, state: Path, rows: list[dict[str, Any]] | None, merged: list[dict[str, Any]], versions: list[compute.Version] | None, changes: list[compute.Merge],
+              days: list[str], now: float) -> TokenUse:
+    """The tokens part, from Claude Code's records in the folder of the setting asks_transcripts_dir (the coordinator's sessions and their agents)."""
+    folder = settings.get("asks_transcripts_dir")
+    if not folder:
+        return TokenUse(gap="no folder with usage records is set (setting asks_transcripts_dir)")
+    try:
+        runs = token_records.read(Path(str(folder)).expanduser(), sources.bounds(days[0])[0] - sources.DAY)
+    except OSError as error:
+        return TokenUse(gap=f"the usage records could not be read ({type(error).__name__})")
+    known = None if rows is None else token_links.links(rows, merged, state)
+    return tokens.collect(runs, known, versions, changes, token_links.merged_per_day(state), days, now)
 
 
 def collect(w: Any, tracker_rows: Callable[[], tuple[list[dict[str, Any]], str]], keep: float) -> ReleaseMeasurements:
@@ -144,14 +158,15 @@ def collect(w: Any, tracker_rows: Callable[[], tuple[list[dict[str, Any]], str]]
         compute.flaky_tests(ledger.top(statedir.path(ledger.FILE), now), sightings, tries, days, suite.began(providers.store)),
         compute.faults_before(rows, tries, refused, days, schema.metadata, unread_runs),
     ]
-    with_history(reader, [*results, *levers], days)
+    spent = token_use(settings, folder, rows, [r for part in merged.values() for r in part or []], None if released is None else versions, changes, days, now)
+    with_history(reader, [*results, *levers, *spent.headline, *spent.measures], days)
     parts = compute.time_parts(versions, changes, sources.receipts(statedir.path("release")), now)
     known = [p for p in parts if p.minutes is not None]
     dated, why_marks = marks(settings, since)
     unknown = [*reader.unknown, *([f"issues: {why_issues or 'the tracker answered an empty list'}"] if rows is None else []), *([why_marks] if why_marks else [])]
     hour = metrics.working_start(now)
     answer = ReleaseMeasurements(read_at=compute._utc(now), since=since, channels=compute.channels(None if released is None else versions, now), results=results, levers=levers, time_parts=parts,
-                                 longest_part=max(known, key=lambda p: p.minutes or 0).name if known else "", marks=dated, unknown=unknown,
+                                 tokens=spent, longest_part=max(known, key=lambda p: p.minutes or 0).name if known else "", marks=dated, unknown=unknown,
                                  builds_last_hour=None if released is None else sum(1 for v in versions if v.from_main and hour <= v.published <= now))
     if keep > 0 and released is not None:
         path = folder / ANSWER
