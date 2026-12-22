@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from steuermaschine.pushing import LOST
+
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TELLING = re.compile(r"\.{3,}Failed$|^- hook id: |\bis stale\b|^FAILED \S|^E {2,}\S|^\S+?:\d+(?::\d+)?: (?:error\b|[A-Z]+\d+\b)|^(?:error|ERROR|refused|REFUSED)\b|^make.*: \*\*\*")
 GENERIC = "error: failed to push some refs"  # git's own last word: it names no cause
@@ -31,7 +33,7 @@ def digest(output: str) -> str:
     '' when it printed nothing. Such a hook's own lines are the last to be left out."""
     lines = [line for line in (ANSI.sub("", raw).strip() for raw in output.splitlines()) if line]
     own = list(dict.fromkeys(hook_lines(lines)))
-    found = [line for line in dict.fromkeys(lines) if (line in own or TELLING.search(line)) and not line.startswith(GENERIC)]
+    found = [line for line in dict.fromkeys(lines) if (line in own or TELLING.search(line) or LOST.match(line)) and not line.startswith(GENERIC)]
     first = set([*own, *(line for line in found if line not in own)][:LINES])
     shown = [line[:WIDTH] for line in ([line for line in found if line in first] if found else lines[-TAIL:])]
     more = f" | +{len(found) - LINES} more lines" if len(found) > LINES else ""

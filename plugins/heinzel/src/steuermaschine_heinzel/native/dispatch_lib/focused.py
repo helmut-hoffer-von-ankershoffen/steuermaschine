@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from steuermaschine import pushing
 from steuermaschine.config import child_environment
 from steuermaschine.defaults import SystemClock
 from steuermaschine.github import Gh, GitHub
@@ -655,9 +656,12 @@ def attachment_guard(branch, sha):
         raise SystemExit(2)
 
 
+GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
 def git(*args, cwd):
     """Ordinary git in the core clone or the temporary worktree; hooks run, nothing is bypassed."""
-    env = child_environment(drop=("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"))
+    env = child_environment(drop=GIT_PLACES)
     done = EDGE.commands.run(["git", *args], cwd=str(cwd), timeout=1800, env=env)
     if done.rc in (124, 127):
         raise SystemExit(f"refusing: git {args[0]} did not complete: {done.err.strip()}")
@@ -684,7 +688,11 @@ def make_throwaway(branch, sha):
         if (not c.SHA.fullmatch(new) or new == sha or git("rev-parse", "HEAD^", cwd=work) != sha
                 or git("rev-parse", "HEAD^{tree}", cwd=work) != git("rev-parse", f"{sha}^{{tree}}", cwd=work)):
             raise SystemExit("refusing: the validation commit is not one empty commit on the branch tip")
-        git("push", "origin", f"HEAD:refs/heads/{target}", cwd=work)
+        ref = f"refs/heads/{target}"
+        pushed = pushing.push(["git", "push", "origin", f"HEAD:{ref}"], run=EDGE.commands.run, where=work, sha=new, ref=ref, before="", timeout=1800,
+                              env=child_environment(drop=GIT_PLACES))
+        if pushed.rc:
+            raise SystemExit(f"refusing: git push failed: {pushed.lost or (pushed.err or pushed.out).strip()[-400:]}")
     finally:
         EDGE.commands.run(["git", "worktree", "remove", "--force", str(work)], cwd=str(CORE_CLONE), timeout=600)
     if remote_tip(target) != new:

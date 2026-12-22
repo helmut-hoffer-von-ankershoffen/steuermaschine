@@ -39,6 +39,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from steuermaschine import pushing
 from steuermaschine.engine import Refuse
 from steuermaschine.github.models import PullRequest, PullRequestDraft
 from steuermaschine.protocols import Store
@@ -332,10 +333,14 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 say(f"origin/{branch} already has {head[:8]}; no push needed")
             else:
                 say(f"one push of {head[:8]} under the run lock (waits at most {max_wait}s{how})")
-                pushed = commands.run(push, cwd=str(worktree), timeout=max_wait + 3600)
+                pushed = pushing.push(push, run=commands.run, where=worktree, sha=head, ref=f"refs/heads/{branch}", before=remote_sha, timeout=max_wait + 3600)
+                for note in pushed.notes:
+                    say(note)
                 lines.extend((pushed.out + pushed.err).strip().splitlines())
                 if pushed.rc == GAVE_UP:
                     raise Stop(GAVE_UP, f"the run lock was not free within {max_wait}s (setting head_pr_lock_max_wait_seconds); nothing was pushed. Run this command again later")
+                if pushed.lost:
+                    raise Stop(pushed.rc, f"{pushed.lost}; no PR was opened. No check refused the push: run this command again")
                 if pushed.rc:
                     why = push_failure.digest(f"{pushed.out}\n{pushed.err}")
                     raise Stop(pushed.rc, f"the push exited {pushed.rc}; no PR was opened" + (f": {why}" if why else ""))

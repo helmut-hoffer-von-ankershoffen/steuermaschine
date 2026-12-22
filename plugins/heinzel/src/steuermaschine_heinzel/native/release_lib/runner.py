@@ -79,6 +79,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from steuermaschine import pushing
 from steuermaschine.config import child_environment
 
 from ... import state as statedir  # the plugin's state paths
@@ -1538,10 +1539,10 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
             recovery_guard(False)
             # Empty expected object: create only. A concurrent creator retains its branch.
             lease = [f"--force-with-lease={destination}:"]
-        pushed = edge.run([*gate, "git", "push", "--quiet", *lease, "origin", f"{checked_head}:{destination}"],
-                                cwd=work, env=env, capture_output=True, text=True, check=False)
-        if pushed.returncode != 0:
-            raise Stop(f"release branch push failed; preserving branch without deletion: {(pushed.stderr or '').strip()[-300:]}")
+        pushed = pushing.push([*gate, "git", "push", "--quiet", *lease, "origin", f"{checked_head}:{destination}"],
+                              run=pushing.completed(edge.run), where=work, sha=checked_head, ref=destination, before="", env=env)
+        if pushed.rc != 0:
+            raise Stop(f"release branch push failed; preserving branch without deletion: {pushed.lost or pushed.err.strip()[-300:]}")
         _verify_checked_release_head(work, branch, checked_head)
         remote = edge.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
                                 capture_output=True, text=True, check=False)

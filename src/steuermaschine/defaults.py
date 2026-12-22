@@ -272,7 +272,13 @@ class GitVcs:
         return out.split()[0] if out else None
 
     def push(self, worktree: str, branch: str) -> None:
-        self._git(worktree, "push", "origin", f"HEAD:refs/heads/{branch}")
+        from .pushing import push
+
+        ref = f"refs/heads/{branch}"
+        before, sha = self.remote_head(worktree, branch) or "", self.head(worktree)
+        done = push(["git", "-C", worktree, "push", "origin", f"HEAD:{ref}"], run=self.c.run, where=worktree, sha=sha, ref=ref, before=before, timeout=60)
+        if done.rc:
+            raise RuntimeError(f"git push origin HEAD:{ref} failed in {worktree}: {done.lost or done.err.strip()[:200]}")
 
 
 class NoAdmission:

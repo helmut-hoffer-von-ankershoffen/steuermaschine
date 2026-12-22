@@ -210,3 +210,18 @@ def test_notes_over_githubs_body_limit_open_the_pr_with_a_summary(rel, monkeypat
     assert rel.main(["0.9.41", "--open-pr", "--reviewed-head", HEAD]) == 0
     url = f"https://github.com/{rel.CORE}/blob/release/{TAG}/CHANGELOG.md"
     assert bodies[0].startswith(f"Intro of {TAG}.\n\n### Features (200)\n### Bug fixes (1)\n\n") and url in bodies[0]
+
+
+def test_a_lost_connection_repeats_the_release_push_once_and_then_says_so(rel, capsys, monkeypatch):
+    plain = rel.subprocess.run
+
+    def dropping(command, **kwargs):
+        if "push" in command:
+            rel.world["calls"].append((command, kwargs))
+            return SimpleNamespace(returncode=243, stdout="", stderr="Connection to github.com closed by remote host.\n")
+        return plain(command, **kwargs)
+
+    monkeypatch.setattr(rel.subprocess, "run", dropping)
+    assert rel.main(["0.9.41", "--open-pr", "--reviewed-head", HEAD]) == 1
+    assert "connection to GitHub lost during the push" in capsys.readouterr().err
+    assert sum("push" in command for command in commands(rel)) == 2 and not any(command[:2] == ["gh", "pr"] for command in commands(rel))
