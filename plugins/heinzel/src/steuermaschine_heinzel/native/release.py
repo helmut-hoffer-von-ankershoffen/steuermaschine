@@ -34,7 +34,7 @@ from steuermaschine.protocols import Busy
 
 from . import mini, release_ios, release_stages, release_window
 from .go import world
-from .queue_lib import edge, hzlib, overrides
+from .queue_lib import hzlib, overrides, wire
 from .release_lib.binding import moved
 from .release_lib.names import translate
 from .release_lib.tag_plugin import TagRelease
@@ -308,7 +308,7 @@ def release_resume(
         raise Refuse(mini.rc_reason(version), f"sm release resume {version}", code=2)
     module = runner()
     if publishing:  # its candidate gate reads the known failures and beads of the records checkout
-        edge.require_records()
+        wire.require_records()
     exact = publishing and bool(EXACT.fullmatch(version))
     opened = False
     testflight = release_ios.Stage()

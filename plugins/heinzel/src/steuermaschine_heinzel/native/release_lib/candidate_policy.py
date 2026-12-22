@@ -3,7 +3,7 @@
 import re
 
 from ..queue_lib import core_policy, hzlib, job_proof, release_candidate
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 
 # Source qualification: the workflow and the job inventory are Core's reviewed release policy at the exact release head
 # (queue_lib/core_policy), never a copy in this plugin.
@@ -71,7 +71,7 @@ def _api(path: str):
 
 def job_log(job_id: int) -> bytes:
     """One candidate job's log, read only when GitHub returned a success job with a runner but empty steps."""
-    done = edge.run(["gh", "api", f"repos/{hzlib.CORE}/actions/jobs/{job_id}/logs"], capture_output=True, check=False, timeout=60)
+    done = wire.run(["gh", "api", f"repos/{hzlib.CORE}/actions/jobs/{job_id}/logs"], capture_output=True, check=False, timeout=60)
     if done.returncode:
         raise release_candidate.CandidateError("candidate job log unavailable")
     return done.stdout
@@ -93,7 +93,7 @@ def verify_pr(number: int, waiver: dict | None = None, *, any_attempt: bool = Fa
     get = _api
 
     def download(artifact_id: int) -> bytes:
-        done = edge.run(["gh", "api", f"repos/{hzlib.CORE}/actions/artifacts/{artifact_id}/zip"],
+        done = wire.run(["gh", "api", f"repos/{hzlib.CORE}/actions/artifacts/{artifact_id}/zip"],
                               capture_output=True, check=False, timeout=30)
         if done.returncode:
             raise release_candidate.CandidateError("candidate source artifact unavailable")
@@ -129,7 +129,7 @@ def verify_commit(sha: str, waiver: dict | None = None) -> dict:
     get = _api
 
     def download(artifact_id: int) -> bytes:
-        done = edge.run(["gh", "api", f"repos/{hzlib.CORE}/actions/artifacts/{artifact_id}/zip"],
+        done = wire.run(["gh", "api", f"repos/{hzlib.CORE}/actions/artifacts/{artifact_id}/zip"],
                               capture_output=True, check=False, timeout=30)
         if done.returncode:
             raise release_candidate.CandidateError("candidate source artifact unavailable")

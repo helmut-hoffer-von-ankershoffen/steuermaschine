@@ -3,7 +3,7 @@
 GitHub must say CLOSED or MERGED for the row's own PR: anything unreadable drops nothing. `merged` rows are the queue's
 history and queued rows are judged by the arm; neither is touched.
 
-`q` is the queue module (state, log, edge).
+`q` is the queue module (state, log, wire).
 """
 
 from __future__ import annotations
@@ -28,6 +28,6 @@ def tick(q: Any) -> None:
         data["items"] = [i for i in data["items"] if i["key"] not in gone or i.get("status") != "needs work"]
         q.save(data)
     for key in sorted(gone):
-        q.edge.clear_alarm(f"queue-red:{key}")
-        q.edge.clear_alarm(f"queue-green:{key}")
+        q.wire.clear_alarm(f"queue-red:{key}")
+        q.wire.clear_alarm(f"queue-green:{key}")
     q.log(f"dropped needs-work rows of PRs that are not open: {', '.join(sorted(gone))}")

@@ -5,7 +5,7 @@ read from GitHub whatever holds the arm (a red main, a freeze). It stays while t
 checks, also after a new push, until the checks are green or the PR is not open. A new set of failures is a new alarm,
 so an acknowledgement does not carry over. Nothing is decided here: no rerun, no queue status.
 
-`q` is the queue module (state, log, edge).
+`q` is the queue module (state, log, wire).
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def _texts(reads: list[tuple[str, list[str], bool, bool]]) -> list[tuple[str, bo
 
 
 def _clear(q: Any, item: dict[str, Any]) -> None:
-    q.edge.clear_alarm(f"queue-red:{item['key']}")
+    q.wire.clear_alarm(f"queue-red:{item['key']}")
     if item.get("red_checks"):
         q.update(item["key"], red_checks=None)
 
@@ -103,10 +103,10 @@ def one(q: Any, item: dict[str, Any]) -> None:
         why = f"sm why {item['pr']}" if repo == hzlib.CORE else "sm queue why"
         text = f"RED {shown} at {head[:8]}, {len(jobs)} failed: {'; '.join(job for job, _ in jobs)}; {why}"
         if stored.get("signature") != signature:
-            q.edge.clear_alarm(f"queue-red:{item['key']}")  # new failures: an earlier acknowledgement does not cover them
+            q.wire.clear_alarm(f"queue-red:{item['key']}")  # new failures: an earlier acknowledgement does not cover them
         q.update(item["key"], red_checks={"signature": signature, "text": text, "final": all(final for _, final in jobs)})
         q.log(f"{item['key']}: {text}")
-    q.edge.raise_alarm(f"queue-red:{item['key']}", "ALERT", text)
+    q.wire.raise_alarm(f"queue-red:{item['key']}", "ALERT", text)
 
 
 def tick(q: Any) -> None:

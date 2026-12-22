@@ -1,5 +1,5 @@
 """What moved into this directory: the code of the read-only release commands (status screen, chores, published
-surfaces, asset probes). Read by `port/move.py` and registered with the edge module for cross-tool loads."""
+surfaces, asset probes). Read by `port/move.py` and registered with the wiring module for cross-tool loads."""
 
 VERIFY = "hz-verify"  # the old file name, as a name: a patch row is a table row, not a command line
 # Whole files, moved verbatim: old file -> module in this directory.
@@ -27,7 +27,7 @@ PATCHES: list[tuple[str, str, str, str]] = [
     (
         'hz_chores.py',
         'CORE_DIR = os.path.expanduser("~/Code/heinzel")\n',
-        "CORE_DIR = edge.core_checkout()  # moved: the read-only core checkout, from the plugin's settings\n",
+        "CORE_DIR = wire.core_checkout()  # moved: the read-only core checkout, from the plugin's settings\n",
         'the core checkout that pin-diagnose reads is the setting release_core_checkout',
     ),
     (
@@ -45,7 +45,7 @@ PATCHES: list[tuple[str, str, str, str]] = [
     (
         'hz_assets.py',
         'CORE = os.path.expanduser("~/Code/heinzel")\n',
-        "CORE = edge.core_checkout()  # moved: the read-only core checkout, from the plugin's settings\n",
+        "CORE = wire.core_checkout()  # moved: the read-only core checkout, from the plugin's settings\n",
         'the core checkout whose pinned asset list is probed is the setting release_core_checkout',
     ),
     (
@@ -68,7 +68,7 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
 FIXTURES: tuple[str, ...] = ()
 # How many lines the rules and patches change in the moved modules, and in the moved tests. `port/move.py verify` fails
 # when a count moves, so a new patch cannot slip in unseen: whoever adds one changes the number in the same commit.
-EDGE_LINES = 10
-TEST_EDGE_LINES = 3
+WIRE_LINES = 10
+TEST_WIRE_LINES = 3
 # Lines the rules and patches remove from the moved modules (a patch that only deletes adds no line to the count above).
-EDGE_REMOVED_LINES = 18
+WIRE_REMOVED_LINES = 18

@@ -70,7 +70,7 @@ class Sample(Model):
     time: str
     host: str
     hz_version: str = ""
-    channel: str = ""  # edge | stable
+    channel: str = ""  # dev | beta | stable (`channels.current`)
     load_1m: float | None = None
     cores: int | None = None
     high_load: bool | None = None

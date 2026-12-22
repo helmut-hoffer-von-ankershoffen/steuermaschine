@@ -121,8 +121,8 @@ def test_stock_recovery_publisher_uses_create_only_push_and_preserves_original_r
         elif argv[:3] == ["gh", "pr", "create"]:
             out = f"https://github.com/{recovery.hzlib.CORE}/pull/1000"
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
-    monkeypatch.setattr(runner.edge, "run", run)
-    monkeypatch.setattr(runner.edge, "gate", lambda: ["sm", "gate", "run", "--"])
+    monkeypatch.setattr(runner.wire, "run", run)
+    monkeypatch.setattr(runner.wire, "gate", lambda: ["sm", "gate", "run", "--"])
     monkeypatch.setattr(runner, "_verify_checked_release_head", lambda *args: None)
     monkeypatch.setattr(runner, "record_opened_release_pr", lambda *args: pytest.fail("original receipt writer called"))
     monkeypatch.setattr(runner.hzlib, "ghj", lambda *args, **kw: github_pr)
@@ -145,14 +145,14 @@ def test_local_refuses_an_unreadable_checkout_a_foreign_remote_and_another_versi
         return run
 
     monkeypatch.setattr(recovery.runner, "_verify_checked_release_head", lambda *args: None)
-    monkeypatch.setattr(recovery.edge, "run", fake({"remote": None}))
+    monkeypatch.setattr(recovery.wire, "run", fake({"remote": None}))
     with pytest.raises(Refuse, match="cannot verify prepared release checkout"):
         recovery.local(str(tmp_path), V, OLD, BASE, HEAD)
-    monkeypatch.setattr(recovery.edge, "run", fake({"remote": "https://example.invalid/other"}))
+    monkeypatch.setattr(recovery.wire, "run", fake({"remote": "https://example.invalid/other"}))
     with pytest.raises(Refuse, match="only to official Core"):
         recovery.local(str(tmp_path), V, OLD, BASE, HEAD)
     official = f"https://github.com/{recovery.hzlib.CORE}"
-    monkeypatch.setattr(recovery.edge, "run", fake({"remote": official, "rev-list": f"{HEAD} {BASE}", "merge-base": "",
+    monkeypatch.setattr(recovery.wire, "run", fake({"remote": official, "rev-list": f"{HEAD} {BASE}", "merge-base": "",
                                                      "diff": f":100644 100644 {'5' * 40} {'6' * 40} M\tCHANGELOG.md",
                                                      "show": '[project]\nversion = "0.9.57"\n'}))
     with pytest.raises(Refuse, match="prepared project version differs"):

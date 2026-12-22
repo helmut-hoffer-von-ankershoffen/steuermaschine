@@ -12,7 +12,9 @@ release-branch settings, 22 Dec 2026, section 2):
 3. exactly one deploy key exists, and `RELEASE_HOLD` is empty;
 4. the tag is annotated, and the tag, the head of `release/TAG` and the run head are one commit;
 5. main's release source rule accepts that commit (`release_cut.py verify`: one parent on main, only the stamp's bytes);
-6. main's base rule accepts the parent (`release_signing_policy.tested_base`: tested tree, main not known red at it);
+6. main's base rule accepts the parent (`release_signing_policy.tested_base`: tested tree, main not known red at it). While
+   a flaky run on main has its retry, the rule waits as long as Core's own BASE_WAIT; the wait is said, and only a refusal
+   or the end of the wait refuses;
 7. main's `release_cut.py ready` finds every ruleset, bypass and environment rule in place;
 8. a green cut run of main made this very tag object (its artifact `candidate-stamp`): else the key was used elsewhere.
 
@@ -22,6 +24,7 @@ before it checks out or builds anything of a tag that is not on main.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import tempfile
@@ -38,12 +41,32 @@ TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_ATTEMPTS = 3
 PYTHON = ["uv", "run", "--no-project", "--no-config", "--no-build", "--python", "3.15", "python", "-I"]
-BASE_RULE = ("import importlib.util, sys; spec = importlib.util.spec_from_file_location('policy', sys.argv[1]); "
-             "policy = importlib.util.module_from_spec(spec); sys.modules['policy'] = policy; spec.loader.exec_module(policy); "
-             "policy.tested_base(sys.argv[2])")
-"""Core has no command for the base rule of one given commit; this calls the function Publish itself uses."""
+SCRIPT_SECONDS, UNDECIDED = 300, 75
+BASE_WAIT_CAP = 2400
+"""The longest wait sm grants the base rule, whatever Core's file says: the follower has two hours for everything."""
+BASE_RULE = """import importlib.util, sys
+spec = importlib.util.spec_from_file_location('policy', sys.argv[1])
+policy = importlib.util.module_from_spec(spec)
+sys.modules['policy'] = policy
+spec.loader.exec_module(policy)
+ask = sys.argv[3:] == ['ask']
+if ask:
+    policy.BASE_WAIT = 0
+try:
+    policy.tested_base(sys.argv[2])
+except Exception as error:
+    waits = next((e for e in (error, error.__cause__) if type(e).__name__ in ('Wait', 'MainMoved')), None)
+    if waits is None or not ask:
+        raise
+    print(waits, file=sys.stderr)
+    sys.exit(75)
+"""
+"""Core has no command for the base rule of one given commit; this calls the function Publish itself uses. With `ask` it does
+not wait: exit 75 (UNDECIDED) and the reason when the rule would."""
 Read = Callable[[str], Any]
 """One REST path of the Core repository as JSON; None when it cannot be read."""
+Say = Callable[[str], None]
+"""Writes one line to the log at once: a wait is said while it lasts."""
 
 
 class Refused(Exception):
@@ -58,6 +81,28 @@ def core_repository(settings: Any) -> Path | None:
     """The local Core repository main's scripts are checked out from: `ios_core_repo`, else `queue_core_repo`."""
     configured = settings.get("ios_core_repo") or settings.get("queue_core_repo")
     return Path(str(configured)).expanduser() if configured else None
+
+
+def unsaid(line: str) -> None:
+    """The `Say` of a caller without a log."""
+
+
+def assigned(body: list[ast.stmt], name: str) -> Any:
+    """The constant a module gives NAME at its top level, alone or in a tuple (`NAME, OTHER = 1200, 60`); None without one."""
+    pairs = [(target, node.value) for node in body if isinstance(node, ast.Assign) for target in node.targets]
+    for target, value in pairs[:]:
+        if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+            pairs += zip(target.elts, value.elts, strict=False)
+    return next((value.value for target, value in pairs if isinstance(target, ast.Name) and target.id == name and isinstance(value, ast.Constant)), None)
+
+
+def base_wait(policy: Path) -> int:
+    """Seconds Core's base rule may wait: BASE_WAIT of main's signing policy, at most BASE_WAIT_CAP; 0 when it names none."""
+    try:
+        found = assigned(ast.parse(policy.read_text(encoding="utf-8")).body, "BASE_WAIT")
+    except (OSError, ValueError, SyntaxError):
+        return 0
+    return max(0, min(found, BASE_WAIT_CAP)) if type(found) is int else 0
 
 
 def require(condition: object, why: str) -> None:
@@ -87,17 +132,21 @@ def check_settings(get: Read) -> str:
     return next((str(v.get("value")) for v in rows or [] if v.get("name") == rc.CHANNELS), "")
 
 
+def last_line(done: Any) -> str:
+    said = (done.err.strip() or done.out.strip()).splitlines()
+    return said[-1][:200] if said else f"exit {done.rc}"
+
+
 class Checkouts:
     """Core's main and the tagged commit side by side, from the local Core repository, for main's scripts to judge."""
 
-    def __init__(self, commands: Any, core: Path, tag: str, folder: Path) -> None:
-        self.commands, self.core, self.tag = commands, core, tag
+    def __init__(self, commands: Any, core: Path, tag: str, folder: Path, say: Say = unsaid) -> None:
+        self.commands, self.core, self.tag, self.say = commands, core, tag, say
         self.main, self.stamp, self.folder = folder / "main", folder / "stamp", folder
 
-    def run(self, argv: list[str], what: str, cwd: Path | None = None) -> str:
-        done = self.commands.run(argv, cwd=str(cwd or self.core), timeout=300)
-        said = (done.err.strip() or done.out.strip()).splitlines()
-        require(not done.rc, f"{what}: {said[-1][:200] if said else f'exit {done.rc}'}")
+    def run(self, argv: list[str], what: str, cwd: Path | None = None, timeout: int = SCRIPT_SECONDS) -> str:
+        done = self.commands.run(argv, cwd=str(cwd or self.core), timeout=timeout)
+        require(not done.rc, f"{what}: {last_line(done)}")
         return str(done.out).strip()
 
     def git(self, *args: str) -> str:
@@ -119,8 +168,20 @@ class Checkouts:
         for path in (self.main, self.stamp):
             self.commands.run(["git", "-C", str(self.core), "worktree", "remove", "--force", str(path)], timeout=120)
 
-    def core_script(self, what: str, *args: str) -> str:
-        return self.run([*PYTHON, *args], what, cwd=self.main)  # never in the tagged tree: its files are not judged yet
+    def core_script(self, what: str, *args: str, timeout: int = SCRIPT_SECONDS) -> str:
+        return self.run([*PYTHON, *args], what, cwd=self.main, timeout=timeout)  # never in the tagged tree: its files are not judged yet
+
+    def base_rule(self, base: str) -> None:
+        """Condition 6: asked once without a wait; when the rule would wait, that is said, and it gets as long as Core allows."""
+        policy, what = self.main / "scripts" / "release_signing_policy.py", f"main's base rule refuses {base[:9]}"
+        asked = self.commands.run([*PYTHON, "-c", BASE_RULE, str(policy), base, "ask"], cwd=str(self.main), timeout=SCRIPT_SECONDS)
+        if asked.rc != UNDECIDED:
+            require(not asked.rc, f"{what}: {last_line(asked)}")
+            return
+        waited = base_wait(policy)
+        require(waited, f"{what}: not decided yet, and Core names no BASE_WAIT: {last_line(asked)}")
+        self.say(f"wait main's base rule on {base[:9]}, at most {waited // 60} min: {last_line(asked)}")
+        self.core_script(what, "-c", BASE_RULE, str(policy), base, timeout=waited + SCRIPT_SECONDS)
 
 
 def check_stamp(tree: Checkouts, head: str, channels: str) -> None:
@@ -129,7 +190,7 @@ def check_stamp(tree: Checkouts, head: str, channels: str) -> None:
     named = ["--root", str(tree.stamp)]
     require(tree.core_script("main's release source rule refuses the tag", cut, *named, "verify", "--tag", tree.tag, "--base", base) == head,
             "main's release source rule names another commit")
-    tree.core_script(f"main's base rule refuses {base[:9]}", "-c", BASE_RULE, str(tree.main / "scripts" / "release_signing_policy.py"), base)
+    tree.base_rule(base)
     # `ready` loads the stamp's signing policy: only now, when the rules above proved it byte-equal to reviewed main
     ready = json.loads(tree.core_script("the release settings cannot be read", cut, *named, "ready", "--tag", tree.tag, "--channels", channels))
     require(ready.get("push") is True and ready.get("missing") == [], f"release settings are missing: {'; '.join(map(str, ready.get('missing') or ['unknown']))}")
@@ -169,9 +230,10 @@ def check_cut(tree: Checkouts, repo: str, get: Read) -> None:
     raise Refused("no green cut run of main made this tag: the deploy key may have been used elsewhere")
 
 
-def proof(tag: str, repo: str, get: Read, commands: Any, core: Path | None) -> str:
+def proof(tag: str, repo: str, get: Read, commands: Any, core: Path | None, say: Say = unsaid) -> str:
     """Conditions 3 to 8: the origin of TAG, without its waiting run; the tagged commit. Nothing of the tag is run or
-    built here, except its signing policy once main's rules proved its bytes. Seconds, most of them GitHub reads.
+    built here, except its signing policy once main's rules proved its bytes. Seconds, most of them GitHub reads; while
+    main's base rule waits for a retry up to `base_wait` more, which SAY hears.
 
     Raises:
         Refused: A condition does not hold or cannot be read (NotYet: ask again soon).
@@ -180,10 +242,11 @@ def proof(tag: str, repo: str, get: Read, commands: Any, core: Path | None) -> s
     require(core is not None, "main's scripts need the Core repository: set queue_core_repo in [heinzel]")
     try:
         channels = check_settings(get)
-        with tempfile.TemporaryDirectory(prefix="sm-rc-signing-") as folder, Checkouts(commands, Path(str(core)), tag, Path(folder).resolve()) as tree:
+        with tempfile.TemporaryDirectory(prefix="sm-rc-signing-") as folder, Checkouts(commands, Path(str(core)), tag, Path(folder).resolve(), say) as tree:
             head = check_tag(tree)
             check_cut(tree, repo, get)
             check_stamp(tree, head, channels)
+            require(check_settings(get) == channels, "RELEASE_CHANNELS changed while the tag was proven")  # the base rule may have waited long
             return head
     except Refused:
         raise
@@ -212,7 +275,7 @@ def on_main(commit: str, get: Read) -> bool | None:
     return status in ("ahead", "identical") if status else None
 
 
-def proven_commit(tag: str, repo: str, get: Read, commands: Any, core: Path | None) -> str:
+def proven_commit(tag: str, repo: str, get: Read, commands: Any, core: Path | None, say: Say = unsaid) -> str:
     """The commit of TAG that a step may check out and run (TestFlight): on main it is reviewed code (the older path), off
     main it needs `proof`. The step builds exactly this commit, whatever the tag names later.
 
@@ -223,16 +286,16 @@ def proven_commit(tag: str, repo: str, get: Read, commands: Any, core: Path | No
     reviewed = on_main(commit, get)
     require(reviewed is not None, f"{tag} cannot be read")
     if not reviewed:
-        require(proof(tag, repo, get, commands, core) == commit, "the tag moved while it was proven")
+        require(proof(tag, repo, get, commands, core, say) == commit, "the tag moved while it was proven")
     return commit
 
 
 def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], repo: str, environment: str, get: Read, commands: Any,
-             core: Path | None) -> Refused | None:
+             core: Path | None, say: Say = unsaid) -> Refused | None:
     """Why this waiting run is outside the authorization; None when every condition holds."""
     try:
         check_run(tag, run, pending, repo, environment, get)
-        require(proof(tag, repo, get, commands, core) == run.get("head_sha"), "the run is not at the tagged commit")
+        require(proof(tag, repo, get, commands, core, say) == run.get("head_sha"), "the run is not at the tagged commit")
     except Refused as refusal:
         return refusal
     return None

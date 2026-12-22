@@ -8,13 +8,14 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 from pydantic import model_validator
 
 from steuermaschine import journal
 from steuermaschine.models import Model
 
+from .. import channels
 from ..queue_lib import hzlib
 
 TTL = 600
@@ -26,7 +27,7 @@ FILE = "agent-reports-v2.json"
 STATES = {"running", "waiting", "blocked", "done", "failed"}
 REPOS = {"core": hzlib.CORE, "plugins": hzlib.PLUGINS, "sm": hzlib.SM}
 ROLES = ("coordinator", "builder", "reviewer", "tester", "worker")
-ACTIVITIES = ("accessibility", "build", "ci", "design", "docs", "edge", "implementation", "investigation", "monitoring",
+ACTIVITIES = ("accessibility", "beta", "build", "ci", "design", "dev", "docs", "implementation", "investigation", "monitoring",
               "plugins", "quality", "queue", "release", "review", "stable", "testing", "throughput", "updater")
 # A public role or work area plus an optional numeric slot, never a personal ID.
 AGENT = re.compile(r"/root(?:/(?:" + "|".join((*ROLES, *ACTIVITIES)) + r")(?:-[1-9][0-9]?)?)?")
@@ -67,6 +68,21 @@ class Worker(Model):
         return [f"{self.seen}  {self.agent}  {self.state}  {self.activity or self.role}"]
 
 
+def today(rows: list[Any]) -> list[Any]:
+    """The kept ROWS with today's word for the Dev channel, so an old report never hides the others. Where the old and the
+    new word name one worker, the row that already has the new one stays."""
+    agents = {row.get("agent") for row in rows if isinstance(row, dict)}
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            found.append(row)  # the caller refuses it
+            continue
+        named = {**row, **{k: channels.renamed(row[k]) for k in ("agent", "parent", "activity") if isinstance(row.get(k), str)}}
+        if named.get("agent") == row.get("agent") or named["agent"] not in agents:
+            found.append(named)
+    return found
+
+
 def recent(path: Path, now: float) -> list[Worker]:
     """Readers see a complete old or new snapshot. Never revive future-dated or expired entries."""
     if path.is_symlink():
@@ -81,7 +97,7 @@ def recent(path: Path, now: float) -> list[Worker]:
     rows = json.loads(raw or b"[]")
     if not isinstance(rows, list) or len(rows) > LIMIT:
         raise ValueError("invalid worker journal")
-    reports = [Worker.model_validate(row, strict=True) for row in rows]
+    reports = [Worker.model_validate(row, strict=True) for row in today(rows)]
     if len({r.agent for r in reports}) != len(reports):
         raise ValueError("duplicate agent")
     return [r for r in reports if 0 <= now - datetime.strptime(r.seen, STAMP).replace(tzinfo=UTC).timestamp() < TTL]

@@ -89,7 +89,7 @@ def merge_cli(tool, monkeypatch, tmp_path):
         assert argv[0] == "gh"
         return subprocess.run([str(fake), *argv[1:]], **kwargs)
 
-    monkeypatch.setattr(module.edge, "run", run_fake_gh)
+    monkeypatch.setattr(module.wire, "run", run_fake_gh)
 
     def run(code, stdout, stderr, *, post_head=None):
         fake.write_text(f"#!{sys.executable}\n" + f"""
@@ -459,11 +459,11 @@ def timing_out(seen):
 
 
 def test_the_queue_gh_call_is_bounded_and_a_timeout_is_a_refusal(monkeypatch, capsys):
-    from steuermaschine_heinzel.native.queue_lib import edge
+    from steuermaschine_heinzel.native.queue_lib import wire
 
-    hzlib = edge.fresh(f"{edge.PACKAGE}.queue_lib.hzlib")  # a copy without the conftest's failing gh stand-in
+    hzlib = wire.fresh(f"{wire.PACKAGE}.queue_lib.hzlib")  # a copy without the conftest's failing gh stand-in
     seen = []
-    monkeypatch.setattr(hzlib.edge, "run", timing_out(seen))
+    monkeypatch.setattr(hzlib.wire, "run", timing_out(seen))
     assert hzlib.gh("pr", "view", "7", "-R", CORE) == (124, "")
     assert hzlib.gh("pr", "merge", "7", "-R", CORE) == (124, "")
     assert hzlib.ghj("run", "list", default="fallback") == "fallback"
@@ -481,7 +481,7 @@ def test_a_merge_call_that_times_out_is_read_back_not_assumed(tool, monkeypatch,
 
     def gh(*args):
         if args[:2] == ("pr", "merge"):
-            monkeypatch.setattr(module.edge, "run", timing_out(seen))
+            monkeypatch.setattr(module.wire, "run", timing_out(seen))
             fake.calls.append(args)
             return real_gh(*args)
         return fake(*args)
@@ -507,7 +507,7 @@ def test_the_train_and_release_gh_calls_are_bounded(monkeypatch):
     from steuermaschine_heinzel.native.train_lib import train as release_train
 
     seen = []
-    monkeypatch.setattr(release_train.edge, "run", timing_out(seen))
+    monkeypatch.setattr(release_train.wire, "run", timing_out(seen))
     with pytest.raises(RuntimeError, match="timed out after 120s; refused"):
         release_train.Real()._gh("api", "repos/x")
     with pytest.raises(RuntimeError, match="whether it exists is unknown"):

@@ -49,7 +49,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 
 from ... import state as statedir
-from . import edge, overrides
+from . import overrides, wire
 
 TZ = ZoneInfo("Europe/Berlin")
 RC_DUE_SECONDS = 30 * 60
@@ -275,7 +275,7 @@ def release_running() -> str:
     timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
     store = release_store()
     _frozen, drive, previous = timer.local_state(store)
-    if not drive and edge.setting("rc_path") == "branch":
+    if not drive and wire.setting("rc_path") == "branch":
         drive = timer.cutting(store)
     if drive:
         return str(drive)
@@ -326,9 +326,9 @@ def stop(pid: int, sig: int) -> None:
 
 def mark(key: str, level: str, text: str) -> None:
     if text:
-        edge.raise_alarm(key, level, text)
+        wire.raise_alarm(key, level, text)
     else:
-        edge.clear_alarm(key)
+        wire.clear_alarm(key)
 
 
 def settle(state: dict[str, Any], now: float, limit: float, log: Callable[[str], None]) -> str:
@@ -393,21 +393,21 @@ def owner_alarms(state: dict[str, Any], keys: list[str], stall_set: str, now: fl
 def timer_due(now: float, release: str) -> str:
     """`rc_due` on the timer's row, its drive, the newest RC receipt and the setting rc_timer_hours."""
     return rc_due(read_json(statedir.path("rc-timer.json")), now, release or timer_drive(now), newest_rc_receipt(),
-                  str(edge.setting("rc_timer_hours") or "0-24"))
+                  str(wire.setting("rc_timer_hours") or "0-24"))
 
 
 def tick(log: Callable[[str], None], note: Callable[[str], None], now: float) -> tuple[str, str]:
     """One tick: the predicates, then the wake by the mode (module doc); the decision."""
     from . import stall
 
-    mode = str(edge.setting("stall_wake") or "shadow")
+    mode = str(wire.setting("stall_wake") or "shadow")
     path = statedir.path(STATE)
     state = read_json(path)
     state = state if isinstance(state, dict) else {}
     if mode == "off":
         for key in (IDLE, FAILED, UNRESOLVED):
-            edge.clear_alarm(key)
-        timer_live = edge.setting("rc_timer") == "live"
+            wire.clear_alarm(key)
+        timer_live = wire.setting("rc_timer") == "live"
         due = timer_due(now, release_running()) if timer_live else ""
         mark(RC_DUE, "ALERT", due and f"BUILD DUE: {due}")  # a live timer's stall pages the owner whatever the wake does
         action, reason = decide(mode, "", "", "", "")
@@ -425,17 +425,17 @@ def evaluate(mode: str, state: dict[str, Any], alarms: Callable[[], dict[str, An
     live = mode == "live"
     release = release_running()
     due = timer_due(now, release)
-    mark(RC_DUE, "ALERT" if live or edge.setting("rc_timer") == "live" else "WARN", due and f"BUILD DUE: {due}")
-    keys = stall_keys(alarms(), now, rc=bool(edge.setting("stall_wake_rc_due")))
-    folder = edge.setting("asks_transcripts_dir")
+    mark(RC_DUE, "ALERT" if live or wire.setting("rc_timer") == "live" else "WARN", due and f"BUILD DUE: {due}")
+    keys = stall_keys(alarms(), now, rc=bool(wire.setting("stall_wake_rc_due")))
+    folder = wire.setting("asks_transcripts_dir")
     idle = coordinator_idle(keys, newest_transcript(Path(str(folder)) if folder else None), now)
     mark(IDLE, "WARN", idle and f"COORDINATOR IDLE: {idle}; sm alarm list --check")
     stall_set = digest(keys)
     if not keys:  # no stall holds: the same set coming back later is a new stall, with no failures behind it
         state.update(digest="", failures={}, ok={})
-    minutes = int(edge.setting("stall_wake_minutes") or 90)
+    minutes = int(wire.setting("stall_wake_minutes") or 90)
     holder = settle(state, now, minutes * 60, log) if live else ""
-    folder_set = edge.setting("stall_wake_dir")
+    folder_set = wire.setting("stall_wake_dir")
     if live and not holder and not folder_set:
         holder = "stall_wake_dir is not set (the woken coordinator's working directory)"
     if live and not holder:
@@ -445,8 +445,8 @@ def evaluate(mode: str, state: dict[str, Any], alarms: Callable[[], dict[str, An
     if action in ("would-wake", "wake"):
         wake: dict[str, Any] = {"at": int(now), "digest": stall_set, "mode": mode, "keys": keys}
         if action == "wake":
-            argv = command(str(edge.setting("stall_wake_command") or "claude"), str(edge.setting("stall_wake_model") or "sonnet"),
-                           list(edge.setting("stall_wake_tools") or StallWakeSettings.model_fields["stall_wake_tools"].default),
+            argv = command(str(wire.setting("stall_wake_command") or "claude"), str(wire.setting("stall_wake_model") or "sonnet"),
+                           list(wire.setting("stall_wake_tools") or StallWakeSettings.model_fields["stall_wake_tools"].default),
                            keys, minutes, statedir.path(EXIT))
             statedir.path(EXIT).unlink(missing_ok=True)
             try:

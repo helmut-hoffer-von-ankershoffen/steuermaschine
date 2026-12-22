@@ -36,7 +36,7 @@ def test_release_pr_prepares_locally_then_uses_scoped_normal_push(tool, monkeypa
             return SimpleNamespace(returncode=0, stdout=output, stderr="")
         if command[0] == "git":
             return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if command == [*release.edge.gate(), "bash", "scripts/release.sh", "patch"]:
+        if command == [*release.wire.gate(), "bash", "scripts/release.sh", "patch"]:
             return SimpleNamespace(returncode=0, stdout="v0.9.17\n", stderr="")
         if "push" in command:
             pushed = True
@@ -61,7 +61,7 @@ def test_release_pr_prepares_locally_then_uses_scoped_normal_push(tool, monkeypa
     assert release.state()["release_pr_opened"]["head"] == checked
 
     work = str(tmp_path / "release-work")
-    gate = release.edge.gate()
+    gate = release.wire.gate()
     script_call = next((command, kwargs) for command, kwargs in calls if "scripts/release.sh" in command)
     assert script_call == ([*gate, "bash", "scripts/release.sh", "patch"], {
         "cwd": work, "env": os.environ | {"INTRO": "Preserve update hashes"},
@@ -197,7 +197,7 @@ def test_existing_pr_and_missing_intro_do_not_acquire_gate(tool, monkeypatch, tm
     monkeypatch.setattr(release, "release_pr", lambda _: {"number": 701})
     release.open_release_pr("v0.9.17", "patch", "")
     monkeypatch.setattr(release, "release_pr", lambda _: None)
-    monkeypatch.setattr(release.edge, "draft_intro", lambda _repo: "")  # nothing to draft from: still no gate
+    monkeypatch.setattr(release.wire, "draft_intro", lambda _repo: "")  # nothing to draft from: still no gate
     with pytest.raises(release.Stop, match="pass --intro"):
         release.open_release_pr("v0.9.17", "patch", "")
 
@@ -206,7 +206,7 @@ def test_existing_pr_and_missing_intro_do_not_acquire_gate(tool, monkeypatch, tm
 def test_missing_or_denied_adjacent_gate_never_falls_back(tool, monkeypatch, tmp_path, missing):
     release = prepare(tool, monkeypatch, tmp_path)
     calls = []
-    gate = release.edge.gate()
+    gate = release.wire.gate()
 
     def run(command, **kwargs):
         calls.append(command)

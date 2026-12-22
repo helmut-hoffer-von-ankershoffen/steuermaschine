@@ -1,4 +1,4 @@
-"""The edges of the moved queue code: where its records are, how a moved module loads another moved tool, how a
+"""The wiring of the moved queue code: where its records are, how a moved module loads another moved tool, how a
 process is started, and the three things that used to be scripts of their own (note, bead stamp, alarm). Nothing here
 holds queue logic, and nothing here starts a script of the old tool set."""
 
@@ -90,7 +90,7 @@ def code_changed_at(module_file: str) -> float:
     if here == Path(__file__).resolve().parent:
         import steuermaschine
 
-        files += [p for p in here.parent.glob("*.py")] + [p for p in Path(steuermaschine.__file__).resolve().parent.rglob("*.py")]
+        files += [*here.parent.glob("*.py"), *Path(steuermaschine.__file__).resolve().parent.rglob("*.py")]
     return max(p.stat().st_mtime for p in files)
 
 

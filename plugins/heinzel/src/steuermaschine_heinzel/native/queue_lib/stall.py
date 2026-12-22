@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fcntl
-import glob
 import json
 import os
 import re
@@ -13,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from ... import state as statedir  # the plugin's state paths
 from . import core_facts  # noqa: E402
 REQUIRED = core_facts.CONTEXTS  # contexts main requires (Core's release policy); the caller drops what the rules do not demand
@@ -121,7 +120,7 @@ def stall_alarm(key: str, state: str | None, rollup: list[dict], required, since
 # ---------- de-duplication and the owner push ----------
 
 def state_path() -> Path:
-    return Path(edge.setting("alarm_state_file") or statedir.path("alarm.json"))
+    return Path(wire.setting("alarm_state_file") or statedir.path("alarm.json"))
 
 
 def load() -> dict:
@@ -167,16 +166,15 @@ def quiet_hours(now: float) -> bool:
 
 
 def notifier() -> str:
-    """The owner push command, the same route as hz-train; '' when none is configured."""
-    chosen = edge.setting("alarm_notify")
+    """The owner push command, the same route as the release train; '' when none is configured: a notification on this Mac."""
+    chosen = wire.setting("alarm_notify")
     if chosen == "off":
         return ""
-    return chosen or edge.setting("release_train_notify") or next(iter(sorted(glob.glob(str(
-        Path.home() / ".claude/plugins/synced/*/telegram-bridge/skills/telegram-notify/scripts/send.sh")))), "")
+    return str(chosen or wire.setting("release_train_notify") or "")
 
 
 DELIVERY = "alarm-delivery"  # the alarm that says alarms reach nobody; it is recorded and shown, never pushed
-OSASCRIPT = "/usr/bin/osascript"  # the local fallback: a notification on this Mac; absent (or '' in tests): none
+OSASCRIPT = "/usr/bin/osascript"  # the route without a command, and the fallback: a notification on this Mac; absent (or '' in tests): none
 SHOWN, LOG_LINES = 200, 200
 SECRET = re.compile(r"https?://\S+|\b(?:bot)?\d{6,}:[\w-]{20,}|\b[A-Za-z0-9_-]{32,}\b")
 _outcome: list[str] = []  # why the last push() did not reach the owner ('' when it did); process() records it
@@ -193,7 +191,7 @@ def send(command: str, text: str) -> str:
         return "no notifier is configured (set alarm_notify)"
     name = Path(command).name
     try:
-        done = edge.run([command, text], capture_output=True, text=True, check=False, timeout=30)
+        done = wire.run([command, text], capture_output=True, text=True, check=False, timeout=30)
     except (OSError, subprocess.SubprocessError) as error:
         return f"{name}: {type(error).__name__}"
     if done.returncode == 0:
@@ -209,7 +207,7 @@ def local_notification(text: str) -> bool:
     script = ["on run argv", 'display notification (item 1 of argv) with title "Heinzel alarm"', "end run"]
     try:
         argv = [OSASCRIPT, *(part for line in script for part in ("-e", line)), "--", redacted(text)]
-        return edge.run(argv, capture_output=True, text=True, check=False, timeout=10).returncode == 0
+        return wire.run(argv, capture_output=True, text=True, check=False, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -225,15 +223,17 @@ def log_failure(reason: str) -> None:
 
 
 def push(text: str) -> bool:
-    """Push TEXT to the owner; when that fails, log why and show it on this Mac instead. True when either showed it."""
+    """Push TEXT to the owner: with the configured command, else as a notification on this Mac. When a configured command
+    fails, that is logged and the notification stands in. True when either showed it."""
     _outcome.clear()
-    if edge.setting("alarm_notify") == "off":
+    if wire.setting("alarm_notify") == "off":
         return False
-    reason = send(notifier(), text)
-    if not reason:
+    command = notifier()
+    reason = send(command, text)
+    shown = bool(reason) and local_notification(text)
+    if not reason or (shown and not command):
         _outcome.append("")
         return True
-    shown = local_notification(text)
     reason += " (shown only as a notification on this Mac)" if shown else ""
     log_failure(reason)
     _outcome.append(reason)
@@ -258,7 +258,7 @@ def record_delivery(data: dict[str, Any], now: float) -> None:
 
 
 def renotify_seconds() -> float:
-    return float(edge.setting("alarm_renotify_minutes") or 120) * 60
+    return float(wire.setting("alarm_renotify_minutes") or 120) * 60
 
 
 def process(alarms: list[dict], source: str, now: float | None = None, notify=push, complete: bool = True) -> list[dict]:

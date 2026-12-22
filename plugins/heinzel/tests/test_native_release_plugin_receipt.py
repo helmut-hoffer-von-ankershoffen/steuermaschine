@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import edge, hzlib
+from steuermaschine_heinzel.native.queue_lib import hzlib, wire
 
 STAMPS = {"plugin-heinzel-clock-0.9.8": "2026-11-13T14:20:46Z", "plugin-heinzel-theme-0.1.5": "2026-11-13T14:26:47Z"}
 
@@ -17,7 +17,7 @@ def rel(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HZ_RELEASE_FLOW_DIR", str(tmp_path / "flow"))
     monkeypatch.setattr(hzlib, "_gh_process", lambda *a, **_: subprocess.CompletedProcess(a, 1, "", ""))
-    module = edge.fresh(edge.module_of("hz-release"))
+    module = wire.fresh(wire.module_of("hz-release"))
     toml = base64.b64encode(b'[project]\nname = "heinzel-resource"\nversion = "0.1.5"\n').decode()
     monkeypatch.setattr(module.hzlib, "gh", lambda *a: (0, toml) if "contents/" in a[1] else (0, ""))
     module.said = []

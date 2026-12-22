@@ -30,7 +30,7 @@ URL = f'https://github.com/{hzlib.CORE}/releases/download/v{VERSION}/{WHEEL}'
 LIMIT = 4 * 1024 * 1024
 PHASES = ('archived', 'unlink-authorized', 'complete')
 PUBLICATION_WORKFLOWS = {
-    hzlib.CORE: {'release-tag.yml', 'publish.yml', 'pypi.yml', 'acceptance.yml', 'edge.yml', 'release.yml'},
+    hzlib.CORE: {'release-tag.yml', 'publish.yml', 'pypi.yml', 'acceptance.yml', 'release.yml'},
     hzlib.PLUGINS: {'compose.yml', 'release.yml', 'auto-release.yml', 'tools-release.yml'},
 }
 ORDINARY_WORKFLOWS = {

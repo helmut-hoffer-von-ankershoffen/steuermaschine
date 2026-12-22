@@ -44,5 +44,5 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
         "the test executed the script's text after cutting its last line",
     ),
 ]
-EDGE_LINES = 7
-TEST_EDGE_LINES = 9  # also the three queue test files moved after the queue unit was frozen (guard, combine notes, watch)
+WIRE_LINES = 7
+TEST_WIRE_LINES = 9  # also the three queue test files moved after the queue unit was frozen (guard, combine notes, watch)

@@ -325,9 +325,9 @@ def test_the_account_caps_come_from_the_settings_and_reach_the_capacity_rule(rt,
     assert (runtime.settings.get("ci_job_cap"), runtime.settings.get("ci_macos_cap")) == (dispatch.c.JOB_CEILING, dispatch.c.ARM_LIMIT)  # the defaults of the table
     dispatch.bound(runtime, [], [])
     assert dispatch.c.Caps() == focused.CAPS
-    focused.bind(focused.EDGE, focused.R, focused.STATE, focused.CORE_CLONE, focused.SCRATCH, dispatch.c.Caps(jobs=2, macos=1))
+    focused.bind(focused.WIRE, focused.R, focused.STATE, focused.CORE_CLONE, focused.SCRATCH, dispatch.c.Caps(jobs=2, macos=1))
     try:
         assert focused.CAPS.jobs == 2
     finally:
-        focused.bind(focused.EDGE, focused.R, focused.STATE, focused.CORE_CLONE, focused.SCRATCH)
+        focused.bind(focused.WIRE, focused.R, focused.STATE, focused.CORE_CLONE, focused.SCRATCH)
     assert dispatch.c.Caps() == focused.CAPS

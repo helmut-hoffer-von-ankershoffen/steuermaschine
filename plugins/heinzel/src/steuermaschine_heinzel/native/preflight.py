@@ -3,7 +3,7 @@ goes to the coordinator.
 
 The mechanism (ordered checks, `--skip`, the verdict, the report) is the core's (`steuermaschine.preflight`). The
 checks are `preflight_lib/head.py` (moved), the commit-meta rules `preflight_lib/ci_meta.py` (moved) and scoped
-coverage `preflight_lib/scoped_cov.py` (moved). This module is the edge: typed options, the result models, and the
+coverage `preflight_lib/scoped_cov.py` (moved). This module is the command layer: typed options, the result models, and the
 binding of the libraries to the providers and settings of this call. Heavy local commands go through the run lock.
 """
 
@@ -126,7 +126,7 @@ class ScopedCoverage(Model):
         return self.files
 
 
-# ----------------------------------------------------------------------------- the edges of one call
+# ----------------------------------------------------------------------------- the wiring of one call
 def setting(rt: NativeRuntime, name: str) -> Any:
     value = rt.settings.get(name) if rt.settings else None
     return PreflightSettings.model_fields[name].default if value is None else value

@@ -108,7 +108,7 @@ scope = "visible"
 [[term]]
 concept = "host"
 canonical = "host"
-banned = ['\b(?:this|each|every|the|a|edge|other|stable) Macs?\b', '\bMacs\b']
+banned = ['\b(?:this|each|every|the|a|other|stable) Macs?\b', '\bMacs\b']
 scope = "visible"
 
 [[term]]

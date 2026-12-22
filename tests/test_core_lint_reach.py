@@ -20,17 +20,17 @@ def package(tmp_path, monkeypatch):
         (root / directory / "__init__.py").write_text("")
     (root / "__init__.py").write_text("")
     (root / "area_lib" / "table.py").write_text(
-        "import subprocess\nfrom ..other_lib.edge import run as go\nfrom . import again\n\n\n"
+        "import subprocess\nfrom ..other_lib.wire import run as go\nfrom . import again\n\n\n"
         "def read(gh):\n    return gh.api('repos/x/y/pulls')\n\n\n"
         "def run(gh):\n" + WRITE + "\n\n"
         "def plain(gh):\n    subprocess.run(['true'])\n    return read(gh)\n\n\n"
         "def through(gh):\n    return go(gh)\n\n\n"
         "def shared(gh):\n    return again.shared(gh)\n")
     (root / "area_lib" / "again.py").write_text("def shared(gh):\n" + WRITE + "\n\ndef post(gh):\n" + WRITE)
-    (root / "other_lib" / "edge.py").write_text(
+    (root / "other_lib" / "wire.py").write_text(
         "def run(commands):\n    return commands.run(['true'])\n\n\n"  # `commands.run` is not the unit's `run`
         "def write(gh):\n" + WRITE)
-    (root / "other_lib" / "front.py").write_text("from .edge import write  # noqa: F401 - passed on\n")
+    (root / "other_lib" / "front.py").write_text("from .wire import write  # noqa: F401 - passed on\n")
     (root / "sibling.py").write_text("from .other_lib import front\n\n\ndef status(gh):\n    return front.write(gh)\n")
     (root / "area.py").write_text(
         "from .area_lib import table\n\n\n"
@@ -57,9 +57,9 @@ def test_a_call_on_an_object_is_followed_by_name_into_the_whole_unit(package):
 
 
 def test_an_import_leads_out_of_the_unit_and_there_the_net_is_that_file_alone(package):
-    assert package("outside") == []  # other_lib/edge.py: `commands.run` does not come back to the unit's `run`
+    assert package("outside") == []  # other_lib/wire.py: `commands.run` does not come back to the unit's `run`
     # an import inside the function, a module outside the unit, and a name that module only passes on
-    assert package("lazy") == ["edge.py:write: line 6: GitHub API call with a method other than GET"]
+    assert package("lazy") == ["wire.py:write: line 6: GitHub API call with a method other than GET"]
 
 
 def test_a_name_nothing_defines_and_a_command_without_a_file_find_nothing(package):

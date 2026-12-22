@@ -22,7 +22,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from . import edge, hzlib
+from . import hzlib, wire
 
 SHA = re.compile(r"[0-9a-f]{40}")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$")
@@ -52,7 +52,7 @@ def _git_in(clone: Path, **extra: str) -> Callable[..., str | None]:
     def git(*args: str) -> str | None:
         argv = ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", "-c", "core.quotePath=false",
                 "-c", "core.attributesFile=/dev/null", "-c", "diff.noprefix=false", "-C", str(clone), *args]
-        done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env, check=False)
+        done = wire.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env, check=False)
         return done.stdout if done.returncode == 0 else None
 
     return git
@@ -144,7 +144,7 @@ def with_clone(repo: str, shas: list[str], read: Callable[[Path, str], str], fai
     if not (main and shas and all(SHA.fullmatch(sha or "") for sha in shas)):
         return failed
     if repo == hzlib.CORE:
-        clone = edge.setting("core_repo_dir")
+        clone = wire.setting("core_repo_dir")
         if not clone:
             return failed
         path = Path(str(clone)).expanduser()
@@ -153,7 +153,7 @@ def with_clone(repo: str, shas: list[str], read: Callable[[Path, str], str], fai
     with tempfile.TemporaryDirectory(prefix="sm-own-diff-") as scratch:
         for args in (("init", "--quiet", "--bare", "--template=", scratch),
                      ("-C", scratch, "remote", "add", "origin", f"https://github.com/{repo}.git")):
-            if edge.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
+            if wire.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
                 return failed
         fetch_commits(Path(scratch), [main, *shas])
         return read(Path(scratch), main)

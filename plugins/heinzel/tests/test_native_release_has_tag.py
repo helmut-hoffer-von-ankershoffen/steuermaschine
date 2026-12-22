@@ -5,14 +5,14 @@ import json
 
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import edge
+from steuermaschine_heinzel.native.queue_lib import wire
 
 NOT_FOUND = json.dumps({"message": "Not Found", "documentation_url": "https://docs.github.com", "status": "404"})
 
 
 @pytest.fixture
 def rel(monkeypatch):
-    module = edge.fresh(edge.module_of("hz-release"))
+    module = wire.fresh(wire.module_of("hz-release"))
     reply = {}
     monkeypatch.setattr(module.hzlib, "gh", lambda *a: reply["v"])
     return module, reply

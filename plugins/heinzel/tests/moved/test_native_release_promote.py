@@ -146,13 +146,13 @@ def test_latest_never_moves_backwards_or_blindly(rel, monkeypatch, finals):
         rel.real_promote_release("1.2.4")
 
 
-def test_held_newer_releases_and_edge_tags_do_not_block_promotion(rel, monkeypatch):
-    calls = fake_gh(rel, monkeypatch, [HELD, FINAL], finals="v1.2.3\nedge-v9.9.9.dev1\nv1.2.3-rc1\n")
+def test_held_newer_releases_and_dev_builds_do_not_block_promotion(rel, monkeypatch):
+    calls = fake_gh(rel, monkeypatch, [HELD, FINAL], finals="v1.2.3\nv9.9.9.dev1\nv1.2.3-rc1\n")
     rel.real_promote_release("1.2.4")
     assert calls == edits(rel)
 
 
-def test_the_newest_tag_counts_held_releases_but_never_edge_or_app(rel, monkeypatch):
-    out = "edge-v0.9.36.dev3\nedge-channel\nv0.9.35\nv0.9.34\napp-v0.9.34\n"
+def test_the_newest_tag_counts_held_releases_but_never_dev_builds_or_app(rel, monkeypatch):
+    out = "v0.9.36.dev3\nchannel\nv0.9.35\nv0.9.34\napp-v0.9.34\n"
     monkeypatch.setattr(rel.hzlib, "gh", lambda *a: (0, out) if "releases?per_page=30" in a[1] else (1, ""))
     assert rel.newest_core_tag() == (0, "v0.9.35")

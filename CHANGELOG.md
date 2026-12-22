@@ -9,6 +9,21 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The default of `release_dir` is `release-work/heinzel` in the project's state directory, a folder only this account may open. It
+  was a fixed name under `/private/tmp`, which another program could make first. The setting and `HZ_RELEASE_DIR` are unchanged;
+  whoever used the default clones Core at the new place. `bin/promote` and `bin/merge-slice` no longer use guessable names either.
+- A full suite (`sm check --suite`, `sm ship`) waits for a TestFlight step only while it archives, no longer through its wait
+  for the publish, its upload and its questions to Apple, nor for the lock of a cut; an exclusive run still holds it back.
+- A release candidate is no longer refused while main's flaky run has its retry: sm gives Core's base rule as long as Core's own
+  `BASE_WAIT` allows (at most 40 minutes), says in the log what it waits for, and raises `rc-branch-refused` only for a refusal
+  or the end of that wait. An approval that follows clears the alarm.
+- Without `alarm_notify` or `release_train_notify` an alarm is a notification on this Mac, without a delivery error. The
+  Telegram bridge's send script is no longer picked up by itself.
+- The old name of the Dev channel is gone from the code, the files' names, the texts and the test data; a test fails when it
+  comes back. sm reads hz's old stored value (`edge`, up to 0.9.99rc32) in one place and shows `dev`. The readiness of
+  release candidates accepts `rc` or, for now, `edge` in Core's variable `RELEASE_CHANNELS`; `beta` is not ready, with the
+  reason, until sm can follow candidates with a plain number. The release watch and the
+  rejection check no longer know Core's switched-off workflow `edge.yml`; the agent report activities are now `dev` and `beta`.
 - `sm status --releases` says what the work costs in tokens, approximately: per closed issue, pull request, build, release
   candidate and release, coordination per build, by model and role, per review round, from cache, and the ten most expensive
   issues. Each version shows what cutting it and what its contents cost. Source are the numbers in Claude Code's local records

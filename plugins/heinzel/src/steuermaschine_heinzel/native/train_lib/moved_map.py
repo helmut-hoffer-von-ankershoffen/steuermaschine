@@ -1,6 +1,6 @@
 """What moved into this directory: the release train (the dispatcher tick, one release run, status, clear), the N+1
 batch view at the cut (next) and the candidate table (plan) with the digest definitions it needs. Read by
-`port/move.py` and registered with the edge module. Part of the reviewed code of the train's write commands."""
+`port/move.py` and registered with the wiring module. Part of the reviewed code of the train's write commands."""
 
 TRAIN = "hz-train"  # the old file name, as a name: a patch row is a table row, not a command line
 NEXT = "hz_next.py"
@@ -37,16 +37,16 @@ PATCHES: list[tuple[str, str, str, str]] = [
         '''        subprocess.Popen([str(Path(__file__).resolve()), "run", version], stdin=subprocess.DEVNULL,
                          start_new_session=True, env=os.environ)
 ''',
-        '''        subprocess.Popen(edge.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
+        '''        subprocess.Popen(wire.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
                          start_new_session=True, env=os.environ)
 ''',
         "the detached runner of one release is the native command, started in its own session as before",
     ),
     (
         TRAIN,
-        '''        done = edge.run([str(Path(__file__).resolve().with_name("hz-ci-defer")), "--cancel", "--force-release"], capture_output=True, text=True, check=False)
+        '''        done = wire.run([str(Path(__file__).resolve().with_name("hz-ci-defer")), "--cancel", "--force-release"], capture_output=True, text=True, check=False)
 ''',
-        '''        done = edge.run([*edge.sm(), "ci", "defer", "--cancel", "--force-release"], capture_output=True, text=True, check=False)  # moved: no script
+        '''        done = wire.run([*wire.sm(), "ci", "defer", "--cancel", "--force-release"], capture_output=True, text=True, check=False)  # moved: no script
 ''',
         "freeing runner slots is `sm ci defer --cancel --force-release`",
     ),
@@ -60,9 +60,9 @@ PATCHES: list[tuple[str, str, str, str]] = [
     ),
     (
         TRAIN,
-        '''        shown = edge.run([str(Path(__file__).resolve().with_name("hz-gate")), "uv", "run", "--frozen",
+        '''        shown = wire.run([str(Path(__file__).resolve().with_name("hz-gate")), "uv", "run", "--frozen",
 ''',
-        '''        shown = edge.run([*edge.gate(), "uv", "run", "--frozen",  # moved: `sm gate run --priority 2 --hold-exempt --`
+        '''        shown = wire.run([*wire.gate(), "uv", "run", "--frozen",  # moved: `sm gate run --priority 2 --hold-exempt --`
 ''',
         "the version probe in the release checkout runs under the native run lock, with the priority and the hold exemption as its options",
     ),
@@ -80,7 +80,7 @@ PATCHES: list[tuple[str, str, str, str]] = [
         TRAIN,
         '''        cmd = [str(Path(__file__).resolve().with_name("hz-release")), version, "--intro", intro, "--snapshot-acceptance", "--candidate-gate"]
 ''',
-        '''        cmd = [*edge.sm(), "release", "resume", version, "--intro", intro, "--snapshot-acceptance", "--candidate-gate"]  # moved: no script
+        '''        cmd = [*wire.sm(), "release", "resume", version, "--intro", intro, "--snapshot-acceptance", "--candidate-gate"]  # moved: no script
 ''',
         "one release is `sm release resume X --intro ... --snapshot-acceptance --candidate-gate`, as a child process whose lines are read",
     ),
@@ -88,19 +88,19 @@ PATCHES: list[tuple[str, str, str, str]] = [
         TRAIN,
         '''        verifier = Path(__file__).resolve().with_name("hz-verify-mini")
         try:
-            done = edge.run([str(verifier), "--minimum", version], capture_output=True, text=True,
+            done = wire.run([str(verifier), "--minimum", version], capture_output=True, text=True,
 ''',
-        '''        verifier = [*edge.sm(), "release", "verify", "--mini"]  # moved: the read-only Mini check, no script
+        '''        verifier = [*wire.sm(), "release", "verify", "--mini"]  # moved: the read-only Mini check, no script
         try:
-            done = edge.run([*verifier, "--minimum", version], capture_output=True, text=True,
+            done = wire.run([*verifier, "--minimum", version], capture_output=True, text=True,
 ''',
         "the proof that the Mini runs the release is `sm release verify --mini --minimum X`; its last line is read as before",
     ),
     (
         TRAIN,
-        '''        listed = edge.run(["hz-ci-defer", "--list"], capture_output=True, text=True, check=False).stdout
+        '''        listed = wire.run(["hz-ci-defer", "--list"], capture_output=True, text=True, check=False).stdout
 ''',
-        '''        found = edge.run([*edge.sm(), "ci", "deferred"], capture_output=True, text=True, check=False)  # moved: `sm ci deferred`, no script
+        '''        found = wire.run([*wire.sm(), "ci", "deferred"], capture_output=True, text=True, check=False)  # moved: `sm ci deferred`, no script
         listed = found.stdout if found.returncode == 0 else None  # moved: an unreadable list is not an empty one
 ''',
         "the deferred runs are listed with `sm ci deferred` (one line per run, nothing when none); a failed call is not an empty list",
@@ -123,35 +123,35 @@ PATCHES: list[tuple[str, str, str, str]] = [
     ),
     (
         TRAIN,
-        '''            done = edge.run(["hz-ci-defer", "--resume"], capture_output=True, text=True, check=False)
+        '''            done = wire.run(["hz-ci-defer", "--resume"], capture_output=True, text=True, check=False)
 ''',
-        '''            done = edge.run([*edge.sm(), "ci", "rerun", "--all"], capture_output=True, text=True, check=False)  # moved: no script
+        '''            done = wire.run([*wire.sm(), "ci", "rerun", "--all"], capture_output=True, text=True, check=False)  # moved: no script
 ''',
         "the opt-out resume of everything is `sm ci rerun --all` (`sm ci defer` has no --resume)",
     ),
     (
         TRAIN,
-        '''            done = edge.run(["hz-ci-resume-after-tag"], capture_output=True, text=True, check=False)
+        '''            done = wire.run(["hz-ci-resume-after-tag"], capture_output=True, text=True, check=False)
 ''',
-        '''            done = edge.run([*edge.sm(), "release", "train", "resume-ci"], capture_output=True, text=True, check=False)  # moved: no script
+        '''            done = wire.run([*wire.sm(), "release", "train", "resume-ci"], capture_output=True, text=True, check=False)  # moved: no script
 ''',
         "the selective resume after a tag is `sm release train resume-ci`",
     ),
     (
         TRAIN,
-        '''        edge.run(["hz-note", f"hz-train: {text}"], capture_output=True, check=False)
+        '''        wire.run(["hz-note", f"hz-train: {text}"], capture_output=True, check=False)
 ''',
-        '''        edge.note(f"release train: {text}")  # moved: the same line in the same document, written here
+        '''        wire.note(f"release train: {text}")  # moved: the same line in the same document, written here
 ''',
-        "the note script is not started; the line is written by the edge, and it names the release train, not a tool",
+        "the note script is not started; the line is written by the wiring, and it names the release train, not a tool",
     ),
     (
         TRAIN,
         '''        command = os.environ.get("HZ_TRAIN_NOTIFY") or next(iter(sorted(glob.glob(str(
             HOME / ".claude/plugins/synced/*/telegram-bridge/skills/telegram-notify/scripts/send.sh")))), "")
-        sent = bool(command) and edge.run([command, text], capture_output=True, check=False).returncode == 0
+        sent = bool(command) and wire.run([command, text], capture_output=True, check=False).returncode == 0
 ''',
-        '''        sent = edge.notify_owner(text)  # moved: the owner is reached through the notifier provider, no script is searched or started
+        '''        sent = wire.notify_owner(text)  # moved: the owner is reached through the notifier provider, no script is searched or started
 ''',
         "the owner notification goes through the notifier provider instead of a script found by a glob",
     ),
@@ -175,9 +175,9 @@ sys.path.insert(0, HERE)
     ),
     (
         NEXT,
-        """        done = edge.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, env=ENV)
+        """        done = wire.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, env=ENV)
 """,
-        """        done = edge.run(edge.argv(cmd), capture_output=True, text=True, timeout=timeout, env=ENV)  # moved: an argument list, no shell
+        """        done = wire.run(wire.argv(cmd), capture_output=True, text=True, timeout=timeout, env=ENV)  # moved: an argument list, no shell
 """,
         "a command line is split into an argument list and started by the core's runner; `sm` is this program",
     ),
@@ -193,7 +193,7 @@ sys.path.insert(0, HERE)
         NEXT,
         """    blocked = blockers(sh("hz-tick --digest", timeout=180), held)
 """,
-        """    blocked = blockers(edge.digest(sh), held)  # moved: `sm go --view tick`; unreadable is an UNKNOWN blocker
+        """    blocked = blockers(wire.digest(sh), held)  # moved: `sm go --view tick`; unreadable is an UNKNOWN blocker
 """,
         ("the digest is `sm go --view tick`; when it gives nothing (not native yet, or failed) the view lists an UNKNOWN blocker "
          "instead of none"),
@@ -236,7 +236,7 @@ from ..queue_lib import known_failures as d
         PLAN,
         """LIST = os.path.join(HERE, "..", "research", "release-a.txt")  # one PR number per word; '#' starts a comment line
 """,
-        """LIST = "research/release-a.txt"  # moved: in the records checkout (edge.records_dir()); one PR number per word; '#' starts a comment line
+        """LIST = "research/release-a.txt"  # moved: in the records checkout (wire.records_dir()); one PR number per word; '#' starts a comment line
 """,
         "the candidate list is read from the configured records checkout, when it is read",
     ),
@@ -244,7 +244,7 @@ from ..queue_lib import known_failures as d
         PLAN,
         """        text = open(LIST, encoding="utf-8").read()
 """,
-        """        text = open(edge.records_dir() / LIST, encoding="utf-8").read()
+        """        text = open(wire.records_dir() / LIST, encoding="utf-8").read()
 """,
         "the candidate list is read from the configured records checkout",
     ),
@@ -252,7 +252,7 @@ from ..queue_lib import known_failures as d
         PLAN,
         """        print(f"no PRs: pass numbers or list them in {os.path.normpath(LIST)}")
 """,
-        """        print(f"no PRs: pass numbers or list them in {edge.records_dir() / LIST}")
+        """        print(f"no PRs: pass numbers or list them in {wire.records_dir() / LIST}")
 """,
         "the message names the list in the configured records checkout",
     ),
@@ -260,7 +260,7 @@ from ..queue_lib import known_failures as d
         PLAN,
         """    known = d.load_known(os.path.join(HERE, "..", "research", "known-failures.toml"))
 """,
-        """    known = d.load_known(str(edge.records_dir() / "research" / "known-failures.toml"))
+        """    known = d.load_known(str(wire.records_dir() / "research" / "known-failures.toml"))
 """,
         "the KNOWN registry is read from the configured records checkout",
     ),
@@ -340,15 +340,15 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
 """,
         """    src = Path(train.__file__).read_text()
     drive = src[src.index("    def drive(self"):src.index("    def latest_tag")]
-    assert "start_new_session=True" in drive and "edge.train_run(version)" in drive
+    assert "start_new_session=True" in drive and "wire.train_run(version)" in drive
 """,
-        "the source that is read is the moved module, and the detached runner is `sm daemon train --run X` (edge.train_run)",
+        "the source that is read is the moved module, and the detached runner is `sm daemon train --run X` (wire.train_run)",
     ),
     (
         "test_pipelined_train.py",
         """        assert Path(argv[0]).name == "hz-verify-mini" and argv[1:] == ["--minimum", version]
 """,
-        """        assert argv == [*train.edge.sm(), "release", "verify", "--mini", "--minimum", version]
+        """        assert argv == [*train.wire.sm(), "release", "verify", "--mini", "--minimum", version]
 """,
         "the Mini proof is `sm release verify --mini --minimum X`",
     ),
@@ -356,7 +356,7 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
         "test_pipelined_train.py",
         """        assert argv == ["hz-ci-defer", "--list"]
 """,
-        """        assert argv == [*train.edge.sm(), "ci", "deferred"]
+        """        assert argv == [*train.wire.sm(), "ci", "deferred"]
 """,
         "the deferred runs are listed with `sm ci deferred`",
     ),
@@ -388,7 +388,7 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
     ),
 ]
 FIXTURES: tuple[str, ...] = ()
-EDGE_LINES = 44
-TEST_EDGE_LINES = 20
+WIRE_LINES = 44
+TEST_WIRE_LINES = 20
 # Lines the rules and patches remove from the moved module (a patch that only deletes adds no line to the count above).
-EDGE_REMOVED_LINES = 57
+WIRE_REMOVED_LINES = 57

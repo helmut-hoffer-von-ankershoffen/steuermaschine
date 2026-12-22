@@ -93,7 +93,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import edge  # moved: siblings are imported relatively, no sys.path entry
+from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from ..queue_lib import hzlib, release_flow  # noqa: E402
 from steuermaschine.config import child_environment
 from ... import state as statedir  # the plugin's state paths
@@ -101,13 +101,13 @@ from ..queue_lib import core_facts
 
 HOME = Path.home()
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
-STATE_DIR = Path(edge.setting("release_train_state_dir") or statedir.path("train"))
+STATE_DIR = Path(wire.setting("release_train_state_dir") or statedir.path("train"))
 GATE_HOLD = statedir.path("gate.hold")
 RECEIPT = statedir.path("release.json")
 TAIL_DIR = statedir.path("release")  # hz-release hands the receipt off here at the tag (vX.Y.Z.json)
-CHECKOUT = Path(edge.setting("release_train_checkout") or HOME / "Code/heinzel-release-train")
-EVERY = int(edge.setting("release_train_every_minutes") or 0)  # 0: self-pacing (candidate ~40 min); opt-in floor in minutes
-AUTO_CUT = bool(edge.setting("release_train_auto_cut"))  # off: only `--now` cuts; ticks drive the active trains
+CHECKOUT = Path(wire.setting("release_train_checkout") or HOME / "Code/heinzel-release-train")
+EVERY = int(wire.setting("release_train_every_minutes") or 0)  # 0: self-pacing (candidate ~40 min); opt-in floor in minutes
+AUTO_CUT = bool(wire.setting("release_train_auto_cut"))  # off: only `--now` cuts; ticks drive the active trains
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 PREVIOUS_NOT_ACCEPTED = re.compile(r"previous release (\d+\.\d+\.\d+) NOT ACCEPTED")
 MAX_ATTEMPTS = 3
@@ -226,7 +226,7 @@ def migrate_legacy() -> str:
 class GateHold:
     # Owner rule 2026-11-07 (playbook 6.6b): builders never idle while a candidate runs, so the local gate hold is OFF
     # unless the setting release_train_gate_hold is on (hosted candidate CI does not compete with local heavy gates).
-    ENABLED = bool(edge.setting("release_train_gate_hold"))
+    ENABLED = bool(wire.setting("release_train_gate_hold"))
 
     def __init__(self, path: Path, token: str):
         self.path, self.mark = path, f"sm release train {token}\n"
@@ -334,7 +334,7 @@ class Real:
     def _gh(self, *args: str):
         limit = hzlib.gh_timeout(args)
         try:
-            done = edge.run(["gh", *args], capture_output=True, text=True, check=False, timeout=limit)
+            done = wire.run(["gh", *args], capture_output=True, text=True, check=False, timeout=limit)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"gh {' '.join(args[:3])}: timed out after {limit}s; refused") from None
         if done.returncode != 0:
@@ -371,7 +371,7 @@ class Real:
         holding the release. The runner takes vX.lock itself."""
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with (STATE_DIR / f"v{version}.runner.log").open("ab") as log:  # the child keeps its own copy of the descriptor
-            subprocess.Popen(edge.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
+            subprocess.Popen(wire.train_run(version), stdin=subprocess.DEVNULL,  # moved: `sm daemon train --run X`, no script
                              stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=child_environment())
         self.say(f"started: sm daemon train {version} (detached)")
         return 0
@@ -382,7 +382,7 @@ class Real:
         return sum(1 for p in prs if p["headRefName"].startswith(("release/", "bump/")))
 
     def latest_tag(self) -> tuple[str, float]:
-        # Held pre-releases count (core ADR 0114 holds every vX.Y.Z until acceptance); edge-v/app-v and drafts never.
+        # Held pre-releases count (core ADR 0114 holds every vX.Y.Z until acceptance); Dev builds, app-v and drafts never.
         found = [r for r in self._gh("api", f"repos/{CORE}/releases?per_page=30") or []
                  if not r.get("draft") and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", str(r.get("tag_name")))]
         rel = (max(found, key=lambda r: vkey(r["tag_name"][1:])) if found
@@ -397,7 +397,7 @@ class Real:
         return tip, subjects
 
     def _hzlib(self):
-        from . import edge  # moved: siblings are imported relatively, no sys.path entry
+        from . import wire  # moved: siblings are imported relatively, no sys.path entry
         from ..queue_lib import hzlib
         return hzlib
 
@@ -426,7 +426,7 @@ class Real:
         return any(r.get("status") != "completed" for r in rows)
 
     def defer_cancel(self) -> str:
-        done = edge.run([*edge.sm(), "ci", "defer", "--cancel", "--force-release"], capture_output=True, text=True, check=False)  # moved: no script
+        done = wire.run([*wire.sm(), "ci", "defer", "--cancel", "--force-release"], capture_output=True, text=True, check=False)  # moved: no script
         lines = done.stdout.splitlines()
         return f"sm ci defer --cancel --force-release exit {done.returncode}: {sum(l.startswith('cancelled ') for l in lines)} PR run(s) cancelled and recorded"
 
@@ -446,7 +446,7 @@ class Real:
                 out.append(f"{rid} kept ({run.get('status')}: started; a main run in progress is never cancelled)")
                 continue
             try:
-                done = edge.run(["gh", "run", "cancel", str(rid), "-R", CORE], capture_output=True, text=True, check=False,
+                done = wire.run(["gh", "run", "cancel", str(rid), "-R", CORE], capture_output=True, text=True, check=False,
                                 timeout=hzlib.GH_WRITE_TIMEOUT)
             except subprocess.TimeoutExpired:
                 out.append(f"{rid} cancel timed out after {hzlib.GH_WRITE_TIMEOUT}s; its state is unknown")
@@ -456,7 +456,7 @@ class Real:
 
     def has_tag(self, tag: str) -> bool:
         try:
-            done = edge.run(["gh", "api", f"repos/{CORE}/git/ref/tags/{tag}"], capture_output=True, check=False, timeout=hzlib.GH_READ_TIMEOUT)
+            done = wire.run(["gh", "api", f"repos/{CORE}/git/ref/tags/{tag}"], capture_output=True, check=False, timeout=hzlib.GH_READ_TIMEOUT)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"gh api tag {tag}: timed out after {hzlib.GH_READ_TIMEOUT}s; whether it exists is unknown") from None
         return done.returncode == 0
@@ -464,13 +464,13 @@ class Real:
     def prepare_checkout(self, previous: str, version: str) -> None:
         """AGENTS.md 'Preparing the Core release checkout': a clean dedicated checkout on main (never /private/tmp)."""
         if not (CHECKOUT / ".git").exists():
-            edge.run(["git", "clone", "-q", f"https://github.com/{CORE}.git", str(CHECKOUT)], check=True)
+            wire.run(["git", "clone", "-q", f"https://github.com/{CORE}.git", str(CHECKOUT)], check=True)
         for cmd in (["fetch", "-q", "origin"], ["switch", "-q", "main"], ["merge", "-q", "--ff-only", "origin/main"]):
-            edge.run(["git", "-C", str(CHECKOUT), *cmd], check=True)
-        dirty = edge.run(["git", "-C", str(CHECKOUT), "status", "--porcelain"], capture_output=True, text=True).stdout
+            wire.run(["git", "-C", str(CHECKOUT), *cmd], check=True)
+        dirty = wire.run(["git", "-C", str(CHECKOUT), "status", "--porcelain"], capture_output=True, text=True).stdout
         if dirty.strip():
             raise RuntimeError(f"release checkout {CHECKOUT} is not clean")
-        shown = edge.run([*edge.gate(), "uv", "run", "--frozen",  # moved: `sm gate run --priority 2 --hold-exempt --`
+        shown = wire.run([*wire.gate(), "uv", "run", "--frozen",  # moved: `sm gate run --priority 2 --hold-exempt --`
                                 "bump-my-version", "show", "current_version"], cwd=CHECKOUT, capture_output=True,
                                text=True, env=self.release_env())
         current = (shown.stdout.strip().splitlines() or ["?"])[-1]
@@ -482,7 +482,7 @@ class Real:
 
     def run_release(self, version: str, intro: str, hold: GateHold, on_candidate=None) -> tuple[int, str]:
         log = STATE_DIR / f"v{version}.log"
-        cmd = [*edge.sm(), "release", "resume", version, "--intro", intro, "--snapshot-acceptance", "--candidate-gate", "--live"]  # moved: no script
+        cmd = [*wire.sm(), "release", "resume", version, "--intro", intro, "--snapshot-acceptance", "--candidate-gate", "--live"]  # moved: no script
         stop = threading.Event()
 
         def keep_hold() -> None:  # candidate window: hold until the tag exists, refresh well inside hz-gate's 900 s
@@ -534,9 +534,9 @@ class Real:
         return str(data.get("acceptance_run", "?")) if data.get("version") == version else "?"
 
     def verify_mini(self, version: str) -> str:
-        verifier = [*edge.sm(), "mini", "update"]  # the proof; it updates and restarts the Mini only while the proof fails
+        verifier = [*wire.sm(), "mini", "update"]  # the proof; it updates and restarts the Mini only while the proof fails
         try:
-            done = edge.run([*verifier, "--minimum", version], capture_output=True, text=True,
+            done = wire.run([*verifier, "--minimum", version], capture_output=True, text=True,
                                   timeout=1500, check=False)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return "NOT-LIVE: verifier unavailable"
@@ -548,7 +548,7 @@ class Real:
         return line if live_ok(line, version) else "NOT-LIVE: verifier did not report exact live proof"
 
     def defer_resume(self) -> str | None:
-        found = edge.run([*edge.sm(), "ci", "deferred"], capture_output=True, text=True, check=False)  # moved: `sm ci deferred`, no script
+        found = wire.run([*wire.sm(), "ci", "deferred"], capture_output=True, text=True, check=False)  # moved: `sm ci deferred`, no script
         listed = found.stdout if found.returncode == 0 else None  # moved: an unreadable list is not an empty one
         if wait_for_incident(self):
             return None
@@ -556,17 +556,17 @@ class Real:
             return f"the list of deferred runs is unreadable (exit {found.returncode}); resume by hand: sm ci rerun"
         if not listed.strip():
             return "nothing deferred"
-        if edge.setting("release_train_resume_all"):  # opt-out of the selective resume
-            done = edge.run([*edge.sm(), "ci", "rerun", "--all"], capture_output=True, text=True, check=False)  # moved: no script
+        if wire.setting("release_train_resume_all"):  # opt-out of the selective resume
+            done = wire.run([*wire.sm(), "ci", "rerun", "--all"], capture_output=True, text=True, check=False)  # moved: no script
         else:  # only open queued/combine PRs; closed PRs dropped, the rest stays for sm ci rerun
-            done = edge.run([*edge.sm(), "release", "train", "resume-ci"], capture_output=True, text=True, check=False)  # moved: no script
+            done = wire.run([*wire.sm(), "release", "train", "resume-ci"], capture_output=True, text=True, check=False)  # moved: no script
         return (done.stdout.strip().splitlines() or ["?"])[-1]
 
     def note(self, text: str) -> None:
-        edge.note(f"release train: {text}")  # moved: the same line in the same document, written here
+        wire.note(f"release train: {text}")  # moved: the same line in the same document, written here
 
     def notify(self, text: str) -> None:
-        sent = edge.notify_owner(text)  # moved: the owner is reached through the notifier provider, no script is searched or started
+        sent = wire.notify_owner(text)  # moved: the owner is reached through the notifier provider, no script is searched or started
         self.note(f"owner {'notified' if sent else 'NOT notified (no working notifier)'}: {text}")
 
 

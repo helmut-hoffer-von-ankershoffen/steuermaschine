@@ -41,9 +41,9 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ... import state as statedir
-from . import edge, hzlib
+from . import hzlib, wire
 
-WORKFLOWS = ("release-tag.yml", "publish.yml", "release-tail.yml", "release-chain.yml", "candidate.yml", "edge.yml",
+WORKFLOWS = ("release-tag.yml", "publish.yml", "release-tail.yml", "release-chain.yml", "candidate.yml",
              "promote.yml", "channel-file.yml", "dev-build.yml")
 BAD = ("failure", "startup_failure", "timed_out")
 PASSED_OVER = ("cancelled",)
@@ -74,7 +74,7 @@ class ReleaseWatchSettings(BaseModel):
 
 
 def workflows() -> tuple[str, ...]:
-    configured = edge.setting("release_watch_workflows")
+    configured = wire.setting("release_watch_workflows")
     return tuple(str(w) for w in configured) if isinstance(configured, list) else WORKFLOWS
 
 
@@ -251,15 +251,15 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
     refused = refusals(rows, known.get("refused") or {}, log) if PROMOTE in watched else {}
     raise_, clear, after = judge([r for r in rows if refused.get(attempt(r), False) is False], alarmed, watched)
     for name in clear:
-        edge.clear_alarm(name)
+        wire.clear_alarm(name)
         log(f"release workflows: {name} cleared")
     for name, message in raise_.items():
         workflow = name.removeprefix(PREFIX)
         if alarmed.get(workflow) not in (None, after[workflow]):
-            edge.clear_alarm(name)  # a newer failing run: the ack of the older one does not cover it
+            wire.clear_alarm(name)  # a newer failing run: the ack of the older one does not cover it
         if alarmed.get(workflow) != after[workflow]:
             log(f"release workflows: ALERT {message}")
-        edge.raise_alarm(name, "ALERT", message)
+        wire.raise_alarm(name, "ALERT", message)
     write_state(path, {"etag": etag, "runs": [r for r in rows if r.get("head_branch") == "main"], "tag_etag": tag_etag,
                        "tag_runs": [r for r in rows if r.get("head_branch") != "main"], "alarmed": after,
                        "refused": {k: v for k, v in refused.items() if v is not None}})
@@ -290,7 +290,7 @@ def sm_tick(log: Callable[[str], None]) -> dict[str, str]:
     """One tick over steuermaschine's main (module doc): the ALERTs raised now, by key."""
     path = statedir.path(SM_STATE)
     known = read_state(path)
-    configured = edge.setting("release_watch_sm_workflows")
+    configured = wire.setting("release_watch_sm_workflows")
     alarmed = {str(k): dict(v) for k, v in (known.get("alarmed") or {}).items() if isinstance(v, dict)}
     off = configured == []
     if off and not alarmed:
@@ -308,11 +308,11 @@ def sm_tick(log: Callable[[str], None]) -> dict[str, str]:
         state, found = main_verdict(rows, workflow, before) if workflow in watched else ("green", {})
         if state == "unknown":
             if before and before.get("text"):  # still red: raised again, so it stays fresh for the stall predicates
-                edge.raise_alarm(name, "ALERT", str(before["text"]))
+                wire.raise_alarm(name, "ALERT", str(before["text"]))
                 raised[name] = str(before["text"])
             continue
         if state == "green":
-            if edge.clear_alarm(name) or before:  # also an alarm whose record here was lost
+            if wire.clear_alarm(name) or before:  # also an alarm whose record here was lost
                 log(f"steuermaschine's main: {name} cleared")
             alarmed.pop(workflow, None)
             continue
@@ -323,9 +323,9 @@ def sm_tick(log: Callable[[str], None]) -> dict[str, str]:
         message = sm_text(workflow, found, streak(rows, workflow, str(found.get("conclusion"))), jobs)
         if not same:
             if before:
-                edge.clear_alarm(name)  # another failing run: the ack of the older one does not cover it
+                wire.clear_alarm(name)  # another failing run: the ack of the older one does not cover it
             log(f"steuermaschine's main: ALERT {message}")
-        edge.raise_alarm(name, "ALERT", message)
+        wire.raise_alarm(name, "ALERT", message)
         raised[name], alarmed[workflow] = message, {**entry, "jobs": jobs, "text": message}
     write_state(path, {"etag": etag, "runs": rows, "alarmed": alarmed})
     return raised

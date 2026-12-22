@@ -6,7 +6,7 @@ import hashlib
 import re
 from typing import Any
 
-from . import edge, hzlib, main_plan, main_tip
+from . import hzlib, main_plan, main_tip, wire
 
 SHA = re.compile(r"[0-9a-f]{40}")
 NUMBER = re.compile(r"[1-9][0-9]*")
@@ -116,4 +116,4 @@ def reconcile(q: Any, green: dict[str, Any]) -> None:
         state["auto_reverts"][rid]["recovered"] = attempt
         q.save(state)
     q.log(f"auto-revert #{number} confirmed closed after main run {rid} recovered")
-    edge.clear_alarm(f"main-red:{rid}")
+    wire.clear_alarm(f"main-red:{rid}")

@@ -569,7 +569,7 @@ def test_live_runs_the_mini_update_only_after_accepted_and_exits_on_its_proof(tm
 
 
 def test_release_resume_refuses_an_unset_records_checkout_before_its_first_step(tmp_path, monkeypatch):
-    from steuermaschine_heinzel.native.queue_lib import edge
+    from steuermaschine_heinzel.native.queue_lib import wire
 
     gh = FakeGh()
     make(tmp_path, monkeypatch, gh)
@@ -580,7 +580,7 @@ def test_release_resume_refuses_an_unset_records_checkout_before_its_first_step(
     rt = Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings, _providers=fake_providers(commands=gh))
     seen = []
     monkeypatch.setattr(area, "run", lambda module, argv, **kwargs: seen.append(argv) or (0, [], []))
-    saved = list(edge._records)
+    saved = list(wire._records)
     try:
         out = invoke(rt, ["release", "resume", "0.9.41"])
         assert out.exit_code != 0 and "queue_records_dir" in out.stderr, out
@@ -588,7 +588,7 @@ def test_release_resume_refuses_an_unset_records_checkout_before_its_first_step(
         assert invoke(rt, ["release", "resume", "0.9.41", "--pause"]).exit_code == 0  # a pause never reads the records
         assert seen == [["0.9.41", "--pause"]]
     finally:
-        edge._records[:] = saved
+        wire._records[:] = saved
 
 
 def test_the_ios_stage_starts_at_publish_beside_the_tail_and_neither_waits_for_the_other(tmp_path, monkeypatch):

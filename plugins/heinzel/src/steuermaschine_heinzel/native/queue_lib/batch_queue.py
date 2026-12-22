@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
-from . import auto_arm, bead_stamp, combine_notes, core_facts, edge, hzlib, main_plan
+from . import auto_arm, bead_stamp, combine_notes, core_facts, hzlib, main_plan, wire
 
 BRANCH = "batch/"
 MIN_MEMBERS, MAX_MEMBERS = 2, 5
@@ -79,7 +79,7 @@ JOIN_WAIT = "batch_join"  # row field: {"head": the head that waits, "at": since
 def limit() -> int:
     """The setting queue_batch_max (default 0: off); below MIN_MEMBERS the batch queue is off; unreadable is off."""
     try:
-        value = int(edge.setting("queue_batch_max") or 0)
+        value = int(wire.setting("queue_batch_max") or 0)
     except (TypeError, ValueError):
         return 0
     return max(0, min(value, MAX_MEMBERS))
@@ -600,7 +600,7 @@ def stamp_member(bead: str, member: str, batch: str) -> int | None:
             return None
         sha, at = facts
         return int(bead_stamp.stamp(bead, f"merged_in: PR #{member} via #{batch} sha={sha[:8]} at={at}", f"merged-{batch}"))
-    except Exception:  # noqa: BLE001 - as edge.stamp_merged: the merge is recorded whether or not the stamp worked
+    except Exception:  # noqa: BLE001 - as wire.stamp_merged: the merge is recorded whether or not the stamp worked
         return None
 
 
@@ -652,10 +652,10 @@ def release_batch(q: Any, batch: dict[str, Any], why: str) -> None:
     head = batch.get("guarded_head") if batch.get("repo") == hzlib.CORE else None
     if not close_batch(q, batch["pr"], batch.get("batch_branch") or "", release["why"], expected_head=head or ""):
         if tries >= CLOSE_TRIES:
-            q.edge.raise_alarm(f"queue-batch:{batch['pr']}", "ALERT", f"batch #{batch['pr']} cannot be closed after {tries} ticks "
+            q.wire.raise_alarm(f"queue-batch:{batch['pr']}", "ALERT", f"batch #{batch['pr']} cannot be closed after {tries} ticks "
                                f"({release['why']}); its members stay held: close it by hand (gh pr close {batch['pr']})")
         return
-    q.edge.clear_alarm(f"queue-batch:{batch['pr']}")
+    q.wire.clear_alarm(f"queue-batch:{batch['pr']}")
     red, why = bool(release["red"]), str(release["why"])
     if red:
         record_red(q, batch["pr"])
@@ -682,7 +682,7 @@ def record_red(q: Any, pr: str) -> None:
     stop["red"] = red
     if len(red) >= RED_STOP and not stop.get("stopped"):
         stop["stopped"] = f"{len(red)} red batches in a row ({', '.join('#' + p for p in red)})"
-        q.edge.raise_alarm("queue-batch-stop", "ALERT", f"the batch queue stopped: {stop['stopped']}; every PR goes alone until "
+        q.wire.raise_alarm("queue-batch-stop", "ALERT", f"the batch queue stopped: {stop['stopped']}; every PR goes alone until "
                            "`sm queue batch --resume`")
     q.update(**{STOP_STATE: stop})
 
@@ -739,7 +739,7 @@ def settle_batch(q: Any) -> None:
         return
     opened = batch.get("batch_opened") or batch.get("added") or 0
     if opened and time.time() - float(opened) > OPEN_SECONDS:
-        q.edge.raise_alarm(f"queue-batch-age:{batch['pr']}", "ALERT", f"batch #{batch['pr']} open for over {OPEN_SECONDS // 60} min "
+        q.wire.raise_alarm(f"queue-batch-age:{batch['pr']}", "ALERT", f"batch #{batch['pr']} open for over {OPEN_SECONDS // 60} min "
                            f"({batch.get('detail') or 'no detail'}): released, its members go alone")
         release_batch(q, batch, f"open for over {OPEN_SECONDS // 60} min")
 
@@ -748,7 +748,7 @@ def resume(q: Any) -> str:
     """`sm queue batch --resume`: clear the stop after red batches; what was cleared ('' when nothing was stopped)."""
     stopped = str((q.load().get(STOP_STATE) or {}).get("stopped") or "")
     q.update(**{STOP_STATE: {}})
-    q.edge.clear_alarm("queue-batch-stop")
+    q.wire.clear_alarm("queue-batch-stop")
     return stopped
 
 

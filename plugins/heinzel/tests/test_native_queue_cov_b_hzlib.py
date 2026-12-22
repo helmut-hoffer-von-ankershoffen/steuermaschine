@@ -143,13 +143,13 @@ def test_tool_required_checks(monkeypatch):
 
 def test_gh_and_ghj(monkeypatch):
     seen = []
-    monkeypatch.setattr(hzlib.edge, "run", lambda cmd, **k: seen.append((cmd, k)) or proc(0, '{"a": 1}'))
+    monkeypatch.setattr(hzlib.wire, "run", lambda cmd, **k: seen.append((cmd, k)) or proc(0, '{"a": 1}'))
     assert hzlib.gh("x") == (0, '{"a": 1}')
     assert seen[0][0] == ["gh", "x"]
     assert hzlib.ghj("x") == {"a": 1}
-    monkeypatch.setattr(hzlib.edge, "run", lambda cmd, **k: proc(0, "not json"))
+    monkeypatch.setattr(hzlib.wire, "run", lambda cmd, **k: proc(0, "not json"))
     assert hzlib.ghj("x", default=7) == 7
-    monkeypatch.setattr(hzlib.edge, "run", lambda cmd, **k: proc(1, "{}"))
+    monkeypatch.setattr(hzlib.wire, "run", lambda cmd, **k: proc(1, "{}"))
     assert hzlib.ghj("x", default=8) == 8
 
 
@@ -179,10 +179,10 @@ def test_failed_runs_and_helpers(capsys, monkeypatch):
     hzlib.sleep(2)
     assert slept == [2]
     notes = []
-    monkeypatch.setattr(hzlib.edge, "note", notes.append)
+    monkeypatch.setattr(hzlib.wire, "note", notes.append)
     hzlib.note("n")
     assert notes == ["n"]
-    monkeypatch.setattr(hzlib.edge, "moved", lambda name: ("loaded", name))
+    monkeypatch.setattr(hzlib.wire, "moved", lambda name: ("loaded", name))
     assert hzlib.load("x") == ("loaded", "x")
 
 

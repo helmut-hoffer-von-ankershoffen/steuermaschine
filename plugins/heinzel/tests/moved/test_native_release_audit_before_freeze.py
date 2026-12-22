@@ -70,7 +70,7 @@ def driven(rel, monkeypatch, version, order, open_release_pr):
     monkeypatch.setattr(rel, "main_tip_sha", lambda: A)
     monkeypatch.setattr(rel, "main_tip_green", lambda tip=None: True)
     monkeypatch.setattr(rel.hzlib, "sleep", lambda seconds: None)
-    monkeypatch.setattr(rel.edge, "hint_release", lambda: None)
+    monkeypatch.setattr(rel.wire, "hint_release", lambda: None)
     monkeypatch.setattr(rel, "open_release_pr", open_release_pr)
     return frozen
 

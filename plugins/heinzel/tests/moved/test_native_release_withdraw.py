@@ -99,8 +99,8 @@ def rel(tool, home, monkeypatch, tmp_path):
     monkeypatch.setattr(r.hzlib, "gh", w.gh)
     monkeypatch.setattr(r.hzlib, "sleep", w.sleep)
     monkeypatch.setattr(r.urllib.request, "urlopen", lambda url, **kw: w.urlopen(url, **kw) and Reply())
-    monkeypatch.setattr(r.edge, "run", w.run)
-    monkeypatch.setattr(r.edge, "release_dir", lambda: str(work))
+    monkeypatch.setattr(r.wire, "run", w.run)
+    monkeypatch.setattr(r.wire, "release_dir", lambda: str(work))
     monkeypatch.setattr(r, "refuse_tag_on_main", lambda version, action: None)
     r.remember(version=VERSION)
     r.paths()[0].touch()
@@ -237,7 +237,7 @@ def cut(rel):
 def test_pause_before_the_release_pr_deletes_the_local_only_branch_at_its_head(cut, capsys):
     assert cut.main([VERSION, "--pause"]) == 0
     w = cut.world
-    assert w.local == "" and w.current == "main" and ["git", "-C", cut.edge.release_dir(), "update-ref", "-d", f"refs/heads/{BRANCH}", HEAD] in w.git
+    assert w.local == "" and w.current == "main" and ["git", "-C", cut.wire.release_dir(), "update-ref", "-d", f"refs/heads/{BRANCH}", HEAD] in w.git
     out = capsys.readouterr().out
     assert f"PAUSED {VERSION}" in out and f"the local-only {BRANCH} was deleted at {HEAD}" in out
     assert cut.state() == {"version": VERSION}, "the receipt stays: the original command resumes it"
@@ -306,7 +306,7 @@ def test_drop_preserves_local_work_without_all_the_proofs(rel, change, capsys):
                 w.branch = HEAD
             return run(argv, **kwargs)
 
-        rel.edge.run = returned
+        rel.wire.run = returned
     if change == "unpinned":
         rel.write_state({"version": VERSION})
     assert rel.main([VERSION, "--drop-candidate", "--reason", REASON]) == 0
@@ -326,6 +326,6 @@ def test_drop_preserves_a_replacement_local_branch_even_after_the_initial_proof(
             w.local = OTHER
         return run(argv, **kwargs)
 
-    monkeypatch.setattr(rel.edge, "run", moved)
+    monkeypatch.setattr(rel.wire, "run", moved)
     assert rel.main([VERSION, "--drop-candidate", "--reason", REASON]) == 0
     assert w.local == OTHER and "moved off" in capsys.readouterr().out

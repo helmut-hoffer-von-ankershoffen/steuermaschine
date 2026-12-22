@@ -4,7 +4,7 @@ else (including `uv tool run`) passes through to the real uv.
 
 Moved from the former PATH shim with its decision unchanged (the bash became Python line by line). Isolation is judged
 on the literal UV_TOOL_DIR / UV_TOOL_BIN_DIR strings (no symlink resolution; a HOME-only isolation is refused, which is
-safe). The decision is pure on (args, environment, home); passing through and recording the opt-in is the edge's.
+safe). The decision is pure on (args, environment, home); passing through and recording the opt-in is the caller's.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def outside(value: str, live_tools: Path, live_bin: Path) -> bool:
 
 def decide(args: Sequence[str], environ: Mapping[str, str], home: Path) -> str:
     """'pass' (not a live heinzel tool change), 'isolated' (both tool directories outside the live ones), 'allowed' (the live
-    opt-in; the edge records it) or 'refused'."""
+    opt-in; the caller records it) or 'refused'."""
     found = tool_command(args)
     if not found:
         return "pass"

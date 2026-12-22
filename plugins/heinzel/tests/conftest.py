@@ -23,19 +23,19 @@ def _records_for_tests():
     """The setting queue_records_dir has no default (a machine's checkout; production refuses, naming the key). The
     moved tests compute their paths when a module loads, as before: the configured checkout, else the session's empty
     sandbox, so that no test reads or writes the records of this machine."""
-    from steuermaschine_heinzel.native.queue_lib import edge
+    from steuermaschine_heinzel.native.queue_lib import wire
 
-    return edge._records[0] if edge._records else _SANDBOX_RECORDS
+    return wire._records[0] if wire._records else _SANDBOX_RECORDS
 
 
 def _install_records_default():
     import importlib
 
-    from steuermaschine_heinzel.native.queue_lib import edge
+    from steuermaschine_heinzel.native.queue_lib import wire
 
-    edge.REFUSING_RECORDS_DIR = edge.records_dir  # the production function, for the test of its refusal
+    wire.REFUSING_RECORDS_DIR = wire.records_dir  # the production function, for the test of its refusal
     for name in ("queue_lib", "ship_lib", "train_lib", "release_lib", "release_read_lib"):
-        importlib.import_module(f"steuermaschine_heinzel.native.{name}.edge").records_dir = _records_for_tests
+        importlib.import_module(f"steuermaschine_heinzel.native.{name}.wire").records_dir = _records_for_tests
 
 
 _install_records_default()

@@ -5,7 +5,7 @@ import tomllib
 from steuermaschine.engine import Refuse
 
 from .. import queue_hold
-from ..queue_lib import edge, hzlib
+from ..queue_lib import hzlib, wire
 from . import recovery_preflight, rejection, runner
 
 QUERY = """query($owner:String!,$repo:String!,$branch:String!,$ref:String!,$pr:Int!){
@@ -16,7 +16,7 @@ QUERY = """query($owner:String!,$repo:String!,$branch:String!,$ref:String!,$pr:I
 
 def local(work: str, version: str, old: str, base: str, head: str) -> None:
     def git(*args: str) -> str:
-        result = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+        result = wire.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
         if result.returncode:
             raise Refuse("cannot verify prepared release checkout")
         return str(result.stdout).strip()

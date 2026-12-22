@@ -12,7 +12,7 @@ import pytest
 
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.protocols import Result
-from steuermaschine_heinzel.native.queue_lib import auto_arm, batch_queue, bead_stamp, combine_notes, core_facts, edge, full_pr, hzlib, main_plan
+from steuermaschine_heinzel.native.queue_lib import auto_arm, batch_queue, bead_stamp, combine_notes, core_facts, full_pr, hzlib, main_plan, wire
 
 CORE = hzlib.CORE
 MAIN = "1" * 40
@@ -31,7 +31,7 @@ class Queue:
         self.head = BATCH_HEAD
         self.extra: dict[str, Any] = {}
         self.alarms: dict[str, str] = {}
-        self.edge = SimpleNamespace(raise_alarm=lambda key, level, text: self.alarms.__setitem__(key, text),
+        self.wire = SimpleNamespace(raise_alarm=lambda key, level, text: self.alarms.__setitem__(key, text),
                                     clear_alarm=lambda key: self.alarms.pop(key, None))
 
     def load(self) -> dict[str, Any]:
@@ -114,7 +114,7 @@ def gh(monkeypatch):
     monkeypatch.setattr(hzlib, "gh", gh_call)
     monkeypatch.setattr(hzlib, "tool_required_checks", lambda repo: {"CI OK"})
     monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: set())
-    monkeypatch.setattr(edge, "setting", lambda name: 5 if name == "queue_batch_max" else None)
+    monkeypatch.setattr(wire, "setting", lambda name: 5 if name == "queue_batch_max" else None)
     monkeypatch.setattr(batch_queue, "squash_body", lambda: True)
     monkeypatch.setattr(auto_arm, "freeze_without_candidate", lambda repo: "")
     monkeypatch.setattr(full_pr, "required", lambda head: None)
@@ -194,8 +194,8 @@ def test_a_member_that_fails_its_own_gate_goes_alone(gh, monkeypatch, patch, why
     (lambda q, m: m.setattr(auto_arm, "freeze_without_candidate", lambda repo: "merge freeze is on"), "merge freeze is on"),
     (lambda q, m: m.setattr(auto_arm, "armed_on_github", lambda repo: ["800"]), "armed"),
     (lambda q, m: m.setattr(auto_arm, "armed_on_github", lambda repo: None), "armed"),
-    (lambda q, m: m.setattr(edge, "setting", lambda name: 1), "off"),
-    (lambda q, m: m.setattr(edge, "setting", lambda name: None), "off"),
+    (lambda q, m: m.setattr(wire, "setting", lambda name: 1), "off"),
+    (lambda q, m: m.setattr(wire, "setting", lambda name: None), "off"),
     (lambda q, m: m.setattr(batch_queue, "squash_body", lambda: False), "changelog"),
     (lambda q, m: q.items.pop(), "fewer than two"),
 ])
@@ -488,11 +488,11 @@ def test_the_setting_bounds_the_batch_and_is_off_by_default(monkeypatch):
 
     assert QueueSettings.model_fields["queue_batch_max"].default == 0
     for value in (None, 0, 1, "x"):
-        monkeypatch.setattr(edge, "setting", lambda name, v=value: v)
+        monkeypatch.setattr(wire, "setting", lambda name, v=value: v)
         assert batch_queue.limit() == value if value in (0, 1) else batch_queue.limit() == 0
-    monkeypatch.setattr(edge, "setting", lambda name: 3)
+    monkeypatch.setattr(wire, "setting", lambda name: 3)
     assert batch_queue.limit() == 3
-    monkeypatch.setattr(edge, "setting", lambda name: 9)
+    monkeypatch.setattr(wire, "setting", lambda name: 9)
     assert batch_queue.limit() == 5
 
 
@@ -581,7 +581,7 @@ def test_a_persistent_refusal_goes_alone_and_is_not_held_behind_batches(gh, monk
 
 
 def test_the_plan_reads_only_and_shows_a_switched_off_queue_what_it_would_batch(gh, monkeypatch):
-    monkeypatch.setattr(edge, "setting", lambda name: None)
+    monkeypatch.setattr(wire, "setting", lambda name: None)
     q = Queue([entry("901"), entry("902"), entry("903", fixes_main=True)])
     gh.on(f"pr view 902 -R {CORE} --json headRefOid,statusCheckRollup", checks("902", "PENDING"))
     assert batch_queue.form_batch(q, 0) == ""

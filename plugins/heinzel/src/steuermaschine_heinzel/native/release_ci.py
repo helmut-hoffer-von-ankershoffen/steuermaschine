@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -306,7 +307,7 @@ def publish_gate(gh: Gh, repo: str, version: str, limit: float) -> ios_lib.Gate:
 def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     """The driver's iOS step of the newest release candidate: started at its tag (beside the signing of the Mac app),
     TestFlight X.Y.Z with the next build number (`sm release ios`), confirmed once the pre-release is published. A
-    candidate is never made live here (that is the edge Macs' own updater) and never goes beyond the internal group."""
+    candidate is never made live here (that is the own updater of the Macs on Beta and Dev) and never goes beyond the internal group."""
     version = newest_rc(gh, repo, latest)
     if not version:
         return Follow.model_validate({})
@@ -332,7 +333,8 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
         return Follow.model_validate({"rc": version, "rc_ios": "failed", "exit": 1,  # model_validate: the strict debt counts Field defaults as missing
                                        "lines": [f"follow: the iOS step of {version} failed {IOS_ATTEMPTS} times; run sm release ios {version} after the fix"]})
     try:  # nothing of the tag is checked out or built before its origin is proven (a tag on main is reviewed code); only that commit is built
-        proven = rc_branch.proven_commit(f"v{version}", repo, lambda path: gh.try_json(["api", f"repos/{repo}/{path}"])[0], w.commands, rc_branch.core_repository(w.settings or {}))
+        proven = rc_branch.proven_commit(f"v{version}", repo, lambda path: gh.try_json(["api", f"repos/{repo}/{path}"])[0], w.commands, rc_branch.core_repository(w.settings or {}),
+                                         lambda line: print(line, file=sys.stderr, flush=True))
     except rc_branch.Refused as refusal:  # no attempt used: the next tick looks again; the RC's own follower alarms
         return Follow.model_validate({"rc": version, "lines": [f"follow: the iOS step of {version} does not start: {refusal}"]})
     if dry_run:

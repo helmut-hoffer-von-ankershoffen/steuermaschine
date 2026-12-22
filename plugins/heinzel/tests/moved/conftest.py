@@ -16,14 +16,14 @@ def no_real_github(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def unconfigured_edges(monkeypatch):
-    """A moved test sees the edges as a directly called tool does: no release checkout or records dir set by a native
+def unconfigured_wiring(monkeypatch):
+    """A moved test sees the wiring as a directly called tool does: no release checkout or records dir set by a native
     command of an earlier test (`configure_release` and `configure` keep module state)."""
-    from steuermaschine_heinzel.native.queue_lib import edge as queue_edge
-    from steuermaschine_heinzel.native.release_lib import edge as release_edge
+    from steuermaschine_heinzel.native.queue_lib import wire as queue_wire
+    from steuermaschine_heinzel.native.release_lib import wire as release_wire
 
-    monkeypatch.setattr(release_edge, "_conf", {})
-    monkeypatch.setattr(queue_edge, "_records", [])
+    monkeypatch.setattr(release_wire, "_conf", {})
+    monkeypatch.setattr(queue_wire, "_records", [])
 
 
 @pytest.fixture(autouse=True)

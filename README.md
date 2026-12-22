@@ -18,7 +18,7 @@ The name: not a Steuermann, a human helmsman, but a Maschine that steers. The ow
 
 An agent that ships a change has to remember a pipeline: which check comes first, which run to wait for, what must never be done twice. It forgets this at every context reset. `sm` holds that knowledge instead:
 
-- **One next command.** Bare `sm` prints where the project stands, the command to type now, and the mistake most likely at this step.
+- **One next command.** `sm next` prints where the project stands, the command to type now, and the mistake most likely at this step. Bare `sm` lists the commands.
 - **Resumable.** State lives per head and per release. The same command continues where it stopped.
 - **Dry by default.** A step that writes outside the machine runs only with `--live`.
 - **Review stops.** A pipeline halts at a digest until someone other than the author records a verdict.
@@ -48,7 +48,7 @@ mkdir /tmp/toy && cd /tmp/toy && git init -q -b main && git commit -q --allow-em
 printf '[project]\nname = "toy-demo"\nplugin = "toy"\n' > steuermaschine.toml
 git checkout -q -b feat/hello && echo hi > hello.txt && git add hello.txt && git commit -q -m hello
 
-sm                         # PHASE idle
+sm next                    # PHASE idle
 sm head ship .             # dry run: prints what it would do
 sm head ship . --live      # pushes, opens the PR, then waits for CI
 sm sim ci green .          # play the outside world: CI turns green
@@ -59,7 +59,7 @@ sm head ship . --live      # continues: merge, tag, finished
 
 | Command | What it answers or does |
 |---|---|
-| `sm` / `sm go` | Where the project stands and the one next command. Read-only |
+| `sm next` / `sm go` | Where the project stands and the one next command. Read-only. Bare `sm` lists the commands |
 | `sm head ...` | Take one head through the project's pipeline |
 | `sm release ...` | Take one version through the release pipeline |
 | `sm review verdict` / `list` | Record or list an independent verdict on an exact digest |
@@ -74,7 +74,7 @@ sm head ship . --live      # continues: merge, tag, finished
 
 Every command explains itself with `--help`: purpose, when to use it, what it changes, an example, what comes next. `sm self tree` prints the whole tree.
 
-`sm go` prints `PHASE`, `NEXT` and `TRAP`, and `WAITING` when the run waits on CI or a reviewer.
+`sm next` (the same as `sm go`) prints `PHASE`, `NEXT` and `TRAP`, and `WAITING` when the run waits on CI or a reviewer.
 
 Exit codes: 0 done or a planned stop, 1 refused, 2 usage, 3 alarm, 70 tool error or plugin not loaded, 75 waiting (run the same command again).
 

@@ -31,7 +31,7 @@ split_key = identity.split_key
 
 def checkout_repo() -> str | None:
     """The project repository of the current directory's origin (a bare PR number there means that repository)."""
-    return repos.repo_of_checkout(EDGE.commands) if EDGE.commands is not None else None
+    return repos.repo_of_checkout(WIRE.commands) if WIRE.commands is not None else None
 
 
 RUN_URL = re.compile(r"/runs/(\d+)")
@@ -41,23 +41,23 @@ STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
 TIMEOUT, LOG_TIMEOUT = 60.0, 180.0
 
 
-class Edge:
+class Wire:
     """How the functions below reach the world."""
 
     def __init__(self, commands: Any = None, clock: Any = None):
         self.commands, self.clock = commands, clock or SystemClock()
 
 
-EDGE = Edge()
+WIRE = Wire()
 
 
-def bind(edge: Edge, core: str) -> None:
-    global EDGE, CORE
-    EDGE, CORE = edge, core or identity.CORE
+def bind(wire: Wire, core: str) -> None:
+    global WIRE, CORE
+    WIRE, CORE = wire, core or identity.CORE
 
 
 def gh(*args: str, timeout: float = TIMEOUT) -> tuple[int, str]:
-    done = Gh(EDGE.commands, timeout=timeout, clock=EDGE.clock).run(list(args))
+    done = Gh(WIRE.commands, timeout=timeout, clock=WIRE.clock).run(list(args))
     return done.rc, done.out
 
 
@@ -70,11 +70,11 @@ def ghj(*args: str, default: Any = None) -> Any:
 
 
 def sleep(seconds: float) -> None:
-    EDGE.clock.sleep(seconds)
+    WIRE.clock.sleep(seconds)
 
 
 def now() -> float:
-    return float(EDGE.clock.now())
+    return float(WIRE.clock.now())
 
 
 def settled(rollup: list[dict[str, Any]]) -> bool:

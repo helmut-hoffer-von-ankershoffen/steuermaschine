@@ -5,7 +5,7 @@ Origin: bead 'Mini overload x3'. Only processes whose args/cwd sit under builder
 service, Claude.app, Chrome and the governor itself are never touched.
 
 Moved from the former governor with its decisions unchanged (`eligible`, `pick`, `step`, `resume`). What changed is the
-edge: the process table and cwd come from `ps` and `lsof` through the Commands provider, signals are the caller's `kill`,
+wire: the process table and cwd come from `ps` and `lsof` through the Commands provider, signals are the caller's `kill`,
 the state is a dict the caller keeps in the Store (`legacy_state` reads the former file, read-only), and the thresholds
 are bound from settings. Never eligible either: any sm process (`smprocs.Shapes`: the real process shapes, the stable install
 root), whatever it runs. `pick` with `shapes=None` (the shapes could not be established) stops nothing (fail closed).

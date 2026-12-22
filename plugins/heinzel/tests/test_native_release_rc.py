@@ -51,7 +51,7 @@ def ready(gh, workflow=WORKFLOW):
     not_ready(gh)
     gh.on(f"repos/{REPO}/contents/.github/workflows/candidate.yml", content(workflow))
     gh.on(f"repos/{REPO}/contents/scripts/release_cut.py", content("# cut"))
-    gh.on("actions/variables/RELEASE_CHANNELS", {"name": "RELEASE_CHANNELS", "value": "edge"})
+    gh.on("actions/variables/RELEASE_CHANNELS", {"name": "RELEASE_CHANNELS", "value": "rc"})
     gh.on("environments/release/secrets", {"secrets": [{"name": "RELEASE_DEPLOY_KEY"}]})
     gh.on(f"repos/{REPO}/rulesets", [{"id": 1, "enforcement": "active"}, {"id": 2, "enforcement": "active"}, {"id": 3, "enforcement": "active"}, {"id": 4, "enforcement": "disabled"}])
     for number, (_, pattern, rules) in enumerate(rc.RULESETS, 1):
@@ -241,7 +241,7 @@ def test_an_rc_missing_a_stage_is_not_published_and_has_no_g1():
     assert "not published yet: wheel attested, Mac app signed and notarized, PyPI, TestFlight build in internal group" in head and "G1 -" in head
 
 
-def test_stage_edge_cases_draft_final_unreadable_attestation_and_missing_release():
+def test_stage_odd_cases_draft_final_unreadable_attestation_and_missing_release():
     gh = FakeGh()
     gh.on("attestations/sha256:", 502)
     found = rc.stages(client(gh), REPO, rc_release(prerelease=False), "0.9.98rc1", times(""), times(""))
@@ -301,6 +301,9 @@ def test_readiness_edges_unreadable_ruleset_bad_workflow_bytes_variable_errors_a
     assert rc.Check(name="x", state=rc.OK, detail="d", needs="n").line() == "ok       x: d"
     gh.on("actions/variables/RELEASE_CHANNELS", {"value": "stable"})
     assert next(c for c in rc.readiness(client(gh), REPO)[0] if c.name == "variable RELEASE_CHANNELS").detail == "is 'stable'"
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": "rc,beta"})
+    beta = next(c for c in rc.readiness(client(gh), REPO)[0] if c.name == "variable RELEASE_CHANNELS")
+    assert beta.state == rc.MISSING and "sm cannot follow those yet" in beta.detail and "names rc" in beta.needs
     gh.on(f"repos/{REPO}/commits/main", {"sha": SHA})
     gh.on(f"repos/{REPO}/compare/{SHA}...main", 502)
     sha, on_main, why = rc.resolve(client(gh), REPO, "main")

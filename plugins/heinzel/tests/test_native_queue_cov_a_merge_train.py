@@ -36,10 +36,10 @@ class Script:
 
 def test_gh_wrapper_merge_prefers_stderr(monkeypatch):
     seen = []
-    monkeypatch.setattr(mt.edge, "run", lambda argv, **kw: seen.append(kw) or SimpleNamespace(returncode=1, stdout="out", stderr="err\n"))
+    monkeypatch.setattr(mt.wire, "run", lambda argv, **kw: seen.append(kw) or SimpleNamespace(returncode=1, stdout="out", stderr="err\n"))
     assert mt.gh("pr", "merge", "1") == (1, "err\n")
     assert seen[0]["env"]["GH_DEBUG"] == ""
-    monkeypatch.setattr(mt.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout="out", stderr=" "))
+    monkeypatch.setattr(mt.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout="out", stderr=" "))
     assert mt.gh("pr", "merge", "1") == (1, "out")
     assert mt.gh("pr", "view", "1") == (1, "out")
 

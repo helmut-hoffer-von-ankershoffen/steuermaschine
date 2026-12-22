@@ -206,9 +206,9 @@ def mirror_error(log: str) -> bool:
 def related_tests(changed: list[str]) -> set[str] | None:
     """The test files Core's own related-tests selection picks for CHANGED, from the configured Core checkout; None
     when no checkout is configured or it cannot be read (the caller then compares file names)."""
-    from . import edge
+    from . import wire
 
-    root = str(edge.setting("select_repo_dir") or edge.setting("core_repo_dir") or "")
+    root = str(wire.setting("select_repo_dir") or wire.setting("core_repo_dir") or "")
     if not root:
         return None
     try:

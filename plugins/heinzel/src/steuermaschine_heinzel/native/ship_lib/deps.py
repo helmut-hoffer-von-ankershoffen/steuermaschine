@@ -7,7 +7,7 @@ import io
 import sys
 from dataclasses import dataclass
 
-from ..queue_lib import edge, hzlib
+from ..queue_lib import hzlib, wire
 
 
 @dataclass
@@ -34,7 +34,7 @@ def settings() -> dict:
 def configure() -> dict:
     """Point the moved modules at the configured records checkout before one is loaded (they compute paths at load)."""
     conf = settings()
-    edge.configure(conf.get("queue_records_dir"))
+    wire.configure(conf.get("queue_records_dir"))
     return conf
 
 

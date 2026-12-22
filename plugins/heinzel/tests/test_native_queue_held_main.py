@@ -98,8 +98,8 @@ def test_nothing_is_rerun(hub, change):
 def test_the_alarm_names_the_command_for_the_reason(hub, row, command):
     qd.save({"items": [row | {"green_waiting_since": 1}]})
     raised = {}
-    edge = SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text), clear_alarm=raised.pop)
-    q = SimpleNamespace(**vars(qd) | {"edge": edge, "freeze_holder": lambda: "x"})
+    wire = SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text), clear_alarm=raised.pop)
+    q = SimpleNamespace(**vars(qd) | {"wire": wire, "freeze_holder": lambda: "x"})
     auto_arm.watch_green(q, row, hub.view, 100 * 60)
     assert "clear it: " in raised["queue-green:5"] and command in raised["queue-green:5"] and row["detail"] in raised["queue-green:5"]
 
@@ -108,7 +108,7 @@ def test_a_pr_the_merge_rule_took_out_is_watched_until_its_head_moves(hub):
     row = item(status="needs work", detail="merge rule: x", green_waiting_since=1)
     qd.save({"items": [row]})
     cleared = []
-    q = SimpleNamespace(**vars(qd) | {"edge": SimpleNamespace(clear_alarm=cleared.append)})
+    q = SimpleNamespace(**vars(qd) | {"wire": SimpleNamespace(clear_alarm=cleared.append)})
     auto_arm.watch_green(q, row, hub.view | {"headRefOid": "b" * 40}, 100 * 60)
     assert cleared == ["queue-green:5"]
 
@@ -121,8 +121,8 @@ def test_a_green_pr_that_is_refused_alarms_at_once_in_one_line(hub, row, command
     """1061: a refusal does not pass with time; the first tick that sees it green raises the alarm, without a traceback."""
     qd.save({"items": [row]})
     raised = {}
-    edge = SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text), clear_alarm=raised.pop)
-    q = SimpleNamespace(**vars(qd) | {"edge": edge, "freeze_holder": lambda: "x"})
+    wire = SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text), clear_alarm=raised.pop)
+    q = SimpleNamespace(**vars(qd) | {"wire": wire, "freeze_holder": lambda: "x"})
     auto_arm.watch_green(q, row, hub.view, 100 * 60)
     text = raised["queue-green:5"]
     assert "is refused: " + row["detail"] in text and command in text and "\n" not in text
@@ -133,7 +133,7 @@ def test_a_green_pr_that_only_waits_still_gets_the_green_wait(hub):
     row = item(detail=auto_arm.ARMED)
     qd.save({"items": [row]})
     raised = {}
-    q = SimpleNamespace(**vars(qd) | {"edge": SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text))})
+    q = SimpleNamespace(**vars(qd) | {"wire": SimpleNamespace(raise_alarm=lambda key, level, text: raised.__setitem__(key, text))})
     auto_arm.watch_green(q, row, hub.view, 100 * 60)
     assert raised == {}
 

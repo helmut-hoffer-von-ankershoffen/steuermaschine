@@ -13,7 +13,7 @@ from typing import Any
 
 from ..queue_lib import core_facts, core_policy, hzlib
 from ..queue_lib import release_candidate as strict
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 
 SCHEMA = 'candidate-capacity-audit/v1'
 COMPOSITE = 'candidate-capacity-composite/v1'
@@ -58,7 +58,7 @@ def get(path: str) -> Any:
 
 
 def download(artifact_id: int) -> bytes:
-    run: Callable[..., subprocess.CompletedProcess[bytes]] = edge.run
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = wire.run
     done = run(['gh', 'api', f'repos/{hzlib.CORE}/actions/artifacts/{artifact_id}/zip'],
                capture_output=True, check=False, timeout=30)
     require(done.returncode == 0 and len(done.stdout) <= 1024 * 1024, 'source artifact unavailable or oversized')

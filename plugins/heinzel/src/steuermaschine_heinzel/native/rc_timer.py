@@ -423,8 +423,9 @@ def row_max_age(hours: str, written: float, now: float) -> float:
 
 
 def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None = None) -> Decision:
-    from .release_lib.binding import core_repo
     from steuermaschine.github import Gh
+
+    from .release_lib.binding import core_repo
 
     mode = str(rt.settings.get("rc_timer") or "shadow")
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
@@ -595,10 +596,10 @@ def backoff(store: Any, version: str) -> str:
 
 def failure(store: Any, ds: dict[str, Any], version: str, sha: str, outcome: str, now: float) -> dict[str, Any]:
     """Record a failed drive (backoff) and push the ALERT again; the new drive state."""
-    from .queue_lib import edge
+    from .queue_lib import wire
 
     unack(store, FAILED_ALARM)
-    edge.raise_alarm(FAILED_ALARM, "ALERT", f"BUILD TIMER DRIVE FAILED: sm release drive {version} {outcome}; see {DRIVE_LOG}; sm why {version}; "
+    wire.raise_alarm(FAILED_ALARM, "ALERT", f"BUILD TIMER DRIVE FAILED: sm release drive {version} {outcome}; see {DRIVE_LOG}; sm why {version}; "
                      f"no new drive of {version} until sm alarm ack {FAILED_ALARM}")
     return {**ds, "retry": None, "failed": {"version": version, "sha": sha, "at": int(now), "outcome": outcome}}
 
@@ -614,7 +615,7 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
     times; anything else, or a stopped drive, raises the ALERT rc-timer-drive-failed and backs off. A lock that cannot be
     read is removed with the ALERT rc-timer-drive-stuck; a drive past DRIVE_MAX_SECONDS is stopped (SIGTERM, then SIGKILL)
     with the same ALERT."""
-    from .queue_lib import edge, overrides
+    from .queue_lib import overrides, wire
 
     kind, lock, text = lock_state(now)
     if kind == "none":
@@ -627,7 +628,7 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
         log(line)
         note(line)
         overrides.auto_audit("rc-timer-drive-end", outcome="malformed lock removed")
-        edge.raise_alarm(STUCK_ALARM, "ALERT", f"BUILD TIMER DRIVE STUCK: {text}; removed it; see {DRIVE_LOG}; sm release rc-timer")
+        wire.raise_alarm(STUCK_ALARM, "ALERT", f"BUILD TIMER DRIVE STUCK: {text}; removed it; see {DRIVE_LOG}; sm release rc-timer")
         return ""
     pid = int(lock["pid"] or pid_file())
     if kind == "stuck":
@@ -639,7 +640,7 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
             log(line)
             note(line)
             overrides.auto_audit("rc-timer-drive-stuck", version=lock["version"], pid=pid, outcome="SIGTERM")
-            edge.raise_alarm(STUCK_ALARM, "ALERT", f"BUILD TIMER DRIVE STUCK: {text}; stopped it; see {DRIVE_LOG}; sm why {lock['version']}")
+            wire.raise_alarm(STUCK_ALARM, "ALERT", f"BUILD TIMER DRIVE STUCK: {text}; stopped it; see {DRIVE_LOG}; sm why {lock['version']}")
         return text
     version, sha = str(lock["version"]), str(lock.get("sha") or "")
     stopped = bool(lock.get("stopped"))
@@ -653,8 +654,8 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
     retries = int(lock.get("retries") or 0)
     if not outcome:
         ds = {}
-        edge.clear_alarm(FAILED_ALARM)
-        edge.clear_alarm(STUCK_ALARM)
+        wire.clear_alarm(FAILED_ALARM)
+        wire.clear_alarm(STUCK_ALARM)
     elif text == "75" and not stopped and retries < RETRIES:
         ds = {**ds, "retry": {"version": version, "sha": sha, "intro": str(lock.get("intro") or ""), "count": retries + 1}}
         line = f"rc timer (live): the drive of {version} (pid {pid}) ended with exit 75 (a fact is not true yet): it runs again at the next slot ({retries + 1}/{RETRIES})"
@@ -835,14 +836,14 @@ def mode_mismatch(configured: str, running: str, row: Any) -> str:
 
 def check_mode(rt: Any, configured: str | None = None) -> str:
     """Every tick: raise or clear the ALERT rc-timer-mode-mismatch; its text ('' when the modes agree)."""
-    from .queue_lib import edge
+    from .queue_lib import wire
 
     running = str(rt.settings.get("rc_timer") or "shadow")
     text = mode_mismatch(configured_mode() if configured is None else configured, running, read_json(statedir.path(STATE_FILE)))
     if text:
-        edge.raise_alarm(MODE_ALARM, "ALERT", text)
+        wire.raise_alarm(MODE_ALARM, "ALERT", text)
     else:
-        edge.clear_alarm(MODE_ALARM)
+        wire.clear_alarm(MODE_ALARM)
     return text
 
 

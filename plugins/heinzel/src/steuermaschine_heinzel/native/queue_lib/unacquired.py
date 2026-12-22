@@ -36,7 +36,7 @@ from datetime import datetime
 from typing import Any
 
 from ..release_lib import candidate_capacity
-from . import core_facts, edge, hzlib, main_lanes, overrides, runner_lost, setup_failure
+from . import core_facts, hzlib, main_lanes, overrides, runner_lost, setup_failure, wire
 
 LIMIT = 2
 SETTLE_SECONDS = 600  # GitHub may still show the old failed checks this long after a request
@@ -70,7 +70,7 @@ def streams(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
 def queued_limit() -> float:
     """Seconds a job may sit queued without a runner before its run is cancelled for a rerun."""
-    value = edge.setting("queue_infra_queued_minutes")
+    value = wire.setting("queue_infra_queued_minutes")
     return float(value if isinstance(value, (int, float)) and value > 0 else QUEUED_MINUTES) * 60
 
 

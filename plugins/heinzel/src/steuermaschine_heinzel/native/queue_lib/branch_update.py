@@ -142,7 +142,7 @@ def current(q: Any, now: float) -> dict[str, Any]:
     row = next((i for i in data["items"] if i["key"] == record["key"]), None)
     late = now - float(record.get("at") or 0) > UPDATE_SECONDS
     if late and alive(record.get("pid")):  # still running (the push waits for the run lock): never a second one beside it
-        q.edge.raise_alarm(f"queue-update:{record['key']}", "ALERT",
+        q.wire.raise_alarm(f"queue-update:{record['key']}", "ALERT",
                            f"the queue's `sm pr update {record.get('pr')}` (pid {record.get('pid')}) still runs after "
                            f"{UPDATE_SECONDS // 60} min; no other update starts; log: {record.get('log')}")
         return record
@@ -212,7 +212,7 @@ def lanes(q: Any, now: float) -> dict[str, dict[str, Any]]:
             continue
         late = now - float(record.get("at") or 0) > UPDATE_SECONDS
         if late and alive(record.get("pid")):
-            q.edge.raise_alarm(f"queue-update:{key}", "ALERT",
+            q.wire.raise_alarm(f"queue-update:{key}", "ALERT",
                                f"the queue's `{record.get('command')}` (pid {record.get('pid')}) still runs after "
                                f"{UPDATE_SECONDS // 60} min; its slot stays taken; log: {record.get('log')}")
             kept[key] = record
@@ -247,7 +247,7 @@ def keep_lane(q: Any, item: dict[str, Any], info: dict[str, Any], *, green: bool
     """ITEM (not Core) is BEHIND main: keep it queued and start its update when the lane rules allow it (module doc);
     the detail it now has. GREEN: every gating check of its head passed."""
     from ... import state as statedir
-    from ..release_lib import edge as release_edge
+    from ..release_lib import wire as release_wire
 
     now = time.time() if now is None else now
     key = item["key"]
@@ -274,7 +274,7 @@ def keep_lane(q: Any, item: dict[str, Any], info: dict[str, Any], *, green: bool
         detail = f"not armed: behind main; the queue updates it once one of {LANE_SLOTS} updates in flight ends ({', '.join(sorted(flying))})"
     else:
         log = str(statedir.root() / f"branch-update-{re.sub(r'[^A-Za-z0-9_.-]+', '-', key)}.log")
-        argv = [*release_edge.sm(), "pr", "update", str(item["pr"]), *(["--repo", word(item["repo"])] if word(item["repo"]) else []),
+        argv = [*release_wire.sm(), "pr", "update", str(item["pr"]), *(["--repo", word(item["repo"])] if word(item["repo"]) else []),
                 "--expected-head", pinned]
         try:
             pid = spawn(argv, log)
@@ -287,7 +287,7 @@ def keep_lane(q: Any, item: dict[str, Any], info: dict[str, Any], *, green: bool
             record = {"pr": str(item["pr"]), "pid": pid, "at": int(now), "from": pinned, "log": log, "tip": tip, "command": by_hand}
             q.update(**{LANES_KEY: {**flying, key: record}, HISTORY: history})
             q.log(f"{key}: behind main {tip[:8]} with green checks; started `{by_hand}` (pid {pid})")
-            q.edge.clear_alarm(f"queue-update:{key}")
+            q.wire.clear_alarm(f"queue-update:{key}")
             detail = f"not armed: behind main; the queue's update runs (log: {log}); it queues the new head again"
     if item.get("detail") != detail:
         q.update(key, detail=detail)
@@ -308,7 +308,7 @@ def keep(q: Any, item: dict[str, Any], reason: str, *, info: dict[str, Any] | No
     """ITEM diverged from main: keep it queued and start its update when the rules above allow it; the detail it now has.
     MAY_START: '' when main's tip and the armed PRs allow an update now, else why not (read only when it matters)."""
     from ... import state as statedir
-    from ..release_lib import edge as release_edge
+    from ..release_lib import wire as release_wire
 
     now = time.time() if now is None else now
     key = item["key"]
@@ -325,18 +325,18 @@ def keep(q: Any, item: dict[str, Any], reason: str, *, info: dict[str, Any] | No
         detail = f"not armed: diverged from main; the queue's update runs (log: {running.get('log')}); it queues the new head again"
     elif past.get("failed") == pinned:
         detail = f"not armed: diverged from main; the queue's update of {pinned[:8]} failed: {past.get('why')}; resolve it by hand: {command(item)}"
-        q.edge.raise_alarm(alarm, "ALERT", f"queued PR {key}: {detail.removeprefix('not armed: ')} (log: {past.get('log')})")
+        q.wire.raise_alarm(alarm, "ALERT", f"queued PR {key}: {detail.removeprefix('not armed: ')} (log: {past.get('log')})")
     elif len(starts) >= MAX_STARTS:
         detail = (f"not armed: diverged from main again; the queue updated it {len(starts)} times in {STARTS_WINDOW // 60} min "
                   f"and stops: {command(item)} by hand when main is quiet")
-        q.edge.raise_alarm(alarm, "ALERT", f"queued PR {key}: {detail.removeprefix('not armed: ')}")
+        q.wire.raise_alarm(alarm, "ALERT", f"queued PR {key}: {detail.removeprefix('not armed: ')}")
     elif waits := may_start():
         detail = f"not armed: diverged from main; the queue updates it once {waits}"
     else:
         log = str(statedir.root() / f"branch-update-{key}.log")
         offset = log_offset(log)
         try:
-            pid = spawn([*release_edge.sm(), "pr", "update", str(item["pr"]), "--expected-head", pinned], log)
+            pid = spawn([*release_wire.sm(), "pr", "update", str(item["pr"]), "--expected-head", pinned], log)
         except OSError as error:
             detail = f"not armed: diverged from main; the update could not start ({error}): {command(item)}"
         else:
@@ -344,7 +344,7 @@ def keep(q: Any, item: dict[str, Any], reason: str, *, info: dict[str, Any] | No
             history[key] = {"starts": [*starts, int(now)]}
             q.update(**{KEY: {"key": key, "pr": str(item["pr"]), "pid": pid, "at": int(now), "from": pinned, "log_offset": offset, "log": log}, HISTORY: history})
             q.log(f"{key}: {reason.removeprefix('merge rule: ')}; started `{command(item)}` (pid {pid})")
-            q.edge.clear_alarm(alarm)
+            q.wire.clear_alarm(alarm)
             detail = f"not armed: diverged from main; the queue's update runs (log: {log}); it queues the new head again"
     if item.get("detail") != detail:
         q.update(key, detail=detail)

@@ -86,7 +86,7 @@ def world(monkeypatch):
         return api[repo, path]
 
     monkeypatch.setattr(dep, "api", query)
-    monkeypatch.setattr(dep.edge, "run", lambda *a, **k: SimpleNamespace(stdout=raw))
+    monkeypatch.setattr(dep.wire, "run", lambda *a, **k: SimpleNamespace(stdout=raw))
     monkeypatch.setattr(dep, "plugin_release", lambda tag: dist if tag == TAG else pytest.fail(tag))
     monkeypatch.setattr(dep, "tag_publication", lambda tag: {"release": None, "ref": None} if tag == "app-v" + VERSION else pytest.fail(tag))
     verified, calls = [], []
@@ -336,7 +336,7 @@ def test_only_verified_bytes_reach_attestation(monkeypatch):
         if argv[1:3] == ["release", "download"]:
             Path(argv[-1], "example.tar.gz").write_bytes(b"123")
 
-    monkeypatch.setattr(dep.edge, "run", gh)
+    monkeypatch.setattr(dep.wire, "run", gh)
     asset = {"state": "uploaded", "name": "example.tar.gz", "size": 3, "digest": "sha256:" + DIGEST}
     with pytest.raises(dep.Invalid, match="digest differs"):
         dep.checked_assets(dep.hzlib.PLUGINS, TAG, HEAD, [asset])

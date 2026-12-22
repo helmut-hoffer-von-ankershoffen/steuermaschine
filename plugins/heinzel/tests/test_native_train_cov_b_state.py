@@ -20,7 +20,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(train, "TAIL_DIR", tmp_path / "tails")
     monkeypatch.setattr(train, "CHECKOUT", tmp_path / "checkout")
     monkeypatch.setattr(train, "AUTO_CUT", True)
-    monkeypatch.setattr(train.edge, "note", lambda text: None)
+    monkeypatch.setattr(train.wire, "note", lambda text: None)
     return tmp_path
 
 
@@ -160,11 +160,11 @@ def test_real_say_now_sleep(capsys, monkeypatch):
 
 def test_real_gh(monkeypatch):
     real = train.Real()
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(0, '{"a": 1}'))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(0, '{"a": 1}'))
     assert real._gh("x") == {"a": 1}
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(0, "  "))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(0, "  "))
     assert real._gh("x") is None
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(1, "", "bad thing"))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(1, "", "bad thing"))
     with pytest.raises(RuntimeError, match="bad thing"):
         real._gh("a", "b", "c", "d")
 
@@ -188,7 +188,7 @@ def test_real_receipts():
 
 def test_real_drive(monkeypatch, capsys):
     started = []
-    monkeypatch.setattr(train.edge, "train_run", lambda v: ["run", v])
+    monkeypatch.setattr(train.wire, "train_run", lambda v: ["run", v])
     monkeypatch.setattr(train.subprocess, "Popen", lambda cmd, **k: started.append((cmd, k)))
     assert train.Real().drive("0.9.9") == 0
     assert started[0][0] == ["run", "0.9.9"] and started[0][1]["start_new_session"] is True
@@ -210,7 +210,7 @@ def test_real_release_queries(monkeypatch):
     assert real.release_pr_open() == 2
     releases = [{"tag_name": "v0.9.9", "published_at": "2026-01-01T00:00:00Z"},
                 {"tag_name": "v0.9.10", "published_at": "2026-01-02T00:00:00Z"},
-                {"tag_name": "edge-v1", "published_at": "2026-01-03T00:00:00Z"},
+                {"tag_name": "v9.9.9.dev1", "published_at": "2026-01-03T00:00:00Z"},
                 {"tag_name": "v0.9.11", "draft": True, "published_at": "2026-01-04T00:00:00Z"}]
     gh_script(monkeypatch, {"releases?per_page": releases})
     tag, stamp = real.latest_tag()
@@ -241,11 +241,11 @@ def test_real_hzlib_passthroughs(monkeypatch):
 
 
 def test_real_defer_cancel_and_has_tag(monkeypatch):
-    monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(0, "cancelled a\ncancelled b\nother"))
+    monkeypatch.setattr(train.wire, "sm", lambda: ["sm"])
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(0, "cancelled a\ncancelled b\nother"))
     assert "2 PR run(s) cancelled" in train.Real().defer_cancel()
     assert train.Real().has_tag("v1") is True
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(1))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(1))
     assert train.Real().has_tag("v1") is False
 
 
@@ -268,10 +268,10 @@ def test_real_cancel_unstarted_main_run(monkeypatch):
         rid = joined.rsplit("/", 1)[1]
         return {"status": "queued" if rid == "1" else "in_progress"}
     monkeypatch.setattr(train.Real, "_gh", fake)
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(0))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(0))
     out = real.cancel_unstarted_main_run("1")
     assert "1 cancelled" in out and "2 kept" in out
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(1, "", "nope"))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(1, "", "nope"))
     assert "cancel failed: nope" in real.cancel_unstarted_main_run("1")
     state["base"] = "b" * 40
     assert real.cancel_unstarted_main_run("1").startswith("kept: the candidate's base")
@@ -292,8 +292,8 @@ def test_real_prepare_checkout(monkeypatch):
         if "bump-my-version" in cmd:
             return done(0, state["version"] + "\n")
         return done(0)
-    monkeypatch.setattr(train.edge, "run", fake)
-    monkeypatch.setattr(train.edge, "gate", lambda: ["gate"])
+    monkeypatch.setattr(train.wire, "run", fake)
+    monkeypatch.setattr(train.wire, "gate", lambda: ["gate"])
     real = train.Real()
     real.prepare_checkout("0.9.9", "0.9.10")
     assert calls[0][:2] == ["git", "clone"]
@@ -315,24 +315,24 @@ def test_real_acceptance_run_and_verify(monkeypatch):
     assert real.acceptance_run("1.0.0") == "?"
     train.RECEIPT.write_text('{"version": "1.0.0", "acceptance_run": 5}')
     assert real.acceptance_run("1.0.0") == "5"
-    monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(0, "LIVE-OK 1.0.1\n"))
+    monkeypatch.setattr(train.wire, "sm", lambda: ["sm"])
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(0, "LIVE-OK 1.0.1\n"))
     assert real.verify_mini("1.0.0") == "LIVE-OK 1.0.1"
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(0, "garbage"))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(0, "garbage"))
     assert "did not report exact" in real.verify_mini("1.0.0")
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(1, "NOT-LIVE: old"))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(1, "NOT-LIVE: old"))
     assert real.verify_mini("1.0.0") == "NOT-LIVE: old"
-    monkeypatch.setattr(train.edge, "run", lambda cmd, **k: done(3, "x"))
+    monkeypatch.setattr(train.wire, "run", lambda cmd, **k: done(3, "x"))
     assert real.verify_mini("1.0.0") == "NOT-LIVE: verifier exited 3"
 
     def boom(cmd, **k):
         raise subprocess.TimeoutExpired("x", 1)
-    monkeypatch.setattr(train.edge, "run", boom)
+    monkeypatch.setattr(train.wire, "run", boom)
     assert real.verify_mini("1.0.0") == "NOT-LIVE: verifier unavailable"
 
 
 def test_real_defer_resume(monkeypatch):
-    monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
+    monkeypatch.setattr(train.wire, "sm", lambda: ["sm"])
     real = train.Real()
     monkeypatch.setattr(real, "incident_active", lambda: False)
     monkeypatch.setattr(real, "say", lambda t: None)
@@ -342,7 +342,7 @@ def test_real_defer_resume(monkeypatch):
         if cmd[-1] == "deferred":
             return results["deferred"]
         return done(0, "resumed 2\n")
-    monkeypatch.setattr(train.edge, "run", fake)
+    monkeypatch.setattr(train.wire, "run", fake)
     assert "unreadable" in real.defer_resume()
     results["deferred"] = done(0, "")
     assert real.defer_resume() == "nothing deferred"
@@ -356,19 +356,19 @@ def test_real_defer_resume(monkeypatch):
 
 def test_real_note_and_notify(monkeypatch):
     notes = []
-    monkeypatch.setattr(train.edge, "note", notes.append)
-    monkeypatch.setattr(train.edge, "notify_owner", lambda text: False)
+    monkeypatch.setattr(train.wire, "note", notes.append)
+    monkeypatch.setattr(train.wire, "notify_owner", lambda text: False)
     real = train.Real()
     real.note("x")
     real.notify("y")
     assert notes[0] == "release train: x" and "NOT notified" in notes[1]
-    monkeypatch.setattr(train.edge, "notify_owner", lambda text: True)
+    monkeypatch.setattr(train.wire, "notify_owner", lambda text: True)
     real.notify("z")
     assert "owner notified" in notes[-1]
 
 
 def test_run_release(monkeypatch):
-    monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
+    monkeypatch.setattr(train.wire, "sm", lambda: ["sm"])
     train.STATE_DIR.mkdir(parents=True)
     lines = ["step one\n", "ok   tag\n", "last\n"]
 
@@ -408,7 +408,7 @@ def watcher(monkeypatch):
 
 def test_keep_hold_watcher_loop(monkeypatch, watcher):
     """The watcher thread: candidate detected once, then tag exists releases the hold."""
-    monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
+    monkeypatch.setattr(train.wire, "sm", lambda: ["sm"])
     train.STATE_DIR.mkdir(parents=True)
     release = threading.Event()
 
@@ -461,7 +461,7 @@ def test_refreshing_a_hold_released_meanwhile_is_no_error(monkeypatch):
 
 def test_keep_hold_survives_a_failing_tag_check(monkeypatch, watcher):
     """has_tag raises once (gh timeout): the watcher logs it, keeps refreshing the hold and asks again."""
-    monkeypatch.setattr(train.edge, "sm", lambda: ["sm"])
+    monkeypatch.setattr(train.wire, "sm", lambda: ["sm"])
     train.STATE_DIR.mkdir(parents=True)
     watcher_done = threading.Lock()
     watcher_done.acquire()
@@ -576,7 +576,7 @@ def test_self_test_passes(capsys):
 
 def test_real_drive_gives_the_runner_its_own_log(monkeypatch):
     started = []
-    monkeypatch.setattr(train.edge, "train_run", lambda v: ["run", v])
+    monkeypatch.setattr(train.wire, "train_run", lambda v: ["run", v])
     monkeypatch.setattr(train.subprocess, "Popen", lambda cmd, **k: started.append(k))
     assert train.Real().drive("0.9.9") == 0
     out = started[0]["stdout"]
@@ -598,7 +598,7 @@ TICK = """import sys
 from pathlib import Path
 from steuermaschine_heinzel.native.train_lib import train
 train.STATE_DIR = Path(sys.argv[1])
-train.edge.train_run = lambda version: [sys.executable, "-c", sys.argv[2], sys.argv[3], sys.argv[4]]
+train.wire.train_run = lambda version: [sys.executable, "-c", sys.argv[2], sys.argv[3], sys.argv[4]]
 train.Real().drive("0.9.9")
 """
 

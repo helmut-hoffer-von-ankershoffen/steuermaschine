@@ -9,7 +9,7 @@ from test_native_queue_auto_arm_rules import merges, tick
 from test_native_queue_commands import ARM, MAIN, PR, gh, items, nothing_real, queue_one, rt  # noqa: F401 - fixtures
 from test_native_queue_main_tip import ADMIN, LINUX, MACOS, job
 
-from steuermaschine_heinzel.native.queue_lib import edge
+from steuermaschine_heinzel.native.queue_lib import wire
 
 LANE = 600
 
@@ -41,8 +41,8 @@ def main_is(gh, *, lane="completed", failed=""):  # noqa: F811
 @pytest.fixture
 def alarms(monkeypatch):
     raised = []
-    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
-    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": True)
+    monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
+    monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": True)
     return raised
 
 

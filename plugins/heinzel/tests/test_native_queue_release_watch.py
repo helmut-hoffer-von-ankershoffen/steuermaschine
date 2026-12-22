@@ -43,9 +43,9 @@ def world(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rw.statedir, "path", lambda name, under=None: tmp_path / name)
     monkeypatch.setattr(rw.hzlib, "gh", gh)
-    monkeypatch.setattr(rw.edge, "setting", settings.get)
-    monkeypatch.setattr(rw.edge, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, f"{level} {text}") or {})
-    monkeypatch.setattr(rw.edge, "clear_alarm", lambda key, source="queue": cleared.append(key) or bool(raised.pop(key, None)))
+    monkeypatch.setattr(rw.wire, "setting", settings.get)
+    monkeypatch.setattr(rw.wire, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, f"{level} {text}") or {})
+    monkeypatch.setattr(rw.wire, "clear_alarm", lambda key, source="queue": cleared.append(key) or bool(raised.pop(key, None)))
     logs: list[str] = []
     return type("World", (), {"raised": raised, "cleared": cleared, "calls": calls, "answers": answers, "tag_answers": tag_answers, "logs": logs,
                               "settings": settings, "tick": staticmethod(lambda: rw.tick(logs.append))})
@@ -54,7 +54,7 @@ def world(tmp_path, monkeypatch):
 def test_replay_of_21_december_raises_release_tag_within_one_tick(world):
     world.answers.append((0, answer(DAY)))
     raised = world.tick()
-    assert list(raised) == ["release-workflow:release-tag.yml"]  # edge.yml's newest real run was a success: no alarm
+    assert list(raised) == ["release-workflow:release-tag.yml"]  # dev-build.yml's newest real run was a success: no alarm
     text = world.raised["release-workflow:release-tag.yml"]
     assert text.startswith("ALERT RELEASE WORKFLOW BROKEN: Release tag (release-tag.yml)")
     assert "ended startup_failure (6 runs in a row)" in text and BROKEN in text and "sm why 50840431791" in text
@@ -121,22 +121,22 @@ def test_a_newer_failing_run_raises_again_after_an_ack(world):
 
 
 def test_an_unreadable_list_changes_nothing(world):
-    world.answers.append((0, answer([run(2, "edge.yml", "failure")])))
+    world.answers.append((0, answer([run(2, "dev-build.yml", "failure")])))
     world.tick()
     world.answers.append((1, ""))
-    assert world.tick() == {} and "release-workflow:edge.yml" in world.raised
+    assert world.tick() == {} and "release-workflow:dev-build.yml" in world.raised
     assert "unreadable" in world.logs[-1]
     world.answers.append((1, "HTTP/2.0 502 Bad Gateway\r\n\r\nnot json"))
     assert world.tick() == {} and "HTTP 502" in world.logs[-1]
 
 
 def test_the_setting_narrows_the_watch_and_an_empty_list_clears_and_stops_reading(world):
-    world.answers.append((0, answer([run(2, "edge.yml", "failure")])))
+    world.answers.append((0, answer([run(2, "dev-build.yml", "failure")])))
     world.tick()
     world.settings["release_watch_workflows"] = ["release-tag.yml"]
-    world.answers.append((0, answer([run(2, "edge.yml", "failure")], etag='W/"e2"')))
+    world.answers.append((0, answer([run(2, "dev-build.yml", "failure")], etag='W/"e2"')))
     world.tick()
-    assert world.raised == {} and world.cleared == ["release-workflow:edge.yml"]
+    assert world.raised == {} and world.cleared == ["release-workflow:dev-build.yml"]
     world.settings["release_watch_workflows"] = []
     world.tick()
     assert len(world.calls) == 4  # off: no read at all
@@ -145,7 +145,7 @@ def test_the_setting_narrows_the_watch_and_an_empty_list_clears_and_stops_readin
 def test_parse_and_workflow_of():
     assert rw.parse(0, "no header") == (0, "", None)
     assert rw.parse(0, "HTTP/2.0 200 OK\nEtag: x\n\n{bad") == (200, "x", None)
-    assert rw.workflow_of({"path": ".github/workflows/edge.yml@refs/heads/main"}) == "edge.yml"
+    assert rw.workflow_of({"path": ".github/workflows/dev-build.yml@refs/heads/main"}) == "dev-build.yml"
     assert rw.workflow_of({"path": "dynamic/dependabot/update-graph"}) == ""
 
 
@@ -282,9 +282,9 @@ def test_a_green_main_clears_an_alarm_whose_record_was_lost(world):
 
 
 def test_an_unreadable_tag_list_does_not_hide_a_red_core_main(world):
-    world.answers.append((0, answer([run(9, "edge.yml", "failure")])))
+    world.answers.append((0, answer([run(9, "dev-build.yml", "failure")])))
     world.tag_answers.append((1, ""))
-    assert list(world.tick()) == ["release-workflow:edge.yml"]
+    assert list(world.tick()) == ["release-workflow:dev-build.yml"]
 
 
 def test_an_empty_setting_turns_the_sm_watch_off_and_clears_its_alarm(world):

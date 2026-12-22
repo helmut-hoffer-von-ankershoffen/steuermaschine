@@ -12,7 +12,7 @@ Digest lines:
   QUARANTINE-STREAK(bead) ... failed N days in a row  3+ days: the bead is flagged with a note (once a day)
 Pure functions are tested in tests/test_native_ci_ops_quarantine.py.
 
-Moved from the former quarantine module. What changed is how it reaches the world (`Edge`, `bind`): GitHub through the
+Moved from the former quarantine module. What changed is how it reaches the world (`Wire`, `bind`): GitHub through the
 one `Gh` client, the artifact cache and the once-a-day marks through the `Store`, the bead note through the tracker
 provider or the `bd` CLI, the date through the `Clock`.
 """
@@ -32,7 +32,7 @@ REPORTS = "heinzel.ci_ops.quarantine_reports"  # per run id: the quarantine repo
 FLAGGED = "heinzel.ci_ops.quarantine_flagged"  # per day: the bead notes written that day
 
 
-class Edge:
+class Wire:
     """How the functions below reach the world. `bind` sets it for one command; a test sets what it needs."""
 
     def __init__(self, commands=None, clock=None, store=None, tracker=None, repo: str = "", beads_dir: Path | None = None, bead_prefix: str = ""):
@@ -40,17 +40,17 @@ class Edge:
         self.repo, self.beads_dir, self.bead_prefix = repo, beads_dir, bead_prefix
 
 
-EDGE = Edge()
+WIRE = Wire()
 R = ""  # OWNER/NAME of the core repository (setting `repo`)
 
 
-def bind(edge: Edge) -> None:
-    global EDGE, R
-    EDGE, R = edge, edge.repo
+def bind(wire: Wire) -> None:
+    global WIRE, R
+    WIRE, R = wire, wire.repo
 
 
 def _today() -> dt.date:
-    return dt.datetime.fromtimestamp(EDGE.clock.now(), dt.UTC).date()
+    return dt.datetime.fromtimestamp(WIRE.clock.now(), dt.UTC).date()
 
 
 MAX_ENTRIES = 8
@@ -60,7 +60,7 @@ FAILING = ("fail", "flaky")
 
 def _sh(args, timeout=60):
     """One read through the one `gh` client: (exit code, stdout)."""
-    done = Gh(EDGE.commands, repo=R, timeout=timeout, clock=EDGE.clock).run(list(args[1:]))
+    done = Gh(WIRE.commands, repo=R, timeout=timeout, clock=WIRE.clock).run(list(args[1:]))
     return done.rc, done.out
 
 
@@ -147,7 +147,7 @@ def last_results(entries, reports):
 
 def registry_text():
     """The registry on main: its text, "" when main has none (HTTP 404), None when it cannot be read."""
-    done = Gh(EDGE.commands, repo=R, timeout=60, clock=EDGE.clock).run(["api", f"repos/{R}/contents/tests/quarantine.toml?ref=main", "-H",
+    done = Gh(WIRE.commands, repo=R, timeout=60, clock=WIRE.clock).run(["api", f"repos/{R}/contents/tests/quarantine.toml?ref=main", "-H",
                                                                         "Accept: application/vnd.github.raw"])
     if done.rc == 0:
         return done.out
@@ -167,10 +167,10 @@ def fetch_reports(since, limit=30):
         day = dt.date.fromisoformat(run["createdAt"][:10])
         if day < since:
             continue
-        kept = EDGE.store.load(REPORTS, str(run["databaseId"]))
+        kept = WIRE.store.load(REPORTS, str(run["databaseId"]))
         if kept is None:
             kept = {"reports": _download(run["databaseId"])}
-            EDGE.store.save(REPORTS, str(run["databaseId"]), kept)
+            WIRE.store.save(REPORTS, str(run["databaseId"]), kept)
         found += [(day, report) for report in kept.get("reports", [])]
     return found
 
@@ -191,13 +191,13 @@ def _download(run_id):
 
 def _note(args):
     """Append one note to a bead: through the tracker provider when the project has one, else with the `bd` CLI."""
-    if EDGE.tracker is not None:
+    if WIRE.tracker is not None:
         try:
-            EDGE.tracker.comment(args[2], args[4])
+            WIRE.tracker.comment(args[2], args[4])
         except Exception as exc:  # noqa: BLE001 - any failure of the tracker is a note not written
             return 1, str(exc)
         return 0, ""
-    done = EDGE.commands.run(list(args), cwd=str(EDGE.beads_dir) if EDGE.beads_dir else None, timeout=60)
+    done = WIRE.commands.run(list(args), cwd=str(WIRE.beads_dir) if WIRE.beads_dir else None, timeout=60)
     return done.rc, done.out if done.rc == 0 else (done.err or done.out)
 
 
@@ -210,15 +210,15 @@ def flag_beads(flags, today, run=None, dry=False, failed=None):
     """One note per bead and test per day; returns the flags noted now (with `dry`: the ones that would be).
     A note the tracker refuses is not marked for the day and not returned; its key goes to `failed` when given."""
     run = run or _note
-    done = EDGE.store.load(FLAGGED, str(today)) or {}
+    done = WIRE.store.load(FLAGGED, str(today)) or {}
     noted = []
     for bead, test, days in flags:
         key = f"{bead} {test} {today}"
         if key in done:
             continue
         if not dry:
-            stamp = dt.datetime.fromtimestamp(EDGE.clock.now()).strftime("%H:%M")
-            rc, out = run(["bd", "update", full_bead_id(bead, EDGE.bead_prefix), "--append-notes", f"{stamp} quarantine lane: {test} failed {days} days in a "
+            stamp = dt.datetime.fromtimestamp(WIRE.clock.now()).strftime("%H:%M")
+            rc, out = run(["bd", "update", full_bead_id(bead, WIRE.bead_prefix), "--append-notes", f"{stamp} quarantine lane: {test} failed {days} days in a "
                            "row (all attempts or flaky); P0: fix the root cause before the entry's until"])
             if rc != 0:
                 if failed is not None:
@@ -227,7 +227,7 @@ def flag_beads(flags, today, run=None, dry=False, failed=None):
             done[key] = True
         noted.append(key)
     if noted and not dry:
-        EDGE.store.save(FLAGGED, str(today), done)
+        WIRE.store.save(FLAGGED, str(today), done)
     return noted
 
 

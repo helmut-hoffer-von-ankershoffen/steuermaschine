@@ -92,7 +92,7 @@ def test_stable_lead_week_reference_can_include_more_than_the_last_ten_releases(
 
 def test_publication_rate_combines_stable_releases_and_candidates_in_its_windows():
     releases = [release("v2.0.0", -M), release("v1.3.0rc2", M), release("app-v1.2.0", 2 * M),
-                release("edge-v1.2.0", 3 * M), release("v1.2.0", metrics.DAY),
+                release("v1.2.0.dev1", 3 * M), release("v1.2.0", metrics.DAY),
                 release("v1.3.0rc1", metrics.DAY + M), release("v1.1.0", metrics.WEEK), release("v1.0.0", metrics.WEEK + M),
                 release("v1.4.0", M, repo=f"{OWNER}/other")]
     result = metrics.build([], releases, CORE, int(NOW), gate=GATE, pypi=pypi_none)
@@ -129,7 +129,7 @@ def test_release_metrics_keep_the_candidate_and_final_clocks_separate():
 
 
 def test_release_metrics_skip_mirror_tags_and_accept_a_bare_version():
-    rows = [{"title": f"chore(release): {name}"} for name in ("app-v1.2.0", "edge-v1.2.0", "1.2.0 (#123)")]
+    rows = [{"title": f"chore(release): {name}"} for name in ("app-v1.2.0", "v1.2.0.dev1", "1.2.0 (#123)")]
     assert metrics.release_pr(rows, "v1.2.0") == rows[-1]
 
 

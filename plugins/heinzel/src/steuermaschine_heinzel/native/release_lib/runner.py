@@ -97,8 +97,8 @@ from . import acceptance_capacity as release_acceptance_capacity
 from . import (
     base_lanes,
     compose_dependency,
-    edge,  # moved: siblings are imported relatively, no sys.path entry
     versions,
+    wire,  # moved: siblings are imported relatively, no sys.path entry
 )
 from . import candidate_capacity as release_candidate_capacity
 from . import candidate_policy as release_candidate_policy
@@ -567,7 +567,7 @@ def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]
 
 def newest_core_tag() -> tuple[int, str]:
     """(gh exit, newest vX.Y.Z tag): held pre-releases count (Publish holds every release until acceptance, core
-    ADR 0114), so a held or absorbed N is never cut again; edge-v/app-v tags and drafts never count."""
+    ADR 0114), so a held or absorbed N is never cut again; Dev builds, app-v tags and drafts never count."""
     code, out = hzlib.gh("api", f"repos/{CORE}/releases?per_page=30", "--jq",
                          "[.[] | select(.draft | not) | .tag_name] | .[]")
     tags = [t for t in out.split() if t.startswith("v") and FINAL_VERSION.fullmatch(t[1:])] if code == 0 else []
@@ -1122,10 +1122,10 @@ def release_pr(tag: str) -> dict | None:
 def open_release_pr(tag: str, bump: str, intro: str) -> None:
     if release_pr(tag):
         return
-    intro = intro or edge.draft_intro(CORE)  # as the release train and the hosted chain draft it
+    intro = intro or wire.draft_intro(CORE)  # as the release train and the hosted chain draft it
     if not intro:
         raise Stop(f"no release PR for {tag} yet: pass --intro \"what changed for users\"")
-    work = edge.release_dir()  # moved: the release checkout comes from the settings of the native command
+    work = wire.release_dir()  # moved: the release checkout comes from the settings of the native command
     checked_head = prepare_release_pr(work, tag, bump, intro)
     publish_release_pr(work, tag, checked_head)
 
@@ -1223,10 +1223,10 @@ def precut_release_pr(tag: str, bump: str, intro: str) -> None:
     with main open. After the freeze, `prepare_release_pr` reuses the branch when main has not moved, else cuts again."""
     if has_tag(CORE, tag) or release_pr(tag):
         return
-    intro = intro or edge.draft_intro(CORE)
+    intro = intro or wire.draft_intro(CORE)
     if not intro:
         raise Stop(f"no release PR for {tag} yet: pass --intro \"what changed for users\"")
-    head = cut_release_branch(edge.release_dir(), tag, bump, intro)
+    head = cut_release_branch(wire.release_dir(), tag, bump, intro)
     base = str(read_cut(tag).get("base") or "")
     PRECUT[tag] = (head, base)
     hzlib.say(f"ok   release branch checked before the freeze (scope, notes audit) on main {base[:8]}")
@@ -1261,15 +1261,15 @@ def prepare_release_pr(work: str, tag: str, bump: str, intro: str) -> str:
 
 def cut_release_branch(work: str, tag: str, bump: str, intro: str) -> str:
     """Run release.sh from main onto a new local release branch and check it (scope, notes audit); nothing is pushed."""
-    status = edge.run(["git", "-C", work, "status", "--porcelain"], capture_output=True, text=True, check=False)
+    status = wire.run(["git", "-C", work, "status", "--porcelain"], capture_output=True, text=True, check=False)
     if status.returncode != 0 or status.stdout.strip():
         raise Stop("release checkout is dirty or unreadable; preserving it without switching branches")
     branch = f"release/{tag}"
-    local = edge.run(["git", "-C", work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"],
+    local = wire.run(["git", "-C", work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"],
                            capture_output=True, text=True, check=False)
     if local.returncode not in (0, 1):
         raise Stop("cannot verify the existing local release branch; preserving checkout")
-    remote = edge.run(["git", "-C", work, "ls-remote", "--heads", "origin", branch],
+    remote = wire.run(["git", "-C", work, "ls-remote", "--heads", "origin", branch],
                             capture_output=True, text=True, check=False)
     if remote.returncode != 0:
         raise Stop("cannot verify the existing release branch; preserving local and remote state")
@@ -1278,12 +1278,12 @@ def cut_release_branch(work: str, tag: str, bump: str, intro: str) -> str:
             f"release branch {branch} already exists; it was preserved. Inspect exact heads with "
             f"`git -C {work} rev-parse refs/heads/{branch}` and `git -C {work} ls-remote origin refs/heads/{branch}`. "
             "Review the local diff against origin/main. If the remote branch is absent and the exact local head is "
-            f"approved, from {work} resume with `{' '.join(edge.gate())} git push --quiet "
+            f"approved, from {work} resume with `{' '.join(wire.gate())} git push --quiet "
             f"origin <reviewed-sha>:refs/heads/{branch}` and the RELEASE_PR_PUSH_ENV selectors. Verify the remote "
             "full SHA equals the reviewed head before PR creation; preserve any existing remote branch."
         )
     for cmd in (["git", "-C", work, "switch", "-q", "main"], ["git", "-C", work, "pull", "--ff-only", "-q"]):
-        result = edge.run(cmd, check=False, capture_output=True, text=True)
+        result = wire.run(cmd, check=False, capture_output=True, text=True)
         if result.returncode != 0:
             raise Stop(f"release checkout preparation failed ({cmd[-1]}): {(result.stderr or '').strip()[-300:]}")
     base = git_run(work, "rev-parse", "--verify", "HEAD").stdout.strip()
@@ -1311,28 +1311,28 @@ def cut_release_branch(work: str, tag: str, bump: str, intro: str) -> str:
 def verify_release_pr_scope(work: str, tag: str) -> str:
     """Fail closed unless the generated release diff matches the reviewed release-only check scope."""
     expected_branch = f"release/{tag}"
-    branch = edge.run(["git", "-C", work, "rev-parse", "--abbrev-ref", "HEAD"],
+    branch = wire.run(["git", "-C", work, "rev-parse", "--abbrev-ref", "HEAD"],
                             capture_output=True, text=True, check=False)
     if branch.returncode != 0 or branch.stdout.strip() != expected_branch:
         raise Stop(f"release checkout is not on {expected_branch}; preserving it without push")
-    status = edge.run(["git", "-C", work, "status", "--porcelain"], capture_output=True, text=True, check=False)
+    status = wire.run(["git", "-C", work, "status", "--porcelain"], capture_output=True, text=True, check=False)
     if status.returncode != 0 or status.stdout.strip():
         raise Stop("prepared release branch is dirty or unreadable; preserving it without push")
     refs = {}
     for ref in ("refs/heads/main", "refs/remotes/origin/main", "HEAD"):
-        result = edge.run(["git", "-C", work, "rev-parse", "--verify", ref], capture_output=True, text=True, check=False)
+        result = wire.run(["git", "-C", work, "rev-parse", "--verify", ref], capture_output=True, text=True, check=False)
         if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", result.stdout.strip()):
             raise Stop(f"cannot verify release base/head {ref}; preserving branch without push")
         refs[ref] = result.stdout.strip()
     base, head = refs["refs/remotes/origin/main"], refs["HEAD"]
     if refs["refs/heads/main"] != base:
         raise Stop("release checkout main differs from origin/main; preserve branch and refresh by review")
-    ancestry = edge.run(["git", "-C", work, "rev-list", "--parents", "-n", "1", head],
+    ancestry = wire.run(["git", "-C", work, "rev-list", "--parents", "-n", "1", head],
                               capture_output=True, text=True, check=False)
     commits = ancestry.stdout.split()
     if ancestry.returncode != 0 or commits != [head, base]:
         raise Stop("release HEAD is not one commit directly on the captured main base; preserving branch without push")
-    changed = edge.run(["git", "-C", work, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, head, "--"],
+    changed = wire.run(["git", "-C", work, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, head, "--"],
                              capture_output=True, text=True, check=False)
     if changed.returncode != 0:
         raise Stop("cannot enumerate release diff; preserving branch without push")
@@ -1358,7 +1358,7 @@ def verify_release_pr_scope(work: str, tag: str) -> str:
 
 
 def _git_show_text(work: str, spec: str) -> str:
-    result = edge.run(["git", "-C", work, "show", spec], capture_output=True, text=True, check=False)
+    result = wire.run(["git", "-C", work, "show", spec], capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise Stop(f"cannot read release input {spec}; preserving branch without push")
     return result.stdout
@@ -1499,7 +1499,7 @@ def _verify_checked_release_head(work: str, branch: str, checked_head: str) -> N
     for args, expected in ((["rev-parse", "--abbrev-ref", "HEAD"], branch),
                            (["rev-parse", "--verify", "HEAD"], checked_head),
                            (["status", "--porcelain"], "")):
-        result = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+        result = wire.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
         if result.returncode != 0 or result.stdout.strip() != expected:
             raise Stop("checked release head/branch changed or checkout is dirty; preserving branch without PR creation")
 
@@ -1507,7 +1507,7 @@ def _verify_checked_release_head(work: str, branch: str, checked_head: str) -> N
 def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard: Callable[[bool], None] | None = None, recovery_base: str = "") -> int:
     """Push through the ordinary hook with the reviewed release-only selectors, then open its PR."""
     branch = f"release/{tag}"
-    gate = edge.gate()  # moved: the run lock is `sm gate run --`, no script is started
+    gate = wire.gate()  # moved: the run lock is `sm gate run --`, no script is started
     env = child_environment() | RELEASE_PR_PUSH_ENV
     _verify_checked_release_head(work, branch, checked_head)
     # Changelog screenshots: pin images to the checked release commit (the tag does not exist yet) once core's
@@ -1518,7 +1518,7 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
     except OSError:  # no readable script here: call it as before; its run below reports a real absence
         takes_ref = False
     ref = ["--ref", checked_head] if re.fullmatch(r"[0-9a-f]{40}", checked_head) and takes_ref else []
-    notes = edge.run(["uv", "run", "--frozen", "--no-sync", "--no-build", "python",
+    notes = wire.run(["uv", "run", "--frozen", "--no-sync", "--no-build", "python",
                             "scripts/release_notes.py", tag, *ref], cwd=work, env=env,
                            capture_output=True, text=True, check=False)
     if notes.returncode != 0:
@@ -1530,7 +1530,7 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
         body.write_text(release_pr_body.release_pr_body(notes.stdout, CORE, tag), encoding="utf-8")
         _verify_checked_release_head(work, branch, checked_head)
         destination = f"refs/heads/{branch}"
-        existing = edge.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
+        existing = wire.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
                                   capture_output=True, text=True, check=False)
         if existing.returncode != 0 or existing.stdout.strip():
             raise Stop("remote release branch exists or cannot be checked; preserving it without push")
@@ -1540,18 +1540,18 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
             # Empty expected object: create only. A concurrent creator retains its branch.
             lease = [f"--force-with-lease={destination}:"]
         pushed = pushing.push([*gate, "git", "push", "--quiet", *lease, "origin", f"{checked_head}:{destination}"],
-                              run=pushing.completed(edge.run), where=work, sha=checked_head, ref=destination, before="", env=env)
+                              run=pushing.completed(wire.run), where=work, sha=checked_head, ref=destination, before="", env=env)
         if pushed.rc != 0:
             raise Stop(f"release branch push failed; preserving branch without deletion: {pushed.lost or pushed.err.strip()[-300:]}")
         _verify_checked_release_head(work, branch, checked_head)
-        remote = edge.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
+        remote = wire.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
                                 capture_output=True, text=True, check=False)
         if remote.returncode != 0 or remote.stdout.splitlines() != [f"{checked_head}\t{destination}"]:
             raise Stop("remote release branch does not match the checked release head; preserving branch without PR creation")
         if recovery_guard:
             recovery_guard(True)
         try:
-            created = edge.run(["gh", "pr", "create", *(["-R", CORE] if recovery_guard else []), "--base", "main", "--head", branch,
+            created = wire.run(["gh", "pr", "create", *(["-R", CORE] if recovery_guard else []), "--base", "main", "--head", branch,
                                 "--title", f"chore(release): {tag}", "--body-file", str(body)],
                                cwd=work, env=env, capture_output=True, text=True, check=False, timeout=hzlib.GH_WRITE_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -1621,14 +1621,14 @@ def open_reviewed_release_pr(version: str, reviewed_head: str, dry_run: bool) ->
     pending = state()
     if pending.get("version") not in (None, version) and not pending.get("finished"):
         raise Stop(f"the receipt belongs to the unfinished release {pending.get('version')}; preserving it, nothing pushed")
-    work = edge.release_dir()  # moved: the release checkout comes from the settings of the native command
+    work = wire.release_dir()  # moved: the release checkout comes from the settings of the native command
     head = verify_release_pr_scope(work, tag)
     if head != reviewed_head:
         raise Stop(f"release head {head} is not the reviewed head {reviewed_head}; branch preserved, nothing pushed")
     audit_release_notes(work)
     title = RELEASE_PR_TITLE.format(tag=tag)
     if dry_run:
-        hzlib.say(f"DRY RUN: checks passed. Would push {head} to refs/heads/release/{tag} under `{' '.join(edge.gate())}` with the "
+        hzlib.say(f"DRY RUN: checks passed. Would push {head} to refs/heads/release/{tag} under `{' '.join(wire.gate())}` with the "
                   f"release-only hook selectors and open \"{title}\" against main (never auto-merged). Nothing was pushed.")
         return 0
     number = publish_release_pr(work, tag, head)
@@ -1637,9 +1637,9 @@ def open_reviewed_release_pr(version: str, reviewed_head: str, dry_run: bool) ->
 
 
 def run_release_script(work: str, bump: str, intro: str):
-    gate = edge.gate()  # moved: the run lock is `sm gate run --`, no script is started
+    gate = wire.gate()  # moved: the run lock is `sm gate run --`, no script is started
     argv = [*gate, "bash", "scripts/release.sh", bump]
-    return edge.run(argv, cwd=work, env=child_environment(INTRO=intro), capture_output=True, text=True, check=False)
+    return wire.run(argv, cwd=work, env=child_environment(INTRO=intro), capture_output=True, text=True, check=False)
 
 
 def waiver_path() -> Path:
@@ -3199,7 +3199,7 @@ def candidate_first_attempt_failed(head: str) -> int:
 
 def git_run(work: str, *args: str) -> subprocess.CompletedProcess[str]:
     """One git command in the canonical release clone."""
-    done: subprocess.CompletedProcess[str] = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+    done: subprocess.CompletedProcess[str] = wire.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
     return done
 
 
@@ -3215,7 +3215,7 @@ def remove_local_release_branch(version: str, head: str | None = None) -> str:
     not stop at "release branch already exists". Only when the remote has no such branch, the clone is clean and the
     branch is at `head` (None: the head read here); deleted at that exact head, never forced. Returns the sentence for
     the result; "" when there is no such branch. It never raises: the pause or withdrawal it follows is already done."""
-    branch, work = f"release/v{version}", edge.release_dir()
+    branch, work = f"release/v{version}", wire.release_dir()
     if not Path(work).is_dir():
         return ""
     local = git_run(work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
@@ -3293,7 +3293,7 @@ def withdraw_release(version: str, reason: str) -> int:
     refuse_tag_on_main(version, "--withdraw")
     branch = f"release/v{version}"
     number, head, prs, data = withdraw_candidate(version)
-    work = edge.release_dir()
+    work = wire.release_dir()
     local = git_ref(work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}") if Path(work).is_dir() else ""
     if head is not None and local not in ("", head):
         raise Stop(f"withdraw refused: the local {branch} ({local[:12]}) is not at the recorded candidate head {head[:12]}")
@@ -3368,7 +3368,7 @@ def recut_candidate(version: str, reason: str, intro: str, timeout: float, snaps
     if (not isinstance(pr, dict) or pr.get("state") != "OPEN" or pr.get("headRefOid") != head or pr.get("headRefName") != branch
             or pr.get("isCrossRepository") is not False):
         raise Stop(f"recut refused: release PR #{number} is not open at the recorded candidate head {head[:12]}")
-    work = edge.release_dir()
+    work = wire.release_dir()
     remote = git_ref(work, "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
     local = git_ref(work, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
     if remote != f"{head}\trefs/heads/{branch}" or local != head:
@@ -3442,7 +3442,7 @@ def verify_unpinned_release_source(version: str, number: int, head: str, base: s
             raise ValueError
     except (KeyError, TypeError, ValueError) as exc:
         raise Stop("drop refused: central release PR, repository, base or candidate tree differs") from exc
-    work = edge.release_dir()
+    work = wire.release_dir()
     if verify_release_pr_scope(work, tag) != head:
         raise Stop("drop refused: the canonical release checkout does not contain the exact generated candidate")
 
@@ -3664,7 +3664,7 @@ def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], bool]) -> None:
     `tag` is on GitHub (or that cannot be ruled out): then the freeze stays, as the candidate's base must not move.
     `lift` removes only what this run took (its own sentinel or its owned hold) and returns whether it removed a hold;
     another hold stays, and the note then says so."""
-    branch = edge.run(["git", "-C", edge.release_dir(), "ls-remote", "--heads", "origin", f"refs/heads/release/{tag}"],
+    branch = wire.run(["git", "-C", wire.release_dir(), "ls-remote", "--heads", "origin", f"refs/heads/release/{tag}"],
                       capture_output=True, text=True, check=False)
     try:
         # A PR list gh cannot read rules nothing out: strict call, not release_pr's lenient `default=[]` read.
@@ -3715,7 +3715,7 @@ def freeze_to_release_pr(version: str, tag: str, bump: str, intro: str, timeout:
                 require_fresh_prices()
             if hint:
                 hint = False  # a moving tip must not hold back the queue on every retry
-                edge.hint_release()
+                wire.hint_release()
             if owned_hold:
                 acquire_snapshot_freeze(version)
             else:
@@ -4022,7 +4022,7 @@ def open_bump_pr(version: str, bump_kind: str, intro: str, refresh: bool) -> Non
 
 def checkout_branch(work: str) -> str:
     """release.sh leaves the release checkout on the branch it pushed."""
-    return edge.run(["git", "-C", work, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True,
+    return wire.run(["git", "-C", work, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True,
                           check=False).stdout.strip()
 
 
@@ -4038,7 +4038,7 @@ def dispatch_tag_workflow(sha: str) -> bool:
 
 def ship(pr: int) -> tuple[int, str]:
     """hz-ship: diff-guard, then the queue merges it like any lean PR (it respects incident holds)."""
-    done = edge.run(edge.ship(pr), capture_output=True,  # moved: `sm head ship PR`, no script is started
+    done = wire.run(wire.ship(pr), capture_output=True,  # moved: `sm head ship PR`, no script is started
                           text=True, check=False)
     return done.returncode, (done.stdout + done.stderr).strip()
 
@@ -4199,7 +4199,7 @@ ACCEPTANCE_ASSET = "acceptance.json"
 
 
 def newest_final_tag() -> str | None:
-    """The newest published FINAL vX.Y.Z (held pre-releases, drafts, edge-v/app-v excluded); Stop when unreadable."""
+    """The newest published FINAL vX.Y.Z (held pre-releases, drafts, Dev builds, app-v excluded); Stop when unreadable."""
     code, out = hzlib.gh("api", f"repos/{CORE}/releases?per_page=30", "--jq",
                          "[.[] | select((.draft | not) and (.prerelease | not)) | .tag_name] | .[]")
     if code != 0:
@@ -4226,7 +4226,7 @@ def promote_release(version: str) -> None:
     before = hold()
     if not isinstance(before, dict) or before.get("tag_name") != tag or before.get("draft") is not False:
         raise Stop(f"promote: {tag} is no published release; the stable channel keeps it held")
-    if versions.is_rc(version):  # a release candidate is never final and never Latest: edge takes it, stable never
+    if versions.is_rc(version):  # a release candidate is never final and never Latest: Beta and Dev take it, Stable never
         if before.get("prerelease") is not True:
             raise Stop(f"promote: {tag} is a release candidate but not a pre-release; the stable channel may offer it: "
                        f"make it a pre-release (gh release edit {tag} --prerelease --latest=false -R {CORE}), then rerun sm release resume {version}")

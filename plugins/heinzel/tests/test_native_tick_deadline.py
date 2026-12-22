@@ -115,7 +115,7 @@ def test_queue_age():
     assert queue_age_min(["2026-11-07T17:42:08Z", "2026-11-07T17:50:00Z"], NOW) == 17
 
 
-# ----------------------------------------------------------------------------- new: the library's edges
+# ----------------------------------------------------------------------------- new: the library's wiring
 def test_rules_and_holds_without_a_file_and_with_one(tmp_path):
     assert w.load_cfg(None) == w.load_cfg(str(tmp_path / "none.toml")) == {"action_prefixes": [], "ignore_prefixes": [], "starved_min": 15, "overdue_beads": [], "owned_prs": []}
     assert w.load_cfg(str(RULES))["action_prefixes"] == ["NEEDS_REVIEW", "FLAG", "STALE", "OWNER_MSG", "P0", "READY"]

@@ -11,7 +11,7 @@ import json, os, re, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 from . import plan as hz_plan
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from steuermaschine.config import child_environment, search_path
 from ... import state as statedir  # the plugin's state paths
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
@@ -27,7 +27,7 @@ def next_version(version):
 
 def sh(cmd, timeout=90):
     try:
-        done = edge.run(edge.argv(cmd), capture_output=True, text=True, timeout=timeout, env=ENV)  # moved: an argument list, no shell
+        done = wire.run(wire.argv(cmd), capture_output=True, text=True, timeout=timeout, env=ENV)  # moved: an argument list, no shell
         return (done.stdout or "") + ("" if done.returncode == 0 else done.stderr or "")
     except subprocess.TimeoutExpired:
         return ""
@@ -125,7 +125,7 @@ def run(state_dir, trains, start=False, version=None, sh=sh, now=None):
         view = json.loads(sh(f"gh pr view {n} -R {CORE} --json statusCheckRollup,mergeStateStatus") or "{}")
         queued.append((n, *pr_ready(view)))
     held = [str(p) for p in (statedir.path("merge-freeze"), statedir.path("gate.hold")) if p.exists()]
-    blocked = blockers(edge.digest(sh), held)  # moved: `sm go --view tick`; unreadable is an UNKNOWN blocker
+    blocked = blockers(wire.digest(sh), held)  # moved: `sm go --view tick`; unreadable is an UNKNOWN blocker
     nudge = nudges(sh("sm work refill"))  # moved: the refill view
     label = f"{since.astimezone():%H:%M} local"
     print(render(v, nxt, label, merged, queued, blocked, nudge))

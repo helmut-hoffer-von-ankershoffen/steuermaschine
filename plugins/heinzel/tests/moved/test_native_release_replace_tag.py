@@ -161,8 +161,8 @@ def rel(tool, home, monkeypatch, tmp_path):
     monkeypatch.setattr(r.hzlib, "ghj", w.ghj)
     monkeypatch.setattr(r.hzlib, "sleep", lambda seconds: None)
     monkeypatch.setattr(r.hzlib, "main_release_gate", lambda tip: {"verdict": "ok", "why": f"green at {tip[:8]}"})
-    monkeypatch.setattr(r.edge, "run", w.run)
-    monkeypatch.setattr(r.edge, "release_dir", lambda: str(tmp_path / "work"))
+    monkeypatch.setattr(r.wire, "run", w.run)
+    monkeypatch.setattr(r.wire, "release_dir", lambda: str(tmp_path / "work"))
     monkeypatch.setattr(r, "has_tag", lambda repo, tag: bool(w.tag_now()[0]))
     monkeypatch.setattr(r, "verify_drop_unpublished_on_pypi",
                         lambda version: (_ for _ in ()).throw(r.Stop(f"drop refused: heinzel {version} is on PyPI" if w.pypi is True else "cannot prove"))
@@ -557,12 +557,12 @@ def test_the_notes_run_cores_own_tools_with_the_unpublished_tag_ignored(rel, tmp
         assert kwargs["cwd"] == str(tmp_path)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(rel.edge, "run", run)
+    monkeypatch.setattr(rel.wire, "run", run)
     WRITE_NOTES(rel, str(tmp_path), V)
     assert seen[0][5:] == ["git-cliff", "--offline", "--tag", TAG, "--ignore-tags", r"^v1\.2\.3$", "--output", "CHANGELOG.md"]
     assert seen[1][6] == "scripts/changelog_intros.py" and seen[1][8:] == ["CHANGELOG.md", "--version", V, "--intro", "What changed for users."]
     assert seen[2][6:] == ["scripts/changelog_combines.py", "CHANGELOG.md", "--version", V]
-    monkeypatch.setattr(rel.edge, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout="", stderr="boom"))
+    monkeypatch.setattr(rel.wire, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout="", stderr="boom"))
     with pytest.raises(rel.Stop, match="git-cliff failed"):
         WRITE_NOTES(rel, str(tmp_path), V)
 
@@ -722,7 +722,7 @@ def test_a_replaced_tag_waits_for_its_record_and_an_unreadable_record_stops(rel,
     assert replace(rel, "--timeout", "0") == 1 and "timed out" in capsys.readouterr().err
     monkeypatch.setattr(rel.hzlib, "ghj", rel.world.ghj)
     plain = rel.world.run
-    monkeypatch.setattr(rel.edge, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout=b"", stderr=b"") if argv[0] == "gh" else plain(argv, **k))
+    monkeypatch.setattr(rel.wire, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout=b"", stderr=b"") if argv[0] == "gh" else plain(argv, **k))
     assert replace(rel) == 1 and "record of run 5151 is unreadable" in capsys.readouterr().err
 
 
@@ -741,7 +741,7 @@ def test_a_receipt_with_a_broken_record_is_preserved(rel, capsys):
 
 def test_a_failing_git_command_stops_with_its_output(rel, capsys, monkeypatch):
     plain = rel.world.run
-    monkeypatch.setattr(rel.edge, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout="", stderr="cannot lock ref")
+    monkeypatch.setattr(rel.wire, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout="", stderr="cannot lock ref")
                         if argv[3:4] == ["pull"] else plain(argv, **k))
     assert replace(rel) == 1 and "git pull failed in the release checkout: cannot lock ref" in capsys.readouterr().err
 
@@ -752,7 +752,7 @@ def test_the_native_command_passes_the_route_under_the_cut_lock_and_allows_live(
     import inspect
 
     from steuermaschine_heinzel.native import release
-    from steuermaschine_heinzel.native.queue_lib import edge as queue_edge
+    from steuermaschine_heinzel.native.queue_lib import wire as queue_wire
 
     params = inspect.signature(release.release_resume).parameters
     options = {n: getattr(p.default, "default", p.default) for n, p in params.items() if n not in ("version", "live")}
@@ -766,7 +766,7 @@ def test_the_native_command_passes_the_route_under_the_cut_lock_and_allows_live(
             yield
 
     monkeypatch.setattr(release, "runtime", lambda: type("R", (), {"providers": type("P", (), {"store": Store()})()})())
-    monkeypatch.setattr(queue_edge, "require_records", lambda: seen.append("records"))
+    monkeypatch.setattr(queue_wire, "require_records", lambda: seen.append("records"))
     monkeypatch.setattr(release, "runner", lambda: type("Runner", (), {})())
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: seen.append(" ".join(argv)) or (1, [], ["STOPPED: waiting"]))
     monkeypatch.setattr(release, "receipt_of", lambda module, v: ("tail", {}))
@@ -793,8 +793,8 @@ def test_the_release_checkout_tag_is_force_fetched_to_the_replacement_in_real_gi
     new_obj, merge = git(origin, "rev-parse", TAG), git(origin, "rev-parse", f"{TAG}^{{commit}}")
     git(work, "fetch", "-q", "origin")  # a plain fetch keeps the old tag: the 0.9.83 checkout
     assert git(work, "rev-parse", f"{TAG}^{{commit}}") != merge
-    monkeypatch.setattr(rel.edge, "run", subprocess.run)
-    monkeypatch.setattr(rel.edge, "release_dir", lambda: str(work))
+    monkeypatch.setattr(rel.wire, "run", subprocess.run)
+    monkeypatch.setattr(rel.wire, "release_dir", lambda: str(work))
     rel.remember(**{rt.FIELD: {"schema": 1, "original": {"tag_object": OBJ, "commit": OLD},
                                "replaced": {"tag_object": new_obj, "commit": merge}}})
     rt.sync_local_tag(rel, V)

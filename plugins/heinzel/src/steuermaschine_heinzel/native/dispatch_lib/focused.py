@@ -46,7 +46,7 @@ from . import rules as c
 LOCK = "heinzel.dispatch.admission"
 
 
-class Edge:
+class Wire:
     """How the functions below reach the world. `bind` sets it for one command; a test sets what it needs."""
 
     def __init__(self, commands=None, clock=None, store=None, journal=None, out=None, err=None):
@@ -56,7 +56,7 @@ class Edge:
         self.result: dict | None = None  # what the last `wait` found, for the result model
 
 
-EDGE = Edge()
+WIRE = Wire()
 R = ""  # OWNER/NAME of the core repository (setting `repo`)
 STATE = Path("focused-runs.jsonl")  # one line per focused run of the last 24 hours (setting `dispatch_state_file`)
 CORE_CLONE = Path()  # a clone of the core repository, for the throwaway commit (setting `core_repo_dir`)
@@ -64,18 +64,18 @@ SCRATCH = Path()  # where the temporary worktree goes (setting `dispatch_scratch
 CAPS = c.Caps()  # what the account runs at once (settings `ci_job_cap`, `ci_macos_cap`)
 
 
-def bind(edge: Edge, repo: str, state: Path, core_clone: Path, scratch: Path, caps: c.Caps | None = None) -> None:
-    global EDGE, R, STATE, CORE_CLONE, SCRATCH, CAPS
-    EDGE, R, STATE, CORE_CLONE, SCRATCH, CAPS = edge, repo, state, core_clone, scratch, caps or c.Caps()
+def bind(wire: Wire, repo: str, state: Path, core_clone: Path, scratch: Path, caps: c.Caps | None = None) -> None:
+    global WIRE, R, STATE, CORE_CLONE, SCRATCH, CAPS
+    WIRE, R, STATE, CORE_CLONE, SCRATCH, CAPS = wire, repo, state, core_clone, scratch, caps or c.Caps()
 
 
 def out(text: str = "") -> None:
-    EDGE.out(text) if EDGE.out else print(text, flush=True)
+    WIRE.out(text) if WIRE.out else print(text, flush=True)
 
 
 def warn(text: str = "") -> None:
-    if EDGE.err:
-        EDGE.err(text)
+    if WIRE.err:
+        WIRE.err(text)
     else:
         import sys
 
@@ -83,12 +83,12 @@ def warn(text: str = "") -> None:
 
 
 def stamp() -> str:
-    return datetime.fromtimestamp(EDGE.clock.now()).strftime("%Y-%m-%dT%H:%M:%S")
+    return datetime.fromtimestamp(WIRE.clock.now()).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def fail_log(rid, tail: int = 25, limit: int = 4) -> str:
     """The end of the log of each failed job of a run, a few lines each."""
-    hub = GitHub(EDGE.commands, repo=R, timeout=60)
+    hub = GitHub(WIRE.commands, repo=R, timeout=60)
     jobs = hub.jobs(str(rid))
     lines = []
     for job in [j for j in jobs.jobs if j.name in jobs.failed][:limit]:
@@ -106,7 +106,7 @@ EXACT_WORKFLOW_BLOB = "6e900a5cf0272051fef57397a7b3f9a1fd4d0e56"
 
 def gh(*a, ok=False, timeout=60):
     """One `gh` call through the one client. Never retried here: a start that may have happened is not repeated."""
-    r = Gh(EDGE.commands, repo=R, timeout=timeout).run(list(a), retry=False)
+    r = Gh(WIRE.commands, repo=R, timeout=timeout).run(list(a), retry=False)
     if r.rc in (124, 127):
         raise SystemExit(f"refusing: GitHub API unavailable: {Gh.why(r)}")
     if r.rc and not ok:
@@ -127,7 +127,7 @@ def refused_by_github(text):
 
 
 def note(text):
-    EDGE.journal("ci one: " + text)
+    WIRE.journal("ci one: " + text)
 
 
 class Unreadable(SystemExit):
@@ -164,7 +164,7 @@ def inventory(endpoint, key):
         except SystemExit as err:
             if pause is None:
                 raise Unreadable(f"{err.code} after {len(INVENTORY_BACKOFF) + 1} reads") from err
-            EDGE.clock.sleep(pause)
+            WIRE.clock.sleep(pause)
 
 
 def jobs_of(rid):
@@ -208,10 +208,10 @@ def admission_lock():
     with ExitStack() as stack:
         while True:
             try:
-                stack.enter_context(EDGE.store.lock(LOCK))
+                stack.enter_context(WIRE.store.lock(LOCK))
                 break
             except Busy:
-                EDGE.clock.sleep(0.05)
+                WIRE.clock.sleep(0.05)
         yield
 
 
@@ -226,7 +226,7 @@ def read_rows():
 
 def rows(*, strict=False):
     """Recorded runs of the last 24 h, refreshed: active ones get their status, finished ones their result once."""
-    now = EDGE.clock.now()
+    now = WIRE.clock.now()
     keep = []
     for row in read_rows():
         if row.get("result") is None:
@@ -260,7 +260,7 @@ def rows(*, strict=False):
 
 def admit(start, wants_arm, wait_for_slot, *, new_jobs=1, new_arm_jobs=None, rerun_id=None):
     """Serialize observation, the remote start, and the local receipt. Never retry an ambiguous start."""
-    t0 = EDGE.clock.now()
+    t0 = WIRE.clock.now()
     while True:
         with admission_lock():
             pending = STATE.with_suffix(".pending")
@@ -269,10 +269,10 @@ def admit(start, wants_arm, wait_for_slot, *, new_jobs=1, new_arm_jobs=None, rer
             why = _capacity(wants_arm, new_jobs, new_arm_jobs, rerun_id)
             if not why:
                 return start(pending)
-        if not wait_for_slot or "release/*" in why or EDGE.clock.now() - t0 > 30 * 60:  # beside a candidate a refused start does not wait here
+        if not wait_for_slot or "release/*" in why or WIRE.clock.now() - t0 > 30 * 60:  # beside a candidate a refused start does not wait here
             raise SystemExit(why)
         out(f"{why.removeprefix('refusing: ')}: waiting for a slot")
-        EDGE.clock.sleep(60)
+        WIRE.clock.sleep(60)
 
 
 def _capacity(wants_arm, new_jobs=1, new_arm_jobs=None, rerun_id=None):
@@ -309,7 +309,7 @@ def record(rid, kind, what, branch, attempt, jobs, arm_jobs, *, head_sha=None, w
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with STATE.open("a") as f:
         row = {"run": rid, "kind": kind, "what": what, "branch": branch, "attempt": attempt, "jobs": jobs,
-               "arm_jobs": arm_jobs, "at": stamp(), "t": EDGE.clock.now(), "result": None}
+               "arm_jobs": arm_jobs, "at": stamp(), "t": WIRE.clock.now(), "result": None}
         if head_sha is not None:
             row["head_sha"] = head_sha
         if workflow is not None:
@@ -334,22 +334,22 @@ def run_view(rid):
             why = str(err.code)
         if pause is None:
             raise Unreadable(f"refusing: cannot read run {rid}: {why[:200]} after {len(RUN_READ_BACKOFF) + 1} reads")
-        EDGE.clock.sleep(pause)
+        WIRE.clock.sleep(pause)
 
 
 def wait(rid, names, as_json, label, attempt=1):
-    t0 = EDGE.clock.now()
+    t0 = WIRE.clock.now()
     while True:
         d = run_view(rid)
         if d["status"] == "completed" and d["attempt"] >= attempt:
             break
-        if EDGE.clock.now() - t0 > MAX_WAIT:
+        if WIRE.clock.now() - t0 > MAX_WAIT:
             raise SystemExit(f"run {rid}: attempt {attempt} did not complete within the wait limit")
-        EDGE.clock.sleep(POLL)
+        WIRE.clock.sleep(POLL)
     jobs = jobs_of(rid)
     lines = c.summarize(jobs, names)
     arts = [a["name"] for a in (ghj("api", f"repos/{R}/actions/runs/{rid}/artifacts", "-q", ".artifacts", ok=True) or [])]
-    mins = (EDGE.clock.now() - t0) / 60
+    mins = (WIRE.clock.now() - t0) / 60
     tally = tally_of(rid) if d["status"] == "completed" else ""
     result = {"run": rid, "url": d.get("url"), "attempt": d.get("attempt"), "status": d["status"], "conclusion": d.get("conclusion"),
               "jobs": [{"name": j["name"], "conclusion": j.get("conclusion")} for j in jobs if names is None or j["name"] in names],
@@ -360,7 +360,7 @@ def wait(rid, names, as_json, label, attempt=1):
         log = fail_log(rid)
         result["faillog"] = log
     note(f"{label}: run {rid} {d['status']}/{d.get('conclusion')} after {mins:.0f} min ({'; '.join(lines)[:160]})")
-    EDGE.result = result
+    WIRE.result = result
     if as_json:
         out(json.dumps(result, indent=1))
     else:
@@ -403,14 +403,14 @@ def rerun_repeat(run, job, n, as_json):
     results = []
     for i in range(n):
         attempt = start_rerun(run, [job], True, True)
-        t0 = EDGE.clock.now()
+        t0 = WIRE.clock.now()
         while True:
             run = run_state(rid)
             if run["status"] == "completed" and run["run_attempt"] >= attempt:
                 break
-            if EDGE.clock.now() - t0 > MAX_WAIT:
+            if WIRE.clock.now() - t0 > MAX_WAIT:
                 raise SystemExit(f"run {rid}: attempt {attempt} did not complete within the wait limit")
-            EDGE.clock.sleep(POLL)
+            WIRE.clock.sleep(POLL)
         mine = [j for j in jobs_of(rid) if j["name"] == job["name"]]
         concl = mine[0].get("conclusion") if mine else "unknown"
         results.append(concl)
@@ -451,7 +451,7 @@ def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -
 
 def lost_read(path: str) -> Any:
     """One REST read for the runner-lost classifier; None when it fails (no evidence)."""
-    result = Gh(EDGE.commands, repo=R, timeout=60).run(["api", path], retry=False)
+    result = Gh(WIRE.commands, repo=R, timeout=60).run(["api", path], retry=False)
     if result.rc:
         return None
     try:
@@ -662,7 +662,7 @@ GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 def git(*args, cwd):
     """Ordinary git in the core clone or the temporary worktree; hooks run, nothing is bypassed."""
     env = child_environment(drop=GIT_PLACES)
-    done = EDGE.commands.run(["git", *args], cwd=str(cwd), timeout=1800, env=env)
+    done = WIRE.commands.run(["git", *args], cwd=str(cwd), timeout=1800, env=env)
     if done.rc in (124, 127):
         raise SystemExit(f"refusing: git {args[0]} did not complete: {done.err.strip()}")
     if done.rc:
@@ -679,7 +679,7 @@ def make_throwaway(branch, sha):
     if not origin.endswith((f"/{R}", f":{R}")):
         raise SystemExit(f"refusing: {CORE_CLONE} is not a clone of {R} (setting core_repo_dir)")
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    work = SCRATCH / f"throwaway-{os.getpid()}-{int(EDGE.clock.now())}"
+    work = SCRATCH / f"throwaway-{os.getpid()}-{int(WIRE.clock.now())}"
     git("fetch", "--no-tags", "origin", f"refs/heads/{branch}", cwd=CORE_CLONE)
     git("worktree", "add", "--detach", str(work), sha, cwd=CORE_CLONE)
     try:
@@ -689,12 +689,12 @@ def make_throwaway(branch, sha):
                 or git("rev-parse", "HEAD^{tree}", cwd=work) != git("rev-parse", f"{sha}^{{tree}}", cwd=work)):
             raise SystemExit("refusing: the validation commit is not one empty commit on the branch tip")
         ref = f"refs/heads/{target}"
-        pushed = pushing.push(["git", "push", "origin", f"HEAD:{ref}"], run=EDGE.commands.run, where=work, sha=new, ref=ref, before="", timeout=1800,
+        pushed = pushing.push(["git", "push", "origin", f"HEAD:{ref}"], run=WIRE.commands.run, where=work, sha=new, ref=ref, before="", timeout=1800,
                               env=child_environment(drop=GIT_PLACES))
         if pushed.rc:
             raise SystemExit(f"refusing: git push failed: {pushed.lost or (pushed.err or pushed.out).strip()[-400:]}")
     finally:
-        EDGE.commands.run(["git", "worktree", "remove", "--force", str(work)], cwd=str(CORE_CLONE), timeout=600)
+        WIRE.commands.run(["git", "worktree", "remove", "--force", str(work)], cwd=str(CORE_CLONE), timeout=600)
     if remote_tip(target) != new:
         raise SystemExit(f"refusing: {target} does not point at the validation commit {new[:8]} after the push")
     out(f"validation branch {target} @ {new[:8]} (empty commit on {branch} @ {sha[:8]})")
@@ -742,7 +742,7 @@ def cmd_dispatch(a):
     arm = a.os == "macos-latest"
 
     def start(pending):
-        receipt = {"kind": "dispatch", "branch": a.branch, "workflow": c.WORKFLOW, "at": EDGE.clock.now()}
+        receipt = {"kind": "dispatch", "branch": a.branch, "workflow": c.WORKFLOW, "at": WIRE.clock.now()}
         if reviewed_head is not None:
             receipt.update(head_sha=reviewed_head, attempt=1, selection_kind=kind, selector=selector,
                            repeat=a.repeat, os=a.os, stress=a.stress)

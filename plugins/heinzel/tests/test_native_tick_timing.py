@@ -3,10 +3,10 @@ commands through the whole command tree, on fakes.
 
 Moved tests keep their assertions. Changed:
 - `hw` is the moved library; `main(argv)` below stands for the former entry point's dispatch (the `--json` word and the
-  subcommand); the option checks are the edge's now, so the two tests of invalid inputs go through the command tree
+  subcommand); the option checks are the wiring's now, so the two tests of invalid inputs go through the command tree
   (exit 2, no read) instead of catching the parser's exit;
 - an assertion that named the old command: the refusal line starts `timing hosted:`;
-- fakes of the edges: the fixed time is the clock's (it was a patched datetime class and a patched time function),
+- fakes of the wiring: the fixed time is the clock's (it was a patched datetime class and a patched time function),
   the tracker and GitHub answers come from the `Commands` provider (it was a patched process call, same argv), and a
   timeout is an OSError (there is no process exception any more);
 - the fixture no longer forbids the diagnosis function: it was not moved (parity/timing-gate.md)."""
@@ -27,7 +27,7 @@ from steuermaschine.testing.fakes import FakeClock
 @pytest.fixture(autouse=True)
 def fresh_library(monkeypatch, tmp_path):
     """Every test starts with an unbound library: output goes to the process streams, as the former tool's did."""
-    monkeypatch.setattr(hw, "EDGE", hw.Edge())
+    monkeypatch.setattr(hw, "WIRE", hw.Wire())
     monkeypatch.setattr(hw, "REPO", REPO)
     monkeypatch.setattr(hw, "BEAD_PREFIX", "tracker-")
     monkeypatch.setattr(hw, "BEAD_ROOT", str(tmp_path / "beads"))
@@ -53,7 +53,7 @@ def test_percentile_and_gate_stats_missing_file(tmp_path):
 
 
 def test_gate_stats_separate_wait_from_command_wall_time(tmp_path, monkeypatch):
-    monkeypatch.setattr(hw.EDGE, "clock", FakeClock(3601))
+    monkeypatch.setattr(hw.WIRE, "clock", FakeClock(3601))
     rows = [
         {"at": "1970-01-01T00:00:00+0000", "waited_s": 99, "ran_s": 99, "exit": 0},
         {"at": "1970-01-01T00:30:00+0000", "waited_s": 0, "ran_s": 7, "exit": 0},
@@ -259,7 +259,7 @@ COMPARE = f"compare/{MERGE_SHA}...{TAG_SHA}?per_page=1"
 
 @pytest.fixture
 def evidence(monkeypatch):
-    monkeypatch.setattr(hw.EDGE, "clock", FakeClock(datetime(2026, 11, 10, 1, tzinfo=UTC).timestamp()))
+    monkeypatch.setattr(hw.WIRE, "clock", FakeClock(datetime(2026, 11, 10, 1, tzinfo=UTC).timestamp()))
     replies = {
         "bead": [{"id": BEAD, "created_at": BEAD_AT}],
         PR: {"number": 41, "base": {"repo": {"full_name": hw.REPO}}, "state": "closed", "merged": True,
@@ -284,7 +284,7 @@ def evidence(monkeypatch):
             reply = replies[endpoint]
             return Result(int(reply is None), json.dumps(reply), "")
 
-    monkeypatch.setattr(hw.EDGE, "commands", Commands())
+    monkeypatch.setattr(hw.WIRE, "commands", Commands())
     return replies, calls
 
 

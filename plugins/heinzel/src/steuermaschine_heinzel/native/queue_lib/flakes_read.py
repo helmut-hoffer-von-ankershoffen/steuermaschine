@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from ... import state as statedir  # the plugin's state paths
 
 CACHE = statedir.path("flakes")
@@ -21,7 +21,7 @@ STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
 def gh(*args: str) -> str:
     """One bounded gh read: its stdout, or "" when it failed or ran past hzlib.GH_READ_TIMEOUT."""
     try:
-        done = edge.run(["gh", *args], capture_output=True, text=True, check=False, timeout=hzlib.GH_READ_TIMEOUT)
+        done = wire.run(["gh", *args], capture_output=True, text=True, check=False, timeout=hzlib.GH_READ_TIMEOUT)
     except subprocess.TimeoutExpired:
         print(f"refused: gh {' '.join(args[:3])} timed out after {hzlib.GH_READ_TIMEOUT}s; nothing is assumed from it", file=sys.stderr, flush=True)
         return ""

@@ -51,7 +51,7 @@
   "holds": {
    "files": [],
    "prs": {
-    "370": "Held by design until edge is proven. DIRTY and 5d stale: rebase on main, reconcile with merged #523, Opus/Fable workflow review; bead 67g (hygiene 11-07)",
+    "370": "Held by design until the Dev builds are proven. DIRTY and 5d stale: rebase on main, reconcile with merged #523, Opus/Fable workflow review; bead 67g (hygiene 11-07)",
     "652": "Original 6f29b2b2 stays open while source-equivalent published behavior of merged successor #718 is verified. Its own first focused proof 42828710176 remains. Track delivery on vmpb. Do not duplicate admission or merge.",
     "669": "HOLD original4443529f until corrected source admission. Reviewed credential/install race repair plus already-installed UI recovery published normally at1df847f30f373448ad8bdcc6b5ef6758f9d95ad6 on validation/669-reviewed-1df847f30; root remote verified. Independent Astra source GO and fictional-key/install/schema/UI focused checks by owner. Fresh hosted source-bound evidence and protected admission remain; real credentials/keychain/OAuth not exercised.",
     "680": "HOLD original remote 535f92ea: delayed Add receipt can redirect Remove confirmation. Repaired 27537a4e independently reviewed, normal focused Mini hook passed and verified on non-PR validation/pr680-27537a4e; 274 Vitest and isolated delayed-receipt browser proof passed. Reconcile current main and obtain coordinator admission, required hosted CI and product acceptance before clearing hold.",
@@ -2534,7 +2534,7 @@
     "headBranch": "main",
     "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
     "status": "completed",
-    "workflowName": "Edge release"
+    "workflowName": "Dev build"
    },
    {
     "conclusion": "success",
@@ -2904,7 +2904,7 @@
     "headBranch": "main",
     "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
     "status": "completed",
-    "workflowName": "Edge release"
+    "workflowName": "Dev build"
    },
    {
     "conclusion": "skipped",
@@ -3064,7 +3064,7 @@
     "headBranch": "main",
     "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
     "status": "completed",
-    "workflowName": "Edge release"
+    "workflowName": "Dev build"
    },
    {
     "conclusion": "success",

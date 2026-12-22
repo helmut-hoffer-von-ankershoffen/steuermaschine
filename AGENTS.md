@@ -4,14 +4,13 @@ You work on `steuermaschine` (`sm`), a Typer CLI that steers changes from commit
 
 ## One repository
 
-All work happens here, in the public `steuermaschine` repository: branch from `origin/main`, open a pull request,
-merge after CI and review. The earlier private history is archived and never comes back: the public history starts at
-the commit in `scripts/public-root`, and both the pre-push hook and CI refuse any commit that does not descend from it
+All work happens here, in the public `steuermaschine` repository. The public history starts at the commit in
+`scripts/public-root`; the pre-push hook and CI refuse any commit that does not descend from it
 (`scripts/check_public_root.py`). Push branches only; tags come from releases.
 
-Everything you commit is public at once. Write nothing that must stay private: no names, emails, home paths
-(`~/...` instead), machine names or private repository names. `scripts/check_confidentiality.py` (tree and
-`--messages`) and gitleaks run in CI on every push and pull request. Commit with the GitHub noreply identity.
+Everything you commit, print or log is public at once: no names, emails, home paths (`~/...` instead), machine names,
+tokens, configuration values or private repository names. `scripts/check_confidentiality.py` (tree and `--messages`)
+and gitleaks run in CI on every push and pull request. Commit with the GitHub noreply identity.
 
 ## Layout
 
@@ -19,7 +18,7 @@ Everything you commit is public at once. Write nothing that must stay private: n
 src/steuermaschine/      core: generic; names no project, person, company or private path
 plugins/heinzel/         the large plugin: src/steuermaschine_heinzel/{plugin.py,native/,pipelines/}, tests/
 examples/toy, layer/     small plugins: the quick start, and proof that plugins stack
-tests/                   core tests (tests/test_core_<module>.py), tests/projects
+tests/                   core tests (test_core_<module>.py), tests/projects
 docs/                    DESIGN.md and the runbooks
 bin/                     check, promote, rollback, sm-dev
 ```
@@ -47,9 +46,9 @@ make check            # what hosted CI covers (there in four shards): lint, type
 ## How a change goes live
 
 Merged is not published is not installed. A merge to `main` whose CI passes starts `.github/workflows/release.yml`: it
-publishes the next version to GitHub and PyPI, verifies the published bytes and marks it Latest. The Mini's follower
-(launchd `sm-follow`, log `~/Library/Logs/sm-follow.log`) installs Latest into its own stable directory after a canary.
-Check the log and the stable pointer before relying on a new command. `bin/promote` and `bin/rollback` remain the
+publishes the next version to GitHub and PyPI, verifies the published bytes and marks it Latest. On each host a follower
+(launchd `sm-follow`, every five minutes, log `~/Library/Logs/sm-follow.log`) installs Latest into its own stable
+directory after a canary. Check the log and the stable pointer before relying on a new command. `bin/promote` and `bin/rollback` remain the
 manual route for a local build; only the coordinator uses them, never during a running admission or release.
 
 ## Review
@@ -58,7 +57,8 @@ Two different things carry the word.
 
 **Verdicts on a run** are product behaviour. A pipeline stops at a digest of prepared bytes; a reviewer who is not the author records `sm review verdict DIGEST --approve --reviewer NAME`; the apply step refuses without it. Do not weaken this.
 
-**Verdicts on code** decide whether a commit of sm may go live. `bin/promote` switches only a commit with one
+**Verdicts on code** are needed only for the manual route; the automatic release needs green CI on the merged pull
+request. `bin/promote` switches only a commit with one
 independent verdict on that exact commit, recorded outside the tree (`$SM_STABLE/verdicts/<commit>`) by
 `bin/promote_verdict.py record`, run by the reviewer as itself (`STEUERMASCHINE_AGENT`, when set, must equal `--reviewer`). The
 verdict names the commit and the base the reviewer diffed from (the live release). Both the candidate's checker and
@@ -82,7 +82,6 @@ code first, then the write paths the diff since the live release reaches.
 - **Write means write.** A command that changes anything outside the machine, or local state another process acts on, is `writes=True`, and its help says what it changes.
 - **Tests are sandboxed.** HOME, XDG and state directories are temporary; no network, no real `gh`, no sleep. Use `fake_providers()`, `FakeCommands` and `invoke(...)`.
 - **The core stays clean.** ruff, mypy strict, pyright, 90 % line and branch coverage, no dead code. The plugin's debt in `docs/debt.json` may only fall.
-- **Privacy.** Never print, log or commit a configuration value, a home path, a person's or company's name, a token or a private repository name. `scripts/check_confidentiality.py` and gitleaks gate the tree and the commit messages.
 - **Heavy runs go through the run lock:** `sm gate run -- <command>` for the full suite, type checks, builds and pushes.
   In the background: `sm gate run --bg -- <command>`, then `sm gate wait ID`; never `nohup sh -c "... &"` (such a job
   starts with SIGINT ignored, and tests that stop their children with it hang).
@@ -102,7 +101,7 @@ Conventional Commits, one area per commit, subject at most 72 characters. End th
 
 ## Never
 
-- Push to `main` (only the integrator does, after CI and review), push a tag, or push anything from the archived private history (the hooks refuse it).
+- Push to `main`, push a tag, or push anything from the archived private history (the hooks refuse it).
 - Edit the stable install; it changes only through `bin/promote` and `bin/rollback`.
 - Edit a verdict line or `tests/gate_known.json` by hand.
 - Change release commands while a release is in flight.

@@ -352,11 +352,11 @@ def focused_module(monkeypatch, rows=None, notes=None):
     spec.loader.exec_module(module)
     module.R = CORE
     module.lines = []
-    module.EDGE.out = module.lines.append
+    module.WIRE.out = module.lines.append
     read = reader(rows, notes)
 
     monkeypatch.setattr(core_facts, "aggregate", lambda: "CI OK")
-    module.EDGE.commands = FakeGh().on("api", lambda argv: read(argv[2]) if read(argv[2]) is not None else 404)
+    module.WIRE.commands = FakeGh().on("api", lambda argv: read(argv[2]) if read(argv[2]) is not None else 404)
     return module
 
 

@@ -35,7 +35,7 @@ NOW = 1_800_000_000.0
 
 
 def answer(version="1.4.2", start=NOW, web_cpu="0:30.00", pid=501, load="2.00", api="401 0.0020", ops="0", calls=probe.API_CALLS):
-    lines = [f"@@load {{ {load} 3.00 3.00 }}", "@@cores 10", "@@channel edge",
+    lines = [f"@@load {{ {load} 3.00 3.00 }}", "@@cores 10", "@@channel dev",
              f"@@web {pid} {int(start)} 204800 {web_cpu} Mon Jan  5 09:00:00 2026    ",
              "@@web_footprint 314572800",
              f"@@daemon 502 {int(start)} 51200 1-02:03:04.50 Mon Jan  5 09:00:00 2026    ",
@@ -77,7 +77,7 @@ def test_a_sample_holds_every_figure_and_the_faster_run_counts():
     got = probe.parse("build-a", answer(), "2026-01-05T10:00:00+00:00", 1.0)
     assert {k: got[k] for k in probe.METRICS} == {"cli_start_ms": 1200, "cli_start_cpu_ms": 900, "cli_op_ms": 2000, "api_p50_ms": 2.0, "api_p95_ms": 2.0,
                                                   "web_rss_mb": 200.0, "daemon_rss_mb": 50.0, "web_footprint_mb": 300.0, "daemon_footprint_mb": 75.0, "web_cpu_pct": None, "daemon_cpu_pct": None}
-    assert (got["hz_version"], got["channel"], got["load_1m"], got["cores"], got["high_load"]) == ("1.4.2", "edge", 2.0, 10, False)
+    assert (got["hz_version"], got["channel"], got["load_1m"], got["cores"], got["high_load"]) == ("1.4.2", "dev", 2.0, 10, False)
     assert got["processes"]["daemon"]["cpu_seconds"] == 86400 + 2 * 3600 + 3 * 60 + 4.5
     assert probe.parse("build-a", answer(load="12.5"), "t", 1.0)["high_load"] is True
 

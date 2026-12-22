@@ -15,7 +15,7 @@ from steuermaschine.github.testing import FakeGh
 from steuermaschine.plugins import stack_of
 from steuermaschine.testing import fake_providers, invoke
 from steuermaschine_heinzel.native import release as area
-from steuermaschine_heinzel.native.queue_lib import edge, hzlib
+from steuermaschine_heinzel.native.queue_lib import hzlib, wire
 from steuermaschine_heinzel.plugin import plugin
 
 HEAD = "b" * 40
@@ -31,7 +31,7 @@ def rel(tmp_path, monkeypatch):
     (tmp_path / "work/scripts").mkdir(parents=True)
     (tmp_path / "work/scripts/release_notes.py").write_text("")
     monkeypatch.setattr(hzlib, "_gh_process", lambda *a, **_: subprocess.CompletedProcess(a, 1, "", ""))
-    module = edge.fresh(edge.module_of("hz-release"))
+    module = wire.fresh(wire.module_of("hz-release"))
     world = {"tag": False, "pr": None, "pushed": False, "notes": "## v0.9.41\n\nFaster start.\n", "view": None, "calls": []}
     monkeypatch.setattr(module, "has_tag", lambda repo, tag: world["tag"])
     monkeypatch.setattr(module, "release_pr", lambda tag: world["pr"])
@@ -73,7 +73,7 @@ def commands(rel):
 def test_the_reviewed_branch_is_pushed_under_the_run_lock_with_release_selectors_and_the_pr_opened(rel, tmp_path):
     rel.remember(version="0.9.41")
     assert rel.main(["0.9.41", "--open-pr", "--reviewed-head", HEAD]) == 0
-    gate = rel.edge.gate()
+    gate = rel.wire.gate()
     push = next((command, kwargs) for command, kwargs in rel.world["calls"] if command[:len(gate) + 1] == [*gate, "git"])
     assert push[0] == [*gate, "git", "push", "--quiet", "origin", f"{HEAD}:{BRANCH}"]
     assert {name: push[1]["env"][name] for name in rel.RELEASE_PR_PUSH_ENV} == rel.RELEASE_PR_PUSH_ENV

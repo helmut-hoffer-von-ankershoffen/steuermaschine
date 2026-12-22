@@ -267,7 +267,7 @@ def test_11_ticks_drive_trains_oldest_first_and_skip_a_running_one(train):
 def test_11b_the_tick_never_holds_the_train_lock_while_a_train_runs(train):
     src = Path(train.__file__).read_text()
     drive = src[src.index("    def drive(self"):src.index("    def latest_tag")]
-    assert "start_new_session=True" in drive and "edge.train_run(version)" in drive
+    assert "start_new_session=True" in drive and "wire.train_run(version)" in drive
     runner = src[src.index("def run_version("):src.index("def resume(")]
     assert 'w.lock(f"v{version}.lock")' in runner and "train.lock" not in runner
 
@@ -451,7 +451,7 @@ def test_mini_requires_successful_fresh_proof_before_notify_and_ci(train, incide
     w.incident_active = train.Real().incident_active
 
     def verifier(argv, **kwargs):
-        assert argv == [*train.edge.sm(), "mini", "update", "--minimum", version]
+        assert argv == [*train.wire.sm(), "mini", "update", "--minimum", version]
         assert kwargs["timeout"] > 0
         return subprocess.CompletedProcess(argv, 1, "LIVE-OK 0.9.34\n", "")
 
@@ -502,7 +502,7 @@ def test_incident_while_listing_deferred_ci_preserves_finish(train, incident, mo
     w.defer_resume = train.Real().defer_resume
 
     def command(argv, **kwargs):
-        assert argv == [*train.edge.sm(), "ci", "deferred"]
+        assert argv == [*train.wire.sm(), "ci", "deferred"]
         freeze.write_text("incident")
         return subprocess.CompletedProcess(argv, 0, "deferred 123\n", "")
 

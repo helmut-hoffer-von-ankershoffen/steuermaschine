@@ -1,6 +1,6 @@
 """CI write operations: `sm ci defer`, `sm ci deferred`, `sm ci rerun`, `sm ci quarantine ...`, `sm review sonar`.
 
-The logic is in `ci_ops_lib/` (moved from the former tools, one module each). This module is the edge: typed options,
+The logic is in `ci_ops_lib/` (moved from the former tools, one module each). This module is the command layer: typed options,
 the result models, and the binding of the library to the providers and settings of one call.
 
 Other areas call the plain functions here inside their own command: `defer(...)`, `rerun(...)`, `deferred_ids()`,
@@ -207,7 +207,7 @@ def defer(cancel: bool = False, if_main_starved: bool = False, minutes: int | No
             asked.append(parent_command(rt))
         return asked[0]
 
-    edge = defer_lib.Edge(commands=providers_of(rt).commands, clock=providers_of(rt).clock, store=providers_of(rt).store, repo=repo_of(rt),
+    wire = defer_lib.Wire(commands=providers_of(rt).commands, clock=providers_of(rt).clock, store=providers_of(rt).store, repo=repo_of(rt),
                           legacy_file=path_of(rt, "ci_ops_legacy_deferred_file"), caller=caller)
     threshold = int(minutes if minutes is not None else setting(rt, "ci_ops_starved_minutes")) if if_main_starved else None
     notes: list[str] = []
@@ -219,31 +219,31 @@ def defer(cancel: bool = False, if_main_starved: bool = False, minutes: int | No
     def work() -> Deferral:
         nonlocal waited
         if cancel_closed:
-            result = Deferral.from_decisions(defer_lib.cancel_closed(edge, cancel), cancel, notes, mode="--cancel-closed")
+            result = Deferral.from_decisions(defer_lib.cancel_closed(wire, cancel), cancel, notes, mode="--cancel-closed")
             if not result.cancelled + result.would_cancel + result.failed:
                 result.notes.append("no active PR run belongs to a closed or merged PR")
             return result
         if supersede_main:
-            rows = defer_lib.supersede_main(edge, cancel)
+            rows = defer_lib.supersede_main(wire, cancel)
             result = Deferral.from_decisions(rows, cancel, notes)
             if not result.cancelled + result.would_cancel + result.failed:
                 result.notes.append(f"nothing is superseded. The newest {defer_lib.MAIN_KEEP} queued main runs are kept")
             return result
-        kept = defer_lib.keep_branches(edge, keep) if keep else []
+        kept = defer_lib.keep_branches(wire, keep) if keep else []
         for number in from_file:
             if number in typed:
                 continue
             try:
-                kept += defer_lib.keep_branches(edge, number)
+                kept += defer_lib.keep_branches(wire, number)
             except defer_lib.Stop as no:
                 notes.append(f"keep file: {no.message.removeprefix('refusing: ')}; not kept")
         if if_main_starved:
-            waited = defer_lib.main_queued_minutes(edge)
+            waited = defer_lib.main_queued_minutes(wire)
             if waited is None or waited < (threshold or 0):
                 notes.append("no queued main CI" if waited is None else f"main CI queued {waited} min < {threshold}: leave PR CI alone")
                 return Deferral(state="not_starved", live=cancel, keep=kept, main_queued_minutes=waited, starved_minutes=threshold, notes=notes)
             notes.append(f"main CI queued {waited} min >= {threshold}: {'cancelling' if cancel else 'would cancel'} PR CI (never main, release/* or bump/*)")
-        rows = defer_lib.cancel(edge, kept, force_release, cancel, "--if-main-starved" if if_main_starved else "--cancel")
+        rows = defer_lib.cancel(wire, kept, force_release, cancel, "--if-main-starved" if if_main_starved else "--cancel")
         return Deferral.from_decisions(rows, cancel, notes, force_release=force_release, keep=kept, main_queued_minutes=waited,
                                        starved_minutes=threshold)
 
@@ -360,15 +360,15 @@ def rerun(n: int | None = None, dry_run: bool = False, all_runs: bool = False, f
     if n is not None and all_runs:
         raise Refuse("--n does not apply to --all", "sm ci rerun --help", code=2)
     lines: list[str] = []
-    edge = rerun_lib.Edge(commands=providers_of(rt).commands, clock=providers_of(rt).clock, store=providers_of(rt).store, repo=repo_of(rt),
+    wire = rerun_lib.Wire(commands=providers_of(rt).commands, clock=providers_of(rt).clock, store=providers_of(rt).store, repo=repo_of(rt),
                           legacy_file=path_of(rt, "ci_ops_legacy_deferred_file"), queue_items=lambda: legacy.queue_items(path_of(rt, "ci_ops_queue_state_file")),
                           out=lambda text: lines.extend(text.split("\n")), journal=lambda text: journal(rt, text))
 
     def work() -> None:
         if all_runs:
-            rerun_lib.resume_all(edge, force, dry_run)
+            rerun_lib.resume_all(wire, force, dry_run)
         else:
-            rerun_lib.batch(edge, n, dry_run)
+            rerun_lib.batch(wire, n, dry_run)
 
     try:
         if dry_run:
@@ -382,7 +382,7 @@ def rerun(n: int | None = None, dry_run: bool = False, all_runs: bool = False, f
         raise Refuse(f"cannot read GitHub: {no}", "sm ci rerun --dry-run") from None
     except Busy:
         raise Wait("another deferral or re-run is changing the list of deferred runs", "that command") from None
-    found = edge.result
+    found = wire.result
     done, failed = [str(i) for i in found.get("done", [])], [str(i) for i in found.get("failed", [])]
 
     def state_of(run_id: str) -> str:
@@ -468,7 +468,7 @@ class QuarantineFlag(Model):
 
 
 def bind_quarantine(rt: NativeRuntime) -> None:
-    quarantine_lib.bind(quarantine_lib.Edge(commands=providers_of(rt).commands, clock=providers_of(rt).clock, store=providers_of(rt).store, tracker=providers_of(rt).tracker,
+    quarantine_lib.bind(quarantine_lib.Wire(commands=providers_of(rt).commands, clock=providers_of(rt).clock, store=providers_of(rt).store, tracker=providers_of(rt).tracker,
                                             repo=repo_of(rt), beads_dir=path_of(rt, "ci_ops_beads_dir"), bead_prefix=str(setting(rt, "ci_ops_bead_prefix"))))
 
 
@@ -575,10 +575,10 @@ class SonarClose(Model):
         return self.lines + self.rejudge
 
 
-def closures_of(edge: sonar_close.Edge, live: bool) -> tuple[list[Closure], list[str]]:
-    written = set(edge.written)
+def closures_of(wire: sonar_close.Wire, live: bool) -> tuple[list[Closure], list[str]]:
+    written = set(wire.written)
     rows, calls = [], []
-    for row, issue in edge.plan:
+    for row, issue in wire.plan:
         key, transition = str(issue["key"]), str(row.get("transition", "falsepositive"))
         state = "would_close" if not live else "closed" if (key, "transition") in written else "commented" if (key, "comment") in written else "planned"
         line = issue.get("line")
@@ -623,8 +623,8 @@ def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar=
                    issue: list[str] | None = typer.Option(None, "--issue", metavar="KEY[,KEY...]", help="An exact issue key; needs --pull-request.")) -> SonarClose:
     rt = runtime()
     lines: list[str] = []
-    edge = sonar_close.Edge(commands=providers_of(rt).commands, out=lines.append)
-    sonar_close.bind(edge)
+    wire = sonar_close.Wire(commands=providers_of(rt).commands, out=lines.append)
+    sonar_close.bind(wire)
     manifest = config or path_of(rt, "ci_ops_sonar_closures_file")
     if manifest is None:
         raise Refuse("no reviewed manifest: set ci_ops_sonar_closures_file or pass --config", "sm review sonar --help", code=2)
@@ -632,12 +632,12 @@ def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar=
     try:
         sonar_close.close_reviewed(args)
     except sonar_close.REFUSALS as exc:
-        done = f" (already written to Sonar, in this order: {', '.join(f'{step} on {key}' for key, step in edge.written)})" if edge.written else ""
+        done = f" (already written to Sonar, in this order: {', '.join(f'{step} on {key}' for key, step in wire.written)})" if wire.written else ""
         raise Refuse(f"{exc}{done}", "sm review sonar --help") from None
-    rows, calls = closures_of(edge, apply)
+    rows, calls = closures_of(wire, apply)
     closed = any(row.state == "closed" for row in rows)
-    judged, failed = rejudge_after(rt, pull_request, edge.project) if apply and closed and pull_request else ([], False)
-    return SonarClose(live=apply, project=edge.project, pull_request=pull_request, open_before=edge.open_before or 0, open_after=edge.open_after,
+    judged, failed = rejudge_after(rt, pull_request, wire.project) if apply and closed and pull_request else ([], False)
+    return SonarClose(live=apply, project=wire.project, pull_request=pull_request, open_before=wire.open_before or 0, open_after=wire.open_after,
                       closures=rows, calls=calls, lines=lines, rejudge=judged, rejudge_failed=failed)
 
 
