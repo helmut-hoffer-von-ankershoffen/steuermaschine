@@ -597,3 +597,59 @@ def test_the_candidate_is_above_the_final_tags_and_latest_each_on_its_own():
     gh.on(TAGS, "refs/tags/v0.9.55rc1\nrefs/tags/v0.9.55rc2\n")
     assert area.newest_rc(Gh(gh, repo="o/r"), "o/r", "0.9.55") == ""  # Latest above it, no final tag
     assert area.newest_rc(Gh(gh, repo="o/r"), "o/r", "0.9.54") == "0.9.55rc2"
+
+
+def plain_candidate(gh, prerelease=True, branch="e" * 40):
+    """0.9.100 cut as a candidate on its release branch, above Latest 0.9.99."""
+    gh.on(TAGS, "refs/tags/v0.9.98\nrefs/tags/v0.9.99rc33\nrefs/tags/v0.9.99\nrefs/tags/v0.9.100\nrefs/tags/v0.9.101.dev2\n")
+    gh.on("git/ref/tags/v0.9.100", {"ref": "refs/tags/v0.9.100", "object": {"type": "commit", "sha": "e" * 40}})
+    gh.on("git/ref/heads/main", {"object": {"sha": "f" * 40}})
+    gh.on("git/ref/heads/release/v0.9.100", {"ref": "refs/heads/release/v0.9.100", "object": {"sha": branch}})
+    gh.on(f"compare/{'e' * 40}...{'f' * 40}", {"status": "diverged"})
+    gh.on("releases/tags/v0.9.100", {"published_at": "2026-12-26T07:00:00Z", "draft": False, "prerelease": prerelease, "assets": []})
+
+
+def test_the_newest_candidate_may_carry_a_plain_number_and_an_unclear_one_is_none():
+    gh = FakeGh()
+    plain_candidate(gh)
+    look = lambda latest: area.newest_rc(Gh(gh, repo="o/r"), "o/r", latest)  # noqa: E731
+    assert look("0.9.99") == "0.9.100" and look(None) == "0.9.100"
+    calls = len(gh.calls)
+    assert look("0.9.100") == "" and len(gh.calls) == calls + 1  # it is Latest now: nothing above it, and no origin is read
+    plain_candidate(gh, branch="d" * 40)
+    assert look("0.9.99") == ""  # neither on main nor on its branch
+    gh.on(f"compare/{'e' * 40}...{'f' * 40}", {"status": "ahead"})
+    gh.on(TAGS, "refs/tags/v0.9.100\nrefs/tags/v0.9.101rc1\n")
+    assert look("0.9.99") == "0.9.101rc1"  # 0.9.100 is a release of the older path that waits for its acceptance
+
+
+def test_the_ios_step_of_a_plain_candidate_starts_at_its_tag_with_the_proven_commit(rt, gh, monkeypatch):
+    from steuermaschine_heinzel.native.release_lib import rc_branch
+
+    accepted(gh, "0.9.99")
+    plain_candidate(gh)
+    monkeypatch.setattr(area, "IOS", "release ios-absent")
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(rc_branch, "proof", lambda *a: "e" * 40)
+    seen, started = [], []
+    stage = fake_stage(seen)
+    monkeypatch.setattr(area.release_ios, "stage", lambda w, version, gate, proven: started.append((version, proven)) or stage(w, version, gate))
+    tick = follow_here(rt)
+    assert started == [("0.9.100", "e" * 40)] and (tick.rc, tick.rc_ios, tick.exit) == ("0.9.100", "done", 0)
+    follow_here(rt)
+    assert len(started) == 1
+
+
+def test_after_the_promotion_the_candidates_build_stays_and_nothing_is_uploaded_again(rt, gh, monkeypatch):
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine_heinzel.native.release_lib import ios as ios_lib
+
+    accepted(gh, "0.9.100")
+    plain_candidate(gh, prerelease=False)
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(area, "call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no second iOS step")))
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        state = Path(str(area.world().state_dir))
+    ios_lib.write_receipt(state, ios_lib.IosResult(version="0.9.100", clean=True, build="140", beta="IN_BETA_TESTING"), 1.0)
+    tick = follow_here(rt)
+    assert (tick.version, tick.live, tick.ios, tick.exit) == ("0.9.100", True, "done", 0) and "with the build of the candidate" in "\n".join(tick.lines)

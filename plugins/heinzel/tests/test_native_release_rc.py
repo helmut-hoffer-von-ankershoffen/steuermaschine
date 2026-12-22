@@ -301,9 +301,6 @@ def test_readiness_edges_unreadable_ruleset_bad_workflow_bytes_variable_errors_a
     assert rc.Check(name="x", state=rc.OK, detail="d", needs="n").line() == "ok       x: d"
     gh.on("actions/variables/RELEASE_CHANNELS", {"value": "stable"})
     assert next(c for c in rc.readiness(client(gh), REPO)[0] if c.name == "variable RELEASE_CHANNELS").detail == "is 'stable'"
-    gh.on("actions/variables/RELEASE_CHANNELS", {"value": "rc,beta"})
-    beta = next(c for c in rc.readiness(client(gh), REPO)[0] if c.name == "variable RELEASE_CHANNELS")
-    assert beta.state == rc.MISSING and "sm cannot follow those yet" in beta.detail and "names rc" in beta.needs
     gh.on(f"repos/{REPO}/commits/main", {"sha": SHA})
     gh.on(f"repos/{REPO}/compare/{SHA}...main", 502)
     sha, on_main, why = rc.resolve(client(gh), REPO, "main")
@@ -637,11 +634,14 @@ def plain_ready(gh, without=()):
 def test_with_beta_the_plan_has_the_next_plain_number_no_pypi_and_asks_the_rules_of_every_v_tag(gh, rt):
     plain_ready(gh)
     checks, _ = rc.readiness(client(gh), REPO)
-    assert [c.name for c in checks if c.state != rc.OK] == ["variable RELEASE_CHANNELS"]  # sm cannot follow such a candidate yet
+    assert [c.line() for c in checks if c.state != rc.OK] == []
     assert {"ruleset refs/heads/release/v*", "ruleset refs/tags/v*", "environment macos-developer-id admits tag v*"} <= {c.name for c in checks}
     out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
     plan = json.loads(out.stdout)
-    assert plan["version"] == "0.9.101" and plan["plain"] is True and not [p for p in plan["publishes"] if "PyPI" in p] and out.exit_code == 75
+    assert plan["version"] == "0.9.101" and plan["plain"] is True and not [p for p in plan["publishes"] if "PyPI" in p] and out.exit_code == 0
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.99rc33\nrefs/tags/v0.9.98\n")
+    out = invoke(rt, ["release", "rc"])
+    assert out.exit_code == 75 and "no final release yet" in out.stdout and not [c for c in gh.calls if c[1:3] == ["workflow", "run"]]
 
 
 @pytest.mark.parametrize(("without", "missing"), [
@@ -649,7 +649,7 @@ def test_with_beta_the_plan_has_the_next_plain_number_no_pypi_and_asks_the_rules
     ((3, "deletion"), ["ruleset refs/tags/v*"]), ((1, "creation"), ["ruleset refs/heads/release/v*"])])
 def test_with_beta_a_missing_rule_on_plain_tags_or_their_branches_blocks(gh, without, missing):
     plain_ready(gh, [without])
-    assert [c.name for c in rc.readiness(client(gh), REPO)[0] if c.state != rc.OK and c.name != "variable RELEASE_CHANNELS"] == missing
+    assert [c.name for c in rc.readiness(client(gh), REPO)[0] if c.state != rc.OK] == missing
 
 
 def test_the_next_plain_number_counts_burned_ones_and_waits_for_the_last_rc_series():

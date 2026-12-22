@@ -32,7 +32,7 @@ from .. import state as statedir
 from . import mini, release_ios
 from .go import world
 from .release_lib import ios as ios_lib
-from .release_lib import rc, rc_branch
+from .release_lib import rc, rc_branch, stage
 from .release_lib.binding import core_repo
 from .release_lib.ios_acceptance import accepted_latest
 
@@ -266,14 +266,21 @@ RC_IOS_FILE = "ios-upload-rc.json"
 
 
 def newest_rc(gh: Gh, repo: str, latest: str | None) -> str:
-    """The newest release candidate tag X.Y.ZrcN above every final tag and above Latest; "" for none or unreadable tags
-    (the RC view of `sm status --metrics` says when TestFlight is missing)."""
+    """The newest release candidate above every release and above Latest: a tag X.Y.ZrcN, or a plain X.Y.Z that was cut as a
+    candidate; "" for none and when it cannot be read (the RC view of `sm status --metrics` says when TestFlight is missing)."""
     tags, why = rc.tags(gh, repo)
     if why:
         return ""
     names = [t.removeprefix("v") for t in tags]
-    finals = [rc.key(n) for n in names if EXACT.fullmatch(n)] + ([rc.key(latest)] if latest else [])
-    top = max(finals, default=(0, 0, 0, 0.0))
+    top = rc.key(latest) if latest else (0, 0, 0, 0.0)
+    plain = max((n for n in names if EXACT.fullmatch(n) and rc.key(n) > top), key=rc.key, default="")
+    if plain:  # above Latest: a candidate, or a release of the older path that waits for its acceptance
+        try:
+            if stage.exact(stage.reader(gh, repo), plain) == stage.CANDIDATE:
+                return plain
+        except stage.Unclear:
+            return ""
+        top = rc.key(plain)
     rcs = [n for n in names if rc.is_rc(n) and ios_lib.VERSION.fullmatch(n) and rc.key(n)[:3] > top[:3]]
     return max(rcs, key=rc.key, default="")
 
@@ -412,6 +419,9 @@ def follow_latest(gh: Gh, dry_run: bool, ios: bool = True) -> Follow:
     if cmd is None:
         upload["ios"] = "unavailable"
         lines.append(f"follow: v{version} live; the iOS upload command does not exist yet, so no iOS build (the next tick looks again)")
+    elif (ios_lib.read_receipt(Path(str(world().state_dir)), version) or {}).get("clean"):
+        upload["ios"] = "done"  # it was a candidate under this number: the same build stays, nothing is uploaded again
+        lines.append(f"follow: {version} is on TestFlight already, with the build of the candidate")
     elif int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:
         lines.append(f"follow: the iOS upload of {version} failed {IOS_ATTEMPTS} times; run it by hand after the fix")
     else:

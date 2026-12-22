@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A candidate with a plain number goes to the internal TestFlight group like any other, and `beta` in `RELEASE_CHANNELS` counts as
+  ready. After its promotion the same build stays: the follower uploads no second one.
 - A candidate with a plain number is followed like any other: the origin of its tag is proven before anything of it is built or
   signed, its signing is approved only while it is not public, and a plain tag off main that nobody here asked for raises
   `rc-tag-unasked`. The release watch reads the runs of such tags too.
@@ -32,8 +34,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   Telegram bridge's send script is no longer picked up by itself.
 - The old name of the Dev channel is gone from the code, the files' names, the texts and the test data; a test fails when it
   comes back. sm reads hz's old stored value (`edge`, up to 0.9.99rc32) in one place and shows `dev`. The readiness of
-  release candidates accepts `rc` or, for now, `edge` in Core's variable `RELEASE_CHANNELS`; `beta` is not ready, with the
-  reason, until sm can follow candidates with a plain number. The release watch and the
+  release candidates accepts `rc`, `beta` or, for now, `edge` in Core's variable `RELEASE_CHANNELS`. The release watch and the
   rejection check no longer know Core's switched-off workflow `edge.yml`; the agent report activities are now `dev` and `beta`.
 - `sm status --releases` says what the work costs in tokens, approximately: per closed issue, pull request, build, release
   candidate and release, coordination per build, by model and role, per review round, from cache, and the ten most expensive
