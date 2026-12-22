@@ -26,7 +26,9 @@ that ends at the tip. The newest completed run on the judged commit that ran the
 A split push run proves the Linux side only. The macOS side is proved by the newest completed (not cancelled) run of the
 macOS lane on a commit from the judged one up to the tip (its latest attempt): failed is red, green with every macOS
 cell (named by the policy, or a macOS job the lane run ran: at least one) is the proof, none completed yet (pending,
-cancelled, absent) is NONE. A failed lane run there is red for any run kind. A pinned
+cancelled, absent) is NONE. A failed lane run there is red for any run kind. Core ends the lane of a tested pure release
+bump at once, green and without a macOS job: then the macOS side is the lane of the bump's parent, which must have run
+every macOS cell green itself; bump on bump goes on to the next parent (BUMP_HOPS), and anything not proven is NONE. A pinned
 macOS-lane failure is cleared only by a lane proof newer than it. Owner rule 12-02 (a rerun counts): a push run is judged
 by its latest attempt, so a push run green on attempt 2 is green; the failed jobs of its earlier attempts are named in the
 verdict as evidence (EVIDENCE: which job failed on which attempt of which run, so the flake gets a bead), never as a
@@ -42,12 +44,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import candidate_main, main_lanes
+from . import bump_gain, candidate_main, main_lanes
 from . import release_candidate as rc
 from .release_candidate import CandidateError
 
 GREEN, RED, NONE, UNKNOWN = "green", "red", "none", "unknown"
 DOCS_HOPS = 3  # docs-only commits on top of the last commit whose run ran the cells
+BUMP_HOPS = 3  # pure bumps in a row whose lane ran no macOS job, down to the commit whose lane ran them
 RERUN_WAY_OUT = ("only a push run's latest attempt counts without the merge tier: a green push run on main's tip clears it "
                  "(the next merge starts one); meanwhile a PR that fixes main, or `--override main-red` for a PR off the "
                  "publication path (`sm queue why` advises)")
@@ -124,8 +127,56 @@ def _rerun_evidence(row: dict[str, Any], earlier: Callable[[dict[str, Any]], str
                   f"{seen or 'earlier attempts: no failed job could be read'}; a flake gets a flaky bead)")
 
 
+def lane_kind(jobs: list[dict[str, Any]], policy: Any) -> str:
+    """One successful macOS-lane run's jobs: "full" (every macOS cell green), "short" (green, no macOS cell ran), "fail" or "none".
+
+    The macOS cells are what Core's release policy names, and the macOS jobs the lane run itself ran (Core's policy
+    names only the Linux cells, 2026-12-13; a macOS job the workflow skips for this event, like "macOS smoke", is not
+    one). Every one of them must be green, there must be one, and the lane's aggregate must be green (lane_pass)."""
+    found = _conclusions(jobs)
+    ran = {n for n, cs in found.items() if main_lanes.is_macos_cell(n) and any(c != "skipped" for c in cs)}
+    cells = {n for n in policy.test_jobs if main_lanes.is_macos_cell(n)} | ran
+    if any(c in HARD for name in (*cells, policy.aggregate) for c in found.get(name, [])):
+        return "fail"
+    if not main_lanes.lane_pass(jobs, policy.aggregate):
+        return "none"
+    if not ran:
+        return "short"
+    green = {n for n, cs in found.items() if cs and all(c == "success" for c in cs)}
+    return "full" if cells <= green else "none"
+
+
+def parent_lane(sha: str, lane_runs: list[dict[str, Any]], jobs_of: Callable[[dict[str, Any]], list[dict[str, Any]] | None],
+                policy_of: Callable[[str], Any], bump_parent: Callable[[str], str]) -> tuple[dict[str, Any] | None, str]:
+    """(run, reason) of the full, green macOS lane that stands for SHA, a commit whose own lane ran no macOS job: SHA and
+    every commit down to it are pure bumps. (None, why) when one is not, or anything cannot be read."""
+    below = sha
+    for _ in range(BUMP_HOPS):
+        try:
+            below = bump_parent(below)
+        except CandidateError as error:
+            return None, str(error)
+        here = sorted((r for r in lane_runs if r.get("headSha") == below), key=lambda r: int(r.get("databaseId") or 0), reverse=True)
+        if not here or here[0].get("status") != "completed" or here[0].get("conclusion") != "success":
+            return None, f"its parent {below[:8]} has no green macOS-lane run"
+        jobs, policy = jobs_of(here[0]), policy_of(below)
+        if not jobs or policy is None:
+            return None, f"the jobs or the policy of the macOS-lane run {here[0]['databaseId']} at {below[:8]} cannot be read"
+        kind = lane_kind(jobs, policy)
+        if kind == "full":
+            return here[0], f"macOS-lane run {here[0]['databaseId']} at {below[:8]} (only a pure release bump since)"
+        if kind != "short":
+            return None, f"the macOS-lane run {here[0]['databaseId']} at its parent {below[:8]} did not run every macOS cell green"
+    return None, f"no macOS-lane run with macOS jobs within {BUMP_HOPS} bumps"
+
+
+def no_bump(sha: str) -> str:
+    raise CandidateError(f"{sha[:8]} cannot be read as a release bump")
+
+
 def macos_side(commits: list[str], lane_runs: list[dict[str, Any]], jobs_of: Callable[[dict[str, Any]], list[dict[str, Any]] | None],
-               policy: Any, pinned: dict[str, Any], rerun_ok: Callable[[], bool], needed: bool) -> tuple[str, dict[str, Any] | None, str]:
+               policy: Any, pinned: dict[str, Any], needed: bool, policy_of: Callable[[str], Any],
+               bump_parent: Callable[[str], str]) -> tuple[str, dict[str, Any] | None, str]:
     """(state, run, reason) of the macOS lane over COMMITS (the judged commit up to the tip). NEEDED: the deciding run
     left its macOS cells to the lane (a split push run); otherwise only a failed lane run there matters."""
     here = [r for r in lane_runs if r.get("headSha") in commits]
@@ -143,33 +194,33 @@ def macos_side(commits: list[str], lane_runs: list[dict[str, Any]], jobs_of: Cal
     jobs = jobs_of(newest)
     if not jobs:
         return UNKNOWN, None, f"the jobs of the macOS-lane run {newest['databaseId']} cannot be read"
-    found = _conclusions(jobs)
-    # The macOS cells are what Core's release policy names, and the macOS jobs the lane run itself ran (Core's policy
-    # names only the Linux cells, 2026-12-13; a macOS job the workflow skips for this event, like "macOS smoke", is not
-    # one). Every one of them must be green, there must be one, and the lane's aggregate must be green (lane_pass).
-    ran = {n for n, cs in found.items() if main_lanes.is_macos_cell(n) and any(c != "skipped" for c in cs)}
-    cells = {n for n in policy.test_jobs if main_lanes.is_macos_cell(n)} | ran
-    if any(c in HARD for name in (*cells, policy.aggregate) for c in found.get(name, [])):
-        return RED, newest, f"the macOS-lane run {newest['databaseId']} failed a required cell"
-    green = {n for n, cs in found.items() if cs and all(c == "success" for c in cs)}
-    if not cells or not main_lanes.lane_pass(jobs, policy.aggregate) or not cells <= green:
-        return NONE, None, f"the macOS-lane run {newest['databaseId']} did not run every macOS cell green"
+    kind, proof = lane_kind(jobs, policy), f"macOS-lane run {newest['databaseId']}"
+    if kind == "fail":
+        return RED, newest, f"the {proof} failed a required cell"
+    if kind == "short" and newest["headSha"] == commits[-1]:  # the judged commit's own lane: its push run proved Linux
+        found, why = parent_lane(newest["headSha"], lane_runs, jobs_of, policy_of, bump_parent)
+        if found is None:
+            return NONE, None, f"the {proof} ran no macOS job: {why}"
+        newest, proof = found, why
+    elif kind != "full":
+        return NONE, None, f"the {proof} did not run every macOS cell green"
     # the lane's latest attempt counts (a green rerun of the lane is green): the rerun rule is for push runs only
     if main_lanes.is_macos_lane(pinned) and int(pinned.get("databaseId") or 0) > int(newest["databaseId"]):
         return NONE, None, f"the pinned macOS-lane failure {pinned.get('databaseId')} is newer than the lane proof"
-    return GREEN, newest, f"macOS-lane run {newest['databaseId']}"
+    return GREEN, newest, proof
 
 
 def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
           jobs_of: Callable[[dict[str, Any]], list[dict[str, Any]] | None],
           policy_of: Callable[[str], Any], docs_parent: Callable[[str], str],
           pinned: dict[str, Any] | None = None, rerun_ok: Callable[[], bool] = lambda: False,
-          earlier: Callable[[dict[str, Any]], str] = lambda row: "") -> TipVerdict:
+          earlier: Callable[[dict[str, Any]], str] = lambda row: "", bump_parent: Callable[[str], str] = no_bump) -> TipVerdict:
     """The verdict for TIP from main's runs (resolved, valid; RUNS without, LANE_RUNS only the macOS lane). JOBS_OF reads
     a run's jobs (None: unreadable), POLICY_OF Core's release policy at a commit (None: unreadable), DOCS_PARENT the one
     parent of a docs-only commit ('' when it is not one or cannot be read), PINNED the recorded failure, RERUN_OK whether
     a later attempt of a dispatched run may count (the merge tier), EARLIER the failed jobs of a run's earlier attempts
-    (evidence for a push run green on a later attempt; it never changes the state)."""
+    (evidence for a push run green on a later attempt; it never changes the state), BUMP_PARENT the one parent of a pure
+    release bump (CandidateError when it is none or cannot be read)."""
     if not isinstance(tip, str) or len(tip) != 40:
         return TipVerdict(UNKNOWN, "main's tip cannot be read")
     pinned = pinned or {}
@@ -184,7 +235,7 @@ def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
         policy = policy_of(sha)
         if policy is None:
             return TipVerdict(UNKNOWN, f"Core's release policy at {sha[:8]} cannot be read", tip)
-        lane, lane_run, lane_why = macos_side(commits, lane_runs, jobs_of, policy, pinned, rerun_ok, needed=False)
+        lane, lane_run, lane_why = macos_side(commits, lane_runs, jobs_of, policy, pinned, False, policy_of, bump_parent)
         if lane == RED:
             return TipVerdict(RED, lane_why, tip, lane_run)
         skipped = False
@@ -211,8 +262,8 @@ def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
             if not rerun_counts(row, rerun_ok):
                 return TipVerdict(RED, f"run {row['databaseId']} at {sha[:8]}{via} passed only on a rerun (attempt {row.get('attempt')}): "
                                        f"{RERUN_WAY_OUT}", tip)
-            lane, lane_run, lane_why = macos_side(commits, lane_runs, jobs_of, policy, pinned, rerun_ok,
-                                                  needed=main_lanes.is_split_push(jobs))
+            lane, lane_run, lane_why = macos_side(commits, lane_runs, jobs_of, policy, pinned, main_lanes.is_split_push(jobs),
+                                                  policy_of, bump_parent)
             if lane == GREEN:
                 proof = f" and {lane_why}" if lane_why else ""
                 seen, on = _rerun_evidence(row, earlier)
@@ -298,12 +349,20 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
                 found.append(f"attempt {number} failed {', '.join(failed)}")
         return "; ".join(found)
 
+    def bump_parent(sha: str) -> str:
+        try:
+            return bump_gain.parent_of(api, sha, q.core_facts.safe(sha))
+        except CandidateError:
+            raise
+        except Exception as error:
+            raise CandidateError(f"{sha[:8]} is unreadable: {error!r}") from error
+
     valid = [r for r in runs if q.valid_main_run(r) and not r.get("batch_unknown")]
     lanes = [r for r in lane_runs if q.valid_main_run(r)]
     tier = q.MergeTier()
     data = q.load()
     pin = data.get("main_failure") or None  # taken before the reads below: `judged` compares it with the record after them
-    verdict = judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, pin or {}, tier, earlier)
+    verdict = judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, pin or {}, tier, earlier, bump_parent)
     if verdict.state != NONE or data.get("red_batch"):
         return verdict
     return by_candidate(verdict, [r for r in rows if r.get("headSha") == tip], api, q.core_facts.at, pin)

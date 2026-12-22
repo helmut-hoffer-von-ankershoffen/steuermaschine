@@ -160,7 +160,7 @@ def base_runs(get: Callable[[str], Any], base: str) -> tuple[dict[str, Any], dic
     """Main's green Linux push run and macOS lane on `base`, from one read of its CI runs, when no run of main there is red.
 
     Any event counts: a daily or dispatched full run can fail in a job neither the candidate nor the base's own two runs
-    ran. A cancelled one is red when a job of it failed or timed out; a cancelled macOS lane is main_lanes.split_runs's.
+    ran. One being rerun counts as red until it ends. A cancelled one is red when a job of it failed or timed out; a cancelled macOS lane is main_lanes.split_runs's.
 
     Raises:
         Exception: A run is red, one of the two is missing or not green, or the runs cannot be read (CandidateError, Red).
@@ -173,6 +173,8 @@ def base_runs(get: Callable[[str], Any], base: str) -> tuple[dict[str, Any], dic
     require(waiting is None, str(waiting))
     for row in rows:
         ended, attempt = row.get("conclusion"), row.get("attempt")
+        require(row.get("status") == "completed" or attempt == 1,  # its earlier attempt ended red or cancelled
+                f"main's {row.get('event')} run {row.get('databaseId')} on the release base {base[:9]} is being rerun (attempt {attempt})")
         if ended == "cancelled" and not main_lanes.is_macos_lane(row):
             require(type(row.get("databaseId")) is int and type(attempt) is int, "a cancelled run on the release base cannot be read")
             if any(job.get("conclusion") in RED for job in job_inventory(get, row["databaseId"], attempt)):

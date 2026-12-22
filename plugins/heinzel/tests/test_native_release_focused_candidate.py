@@ -453,6 +453,11 @@ def test_a_green_or_running_daily_run_on_the_base_changes_nothing(conclusion):
     assert rc.verify(get, download, cand.EXPECTED, POLICY)["inventory"] == "focused"
 
 
+def test_a_red_run_on_the_base_stays_red_while_it_is_rerun():
+    """Its conclusion is empty during attempt 2."""
+    verify_refusal(with_run(rc_world(diff=compare()), daily(None) | {"run_attempt": 2}), "run 95 on the release base .* is being rerun")
+
+
 def test_unreadable_job_pages_refuse():
     table, get, download = rc_world(diff=compare())
     del table["actions/runs/90/attempts/1/jobs?per_page=100&page=1"]
