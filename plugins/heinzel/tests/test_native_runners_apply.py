@@ -597,10 +597,8 @@ def test_a_switch_timeout_without_a_proven_rollback_leaves_the_host_state_unknow
 
 def test_a_run_github_never_starts_does_not_hold_the_rollout():
     """Run 47899874103 of 7 Dec 2026 (recorded, without the people and the links): queued for two weeks, no job, and GitHub refuses to cancel it."""
-    since = "2026-12-07T19:16:53Z"
-    edge = {"id": 47899874103, "name": "Edge release", "head_branch": "main", "path": ".github/workflows/edge.yml", "event": "workflow_run", "status": "queued",
-            "conclusion": None, "workflow_id": 402927602, "created_at": since, "updated_at": since, "run_attempt": 1, "run_started_at": since}
-    listed = json.dumps({"total_count": 1, "workflow_runs": [edge]})
+    dead = json.loads((Path(__file__).parents[3] / "tests" / "recorded" / "queued-run-47899874103.json").read_text())
+    listed = json.dumps({"total_count": 1, "workflow_runs": [dead]})
     none = json.dumps({"total_count": 0, "workflow_runs": [], "jobs": []})
 
     def github(argv, **_kw):
@@ -608,5 +606,5 @@ def test_a_run_github_never_starts_does_not_hold_the_rollout():
 
     said: list[str] = []
     plain, behind = SimpleNamespace(run=github), DeadRuns(github, lambda: datetime.fromisoformat("2026-12-23T00:00:00Z").timestamp(), said.append)
-    assert rollout.in_flight(Gh(plain, "example-org/heinzel")) == (["Edge release 47899874103 on main (queued)"], "")
+    assert rollout.in_flight(Gh(plain, "example-org/heinzel")) == ([f"{dead['name']} 47899874103 on main (queued)"], "")
     assert rollout.in_flight(Gh(behind, "example-org/heinzel")) == ([], "") and len(said) == 1 and "47899874103" in said[0]

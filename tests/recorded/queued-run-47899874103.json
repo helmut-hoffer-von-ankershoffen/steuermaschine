@@ -1,0 +1,16 @@
+{
+  "id": 47899874103,
+  "name": "Edge release",
+  "head_branch": "main",
+  "head_sha": "1e8ec541fb354e7e87777a51645630ce893f33c5",
+  "path": ".github/workflows/edge.yml",
+  "display_title": "Edge release",
+  "event": "workflow_run",
+  "status": "queued",
+  "conclusion": null,
+  "workflow_id": 402927602,
+  "created_at": "2026-12-07T19:16:53Z",
+  "updated_at": "2026-12-07T19:16:53Z",
+  "run_attempt": 1,
+  "run_started_at": "2026-12-07T19:16:53Z"
+}

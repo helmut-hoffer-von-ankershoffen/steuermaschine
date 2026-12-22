@@ -50,8 +50,8 @@ def listing(argv: list[str]) -> tuple[str, str]:
     found = next((match for word in words[2:] if (match := LISTING.fullmatch(word))), None)
     if found is None:
         return "", ""
-    status = re.search(r"(?:^|&)status=([a-z_]+)", found[2] or "")
-    return (found[1], "api") if status is None or status[1] == "queued" else ("", "")
+    wanted = re.search(r"(?:^|&)status=([a-z_]+)", found[2] or "")
+    return (found[1], "api") if wanted is None or wanted[1] == "queued" else ("", "")
 
 
 def _when(row: dict[str, Any]) -> float | None:
@@ -103,7 +103,7 @@ class DeadRuns:
         return Result(found.rc, json.dumps({**data, "total_count": len(kept), "workflow_runs": kept}), found.err)
 
     def _tell(self, dead: list[dict[str, Any]]) -> None:
-        new = {int(row.get("databaseId", row.get("id"))): row for row in dead}
+        new: dict[Any, dict[str, Any]] = {row.get("databaseId", row.get("id")): row for row in dead}
         names = [f"{number} ({row.get('workflowName', row.get('name'))} on {row.get('headBranch', row.get('head_branch'))}, since "
                  f"{str(row.get('createdAt', row.get('created_at')))[:10]})" for number, row in new.items() if number not in self._said]
         self._said.update(new)
