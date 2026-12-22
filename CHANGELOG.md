@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A full pull request run that was green only after a rerun counts as evidence: the queue takes the head's newest green run with its
+  latest attempt, and Core's own judge on main decides what of the earlier attempts may count.
 - The default of `release_dir` is `release-work/heinzel` in the project's state directory, a folder only this account may open. It
   was a fixed name under `/private/tmp`, which another program could make first. The setting and `HZ_RELEASE_DIR` are unchanged;
   whoever used the default clones Core at the new place. `bin/promote` and `bin/merge-slice` no longer use guessable names either.

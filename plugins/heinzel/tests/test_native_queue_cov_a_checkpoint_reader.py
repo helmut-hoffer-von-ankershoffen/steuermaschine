@@ -307,12 +307,12 @@ class FullGate:
 
 
 def full_request(mode="full-pr"):
-    return {"mode": mode, "head": SHA, "reader_head": READER, "tree": TREE, "pr": 42, "run": 7}
+    return {"mode": mode, "head": SHA, "reader_head": READER, "tree": TREE, "pr": 42, "run": 7, "attempt": 1}
 
 
-def full_reader(monkeypatch, tmp_path, request=None, gate=None, fp=None):
+def full_reader(monkeypatch, tmp_path, request=None, gate=None, fp=None, judged=1):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(rd, "api", lambda path: {"checked": True})
+    monkeypatch.setattr(rd, "api", lambda path: {"run_attempt": judged} if path == "actions/runs/7" else {"checked": True})
     monkeypatch.setattr(rd, "read", lambda path: b"receipt")
     fp = fp or Fp()
     fp.object_id = lambda name: TREE if name == "merge-sha^{tree}" else None
@@ -326,6 +326,14 @@ def test_full_reader_authenticates_workflow_and_exact_proof(monkeypatch, tmp_pat
                       "run": 7, "attempt": 2 if mode.endswith("capacity") else 1,
                       **({"original_attempt": 1} if mode.endswith("capacity") else {})}
     assert (tmp_path / FullGate.WORKFLOW).read_bytes() == b"trusted workflow"
+
+
+def test_the_proof_names_the_attempt_that_was_judged(monkeypatch, tmp_path):
+    second = {**full_request(), "attempt": 2}
+    assert full_reader(monkeypatch, tmp_path, second, judged=2)["attempt"] == 2
+    for judged in (1, 3, None, True):
+        with pytest.raises(ValueError, match="repeated while it was judged"):
+            full_reader(monkeypatch, tmp_path, second, judged=judged)
 
 
 @pytest.mark.parametrize("failure", ["unsupported", "sha", "verdict", "base", "tree"])
