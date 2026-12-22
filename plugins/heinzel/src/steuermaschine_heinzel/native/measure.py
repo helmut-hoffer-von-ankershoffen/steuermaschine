@@ -14,6 +14,7 @@ import json
 import tomllib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,13 +40,18 @@ class MeasureSettings(BaseModel):
     """Settings of the measurements, a mixin of the plugin's table."""
 
     status_measure_since: str = Field("2026-12-13", description="`sm status --releases`: the first day that is measured (Europe/Berlin).")
-    status_process_marks_file: Path | None = Field(None, description="`sm status --releases`: dated changes of the process for the charts, TOML rows `[[mark]] date text`; "
+    status_process_marks_file: Path | None = Field(None, description="`sm status --releases`: dated changes of the process for the charts, TOML rows `[[mark]] date text` and, when known, `time`; "
                                                                      "none: config/process-marks.toml of the records checkout (queue_records_dir), when it is there.")
 
 
 def setting(settings: Any, name: str) -> Any:
     value = settings.get(name)
     return MeasureSettings.model_fields[name].default if value is None else value
+
+
+def _minute(row: dict[str, Any]) -> str:
+    """The moment of a mark that has a time (`time = "14:03"`, Europe/Berlin), in UTC."""
+    return compute._utc(datetime.fromisoformat(f"{row['date']}T{row['time']}").replace(tzinfo=sources.BERLIN).timestamp()) if row.get("time") else ""
 
 
 def marks(settings: Any, since: str) -> tuple[list[Mark], str]:
@@ -57,8 +63,8 @@ def marks(settings: Any, since: str) -> tuple[list[Mark], str]:
         return [], ""
     try:
         rows = tomllib.loads(path.read_text(encoding="utf-8")).get("mark", [])
-        return sorted((Mark(date=str(r["date"]), text=str(r["text"])) for r in rows if str(r["date"]) >= since), key=lambda m: m.date), ""
-    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError) as error:
+        return sorted((Mark(date=str(r["date"]), text=str(r["text"]), at=_minute(r)) for r in rows if str(r["date"]) >= since), key=lambda m: m.date), ""
+    except (OSError, ValueError, KeyError, TypeError) as error:
         return [], f"process marks: {error}"
 
 

@@ -20,12 +20,12 @@ unchanged. A **release** is a promoted candidate. Channels: Dev, Beta, Stable. D
 | `results[]`, `levers[]` | the measures below |
 | `time_parts[]`, `longest_part` | where the time of a build goes, in order: `name`, `minutes` (median of the last 7 days, null when no build says it), `n`. `cut` and `focused checks` need sm's receipt of the release pull request's CI: a build cut on its own release branch has none, so these two rest on the builds that do |
 | `tokens` | what the work costs in tokens, below |
-| `marks[]` | dated changes of the process (`date`, `text`) from `config/process-marks.toml` of the records checkout, for the charts |
+| `marks[]` | dated changes of the process (`date`, `text`, and `at` in UTC when the minute is known) from `config/process-marks.toml` of the records checkout, for the charts |
 | `since`, `read_at`, `unknown[]` | the first measured day, when it was read (UTC), what could not be read |
 
 A measure: `key`, `name`, `unit`, `better` (`lower` or `higher`), `target` (null: none), `window` (what `value` covers), `value`,
 `slowest_tenth` (null under ten values), `n`, `met` (null without a target or a value), `trend` (`better`, `worse`, `flat`,
-`unknown`: the last 7 days against the 7 before, 5 % band, two values needed on each side), `days[]` (`date`, `value`, `n`,
+`unknown`: the last 7 days against the 7 before, 5 % band, three days with a value needed on each side), `days[]` (`date`, `value`, `n`,
 oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `unit` when it is not the measure's own, `note`, for hz also `figures` and `worse`; at most 40), `note`, `gap`,
 `next_step`. **A gap is a gap:** a day or value without data, or that could not be read, is null, never 0 and never met, and `gap` says why.
 
@@ -63,7 +63,7 @@ unless `window` says otherwise.
 | --- | --- |
 | `headline[]` | `tokens_per_bead`: all work except coordination, divided by the closed issues; `coordination_per_build`: coordination divided by the builds |
 | `measures[]` | the measures below, each like a result, with days and cases; a trend of a quotient compares the two weeks as a whole, and a day with fewer than 3 closed issues or merged pull requests has no value of its own |
-| `versions[]` | newest first: `cutting`, the coordination since the version before; `contents`, the pull requests in it (`changes`); one that no agent names (`changes_known` counts the others) gets the unnamed work of its day divided by that day's other merged pull requests, or null |
+| `versions[]` | newest first: `cutting`, the coordination since the version before, null when nothing at all is recorded in between; `contents`, the pull requests in it (`changes`) whose agents name them (`changes_known`), so a lower bound; null when fewer than half are known |
 | `beads[]` | the ten issues that cost most: `size`, `status`, `tokens`, `building`, `reviewing`, `other` |
 | `roles`, `unattributed` | percent building, reviewing, coordinating (the sessions themselves, chores, shipping) and other; percent of the work that names no issue and no pull request |
 | `gap` | why there is nothing |

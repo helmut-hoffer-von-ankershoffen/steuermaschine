@@ -136,11 +136,15 @@ def test_each_version_says_what_cutting_and_what_its_contents_cost():
     rows = {v.version: v for v in answer().versions}
     assert list(rows) == ["0.9.99rc2", "0.9.99rc1", "0.9.98"]  # newest first; 0.9.97 has no version before it
     two = rows["0.9.99rc2"]
-    assert (two.cutting, two.contents, two.changes, two.changes_known) == (4.0, 5.0, 2, 1)  # #1234: the review, 1; #1235: 8 without a name over the 2 other merges of the day
-    assert "(estimated)" in two.line() and rows["0.9.99rc1"].contents == 0.0
-    unknown = {v.version: v for v in answer(merged={}).versions}["0.9.99rc2"]
-    assert unknown.contents is None and "contents no data" in unknown.line()  # nothing to divide by: no guess
+    assert (two.cutting, two.contents, two.changes, two.changes_known) == (4.0, 1.0, 2, 1)  # #1234: the review; #1235 is named by nobody
+    assert "contents at least 1 M, 2 changes" in two.line() and rows["0.9.99rc1"].contents == 0.0
     assert "0.9.99rc2" not in {v.version for v in answer(RUNS[1:2]).versions}  # the records begin after the version before
+
+
+def test_contents_are_not_known_when_most_changes_are_unnamed():
+    """An average of the day stood there, the same for eight versions, and looked measured."""
+    unnamed = {v.version: v for v in answer([r for r in RUNS if r.id != "r"]).versions}["0.9.99rc2"]
+    assert unnamed.contents is None and "contents not known, 2 changes" in unnamed.line() and unnamed.cutting == 4.0
 
 
 def test_builds_candidates_and_releases_have_their_own_numbers():
@@ -149,7 +153,11 @@ def test_builds_candidates_and_releases_have_their_own_numbers():
     candidate = key(found, "tokens_per_candidate")
     assert (candidate.value, candidate.met, candidate.gap) == (None, None, "no release candidate under a plain number yet")
     release = key(found, "tokens_per_release")
-    assert (release.value, release.n) == (0.0, 1) and [c.id for c in release.cases] == ["0.9.98"]
+    assert (release.value, release.n) == (None, 0)  # nothing is recorded between 0.9.97 and 0.9.98: no data, not 0
+    more = key(answer([*RUNS, run("d", "Else", *work(2, 4 * D))]), "tokens_per_release")
+    assert (more.value, more.n) == (2.0, 1) and [c.id for c in more.cases] == ["0.9.98"]
+    cut = {v.version: v.cutting for v in answer().versions}
+    assert cut["0.9.98"] is None and cut["0.9.99rc2"] == 4.0
 
 
 def test_the_work_on_a_closed_issue_by_size():
@@ -172,11 +180,15 @@ def test_models_reviews_cache_and_what_was_lost():
     assert "somebody-else-1" in key(strange, "tokens_dear_models").note
 
 
-def test_the_trend_compares_two_whole_weeks():
-    old, new = [work(8, n * D) for n in (8, 9)], [work(2, n * D) for n in (1, 2)]
-    links = tokens.Links({f"a{n}": {"closed": NOW - n * D} for n in (1, 2, 8, 9)})
-    m = answer([run("b", "x", *(c for part in (*old, *new) for c in part))], links).headline[0]
-    assert (m.value, m.trend) == (2.0, "better") and answer([run("b", "x", *new[0], *new[1])], links).headline[0].trend == "unknown"
+def test_the_trend_compares_two_whole_weeks_with_three_days_of_values_each():
+    def trend(before, after, per_day=3):
+        calls = [c for n in before for c in work(8, n * D)] + [c for n in after for c in work(2, n * D)]
+        links = tokens.Links({f"a{n}{i}": {"closed": NOW - n * D} for n in (*before, *after) for i in range(per_day)})
+        return answer([run("b", "x", *calls)], links).headline[0].trend
+
+    assert trend((7, 8, 9), (1, 2, 3)) == "better"
+    assert trend((), (1, 2, 3)) == trend((7, 8), (1, 2, 3)) == trend((7, 8, 9), (1, 2)) == "unknown"
+    assert trend((7, 8, 9), (1, 2, 3), per_day=1) == "unknown"  # one closed issue a day: no day has a value of its own
 
 
 def test_the_most_expensive_issues_of_the_week_name_the_issue_not_the_agent():

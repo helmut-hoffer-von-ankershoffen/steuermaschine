@@ -75,6 +75,7 @@ class TimePart(Model):
 class Mark(Model):
     date: str
     text: str
+    at: str = ""  # UTC, when the minute is known: it then divides the list of versions too
 
 
 class VersionCost(Model):
@@ -85,12 +86,12 @@ class VersionCost(Model):
     url: str = ""
     published_at: str = ""
     cutting: float | None = None  # coordination since the version before
-    contents: float | None = None  # the pull requests in it; None: cannot be said. An estimate for those no agent names
+    contents: float | None = None  # the pull requests in it whose cost is known, so at least this; None: fewer than half are known
     changes: int = 0
-    changes_known: int = 0  # whose cost is known; the others are estimated
+    changes_known: int = 0
 
     def line(self) -> str:
-        inside = "no data" if self.contents is None else f"{self.contents:g} M" + (" (estimated)" if self.changes_known < self.changes else "")
+        inside = "not known" if self.contents is None else f"{'at least ' if self.changes_known < self.changes else ''}{self.contents:g} M"
         return f"{self.version}: cutting {'no data' if self.cutting is None else f'{self.cutting:g} M'}, contents {inside}, {self.changes} change{'' if self.changes == 1 else 's'}"
 
 

@@ -250,13 +250,13 @@ def test_the_runner_wait_comes_from_the_kept_metrics_answer():
         assert (old.value, old.met, set(values(old).values())) == (None, None, {None}) and "last read" in old.gap
 
 
-def test_a_trend_needs_two_values_on_each_side():
+def test_a_trend_needs_three_days_on_each_side():
     def of(*vals):
         return [model.DayValue(date=str(n), value=v) for n, v in enumerate(vals)]
 
     before, after = [10.0] * 7, [5.0] * 7
     assert compute.trend(of(*before, *after), "lower") == "better" and compute.trend(of(*before, *after), "higher") == "worse"
-    assert compute.trend(of(*before, *before), "lower") == "flat" and compute.trend(of(*[None] * 6, 1.0, *after), "lower") == "unknown"
+    assert compute.trend(of(*before, *before), "lower") == "flat" and compute.trend(of(*[None] * 5, 1.0, 1.0, *after), "lower") == "unknown"
 
 
 # -- the reads --------------------------------------------------------------------------------------------------------
@@ -349,6 +349,10 @@ def test_the_marks_come_from_the_file_and_a_broken_file_is_named(tmp_path):
     assert measure.marks({"queue_records_dir": str(tmp_path)}, "2026-12-13") == ([], "") == measure.marks({}, "2026-12-13")
     path.write_text('[[mark]]\ndate = "2026-12-22"\ntext = "b"\n[[mark]]\ndate = "2026-12-01"\ntext = "old"\n')
     assert [m.text for m in measure.marks({"queue_records_dir": str(tmp_path)}, "2026-12-13")[0]] == ["b"]
+    path.write_text('[[mark]]\ndate = "2026-12-22"\ntime = "14:03"\ntext = "c"\n')
+    assert [m.at for m in measure.marks({"queue_records_dir": str(tmp_path)}, "2026-12-13")[0]] == ["2026-12-22T13:03:00Z"]
+    path.write_text('[[mark]]\ndate = "2026-12-22"\ntime = "noon"\ntext = "c"\n')
+    assert "process marks" in measure.marks({"queue_records_dir": str(tmp_path)}, "2026-12-13")[1]
     path.write_text("[[mark]]\ntext = 1\n")
     assert "process marks" in measure.marks({"status_process_marks_file": str(path)}, "2026-12-13")[1]
 

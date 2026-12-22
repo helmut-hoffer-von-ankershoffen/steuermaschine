@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 
-from .compute import FLAT, Merge, Version, _utc, finish
+from .compute import FLAT, SIDE, Merge, Version, _utc, finish
 from .model import BeadCost, Case, DayValue, Measure, TokenUse, VersionCost
 from .sources import DAY, day_of
 from .token_records import Call, Run
@@ -116,6 +116,11 @@ def total(works: Iterable[Work], start: float, end: float, roles: Sequence[str] 
     return sum(w for work in works if work.role in roles for at, w in work.spent if start < at <= end)
 
 
+def recorded(works: Iterable[Work], start: float, end: float) -> bool:
+    """Whether the records have any call in between: without one, nothing is known, and that is no zero."""
+    return any(start < at <= end for work in works for at, _ in work.spent)
+
+
 def _millions(value: float) -> float:
     return round(value / MILLION, 2 if value < 10 * MILLION else 1)
 
@@ -143,13 +148,13 @@ def ratio(key: str, name: str, works: Sequence[Work], out: Mapping[str, int | No
     def over(span: Sequence[str]) -> tuple[float | None, int, int]:
         read = [d for d in span if out.get(d) is not None and d not in thin]
         made = sum(out[d] or 0 for d in read)
-        return (sum(per.get(d, 0.0) for d in read) / made if made else None), made, len(read)
+        return (sum(per.get(d, 0.0) for d in read) / made if made else None), made, sum(1 for d in read if (out[d] or 0) >= enough)  # the days that have a value of their own
 
     (week, made, seen), (before, _, seen_before) = over(days[-7:]), over(days[-14:-7])
     m = _measure(key, name, values, None if week is None else _millions(week), n=made, gap=f"no {what} in the last 7 days, or not read",
                     note=f"all work of the week except coordination, divided by {made} {what}" if "coordinating" not in roles else f"divided by {made} {what}", next_step=next_step)
     m.trend = "unknown"  # of the two weeks as a whole: a day with one closed issue must not decide it
-    if week is not None and before and seen > 1 and seen_before > 1:
+    if week is not None and before and seen >= SIDE and seen_before >= SIDE:
         m.trend = "flat" if abs(week - before) <= FLAT * before else "better" if week < before else "worse"
     return m
 
@@ -172,31 +177,17 @@ def share(works: Sequence[Work], days: Sequence[str], thin: set[str], now: float
     return values, round(100 * seven[0] / seven[1], 1) if seven[1] else None
 
 
-def versions_table(found: Sequence[Version], changes: Sequence[Merge], works: Sequence[Work], first: float, merged: Mapping[str, int | None]) -> list[VersionCost]:
+def versions_table(found: Sequence[Version], changes: Sequence[Merge], works: Sequence[Work], first: float) -> list[VersionCost]:
     """Newest first: what cutting and publishing a version cost, and what the pull requests in it cost.
 
     Cutting: the coordination between the publication of the version before and its own, so the rows add up to all of it. Contents: every
-    run that names one of its pull requests or their issues, whenever it worked, divided among the pull requests it names. A change no run names gets
-    an estimate: the work of its day that names nothing, divided by the pull requests MERGED that day whose cost is not known either."""
+    run that names one of its pull requests or their issues, whenever it worked, divided among the pull requests it names. It is a lower
+    bound, and given only when at least half of the changes are known: an average for the others would look measured."""
     cost: dict[int, float] = {}
     for work in works:
         own = {n for repo, n in work.pulls if repo == "heinzel"}
         for number in own:
             cost[number] = cost.get(number, 0.0) + sum(w for _, w in work.spent) / len(work.pulls)
-    nameless: dict[str, float] = {}
-    for work in works:
-        if work.role != "coordinating" and not work.beads and not work.pulls:
-            for at, w in work.spent:
-                nameless[day_of(at)] = nameless.get(day_of(at), 0.0) + w
-    known_on: dict[str, int] = {}
-    for change in changes:
-        known_on[day_of(change.merged)] = known_on.get(day_of(change.merged), 0) + (change.number in cost)
-
-    def estimate(change: Merge) -> float | None:
-        day = day_of(change.merged)
-        others = (merged.get(day) or 0) - known_on.get(day, 0)
-        return nameless.get(day, 0.0) / others if others > 0 else None
-
     ordered = sorted(found, key=lambda v: v.published)
     out = []
     for before, version in pairwise(ordered):
@@ -204,12 +195,10 @@ def versions_table(found: Sequence[Version], changes: Sequence[Merge], works: Se
             continue  # the records begin in the middle of it
         inside = [c for c in changes if version.base_at is not None and before.base_at is not None and before.base_at + 5 < c.merged <= version.base_at + 5]
         known = [cost[c.number] for c in inside if c.number in cost]
-        parts = [cost.get(c.number, estimate(c)) for c in inside]
-        whole = None if None in parts else sum(p for p in parts if p is not None)
         dated = before.base_at is not None and version.base_at is not None
         out.append(VersionCost(version=version.version, kind=version.kind, url=version.url, published_at=_utc(version.published),
-                               cutting=_millions(total(works, before.published, version.published, ("coordinating",))),
-                               contents=_millions(whole) if whole is not None and dated else None,
+                               cutting=_millions(total(works, before.published, version.published, ("coordinating",))) if recorded(works, before.published, version.published) else None,
+                               contents=_millions(sum(known)) if dated and 2 * len(known) >= len(inside) else None,
                                changes=len(inside), changes_known=len(known)))
     return out[::-1]
 
@@ -324,7 +313,7 @@ def cache(works: Sequence[Work], days: Sequence[str], thin: set[str], now: float
 def release_cost(found: Sequence[Version], works: Sequence[Work], days: Sequence[str], first: float, kind: str, key: str, name: str, gap: str) -> Measure:
     """All work between two versions of one kind; only spans the records cover completely."""
     own = sorted((v for v in found if v.kind == kind), key=lambda v: v.published)
-    spans = [(v, total(works, a.published, v.published)) for a, v in pairwise(own) if a.published >= first]
+    spans = [(v, total(works, a.published, v.published)) for a, v in pairwise(own) if a.published >= first and recorded(works, a.published, v.published)]
     values = []
     for day in days:
         there = [w for v, w in spans if day_of(v.published) == day]
@@ -377,7 +366,7 @@ def collect(runs: Sequence[Run] | None, links: Links | None, found: Sequence[Ver
                      "GitHub did not list the releases" if found is None else "the records cover no complete span between two releases"),
         by_model(works, days, thin, now), reviews(works, days, now), lost(works, days, thin, now), cache(works, days, thin, now),
     ]
-    return TokenUse(since=day_of(first), weights=WEIGHTS, headline=headline, measures=more, versions=versions_table(versions, changes, works, first, merged)[:30], beads=beads_table(works, links, now),
+    return TokenUse(since=day_of(first), weights=WEIGHTS, headline=headline, measures=more, versions=versions_table(versions, changes, works, first)[:30], beads=beads_table(works, links, now),
                     plain={name: _millions(n) for name, n in kinds.items()}, weighted=_millions(everything),
                     roles={r: round(100 * w / everything, 1) for r, w in per_role.items()} if everything else {},
                     unattributed=round(100 * (1 - placed / whole), 1) if whole else None)
