@@ -12,6 +12,20 @@ ENVIRONMENT = "macos-developer-id"
 WORKFLOW = ".github/workflows/release-tag.yml"
 
 
+def tree_mismatch(trees: tuple[str, str]) -> str | None:
+    """Why the release merge (first tree) is not the content tested at the release head (second); None when it is."""
+    return None if trees[0] and trees[0] == trees[1] else "the release merge has another tree than the tested head"
+
+
+def candidate_mismatch(candidate: dict[str, Any] | None, head: str, tag: str, repo: str) -> str | None:
+    """Why this CI run is not the passed release candidate of the tested HEAD; None when it is."""
+    if not candidate or candidate.get("head_sha") != head or candidate.get("head_branch") != f"release/{tag}" \
+            or candidate.get("status") != "completed" or candidate.get("conclusion") != "success" \
+            or (candidate.get("head_repository") or {}).get("full_name") != repo:
+        return "the release candidate of the tested head has not passed"
+    return None
+
+
 def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], pr: dict[str, Any], tagged: str,
              trees: tuple[str, str], candidate: dict[str, Any] | None, repo: str) -> str | None:
     """Why this waiting run is outside the authorization; None when every condition holds."""
@@ -23,12 +37,8 @@ def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], pr: d
         return "the tag, the release merge and the run head differ"
     if run.get("path") != WORKFLOW or run.get("head_branch") != "main" or (run.get("head_repository") or {}).get("full_name") != repo:
         return "the waiting run is not the Release tag run of main"
-    if not trees[0] or trees[0] != trees[1]:
-        return "the release merge has another tree than the tested head"
-    if not candidate or candidate.get("head_sha") != head or candidate.get("head_branch") != f"release/{tag}" \
-            or candidate.get("status") != "completed" or candidate.get("conclusion") != "success" \
-            or (candidate.get("head_repository") or {}).get("full_name") != repo:
-        return "the release candidate of the tested head has not passed"
+    if why := tree_mismatch(trees) or candidate_mismatch(candidate, head, tag, repo):
+        return why
     if [(p.get("environment") or {}).get("name") for p in pending] != [ENVIRONMENT]:
         return "other environments than the signing one are waiting"
     if not pending[0].get("current_user_can_approve"):

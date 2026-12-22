@@ -86,6 +86,7 @@ from ..queue_lib import (
     core_facts,
     hzlib,  # noqa: E402
     main_lanes,
+    main_tip,
     overrides,
     release_candidate,
     release_flow,
@@ -918,6 +919,35 @@ SIGNING_TOLD: set[str] = set()
 def approve_signing(tag: str) -> None:
     """While the release waits to be published: approve its signing run when the owner's conditions all hold."""
     release_signing.approve_waiting(tag, CORE, hzlib.gh, hzlib.ghj, hzlib.say, SIGNING_TOLD, core_facts.ci_file)
+
+
+def publish_watch(tag: str) -> Callable[[], None]:
+    """The check of the `release published` step: approve the signing run, and stop at once when the Release tag run of the
+    tag ended without publishing (the step waited out its two hours, holding the tail lock its recovery needs)."""
+    from . import recovery_preflight, republish, tag_deadline
+
+    read_at = 0.0
+
+    def check() -> None:
+        nonlocal read_at
+        approve_signing(tag)
+        if time.time() - read_at < tag_deadline.READ_EVERY:
+            return
+        read_at = time.time()
+        commit = tag_commit(tag)
+        rows = tag_deadline.runs_of(CORE, commit) if commit else None
+        if not rows or any(row.get("status") in tag_deadline.GOING for row in rows):
+            return  # unreadable or still going: the step's own timeout holds
+        if any(row.get("conclusion") == "success" for row in rows):
+            return  # the release may just not be readable yet
+        failed = sorted((row for row in rows if row.get("conclusion") in recovery_preflight.RERUNNABLE), key=lambda row: int(row.get("id") or 0))
+        if not failed or release_published(tag):
+            return
+        newest = failed[-1]
+        raise Stop(f"{tag} is tagged but not published: Release tag run {newest.get('id')} ended {newest.get('conclusion')} "
+                   f"({newest.get('html_url')}). Next: sm why {newest.get('id')}; {republish.next_step(This(), tag.removeprefix('v'), failed)}")
+
+    return check
 
 
 def release_published(tag: str) -> bool:
@@ -1885,18 +1915,33 @@ def main_tip_green(tip: str | None = None) -> bool:
 
 def green_tip() -> str | None:
     """Main's tip when its push runs (main_tip_green) and its Linux push and macOS lane (base_lanes) are green on
-    exactly that commit, else None (wait). A red lane stops."""
+    exactly that commit, or its release candidate proved the same tree (main_tip.by_candidate), else None (wait). A red
+    lane stops. Only the cut starts on a candidate: the release PR still merges on its base's own lanes (base_lanes_green)."""
     tip = main_tip_sha()
     if not main_tip_green(tip):
-        return None
+        return tip if candidate_proves(tip) else None
     try:
         waiting = base_lanes.check(tip, core_api)
     except base_lanes.Red as error:
         raise Stop(f"main tip {tip[:8]}: {error}") from error
     if waiting:
+        if candidate_proves(tip):
+            return tip
         hzlib.say(f"wait {waiting}")
         return None
     return tip
+
+
+def candidate_proves(tip: str) -> bool:
+    """The release candidate of the same tree proves TIP and none of main's own runs there ended without success."""
+    try:
+        at_tip = base_lanes.rows(tip, core_api)
+    except base_lanes.Red:
+        return False
+    found = main_tip.by_candidate(main_tip.TipVerdict(main_tip.NONE, "main's own runs are not complete", tip), at_tip, core_api, core_facts.at)
+    if found.state == main_tip.GREEN:
+        hzlib.say(f"ok   {found.line()}")
+    return found.state == main_tip.GREEN
 
 
 def freeze_on_green_tip(take: Callable[[], None], lift: Callable[[], bool | None], timeout: float) -> str:
@@ -3803,7 +3848,7 @@ def release_core(
     at_tagged(version)
     lift_freeze_at_tag(owned_hold, freeze)  # at_tagged: both branches have the tag (the exact queue proved it is the reviewed merge)
     # The tag exists before its release does; pypi.yml reads the published release, so dispatching on the tag alone races.
-    step("release published", lambda: release_published(tag), None, timeout, lambda: approve_signing(tag))
+    step("release published", lambda: release_published(tag), None, timeout, publish_watch(tag))
     require_rc_prerelease(version)
     at_published(version)
     if hosted_tail_owns(tag):
@@ -4638,6 +4683,8 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                         "(its heads verified first) and cut again from main's gated tip; needs --reason")
     parser.add_argument("--replace-tag", action="store_true", help="replace the unpublished tag of a failed publication after a "
                         "fresh first-attempt candidate passed (owner authorization 28 Nov 2026); needs --reason")
+    parser.add_argument("--republish", action="store_true", help="release candidate: rerun the failed Publish jobs of the run that made "
+                        "its tag, when nothing of it is published; needs --reason")
     parser.add_argument("--withdraw", action="store_true", help="take back an unpublished, untagged release, also after its "
                         "release PR opened: PR closed, branches deleted at the recorded head, freeze lifted; needs --reason")
     parser.add_argument("--override", metavar="GATE", help="operator: skip one named gate in this call, recorded in the receipt and the "
@@ -4695,7 +4742,7 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                 or "--timeout" in argv or any(item.startswith("--timeout=") for item in argv)):
             parser.error("--reject-release requires exact identities and no other release action options")
     elif (any(field is not None for field in rejection_fields) and not args.candidate_capacity and not args.absorb
-          and not args.drop_candidate and not args.recut and not args.withdraw and not args.override and not args.replace_tag):
+          and not args.drop_candidate and not args.recut and not args.withdraw and not args.override and not args.replace_tag and not args.republish):
         parser.error("rejection identity options require --reject-release")
     if args.drop_candidate:
         allowed = {"--drop-candidate", "--reason", "--close-pr", "--adopt-pr", "--adopt-head", "--bind-owned-candidate"}
@@ -4714,12 +4761,17 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
         if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
                 or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason):
             parser.error("--replace-tag needs an exact core version X.Y.Z and --reason, and no other release action")
+    if args.republish:
+        allowed = {"--republish", "--reason", "--timeout", "--snapshot-acceptance", "--candidate-gate"}
+        if (any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in argv)
+                or not args.version or not versions.is_rc(args.version) or not args.reason):
+            parser.error("--republish needs an exact release candidate X.Y.ZrcN and --reason, and no other release action")
     if args.withdraw and (any(item.startswith("--") and item.split("=", 1)[0] not in ("--withdraw", "--reason") for item in argv)
                           or not args.version or not EXACT_VERSION.fullmatch(args.version) or not args.reason):
         parser.error("--withdraw needs an exact core version X.Y.Z and --reason, and no other release action")
     if args.override is not None:
         if (args.plugin or args.version in (None, "patch", "migrate-legacy") or args.pause or args.prepare_only or args.reject_release
-                or args.drop_candidate or args.recut or args.withdraw or args.replace_tag or args.absorb or args.candidate_capacity or args.open_pr
+                or args.drop_candidate or args.recut or args.withdraw or args.replace_tag or args.republish or args.absorb or args.candidate_capacity or args.open_pr
                 or args.repair_receipt or args.refresh):
             parser.error("--override goes with resuming an exact core version X.Y.Z, and no other release action")
         if why := overrides.problem(overrides.RELEASE, args.override, args.reason):
@@ -4793,6 +4845,11 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
 
                 rejection_guard(args.version)
                 return replace_tag.run(This(), args.version, args.reason, args.timeout * 60, args.candidate_gate, args.snapshot_acceptance)
+            if args.republish:
+                from . import republish
+
+                rejection_guard(args.version)
+                return republish.run(This(), args.version, args.reason, args.timeout * 60, args.candidate_gate, args.snapshot_acceptance)
             if args.open_pr:  # a rejected release is never re-opened as a PR: the rejection history refuses first
                 rejection_guard(args.version)
                 return open_reviewed_release_pr(args.version, args.reviewed_head, args.dry_run)

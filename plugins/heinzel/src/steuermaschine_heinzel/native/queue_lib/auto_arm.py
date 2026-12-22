@@ -372,7 +372,7 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
         # main moved under an authorization bound to the PR's own change (bead u4fit): when the head is the authorized
         # one and only behind main, the queue updates it (`sm pr update` re-checks the own diff)
         if (not refusal and branch_update.carried(item) and q.pr_head(item["repo"], item["pr"]) == auth.get("head") == pinned
-                and branch_update.diverged(gap := main_plan.gap(item["pr"], pinned))):
+                and branch_update.diverged(gap := main_plan.gap(item["pr"], pinned, authorized_base=auth.get("base") or "unknown"))):
             reason = gap
     else:  # a batch with guard-authorized members: its protected files must be theirs, byte for byte (batch_queue)
         covered = item.get("batch_authorized")
@@ -620,7 +620,8 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
             q.log(f"{item['key']}: {late} began while it was armed, and auto-merge could not be switched off; the next tick tries again")
     elif done:
         q.update(item["key"], detail=ARMED)
-        q.log(f"{item['key']}: {ARMED} at {pinned[:8]}")
+        bumped = main_plan.BUMPED.get(str(item["pr"]), "") if item["repo"] == hzlib.CORE else ""
+        q.log(f"{item['key']}: {ARMED} at {pinned[:8]}" + (f" ({bumped})" if bumped else ""))
     else:
         q.update(item["key"], detail=f"auto-merge not armed: {error}")
         q.log(f"{item['key']}: auto-merge not armed: {error}")

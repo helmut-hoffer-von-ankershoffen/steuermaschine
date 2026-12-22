@@ -16,7 +16,10 @@ that ends at the tip. The newest completed run on the judged commit that ran the
                                                         own run is green this way hands over to its one parent (DOCS_HOPS)
     the newest run was cancelled                     -> red when a required cell timed out, else no evidence: an older
                                                         run on the commit is not read
-    nothing on the tip ran the cells                 -> NONE: the caller reads it as red (fail closed)
+    nothing on the tip ran the cells                 -> green when the tip is a release merge whose tested head has the
+                                                        same tree and a green candidate (candidate_main), no run on the
+                                                        tip ended without success and no failure is pinned; else NONE:
+                                                        the caller reads it as red (fail closed)
     the tip, a run's jobs or the policy unreadable   -> UNKNOWN
 
 A split push run proves the Linux side only. The macOS side is proved by the newest completed (not cancelled) run of the
@@ -37,7 +40,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import main_lanes
+from . import candidate_main, main_lanes
+from .release_candidate import CandidateError
 
 GREEN, RED, NONE, UNKNOWN = "green", "red", "none", "unknown"
 DOCS_HOPS = 3  # docs-only commits on top of the last commit whose run ran the cells
@@ -293,7 +297,33 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
     valid = [r for r in runs if q.valid_main_run(r) and not r.get("batch_unknown")]
     lanes = [r for r in lane_runs if q.valid_main_run(r)]
     tier = q.MergeTier()
-    return judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, q.load().get("main_failure") or {}, tier, earlier)
+    data = q.load()
+    verdict = judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, data.get("main_failure") or {}, tier, earlier)
+    if verdict.state != NONE or data.get("main_failure") or data.get("red_batch"):
+        return verdict
+    return by_candidate(verdict, [r for r in rows if r.get("headSha") == tip], api, q.core_facts.at)
+
+
+def api(path: str) -> Any:
+    """One REST read of the Core repository; None when it fails."""
+    from . import hzlib
+
+    return hzlib.ghj("api", f"repos/{hzlib.CORE}/{path}", default=None)
+
+
+def by_candidate(verdict: TipVerdict, at_tip: list[dict[str, Any]], get: Callable[[str], Any], policy_at: Callable[[str], Any]) -> TipVerdict:
+    """VERDICT (NONE) turned GREEN by the release candidate of the same tree, unless a run in AT_TIP ended in anything but
+    success or is being rerun (its earlier attempt ended red or cancelled). Refused evidence is named in the reason."""
+    bad = next((r for r in at_tip if (r.get("conclusion") != "success" if r.get("status") == "completed" else r.get("attempt") != 1)), None)
+    try:
+        if bad is not None:
+            raise CandidateError(f"run {bad.get('databaseId')} on the tip did not end green")
+        found = candidate_main.evidence(verdict.tip, get, policy_at)
+    except candidate_main.NotARelease:
+        return verdict
+    except CandidateError as error:
+        return replace(verdict, reason=f"{verdict.reason}; no candidate evidence: {error}")
+    return TipVerdict(GREEN, found.line(), verdict.tip, None, verdict.pending)
 
 
 MEMO: list[str] = []
@@ -321,6 +351,10 @@ def state(q: Any) -> str:
     return found
 
 
+NAMED: list[str] = []
+"""The tip whose candidate evidence the log already names."""
+
+
 def judged(q: Any) -> str:
     """`queue_daemon.main_state`: "green", "red" or "unknown" from main's tip (module doc), through the queue module Q.
     Green on the tip clears an older pinned failure; a failure on the tip becomes the pin. Without evidence on the tip
@@ -329,10 +363,17 @@ def judged(q: Any) -> str:
     if tip.state == UNKNOWN:
         return "unknown"
     data = q.load()
+    if tip.state == GREEN and tip.run is None and (data.get("main_failure") or data.get("red_batch")):
+        # a failure recorded while the candidate was read: a candidate never clears one, and its proof does not count here
+        LAST[:] = [TipVerdict(NONE, "a failure was recorded while its candidate was read", tip.tip, None, tip.pending)]
+        return "red"
     if tip.state == GREEN:
         if data.get("main_failure") or data.get("red_batch"):
             q.update(main_failure={}, red_batch={})  # the tip's own full pass: an older failure no longer holds
         run = tip.run or {}
+        if tip.run is None and tip.tip not in NAMED:
+            NAMED[:] = [tip.tip]
+            q.log(tip.line())  # candidate evidence: said once per tip
         if type(run.get("attempt")) is int and run["attempt"] > 1 and (data.get("main_rerun_green") or {}).get("run") != run.get("databaseId"):
             # rule 12-02: green on a later attempt; the earlier failure is recorded once, as evidence for a flaky bead
             q.update(main_rerun_green={"run": run.get("databaseId"), "sha": run.get("headSha"), "attempt": run["attempt"],

@@ -78,6 +78,7 @@ def test_the_pinned_reader_and_the_checkpoint_keep_the_runner_and_steps_check():
 
     from steuermaschine_heinzel.native.queue_lib import main_checkpoint
 
-    assert 'job["runner_id"] > 0 and job.get("steps")' in inspect.getsource(rc.validate)  # the pinned reader is unchanged
+    assert 'job["runner_id"] > 0 and job.get("steps")' in inspect.getsource(rc.check_jobs)  # the pinned reader keeps the check
+    assert "check_jobs(jobs, run, expected_head" in inspect.getsource(rc.validate)
     source = inspect.getsource(main_checkpoint.merged_candidate)
     assert "job_proof.log_proven(job, run_id," in source and 'f"actions/jobs/{job_id}/logs"' in source and "and job.get(\"steps\")" in source

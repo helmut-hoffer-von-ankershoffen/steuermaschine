@@ -246,6 +246,9 @@ def bump_refusal(files: dict[str, str], blob: Callable[[str, str], str], version
     return None
 
 
+CONTENT_UNREADABLE = "release content unreadable: "
+
+
 def release_content(
     get: Callable[[str], Any], base: str, head: str, version: str, files: dict[str, str], scope: frozenset[str]
 ) -> str | None:
@@ -261,7 +264,7 @@ def release_content(
     try:
         return bump_refusal(files, blob, version, scope)
     except Exception as error:  # noqa: BLE001 - unreadable evidence never reads as a bump
-        return f"release content unreadable: {error}"
+        return f"{CONTENT_UNREADABLE}{error}"
 
 
 def release_focus(get: Callable[[str], Any], base: str, head: str, version: str, policy: Policy) -> Focus:
@@ -421,6 +424,41 @@ def job_inventory(get: Callable[[str], Any], run_id: int, attempt: int = 1) -> l
     raise CandidateError(message)
 
 
+def check_jobs(
+    jobs: list[dict[str, Any]], run: dict[str, Any], head: str, version: object, focus: Focus | None, policy: Policy
+) -> tuple[list[dict[str, Any]], bool]:
+    """The candidate's blocking jobs of the run's latest attempt, and whether they are the focused inventory.
+
+    Raises:
+        CandidateError: A job is missing, extra, failed, skipped out of turn or of another run, head or attempt.
+    """
+    attempt = run["run_attempt"]  # the lanes and the job check below read the latest attempt as "the" attempt
+    jobs = [job | {"run_attempt": 1 if job.get("run_attempt") == attempt else 0} for job in jobs]
+    jobs = quarantine_lane(jobs, run["id"], head, policy)
+    jobs = nonblocking_lane(jobs, run["id"], head, policy.nonblocking)
+    inventory, focused = candidate_inventory(policy, run["event"], {job.get("name") for job in jobs}, version, focus)
+    require(
+        len(jobs) == len(inventory) and {job.get("name") for job in jobs} == set(inventory),
+        "missing, extra or short-matrix candidate jobs",
+    )
+    require(len({job.get("id") for job in jobs}) == len(jobs), "duplicate candidate job IDs")
+    for job in jobs:
+        require(
+            job.get("run_id") == run["id"]
+            and job.get("run_attempt") == 1
+            and job.get("head_sha") == head
+            and job.get("status") == "completed"
+            and job.get("conclusion") == inventory[job["name"]],
+            "candidate job failed, changed or skipped workload",
+        )
+        if inventory[job["name"]] == "success":
+            require(
+                type(job.get("runner_id")) is int and job["runner_id"] > 0 and job.get("steps"),
+                "candidate workload never acquired a runner",
+            )
+    return jobs, focused
+
+
 def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Policy) -> dict[str, Any]:
     """Consume the completed evidence of the run's latest attempt (a rerun counts, owner 2026-12-02), without aliasing checks or replacing any main gate.
 
@@ -500,30 +538,8 @@ def validate(evidence: dict[str, Any], expected: ExpectedCandidate, policy: Poli
             proof.get("pr") is None and proof.get("source_commit") == expected_head,
             "dispatch source differs from the exact release head",
         )
-    attempt = run["run_attempt"]  # the lanes and the job check below read the latest attempt as "the" attempt
-    jobs = [job | {"run_attempt": 1 if job.get("run_attempt") == attempt else 0} for job in jobs]
-    jobs = quarantine_lane(jobs, run["id"], expected_head, policy)
-    jobs = nonblocking_lane(jobs, run["id"], expected_head, policy.nonblocking)
-    inventory, focused = candidate_inventory(policy, event, {job.get("name") for job in jobs}, version, evidence.get("focus"))
-    require(
-        len(jobs) == len(inventory) and {job.get("name") for job in jobs} == set(inventory),
-        "missing, extra or short-matrix candidate jobs",
-    )
-    require(len({job.get("id") for job in jobs}) == len(jobs), "duplicate candidate job IDs")
-    for job in jobs:
-        require(
-            job.get("run_id") == run["id"]
-            and job.get("run_attempt") == 1
-            and job.get("head_sha") == expected_head
-            and job.get("status") == "completed"
-            and job.get("conclusion") == inventory[job["name"]],
-            "candidate job failed, changed or skipped workload",
-        )
-        if inventory[job["name"]] == "success":
-            require(
-                type(job.get("runner_id")) is int and job["runner_id"] > 0 and job.get("steps"),
-                "candidate workload never acquired a runner",
-            )
+    attempt = run["run_attempt"]
+    jobs, focused = check_jobs(jobs, run, expected_head, version, evidence.get("focus"), policy)
     created, finished = run.get("created_at"), run.get("updated_at")
     require(isinstance(created, str) and isinstance(finished, str), "candidate timestamps missing")
     duration = (datetime.fromisoformat(finished) - datetime.fromisoformat(created)).total_seconds()
