@@ -1,4 +1,4 @@
-"""`sm release VERSION`: the release driver behind the visible verb. It takes every option of `sm release resume`
+"""`sm release drive VERSION`: the release driver, the one command that cuts a release. It takes every option of `sm release resume`
 (the same function runs) and refuses first what is surely a typo: a VERSION that is no version, or one that is neither
 the release in flight, the latest release, nor the next patch or minor after it. A release candidate X.Y.ZrcN is taken
 only for the next patch or minor after the latest FINAL release, with N one above its highest rc tag or GitHub
@@ -49,7 +49,7 @@ def release_history(repo: str, read: Callable[[list[str]], Any]) -> list[dict[st
 
 
 def allowed(latest: str, in_flight: str) -> list[str]:
-    """The versions `sm release VERSION` takes: in flight, the latest, and the next patch and minor after the latest."""
+    """The versions `sm release drive VERSION` takes: in flight, the latest, and the next patch and minor after the latest."""
     out = [v for v in (in_flight, latest) if v]
     if (m := VERSION.fullmatch(latest)) is not None:
         major, minor, patch = (int(x) for x in m.groups())
@@ -88,10 +88,10 @@ def guard_rc(version: str, found: re.Match[str], rows: list[dict[str, Any]], in_
     latest, base = released(rows), ".".join(found.groups()[:3])
     nexts = allowed(latest, "")[1:]
     if base not in nexts:
-        hint = "sm release patch"
+        hint = "sm release drive patch"
         if nexts:
             seen = tags(nexts[0]) if tags is not None else []
-            hint = f"sm release {nexts[0]}rc{next_rc(nexts[0], [*rows, *seen])}" if seen is not None else f"sm release {nexts[0]}rcN"
+            hint = f"sm release drive {nexts[0]}rc{next_rc(nexts[0], [*rows, *seen])}" if seen is not None else f"sm release drive {nexts[0]}rcN"
         raise Refuse(f"{version} is no build of the next patch or minor after the latest release "
                      f"{latest or '(none known)'} ({', '.join(nexts) or 'none known'})", hint, code=2)
     if tags is not None:
@@ -104,7 +104,7 @@ def guard_rc(version: str, found: re.Match[str], rows: list[dict[str, Any]], in_
         rows = [*rows, *tagged]
     if int(found[4]) != (want := next_rc(base, rows)):
         why = f"that is {base}rc{want}" + (" (this one is already tagged and published)" if int(found[4]) < want else "")
-        raise Refuse(f"{version} is not the next build of {base}: {why}", f"sm release {base}rc{want}", code=2)
+        raise Refuse(f"{version} is not the next build of {base}: {why}", f"sm release drive {base}rc{want}", code=2)
 
 
 def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str,
@@ -114,7 +114,7 @@ def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str,
     rc = RC.fullmatch(version)
     if not VERSION.fullmatch(version) and rc is None:
         raise Refuse(f"'{version}' is no version: give X.Y.Z (for example 0.9.55), X.Y.ZrcN (for example 0.9.56rc1) or `patch`",
-                     "sm release patch", code=2)
+                     "sm release drive patch", code=2)
     if rows is None:
         raise Wait("the release list of GitHub could not be read, so the version cannot be checked", "GitHub")
     if rc is not None:
@@ -125,7 +125,7 @@ def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str,
     if version not in ok:
         nxt = allowed(latest, "")[1:2] or ["patch"]
         raise Refuse(f"{version} is neither the release in flight nor the latest or the next one ({', '.join(ok) or 'none known'})",
-                     f"sm release {in_flight or nxt[0]}", code=2)
+                     f"sm release drive {in_flight or nxt[0]}", code=2)
 
 
 def rc_on_branch(version: str) -> bool:
@@ -188,7 +188,7 @@ def release_drive(**options: Any) -> ReleaseRun:
 
 def gap_note(version: str, code: int, reason: str) -> None:
     """What `sm note` does: one line `sm gap: ...` in the log of the day. It never raises: the run's own exit stays."""
-    text = " ".join(f"sm gap: `sm release {version}` exited {code}: {reason}".split())
+    text = " ".join(f"sm gap: `sm release drive {version}` exited {code}: {reason}".split())
     with contextlib.suppress(Exception):
         journal.note(text)
 
@@ -196,10 +196,10 @@ def gap_note(version: str, code: int, reason: str) -> None:
 release_drive.__signature__ = inspect.signature(release_resume, eval_str=True)  # type: ignore[attr-defined]  # every option of `release resume`
 release_drive.__annotations__ = {name: p.annotation for name, p in release_drive.__signature__.parameters.items()} | {"return": ReleaseRun}
 release_drive = native("release drive", writes=True, help=H(
-    "Release one version: the release driver of `sm release VERSION`, with a guard against a mistyped version.",
-    "Use when you type `sm release VERSION`; the release workflow calls `sm release resume`, which has no guard.",
+    "Release one version: cut, merge, tag, publish and accept it from this host, with a guard against a mistyped version.",
+    "Use when a release is due, or to go on with one that stopped: the same command continues where it stopped.",
     "what `sm release resume` changes: the freeze, the release PR and its merge, the tag, PyPI, compose, acceptance and the iOS build (TestFlight).",
-    "sm release 0.9.55 --live", "sm why 0.9.55",
+    "sm release drive 0.9.55", "sm why 0.9.55",
     "VERSION must be X.Y.Z or `patch`, and the release in flight, the latest release or the next patch or minor after it;\n"
     "or a build X.Y.ZrcN of the next patch or minor after the latest release, N one above its highest\n"
     "rc tag or GitHub release (else 1; an rc tagged but not yet published resumes by naming it again): it stays a pre-release, never Latest, and never runs with --live (the Mini follows stable).\n"

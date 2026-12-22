@@ -101,7 +101,7 @@ def test_the_core_plan_names_the_protected_stop(tmp_path, monkeypatch, changed, 
     monkeypatch.setattr(route, "repository_review_required", lambda ctx: required)
     monkeypatch.setattr(route.hzlib, "CORE", "o/core")
     out = text(plan(tmp_path, Planned()))
-    assert line in out and "one Core PR at a time" in out and "sm release X.Y.Z" in out and "sm check: the focused checks" in out
+    assert line in out and "one Core PR at a time" in out and "sm release drive X.Y.Z" in out and "sm check: the focused checks" in out
 
 
 def test_ship_plan_runs_no_step_and_names_the_live_command(tmp_path, monkeypatch):
