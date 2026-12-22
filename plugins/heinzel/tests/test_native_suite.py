@@ -141,7 +141,7 @@ def test_check_suite_and_second_run_get_the_same_short_list_of_variables(world, 
     assert seen[0] == seen[1] == seen[2] and seen[0]["LANG"] == "de_DE.UTF-8" and seen[0]["PATH"]
 
 
-def test_a_test_another_branch_saw_is_not_this_branchs_fault(world):
+def test_a_test_another_branch_saw_is_not_held_against_this_one(world):
     """Review of 240be238: a test that main breaks stopped every branch from its second full run on."""
     w = world(A)
     trees = iter("89654")

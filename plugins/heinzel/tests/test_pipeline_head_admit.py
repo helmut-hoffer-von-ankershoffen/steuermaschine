@@ -273,7 +273,7 @@ def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it
         raise Refuse("NOT READY: 1 test(s) failed in the full suite and again alone:\n  tests/unit/a_test.py::test_a")
 
     common.OVERRIDE["check"] = failed
-    with native(rt), pytest.raises(Refuse, match="tests/unit/a_test.py::test_a"):
+    with native(rt), pytest.raises(Refuse, match=r"tests/unit/a_test\.py::test_a"):
         head_admit.suite(ctx)
     common.OVERRIDE["check"] = lambda **kw: native_suite.SuiteCheck(worktree="wt", tree=tree, passed=9)
     with native(rt):
