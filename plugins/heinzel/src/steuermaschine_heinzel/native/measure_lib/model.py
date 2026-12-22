@@ -22,6 +22,7 @@ class Case(Model):
     url: str = ""
     at: str = ""  # UTC
     value: float | None = None
+    unit: str = ""  # of `value`, when it is not the unit of the measure
     note: str = ""
     figures: dict[str, float] = {}  # several numbers of one case (the samples of one hz version)
     worse: list[str] = []  # the figures that are worse than the release they are compared with

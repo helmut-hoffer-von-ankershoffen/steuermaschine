@@ -185,7 +185,7 @@ def lead_time(changes: Sequence[Merge], found: Sequence[Version], days: Sequence
     if waiting:
         oldest = min(waiting, key=lambda c: c.merged)
         hours = (now - oldest.merged) / 3600
-        m.note = f"{len(waiting)} merged change(s) wait, the oldest for {hours / 24:.1f} days" if stable else f"{len(waiting)} merged change(s) wait, the oldest for {hours * 60:.0f} min"
+        m.note = f"{_changes(len(waiting))}, the oldest for {hours / 24:.1f} days" if stable else f"{_changes(len(waiting))}, the oldest for {hours * 60:.0f} min"
         if stable and hours > 48:
             m.met = False  # what waits longer than the target is late already
     if lost := [d for d in missing if stable or d in days[-2:]]:
@@ -246,8 +246,12 @@ def _found_in(row: Mapping[str, Any], metadata: Callable[[Mapping[str, Any]], Ma
     return str(metadata(row).get("found_in") or "").removeprefix("v")
 
 
-def _issue(row: Mapping[str, Any], at: float, value: float | None = None, note: str = "") -> Case:
-    return Case(id=str(row.get("id") or "").rsplit("-", 1)[-1], title=str(row.get("title") or ""), at=_utc(at), value=value, note=note)
+def _changes(n: int) -> str:
+    return "1 merged change waits" if n == 1 else f"{n} merged changes wait"
+
+
+def _issue(row: Mapping[str, Any], at: float, value: float | None = None, note: str = "", unit: str = "") -> Case:
+    return Case(id=str(row.get("id") or "").rsplit("-", 1)[-1], title=str(row.get("title") or ""), at=_utc(at), value=value, unit=unit if value is not None else "", note=note)
 
 
 def _product(row: Mapping[str, Any]) -> bool:
@@ -275,7 +279,7 @@ def bugs_on_stable(rows: Sequence[Mapping[str, Any]] | None, found: Sequence[Ver
             fixed.append((repair.released, hours))
         open_ += repair is None
         cases.append(_issue(row, at, None if hours is None else round(hours, 1), f"found on {_found_in(row, metadata)}, "
-                            + (f"fixed in {repair.version}" if repair else "no release has the fix yet")))
+                            + (f"fixed in {repair.version}" if repair else "no release has the fix yet"), "h"))
     counts = per_day(hit, days, reduce=lambda v: float(len(v)))
     counts = [d if d.value is not None else DayValue(date=d.date, value=0.0) for d in counts]  # the tracker was read: a day without one is a zero
     week = [v for at, v in hit if now - 7 * DAY <= at <= now]
@@ -303,7 +307,7 @@ def open_bugs(rows: Sequence[Mapping[str, Any]] | None, days: Sequence[str], now
     current = [(a, r) for a, c, r in spans if c is None]
     urgent = sorted(((a, str(r.get("id")), r) for a, r in current if _priority(r) <= 1), key=lambda x: x[:2])
     m.value, m.n = float(len(current)), len(current)
-    m.cases = [_issue(r, a, round((now - a) / DAY, 1), f"P{_priority(r)}, open for {(now - a) / DAY:.1f} days") for a, _, r in urgent]
+    m.cases = [_issue(r, a, round((now - a) / DAY, 1), f"P{_priority(r)}", "days") for a, _, r in urgent]
     m.note = (f"today {sum(1 for a, _, _ in spans if a >= today)} new, {sum(1 for _, c, _ in spans if c is not None and c >= today)} closed"
               + (f"; oldest P0 or P1: {(now - urgent[0][0]) / DAY:.1f} days" if urgent else "; no P0 or P1 open"))
     m = finish(m)
@@ -426,8 +430,9 @@ def flaky_tests(top: Sequence[Any], seen: Sequence[tuple[float, str]], tries: Se
     reruns = sum(d.causes.get("flaky", 0) for d in tries or [])
     return finish(Measure(key="flaky_tests", name="Flaky tests", unit="tests", target=0.0, window="14 days", value=None if since is None else float(len({t for _, t in seen})),
                           n=len(seen), days=counts,
-                          gap="" if since is not None else "the ledger of the local suite has not begun yet", note=f"{reruns} PR check(s) red for a flaky test" if reruns else "",
-                          cases=[Case(id=t.issue or t.test, title=t.test, at=_utc(t.last_at), value=float(t.count), note=f"highest load {t.max_load:.0f}") for t in top],
+                          gap="" if since is not None else "the ledger of the local suite has not begun yet",
+                          note=f"{reruns} PR check{'' if reruns == 1 else 's'} red for a flaky test" if reruns else "",
+                          cases=[Case(id=t.issue or t.test, title=t.test, at=_utc(t.last_at), value=float(t.count), unit="failures", note=f"highest load {t.max_load:.0f}") for t in top],
                           next_step="fix the first one; its issue has the load and the message"))
 
 
@@ -474,7 +479,7 @@ def runner_wait(saved: Mapping[str, Any] | None, days: Sequence[str], read_at: f
     m.target = float(wait.get("target") or 2.0)
     m.value, m.slowest_tenth, m.n = round(float(day["median"]), 1), None if day.get("p90") is None else round(float(day["p90"]), 1), int(day.get("n") or 0)
     use = next((g.get("window_24h") or [] for g in (saved or {}).get("goals") or [] if g.get("key") == "g3"), [])
-    m.cases = [Case(id=str(u.get("host")), value=u.get("utilization"), note="percent of the offered VM time in a job, 24 h") for u in use if u.get("utilization") is not None]
+    m.cases = [Case(id=str(u.get("host")), value=u.get("utilization"), unit="%", note="percent of the offered VM time in a job, 24 h") for u in use if u.get("utilization") is not None]
     m.days = [DayValue(date=d, value=m.value, n=m.n) if d == day_of(read_at) else DayValue(date=d) for d in days]  # the others come from the kept answers
     old = f"read at {datetime.fromtimestamp(read_at, BERLIN):%H:%M}" if now - read_at > 3600 else ""
     m.note = "; ".join(part for part in ("busy: " + ", ".join(f"{c.id} {c.value:.0f} %" for c in m.cases) if m.cases else "", old) if part)

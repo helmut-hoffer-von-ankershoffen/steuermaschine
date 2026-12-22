@@ -63,7 +63,7 @@ def values(m):
 def test_lead_time_to_dev_is_merge_to_the_first_build_that_contains_the_change():
     m = compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, missing=())
     assert (m.value, m.n, m.window, m.met, m.target, m.unit) == (60.0, 2, "24 h", False, 15.0, "min")  # #3: 1 h to rc2, #4: 1 h to rc3
-    assert "1 merged change(s) wait, the oldest for 10 min" in m.note and [c.id for c in m.cases][:2] == ["#4", "#3"] and m.cases[0].note == "in 0.9.99rc3"
+    assert "1 merged change waits, the oldest for 10 min" in m.note and [c.id for c in m.cases][:2] == ["#4", "#3"] and m.cases[0].note == "in 0.9.99rc3"
     assert values(m)["12-22"] == 60.0 and values(m)["12-19"] is None  # a day without a build is a gap
     assert values(compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, missing=["2026-12-22"]))["12-22"] is None  # unread is a gap too
     lost = compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, missing=["2026-12-21"])
@@ -73,7 +73,7 @@ def test_lead_time_to_dev_is_merge_to_the_first_build_that_contains_the_change()
 
 def test_lead_time_to_stable_is_late_when_a_change_waits_longer_than_the_target():
     m = compute.lead_time(changes(), versions(), DAYS, NOW, stable=True, missing=())
-    assert (m.value, m.n, m.unit, m.window) == (3.0, 1, "h", "7 days") and m.met is False and "4 merged change(s) wait, the oldest for 4.0 days" in m.note
+    assert (m.value, m.n, m.unit, m.window) == (3.0, 1, "h", "7 days") and m.met is False and "4 merged changes wait, the oldest for 4.0 days" in m.note
     assert compute.lead_time(changes()[-1:], versions(), DAYS, NOW, stable=True, missing=()).met is True
 
 
@@ -157,6 +157,7 @@ BUGS = [bug("a", 7 * D, 6 * D + H), bug("b", 5 * H), bug("c", 5 * H, via="work")
 def test_bugs_on_stable_are_what_a_person_met_on_a_release():
     reached, hours = compute.bugs_on_stable(BUGS, versions(), DAYS, NOW, meta)
     assert (reached.value, reached.met) == (2.0, False) and values(reached)["12-22"] == 1.0 and values(reached)["12-20"] == 0.0 and {c.id for c in reached.cases} == {"a", "b"}
+    assert {c.unit for c in reached.cases if c.value is not None} == {"h"} and {c.unit for c in reached.cases if c.value is None} <= {""}
     assert (hours.value, hours.met) == (24.0, False) and "1 still without a release" in hours.note  # a: found 7 days ago, 0.9.98 came a day later
     for m in compute.bugs_on_stable(None, versions(), DAYS, NOW, meta):
         assert m.value is None and m.gap and set(values(m).values()) == {None}
@@ -240,6 +241,7 @@ def test_the_runner_wait_comes_from_the_kept_metrics_answer():
     saved = {"runner_wait": {"target": 1.0, "day": {"median": 0.4, "p90": 8.0, "n": 12}}, "goals": [{"key": "g3", "window_24h": [{"host": "pro", "utilization": 36.0}]}]}
     m = compute.runner_wait(saved, DAYS, NOW - M, NOW)
     assert (m.value, m.slowest_tenth, m.met, m.note) == (0.4, 8.0, True, "busy: pro 36 %")
+    assert [(c.id, c.value, c.unit) for c in m.cases] == [("pro", 36.0, "%")]  # a share, not minutes
     assert values(m)["12-22"] == 0.4 and values(m)["12-21"] is None and compute.runner_wait(None, DAYS, None, NOW).gap
     evening = compute.runner_wait(saved, DAYS, NOW - 20 * H, NOW)
     assert evening.value == 0.4 and values(evening)["12-21"] == 0.4 and values(evening)["12-22"] is None and "read at 17:00" in evening.note  # the day it was read

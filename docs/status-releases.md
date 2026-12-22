@@ -25,7 +25,7 @@ unchanged. A **release** is a promoted candidate. Channels: Dev, Beta, Stable. D
 A measure: `key`, `name`, `unit`, `better` (`lower` or `higher`), `target` (null: none), `window` (what `value` covers), `value`,
 `slowest_tenth` (null under ten values), `n`, `met` (null without a target or a value), `trend` (`better`, `worse`, `flat`,
 `unknown`: the last 7 days against the 7 before, 5 % band, two values needed on each side), `days[]` (`date`, `value`, `n`,
-oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `note`, for hz also `figures` and `worse`; at most 40), `note`, `gap`,
+oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `unit` when it is not the measure's own, `note`, for hz also `figures` and `worse`; at most 40), `note`, `gap`,
 `next_step`. **A gap is a gap:** a day or value without data, or that could not be read, is null, never 0 and never met, and `gap` says why.
 
 | Result (`key`) | Definition | Target |
