@@ -8,7 +8,7 @@ from ..go_lib.probes import World
 from ..queue_lib import core_facts
 from ..release_lib import ios
 from ..release_lib.ios_acceptance import accepted_latest
-from . import fleet, rc_testflight, rules
+from . import channel_file, fleet, rc_testflight, rules
 
 
 def collect(w: World, now: float) -> list[dict]:
@@ -148,6 +148,7 @@ def collect(w: World, now: float) -> list[dict]:
     guarded("ios", lambda: [rules.ios_alarm(ios.latest_receipt(w.state_dir), now, ios.STUCK_SECONDS, ios.confirm_minutes(w))])
     guarded("ios-missing", testflight_missing)
     guarded("fleet-reach", fleet_reach)
+    guarded("channel-file", lambda: channel_file.check(w.gh, repo, now))
     return out
 
 

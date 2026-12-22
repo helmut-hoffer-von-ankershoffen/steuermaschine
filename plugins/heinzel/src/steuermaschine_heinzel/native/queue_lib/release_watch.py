@@ -40,7 +40,8 @@ from pydantic import BaseModel, Field
 from ... import state as statedir
 from . import edge, hzlib
 
-WORKFLOWS = ("release-tag.yml", "publish.yml", "release-tail.yml", "release-chain.yml", "candidate.yml", "edge.yml")
+WORKFLOWS = ("release-tag.yml", "publish.yml", "release-tail.yml", "release-chain.yml", "candidate.yml", "edge.yml",
+             "promote.yml", "channel-file.yml")
 BAD = ("failure", "startup_failure", "timed_out")
 PASSED_OVER = ("cancelled",)
 PER_PAGE = 50
