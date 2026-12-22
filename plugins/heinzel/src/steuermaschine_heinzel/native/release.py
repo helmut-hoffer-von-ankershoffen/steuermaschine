@@ -41,7 +41,7 @@ from .release_lib.tag_plugin import TagRelease
 
 EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN
 IOS_AT_PUBLISH: contextvars.ContextVar[bool] = contextvars.ContextVar("release_ios_at_publish", default=False)
-"""Set by `sm release VERSION` (release_drive): start the TestFlight step at publish without --live too."""
+"""Set by `sm release drive VERSION` (release_drive): start the TestFlight step at publish without --live too."""
 STEP = re.compile(r"^ok {3}(?P<name>.+?)(?P<already> \(already\))?$")
 
 

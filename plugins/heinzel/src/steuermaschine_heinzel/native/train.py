@@ -177,8 +177,8 @@ class TrainTick(Model):
     "runs the read-only proof of `sm mini verify --minimum X` (the Mac's own automatic updater installs X; nothing is updated or restarted from here) and the iOS upload of X (to "
     "TestFlight) once per accepted release; writes what it followed to the store.",
     "sm daemon train", "sm release status",
-    "The release itself runs in GitHub Actions (Core's workflow \"Release\", `sm release VERSION`) and needs no\n"
-    "machine of ours. It runs on the Mac with the role release-test in config/hosts.toml, driver or not (without\n"
+    "The release itself is cut on the driver (`sm release drive VERSION`).\n"
+    "This runs on the Mac with the role release-test in config/hosts.toml, driver or not (without\n"
     "such a role: on the driver); elsewhere it says which Mac does. The follower acts only on the Latest release whose acceptance.json says accepted, retries\n"
     "the proof every tick until LIVE-OK, then the iOS upload up to 3 times (skipped while its command\n"
     "does not exist yet). Exit 0: done or nothing to do. 1: a step failed, the next tick resumes."))
@@ -201,10 +201,10 @@ def daemon_train(dry_run: bool = typer.Option(False, "--dry-run", help="Say what
             return TrainTick(action="tick", exit=0, lines=[found.refusal("the local release train")])
     if not local:
         if now:
-            raise Refuse("the release runs in CI: cut with `sm release VERSION`; --now belongs to the hidden --local train", "sm release --help", code=2)
+            raise Refuse("a release is cut with `sm release drive VERSION`; --now belongs to the hidden --local train", "sm release drive --help", code=2)
         from .release_ci import follow
 
-        done = follow(dry_run, ios=found.drives)  # the iOS uploads only on the driver, beside its `sm release VERSION`
+        done = follow(dry_run, ios=found.drives)  # the iOS uploads only on the driver, beside its `sm release drive VERSION`
         return TrainTick(action="follow", version=done.version, exit=done.exit, lines=done.lines)
     code, lines = run(train(warn=True, records=True), ["tick", *(["--dry-run"] if dry_run else []), *(["--now"] if now else [])])
     return TrainTick(action="tick", exit=code, lines=lines)

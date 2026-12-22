@@ -10,9 +10,10 @@ CAPITALS. Exit 75 means a fact is not true yet: type the same command again.
    `X.Y.ZrcN` from main (or from COMMIT on main). Core's cut job takes the newest tested base at or before that
    commit. A build stays a pre-release: never Latest. NOT-READY (exit 75) names what is missing and dispatches
    nothing.
-3. `sm release VERSION` releases a stable version. VERSION is `X.Y.Z`, `next` or `patch`, and must be the release in
-   flight, the latest release or the next patch or minor after it. It dispatches Core's workflow "Release": cut,
-   merge, tag, publish, accept. `--dry-run` checks the cut and the tail and publishes nothing.
+3. `sm release drive VERSION` releases a stable version, on the driver: cut, merge, tag, publish, accept. VERSION is `X.Y.Z`
+   or `patch`, and must be the release in flight, the latest release or the next patch or minor after it. `sm release
+   VERSION --dry-run` checks the cut and the tail in Core's workflow "Release" and publishes nothing; without `--dry-run`
+   it refuses, because that workflow refuses every real run.
 4. While it runs, `sm why VERSION` says what blocks it, and `sm why X.Y.ZrcN` shows a build's stages. Read the
    failures there. Fix them forward in one head, then ask again.
 

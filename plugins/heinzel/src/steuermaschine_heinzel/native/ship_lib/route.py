@@ -44,7 +44,7 @@ def behind_main(commands: Any, worktree: str) -> bool:
 def release_step(repo: str) -> str:
     low = repo.lower()
     if low == hzlib.CORE.lower():
-        return "the merge releases nothing: sm release X.Y.Z, its own step"
+        return "the merge releases nothing: sm release drive X.Y.Z, its own step"
     if low == hzlib.SM.lower():
         return "automatic: green main CI after the merge releases sm (release.yml)"
     if low.endswith("-plugins"):

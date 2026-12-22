@@ -1,8 +1,9 @@
-"""Releases run in GitHub Actions: `sm release VERSION` dispatches Core's workflow "Release" and watches it, `sm release
-status` reads its runs, and the release train's launchd tick only follows an accepted release on the Mini.
+"""Core's workflow "Release" and what follows a release: `sm release VERSION --dry-run` dispatches it and watches it, `sm
+release status` reads its runs, and the release train's launchd tick only follows an accepted release on the Mini.
 
-Core's `release-chain.yml` owns the whole chain (cut, candidate, merge, tag, publish, PyPI, compose, acceptance, marker,
-Latest); it completes with the Mini switched off. The Mini follows: when a release with an accepted `acceptance.json`
+Core's `release-chain.yml` checks a cut and the tail; it refuses every real run (its Plan job: "hosted release writes
+require the protected freeze and queue integration"), so a release is cut by the driver, `sm release drive VERSION`, and a
+real `sm release VERSION` refuses before it dispatches anything. The Mini follows: when a release with an accepted `acceptance.json`
 is Latest and the Mini is not proven on it yet, the tick runs the proof of `sm mini verify --minimum X` (read-only: the
 Mini's own automatic updater installs the release) and then the iOS upload
 (the command at path IOS, once the iOS builder has added it). The local step runner stays behind the hidden `--local` for one release.
@@ -142,16 +143,15 @@ def watch(gh: Gh, run_id: int, minutes: int) -> tuple[dict[str, Any], list[str]]
 
 
 @native("release run", writes=True, help=H(
-    "Release one Core version in GitHub Actions: dispatch the workflow \"Release\" and watch it to its verdict.",
-    "Use when a release is due, or to resume one that stopped: the workflow continues the release in flight.",
-    "dispatches Core's release-chain.yml on main; the workflow cuts, merges as the owner, tags, publishes, uploads to PyPI, "
-    "composes, accepts, writes acceptance.json and marks the release Latest. Nothing runs on this machine.",
-    "sm release 0.9.54", "sm release status",
-    "`sm release VERSION` is short for `sm release run VERSION`. VERSION: X.Y.Z; `next` resumes the release in flight\n"
-    "or cuts the next patch. --dry-run prepares and checks the cut and the tail checks, pushes and publishes nothing.\n"
-    "--no-watch returns after the dispatch. Exit 0: the run succeeded (ACCEPTED, or the dry run passed); 1: it failed\n"
-    "(dispatch again to resume after the fix); 75: still running after --timeout (same command again watches a new\n"
-    "dispatch, which waits for the running one). The Mini follows an accepted release by itself (`sm daemon train`)."))
+    "Check the cut of one Core version in GitHub Actions (--dry-run); the release itself is cut by `sm release drive VERSION`.",
+    "Use before a release is due, to see whether its cut and its tail would pass.",
+    "with --dry-run dispatches Core's release-chain.yml on main, which prepares and checks and publishes nothing; without it: "
+    "nothing, it names `sm release drive`.",
+    "sm release 0.9.54 --dry-run", "sm release drive 0.9.54",
+    "`sm release VERSION` is short for `sm release run VERSION`. VERSION: X.Y.Z; `next` means the release in flight or the\n"
+    "next patch. Without --dry-run it refuses (exit 1): Core's workflow refuses every real run.\n"
+    "--no-watch returns after the dispatch. Exit 0: the dry run passed; 1: it failed; 75: still running after --timeout\n"
+    "(the same command again watches a new dispatch, which waits for the running one)."))
 def release_run(
     version: str = typer.Argument(..., metavar="VERSION", help="X.Y.Z, or `next`."),
     intro: str = typer.Option("", "--intro", help="The release introduction; default: from the user-facing commit subjects."),
@@ -174,6 +174,9 @@ def release_run(
     if version != "next" and not dry_run:  # a mistyped version refuses before anything is dispatched
         rows = release_history(core_repo(), lambda args: gh.try_json(args)[0])
         guard(version, rows, "")
+    if not dry_run:
+        raise Refuse("Core's workflow \"Release\" refuses every real run; the release driver cuts a release",
+                     f"sm release drive {'patch' if version == 'next' else version}")
     wanted = "" if version == "next" else version
     run_id = dispatch(gh, wanted, intro, dry_run)
     runtime().say(f"dispatched {WORKFLOW}: run {run_id} (https://github.com/{core_repo()}/actions/runs/{run_id})")
@@ -184,7 +187,7 @@ def release_run(
     if data.get("status") != "completed":
         return chain_model(data, [*lines, f"Release run {run_id} still {data.get('status')} after {timeout} min: sm release status"], 75, wanted, dry_run)
     good = data.get("conclusion") == "success"
-    verdict = (f"{'DRY RUN OK' if dry_run else 'RELEASED'} (run {run_id})" if good
+    verdict = (f"DRY RUN OK (run {run_id})" if good
                else f"Release run {run_id} ended {data.get('conclusion')}: gh run view {run_id} --log-failed; dispatch again after the fix")
     return chain_model(data, [*lines, verdict], 0 if good else 1, wanted, dry_run)
 
@@ -207,7 +210,7 @@ def chain_status(gh: Gh, limit: int = 5) -> list[str]:
         return [f"CI release chain: unreadable ({why})"]
     rows = [r for r in rows if isinstance(r, dict) and r.get("event") != "pull_request"]
     if not rows:
-        return ["CI release chain: no run yet (sm release VERSION dispatches one)"]
+        return ["CI release chain: no run yet (sm release VERSION --dry-run dispatches one; sm release drive VERSION cuts a release)"]
     rows = [r for r in rows if r.get("conclusion") != "skipped"]  # a skipped run did nothing: it says nothing
     active = [r for r in rows if r.get("status") != "completed"]
     lines = []

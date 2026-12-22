@@ -66,7 +66,9 @@ class WhyRelease(Model):
     def render(self) -> list[str]:
         if self.status.active and self.status.version and self.status.version != self.version:
             return [f"v{self.version} is not in flight; the release in flight is v{self.status.version}:", *self.status.render()]
-        return [*(self.status.render() or [f"v{self.version}: no release in flight"]), *self.stage_lines()]
+        lines = [*(self.status.render() or [f"v{self.version}: no release in flight"]), *self.stage_lines()]
+        released = any(row.name == "tag and release" and row.end for row in self.stages)
+        return lines if released or self.status.active else [*lines, f"NEXT     sm release drive {self.version}   (cuts it, or goes on where it stopped)"]
 
     def stage_lines(self) -> list[str]:
         return ["STAGES", *(f"  {line}" for line in release_stages.render(self.stages))] if self.stages else []

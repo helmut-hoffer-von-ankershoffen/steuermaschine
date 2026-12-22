@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm release X.Y.Z` without `--dry-run` refuses at once and names `sm release drive X.Y.Z`, the command that cuts a release; it
+  dispatched Core's workflow before, which refuses every real run. The help, the runbook and `sm why X.Y.Z` name the driver too.
 - A pull request whose diff guard findings the operator read (`sm queue add N --expected-head SHA --authorize-guard REASON`) joins a
   batch: one CI run for up to five of them. The batch is queued only when every finding of the combined diff is one of those, in
   a file that is byte for byte the one that was read; the findings are read again right before the merge.
