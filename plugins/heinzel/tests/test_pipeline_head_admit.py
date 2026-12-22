@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -221,21 +222,20 @@ def test_check_adopts_a_green_receipt_and_refuses_a_red_run(tmp_path):
         assert head_admit.check(ctx) == f"READY at {HEAD[:12]}"
 
 
-def test_a_spent_local_budget_runs_the_check_again_with_the_extended_one(tmp_path):
+def test_the_check_of_a_ship_has_the_extended_budget_from_the_start(tmp_path):
+    """The run of 90 s and then the same again with 600 s cost a loaded machine every check twice."""
     rt = runtime(tmp_path)
     ctx = context(rt, tmp_path / "wt")
     asked = []
 
     def check(**options):
         asked.append(options.get("extended", False))
-        if not options.get("extended"):
-            raise Wait("sm check ran out of its local budget with nothing failed: tests", "again")
         return HeadResult(action="check", target="wt", verdict="ok", exit=0)
 
     common.OVERRIDE["check"] = check
     with native(rt):
         assert head_admit.check(ctx) == f"READY at {HEAD[:12]}"
-    assert asked == [False, True]
+    assert asked == [True]
 
     def busy(**options):
         raise Wait("sm check ran nothing: no free slot", "later")
@@ -243,6 +243,16 @@ def test_a_spent_local_budget_runs_the_check_again_with_the_extended_one(tmp_pat
     common.OVERRIDE["check"] = busy
     with native(rt), pytest.raises(Wait, match="ran nothing"):
         head_admit.check(ctx)
+
+
+@pytest.mark.parametrize(("said", "named"), [("refusing: ... rerun it once: sm check wt --rerun-flaky \"REASON\"", True), ("assert 1 == 2", False)])
+def test_the_last_line_of_a_ship_names_the_way_past_a_failure_of_the_load(tmp_path, said, named):
+    rt = runtime(tmp_path)
+    ctx = context(rt, tmp_path / "wt")
+    common.OVERRIDE["check"] = lambda **options: SimpleNamespace(exit_code=1, render=lambda: ["[FAIL] guards: x", "NOT READY", said])
+    with native(rt), pytest.raises(Refuse) as stop:
+        head_admit.check(ctx)
+    assert ("--rerun-flaky" in stop.value.next_cmd) is named and stop.value.next_cmd.startswith("fix all of it in one commit")
 
 
 def test_ship_prints_what_a_check_deferred_to_ci(tmp_path):

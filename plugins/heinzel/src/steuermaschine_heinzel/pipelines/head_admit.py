@@ -89,14 +89,11 @@ def not_ready(lines: list[str]) -> str:
 
 def check(ctx: Ctx) -> str:
     wt = ctx.subject.facts["worktree"]
-    try:
-        report = run("check", worktree=Path(wt))
-    except Wait as stop:
-        if "out of its local budget" not in str(stop):  # a busy machine or an unrun selection: the same command again later
-            raise
-        report = run("check", worktree=Path(wt), extended=True)  # the same checks with more time, not another stop
+    report = run("check", worktree=Path(wt), extended=True)  # nobody waits at the keyboard for the 90 s answer; it only ran everything twice
     if getattr(report, "exit_code", 0):
-        raise Refuse(not_ready(report.render()), f"fix all of it in one commit, then: sm head admit {wt}")
+        why = not_ready(report.render())
+        load = f'   (only the machine\'s load failed it: sm check {wt} --rerun-flaky "REASON", then this command again)' if "--rerun-flaky" in why else ""
+        raise Refuse(why, f"fix all of it in one commit, then: sm head admit {wt}{load}")
     later = getattr(report, "ci_must_run", None)
     return f"READY at {ctx.subject.key[:12]}" + (f"; deferred to CI: {', '.join(later)}" if later else "")
 

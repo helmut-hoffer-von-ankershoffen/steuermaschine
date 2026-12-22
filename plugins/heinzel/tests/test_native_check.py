@@ -315,19 +315,19 @@ def test_a_machine_of_18_cores_and_48_gb_runs_9_checks_and_starts_one_at_load_36
         assert not busy.granted and "load 37 is over 36" in busy.deferred
 
 
-def test_a_check_on_18_cores_with_all_9_slots_held_exits_75_and_is_never_ready(core, rt, tmp_path, monkeypatch):  # noqa: F811
+def test_a_check_beside_another_waits_for_its_turn_on_any_machine_and_is_never_ready(core, rt, tmp_path, monkeypatch):  # noqa: F811
     from steuermaschine_heinzel.native.check_lib import slots
 
     monkeypatch.setattr(slots, "machine", lambda: slots.Machine(cores=18, memory_gb=48))
-    fds = hold(tmp_path / "locks", "check", 9)
+    fds = hold(tmp_path / "locks", "check", 1)
     try:
         machine = src_change(core)
         runtime = rt(machine)
         done = invoke(runtime, ["check", "--no-wait", str(core)])
     finally:
         release(fds)
-    assert done.exit_code == 75 and "no check slot of 9 was free within 0 s" in done.stderr and "READY" not in done.stdout
-    assert not machine.ran("ruff") and not machine.ran("pytest")
+    assert done.exit_code == 75 and "no check slot of 1 was free within 0 s" in done.stderr and "READY" not in done.stdout
+    assert not machine.ran("ruff") and not machine.ran("mypy") and not machine.ran("pytest") and not machine.ran("scoped_checks")  # nothing ran
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
 
 
@@ -525,20 +525,6 @@ def test_the_real_clamp_runs_at_pri_20_keeps_exit_codes_and_a_missing_tool_stays
     pri, parent = done.out.split("\n")[:2]
     assert done.rc == 7 and int(pri) == 20 and "taskpolicy" not in parent
     assert runner.run(["no-such-tool-ckj3b"], timeout=30).rc == Subprocess().run(["no-such-tool-ckj3b"], timeout=30).rc == 127
-
-
-def test_a_check_with_all_four_slots_held_exits_75_runs_nothing_and_is_never_ready(core, rt, tmp_path):  # noqa: F811
-    fds = hold(tmp_path / "locks", "check", 4)
-    try:
-        machine = src_change(core)
-        runtime = rt(machine)
-        done = invoke(runtime, ["check", "--no-wait", str(core)])
-    finally:
-        release(fds)
-    assert done.exit_code == 75, done
-    assert "no check slot of 4 was free within 0 s" in done.stderr and "READY" not in done.stdout
-    assert not machine.ran("ruff") and not machine.ran("mypy") and not machine.ran("pytest") and not machine.ran("scoped_checks")  # nothing ran
-    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
 
 
 def test_a_check_at_load_40_with_no_wait_exits_75_at_once(core, rt, monkeypatch):  # noqa: F811

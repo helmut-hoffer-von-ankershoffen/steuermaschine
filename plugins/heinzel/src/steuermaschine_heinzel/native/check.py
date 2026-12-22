@@ -32,8 +32,9 @@ from steuermaschine.preflight import SKIP, PreflightReport, Step
 from . import affected, gallery_sync, lock, suite
 from . import preflight as _preflight
 from .affected_lib import select
-from .check_lib import budget, cheap, remote, slots, sm_repo
+from .check_lib import budget, cheap, patient, remote, slots, sm_repo
 from .check_lib import suite as evidence
+from .lock_lib.machine import machine
 from .preflight_lib import head
 from .startload import start_load
 
@@ -442,7 +443,10 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "--rerun-flaky REASON is the one exception: when a test command failed only because the machine was loaded (a test stopped\n"
     "by its own timeout, a crashed test worker), it runs once more on the same tree. Once per command and tree, only after a\n"
     "failure of class test; the reason (8 characters or more) goes to the gate history and into the receipt. A real failure\n"
-    "fails again and is then fixed in the tree. `sm ship` has no such option: get the receipt here, then ship again.\n"
+    "fails again and is then fixed in the tree. `sm ship` has no such option: get the receipt here, then ship again. sm does the\n"
+    "same once by itself when the output names a time limit or a crashed worker and the load was over one per core: it waits for\n"
+    "three quarters of that load, and records it the same way. With a suite receipt for this tree no test the suite ran runs again.\n"
+    "Checks of Core worktrees run one after another on a machine (a check waits up to 30 minutes for its turn).\n"
     "Validation host (the setting validate_host, an ssh alias with key login): the run happens there. The worktree as it is\n"
     "(HEAD plus uncommitted files) goes there as a git pack, its tree hash is checked there before anything runs, the same sm\n"
     "(the release's wheels) runs the same checks, and the output streams back. The receipt is written here and records the\n"
@@ -533,20 +537,27 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if done is not None:
             return settle(rt, done, ref, default, reason)
     c = bound(rt, wt, ref, allow_full, full or allow_full, reason)
-    hint = rerun_hint(wt)
+    hint, repeats = rerun_hint(wt), list[str]()  # why sm itself ran a test command again
     clock = providers.clock
     with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
                     load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands),
-                    wait=0.0 if no_wait else slots.WAIT_SECONDS) as grant:
+                    wait=0.0 if no_wait else slots.LINE_SECONDS, at_once=slots.AT_ONCE) as grant:
         if lease := grant.lease:
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
-                seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS
+                seconds = budget.EXTENDED_SECONDS if extended or reason else budget.BUDGET_SECONDS  # a rerun is allowed once: it must reach a verdict
                 c.budget = budget.Budget(clock.now, seconds=seconds, note=slots.SLOW if prefix else "")
                 lease.queued_for = c.budget.credit
-                c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
-                                      cheap.FAST_SECONDS)
-                c.heavy = budget.gated(c.budget, lambda seconds: _preflight.gated(False, True, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
-                                       cheap.HEAVY_SECONDS)
+                spent = c.budget
+
+                def through(why: str, heavy: bool = False) -> Any:
+                    return budget.gated(spent, lambda seconds: _preflight.gated(False, heavy, seconds, rerun_flaky=why, rerun_hint=hint, lease=lease),
+                                        cheap.HEAVY_SECONDS if heavy else cheap.FAST_SECONDS)
+
+                c.heavy = through(reason, heavy=True)
+                c.gate = patient.repeated(through(reason), through, lambda: start_load(rt.settings, providers.commands), machine().cores, clock, rt.say,
+                                          spent.credit, repeats.append, hint)
+            if (found := suite.receipt(providers.store, providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])) is not None:
+                c.gate = patient.covered(c.gate, found, wt, rt.say)
             try:
                 selection = affected.selection(select.Repo(wt), c.changed())
             except select.RepoError as why:
@@ -586,7 +597,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                           branch=c.branch, base=c.base_sha, selector=c.plan.selector, changed=len(c.plan.changed), deferred=c.deferred, ci_must_run=c.ci,
                           requires_full_pr=c.plan.web_deferred or c.plan.python_deferred,
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
-    return settle(rt, report, ref, default, reason)
+    return settle(rt, report, ref, default, "; ".join([*([reason] if reason else []), *repeats]))
 
 
 def ran_and_not(steps: Sequence[Any], unrun: Sequence[str]) -> str:

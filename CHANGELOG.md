@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm check` on a loaded machine: a test file that the full suite of this very tree ran is not run again; a test command that
+  failed by a time limit or a crashed worker at a load over one per core runs once more by itself when the load is lower, with
+  the reason in the gate history and the receipt; checks of Core worktrees run one after another. `sm ship` starts its check with
+  the extended budget, so does `--rerun-flaky`, and the last line of a refused ship names `--rerun-flaky` where it can help.
 - A GitHub run that has been queued for more than a day and has no job is left out wherever `sm` lists runs, and named once on
   stderr. GitHub never starts such a run and refuses to cancel it; `sm self runners apply` waited two weeks for one of 7 Dec 2026.
 - `sm ship` no longer runs the full local suite before every push: the pull request's own full CI run is the proof. When Core's
