@@ -24,7 +24,7 @@ from typing import Any
 from steuermaschine import USAGE, verdicts
 from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subject, Wait, identify_head, need_check
 from steuermaschine.github import Gh
-from steuermaschine.native import unit
+from steuermaschine.native import live_changed, unit
 
 from .. import dropped_release
 from .. import state as statedir
@@ -109,7 +109,10 @@ def suite_probe(ctx: Ctx) -> str | None:
 def suite(ctx: Ctx) -> str:
     if reason := str(ctx.inputs.get("suite_ci") or ""):
         return suite_evidence.leave_to_ci(ctx, Path(ctx.subject.facts["worktree"]), reason)
-    return str(ok("check", worktree=Path(ctx.subject.facts["worktree"]), suite_=True).render()[0])
+    line = str(ok("check", worktree=Path(ctx.subject.facts["worktree"]), suite_=True).render()[0])
+    if live_changed():  # the lock was free while the tests ran: the other steps belong to the version that is live now
+        raise Wait(f"another sm is live since the tests started ({line}); the receipt is kept, so they do not run again", "the new version; run the same command again")
+    return line
 
 
 # ----------------------------------------------------------------------------- the blocking review of protected paths

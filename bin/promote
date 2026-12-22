@@ -9,8 +9,8 @@
 #   bin/promote --force-during-run   switch although an admission or release step is running (it keeps its own files:
 #                            a switch only moves a symlink, but the next command of that flow would run new code)
 #   bin/promote --wait-idle MIN  how long to wait for a running admission or release step before the switch (default 30)
-#   While it waits and switches, ~/.cache/sm-promote-switch-pending holds its pid: the Bash hook refuses new head and
-#   release write steps (they would otherwise start under the switch or keep it waiting).
+#   While it switches, ~/.cache/sm-promote-switch-pending holds its pid, for seconds and never while it only waits: a new
+#   write command waits it out, and the Bash hook refuses new head and release write steps.
 #   bin/promote --recheck    run the quality gate again although it passed for this commit (receipt: $SM_STABLE/gate-passed/)
 # Layout: $SM_STABLE (default ~/Code/steuermaschine-stable)/releases/<commit>/{src,venv}, current -> releases/<commit>,
 # previous -> the one before; ~/.local/bin/sm -> $SM_STABLE/bin/sm. bin/rollback switches back.
@@ -152,12 +152,18 @@ else
   say "    no stable install yet: nothing to compare"
 fi
 [ "$check" = 0 ] || { say "check only: not switched"; exit 0; }
-mark_switch_pending || say "    (the switch-pending file could not be written: new write steps are not held back)"
 trap clear_switch_pending EXIT
+writers="$(STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml" "$cand" --format json self config 2>/dev/null | "$rel/venv/bin/python" -c 'import json, sys; print(json.load(sys.stdin).get("home") or "")' 2>/dev/null)"
 if [ "$force" = 0 ] && ! busy="$(wait_idle $((wait_min * 60)) 15)"; then
   say "an admission or release step is still running after ${wait_min} min:"; echo "$busy" >&2
   die "not switching under a running step. Run bin/promote again (the gate is not repeated for this commit), or: bin/promote --force-during-run"
 fi
+
+# Until here nothing was announced: every other command worked on. From here on new write commands wait, for seconds.
+if [ "$force" = 0 ] && [ -n "$writers" ]; then
+  wait_quiet "$rel/venv/bin/python" "$writers/writers.lock" $((wait_min * 60)) || say "    write commands followed each other for ${wait_min} min; new ones wait now for up to ${SM_SWITCH_HOLD}s"
+fi
+mark_switch_pending || say "    (the switch-pending file could not be written: new write steps are not held back)"
 
 [ "$(git rev-parse HEAD)" = "$full" ] && [ -z "$(git status --porcelain)" ] || die "the checkout moved during the promote (HEAD is now $(git rev-parse --short=12 HEAD)); nothing switched"
 
@@ -168,11 +174,10 @@ migrate_state_to "$cand" "$rel/user-config.toml" "${live_rel:+$live_rel/venv/bin
 
 # ngjd: hold the writers' lock exclusively through the switch. Every write command holds it shared, so this waits for
 # all of them, whatever their names (busy_steps above stays until the lock is proven on the Mini).
-writers="$(STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml" "$cand" --format json self config 2>/dev/null | "$rel/venv/bin/python" -c 'import json, sys; print(json.load(sys.stdin).get("home") or "")' 2>/dev/null)"
 if [ "$force" = 1 ]; then
   say "   writers' lock: not taken (--force-during-run)"
 elif [ -n "$writers" ]; then
-  hold_writers "$rel/venv/bin/python" "$writers/writers.lock" $((wait_min * 60)) || die "a write command still runs after ${wait_min} min; nothing switched. Run bin/promote again, or: bin/promote --force-during-run"
+  hold_writers "$rel/venv/bin/python" "$writers/writers.lock" "$SM_SWITCH_HOLD" || die "a write command still runs after ${SM_SWITCH_HOLD}s; nothing switched. Run bin/promote again, or: bin/promote --force-during-run"
 else
   say "   writers' lock: no project state directory (nothing to hold)"
 fi

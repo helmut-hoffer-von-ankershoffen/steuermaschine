@@ -1,5 +1,6 @@
 """Native commands: registered with @native, built into the tree, rendered in text and json, gated by a review."""
 
+import contextlib
 import json
 import sys
 import types
@@ -249,6 +250,174 @@ def test_a_write_command_waits_while_a_promote_switches_the_live_sm(tmp_path, mo
     assert invoke(r, ["demo", "list"]).exit_code == 0  # read commands are not held
     pending.write_text("999999999 2026-11-13T16:00:00Z\n")  # a dead pid: stale, ignored
     assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n"
+
+
+def test_a_write_command_waits_out_a_short_switch_and_then_runs_unless_another_release_is_live(tmp_path, monkeypatch):
+    import os
+
+    from steuermaschine import native as native_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".cache").mkdir()
+    pending = tmp_path / ".cache" / "sm-promote-switch-pending"
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+    r = rt(allow_unreviewed=True)
+    clock, slept = r.providers.clock, []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock.t += seconds
+        if len(slept) == 7:
+            pending.unlink()  # the switch needed seven seconds
+
+    monkeypatch.setattr(clock, "sleep", sleep)
+    assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n" and slept == [1.0] * 7
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+    slept.clear()
+    with monkeypatch.context() as switched:  # another release is live after the wait
+        switched.setattr(native_mod, "_release", lambda: "/releases/a" if pending.exists() else "/releases/b")
+        changed = invoke(r, ["demo", "write", "x"])
+    assert changed.exit_code == 75 and changed.stdout == "" and "run the same command again" in changed.stderr
+    monkeypatch.setattr(clock, "sleep", lambda seconds: setattr(clock, "t", clock.t + seconds))
+    before = clock.t
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+    assert invoke(r, ["demo", "write", "x"]).exit_code == 75 and clock.t - before == native_mod.SWITCH_SECONDS  # one that hangs: refused as before
+
+
+def test_a_paused_write_command_lets_a_switch_in_and_takes_every_lock_again(tmp_path):
+    import fcntl
+    from types import SimpleNamespace
+
+    from steuermaschine import native as native_mod
+
+    r = SimpleNamespace(project=SimpleNamespace(home=tmp_path))
+    outer, inner = SimpleNamespace(path="ship", writes=True), SimpleNamespace(path="check", writes=True)
+
+    def free():
+        with (tmp_path / native_mod.WRITERS_LOCK).open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    with native_mod.writers_paused():  # no lock held: nothing to give back
+        pass
+    with native_mod.writers_lock(r, outer), native_mod.writers_lock(r, inner):
+        assert not free()
+        with native_mod.writers_paused():
+            assert free()  # both are given back
+            with native_mod.writers_paused():
+                pass
+            assert free()  # a pause in a pause takes nothing
+        assert not free()
+        with contextlib.suppress(ValueError), native_mod.writers_paused():
+            raise ValueError
+        assert not free()  # taken again after an error too
+        assert native_mod.writers_done() and not native_mod.writers_done() and not free()  # the outer command still writes
+        with native_mod.writers_paused():
+            assert free()
+        assert not free()
+    assert free()
+
+
+def test_another_release_counts_from_the_begin_of_the_run_not_from_the_one_this_process_runs(tmp_path, monkeypatch):
+    from steuermaschine import native as native_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    pointer = tmp_path / "current"
+    pointer.symlink_to(tmp_path / "a")
+    monkeypatch.setenv("STEUERMASCHINE_RELEASE", str(pointer))
+    monkeypatch.setenv("STEUERMASCHINE_PINNED", str(tmp_path / "b"))  # the canary: it runs b while a is live
+    r, cmd = rt(allow_unreviewed=True), types.SimpleNamespace(path="demo write", writes=True)
+    assert not native_mod.live_changed()  # no write run
+    with native_mod.writing(r, cmd) as pending:
+        assert pending is None and not native_mod.live_changed()
+        with native_mod.writers_paused():
+            pointer.unlink()
+            pointer.symlink_to(tmp_path / "b")
+        assert native_mod.live_changed()
+    with native_mod.writing(r, cmd) as pending:
+        assert pending is None and not native_mod.live_changed()  # the next run begins with b
+
+
+def test_a_run_that_got_the_lock_only_after_a_whole_switch_is_refused(tmp_path, monkeypatch):
+    from steuermaschine import native as native_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    releases = iter(["/releases/a", "/releases/b"])  # nothing was announced when it looked: before, and after
+    monkeypatch.setattr(native_mod, "_release", lambda: next(releases))
+    with native_mod.writing(rt(allow_unreviewed=True), types.SimpleNamespace(path="demo write", writes=True)) as pending:
+        assert pending == 0
+
+
+def test_a_command_whose_pause_ends_between_the_two_moves_of_a_switch_keeps_what_it_saves(tmp_path, monkeypatch, capsys):
+    """Review of 801acdd: the switch copies the runs out of the journals, then moves the copies in again. A state saved
+    between the two was replaced by the older copy."""
+    import fcntl
+    import os
+
+    from steuermaschine import native as native_mod
+    from steuermaschine import subjects
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    pending = tmp_path / ".cache" / "sm-promote-switch-pending"
+    pending.parent.mkdir()
+    r = rt(allow_unreviewed=True)
+    home, clock, waited = Path(r.project.home), r.providers.clock, []
+    store = subjects.JournalStore(home)
+    store.save("runs.head.admit", "k", {"status": "running", "label": "fix/a k", "updated": "2026-12-22T22:03:00+0100"})
+
+    @contextlib.contextmanager
+    def alone():  # as `sm self migrate-state` does; it fails when the paused command holds the lock
+        with (home / native_mod.WRITERS_LOCK).open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+    def seven_seconds(seconds):
+        waited.append(seconds)
+        clock.t += seconds
+        if len(waited) == 7:
+            with alone():
+                assert subjects.migrate_runs(home) == ["runs.head.admit/k.json -> journals/branch/fix--a.jsonl"]
+            pending.unlink()
+
+    monkeypatch.setattr(clock, "sleep", seven_seconds)
+    with native_mod.writing(r, types.SimpleNamespace(path="ship", writes=True)) as refused:
+        assert refused is None
+        with native_mod.writers_paused():
+            pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+            with alone():
+                subjects.unmigrate_runs(home)
+        assert waited == [1.0] * 7 and not pending.exists()
+        store.save("runs.head.admit", "k", {"status": "finished", "label": "fix/a k", "updated": "2026-12-22T22:03:04+0100"})
+    assert store.load("runs.head.admit", "k")["status"] == "finished" and not (home / "state" / "runs.head.admit").exists()
+    assert capsys.readouterr().err.count(f"waits until the switch of the live sm is over (pid {os.getpid()})") == 1
+
+
+@pytest.mark.parametrize("run", ["new", "paused"])
+def test_a_switch_announced_between_the_look_and_the_lock_is_waited_out_too(tmp_path, monkeypatch, run):
+    from steuermaschine import native as native_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    r, cmd = rt(allow_unreviewed=True), types.SimpleNamespace(path="ship", writes=True)
+    looks = [None, 4711, 4711, None, None]  # free, then announced under the lock, once more without it, then over
+
+    def look(*_):
+        return looks.pop(0) if looks else None
+
+    if run == "new":
+        monkeypatch.setattr(native_mod, "switch_pending", look)
+        with native_mod.writing(r, cmd) as pending:
+            assert pending is None
+    else:
+        with native_mod.writing(r, cmd):
+            with native_mod.writers_paused():
+                monkeypatch.setattr(native_mod, "switch_pending", look)
+            assert not looks
+    assert not looks and r.providers.clock.slept == [1.0]
 
 
 def test_a_command_that_writes_only_with_its_option_is_a_read_during_a_promote(tmp_path, monkeypatch):

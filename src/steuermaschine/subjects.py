@@ -18,6 +18,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -235,7 +236,8 @@ def _now(state: dict[str, Any]) -> float:
 
 def migrate_runs(root: Path) -> list[str]:
     """Move every run state file of an earlier release (`state/runs.*/KEY.json`) into its subject journal, then remove the
-    file. Returns one line per moved run. Idempotent: a file that is gone is not moved twice."""
+    file. Returns one line per file. Idempotent: a file that is gone is not moved twice. A file older than the state in
+    the journal is only removed: a switch that gave up after `unmigrate_runs` left it, and the run went on since."""
     store = JournalStore(root)
     done = []
     for folder in sorted((Path(root) / "state").glob("runs.*")):
@@ -251,25 +253,49 @@ def migrate_runs(root: Path) -> list[str]:
             if isinstance(state, dict):
                 if runs is None:
                     runs = store._runs(pipeline)
-                kind, subject = store._save_run(pipeline, file.stem, state, runs.get(file.stem))
-                done.append(f"{folder.name}/{file.name} -> {DIR}/{kind}/{safe(subject)}.jsonl")
+                known = runs.get(file.stem)
+                if known is not None and _older(state, known[2]):
+                    done.append(f"{folder.name}/{file.name}: dropped, {DIR} holds a newer state")
+                else:
+                    kind, subject = store._save_run(pipeline, file.stem, state, known)
+                    done.append(f"{folder.name}/{file.name} -> {DIR}/{kind}/{safe(subject)}.jsonl")
             file.unlink()
         if not any(folder.iterdir()):
             folder.rmdir()
     return done
 
 
+def _older(copy: dict[str, Any], kept: dict[str, Any] | None) -> bool:
+    """Whether the run state COPY is an earlier one than KEPT. Within one second the journal's counts. Without both times
+    (states before they had one) the copy counts, as it always did."""
+    if kept is None or copy == kept:
+        return False
+    try:
+        copied, known = (datetime.strptime(str(state.get("updated") or ""), "%Y-%m-%dT%H:%M:%S%z") for state in (copy, kept))
+    except ValueError:
+        return False
+    return copied <= known
+
+
+def _newest(store: JournalStore, event: str) -> float:
+    """When the newest EVENT of any subject was written; 0.0 when there is none."""
+    return max((float(row.get("at") or 0.0) for kind in ("version", "branch") for _, rows in store.journals.all(kind)
+                for row in rows if row.get("event") == event), default=0.0)
+
+
 def migrate_singletons(root: Path) -> list[str]:
     """Move the focus list and the alarm acks of an earlier release (state/focus/list.json, state/alarms/acks.json) into
-    the journals."""
+    the journals. As with the runs, a file written before the newest entry of the journals is only removed."""
     store, done = JournalStore(root), []
-    for kind, key in (("focus", "list"), ("alarms", "acks")):
+    for kind, key, event in (("focus", "list", FOCUS), ("alarms", "acks", ACKS)):
         file = Path(root) / "state" / kind / f"{key}.json"
         try:
-            data = json.loads(file.read_text())
+            data, written = json.loads(file.read_text()), file.stat().st_mtime
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict):
+        if isinstance(data, dict) and data != store.load(kind, key) and written < _newest(store, event):
+            done.append(f"{kind}/{key}.json: dropped, {DIR} holds a newer one")
+        elif isinstance(data, dict):
             store.save(kind, key, data)
             done.append(f"{kind}/{key}.json -> {DIR}")
         file.unlink()

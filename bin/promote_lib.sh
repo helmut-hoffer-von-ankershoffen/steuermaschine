@@ -1,10 +1,16 @@
 # promote_lib.sh: the parts of bin/promote that decide when to switch, sourced by it (and by its tests).
 # Functions only; nothing runs when this file is sourced.
 
+# How long a switch may hold new write commands back once it has announced itself (mark_switch_pending): seconds, for the
+# announcement comes only after the wait. A write command that meets it waits it out (native.SWITCH_SECONDS, above this).
+SM_SWITCH_HOLD="${SM_SWITCH_HOLD:-20}"
+# How long the follower's switch and a rollback look for a quiet moment before that, with nobody held back.
+SM_SWITCH_WAIT="${SM_SWITCH_WAIT:-120}"
+
 # The admission and release steps that must not see the live `sm` change under them, as `ps` lines (at most 5).
 # The same steps as WRITE_STEPS of the plugin's guard_floor.py; tests/test_promote_script.py holds the two equal.
 busy_steps() {
-  ps -axo pid=,command= | grep -E '(steuermaschine|/sm|sm-dev)( --format[ =][a-z]+)? (head (prepare|apply|admit|validate)|release (admit|resume|cut|drive|run)|ship( |$))|hz-focused-admit (prepare|apply)|hz-release( |$)|hz_focused_admit' | grep -v grep | head -5
+  ps -axo pid=,command= | grep -E '(steuermaschine|/sm|sm-dev)( --format[ =][a-z]+)? (head (prepare|apply|admit|validate)|release (admit|resume|cut|drive|run))|hz-focused-admit (prepare|apply)|hz-release( |$)|hz_focused_admit' | grep -v grep | head -5
 }
 
 # wait_idle MAX_SECONDS POLL_SECONDS: 0 once no step runs; 1 when one still runs after MAX_SECONDS (its lines on stdout).
@@ -45,8 +51,30 @@ while True:
 }
 release_writers() { exec 9>&-; }
 
-# The switch-pending file: while it names a live promote, the Bash hook (guard_floor.switch_refusal) refuses new
-# admission and release steps, so the running ones can end and none starts under the switch.
+# wait_quiet PYTHON LOCKFILE MAX_SECONDS: 0 at the first moment in which no write command holds the writers' lock; 1 when
+# there was none in MAX_SECONDS. It only looks: the lock is taken for no time at all and nothing is announced, so every
+# other command runs on while a switch waits. A caller goes on after 1 too: with new writers held back for
+# SM_SWITCH_HOLD seconds the running ones end, unless one of them is really long; then the switch gives up.
+wait_quiet() {
+  [ -e "$2" ] || return 0
+  "$1" -c '
+import fcntl, sys, time
+deadline = time.monotonic() + float(sys.argv[2])
+with open(sys.argv[1], "a") as handle:
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sys.exit(0)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.exit(1)
+            time.sleep(0.1)
+' "$2" "$3"
+}
+
+# The switch-pending file: while it names a live promote, a write command waits (and the Bash hook,
+# guard_floor.switch_refusal, refuses new admission and release steps), so none starts under the switch. Write it only
+# after wait_idle and wait_quiet: from here on everybody else waits.
 pending_file() { echo "${HOME}/.cache/sm-promote-switch-pending"; }
 mark_switch_pending() { mkdir -p "$(dirname "$(pending_file)")" && echo "$$ $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$(pending_file)"; }
 clear_switch_pending() {  # only our own file: another promote's is not ours to remove
@@ -94,8 +122,13 @@ failed_tests() { grep -oE '(FAILED|ERROR) [^ ]+::[^ ]+' "$1" | head -20; }
 # user config. LIVE (the release that runs now) first moves back what only it knows (`--back --keep` the target's
 # list), then TARGET moves forward what it knows. A release without `self migrate-state` knows no moves. Each step
 # logs every rename (also to state-migrations.log in the project's state directory); any refusal returns 1.
-# Run it only while the switch-pending file is written and no write step runs (wait_idle).
-knows_moves() { [ -x "$1" ] && STEUERMASCHINE_USER_CONFIG="$2" "$1" self migrate-state --help >/dev/null 2>&1; }
+# Run it only while the switch-pending file is written and no write step runs (wait_idle). It waits SM_SWITCH_HOLD
+# seconds for the write commands that still run, then it refuses and nothing moved.
+knows_moves() {  # also sets hold: the options that bound this release's wait (none for one that has no such option)
+  local help; hold=()
+  [ -x "$1" ] && help="$(STEUERMASCHINE_USER_CONFIG="$2" "$1" self migrate-state --help 2>/dev/null)" || return 1
+  case "$help" in *--wait*) hold=(--wait "$SM_SWITCH_HOLD") ;; esac
+}
 migrate_state_to() {
   local target="$1" target_config="$2" live="${3:-}" live_config="${4:-}" keep
   keep="$(mktemp)" || return 1
@@ -103,10 +136,10 @@ migrate_state_to() {
     STEUERMASCHINE_USER_CONFIG="$target_config" "$target" --format json self migrate-state --list > "$keep" || { rm -f "$keep"; return 1; }
   else echo '{"moves": []}' > "$keep"; fi
   if [ -n "$live" ] && [ "$live" != "$target" ] && knows_moves "$live" "$live_config"; then
-    STEUERMASCHINE_USER_CONFIG="$live_config" "$live" self migrate-state --back --keep "$keep" || { rm -f "$keep"; return 1; }
+    STEUERMASCHINE_USER_CONFIG="$live_config" "$live" self migrate-state --back --keep "$keep" ${hold[@]+"${hold[@]}"} || { rm -f "$keep"; return 1; }
   fi
   rm -f "$keep"
-  if knows_moves "$target" "$target_config"; then STEUERMASCHINE_USER_CONFIG="$target_config" "$target" self migrate-state || return 1; fi
+  if knows_moves "$target" "$target_config"; then STEUERMASCHINE_USER_CONFIG="$target_config" "$target" self migrate-state ${hold[@]+"${hold[@]}"} || return 1; fi
   return 0
 }
 

@@ -157,6 +157,40 @@ def test_migration_reads_run_locations_once_per_pipeline_in_both_directions(tmp_
     assert len(store.journals.events("branch", "fix/old")) == 2
 
 
+def test_a_copy_that_a_switch_left_behind_never_replaces_a_newer_run(tmp_path):
+    store, files, kind = subjects.JournalStore(tmp_path), FileStore(tmp_path), "runs.head.admit"
+    for key in ("later", "same", "other", "none"):
+        store.save(kind, key, {"label": f"fix/{key}", "status": "running", "updated": "2026-12-22T22:03:00+0100"})
+    subjects.unmigrate_runs(tmp_path)  # and then the switch gave up: the copies stay
+    store.save(kind, "later", {"label": "fix/later", "status": "finished", "updated": "2026-12-22T21:03:01+0000"})
+    store.save(kind, "same", {"label": "fix/same", "status": "finished", "updated": "2026-12-22T22:03:00+0100"})  # within one second
+    files.save(kind, "other", {"label": "fix/other", "status": "refused", "updated": "2026-12-22T22:04:00+0100"})  # an older release went on with it
+    files.save(kind, "none", {"label": "fix/none", "status": "refused"})  # from before a state had its time
+    lines = subjects.migrate_runs(tmp_path)
+    assert {key: store.load(kind, key)["status"] for key in store.keys(kind)} == {"later": "finished", "same": "finished", "other": "refused", "none": "refused"}
+    assert "runs.head.admit/later.json: dropped, journals holds a newer state" in lines and len(lines) == 4
+    assert not (tmp_path / "state" / kind).exists()
+
+
+def test_an_old_copy_of_the_focus_list_or_the_acks_never_replaces_a_newer_one(tmp_path):
+    import os
+
+    store, files = subjects.JournalStore(tmp_path), FileStore(tmp_path)
+    paths = [tmp_path / "state" / name for name in ("focus/list.json", "alarms/acks.json")]
+    store.save("focus", "list", {"0.9.55": {"note": "old"}})
+    store.save("alarms", "acks", {"old": 1.0})
+    subjects.unmigrate_runs(tmp_path)
+    store.save("focus", "list", {"0.9.56": {"note": "new"}})
+    store.save("alarms", "acks", {})
+    for path in paths:
+        os.utime(path, (1.0, 1.0))
+    assert subjects.migrate_singletons(tmp_path) == ["focus/list.json: dropped, journals holds a newer one", "alarms/acks.json: dropped, journals holds a newer one"]
+    assert store.load("focus", "list") == {"0.9.56": {"note": "new"}} and store.load("alarms", "acks") == {} and not any(path.exists() for path in paths)
+    files.save("focus", "list", {"0.9.57": {"note": "an older release"}})  # written after the journal's newest entry: it counts
+    os.utime(paths[0], (4e9, 4e9))
+    assert subjects.migrate_singletons(tmp_path) == ["focus/list.json -> journals"] and store.load("focus", "list") == {"0.9.57": {"note": "an older release"}}
+
+
 def test_migration_of_an_empty_or_broken_folder_needs_no_journals(tmp_path, monkeypatch):
     folder = tmp_path / "state" / "runs.head.admit"
     folder.mkdir(parents=True)

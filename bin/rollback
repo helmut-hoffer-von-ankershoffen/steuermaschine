@@ -27,11 +27,14 @@ cur_rel="$(cd "$stable/current" && pwd -P)"; prev_rel="$(cd "$stable/$target" 2>
 started="$(STEUERMASCHINE_PINNED="$prev_rel" STEUERMASCHINE_USER_CONFIG="$prev_rel/user-config.toml" "$prev_rel/venv/bin/steuermaschine" --format json self config 2>/dev/null)"
 case "$started" in *'"plugin_loaded": true'*) ;; *) echo "rollback: $target does not start (self config does not report its plugin loaded); nothing switched" >&2; exit 1 ;; esac
 # The state files move to the names the target release uses, while no write step runs (as promote does).
-mark_switch_pending || echo "rollback: (the switch-pending file could not be written)" >&2
+# It announces itself only after the wait: until then every other command works on.
 trap clear_switch_pending EXIT
 if [ "$force" = 0 ]; then
   wait_idle 1800 15 >/dev/null || { echo "rollback: an admission or release step still runs after 30 min; nothing switched (or: bin/rollback --force-during-run)" >&2; exit 1; }
+  home_of="$(printf '%s' "$started" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("home") or "")' 2>/dev/null)"
+  [ -z "$home_of" ] || wait_quiet python3 "$home_of/writers.lock" "$SM_SWITCH_WAIT" || echo "rollback: write commands followed each other for ${SM_SWITCH_WAIT}s; new ones wait now for up to ${SM_SWITCH_HOLD}s" >&2
 fi
+mark_switch_pending || echo "rollback: (the switch-pending file could not be written)" >&2
 migrate_state_to "$prev_rel/venv/bin/steuermaschine" "$prev_rel/user-config.toml" "$cur_rel/venv/bin/steuermaschine" "$cur_rel/user-config.toml" 2>&1 | sed 's/^/rollback:   /' >&2
 [ "${PIPESTATUS[0]}" = 0 ] || { echo "rollback: the state could not be moved back; nothing switched" >&2; exit 1; }
 python3 - "$stable" "$target" <<'PY'
