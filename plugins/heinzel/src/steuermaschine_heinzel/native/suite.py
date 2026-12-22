@@ -177,17 +177,20 @@ def yield_to_release(rt: Any, wait: float) -> None:
 
 
 def leave_to_ci(rt: Any, wt: Path, reason: str) -> str:
-    """Record that this commit's suite is left to its pull request's CI. It is no receipt: the push hook runs everything."""
+    """Record that this commit's suite is left to its pull request's CI. It is no receipt: the push hook runs everything.
+    Tests that failed in this tree's suite here are named, in the record and in the line."""
     head, tree, dirty = state_of(rt.providers.commands, wt)
     if dirty:
         raise Refuse(f"{wt} has uncommitted paths: the record is for a commit", f"git -C {wt} status")
-    rt.providers.store.save(suite.LEFT, head, {"tree": tree, "reason": reason, "at": rt.providers.clock.now()})
-    return f"the full suite is left to CI: {reason}"
+    red = rt.providers.store.load(suite.FAILED, suite.key(tree, [str(word) for word in setting(rt, "suite_command")])) or {}
+    row = {"tree": tree, "reason": reason, "at": rt.providers.clock.now(), "failed": [str(failure["test"]) for failure in red.get("failures") or []]}
+    rt.providers.store.save(suite.LEFT, head, row)
+    return f"the full suite is left to CI: {suite.why_left(row)}"
 
 
 def left_to_ci(store: Any, head: str) -> str:
     """The reason the suite of commit HEAD was left to CI, '' when it was not."""
-    return str((store.load(suite.LEFT, head) or {}).get("reason") or "")
+    return suite.why_left(store.load(suite.LEFT, head))
 
 
 def _read(report: Path) -> suite.Outcome | None:

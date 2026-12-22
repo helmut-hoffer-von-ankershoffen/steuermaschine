@@ -26,13 +26,13 @@ A measure: `key`, `name`, `unit`, `better` (`lower` or `higher`), `target` (null
 `slowest_tenth` (null under ten values), `n`, `met` (null without a target or a value), `trend` (`better`, `worse`, `flat`,
 `unknown`: the last 7 days against the 7 before, 5 % band, two values needed on each side), `days[]` (`date`, `value`, `n`,
 oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `note`, for hz also `figures` and `worse`; at most 40), `note`, `gap`,
-`next_step`. **A gap is a gap:** a day or value without data is null, never 0, and `gap` says why.
+`next_step`. **A gap is a gap:** a day or value without data, or that could not be read, is null, never 0 and never met, and `gap` says why.
 
 | Result (`key`) | Definition | Target |
 | --- | --- | --- |
-| `lead_time_dev` | minutes from a merge to the publication of the first build that contains it (its base on main is not older), by day of publication | <= 15 |
+| `lead_time_dev` | minutes from a merge to the publication of the first build that contains it (its base on main is not older; a Dev build is tagged on the change itself), by day of publication | <= 15 |
 | `builds_per_hour` | builds published in working time per working hour of the day | >= 4 |
-| `lead_time_stable` | hours from a merge to the first release that contains it; also not met while a merged change waits longer than 48 h | <= 48 |
+| `lead_time_stable` | hours from a merge to the first release that contains it, for a promoted candidate until its promotion (`promotion.json` on the release); a withdrawn release counts as none; also not met while a merged change waits longer than 48 h | <= 48 |
 | `candidates_released` | of the decided candidates, the percent that became a release (undecided: newer than the last release) | none; under half says the builds are too weak |
 | `bugs_on_stable` | P0 and P1 bugs of the product (repo core, apple, desktop or plugin; not ci, queue or flaky) that a person met on a release, last 7 days | 0 |
 | `stable_fix_hours` | hours from such a report to the release published after its fix; not met while one has no release with the fix | <= 4 |
@@ -43,7 +43,7 @@ oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `note`, for hz al
 | --- | --- | --- |
 | `first_try` | percent of PR checks green at the first try, newest day; causes and cases as in docs/status-metrics.md | >= 90 |
 | `tested_twice` | wall minutes of CI runs on a tree that an earlier run of the same kind (full, macOS lane, daily) had passed | 0 |
-| `runner_wait` | median minutes a self-hosted job waited in 24 h, from the last `sm status --metrics`; `cases[]`: how busy each host is | <= 1 |
+| `runner_wait` | median minutes a self-hosted job waited in 24 h, from the last `sm status --metrics`, on the day it was read (no value when that is over a day ago); `cases[]`: how busy each host is | <= 1 |
 | `flaky_tests` | tests that failed in the full local suite and passed alone, last 14 days; null before this host's first suite | 0 |
 | `faults_before_build` | percent of faults stopped before a build: PR checks red by the change's own mistake and refused local suites, against product bugs found on a version or on main. A day whose causes are not read yet has no value. Faults a reviewer found are not recorded yet | none |
 

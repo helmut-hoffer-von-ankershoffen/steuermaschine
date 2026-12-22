@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -52,6 +52,12 @@ def began(store: Any) -> float | None:
     """When this machine ran its first full suite, None before it: no flaky test can have been seen earlier."""
     at = (store.load(BEGAN, "at") or {}).get("at")
     return float(at) if isinstance(at, int | float) else None
+
+
+def why_left(row: Mapping[str, Any] | None) -> str:
+    """Why the suite of a commit was left to CI ('' when it was not), with the tests that had failed here before."""
+    failed = list((row or {}).get("failed") or [])
+    return str((row or {}).get("reason") or "") + (f"; the suite had FAILED here: {', '.join(failed[:3])}{f' and {len(failed) - 3} more' if len(failed) > 3 else ''}" if failed else "")
 
 
 def key(tree: str, command: Sequence[str]) -> str:

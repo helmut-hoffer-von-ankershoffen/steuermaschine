@@ -20,6 +20,7 @@ from .sources import BERLIN, DAY, bounds, day_of, epoch
 NUMBERED = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:rc|-?\.?dev\.?)[0-9]+")
 PLAIN = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
 RELEASE_PR = re.compile(r"^chore\(release\)")
+RECORD = "promotion.json"  # Core's promotion puts it on the release: its upload is the time of the promotion
 WORK_OPEN, WORK_CLOSE = 7, 23  # Europe/Berlin
 TOLERANCE = 5.0  # seconds between GitHub's mergedAt and the merge commit's own time
 FLAT = 0.05
@@ -36,6 +37,8 @@ class Version:
     kind: str  # build | candidate | release
     from_main: bool  # cut from main itself: it counts as a build
     base_at: float | None  # when the newest change it contains was merged
+    released: float | None  # when it became the release: the promotion of a candidate, else its publication; None: neither known nor released
+    withdrawn: bool  # set back to a draft: it was published and still counts as made, but nobody gets it any more
     created: float | None
     published: float
     assets_at: float | None
@@ -47,7 +50,9 @@ class Version:
 
 
 def versions(rows: Sequence[Mapping[str, Any]], candidates: set[str]) -> list[Version]:
-    """The published versions, newest first. CANDIDATES: the plain tags seen as a pre-release at any time."""
+    """The published versions, newest first. CANDIDATES: the plain tags seen as a pre-release at any time.
+
+    A stamp (`chore(release)`) contains its parent's changes; a Dev build is tagged on the merge itself and contains that one."""
     found = []
     for row in rows:
         tag, published = str(row.get("tagName") or ""), epoch(row.get("publishedAt"))
@@ -55,12 +60,30 @@ def versions(rows: Sequence[Mapping[str, Any]], candidates: set[str]) -> list[Ve
         if published is None or not (numbered or PLAIN.fullmatch(tag)):
             continue
         parents = ((row.get("tagCommit") or {}).get("parents") or {}).get("nodes") or []
-        base = epoch(parents[0].get("committedDate")) if len(parents) == 1 else None
-        assets = [t for a in ((row.get("releaseAssets") or {}).get("nodes") or []) if (t := epoch(a.get("createdAt"))) is not None and t <= published]  # acceptance adds files later
+        commit = row.get("tagCommit") or {}
+        headline = str(commit.get("messageHeadline") or "")
+        stamped = parents[0].get("committedDate") if len(parents) == 1 else None
+        base = epoch(stamped if RELEASE_PR.match(headline) else commit.get("committedDate")) if headline else None
+        files = (row.get("releaseAssets") or {}).get("nodes") or []
+        promoted = next((epoch(a.get("createdAt")) for a in files if a.get("name") == RECORD), None)
+        candidate = promoted is not None or tag in candidates
+        assets = [t for a in files if (t := epoch(a.get("createdAt"))) is not None and t <= published]  # acceptance adds files later
         kind = "build" if numbered else "candidate" if row.get("isPrerelease") else "release"
-        found.append(Version(tag, kind, numbered or (kind == "release" and tag not in candidates), base, epoch(row.get("createdAt")), published,
+        released = None if kind != "release" else promoted if candidate else published
+        found.append(Version(tag, kind, numbered or (kind == "release" and not candidate), base, released, bool(row.get("isDraft")), epoch(row.get("createdAt")), published,
                              max(assets, default=None), str(row.get("url") or "")))
     return sorted(found, key=lambda v: v.published, reverse=True)
+
+
+def releases(found: Sequence[Version]) -> list[Version]:
+    """The releases people get, newest first by the time they became one; a withdrawn one is none."""
+    return sorted((v for v in found if v.kind == "release" and not v.withdrawn), key=lambda v: v.released or v.published, reverse=True)
+
+
+def unread(m: Measure, why: str) -> Measure:
+    """The measure without any value: what could not be read is a gap, never zero and never met."""
+    return m.model_copy(update={"value": None, "slowest_tenth": None, "n": 0, "met": None, "trend": "unknown", "window": "", "note": "", "cases": [], "gap": why,
+                                "days": [DayValue(date=d.date) for d in m.days]})
 
 
 def median(values: Sequence[float]) -> float | None:
@@ -134,25 +157,30 @@ def merges(rows: Sequence[Mapping[str, Any]], aggregate: str) -> list[Merge]:
 
 def first_with(change: Merge, found: Sequence[Version]) -> Version | None:
     """The version that made CHANGE installable first."""
-    return min((v for v in found if v.base_at is not None and v.base_at >= change.merged - TOLERANCE), key=lambda v: v.published, default=None)
+    return min((v for v in found if v.base_at is not None and v.base_at >= change.merged - TOLERANCE), key=lambda v: v.released or v.published, default=None)
 
 
-def lead_time(changes: Sequence[Merge], found: Sequence[Version], days: Sequence[str], now: float, *, stable: bool, unread: Sequence[str]) -> Measure:
-    pool = [v for v in found if (v.kind == "release" if stable else v.from_main)]
+def lead_time(changes: Sequence[Merge], found: Sequence[Version], days: Sequence[str], now: float, *, stable: bool, missing: Sequence[str]) -> Measure:
+    """MISSING: the days whose merged changes could not be read."""
+    pool = releases(found) if stable else [v for v in found if v.from_main]
     scale, waiting = (3600.0 if stable else 60.0), []
-    samples, cases = [], []
+    samples, cases, undated = [], [], set()
     for change in changes:
         version = first_with(change, pool)
         if version is None:
             waiting.append(change)
             continue
-        took = (version.published - change.merged) / scale
-        samples.append((version.published, took))
-        cases.append(Case(id=f"#{change.number}", title=change.title, url=change.url, at=_utc(version.published), value=round(took, 1), note=f"in {version.version}"))
+        out = version.released if stable else version.published
+        if out is None:
+            undated.add(version.version)
+            continue
+        took = (out - change.merged) / scale
+        samples.append((out, took))
+        cases.append(Case(id=f"#{change.number}", title=change.title, url=change.url, at=_utc(out), value=round(took, 1), note=f"in {version.version}"))
     values, window = windowed(samples, now)
     m = Measure(key="lead_time_stable" if stable else "lead_time_dev", name="Lead time to Stable" if stable else "Lead time to Dev", unit="h" if stable else "min",
-                target=48.0 if stable else 15.0, value=median(values), slowest_tenth=tenth(values), n=len(values), window=window, cases=cases, days=per_day(samples, days, unread=unread),
-                gap="" if values else ("no release in the last 14 days" if stable else "no build in the last 14 days"),
+                target=48.0 if stable else 15.0, value=median(values), slowest_tenth=tenth(values), n=len(values), window=window, cases=cases, days=per_day(samples, days, unread=missing),
+                gap="" if values else f"when {', '.join(sorted(undated))} was promoted is not known" if undated else "no release in the last 14 days" if stable else "no build in the last 14 days",
                 next_step="promote a release candidate: every day without a release adds a day" if stable else "shorten the longest part in the bar below")
     if waiting:
         oldest = min(waiting, key=lambda c: c.merged)
@@ -160,6 +188,8 @@ def lead_time(changes: Sequence[Merge], found: Sequence[Version], days: Sequence
         m.note = f"{len(waiting)} merged change(s) wait, the oldest for {hours / 24:.1f} days" if stable else f"{len(waiting)} merged change(s) wait, the oldest for {hours * 60:.0f} min"
         if stable and hours > 48:
             m.met = False  # what waits longer than the target is late already
+    if lost := [d for d in missing if stable or d in days[-2:]]:
+        return unread(m, f"the changes merged on {', '.join(lost)} could not be read").model_copy(update={"days": m.days})
     return finish(m)
 
 
@@ -190,12 +220,12 @@ def builds_per_hour(found: Sequence[Version], days: Sequence[str], now: float) -
 
 def candidates_released(found: Sequence[Version], candidates: set[str], days: Sequence[str]) -> Measure:
     known = [v for v in found if v.tag in candidates]
-    decided = [v for v in known if v.kind == "release"]
+    decided = [v for v in known if v.kind == "release" and not v.withdrawn]
     newer = max((v.published for v in decided), default=0.0)
-    judged = [v for v in known if v.kind == "release" or v.published < newer]  # an older one that a later release passed by will not become one
+    judged = [v for v in known if v.kind == "release" or v.withdrawn or v.published < newer]  # an older one that a later release passed by will not become one
     value = round(100 * len(decided) / len(judged), 0) if judged else None
     return finish(Measure(key="candidates_released", name="Candidates that became a release", unit="%", better="higher", window="14 days", value=value, n=len(judged),
-                          days=[DayValue(date=d) for d in days], cases=[Case(id=v.version, url=v.url, at=_utc(v.published), note=v.kind) for v in known],
+                          days=[DayValue(date=d) for d in days], cases=[Case(id=v.version, url=v.url, at=_utc(v.published), note=f"{v.kind}, withdrawn" if v.withdrawn else v.kind) for v in known],
                           gap="" if judged else "no release candidate under a plain number yet", next_step="under half: the builds are too weak"))
 
 
@@ -230,7 +260,7 @@ def bugs_on_stable(rows: Sequence[Mapping[str, Any]] | None, found: Sequence[Ver
     names = {"bugs_on_stable": "Bugs that reached Stable", "stable_fix_hours": "Hours until fixed on Stable"}
     if rows is None:
         return [Measure(key=k, name=n, gap="the issue tracker could not be read", days=[DayValue(date=d) for d in days], target=t) for (k, n), t in zip(names.items(), (0.0, 4.0), strict=True)]
-    released = sorted((v for v in found if v.kind == "release"), key=lambda v: v.published)
+    released = releases(found)[::-1]
     start = bounds(days[0])[0]
     hit, fixed, cases, open_ = [], [], [], 0
     for row in rows:
@@ -240,10 +270,11 @@ def bugs_on_stable(rows: Sequence[Mapping[str, Any]] | None, found: Sequence[Ver
         hit.append((at, 1.0))
         closed = epoch(row.get("closed_at")) if row.get("status") == "closed" else None
         repair = next((v for v in released if closed is not None and v.published >= closed), None)
-        if repair is not None:
-            fixed.append((repair.published, (repair.published - at) / 3600))
+        hours = (repair.released - at) / 3600 if repair is not None and repair.released is not None else None  # built after the fix; people have it from its promotion on
+        if repair is not None and repair.released is not None and hours is not None:
+            fixed.append((repair.released, hours))
         open_ += repair is None
-        cases.append(_issue(row, at, round((repair.published - at) / 3600, 1) if repair else None, f"found on {_found_in(row, metadata)}, "
+        cases.append(_issue(row, at, None if hours is None else round(hours, 1), f"found on {_found_in(row, metadata)}, "
                             + (f"fixed in {repair.version}" if repair else "no release has the fix yet")))
     counts = per_day(hit, days, reduce=lambda v: float(len(v)))
     counts = [d if d.value is not None else DayValue(date=d.date, value=0.0) for d in counts]  # the tracker was read: a day without one is a zero
@@ -293,7 +324,7 @@ def hz_performance(samples: Sequence[Mapping[str, Any]], found: Sequence[Version
                 if isinstance(value, int | float) and not (name in TIMES and row.get("high_load")):
                     own.setdefault(name, []).append(float(value))
     figures = {k: {name: round(statistics.median(v), 1) for name, v in f.items()} for k, f in grouped.items()}
-    release = next((v.version for v in found if v.kind == "release"), "")
+    release = next((v.version for v in releases(found)), "")
     cases, counted = [], {}
     for (version, host), values in figures.items():
         base = figures.get((release, host), {})
@@ -338,13 +369,18 @@ def time_parts(found: Sequence[Version], changes: Sequence[Merge], receipts: Map
     return [TimePart(name=name, minutes=median(values), n=len(values)) for name, values in parts.items()]
 
 
-def tested_twice(rows: Sequence[Mapping[str, Any]], trees: Mapping[str, str], days: Sequence[str], now: float, unread: Sequence[str]) -> Measure:
-    """Minutes of CI runs on a tree that an earlier run of the same kind had already passed."""
+def tested_twice(rows: Sequence[Mapping[str, Any]], trees: Mapping[str, str], days: Sequence[str], now: float, missing: Sequence[str]) -> Measure:
+    """Minutes of CI runs on a tree that an earlier run of the same kind had already passed. MISSING: the days whose runs
+    could not be read; a run whose tree is not known makes its day unread too."""
     passed: set[tuple[str, str]] = set()
+    blind = set(missing)
     samples, cases = [], []
     for row in sorted(rows, key=lambda r: str(r.get("startedAt") or r.get("createdAt") or "")):
         tree, start, end = trees.get(str(row.get("headSha") or ""), ""), epoch(row.get("startedAt") or row.get("createdAt")), epoch(row.get("updatedAt"))
-        if not tree or start is None or end is None or row.get("status") != "completed" or row.get("conclusion") not in ("success", "failure"):
+        if start is None or end is None or row.get("status") != "completed" or row.get("conclusion") not in ("success", "failure"):
+            continue
+        if not tree:
+            blind.add(day_of(start))
             continue
         kind = "macOS" if str(row.get("displayTitle") or "").startswith("CI macOS main") else "daily" if row.get("event") == "schedule" else "full"
         if (tree, kind) in passed:
@@ -353,11 +389,14 @@ def tested_twice(rows: Sequence[Mapping[str, Any]], trees: Mapping[str, str], da
             cases.append(Case(id=str(row.get("databaseId")), title=str(row.get("displayTitle") or ""), at=_utc(start), value=round(took, 1), note=f"{row.get('event')} on {row.get('headBranch')}"))
         elif row.get("conclusion") == "success":
             passed.add((tree, kind))
-    counts = per_day(samples, days, reduce=lambda v: round(sum(v), 1), unread=unread)
-    counts = [d if d.value is not None or d.date in unread else DayValue(date=d.date, value=0.0) for d in counts]
+    counts = per_day(samples, days, reduce=lambda v: round(sum(v), 1), unread=sorted(blind))
+    counts = [d if d.value is not None or d.date in blind else DayValue(date=d.date, value=0.0) for d in counts]
     last = [v for at, v in samples if now - DAY <= at <= now]
-    return finish(Measure(key="tested_twice", name="Minutes testing the same tree twice", unit="min", target=0.0, window="24 h", value=round(sum(last), 1), n=len(last), days=counts, cases=cases,
+    m = finish(Measure(key="tested_twice", name="Minutes testing the same tree twice", unit="min", target=0.0, window="24 h", value=round(sum(last), 1), n=len(last), days=counts, cases=cases,
                           note="wall time of CI runs; main after an up-to-date pull request, and full reruns", next_step="let main accept the pull request's proof of the same tree"))
+    if blind & {day_of(now - DAY), day_of(now)}:
+        return unread(m, "not every CI run of the last 24 h, or its files, could be read").model_copy(update={"days": m.days, "cases": m.cases})
+    return m
 
 
 def first_try(tries: Sequence[Any] | None, days: Sequence[str]) -> Measure:
@@ -392,15 +431,16 @@ def flaky_tests(top: Sequence[Any], seen: Sequence[tuple[float, str]], tries: Se
                           next_step="fix the first one; its issue has the load and the message"))
 
 
-def faults_before(rows: Sequence[Mapping[str, Any]] | None, tries: Sequence[Any] | None, refused: Sequence[tuple[float, str]], days: Sequence[str], metadata: Callable[[Any], Any]) -> Measure:
+def faults_before(rows: Sequence[Mapping[str, Any]] | None, tries: Sequence[Any] | None, refused: Sequence[tuple[float, str]], days: Sequence[str], metadata: Callable[[Any], Any],
+                  missing: Sequence[str] = ()) -> Measure:
     """The share of faults stopped before a build: red PR checks by a mistake of the change and refused local suites, against product bugs found on a version or on main."""
     m = Measure(key="faults_before_build", name="Faults found before a build", unit="%", better="higher", window="14 days", days=[DayValue(date=d) for d in days],
                 next_step="add the check that would have found the last one")
     if rows is None or tries is None:
         return m.model_copy(update={"gap": "the issue tracker or the CI runs could not be read"})
     before = {d.day: d.causes.get("own", 0) for d in tries}
-    unread = {d.day for d in tries if d.causes.get("unread")}  # causes not known yet: no share, not a low one
-    judged = [d for d in days if d not in unread]
+    blind = {d.day for d in tries if d.causes.get("unread")} | set(missing)  # causes not known yet: no share, not a low one
+    judged = [d for d in days if d not in blind]
     for at, _ in refused:
         before[day_of(at)] = before.get(day_of(at), 0) + 1
     after: dict[str, int] = {}
@@ -419,27 +459,42 @@ def faults_before(rows: Sequence[Mapping[str, Any]] | None, tries: Sequence[Any]
     return finish(m)
 
 
-def runner_wait(saved: Mapping[str, Any] | None, days: Sequence[str]) -> Measure:
-    """Waiting for a Mac runner and how busy each host is, from the last `sm status --metrics`."""
+def runner_wait(saved: Mapping[str, Any] | None, days: Sequence[str], read_at: float | None, now: float) -> Measure:
+    """Waiting for a Mac runner and how busy each host is, from the last `sm status --metrics`, read at READ_AT: the value
+    belongs to that day, and older than a day it says nothing about now."""
     m = Measure(key="runner_wait", name="Waiting for a Mac runner", unit="min", target=2.0, window="24 h", days=[DayValue(date=d) for d in days],
                 next_step="offer more VMs, or move jobs that need no Mac")
     wait = (saved or {}).get("runner_wait") or {}
     day = wait.get("day") or {}
-    if day.get("median") is None:
+    if saved is not None and (read_at is None or not -60 <= now - read_at <= DAY):
+        when = "at an unknown time" if read_at is None else f"on {datetime.fromtimestamp(read_at, BERLIN):%d %b %H:%M}"
+        return m.model_copy(update={"gap": f"last read {when}: run sm status --metrics"})
+    if day.get("median") is None or read_at is None:
         return m.model_copy(update={"gap": "no self-hosted job in 24 h, or the runners were not read"})
     m.target = float(wait.get("target") or 2.0)
     m.value, m.slowest_tenth, m.n = round(float(day["median"]), 1), None if day.get("p90") is None else round(float(day["p90"]), 1), int(day.get("n") or 0)
     use = next((g.get("window_24h") or [] for g in (saved or {}).get("goals") or [] if g.get("key") == "g3"), [])
     m.cases = [Case(id=str(u.get("host")), value=u.get("utilization"), note="percent of the offered VM time in a job, 24 h") for u in use if u.get("utilization") is not None]
-    m.days[-1] = DayValue(date=days[-1], value=m.value, n=m.n)  # earlier days come from the kept answers
-    m.note = "busy: " + ", ".join(f"{c.id} {c.value:.0f} %" for c in m.cases) if m.cases else ""
+    m.days = [DayValue(date=d, value=m.value, n=m.n) if d == day_of(read_at) else DayValue(date=d) for d in days]  # the others come from the kept answers
+    old = f"read at {datetime.fromtimestamp(read_at, BERLIN):%H:%M}" if now - read_at > 3600 else ""
+    m.note = "; ".join(part for part in ("busy: " + ", ".join(f"{c.id} {c.value:.0f} %" for c in m.cases) if m.cases else "", old) if part)
     return finish(m)
 
 
-def channels(found: Sequence[Version], now: float) -> list[Channel]:
+def channels(found: Sequence[Version] | None, now: float) -> list[Channel]:
+    """What each channel offers now; a withdrawn version is on none. FOUND None: GitHub did not list the releases."""
+    if found is None:
+        return [Channel(name=name, note="could not be read") for name in ("Dev", "Beta", "Stable")]
+    pools = {"build": [v for v in found if v.from_main and not v.withdrawn], "candidate": [v for v in found if v.kind == "candidate" and not v.withdrawn], "release": releases(found)}
+
     def of(name: str, kind: str, note: str) -> Channel:
-        v = next((v for v in found if (v.from_main if kind == "build" else v.kind == kind)), None)
-        return Channel(name=name, note=note) if v is None else Channel(name=name, version=v.version, published_at=_utc(v.published), age_hours=round((now - v.published) / 3600, 1), url=v.url)
+        v = next(iter(pools[kind]), None)
+        if v is None:
+            return Channel(name=name, note=note)
+        since = v.released if kind == "release" else v.published
+        if since is None:
+            return Channel(name=name, version=v.version, url=v.url, note="when it was promoted is not known")
+        return Channel(name=name, version=v.version, published_at=_utc(since), age_hours=round((now - since) / 3600, 1), url=v.url)
 
     return [of("Dev", "build", "no build yet"), of("Beta", "candidate", "no release candidate under a plain number yet"), of("Stable", "release", "no release yet")]
 

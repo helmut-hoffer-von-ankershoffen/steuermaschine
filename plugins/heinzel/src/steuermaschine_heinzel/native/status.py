@@ -263,7 +263,7 @@ def first_try_days(w: probes.World, now: float) -> list[first_try.FirstTryDay] |
     red = {str(run.get("headSha")) for run in runs if first_try.first_try(run) is False}
     return first_try.collect(runs, reads.attempt, reads.known, aggregate=core_facts.aggregate(), outside=outside, here=here, flaky=flaky,
                              proven={sha for sha in red if providers.store.load(suite.HEADS, sha)},
-                             left={sha: str(row.get("reason") or "") for run in runs if (row := providers.store.load(suite.LEFT, sha := str(run.get("headSha"))))})
+                             left={sha: suite.why_left(row) for run in runs if (row := providers.store.load(suite.LEFT, sha := str(run.get("headSha"))))})
 
 
 def collect_metrics(w: probes.World) -> metrics.Metrics:

@@ -356,6 +356,16 @@ def test_a_suite_left_to_ci_is_recorded_for_the_commit_and_is_no_receipt(world):
         suite.leave_to_ci(w.rt, w.core, "hotfix for the broken updater")
 
 
+def test_a_suite_that_failed_here_is_named_when_it_is_left_to_ci(world):
+    """Review of 00a7a3e3: `--suite ci` let a head through whose suite had just failed, without a word."""
+    w = world(A, alone=(A,))
+    assert w.go().exit_code == 1
+    with native_runtime(w.rt):
+        said = suite.leave_to_ci(w.rt, w.core, "hotfix for the broken updater")
+    assert said == f"the full suite is left to CI: hotfix for the broken updater; the suite had FAILED here: {A}"
+    assert suite.left_to_ci(w.rt.providers.store, HEAD).endswith(A) and w.receipt() is None
+
+
 def test_the_desktop_test_is_left_out_by_name_and_listed_as_left_to_ci(world):
     w = world()
     (w.core / "tests/unit/heads").mkdir(parents=True)

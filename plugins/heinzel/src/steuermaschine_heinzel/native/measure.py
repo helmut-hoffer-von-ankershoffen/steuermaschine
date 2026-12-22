@@ -110,7 +110,8 @@ def collect(w: Any, tracker_rows: Callable[[], tuple[list[dict[str, Any]], str]]
     rows: list[dict[str, Any]] | None = None if why_issues or not issues else issues
     remembered = reader.remembered("candidates")
     seen = {str(t) for t in remembered} if isinstance(remembered, list) else set()
-    candidates = seen | {str(r.get("tagName")) for r in released or [] if r.get("isPrerelease") and compute.PLAIN.fullmatch(str(r.get("tagName")))}
+    candidates = seen | {str(r.get("tagName")) for r in released or [] if compute.PLAIN.fullmatch(str(r.get("tagName")))
+                         and (r.get("isPrerelease") or any(a.get("name") == compute.RECORD for a in (r.get("releaseAssets") or {}).get("nodes") or []))}
     if candidates != seen:
         reader.remember("candidates", sorted(candidates))
     versions = compute.versions(released or [], candidates)
@@ -124,20 +125,24 @@ def collect(w: Any, tracker_rows: Callable[[], tuple[list[dict[str, Any]], str]]
     trees = reader.trees(str(r.get("headSha") or "") for r in all_runs)
     samples = history.read(folder / history.FILE, start)
     results = [
-        compute.lead_time(changes, versions, days, now, stable=False, unread=unread_merges),
+        compute.lead_time(changes, versions, days, now, stable=False, missing=unread_merges),
         compute.builds_per_hour(versions, days, now),
-        compute.lead_time(changes, versions, days, now, stable=True, unread=unread_merges),
+        compute.lead_time(changes, versions, days, now, stable=True, missing=unread_merges),
         compute.candidates_released(versions, candidates, days),
         *compute.bugs_on_stable(rows, versions, days, now, schema.metadata),
         compute.open_bugs(rows, days, now),
         compute.hz_performance(samples, versions, days),
-    ] if released is not None else [compute.open_bugs(rows, days, now)]
+    ]
+    if released is None:
+        results = [m if m.key in ("bugs_on_stable", "open_bugs") else compute.unread(m, "GitHub did not list the releases") for m in results]
+    kept_metrics = _json(folder / "status-metrics.json")
+    kept_metrics = kept_metrics if isinstance(kept_metrics, dict) else {}
     levers = [
         compute.first_try(tries, days),
         compute.tested_twice(all_runs, trees, days, now, unread_runs),
-        compute.runner_wait((_json(folder / "status-metrics.json") or {}).get("metrics"), days),
+        compute.runner_wait(kept_metrics.get("metrics"), days, float(kept_metrics["at"]) if kept_metrics.get("at") else None, now),
         compute.flaky_tests(ledger.top(statedir.path(ledger.FILE), now), sightings, tries, days, suite.began(providers.store)),
-        compute.faults_before(rows, tries, refused, days, schema.metadata),
+        compute.faults_before(rows, tries, refused, days, schema.metadata, unread_runs),
     ]
     with_history(reader, [*results, *levers], days)
     parts = compute.time_parts(versions, changes, sources.receipts(statedir.path("release")), now)
@@ -145,7 +150,7 @@ def collect(w: Any, tracker_rows: Callable[[], tuple[list[dict[str, Any]], str]]
     dated, why_marks = marks(settings, since)
     unknown = [*reader.unknown, *([f"issues: {why_issues or 'the tracker answered an empty list'}"] if rows is None else []), *([why_marks] if why_marks else [])]
     hour = metrics.working_start(now)
-    answer = ReleaseMeasurements(read_at=compute._utc(now), since=since, channels=compute.channels(versions, now), results=results, levers=levers, time_parts=parts,
+    answer = ReleaseMeasurements(read_at=compute._utc(now), since=since, channels=compute.channels(None if released is None else versions, now), results=results, levers=levers, time_parts=parts,
                                  longest_part=max(known, key=lambda p: p.minutes or 0).name if known else "", marks=dated, unknown=unknown,
                                  builds_last_hour=None if released is None else sum(1 for v in versions if v.from_main and hour <= v.published <= now))
     if keep > 0 and released is not None:
@@ -165,9 +170,10 @@ def tries_of(w: Any, providers: Any, runs: list[dict[str, Any]], aggregate: str)
     reads = Reads(providers.commands, w.repo, Path(str(folder)).expanduser() if folder else statedir.path("cache") / "flakes")
     outside, here = (list(w.settings.get(name) or StatusSettings.model_fields[name].default) for name in ("status_first_try_outside_jobs", "status_first_try_here_jobs"))
     heads = {str(run.get("headSha")) for run in runs}
-    left = {sha: str(row.get("reason") or "") for sha in heads if (row := providers.store.load(suite.LEFT, sha))}
+    flaky = {row["test"] for row in ledger.rows(statedir.path(ledger.FILE)) if w.now() - row["at"] <= ledger.DAYS * 86400}
+    left = {sha: suite.why_left(row) for sha in heads if (row := providers.store.load(suite.LEFT, sha))}
     return first_try.collect(runs, reads.attempt, reads.known, aggregate=aggregate, outside=outside, here=here, left=left,
-                             flaky={row["test"] for row in ledger.rows(statedir.path(ledger.FILE))}, proven={sha for sha in heads if providers.store.load(suite.HEADS, sha)})
+                             flaky=flaky, proven={sha for sha in heads if providers.store.load(suite.HEADS, sha)})
 
 
 def headline(state_dir: Path) -> str:

@@ -27,11 +27,13 @@ def iso(ago):
     return datetime.fromtimestamp(NOW - ago, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def rel(tag, ago, base, pre=True, assets=1, draft=False):
-    """Published AGO seconds ago; its newest change was merged BASE seconds ago."""
+def rel(tag, ago, base, pre=True, assets=1, draft=False, promoted=None, stamp=True):
+    """Published AGO seconds ago; its newest change was merged BASE seconds ago: its parent, or without STAMP the tagged commit itself."""
     return {"tagName": tag, "isPrerelease": pre, "isDraft": draft, "createdAt": iso(ago + 8 * M), "publishedAt": iso(ago), "url": f"u/{tag}",
-            "releaseAssets": {"nodes": [{"createdAt": iso(ago + assets * M)}, {"createdAt": iso(ago - 20 * M)}]},  # acceptance adds files after the publication
-            "tagCommit": {"oid": "a" * 40, "parents": {"nodes": [{"oid": "b" * 40, "committedDate": iso(base)}]}}}
+            "releaseAssets": {"nodes": [{"createdAt": iso(ago + assets * M)}, {"createdAt": iso(ago - 20 * M)},
+                                        *([] if promoted is None else [{"name": "promotion.json", "createdAt": iso(promoted)}])]},  # acceptance adds files after the publication
+            "tagCommit": {"oid": "a" * 40, "messageHeadline": f"chore(release): {tag}" if stamp else "fix: the change itself (#4)", "committedDate": iso(ago + M if stamp else base),
+                          "parents": {"nodes": [{"oid": "b" * 40, "committedDate": iso(base if stamp else base + 9 * H)}]}}}
 
 
 def pr(number, opened, merged, green, title=None):
@@ -59,18 +61,20 @@ def values(m):
 # -- the results ------------------------------------------------------------------------------------------------------
 
 def test_lead_time_to_dev_is_merge_to_the_first_build_that_contains_the_change():
-    m = compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, unread=())
+    m = compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, missing=())
     assert (m.value, m.n, m.window, m.met, m.target, m.unit) == (60.0, 2, "24 h", False, 15.0, "min")  # #3: 1 h to rc2, #4: 1 h to rc3
     assert "1 merged change(s) wait, the oldest for 10 min" in m.note and [c.id for c in m.cases][:2] == ["#4", "#3"] and m.cases[0].note == "in 0.9.99rc3"
     assert values(m)["12-22"] == 60.0 and values(m)["12-19"] is None  # a day without a build is a gap
-    assert values(compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, unread=["2026-12-22"]))["12-22"] is None  # unread is a gap too
-    assert compute.lead_time([], [], DAYS, NOW, stable=False, unread=()).gap == "no build in the last 14 days"
+    assert values(compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, missing=["2026-12-22"]))["12-22"] is None  # unread is a gap too
+    lost = compute.lead_time(changes(), versions(), DAYS, NOW, stable=False, missing=["2026-12-21"])
+    assert (lost.value, lost.met, lost.n) == (None, None, 0) and "2026-12-21 could not be read" in lost.gap
+    assert compute.lead_time([], [], DAYS, NOW, stable=False, missing=()).gap == "no build in the last 14 days"
 
 
 def test_lead_time_to_stable_is_late_when_a_change_waits_longer_than_the_target():
-    m = compute.lead_time(changes(), versions(), DAYS, NOW, stable=True, unread=())
+    m = compute.lead_time(changes(), versions(), DAYS, NOW, stable=True, missing=())
     assert (m.value, m.n, m.unit, m.window) == (3.0, 1, "h", "7 days") and m.met is False and "4 merged change(s) wait, the oldest for 4.0 days" in m.note
-    assert compute.lead_time(changes()[-1:], versions(), DAYS, NOW, stable=True, unread=()).met is True
+    assert compute.lead_time(changes()[-1:], versions(), DAYS, NOW, stable=True, missing=()).met is True
 
 
 def test_builds_per_working_hour_count_what_was_cut_from_main():
@@ -88,6 +92,46 @@ def test_words_build_candidate_and_release():
     assert found == {"0.9.100": ("candidate", False), "0.9.99": ("release", False), "0.9.100-dev.4": ("build", True)}
     assert [(c.name, c.version) for c in compute.channels(versions(rows, {"v0.9.99"}), NOW)] == [("Dev", "0.9.100-dev.4"), ("Beta", "0.9.100"), ("Stable", "0.9.99")]
     assert compute.channels(versions(), NOW)[1].note == "no release candidate under a plain number yet"
+
+
+def test_a_withdrawn_release_is_on_no_channel_and_ends_no_lead_time_to_stable():
+    """Review of 00a7a3e3: set back to a draft, 0.9.100 was still shown as Stable."""
+    found = versions([rel("v0.9.100", H, 2 * H, pre=False, draft=True), *RELEASES])
+    assert {c.name: c.version for c in compute.channels(found, NOW)}["Stable"] == "0.9.98"
+    assert [c.note for c in compute.lead_time(changes(), found, DAYS, NOW, stable=True, missing=()).cases] == ["in 0.9.98"]
+    assert compute.bugs_on_stable([bug("b", 5 * H, 3 * H)], found, DAYS, NOW, meta)[1].value is None
+    assert sum(v.from_main for v in found) == 5  # it was built all the same
+    rows = [rel("v0.9.101", H, H, pre=False, promoted=M), rel("v0.9.100", D, D, pre=False, promoted=20 * H, draft=True)]
+    tags = {"v0.9.100", "v0.9.101"}
+    assert compute.candidates_released(versions(rows, tags), tags, DAYS).value == 50
+
+
+def test_a_dev_build_contains_the_change_it_is_tagged_on():
+    """Review of 00a7a3e3: its parent was taken as its newest change, so the build did not count for the change that caused it."""
+    found = versions([rel("v0.9.100.dev4", 1 * H, 2 * H, stamp=False)])
+    m = compute.lead_time(changes(MERGED[1:2]), found, DAYS, NOW, stable=False, missing=())
+    assert (m.value, m.n, m.note) == (60.0, 1, "")
+    unknown = rel("v0.9.100.dev4", H, 2 * H, stamp=False)
+    unknown["tagCommit"] = None
+    assert versions([unknown])[0].base_at is None
+
+
+def test_a_promoted_candidate_reaches_stable_with_its_promotion_not_with_beta():
+    """Review of 00a7a3e3: 1.5 h instead of 50 h, because the publication time of a promoted candidate is that of its Beta."""
+    change = [pr(4, 60 * H, 52 * H, 53 * H)]
+    found = versions([rel("v0.9.100", 50 * H, 51 * H, pre=False, promoted=2 * H)])
+    assert [(v.kind, v.from_main) for v in found] == [("release", False)]  # its record says it was a candidate
+    m = compute.lead_time(changes(change), found, DAYS, NOW, stable=True, missing=())
+    assert (m.value, m.met, m.window) == (50.0, False, "24 h")
+    assert compute.channels(found, NOW)[2].age_hours == 2.0
+    fixed = compute.bugs_on_stable([bug("a", 60 * H, 52 * H)], found, DAYS, NOW, meta)[1]
+    assert fixed.value == 58.0
+    late = compute.bugs_on_stable([bug("a", 60 * H, 10 * H)], found, DAYS, NOW, meta)[1]
+    assert late.value is None and "1 still without" in late.note  # built before the fix, only promoted after it
+    undated = versions([rel("v0.9.100", 50 * H, 51 * H, pre=False)], {"v0.9.100"})
+    m = compute.lead_time(changes(change), undated, DAYS, NOW, stable=True, missing=())
+    assert (m.value, m.met, m.note) == (None, None, "") and "when 0.9.100 was promoted is not known" in m.gap
+    assert (compute.channels(undated, NOW)[2].age_hours, compute.channels(undated, NOW)[2].version) == (None, "0.9.100")
 
 
 def test_candidates_that_became_a_release():
@@ -155,9 +199,20 @@ def ci(rid, sha, start, took=10, conclusion="success", event="pull_request", tit
 def test_minutes_that_test_the_same_tree_twice():
     trees = {"p": "t1", "m": "t1", "q": "t2"}
     rows = [ci(1, "p", 5 * H), ci(2, "m", 4 * H, 20, event="push"), ci(3, "m", 4 * H, 30, event="workflow_dispatch", title="CI macOS main m"),
-            ci(4, "q", 3 * H, conclusion="failure"), ci(5, "q", 2 * H), ci(6, "z", H)]
+            ci(4, "q", 3 * H, conclusion="failure"), ci(5, "q", 2 * H), ci(6, "z", H, conclusion="cancelled")]
     m = compute.tested_twice(rows, trees, DAYS, NOW, ["2026-12-14"])
     assert (m.value, m.n) == (20.0, 1) and m.cases[0].id == "2" and values(m)["12-20"] == 0.0 and values(m)["12-14"] is None  # the Mac lane is another set; a red run proves nothing
+
+
+def test_a_run_whose_files_are_unknown_leaves_no_zero_and_no_met():
+    """Review of 00a7a3e3: with unreadable trees the answer was `0 minutes, MET`."""
+    rows = [ci(1, "p", 5 * H), ci(2, "p", 4 * H), ci(3, "z", 5 * D)]
+    m = compute.tested_twice(rows, {}, DAYS, NOW, [])
+    assert (m.value, m.met, m.n) == (None, None, 0) and m.gap and values(m)["12-22"] is None and values(m)["12-17"] is None and values(m)["12-19"] == 0.0
+    known = compute.tested_twice(rows, {"p": "t"}, DAYS, NOW, [])
+    assert known.value == 10.0 and values(known)["12-17"] is None  # an old unread day leaves today's value alone
+    assert compute.tested_twice([], {}, DAYS, NOW, []).met is True  # read, and nothing ran twice
+    assert compute.tested_twice([], {}, DAYS, NOW, ["2026-12-22"]).value is None
 
 
 def tries():
@@ -177,12 +232,20 @@ def test_first_try_flaky_and_faults():
     m = compute.faults_before(BUGS, tries(), [(NOW - H, "k")], DAYS, meta)
     assert values(m)["12-22"] == round(100 * 2 / 7) and values(m)["12-21"] is None and "2 before" in m.note  # a day with unread causes has no share
     assert compute.faults_before(None, tries(), [], DAYS, meta).gap
+    m = compute.faults_before(BUGS, [], [], DAYS, meta, DAYS)
+    assert m.value is None and set(values(m).values()) == {None}  # no runs read: the bugs alone are no 0 %
 
 
 def test_the_runner_wait_comes_from_the_kept_metrics_answer():
     saved = {"runner_wait": {"target": 1.0, "day": {"median": 0.4, "p90": 8.0, "n": 12}}, "goals": [{"key": "g3", "window_24h": [{"host": "pro", "utilization": 36.0}]}]}
-    m = compute.runner_wait(saved, DAYS)
-    assert (m.value, m.slowest_tenth, m.met, m.note) == (0.4, 8.0, True, "busy: pro 36 %") and values(m)["12-22"] == 0.4 and values(m)["12-21"] is None and compute.runner_wait(None, DAYS).gap
+    m = compute.runner_wait(saved, DAYS, NOW - M, NOW)
+    assert (m.value, m.slowest_tenth, m.met, m.note) == (0.4, 8.0, True, "busy: pro 36 %")
+    assert values(m)["12-22"] == 0.4 and values(m)["12-21"] is None and compute.runner_wait(None, DAYS, None, NOW).gap
+    evening = compute.runner_wait(saved, DAYS, NOW - 20 * H, NOW)
+    assert evening.value == 0.4 and values(evening)["12-21"] == 0.4 and values(evening)["12-22"] is None and "read at 17:00" in evening.note  # the day it was read
+    for at in (NOW - 25 * H, None, NOW + H):
+        old = compute.runner_wait(saved, DAYS, at, NOW)
+        assert (old.value, old.met, set(values(old).values())) == (None, None, {None}) and "last read" in old.gap
 
 
 def test_a_trend_needs_two_values_on_each_side():
@@ -249,12 +312,23 @@ def test_what_cannot_be_read_is_a_gap_and_named(world, monkeypatch):
     monkeypatch.setattr(status, "tracker_rows", lambda: ([], "bd timed out"))
     world.gh.on("releases(first", Result(1, "", "HTTP 502")).on("run list", Result(1, "", "HTTP 502"))
     data = json.loads(world.go()[1].stdout)
-    assert [m["key"] for m in data["results"]] == ["open_bugs"] and data["results"][0]["gap"] and data["builds_last_hour"] is None
+    assert len(data["results"]) == 8 and data["builds_last_hour"] is None and [c["note"] for c in data["channels"]] == ["could not be read"] * 3
+    for m in [*data["results"], *data["levers"]]:
+        assert m["value"] is None and m["met"] is None and m["gap"], m["key"]  # what could not be read is no data, never a zero, never met
     first, twice = data["levers"][:2]
     assert first["gap"] and {d["value"] for d in twice["days"]} == {None} and any("bd timed out" in u for u in data["unknown"]) and any("CI runs of 2026-12-22" in u for u in data["unknown"])
     asked = len(world.gh.calls)
     world.go()
     assert len(world.gh.calls) > asked  # an answer without the releases is not kept
+
+
+def test_a_commit_without_an_answer_is_asked_again(world, tmp_path):
+    world.gh.on("object(oid", {"data": {"repository": {"c0": None, "c1": {"tree": {"oid": "t"}}, "c2": None}}})
+    data = json.loads(world.go()[1].stdout)
+    assert data["levers"][1]["value"] is None and data["levers"][1]["met"] is None
+    assert json.loads(next(tmp_path.rglob("trees.json")).read_text()) == {"d" * 40: "t"}
+    world.gh.on("object(oid", {"data": {"repository": {"c0": {"tree": {"oid": "t"}}, "c1": {"tree": {"oid": "u"}}}}})
+    assert json.loads(world.go(status_metrics_cache_seconds=0)[1].stdout)["levers"][1]["value"] == 20.0
 
 
 def test_days_that_left_the_window_stay_in_the_history(world, tmp_path):

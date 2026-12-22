@@ -24,8 +24,8 @@ RUN_FIELDS = "databaseId,attempt,conclusion,status,headBranch,headSha,event,crea
 RUN_LIMIT = 900  # GitHub's search ends at 1000 rows
 RELEASES = """query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {
   releases(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes {
-    tagName isPrerelease createdAt publishedAt url releaseAssets(first: 40) { nodes { createdAt } }
-    tagCommit { oid committedDate parents(first: 2) { nodes { oid committedDate } } } } } } }"""
+    tagName isPrerelease isDraft createdAt publishedAt url releaseAssets(first: 100) { nodes { name createdAt } }
+    tagCommit { oid messageHeadline committedDate parents(first: 2) { nodes { oid committedDate } } } } } } }"""
 MERGED = """query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 25, after: $after) { pageInfo { hasNextPage endCursor } nodes {
   ... on PullRequest { number title url createdAt mergedAt mergeCommit { oid } commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion completedAt } } } } } } } } } } }"""
@@ -129,9 +129,9 @@ class Sources:
         return self._daily("runs", wanted, read, lambda rows: all(r.get("status") == "completed" for r in rows))
 
     def trees(self, shas: Iterable[str]) -> dict[str, str]:
-        """Commit -> tree, for the commits GitHub still knows."""
+        """Commit -> tree. A commit without an answer is left out, and asked again next time: it is unread, not empty."""
         kept = self._kept("trees")
-        known: dict[str, str] = kept if isinstance(kept, dict) else {}
+        known: dict[str, str] = {sha: tree for sha, tree in kept.items() if tree} if isinstance(kept, dict) else {}
         missing = sorted({s for s in shas if SHA.fullmatch(s)} - set(known))
         owner, name = self.repo.split("/", 1)
         for start in range(0, len(missing), TREES):
@@ -139,11 +139,11 @@ class Sources:
             fields = " ".join(f'c{n}: object(oid: "{sha}") {{ ... on Commit {{ tree {{ oid }} }} }}' for n, sha in enumerate(part))
             data, why = self.gh.try_json(["api", "graphql", "-f", f'query={{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}'], timeout=45)
             try:
-                got = data["data"]["repository"]
+                got = dict(data["data"]["repository"])
             except (KeyError, TypeError):
                 self.unknown.append(f"trees of {len(part)} commits: {why or 'no answer'}")
                 break
-            known.update({sha: str(((got.get(f"c{n}") or {}).get("tree") or {}).get("oid") or "") for n, sha in enumerate(part)})
+            known.update({sha: str(tree) for n, sha in enumerate(part) if (tree := ((got.get(f"c{n}") or {}).get("tree") or {}).get("oid"))})
         if missing:
             self._keep("trees", known)
         return known
