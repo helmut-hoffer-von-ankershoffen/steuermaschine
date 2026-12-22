@@ -1,6 +1,6 @@
 # steuermaschine: design
 
-Status: 2026-11-14, `main`. The parts marked **built** are in this repository; the rest is design. Every
+Status: the parts marked **built** are in this repository; the rest is design. Every
 command is native: no command starts an old script.
 The command is `sm`; `steuermaschine` is the same program under its full name.
 
@@ -381,24 +381,28 @@ Everything Heinzelmännchen-specific. The core has no word of it (`tests/test_co
 | Part | Where | State |
 |---|---|---|
 | Native commands: `head`, `ci`, `queue`, `release`, `daemon`, `mini`, `beads`, `doc`, `gate`, `guard`, `timing`, `lim`, `note`, `status`, `tick`, `why` | `native/<area>.py`, logic in `native/<area>_lib/`; registry `native/__init__.py` | built, live; every command `@native` with a result model |
-| Pipelines `head admit` and `release cut` | `pipelines/head_admit.py`, `pipelines/release_cut.py`, `pipelines/common.py` | built and reviewed; each step calls a native command through `native.call`, so that command's own writers' lock holds |
+| Pipelines `head admit` and `release cut` | `pipelines/head_admit.py`, `pipelines/release_cut.py`, `pipelines/common.py` | built; hidden from help, because `sm release VERSION` (Core's release workflow) is the way in today; each step calls a native command through `native.call`, so that command's own writers' lock holds |
 | Tool map | `toolmap.py`, registered through `Plugin.tool_map()` | built |
 
 ### The two pipelines
 
 ```
-head admit:   check -> protected review (STOP, only for protected paths) -> pr* -> queue*
+head admit:   check -> full suite -> push -> pr* -> queue*
 release cut:  ci change -> notes -> packet -> admit prepare -> admission review (STOP) -> admit apply* -> publish review (STOP)
               -> resume* -> verify
 ```
 
-There is no head admission (the release path keeps `release admit` until the one-PR release replaces it): Core's CI runs the full matrix on every PR, so no packet, no plan slot, no hosted validation of a head.
-The one blocking STOP of `head admit` is for changes to `.github/`, the release, publish, PyPI and acceptance scripts, `quarantine.toml`,
-the coverage config and `conftest.py`; a different agent approves the digest of exactly those paths. Both are resumable and dry by default (section 3). A step is one native command (`check`, `head pr`, `queue add`;
-`release notes-audit`, `release admit prepare`, `release admit apply`, `release resume`, `release verify`), looked up by name in the registry, never imported: a
-change to that command voids that command's verdict, not the pipeline's. Tests replace a step through
-`pipelines.common.OVERRIDE`; an override never opens a shut gate. Inputs and their meaning: `sm head admit --help`,
-`sm release cut --help`; the release runbook is `docs/RUNBOOK-release-cut.md`.
+`head admit` ships one head: it checks, pushes, opens the PR and queues it, and CI merges on green. A change to `.github/`,
+the release, publish, PyPI and acceptance scripts, `quarantine.toml`, the coverage config or `conftest.py` stops for a
+review: a different agent approves the digest of exactly those paths. Both pipelines are resumable and dry by default
+(section 3). A step is one native command, looked up by name in the registry, never imported: a change to that command
+voids that command's verdict, not the pipeline's. Tests replace a step through `pipelines.common.OVERRIDE`; an override
+never opens a shut gate.
+
+Both pipelines are hidden from `sm -h`. To release, type `sm release VERSION`, which starts Core's release workflow;
+`sm release resume` is what that workflow calls. `release cut` and its steps remain for repair when `sm why VERSION`
+names them: [RUNBOOK-release-cut.md](RUNBOOK-release-cut.md). Their inputs: `sm head admit --help`,
+`sm release cut --help`.
 
 `sm release plugin NAME` reports a plugin release (read-only without `--redispatch`: exit 0 and a `NOT RELEASED` line while the version is not on PyPI; the plugins CI publishes on merge) and follows only the run of its own recorded dispatch. A failed run is
 never dispatched again by itself; after the fix `--redispatch` dispatches once more, and refuses while the recorded
@@ -515,8 +519,6 @@ was installed; there is no common Unix command of that name.
 2. **Shared store for a fleet: files on a synced directory, a small server, or the forge itself (issues and
    commit statuses as receipts)?** Recommendation: the forge. Receipts become visible where the PR is, and no new
    service has to stay up.
-3. **May the core become public?** Decided: yes. The public repository `steuermaschine` holds snapshot commits of a proven
-   development commit (MIT license).
 
 ## 12. Core providers (built: `steuermaschine/github/`)
 
