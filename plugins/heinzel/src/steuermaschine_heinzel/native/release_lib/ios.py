@@ -471,6 +471,7 @@ class Context:
     env: dict[str, str]
     result: IosResult
     tool: Path | None = None  # the testflight tool; None: the tag's
+    before_upload: Callable[[], None] | None = None  # waits until the archived build may be uploaded; None: at once
     asc_id: str = ""
     started: float = 0.0  # the start of the step: the running receipt keeps it
 
@@ -642,6 +643,8 @@ def build_and_upload(ctx: Context, marketing: str, options: dict[str, Any], buil
             raise IosFailed("unexpected signed bundle marketing version or executable")
         digests[bundle.name] = {"info_sha256": hashlib.sha256(info_bytes).hexdigest(),
                                 "executable_sha256": hashlib.sha256((bundle / executable).read_bytes()).hexdigest()}
+    if ctx.before_upload is not None:
+        ctx.before_upload()
     record.update(status="submitting", artifacts=digests)
     save_submission(path, record)
     ctx.phase("upload_start")
@@ -1060,6 +1063,20 @@ def mark_superseded(state_dir: Path, version: str, why: str) -> None:
     partial.replace(target)
 
 
+def held_before_upload(ctx: Context, core_repo: Path, gate: Gate) -> None:
+    """A candidate with a proven commit: archived and signed beside the Mac release, uploaded only once that is
+    published. The internal group gets every uploaded build by itself (Apple: hasAccessToAllBuilds cannot be changed), so
+    a build uploaded earlier would reach testers before, or without, its release. A withdrawn or refused one is never uploaded."""
+    ctx.phase("publish_wait")
+    while (reason := gate(CONFIRM_POLL_SECONDS)) is None:
+        pass  # the gate itself waits, and ends the wait at its own limit
+    if reason:
+        raise IosFailed(f"{reason}; archived, nothing uploaded")
+    if (now := remote_tag_commit(ctx.w, core_repo, ctx.version)) != ctx.result.revision:
+        raise IosFailed(f"at publish origin's v{ctx.version} is {now[:12]}, not the archived {ctx.result.revision[:12]}; nothing uploaded")
+    ctx.phase("published")
+
+
 def held_for_publish(ctx: Context, core_repo: Path, gate: Gate, path: Path, record: dict[str, Any]) -> None:
     """A step started at the tag: the uploaded build waits for the signed Mac release (reading App Store Connect only),
     then is proved to be its source before anything confirms it. Origin's tag must still peel to the commit this build
@@ -1109,9 +1126,11 @@ def fatal_reason(exc: BaseException) -> str:
 
 
 def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds: int = 1800, *, supersede: str = "", expected_revision: str = "",
-            gate: Gate | None = None) -> IosResult:
+            gate: Gate | None = None, proven: str = "") -> IosResult:
     """The whole step; never raises for a failure: the result (and its receipt) says why. `gate`: the step started at
-    the tag (`held_for_publish`): archive and upload run at once, confirming waits for the published release."""
+    the tag (`held_for_publish`): archive and upload run at once, confirming waits for the published release. `proven`: the
+    candidate's commit after the check of its tag (`rc_branch.proven_commit`): only that commit is checked out, and the
+    upload waits for the published release too (`held_before_upload`)."""
     result = IosResult(version=version)
     if not VERSION.fullmatch(version):
         result.reason = "VERSION must be X.Y.Z or X.Y.ZrcN"
@@ -1142,6 +1161,8 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
                 require_replacement_authority(w, version, result.revision, core_repo)
             except ValueError as exc:
                 raise IosFailed(str(exc)[:200]) from exc  # the acceptance checks explain which proof failed
+        if proven and proven != result.revision:
+            raise IosFailed(f"tag v{version} is {result.revision[:12]}, but {proven[:12]} was proven; nothing checked out")
         fresh_checkout(w, core_repo, checkout, result.revision)
         stamp_phase(w, result, started, "checkout")
         work.mkdir(parents=True, exist_ok=True)
@@ -1149,6 +1170,8 @@ def publish(w: Any, version: str, core_repo: Path, work_root: Path, wait_seconds
         env = child_environment(DEVELOPER_DIR=str(Path(str(developer)).expanduser())) if developer else child_environment()
         ctx = Context(w=w, version=version, checkout=checkout, work=work, env=env, result=result,
                       tool=tool_of(w, core_repo, w.settings.get("ios_tool_ref"), work), started=started)
+        if proven and gate is not None:
+            ctx.before_upload = lambda: held_before_upload(ctx, core_repo, gate)
         marketing, options = tag_facts(ctx)
         build, path, record = source_build(ctx, marketing, options, supersede)
         result.build = build

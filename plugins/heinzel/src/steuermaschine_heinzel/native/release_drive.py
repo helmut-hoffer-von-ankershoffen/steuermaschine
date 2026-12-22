@@ -17,6 +17,7 @@ from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.native import native
 
+from .. import state as statedir
 from . import release_ios
 from .coord_lib import journal
 from .go import world
@@ -127,6 +128,17 @@ def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str,
                      f"sm release {in_flight or nxt[0]}", code=2)
 
 
+def rc_on_branch(version: str) -> bool:
+    """The setting sends candidates to the release branch and VERSION was not started on the old path before."""
+    from steuermaschine.native import runtime
+
+    try:
+        path = runtime().settings.get("rc_path")
+    except RuntimeError:  # called outside a command, as the driver's own tests do
+        return False
+    return path == "branch" and not statedir.path("release").joinpath(f"v{version}.json").exists()
+
+
 def release_drive(**options: Any) -> ReleaseRun:
     from . import driver
 
@@ -142,6 +154,9 @@ def release_drive(**options: Any) -> ReleaseRun:
             rows = None
         from .release_read import release_status
 
+        if RC.fullmatch(version) and rc_on_branch(version):
+            raise Refuse(f"release candidates are cut on their release branch now (rc_path = branch): Core would not tag {version} from main",
+                         "sm release rc; back to the old path: rc_path = main, after the owner removed the rc rulesets", code=2)
         try:
             status = release_status(line=False)
             in_flight = status.version if status.active else ""

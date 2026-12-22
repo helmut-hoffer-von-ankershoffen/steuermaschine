@@ -296,7 +296,7 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
     found_metrics = metrics.build(found, releases, w.repo, now, [u for u in (why_merged, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
                                   cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view,
-                                  accepted=upload_accepted, started=lambda tag, published: rc.requested_at(requests, rc._epoch(published), tag))
+                                  accepted=upload_accepted, started=lambda tag, published: rc.requested_at(requests, rc.epoch(published), tag))
     goals.save(samples, store)
     if keep > 0 and not found_metrics.unknown:
         activity._write(path, {"at": now, "driver_clock": True, "rc_history_checked": True, "stable_metrics": True,

@@ -370,6 +370,10 @@ RC_RELEASE = "releases/tags/v0.9.55rc1"
 
 def candidate(gh, *release_answers):
     gh.on(TAGS, "refs/tags/v0.9.53\nrefs/tags/v0.9.54\nrefs/tags/v0.9.54rc1\nrefs/tags/v0.9.55rc1\nrefs/tags/v0.9.55rc10x\n")
+    for number in (1, 2):
+        gh.on(f"git/ref/tags/v0.9.55rc{number}", {"ref": f"refs/tags/v0.9.55rc{number}", "object": {"type": "commit", "sha": "e" * 40}})
+    gh.on("git/ref/heads/main", {"object": {"sha": "f" * 40}})
+    gh.on(f"compare/{'e' * 40}...{'f' * 40}", {"status": "ahead"})  # tagged on main, the older path: no proof is asked for
     gh.on(RC_RELEASE, *(release_answers or ({"published_at": "2026-12-17T07:00:00Z", "draft": False, "prerelease": True},)))
 
 
@@ -377,7 +381,7 @@ def fake_stage(seen, clean=True):
     """`release_ios.stage` as the follower calls it: the gate is asked until it decides, the receipt says the result."""
     from steuermaschine_heinzel.native.release_lib import ios as ios_lib
 
-    def stage(w, version, gate=None):
+    def stage(w, version, gate=None, proven=""):
         while (reason := gate(30)) is None:
             pass
         seen.append((version, reason))
@@ -385,6 +389,30 @@ def fake_stage(seen, clean=True):
         ios_lib.write_receipt(Path(w.state_dir), result, 1.0)
         return result.lines()
     return stage
+
+
+def test_the_ios_step_of_a_tag_off_main_starts_only_with_its_proven_commit(rt, gh, monkeypatch):
+    """The step checks the tag out and runs its scripts here: a tag nobody can prove never gets that far."""
+    from steuermaschine_heinzel.native.release_lib import rc_branch
+
+    accepted(gh)
+    candidate(gh)
+    started = []
+    monkeypatch.setattr(area.release_ios, "stage", lambda w, version, gate, proven: started.append(proven) or [])
+    with_branch = {"sha": "f" * 40}  # a branch named like the tag, at a commit of main: `commits/TAG` answers with it
+    gh.on("commits/v0.9.55rc1", with_branch)
+    gh.on(f"compare/{'e' * 40}...{'f' * 40}", {"status": "diverged"})
+    monkeypatch.setattr(area, "IOS", "release ios-absent")
+    monkeypatch.setattr(area.mini, "verify", lambda w, version: Proof(live=True))
+    monkeypatch.setattr(rc_branch, "proof", lambda *a: (_ for _ in ()).throw(rc_branch.Refused("no green cut run of main made this tag")))
+    tick = follow_here(rt)
+    assert started == [] and tick.exit == 0 and not tick.rc_ios
+    assert tick.lines[-1] == "follow: the iOS step of 0.9.55rc1 does not start: no green cut run of main made this tag"
+    monkeypatch.setattr(rc_branch, "proof", lambda *a: "e" * 40)
+    follow_here(rt)
+    gh.on(f"compare/{'e' * 40}...{'f' * 40}", {"status": "ahead"})
+    follow_here(rt)
+    assert started == ["e" * 40] * 2  # on main too: only the commit that was checked is built
 
 
 def test_the_driver_tick_starts_the_newest_candidates_ios_step_at_its_tag_once(rt, gh, monkeypatch):
@@ -470,7 +498,7 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
         state = Path(str(area.world().state_dir))
     now = rt.providers.clock.now()
     # A different version holds the lock. No receipt for the candidate, no claim that it is running.
-    monkeypatch.setattr(area.release_ios, "stage", lambda w, version, gate: [area.release_ios.deferred(version)])
+    monkeypatch.setattr(area.release_ios, "stage", lambda w, version, gate, proven: [area.release_ios.deferred(version)])
     for _ in range(4):
         tick = follow_here(rt)
         assert tick.exit == 0 and not tick.rc_ios and "deferred" in tick.lines[-2] and "running" not in tick.lines[-1]
@@ -481,7 +509,7 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
         tick = follow_here(rt)
         assert tick.exit == 0 and tick.lines[-1] == "follow: the iOS step of 0.9.55rc1 is running elsewhere; the next tick looks again"
 
-    def locked(w, version, gate=None):  # it started between the read and the step: the lock refuses, the receipt is the other's
+    def locked(w, version, gate=None, proven=""):  # it started between the read and the step: the lock refuses, the receipt is the other's
         ios_lib.write_receipt(state, ios_lib.IosResult(version=version), rt.providers.clock.now(), running=True)
         return [area.release_ios.deferred(version)]
     ios_lib.write_receipt(state, ios_lib.IosResult(version="0.9.55rc1", reason="stuck"), now - 2 * ios_lib.STUCK_SECONDS)
@@ -493,7 +521,7 @@ def test_a_step_running_elsewhere_or_holding_the_lock_uses_no_attempt(rt, gh, mo
         record = json.loads(statedir.path(area.RC_IOS_FILE).read_text())
     assert record["ios_attempts"] == 0 and tick.exit == 0 and tick.lines[-1].endswith("is running elsewhere; the next tick looks again")
     # gxtue: a holder whose own receipt is dead (stale heartbeat) still holds the lock: its refusal uses no attempt either.
-    def locked_dead(w, version, gate=None):
+    def locked_dead(w, version, gate=None, proven=""):
         ios_lib.write_receipt(state, ios_lib.IosResult(version=version, heartbeat=now - 600), now - 900, running=True)
         return [area.release_ios.deferred(version)]
     monkeypatch.setattr(area.release_ios, "stage", locked_dead)
@@ -527,7 +555,7 @@ def test_after_one_wait_for_the_publish_the_next_ticks_wait_without_an_attempt_u
         state = Path(str(area.world().state_dir))
     seen = []
 
-    def waited(w, version, gate=None):
+    def waited(w, version, gate=None, proven=""):
         reason = None
         while (reason := gate(30)) is None:
             pass

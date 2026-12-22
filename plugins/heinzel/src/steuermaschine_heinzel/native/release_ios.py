@@ -65,7 +65,7 @@ class ReleaseIos(Model):
         return 0 if self.clean else 1
 
 
-def run(w: probes.World, version: str, *, supersede: str = "", expected_revision: str = "", gate: ios.Gate | None = None) -> ReleaseIos:
+def run(w: probes.World, version: str, *, supersede: str = "", expected_revision: str = "", gate: ios.Gate | None = None, proven: str = "") -> ReleaseIos:
     s = w.settings or {}
     repo = s.get("ios_core_repo") or s.get("queue_core_repo") or w.core
     if not repo:  # NOT-CLEAN with a receipt, not a refusal: the release driver and the follower call this and must go on
@@ -73,7 +73,7 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
         ios.write_initial_failure(w.state_dir, done, w.now())  # started and ended now: nothing ran
         return ReleaseIos(version=version, clean=False, uploaded=done.uploaded, state=done.state, reason=done.reason, lines=done.lines())
     done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or ios.CONFIRM_WAIT_MINUTES) * 60,
-                       supersede=supersede, expected_revision=expected_revision, gate=gate)
+                       supersede=supersede, expected_revision=expected_revision, gate=gate, proven=proven)
     return ReleaseIos(version=done.version, clean=done.clean, build=done.build, revision=done.revision, uploaded=done.uploaded, state=done.state,
                       in_group=done.in_group, reason=done.reason, lines=done.lines())
 
@@ -154,11 +154,11 @@ def deferred(version: str) -> str:
     return f"ios: v{version} deferred because another TestFlight step held the lock"
 
 
-def stage(w: probes.World, version: str, gate: ios.Gate | None = None) -> list[str]:
-    """The step as `sm release resume X --live` runs it: its lines. It never raises: a refusal (no repository set)
+def stage(w: probes.World, version: str, gate: ios.Gate | None = None, proven: str = "") -> list[str]:
+    """The step (PROVEN: the candidate's proven commit, `ios.publish`) as `sm release resume X --live` runs it: its lines. It never raises: a refusal (no repository set)
     or any other error is NOT-CLEAN with its reason, written to the receipt so that the alarm `ios:VERSION` holds."""
     try:
-        result = run(w, version, gate=gate)
+        result = run(w, version, gate=gate, proven=proven)
         return [deferred(version)] if result.reason == ios.LOCK_REASON else result.lines
     except Exception as exc:  # the published release and the Mini proof must survive any failure here
         failed = ios.IosResult(version=version, reason=ios.fatal_reason(exc))
@@ -187,7 +187,7 @@ class Stage:
     def started(self) -> bool:
         return self.thread is not None
 
-    def start(self, version: str) -> None:
+    def start(self, version: str, proven: str = "") -> None:
         if self.thread is not None:
             return
         try:  # the hook must never stop the release (the tag hook runs before the merge freeze lifts): any error is said
@@ -197,7 +197,7 @@ class Stage:
 
             def work() -> None:
                 try:
-                    self.found = context.run(stage, w, version, lambda seconds: self.wait_published(version, until, seconds))
+                    self.found = context.run(stage, w, version, lambda seconds: self.wait_published(version, until, seconds), proven)
                     if self.found == [deferred(version)]:
                         self.blocked = w, w.now()
                 except BaseException as exc:  # `stage` catches every Exception: this is the rest, said and never lost

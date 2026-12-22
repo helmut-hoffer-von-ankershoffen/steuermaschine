@@ -21,6 +21,12 @@ start; created atomically) keeps a second drive from starting while one runs; ev
 - a reused pid (another start time) counts as an ended drive; a drive older than DRIVE_MAX_SECONDS is stopped (its
   process group, SIGTERM then SIGKILL) and a lock that cannot be read is removed, both with the ALERT
   `rc-timer-drive-stuck`; nothing needs a hand edit.
+Setting `rc_path`: "main" (default; the drive above) or "branch": the timer starts `sm release rc` instead, which cuts the
+candidate on its own release branch (Core ADR 0114). Main is not frozen and gets no commit, so the rules are fewer: the
+commit is main's tip (Core's cut takes the newest tested base), a red main still holds the cut, main's running lanes and
+an RC still being published do not. A cut without a tag yet holds the next one, and so does a failed one until
+`sm alarm ack rc-branch-failed`. Every tick starts a stopped follower of an open request again (`rc_follow.resume`).
+
 Start and end go to the queue log, the state row, the day's log and the audit log auto-actions.jsonl. Finals are never
 cut here and `release_train_auto_cut` is never read.
 
@@ -49,6 +55,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
 from .. import state as statedir
+from . import rc_follow
 from .release_lib import rc
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -81,6 +88,8 @@ class RcTimerSettings(BaseModel):
 
     rc_timer: Literal["off", "shadow", "live"] = Field("shadow", description="The RC timer on the queue tick: off, shadow (log what it would cut, "
                                                        "cut nothing; the default) or live (start one detached `sm release drive` of the next RC when it would cut).")
+    rc_path: Literal["main", "branch"] = Field("main", description="How a Core release candidate is cut: main (`sm release drive`: a release PR into a frozen "
+                                               "main; the default) or branch (`sm release rc`: Core's cut on release/vX.Y.ZrcN, main stays open).")
     rc_timer_hours: str = Field(HOURS, description='The hours of the RC timer\'s 15-minute slots, "OPEN-CLOSE" in Europe/Berlin: "0-24" (round '
                                 'the clock; the default), "7-23" (07:00 up to and including 22:45) or "22-6" (over midnight).')
 
@@ -122,12 +131,15 @@ class Decision(Model):
     hours: str = HOURS  # the setting rc_timer_hours
     intro: str = ""  # live only: the --intro of the drive
     pid: int = 0  # live only: the started drive
+    path: str = "main"  # the setting rc_path
     due: bool = False  # the rules would cut (in live mode also when the cut could not start): the stall rc-due reads it
 
     def line(self) -> str:
         if self.action == "would-cut":
             return f"would cut {self.version} on {self.sha[:8]}: {self.reason}"
         if self.action == "cut":
+            if self.path == "branch":
+                return f"cut {self.version} on its release branch from main at {self.sha[:8]} or before (sm release rc, pid {self.pid}): {self.reason}"
             return f"cut {self.version}, main green at {self.sha[:8]} when decided (sm release drive, pid {self.pid}): {self.reason}"
         if self.action == "cut-failed":
             return f"cut of {self.version} failed: {self.reason}"
@@ -290,14 +302,42 @@ def read_main(gh: Any, repo: str, workflow: str, pinned: Any) -> tuple[str, str,
     return "", "", f"none of main's last {len(rows)} runs is green in the push run and the macOS lane"
 
 
-def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: float) -> Facts:
+def cutting(store: Any) -> str:
+    """The cut on a release branch that has no tag yet ('' when none); only the branch path waits for it."""
+    rows = [r for r in rc.open_requests(store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)) if r["state"] == rc.CUTTING] if store is not None else []
+    return f"the cut of {rows[0].get('version')} requested at {rows[0].get('at')} has no tag yet" if rows else ""
+
+
+def branch_failed(store: Any) -> str:
+    """The newest cut on a release branch that failed and was not acknowledged since ('' when none)."""
+    rows = ((store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}) if store is not None else {}).get("requests") or []
+    newest: dict[str, Any] = next((r for r in rows if r.get("state")), {})
+    if newest.get("state") != rc.FAILED:
+        return ""
+    acked = acked_at(store, rc_follow.ALARM)
+    if acked is not None and acked >= float(newest.get("ended") or 0):
+        return ""
+    return f"the RC {newest.get('version')} was not published ({newest.get('why')}): sm alarm ack {rc_follow.ALARM}"
+
+
+def main_tip(gh: Any, repo: str) -> str:
+    data, _ = gh.try_json(["api", f"repos/{repo}/commits/main"])
+    return str(data.get("sha") or "") if isinstance(data, dict) else ""
+
+
+def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: float, path: str = "main") -> Facts:
     f = Facts(load=load)
     f.frozen, f.drive, f.previous = local_state(store)
-    if f.previous and load <= MAX_LOAD and not f.frozen and not f.drive:
+    if path == "branch":  # an RC of the old path that stopped or failed holds nothing: this cut has a branch of its own
+        f.drive, f.previous = f.drive or cutting(store), branch_failed(store)
+    elif f.previous and load <= MAX_LOAD and not f.frozen and not f.drive:
         f.previous = previous_open(f.previous)
     if load > MAX_LOAD or f.frozen or f.drive or f.previous:
         return f  # a rule that needs no GitHub already decides
     f.red, f.sha, f.no_green = read_main(gh, repo, workflow, pinned)
+    if path == "branch" and not f.red and not f.no_green.startswith("main's runs ("):
+        f.sha = main_tip(gh, repo)  # Core's cut finds the tested base at or before it; main's running lanes hold nothing
+        f.no_green = "" if f.sha else "main's runs (its tip gave no answer)"
     if f.red or not f.sha:
         f.unreadable = f.no_green if f.no_green.startswith("main's runs (") else ""
         return f
@@ -322,6 +362,10 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
 # ----------------------------------------------------------------------------- one slot
 def hours_of(rt: Any) -> str:
     return str(rt.settings.get("rc_timer_hours") or HOURS)
+
+
+def path_of(rt: Any) -> str:
+    return str(rt.settings.get("rc_path") or "main")
 
 
 def slot_of(now: float, hours: str = HOURS) -> str | None:
@@ -358,7 +402,7 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
             facts = Facts(load=current, drive=holder)
         else:
             gh = Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock)
-            facts = gather(gh, rt.providers.store, core_repo(), workflow, pinned, current)
+            facts = gather(gh, rt.providers.store, core_repo(), workflow, pinned, current, path_of(rt))
     action, reason, version, sha = decide(mode, facts)
     due = action == "would-cut"
     text = ""
@@ -369,7 +413,7 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
         else:
             text = "" if facts.cutoff else safe_intro(intro(facts.subjects))
     return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now, hours_of(rt)) or "",
-                    hours=hours_of(rt), intro=text, due=due)
+                    hours=hours_of(rt), intro=text, due=due, path=path_of(rt))
 
 
 # ----------------------------------------------------------------------------- the live drive (lock, start, settle)
@@ -595,10 +639,11 @@ def safe_intro(text: str) -> str:
     return f"Changes: {text}" if text.startswith("-") else text
 
 
-def drive_argv(version: str, text: str) -> list[str]:
-    """`sm release drive VERSION [--intro TEXT]` by this program's own interpreter, wrapped so that the wrapper first
+def drive_argv(version: str, text: str, path: str = "main") -> list[str]:
+    """`sm release drive VERSION [--intro TEXT]`, or `sm release rc` on the branch path (Core numbers it), by this program's own interpreter, wrapped so that the wrapper first
     writes its pid to the pid file and at the end the exit code to the exit file. No intro: the drive drafts its own."""
-    argv = [sys.executable, "-m", "steuermaschine.app", "release", "drive", version, *(["--intro", text] if text else [])]
+    command = ["rc"] if path == "branch" else ["drive", version, *(["--intro", text] if text else [])]
+    argv = [sys.executable, "-m", "steuermaschine.app", "release", *command]
     return ["/bin/sh", "-c", 'p=$0; e=$1; shift; echo $$ > "$p"; "$@"; echo $? > "$e"', str(statedir.path(DRIVE_PID)),
             str(statedir.path(DRIVE_EXIT)), *argv]
 
@@ -640,7 +685,7 @@ def cut(store: Any, decision: Decision, now: float, retries: int = 0) -> Decisio
     ds = read_json(statedir.path(DRIVE_STATE))
     ds = {**(ds if isinstance(ds, dict) else {}), "retry": None}
     try:
-        pid = spawn(drive_argv(decision.version, decision.intro), statedir.path(DRIVE_LOG))
+        pid = spawn(drive_argv(decision.version, decision.intro, decision.path), statedir.path(DRIVE_LOG))
     except OSError as error:
         remove_lock()
         outcome = f"could not start: {error!r}"
@@ -661,8 +706,11 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
     decision = Decision(mode="live", action="skipped", reason="", version=version, sha=str(retry.get("sha") or ""), at=stamp,
                         slot=slot_of(now, hours_of(rt)) or "", hours=hours_of(rt), intro=str(retry.get("intro") or ""), due=True)
+    decision.path = path_of(rt)
     current = os.getloadavg()[0] if load is None else load
     frozen, drive, previous = local_state(rt.providers.store)
+    if decision.path == "branch":
+        drive, previous = drive or cutting(rt.providers.store), branch_failed(rt.providers.store)
     held = f"load {current:.1f} is above {MAX_LOAD:.0f}" if current > MAX_LOAD else ""
     held = held or (frozen and f"merge freeze or a cut between freeze and tag: {frozen}") or drive or drive_running(now)
     if not held and previous and not (version in previous and "unfinished" in previous):
@@ -679,6 +727,17 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     and notes a change."""
     store = rt.providers.store
     settle(store, now, log, note)
+    try:
+        if rc_follow.resume(store):
+            log("rc follow: started again for an open release candidate")
+    except OSError as error:
+        log(f"rc follow did not start: {error!r}")
+    if path_of(rt) == "branch":
+        try:
+            for line in rc_follow.unasked_tags(rt):
+                log(line)
+        except Exception as error:  # noqa: BLE001 - a failed look is repeated at the next tick, the timer goes on
+            log(f"rc follow: the candidate tags could not be compared ({error!r})")
     mark = slot_of(now, hours_of(rt))
     path = statedir.path(STATE_FILE)
     row = read_json(path)
@@ -761,6 +820,7 @@ def check_mode(rt: Any, configured: str | None = None) -> str:
     "Setting rc_timer: off | shadow (default) | live; live: the tick starts one detached `sm release drive X.Y.ZrcN --intro ...`\n"
     "under the lock rc-timer-drive.lock when it would cut; exit 75 re-runs it (at most 4 times); a failed drive raises the ALERT\n"
     "rc-timer-drive-failed and no new drive of that version starts until it is acknowledged; a stuck one rc-timer-drive-stuck.\n"
+    "Setting rc_path: main (default; that drive) or branch: the tick starts `sm release rc`, Core cuts on release/vX.Y.ZrcN, main stays open.\n"
     "Skips: load above 25, a merge freeze or a cut between freeze and tag, a release drive running, an unresolved failed RC, red main,\n"
     "no commit green including the macOS lane, nothing user-facing (feat, fix, perf) since the last tag, or the timer's own\n"
     "drive still running. Never finals."))
