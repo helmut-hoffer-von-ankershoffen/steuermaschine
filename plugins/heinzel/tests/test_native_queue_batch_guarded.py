@@ -142,9 +142,24 @@ def test_an_unreadable_combined_diff_or_a_changed_finding_joins_nothing(flagged,
     del flagged.blobs["950"]
     closed_with(flagged, "902", "903")
     q = Queue([entry("901"), read("902", GONE), entry("904")])
-    q.found = {"902": [SKIP]}  # not what was authorized
+    q.found = {"902": None}  # GitHub does not answer: this tick only
     assert batch_queue.form_batch(q, 0) == "950" and [m["pr"] for m in q.row("950")["batch_members"]] == ["901", "904"]
-    assert dict(batch_queue.plan(Queue([entry("901"), read("902", GONE)]), [entry("901"), read("902", GONE)]).alone)["902"].startswith("its evidence is unreadable: its diff guard")
+    assert "batch_solo" not in q.row("902") and "joins the next batch" in batch_queue.held_by_batch(q, q.row("902"), q.items)
+
+
+@pytest.mark.parametrize(("found", "why"), [
+    ([(GONE[0], 40, "skip", "@pytest.mark.skip")], "are not the ones that were authorized"),  # another finding, in a file the operator did read
+    ([], "are not the ones that were authorized"),  # a guard rule that is gone since
+    ([GONE], "name tests/unit/a_test.py, which is not among its changed files")])
+def test_a_pr_whose_findings_are_not_the_authorized_ones_goes_alone_and_waits_behind_no_batch(flagged, found, why):
+    """Review of e791fef, S1: it was held behind every batch as "its evidence is unreadable", and nobody was asked to read it."""
+    q = Queue([entry("901"), read("902", GONE), entry("904")])
+    q.found = {"902": found}
+    if "name" in why:
+        flagged.blobs["902"] = {"src/other.py": "a" * 40}
+    assert why in dict(batch_queue.plan(q, q.items).alone)["902"]
+    assert batch_queue.form_batch(q, 0) == "950" and [m["pr"] for m in q.row("950")["batch_members"]] == ["901", "904"]
+    assert q.row("902")["batch_solo"] == HEADS["902"] and batch_queue.held_by_batch(q, q.row("902"), q.items) == ""
 
 
 def test_findings_without_an_authorization_for_them_go_alone(protected):

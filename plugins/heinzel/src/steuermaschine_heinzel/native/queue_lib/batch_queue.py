@@ -69,7 +69,7 @@ LANES = (*REPAIR_LANES, "guard_authorization", "override", "reviewed_head", "aft
 SOLO_BRANCHES = ("release/", "integrate/", BRANCH)  # a release, an integration or a batch never joins a batch
 UPDATE_STATE = "branch_update"  # the queue's one branch update in flight (branch_update.KEY): that head moves on purpose
 # a member refusal that its head keeps: it goes alone at that head, and is not held behind the next batches
-PERSISTENT = ("its branch ", "its title ", "its local check left", "it changes protected paths")
+PERSISTENT = ("its branch ", "its title ", "its local check left", "it changes protected paths", "its diff guard findings")
 FREE = ("against main", "moved", "merge conflicts")  # a refusal that a fresh batch from the new main clears
 CLOSE_TRIES = 3  # a batch the queue cannot close raises an ALERT after this many ticks (its members stay held)
 OPEN_SECONDS = 90 * 60  # an open batch older than this is released (members alone) with an ALERT: nobody waits behind it
@@ -205,26 +205,33 @@ def member_facts(q: Any, item: dict[str, Any]) -> dict[str, Any] | str:
         if protected and not guarded:
             return f"it changes protected paths ({', '.join(sorted(protected)[:3])}): it needs an authorization"
         read = read_findings(q, item, pin, base["sha"]) if guarded else {}
+        if isinstance(read, str):
+            return read
     except Exception as error:  # noqa: BLE001 - unreadable evidence never joins a batch
         return f"its evidence is unreadable: {error}"
     facts = {"key": item["key"], "pr": str(item["pr"]), "head": pin, "bead": item.get("bead") or "", "title": title}
     return {**facts, "protected": dict(protected), **read} if guarded else facts
 
 
-def read_findings(q: Any, item: dict[str, Any], head: str, base: str) -> dict[str, Any]:
+def read_findings(q: Any, item: dict[str, Any], head: str, base: str) -> dict[str, Any] | str:
     """What the operator read when ITEM was authorized over diff guard findings: them and the files they are in (path:
-    blob at HEAD); {} when there were none.
+    blob at HEAD); {} when there were none. Or why the PR goes alone at this head: its findings now are not the ones that
+    were authorized (another guard rule since), and only its own turn asks to have them read again.
 
     Raises:
-        ValueError: The findings of the PR now are not the ones that were authorized, or cannot be read.
+        ValueError: The findings or the changed files cannot be read now.
     """
     digest = item["guard_authorization"].get("digest")
     if digest == q.findings_digest([]):
         return {}
     found, _shown = q.guard_findings(hzlib.CORE, item["pr"])
-    if not found or q.findings_digest(found) != digest:
-        raise ValueError("its diff guard findings are not the ones that were authorized")
+    if found is None:
+        raise ValueError("the diff guard cannot read it")
+    if q.findings_digest(found) != digest:
+        return "its diff guard findings are not the ones that were authorized"
     changed = main_plan.changed_blobs(item["pr"], head, base)
+    if missing := sorted({f[0] for f in found} - set(changed)):
+        return f"its diff guard findings name {missing[0]}, which is not among its changed files"
     return {"digest": digest, "findings": [list(f) for f in found], "flagged": {f[0]: changed[f[0]] for f in found}}
 
 
