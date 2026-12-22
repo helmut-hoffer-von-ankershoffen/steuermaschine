@@ -31,14 +31,14 @@ def row(since, written=None, action="would-cut"):
 # ----------------------------------------------------------------------------- rc-due
 def test_rc_due_holds_after_two_slots_of_would_cut_on_the_same_commit():
     reason = stall_wake.rc_due(row(NOW - 30 * 60), NOW, "", 0.0)
-    assert "would cut 0.9.99rc18 on b6148c85 for 30 min" in reason and "sm release rc" in reason
+    assert "would cut 0.9.99rc18 on b6148c85 for 30 min" in reason and "sm release build" in reason
 
 
 @pytest.mark.parametrize(("case", "args"), [
     ("one slot only", (row(NOW - 15 * 60), NOW, "", 0.0)),
     ("skipped", (row(NOW - 3600, action="skipped"), NOW, "", 0.0)),
     ("a release step runs", (row(NOW - 3600), NOW, "a release command is running", 0.0)),
-    ("an RC was cut since", (row(NOW - 3600), NOW, "", NOW - 60)),
+    ("a build was cut since", (row(NOW - 3600), NOW, "", NOW - 60)),
     ("the row is older than a night", (row(NOW - 10 * 3600, written=NOW - 10 * 3600), NOW, "", 0.0)),
     ("an old row without since", ({"action": "would-cut", "written": NOW}, NOW, "", 0.0)),
     ("no row", (None, NOW, "", 0.0)),
@@ -188,9 +188,9 @@ def test_a_pending_rc_dispatch_or_an_unfinished_receipt_is_a_running_release_ste
     stores = []
     store = object()
     monkeypatch.setattr(stall_wake, "release_store", lambda: store)
-    answers = {"drive": ("", "an RC dispatch at 22:56 for 0.9.99rc18 is unconfirmed", ""),
-               "unfinished": ("", "", "the previous RC 0.9.99rc18 stopped unfinished"),
-               "failed": ("", "", "the previous RC 0.9.99rc17 failed and is unresolved"), "none": ("", "", "")}
+    answers = {"drive": ("", "a build dispatch at 22:56 for 0.9.99rc18 is unconfirmed", ""),
+               "unfinished": ("", "", "the previous build 0.9.99rc18 stopped unfinished"),
+               "failed": ("", "", "the previous build 0.9.99rc17 failed and is unresolved"), "none": ("", "", "")}
     for name, expected in [("drive", "unconfirmed"), ("unfinished", "unfinished"), ("failed", ""), ("none", "")]:
         monkeypatch.setattr(timer, "local_state", lambda s, name=name: stores.append(s) or answers[name])
         got = stall_wake.release_running()
@@ -265,7 +265,7 @@ def test_shadow_warns_only_and_logs_the_wake_it_would_start(world):
     action, reason = world.tick()
     assert action == "would-wake" and not world.spawned
     assert {key: level for key, (level, _) in world.raised.items()} == {"rc-due": "WARN", "coordinator-idle": "WARN"}  # no owner push
-    assert world.raised["rc-due"][1].startswith("RC DUE: the RC timer would cut 0.9.99rc18")
+    assert world.raised["rc-due"][1].startswith("BUILD DUE: the build timer would cut 0.9.99rc18")
     assert "queue-red:1419" in world.raised["coordinator-idle"][1]
     assert world.logs == [f"stall wake (shadow): would wake a coordinator: {reason}"] and world.notes == world.logs
     [entry] = audit(world)
@@ -343,8 +343,8 @@ def test_the_users_own_settings_file_never_holds_the_wake(tmp_path, monkeypatch)
 
 def test_live_never_wakes_during_a_release_step(world, monkeypatch):
     world.settings["stall_wake"] = "live"
-    monkeypatch.setattr(stall_wake, "release_running", lambda: "an RC dispatch at 22:56 for 0.9.99rc18 is unconfirmed")
-    assert world.tick() == ("held", "a release step runs: an RC dispatch at 22:56 for 0.9.99rc18 is unconfirmed")
+    monkeypatch.setattr(stall_wake, "release_running", lambda: "a build dispatch at 22:56 for 0.9.99rc18 is unconfirmed")
+    assert world.tick() == ("held", "a release step runs: a build dispatch at 22:56 for 0.9.99rc18 is unconfirmed")
     assert not world.spawned and "rc-due" not in world.raised  # a running dispatch is not a missed cut either
 
 
@@ -438,7 +438,7 @@ def test_a_live_timer_due_for_30_min_with_nothing_driving_is_an_alert_in_every_w
     world.settings.update(rc_timer="live", stall_wake=wake)
     world.tick()
     level, text = world.raised["rc-due"]
-    assert level == "ALERT" and text.startswith("RC DUE: the RC timer would cut 0.9.99rc18 on b6148c85 for 40 min")
+    assert level == "ALERT" and text.startswith("BUILD DUE: the build timer would cut 0.9.99rc18 on b6148c85 for 40 min")
 
 
 def test_off_with_a_shadow_timer_still_raises_nothing(world):
@@ -451,7 +451,7 @@ def test_off_with_a_shadow_timer_still_raises_nothing(world):
 def test_the_timers_own_running_drive_is_driving(world, monkeypatch):
     (world.state / "rc-timer.json").write_text(json.dumps(due_row(NOW - 40 * 60)))
     world.settings.update(rc_timer="live", stall_wake="off")
-    monkeypatch.setattr(stall_wake, "timer_drive", lambda now: "the RC timer's drive of 0.9.99rc18 runs (pid 1)")
+    monkeypatch.setattr(stall_wake, "timer_drive", lambda now: "the build timer's drive of 0.9.99rc18 runs (pid 1)")
     world.tick()
     assert "rc-due" not in world.raised
 

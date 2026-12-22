@@ -92,19 +92,19 @@ def guard_rc(version: str, found: re.Match[str], rows: list[dict[str, Any]], in_
         if nexts:
             seen = tags(nexts[0]) if tags is not None else []
             hint = f"sm release {nexts[0]}rc{next_rc(nexts[0], [*rows, *seen])}" if seen is not None else f"sm release {nexts[0]}rcN"
-        raise Refuse(f"{version} is no release candidate of the next patch or minor after the latest final release "
+        raise Refuse(f"{version} is no build of the next patch or minor after the latest release "
                      f"{latest or '(none known)'} ({', '.join(nexts) or 'none known'})", hint, code=2)
     if tags is not None:
         tagged = tags(base)
         if tagged is None:
-            raise Wait("the rc tags of GitHub could not be read, so the release candidate number cannot be checked", "GitHub")
+            raise Wait("the rc tags of GitHub could not be read, so the build number cannot be checked", "GitHub")
         published = {str(r.get("tagName", "")) for r in rows}
         if f"v{version}" in {str(t["tagName"]) for t in tagged} - published:
             return  # tagged, no GitHub release yet: the same command resumes it (publish, TestFlight, gap notes, journal)
         rows = [*rows, *tagged]
     if int(found[4]) != (want := next_rc(base, rows)):
         why = f"that is {base}rc{want}" + (" (this one is already tagged and published)" if int(found[4]) < want else "")
-        raise Refuse(f"{version} is not the next release candidate of {base}: {why}", f"sm release {base}rc{want}", code=2)
+        raise Refuse(f"{version} is not the next build of {base}: {why}", f"sm release {base}rc{want}", code=2)
 
 
 def guard(version: str, rows: list[dict[str, Any]] | None, in_flight: str,
@@ -155,8 +155,8 @@ def release_drive(**options: Any) -> ReleaseRun:
         from .release_read import release_status
 
         if RC.fullmatch(version) and rc_on_branch(version):
-            raise Refuse(f"release candidates are cut on their release branch now (rc_path = branch): Core would not tag {version} from main",
-                         "sm release rc; back to the old path: rc_path = main, after the owner removed the rc rulesets", code=2)
+            raise Refuse(f"builds are cut on their release branch now (rc_path = branch): Core would not tag {version} from main",
+                         "sm release build; back to the old path: rc_path = main, after the owner removed the rc rulesets", code=2)
         try:
             status = release_status(line=False)
             in_flight = status.version if status.active else ""
@@ -201,7 +201,7 @@ release_drive = native("release drive", writes=True, help=H(
     "what `sm release resume` changes: the freeze, the release PR and its merge, the tag, PyPI, compose, acceptance and the iOS build (TestFlight).",
     "sm release 0.9.55 --live", "sm why 0.9.55",
     "VERSION must be X.Y.Z or `patch`, and the release in flight, the latest release or the next patch or minor after it;\n"
-    "or a release candidate X.Y.ZrcN of the next patch or minor after the latest final release, N one above its highest\n"
+    "or a build X.Y.ZrcN of the next patch or minor after the latest release, N one above its highest\n"
     "rc tag or GitHub release (else 1; an rc tagged but not yet published resumes by naming it again): it stays a pre-release, never Latest, and never runs with --live (the Mini follows stable).\n"
     "Anything else refuses with exit 2 before anything runs. Every option of `sm release resume` works here.\n"
     "At publish it starts the iOS stage for that version, internal TestFlight group only (NOT-CLEAN is an alarm, never an\n"

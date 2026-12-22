@@ -259,6 +259,9 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "A Core change that changes protected paths ends with a GUARD line naming the paths and the authorization command.\n"
     "A check step the run lock refuses as a repeat of a failure on the same tree: when only the machine's load failed a test,\n"
     "`sm check WORKTREE --rerun-flaky REASON` runs it once more and writes the receipt; then this command again.\n"
+    "Before the push the full unit and integration suite runs here once per git tree (`sm check --suite`); documents, web and\n"
+    "plugin files alone need none, and it starts only when no release step runs or waits on this host. --suite ci with\n"
+    "--suite-reason REASON leaves it to the pull request's CI, for this change only: recorded, counted, and the push hook runs in full.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"
     "exit 75 when the ceiling is reached (run it again to keep waiting)."))
 def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean worktree of the head, on its own work branch; or an open PR number."),
@@ -271,11 +274,17 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
          hold: bool = typer.Option(False, "--hold", help="A repository without a merge queue: open the PR and hold it until `sm queue add sm N --expected-head SHA`."),
          authorize_guard: str | None = typer.Option(None, "--authorize-guard", metavar="REASON",
                                                     help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI."),
+         suite: str = typer.Option("", "--suite", metavar="ci", help="`ci`: leave the full suite of an urgent change to its pull request's CI; needs --suite-reason."),
+         suite_reason: str = typer.Option("", "--suite-reason", metavar="REASON", help="With --suite ci: why; recorded for the commit and counted in `sm status --metrics`."),
          plan_only: bool = typer.Option(False, "--plan", help="Print the checked route of this head and run no step.")) -> ShipResult:
     rt = runtime()
     given = {pair.partition("=")[0]: pair.partition("=")[2] for pair in set_ or []}
     if no_queue and (worktree.isdigit() or wait is not None or "no_queue" in given):
         raise Refuse("--no-queue opens a PR from a worktree: not with a PR number, --wait or --set no_queue", f"sm ship {worktree} --live --no-queue", code=2)
+    suite, suite_reason = (value.strip() if isinstance(value, str) else "" for value in (suite, suite_reason))  # a direct call leaves them unset
+    if suite not in ("", "ci") or bool(suite) != bool(suite_reason) or (suite and (len(suite_reason) < 8 or worktree.isdigit() or "suite_ci" in given)):
+        raise Refuse("--suite ci leaves the full suite to the pull request's CI: with a WORKTREE and --suite-reason REASON (8 characters or more)",
+                     f'sm ship {worktree} --live --suite ci --suite-reason "REASON"', code=2)
     hold = hold is True  # a direct call leaves the option unset
     if hold and (worktree.isdigit() or wait is not None or no_queue or other_repo(rt, worktree) is None):
         raise Refuse("--hold opens a PR from a worktree of a repository without a merge queue: not with a PR number, --wait, --no-queue or "
@@ -304,7 +313,7 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     store = rt.providers.store
     kept = _given(store, pl, subject.key, set_)
     inputs = {**plan.inputs, **kept, "no_queue": "yes" if no_queue else "",  # --set wins, then what this head remembers, then what was derived
-              "authorize_guard": authorize or ""}  # --no-queue and --authorize-guard hold for this run only
+              "suite_ci": suite_reason, "authorize_guard": authorize or ""}  # --no-queue, --suite and --authorize-guard hold for this run only
     early.report(rt, worktree, meta=True, reviewed=bool(inputs.get("reviewed")))  # before the check: what the push or queue step would stop on
     for line in mark_bead(rt, str(inputs.get("bead", "none")), worktree, live, plan):
         rt.say(line)

@@ -1,4 +1,4 @@
-"""`sm release rc` and the RC view (`sm status --metrics`, bare `sm status`, `sm why X.Y.ZrcN`). GitHub is `FakeGh`;
+"""`sm release build` and the RC view (`sm status --metrics`, bare `sm status`, `sm why X.Y.ZrcN`). GitHub is `FakeGh`;
 nothing is dispatched unless Core's side and every owner setting read ready, and no setting is ever written."""
 
 import base64
@@ -92,10 +92,10 @@ def test_rc_versions_are_versions_for_sm_why_and_refused_by_the_stable_release(r
     assert why_subject.kind("0.9.98rc1") == "version" and why_subject.kind("v0.9.98rc12") == "version" and why_subject.kind("0.9.98") == "version"
     assert why_subject.kind("0.9.98rc") == "bead"
     out = invoke(rt, ["release", "0.9.98rc1"])
-    assert out.exit_code == 2 and "sm release rc" in out.stdout + out.stderr and gh.calls == []
+    assert out.exit_code == 2 and "sm release build" in out.stdout + out.stderr and gh.calls == []
 
 
-# ----------------------------------------------------------------------------- sm release rc
+# ----------------------------------------------------------------------------- sm release build
 def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_nothing(rt, gh):
     not_ready(gh)
     out, found = plan(rt)
@@ -110,7 +110,7 @@ def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_noth
     assert found.lines[-1].startswith("NOT-READY: Core's cut job is not built") and "RELEASE_CHANNELS" in found.lines[-1]
     assert not any("workflow" in line and "run" in line.split() for line in gh.lines()) and gh.writes() == []
     text = invoke(rt, ["release", "rc"]).stdout
-    assert text.startswith("RC PLAN") and "MISSING  variable RELEASE_CHANNELS: unset -> owner setting" in text and "no setting is changed here" in text
+    assert text.startswith("BUILD PLAN") and "MISSING  variable RELEASE_CHANNELS: unset -> owner setting" in text and "no setting is changed here" in text
 
 
 def test_unreadable_settings_fail_closed_and_are_named(rt, gh):
@@ -215,7 +215,7 @@ def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
     head = view.headline()
     assert head == "newest v0.9.98rc1: published; G1 27.0 min (from the request)  G1 MET; accepted"
     text = view.render()
-    assert text[0].startswith("RELEASE CANDIDATES  newest") and any("done     wheel attested" in line for line in text)
+    assert text[0].startswith("BUILDS  newest") and any("done     wheel attested" in line for line in text)
     assert any("Mac mini: 0.9.97 live, channel unknown" in line for line in text)
     row = metrics.rc_metric(view)
     assert (row.label, row.value, row.met, row.note) == ("6", 27.0, True, head)
@@ -258,12 +258,12 @@ def test_no_rc_yet_says_so_and_names_what_is_missing():
     not_ready(gh)
     view = rc.view(client(gh), REPO, [("v0.9.97", iso(3600)), ("app-v0.9.97", iso(3600))], NOW, times(""), times(""), [], [])
     assert view.newest is None and view.published_7d == 0
-    assert view.headline().startswith("No release candidates published yet: Core's cut job is not built (PRs C1, C2")
+    assert view.headline().startswith("No builds published yet: Core's cut job is not built (PRs C1, C2")
     assert "owner settings missing: variable RELEASE_CHANNELS, secret RELEASE_DEPLOY_KEY" in view.headline()
-    assert rc.RcView().headline() == "No release candidates published yet: readiness not read"
+    assert rc.RcView().headline() == "No builds published yet: readiness not read"
     assert rc.summary([]) == "nothing missing that sm can read"
     row = metrics.rc_metric(view)
-    assert row.value is None and row.met is None and row.stages == [] and row.note.startswith("No release candidates")
+    assert row.value is None and row.met is None and row.stages == [] and row.note.startswith("No builds")
 
 
 def test_status_metrics_carries_the_rc_view_and_bare_status_its_headline(tmp_path):
@@ -272,11 +272,11 @@ def test_status_metrics_carries_the_rc_view_and_bare_status_its_headline(tmp_pat
     out = run_metrics(tmp_path, fake, "--format", "json")
     data = json.loads(out.stdout)
     assert out.exit_code == 0 and data["rc"]["newest"] is None and data["metrics"][-1]["key"] == "rc_g1"
-    assert data["metrics"][-1]["note"].startswith("No release candidates published yet")
+    assert data["metrics"][-1]["note"].startswith("No builds published yet")
     text = run_metrics(tmp_path, fake, status_metrics_cache_seconds=0).stdout
-    assert "\nRELEASE CANDIDATES  No release candidates published yet" in text and "6. release candidate" in text
+    assert "\nBUILDS  No builds published yet" in text and "6. build" in text
     state = next(Path(tmp_path).rglob("status-metrics.json")).parent
-    assert status_area.rc_line(state).startswith("RC  No release candidates published yet") and status_area.rc_line(tmp_path / "none") == ""
+    assert status_area.rc_line(state).startswith("Newest build  No builds published yet") and status_area.rc_line(tmp_path / "none") == ""
     (state / "status-metrics.json").write_text(json.dumps({"metrics": {"rc": {"newest": "broken"}}}))
     assert status_area.rc_line(state) == ""
 
@@ -340,8 +340,8 @@ def test_a_published_rc_that_cannot_be_read_is_never_none_published():
     gh.on("releases/tags/v0.9.98rc1", 502)
     view = rc.view(client(gh), REPO, [("v0.9.98rc1", iso(600)), ("app-v0.9.98rc2", iso(60))], NOW, times(""), times(""), [], [])
     assert view.newest is None and view.tried == "v0.9.98rc1" and not view.checks
-    assert view.headline().startswith("newest v0.9.98rc1 could not be read:") and "No release candidates" not in view.headline()
-    assert view.unknown and view.unknown[0].startswith("release candidates: cannot read releases")
+    assert view.headline().startswith("newest v0.9.98rc1 could not be read:") and "No builds" not in view.headline()
+    assert view.unknown and view.unknown[0].startswith("builds: cannot read releases")
     assert "could not be read" in metrics.rc_metric(view).note
     gh.on("releases/tags/v0.9.98rc1", 404)
     found, why = rc.one(client(gh), REPO, "v0.9.98rc1", times(""), times(""), [])
@@ -358,7 +358,7 @@ def test_rc_rows_stay_out_of_the_full_release_series():
     assert [r.tag for r in mixed.releases] == [r.tag for r in plain.releases]
     assert [s.id for s in mixed.goals[0].samples] == ["v0.9.98rc1", *(s.id for s in plain.goals[0].samples)]  # G1 counts the RC; app mirrors stay out
     assert by["release_lead"].value == {m.key: m for m in plain.metrics}["release_lead"].value
-    assert by["rcs_per_hour"].per_day == {m.key: m for m in plain.metrics}["rcs_per_hour"].per_day + 1 and "release candidates" in by["rcs_per_hour"].note
+    assert by["rcs_per_hour"].per_day == {m.key: m for m in plain.metrics}["rcs_per_hour"].per_day + 1 and "builds" in by["rcs_per_hour"].note
 
 
 def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(tmp_path, monkeypatch):
@@ -452,7 +452,7 @@ def test_named_rc_count_requires_complete_matching_github_publications(tmp_path,
     assert view.macs[0].live is None and view.macs[0].follower_version == "0.9.97"
     if history == "complete":
         assert (view.published_1h, view.published_7d) == (1, 2)
-        assert "GitHub RCs published in the last 7 days: 2" in text
+        assert "GitHub builds published in the last 7 days: 2" in text
     else:
         assert view.published_1h is None and view.published_7d is None
         assert view.history_error and "last 7 days: unknown" in text
@@ -462,7 +462,7 @@ def test_named_rc_count_requires_complete_matching_github_publications(tmp_path,
 def test_incomplete_release_history_cannot_report_zero_or_no_candidates():
     view = rc.view(client(FakeGh()), REPO, [], NOW, times(""), times(""), [], [], history_error="unavailable")
     assert view.newest is None and view.published_7d is None and view.published_1h is None
-    assert view.headline() == "Release candidate history incomplete"
+    assert view.headline() == "Build history incomplete"
     assert "last 7 days: unknown (unavailable)" in "\n".join(view.render())
 
 
@@ -518,7 +518,7 @@ def test_an_unwritable_intent_never_dispatches(rt, gh, monkeypatch):
 
     monkeypatch.setattr(store, "save", fail)
     out, _ = plan(rt)
-    assert out.exit_code != 0 and "cannot save the RC request" in out.stdout + out.stderr
+    assert out.exit_code != 0 and "cannot save the build request" in out.stdout + out.stderr
     assert not any(c[1:3] == ["workflow", "run"] for c in gh.calls)
 
 
@@ -567,7 +567,7 @@ def test_an_unreadable_driver_journal_only_degrades_the_request_clock(tmp_path, 
     out = run_metrics(tmp_path, fake, "--format", "json")
     assert out.exit_code == 0
     data = json.loads(out.stdout)
-    assert any("release candidates: request history unreadable" in s for s in data["unknown"])
+    assert any("builds: request history unreadable" in s for s in data["unknown"])
     assert data["metrics"][0]["value"] and data["rc"] is not None
 
 
@@ -585,7 +585,7 @@ def test_a_fresh_old_metrics_cache_cannot_hide_hourly_rc_counts(tmp_path, old_ma
     fake.on(f"repos/{REPO}/releases?per_page=100", [{"tag_name": "v0.9.98rc1", "published_at": iso(60)}])
     fake.on("releases/tags/v0.9.98rc1", 502)
     out = run_metrics(tmp_path, fake)
-    assert out.exit_code == 0 and "GitHub RCs published in the last hour: 1 (target 4)" in out.stdout
+    assert out.exit_code == 0 and "GitHub builds published in the last hour: 1 (target 4)" in out.stdout
 
 
 @pytest.mark.parametrize(("cached", "cutoff", "driver", "expected"), [

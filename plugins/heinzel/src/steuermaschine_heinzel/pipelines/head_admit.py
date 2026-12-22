@@ -41,6 +41,7 @@ INPUTS = {
     "body_file": "a file with the PR body (default: `Bead BEAD.`)",
     "reviewed": "the written reason of an independent review, when the diff guard flagged the PR",
     "no_queue": "non-empty: open the PR and stop before the queue (`sm ship --no-queue`); empty again queues it",
+    "suite_ci": "the reason to leave the full suite to the pull request's CI (`sm ship --suite ci --suite-reason`), for this run only",
     "authorize_guard": "the operator's reason for `sm queue add --authorize-guard`, pinned to the pushed head (`sm ship --authorize-guard`)",
 }
 TRAPS = {
@@ -106,6 +107,8 @@ def suite_probe(ctx: Ctx) -> str | None:
 
 
 def suite(ctx: Ctx) -> str:
+    if reason := str(ctx.inputs.get("suite_ci") or ""):
+        return suite_evidence.leave_to_ci(ctx, Path(ctx.subject.facts["worktree"]), reason)
     return str(ok("check", worktree=Path(ctx.subject.facts["worktree"]), suite_=True).render()[0])
 
 

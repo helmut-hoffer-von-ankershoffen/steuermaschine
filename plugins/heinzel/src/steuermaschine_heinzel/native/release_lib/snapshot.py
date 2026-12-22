@@ -25,7 +25,7 @@ def asset_digest(release: dict, filename: str, candidate: bool = False) -> str:
     and final; a release candidate (`candidate`) must be published and a pre-release, never final."""
     if candidate:
         if release.get("draft") is not False or release.get("prerelease") is not True:
-            raise InvalidSnapshot("release candidate is not published as a pre-release")
+            raise InvalidSnapshot("build is not published as a pre-release")
         return _provider_digest(release, filename)
     if release.get("draft") is not False or release.get("prerelease") is not False:
         raise InvalidSnapshot("release is not published and final")

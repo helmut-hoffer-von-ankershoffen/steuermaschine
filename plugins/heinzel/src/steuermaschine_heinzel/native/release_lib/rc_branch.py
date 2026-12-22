@@ -68,7 +68,7 @@ def require(condition: object, why: str) -> None:
 def check_run(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], repo: str, environment: str, get: Read) -> None:
     """Conditions 1 and 2: GitHub's own records of the waiting run."""
     attempt = run.get("run_attempt")
-    require(TAG.fullmatch(tag), "the tag is no release candidate")
+    require(TAG.fullmatch(tag), "the tag is no build")
     require(run.get("path") == PUBLISH and run.get("event") == "push" and run.get("head_branch") == tag
             and (run.get("head_repository") or {}).get("full_name") == repo, "the waiting run is not the Publish run of the candidate's tag")
     require(type(attempt) is int and 1 <= attempt <= MAX_ATTEMPTS, f"run attempt {attempt} is past the limit")
@@ -176,7 +176,7 @@ def proof(tag: str, repo: str, get: Read, commands: Any, core: Path | None) -> s
     Raises:
         Refused: A condition does not hold or cannot be read (NotYet: ask again soon).
     """
-    require(TAG.fullmatch(tag), "the tag is no release candidate")
+    require(TAG.fullmatch(tag), "the tag is no build")
     require(core is not None, "main's scripts need the Core repository: set queue_core_repo in [heinzel]")
     try:
         channels = check_settings(get)

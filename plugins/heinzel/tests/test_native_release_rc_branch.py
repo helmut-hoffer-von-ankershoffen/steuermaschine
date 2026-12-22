@@ -212,7 +212,7 @@ def test_no_core_repository_another_tag_or_nothing_pending_approves_nothing():
     hub = Github()
     hub.pending = []
     assert hub.approve() == [] and hub.lines == []
-    assert str(rc_branch.mismatch("v0.9.99", {}, [], REPO, signing.ENVIRONMENT, dict().get, None, None)) == "the tag is no release candidate"
+    assert str(rc_branch.mismatch("v0.9.99", {}, [], REPO, signing.ENVIRONMENT, dict().get, None, None)) == "the tag is no build"
 
 
 # ----------------------------------------------------------------------------- the follower
@@ -311,7 +311,7 @@ def test_a_cut_is_followed_to_its_publication_with_testflight_from_the_tag(rt, g
         on_github(gh, monkeypatch, [{"cut": RUNNING}, {"tagged": True, "publish": RUNNING}, {"tagged": True, "release": {**PUBLIC, "draft": True}, "publish": GREEN},
                                     {"tagged": True, "release": PUBLIC}])
         done, code = followed(rt)
-    assert code == 0 and stored(rt)["tagged"] is True and done.state == rc.PUBLISHED and done.lines[-1] == f"RC PUBLISHED v{VERSION}" and "IOS-OK" in done.lines
+    assert code == 0 and stored(rt)["tagged"] is True and done.state == rc.PUBLISHED and done.lines[-1] == f"BUILD PUBLISHED v{VERSION}" and "IOS-OK" in done.lines
     assert stored(rt)["state"] == rc.PUBLISHED and rt.alarms == {}
     assert TestflightStep.made[0].calls == [("start", VERSION, STAMP), ("published", VERSION)]
 
@@ -399,7 +399,7 @@ def test_a_candidate_tag_nobody_asked_for_is_alarmed_once(rt, gh):
     foreign = [*new, "v0.9.99rc18"]
     assert unasked(rt, gh, foreign, status=None) == [] and rt.alarms == {}  # unreadable: looked at again
     assert "v0.9.99rc18 was requested by nobody here" in unasked(rt, gh, foreign)[0]
-    assert "RC TAG NOBODY ASKED FOR: v0.9.99rc18" in rt.alarms.pop(f"{rc_follow.UNASKED}:v0.9.99rc18")
+    assert "BUILD TAG NOBODY ASKED FOR: v0.9.99rc18" in rt.alarms.pop(f"{rc_follow.UNASKED}:v0.9.99rc18")
     assert unasked(rt, gh, foreign) == [] and rt.alarms == {}
     assert unasked(rt, gh, [*foreign, "v0.9.99rc19"], status="ahead") == [] and rt.alarms == {}  # the older path tags on main
     gh.on("git/matching-refs/tags/v", 502)
@@ -548,7 +548,7 @@ def facts(gh, store, runs, path="branch", **more):
 
 
 def test_the_branch_path_cuts_mains_tip_while_its_lanes_still_run(rt, gh, monkeypatch):
-    monkeypatch.setattr(rc_timer, "local_state", lambda store: ("", "", "the previous RC 0.9.99rc3 stopped unfinished"))
+    monkeypatch.setattr(rc_timer, "local_state", lambda store: ("", "", "the previous build 0.9.99rc3 stopped unfinished"))
     pending = [run(5, SHA, None, status="in_progress")]
     found = facts(gh, rt.providers.store, pending)
     assert rc_timer.decide("live", found)[::2] == ("would-cut", "0.9.99rc4") and found.sha == SHA

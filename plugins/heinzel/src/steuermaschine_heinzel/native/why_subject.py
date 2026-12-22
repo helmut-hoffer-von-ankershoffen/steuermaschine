@@ -200,7 +200,7 @@ def now() -> WhyNow:
     "the command on the WHY or NEXT line it prints",
     "SUBJECT: a number under 100000 is a pull request of the repository of the current checkout (plugins, acme, sf), else of\n"
     "the core repository; `plugins 141` (or `sm 139`) names that repository's PR from anywhere; a larger number is a run id; X.Y.Z a version;\n"
-    "X.Y.ZrcN a release candidate (its stages to published and its G1 clock);\n"
+    "X.Y.ZrcN a build (its stages to published and its G1 clock);\n"
     "`main` the main branch; a full GitHub PR URL that pull request in the repository it names; a word with a slash a branch\n"
     "(its pull request); any other word an issue. Without SUBJECT: why the merge queue does not merge, and the release in\n"
     "flight. A pull request with a red required check also shows the CI cause; a red merge gate of a core PR also shows\n"

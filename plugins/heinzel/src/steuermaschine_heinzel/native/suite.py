@@ -2,7 +2,8 @@
 
 Hosted CI repeated what this machine could have said: a unit or integration test that fails here too. So a code change is
 pushed only with a receipt that the whole suite passed on exactly its tree. One suite runs at a time on a machine (a lock
-of its own, which names its holder), in the heavy lane of the run lock. What the evidence is: `check_lib/suite.py`.
+of its own, which names its holder), in the heavy lane of the run lock, and none starts while a release cut or drive
+runs or waits for a step here. What the evidence is: `check_lib/suite.py`.
 
 The run gets only a short list of the caller's variables (`environment`), and starts only when the worktree's environment,
 seen with the same variables, is the one its lockfile names.
@@ -147,6 +148,51 @@ def one_at_a_time(rt: Any, wait: float) -> Iterator[None]:
         slot.__exit__(None, None, None)
 
 
+def release_at_work(rt: Any) -> str:
+    """What a release does on this machine right now, '' when nothing: its cut holds the release lock (freeze to tag),
+    the TestFlight step archives or uploads (its own lock), or a step of a cut or drive (an exclusive run of the run lock)
+    runs or waits. Unreadable says nothing: the run lock
+    itself still lets no suite start beside an exclusive run."""
+    from .lock import lock_of
+    from .rc_timer import lock_held
+
+    if lock_held(statedir.path("release.lock")):
+        return "a release cut is running"
+    if lock_held(statedir.path("ios") / "work" / "ios.lock"):
+        return "the TestFlight step of a release is running"
+    return str(lock_of().exclusive_claim())
+
+
+def yield_to_release(rt: Any, wait: float) -> None:
+    """Wait until no release step runs or waits here: a suite would raise the load that step waits for. Raises Wait."""
+    clock, told = rt.providers.clock, ""
+    until = clock.now() + wait
+    while busy := release_at_work(rt):
+        if clock.now() + POLL_SECONDS > until:
+            raise Wait(f"no suite starts beside a release: {busy}", "the release step on this machine; run the same command again")
+        if busy != told:
+            rt.say(f"suite: waits for the release: {busy}")
+            told = busy
+        clock.sleep(POLL_SECONDS)
+
+
+def leave_to_ci(rt: Any, wt: Path, reason: str) -> str:
+    """Record that this commit's suite is left to its pull request's CI. It is no receipt: the push hook runs everything.
+    Tests that failed in this tree's suite here are named, in the record and in the line."""
+    head, tree, dirty = state_of(rt.providers.commands, wt)
+    if dirty:
+        raise Refuse(f"{wt} has uncommitted paths: the record is for a commit", f"git -C {wt} status")
+    red = rt.providers.store.load(suite.FAILED, suite.key(tree, [str(word) for word in setting(rt, "suite_command")])) or {}
+    row = {"tree": tree, "reason": reason, "at": rt.providers.clock.now(), "failed": [str(failure["test"]) for failure in red.get("failures") or []]}
+    rt.providers.store.save(suite.LEFT, head, row)
+    return f"the full suite is left to CI: {suite.why_left(row)}"
+
+
+def left_to_ci(store: Any, head: str) -> str:
+    """The reason the suite of commit HEAD was left to CI, '' when it was not."""
+    return suite.why_left(store.load(suite.LEFT, head))
+
+
 def _read(report: Path) -> suite.Outcome | None:
     try:
         return suite.read(report)
@@ -172,10 +218,12 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
     report = folder / f"{name}.xml"
     report.unlink(missing_ok=True)
     clock = rt.providers.clock
-    load = start_load(rt.settings, rt.providers.commands)
+    load, began_at = start_load(rt.settings, rt.providers.commands), suite.began(rt.providers.store)
     hint = f'sm check {wt} --suite --rerun-flaky "REASON" (once per tree, the reason is recorded)'
+    if began_at is None:
+        rt.providers.store.save(suite.BEGAN, "at", {"at": clock.now()})
     rt.say(f"suite: the full unit and integration suite of {wt.name} (about 5 to 8 minutes; the run lock says what it waits for)")
-    began = clock.now()
+    started = clock.now()
     with isolated_gate(_preflight.gated(False, True, int(setting(rt, "suite_timeout_seconds")), rerun_flaky=reason, rerun_hint=hint,
                                         environ=environment(), max_wait=int(setting(rt, "suite_wait_seconds")))) as gate:
         rc, output = gate(suite.argv(command, wt, report), cwd=wt)
@@ -186,7 +234,7 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
         raise Refuse(f"NOT READY: the full suite proves nothing: {why}\n{_preflight.head.tail(output)}"
                      + (f"\nfailed before that:\n{suite.shown(found.failures)}" if found and found.failures else ""), f"sm ship {wt} --live")
     assert found is not None  # unfinished() names a missing report
-    return {"passed": found.passed, "seconds": round(clock.now() - began, 1), "load": round(load, 1), "at": clock.now(),
+    return {"passed": found.passed, "seconds": round(clock.now() - started, 1), "load": round(load, 1), "at": clock.now(),
             "failures": [f.__dict__ for f in found.failures], "retried": False}
 
 
@@ -293,6 +341,7 @@ def run(rt: Any, wt: Path, own_only: str, reason: str = "") -> SuiteCheck:
         if record and record.get("retried") and not reason:
             raise _refused(wt, record["failures"], f"the full suite already failed on this tree ({len(record['failures'])} test(s)); nothing changed since")
         if not record or record.get("retried"):
+            yield_to_release(rt, float(setting(rt, "suite_wait_seconds")))
             record = full_run(rt, wt, command, name, reason)
             if record["failures"]:
                 store.save(suite.FAILED, name, record)

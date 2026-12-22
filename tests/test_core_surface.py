@@ -106,6 +106,16 @@ def test_a_read_only_stub_runs_the_new_command_and_says_so_on_stderr():
     assert (out.exit_code, out.stdout) == (0, "list red\n") and "Renamed: sm stuff list (was: sm box list)" in out.stderr
 
 
+def test_a_writing_old_name_may_keep_working_for_one_version(monkeypatch):
+    """`runs=True`: jobs and agents that still type the old name do the same thing, and read the new name on stderr."""
+    monkeypatch.setattr(area, "RENAMES", [Renamed("box put", "stuff put", runs=True)])
+    out = invoke(rt(), ["box", "put", "x"])
+    assert (out.exit_code, out.stdout) == (0, "put x\n") and "Renamed: sm stuff put (was: sm box put)" in out.stderr
+    text = invoke(rt(), ["box", "put", "--help"]).stdout
+    assert "Renamed: sm stuff put" in text and "read-only" not in text
+    assert "sm box put" not in visible(rt())
+
+
 def test_a_writing_stub_runs_nothing_and_exits_2_naming_the_new_command():
     out = invoke(rt(), ["box", "put", "x"])
     assert out.exit_code == 2 and out.stdout == "" and "Renamed: sm stuff put (was: sm box put)" in out.stderr

@@ -82,21 +82,21 @@ def ready(q: Any, data: dict[str, Any], item: dict[str, Any], tip: str, now: flo
 
 def suggest(q: Any, data: dict[str, Any], version: str, now: float) -> str:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*", version):
-        return "RC preparation needs a version like 1.2.3rc4."
+        return "Build preparation needs a version like 1.2.3rc4."
     try:
         if not available(data):
-            return "RC preparation waits for holds, armed PRs, batches and updates to clear."
+            return "Build preparation waits for holds, armed PRs, batches and updates to clear."
         tip = tagged_tip(version)
         if not tip or not pending(q, tip):
-            return "RC preparation needs pending original main CI on the exact RC tag."
+            return "Build preparation needs pending original main CI on the exact build tag."
         for item in data["items"]:
             if not ready(q, data, item, tip, now):
                 continue
             if q.load() != data or not available(data) or not pending(q, tip) or tagged_tip(version) != tip:
-                return "RC preparation evidence changed. Check again."
+                return "Build preparation evidence changed. Check again."
             return (f"Local preparation only while main CI runs on v{version} ({tip}): "
                     "Verify the merge used that main SHA and run sm check on the new head. All gates still apply. "
                     f"Local command: sm pr update {item['pr']} --expected-head {item['guarded_head']} --no-push")
-        return "No eligible queued PR for local RC preparation."
+        return "No eligible queued PR for local build preparation."
     except (Refuse, Wait, OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError):
-        return "RC preparation evidence unreadable. No update suggested."
+        return "Build preparation evidence unreadable. No update suggested."

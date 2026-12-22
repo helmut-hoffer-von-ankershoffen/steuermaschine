@@ -32,7 +32,7 @@ SURFACE = Surface(
     visible=(
         "next", "check", "ship", "why", "status", "note",
         "review", "review next", "review verdict", "review sonar", "review approve-gate",
-        "release", "release plugin", "release drive", "release rc",
+        "release", "release plugin", "release drive", "release build",
         "work", "work add", "work list", "work show", "work note", "work done", "work done-batch", "work brief", "work refill", "work sweep",
         "work set", "work triage", "work confirm", "work verify", "work lint", "work schema", "work backfill", "work stats",
         "mini", "mini verify", "mini update",
@@ -56,7 +56,7 @@ SURFACE = Surface(
         "VERSION is X.Y.Z or `next` (the release in flight, else the next patch), and the release in flight, the latest\n"
         "release or the next patch or minor after it. --dry-run checks the cut and the tail and publishes nothing.\n"
         "`sm release plugin NAME` releases one plugin whose version on main is not published yet.\n"
-        "`sm release rc [COMMIT]` requests a release candidate X.Y.ZrcN on the PR-tested base (NOT-READY names what is missing).")),),
+        "`sm release build [COMMIT]` requests a build X.Y.ZrcN on the PR-tested base (NOT-READY names what is missing).")),),
     rules=("  WORKTREE        a git worktree of one change on its own branch; PR a pull request number of the core repository.",),
 )
 
@@ -72,6 +72,7 @@ WORK_LIST = Verb("work list", "beads tasks ls")
 WORK_SHOW = Verb("work show", "beads tasks show")
 WORK_NOTE = Verb("work note", "beads tasks note")
 WORK_DONE = Verb("work done", "beads tasks done")
+RELEASE_BUILD = Verb("release build", "release rc")  # every version cut from main is a build
 REVIEW_NEXT = Verb("review next", "review list")
 RUNNERS_APPLY = Verb("self runners apply", "runners apply")
 
@@ -89,6 +90,7 @@ RENAMES = [
     Renamed("work tasks ls", "work list"), Renamed("work tasks show", "work show"),
     Renamed("beads brief", "work brief"), Renamed("beads refill", "work refill"), Renamed("beads sweep", "work sweep"),
     Renamed("review list", "review next"),
+    Renamed("release rc", "release build", runs=True),  # answers for one version, then it goes
     Renamed("ci sonar-close", "review sonar"),
     Renamed("ci main", "why main"),
     Renamed("ci why", "why", stub=False), Renamed("pr why", "why", stub=False), Renamed("queue why", "why", stub=False),

@@ -64,11 +64,39 @@ banned = ['(?<!release )\bcandidates?\b', '\bnightly\b']
 scope = "visible"
 
 [[term]]
-concept = "release channel"
-canonical = "channel: Edge, Stable"
-banned = ['\bLatest\b']
+concept = "build"
+canonical = "build: every version cut from main"
+banned = ['\bRCs?\b', '\b[Ss]napshots?\b(?! (?:producer|test))', '\b[Ee]dge builds?\b']
 case = true
 scope = "visible"
+
+[[term]]
+concept = "release"
+canonical = "release: a promoted release candidate"
+banned = ['\bfinals\b', '\ba final\b', '\bfinal (?:release|version|upload)s?\b', '\bstable builds?\b']
+scope = "visible"
+
+[[term]]
+concept = "release channel"
+canonical = "channel: Dev, Beta, Stable"
+banned = ['\bLatest\b', '\bEdge\b']
+case = true
+scope = "visible"
+
+[[term]]
+concept = "promote"
+canonical = "promote"
+banned = ['\bfinali[sz](?:e|es|ed|ing)\b', '\bpublish(?:es|ed)? final\b']
+
+[[term]]
+concept = "withdraw"
+canonical = "withdraw"
+banned = ['\byank(?:s|ed|ing)?\b']
+
+[[term]]
+concept = "lead time"
+canonical = "lead time"
+banned = ['\bcycle times?\b', '\bthroughput times?\b']
 
 [[term]]
 concept = "production host"
@@ -139,9 +167,15 @@ reason = "sm's own pipeline run states (engine runs), not a CI run"
 until = "keep"
 
 [[allow]]
-path = "release rc"
+path = "release build"
 term = "host"
 reason = "macOS fact: the Mac signing environment of the macOS app"
+until = "keep"
+
+[[allow]]
+path = "release drive"
+term = "build"
+reason = "`--snapshot-acceptance`: the public copy pinned at the tag that acceptance reads, not a build"
 until = "keep"
 
 [[allow]]

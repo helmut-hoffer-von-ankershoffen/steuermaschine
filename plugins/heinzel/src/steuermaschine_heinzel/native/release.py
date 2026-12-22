@@ -222,7 +222,7 @@ def tell_ios_runs(testflight: release_ios.Stage) -> None:
     "the old tag must still be the recorded object. Core's Release tag run on the merge replaces the tag; it verifies the\n"
     "new tag, its record of the old object and the publisher run, then continues the tail (with --live too). A failed\n"
     "candidate is closed and the freeze lifted: fix main, run the same command again. A published version is refused.\n"
-    "--republish --reason R: a tagged release candidate X.Y.ZrcN whose Publish failed and that no surface has: reruns the failed\n"
+    "--republish --reason R: a tagged build X.Y.ZrcN whose Publish failed and that no surface has: reruns the failed\n"
     "jobs of the Release tag run that made the tag (same tag, same finished artifacts, at most 3 attempts), checks that the\n"
     "published manifest names that commit and a passed run, then continues the tail. A public release, a draft or a version on\n"
     "PyPI is refused with its next step; an unreadable answer refuses.\n"
@@ -252,7 +252,7 @@ def release_resume(
                                "its recorded head), then cut again from main's gated tip; needs --reason."),
     replace_tag: bool = typer.Option(False, "--replace-tag", help="Replace the unpublished tag of a failed publication, or tag a merged release whose Release tag "
                                      "run failed before any tag, after a fresh first-attempt candidate of current main passed; needs --reason."),
-    republish: bool = typer.Option(False, "--republish", help="Release candidate X.Y.ZrcN whose Publish failed after its tag: rerun the failed jobs of the run "
+    republish: bool = typer.Option(False, "--republish", help="Build X.Y.ZrcN whose Publish failed after its tag: rerun the failed jobs of the run "
                                    "that made the tag; needs --reason."),
     withdraw: bool = typer.Option(False, "--withdraw", help="Take back an unpublished, untagged release, also after its release PR opened: PR closed, branches deleted at "
                                   "the recorded head, freeze lifted, window closed; needs --reason."),

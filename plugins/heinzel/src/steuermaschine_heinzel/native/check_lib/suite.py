@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -28,6 +28,8 @@ ENVIRONMENT = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "
 """All that the check of the environment, the suite and a second run get from the caller: where programs, the home and
 temporary files are, the language, who runs it, and the run lock's own two. Everything else could change which tests run
 or on what code (PYTEST_ADDOPTS, also through UV_ENV_FILE; UV_PROJECT_ENVIRONMENT; HZ_TEST_TIMEOUT_SCALE), so nothing else goes through."""
+BEGAN = "heinzel.suite.began"  # state store: when this machine ran its first full suite
+LEFT = "heinzel.suite.left"  # state store: a commit whose suite was left to the pull request's CI, with the reason; never a receipt
 MAX_RETRY = 5  # more failed tests than this are no flake: they are named, none is run again
 WIDTH = 300
 STOPPED = re.compile(r"^!{3,} (.+?) !{3,}\s*$", re.MULTILINE)  # pytest's own line for a session that ended early (a session timeout, an interrupt)
@@ -44,6 +46,18 @@ class Failure:
 class Outcome:
     passed: int = 0
     failures: tuple[Failure, ...] = ()
+
+
+def began(store: Any) -> float | None:
+    """When this machine ran its first full suite, None before it: no flaky test can have been seen earlier."""
+    at = (store.load(BEGAN, "at") or {}).get("at")
+    return float(at) if isinstance(at, int | float) else None
+
+
+def why_left(row: Mapping[str, Any] | None) -> str:
+    """Why the suite of a commit was left to CI ('' when it was not), with the tests that had failed here before."""
+    failed = list((row or {}).get("failed") or [])
+    return str((row or {}).get("reason") or "") + (f"; the suite had FAILED here: {', '.join(failed[:3])}{f' and {len(failed) - 3} more' if len(failed) > 3 else ''}" if failed else "")
 
 
 def key(tree: str, command: Sequence[str]) -> str:

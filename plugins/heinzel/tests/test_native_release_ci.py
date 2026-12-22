@@ -586,7 +586,7 @@ def test_a_failed_candidate_step_keeps_the_latest_result_and_exits_1(rt, gh, mon
     monkeypatch.setattr(area, "follow_rc", lambda *a: (_ for _ in ()).throw(ValueError("garbled record")))
     tick = follow_here(rt)
     assert tick.exit == 1 and tick.version == "0.9.54" and "LIVE-OK 0.9.54" in tick.lines
-    assert tick.lines[-1] == "follow: the release candidate's iOS step failed (ValueError: garbled record)"
+    assert tick.lines[-1] == "follow: the build's iOS step failed (ValueError: garbled record)"
 
 
 def test_the_candidate_is_above_the_final_tags_and_latest_each_on_its_own():

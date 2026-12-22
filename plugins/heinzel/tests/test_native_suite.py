@@ -311,6 +311,61 @@ def test_one_suite_at_a_time_and_the_wait_names_the_other(world, monkeypatch):
     assert done.exit_code == 75 and "pid 77" in done.stderr
 
 
+def test_no_suite_starts_while_a_release_step_runs_or_waits_here(world, monkeypatch):
+    w = world(suite_wait_seconds=30)
+    claims = ["a release cut is running", "an exclusive run (a release or critical-path push) waits for the load to fall", ""]
+    monkeypatch.setattr(suite, "release_at_work", lambda _: claims.pop(0) if len(claims) > 1 else claims[0])
+    done = w.go()
+    assert done.exit_code == 0 and done.stderr.count("suite: waits for the release:") == 2 and len(w.ran()) == 1, done
+    claims[:] = ["a release cut is running"]
+    w.machine.on("rev-parse HEAD^{tree}", "8" * 40)
+    done = w.go()
+    assert done.exit_code == 75 and "no suite starts beside a release: a release cut is running" in done.stderr and len(w.ran()) == 1
+
+
+def test_a_release_is_seen_by_its_lock_and_by_an_exclusive_run(world, tmp_path):
+    import fcntl
+
+    w = world()
+    with native_runtime(w.rt):
+        assert suite.release_at_work(w.rt) == ""
+        path = statedir.path("release.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            assert suite.release_at_work(w.rt) == "a release cut is running"
+        ios = statedir.path("ios") / "work" / "ios.lock"
+        ios.parent.mkdir(parents=True)
+        with ios.open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            assert "TestFlight step" in suite.release_at_work(w.rt)
+        with (tmp_path / "locks" / "gate.exclusive.lock").open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            assert "an exclusive run (a release" in suite.release_at_work(w.rt)
+
+
+def test_a_suite_left_to_ci_is_recorded_for_the_commit_and_is_no_receipt(world):
+    w = world()
+    with native_runtime(w.rt):
+        assert suite.leave_to_ci(w.rt, w.core, "hotfix for the broken updater") == "the full suite is left to CI: hotfix for the broken updater"
+    store = w.rt.providers.store
+    assert suite.left_to_ci(store, HEAD) == "hotfix for the broken updater" and suite.left_to_ci(store, "e" * 40) == "" and w.receipt() is None
+    assert not push(w)[1][0][0][4].endswith("covered_push.py")  # the push hook runs in full
+    w.machine.on("status --porcelain", " M a.py")
+    with native_runtime(w.rt), pytest.raises(suite.Refuse, match="uncommitted"):
+        suite.leave_to_ci(w.rt, w.core, "hotfix for the broken updater")
+
+
+def test_a_suite_that_failed_here_is_named_when_it_is_left_to_ci(world):
+    """Review of 00a7a3e3: `--suite ci` let a head through whose suite had just failed, without a word."""
+    w = world(A, alone=(A,))
+    assert w.go().exit_code == 1
+    with native_runtime(w.rt):
+        said = suite.leave_to_ci(w.rt, w.core, "hotfix for the broken updater")
+    assert said == f"the full suite is left to CI: hotfix for the broken updater; the suite had FAILED here: {A}"
+    assert suite.left_to_ci(w.rt.providers.store, HEAD).endswith(A) and w.receipt() is None
+
+
 def test_the_desktop_test_is_left_out_by_name_and_listed_as_left_to_ci(world):
     w = world()
     (w.core / "tests/unit/heads").mkdir(parents=True)
