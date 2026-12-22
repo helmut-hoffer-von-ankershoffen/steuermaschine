@@ -192,8 +192,8 @@ def test_pull_request_facts_pick_the_ci_runs_of_the_release_pr_head(tmp_path):
 
 
 def test_released_at_reads_the_publish_time_or_nothing(tmp_path):
-    assert st.released_at(FakeWorld(tmp_path, {"release": {"publishedAt": "2026-11-22T04:13:00Z"}}), "0.9.54") == "2026-11-22T04:13:00Z"
-    assert st.released_at(FakeWorld(tmp_path, {"release": RuntimeError("none")}), "0.9.54") == ""
+    assert st.released_at(FakeWorld(tmp_path, {"release": {"publishedAt": "2026-11-22T04:13:00Z"}}), "0.9.54") == ("2026-11-22T04:13:00Z", "")
+    assert st.released_at(FakeWorld(tmp_path, {"release": RuntimeError("none")}), "0.9.54") == ("", "")
 
 
 def test_gather_keeps_the_recorded_row_of_an_expired_run(tmp_path):

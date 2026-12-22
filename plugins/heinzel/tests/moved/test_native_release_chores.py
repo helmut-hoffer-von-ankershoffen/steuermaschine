@@ -12,6 +12,7 @@ def test_triage_only_merged():
     assert c.triage(beads, {"a": "see #592", "b": "see #700"}, {592}) == [("a", "t1", [592])]
 
 
-def test_help_and_post(capsys):
+def test_help_and_post(capsys, monkeypatch):
+    monkeypatch.setattr(c, "read", lambda path: None)
     c.main(["post-publish", "0.9.31"])
     assert "sm release verify --mini" in capsys.readouterr().out

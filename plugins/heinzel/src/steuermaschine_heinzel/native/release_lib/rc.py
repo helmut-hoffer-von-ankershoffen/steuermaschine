@@ -432,6 +432,7 @@ class RcView(Model):
     named: bool = False  # an explicitly requested tag need not be the newest
     checks: list[Check] = []  # only when no RC is published yet, or for `sm release build`
     macs: list[Mac] = []
+    about: str = ""  # `sm why X.Y.Z` of a candidate with a plain number: what the number is now
     target: float = G1_TARGET
     stretch: float = G1_STRETCH
     unknown: list[str] = []
@@ -454,7 +455,7 @@ class RcView(Model):
         return f"{label}{rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
 
     def render(self) -> list[str]:
-        out = [f"BUILDS  {self.headline()}"]
+        out = [self.about, f"PROOFS  {self.headline()}"] if self.about else [f"BUILDS  {self.headline()}"]
         if self.newest is not None:
             out += [f"     {s.line()}" for s in self.newest.stages]
             if self.newest.upload_accepted:

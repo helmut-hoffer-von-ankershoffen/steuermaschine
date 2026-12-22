@@ -25,7 +25,7 @@ def test_triage_lists_only_the_overdue_beads_that_reference_a_merged_pr():
 
 
 def test_the_triage_and_post_publish_commands_print_what_they_found(monkeypatch, capsys):
-    answers = {("bd", "list"): '[{"id": "a", "title": "old"}]', ("bd", "show"): "merged in #801", ("gh", "pr"): "MERGED\n"}
+    answers = {("bd", "list"): '[{"id": "a", "title": "old"}]', ("bd", "show"): "merged in #801", ("gh", "pr"): "MERGED\n", ("gh", "api"): ""}
     monkeypatch.setattr(chores, "sh", lambda *a: answers[a[:2]])
     assert chores.main(["overdue-triage"]) == 0
     out = capsys.readouterr().out

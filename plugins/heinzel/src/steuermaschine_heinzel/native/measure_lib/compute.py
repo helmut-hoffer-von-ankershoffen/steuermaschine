@@ -7,6 +7,7 @@ exists, a release was itself cut from main, so it counts as a build too.
 
 from __future__ import annotations
 
+import math
 import re
 import statistics
 from collections.abc import Callable, Mapping, Sequence
@@ -79,6 +80,11 @@ def versions(rows: Sequence[Mapping[str, Any]], candidates: set[str]) -> list[Ve
 def releases(found: Sequence[Version]) -> list[Version]:
     """The releases people get, newest first by the time they became one; a withdrawn one is none."""
     return sorted((v for v in found if v.kind == "release" and not v.withdrawn), key=lambda v: v.released or v.published, reverse=True)
+
+
+def became(v: Version) -> float | None:
+    """When V became what it is now: a release by its promotion (None: not known), anything else by its publication."""
+    return v.released if v.kind == "release" else v.published
 
 
 def unread(m: Measure, why: str) -> Measure:
@@ -261,17 +267,21 @@ def _product(row: Mapping[str, Any]) -> bool:
 
 def bugs_on_stable(rows: Sequence[Mapping[str, Any]] | None, found: Sequence[Version], days: Sequence[str], now: float, metadata: Callable[[Any], Any]) -> list[Measure]:
     """P0 and P1 bugs of the product that a person met on a release, and the hours until a release had the fix. What an agent
-    or a check finds carries the newest release as its version by default: it says nothing about Stable and does not count."""
+    or a check finds carries the newest release as its version by default: it says nothing about Stable and does not count.
+    Nor does what was met on a candidate while it was on Beta: finding it there is what Beta is for."""
     names = {"bugs_on_stable": "Bugs that reached Stable", "stable_fix_hours": "Hours until fixed on Stable"}
     if rows is None:
         return [Measure(key=k, name=n, gap="the issue tracker could not be read", days=[DayValue(date=d) for d in days], target=t) for (k, n), t in zip(names.items(), (0.0, 4.0), strict=True)]
     released = releases(found)[::-1]
+    from_beta = {v.version: v.released if v.kind == "release" else math.inf for v in found if v.kind != "build" and not v.from_main}
     start = bounds(days[0])[0]
     hit, fixed, cases, open_ = [], [], [], 0
     for row in rows:
         at = epoch(row.get("created_at"))
         if at is None or at < start or _priority(row) > 1 or not _product(row) or metadata(row).get("via") != "owner" or PLAIN.fullmatch(_found_in(row, metadata)) is None:
             continue
+        if at < (from_beta.get(_found_in(row, metadata)) or 0.0):
+            continue  # it was a candidate then
         hit.append((at, 1.0))
         closed = epoch(row.get("closed_at")) if row.get("status") == "closed" else None
         repair = next((v for v in released if closed is not None and v.published >= closed), None)
@@ -491,13 +501,17 @@ def channels(found: Sequence[Version] | None, now: float) -> list[Channel]:
     """What each channel offers now; a withdrawn version is on none. FOUND None: GitHub did not list the releases."""
     if found is None:
         return [Channel(name=name, note="could not be read") for name in ("Dev", "Beta", "Stable")]
-    pools = {"build": [v for v in found if v.from_main and not v.withdrawn], "candidate": [v for v in found if v.kind == "candidate" and not v.withdrawn], "release": releases(found)}
+    # Beta offers the newest plain number that was a candidate: after its promotion the same files stay there until the next one comes
+    pools = {"build": [v for v in found if v.from_main and not v.withdrawn], "release": releases(found),
+             "candidate": [v for v in found if not v.from_main and v.kind != "build" and not v.withdrawn]}
 
     def of(name: str, kind: str, note: str) -> Channel:
         v = next(iter(pools[kind]), None)
         if v is None:
             return Channel(name=name, note=note)
         since = v.released if kind == "release" else v.published
+        if kind == "candidate" and v.kind == "release":
+            return Channel(name=name, version=v.version, published_at=_utc(v.published), age_hours=round((now - v.published) / 3600, 1), url=v.url, note="promoted: Stable has the same files")
         if since is None:
             return Channel(name=name, version=v.version, url=v.url, note="when it was promoted is not known")
         return Channel(name=name, version=v.version, published_at=_utc(since), age_hours=round((now - since) / 3600, 1), url=v.url)

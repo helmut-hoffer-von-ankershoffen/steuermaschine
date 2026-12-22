@@ -16,6 +16,7 @@ from steuermaschine.native import runtime
 
 from ..coord_lib.base import child_env, tracker_dir
 from ..mini_lib import host as mini_host
+from ..release_lib import stage
 
 STOP = set("the a an of to for and in on with from is are be not no add fix make when after before new use uses via per all any".split())  # noqa: SIM905  (moved as it was)
 PRS_CACHE = ("heinzel.coord.sweep", "pull-requests")  # store kind and key
@@ -200,13 +201,18 @@ class World:
         self.core_dir = os.path.expanduser(str(s.get("core_repo_dir") or "~/Code/heinzel"))
         self.cli = str(s.get("mini_cli") or "hz")
         self.host = mini_host.host_of(s)  # the live service on another Mac: its version is read there
+        self.candidates: frozenset[str] | None = None  # read once, at the first plain tag
 
     def release_of(self, sha: str | None, tags_cache: dict[str, str | None]) -> str | None:
         if not sha:
             return None
         if sha not in tags_cache:
             out = self.commands.run(["git", "-C", self.core_dir, "tag", "--contains", sha, "--sort=creatordate", "-l", "v*"], env=self.env, timeout=90).out.split()
-            tags_cache[sha] = next((t for t in out if vkey(t)), None)
+            found = [t for t in out if vkey(t)]
+            if any(stage.plain(t) for t in found) and self.candidates is None:
+                self.candidates = stage.off_stable(self.commands, self.core_dir, self.repo, self.env)
+            # a candidate with a plain number that was never promoted released nothing: the release that has it counts
+            tags_cache[sha] = next((t for t in found if t not in (self.candidates or ())), next(iter(found), None))
         return tags_cache[sha]
 
     def missing_tag(self, version: str | None) -> str:

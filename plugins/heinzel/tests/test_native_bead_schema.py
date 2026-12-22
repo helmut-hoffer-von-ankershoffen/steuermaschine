@@ -44,7 +44,7 @@ def world(rows=(), shown=None, export=()):
     c.on(["bd", "show"], lambda argv: ok([by_id.get(argv[2], {"id": argv[2]})]))
     c.on(["bd", "export"], ok("\n".join(json.dumps(r) for r in export)))
     c.on(["git"], ok(""))
-    c.on(["git", "-C"], lambda argv: ok(TAGS) if "tag" in argv else ok("abcdef1\n"))
+    c.on(["git", "-C"], lambda argv: ok("") if "--no-merged" in argv else ok(TAGS) if "tag" in argv else ok("abcdef1\n"))
     return c
 
 

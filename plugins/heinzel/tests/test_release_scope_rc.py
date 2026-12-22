@@ -127,11 +127,12 @@ def test_validate_refuses_an_unclear_copier_default_after_an_rc(main_copier):
 
 
 # ----------------------------------------------------------------------------- an rc is read as an rc, or refused
-def test_sm_release_after_words_an_rc_as_a_pre_release(capsys):
+def test_sm_release_after_words_an_rc_as_a_pre_release(capsys, monkeypatch):
     from types import SimpleNamespace
 
     from steuermaschine_heinzel.native.release_read_lib import chores
 
+    monkeypatch.setattr(chores, "read", lambda path: None)  # GitHub does not answer: a plain number is never taken for a candidate then
     chores.cmd_post(SimpleNamespace(version="0.9.99rc1"))
     rc = capsys.readouterr().out
     assert "release candidate v0.9.99rc1" in rc and "pre-release" in rc

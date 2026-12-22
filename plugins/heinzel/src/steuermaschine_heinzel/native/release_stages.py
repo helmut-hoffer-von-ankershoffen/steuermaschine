@@ -21,7 +21,7 @@ from steuermaschine.models import Model
 
 from .go_lib import probes
 from .queue_lib import hzlib
-from .release_lib import ios
+from .release_lib import ios, stage
 
 CORE, PLUGINS = hzlib.CORE, hzlib.PLUGINS
 HOSTED_TAIL = "release-tail.yml"  # Core's hosted release tail (ADR 0172)
@@ -63,6 +63,7 @@ class Facts:
     acceptance: dict[str, Any] | None  # a run with `jobs` (name, startedAt, completedAt, conclusion)
     live_at: str  # LIVE-OK recorded by the driver
     ios: dict[str, Any] | None  # the iOS receipt: started, at, clean
+    promoted_at: str = ""  # a candidate with a plain number that became the release: it had no release pull request
 
 
 def zulu(value: str) -> str:
@@ -91,10 +92,14 @@ def stage_rows(f: Facts) -> list[Stage]:
             Stage(name="merge", start=ci_end, end=f.merged_at, result="merged" if f.merged_at else ""),
             Stage(name="tag and release", start=f.merged_at, end=f.released_at, result="published" if f.released_at else ""),
             run_stage("PyPI", f.pypi), run_stage("compose", f.compose), run_stage("acceptance", f.acceptance)]
+    accepted_end = rows[5].end
+    if f.promoted_at:
+        rows = rows[3:]  # cut on its own branch: no candidate CI of a pull request, no merge
     for job in (f.acceptance or {}).get("jobs") or []:
         rows.append(Stage(name=f"  shard {job.get('name')}", start=stamp(job.get("startedAt")), end=stamp(job.get("completedAt")), result=str(job.get("conclusion") or "")))
-    accepted_end = rows[5].end
-    rows.append(Stage(name="Mini follow", start=accepted_end, end=f.live_at, result="LIVE-OK" if f.live_at else ""))
+    if f.promoted_at:
+        rows.append(Stage(name="on Beta", start=f.released_at, end=f.promoted_at, result="promoted"))
+    rows.append(Stage(name="Mini follow", start=f.promoted_at or accepted_end, end=f.live_at, result="LIVE-OK" if f.live_at else ""))
     if f.ios:
         started = datetime.fromtimestamp(float(f.ios["started"]), UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if f.ios.get("started") else ""
         result = "clean" if f.ios.get("clean") else ("running" if f.ios.get("running") else "NOT-CLEAN")
@@ -120,6 +125,8 @@ def render(rows: list[Stage]) -> list[str]:
     accepted = total_seconds(rows, "acceptance", "success")
     if accepted is not None:
         out.append(f"{'TOTAL cut to hosted acceptance'.ljust(width)}  {minutes(accepted).rjust(28)}")
+    if not any(r.name == "candidate CI" for r in rows):
+        return out  # a promoted candidate: how long it stayed on Beta was a choice, not a duration of the work
     return [*out, f"{'TOTAL cut to LIVE-OK'.ljust(width)}  {minutes(total_seconds(rows)).rjust(28)}"]
 
 
@@ -188,12 +195,14 @@ def pull_request_facts(w: probes.World, version: str) -> tuple[list[dict[str, An
     return [r for r in runs if r.get("workflowName") == "CI"], str(pr.get("mergedAt") or "")
 
 
-def released_at(w: probes.World, version: str) -> str:
+def released_at(w: probes.World, version: str) -> tuple[str, str]:
+    """(when it was published, when a candidate was promoted or "")."""
     try:
-        found = w.gh_json(["release", "view", f"v{version}", "-R", w.repo, "--json", "publishedAt"], timeout=30)
+        found = w.gh_json(["release", "view", f"v{version}", "-R", w.repo, "--json", "publishedAt,isPrerelease,assets"], timeout=30) or {}
     except RuntimeError:
-        return ""
-    return str((found or {}).get("publishedAt") or "")
+        return "", ""
+    record = next((str(a.get("createdAt") or "") for a in found.get("assets") or [] if isinstance(a, dict) and a.get("name") == stage.RECORD), "")
+    return str(found.get("publishedAt") or ""), "" if found.get("isPrerelease") else record
 
 
 def gather(w: probes.World, version: str, receipt: dict[str, Any], *, persist: bool = True) -> list[Stage]:
@@ -203,7 +212,8 @@ def gather(w: probes.World, version: str, receipt: dict[str, Any], *, persist: b
             "acceptance": run_view(w, CORE, receipt.get("acceptance_run_id"))}
     if not any(receipt.get(f"{key}_run_id") for key in tail):  # no run of the local driver: Core's hosted tail did these
         tail = hosted_stages(hosted_tail(w, version, receipt))
-    facts = Facts(ci=ci, merged_at=merged, released_at=released_at(w, version), **tail, live_at=str(saved.get("live_at") or ""),
+    published, promoted = released_at(w, version)
+    facts = Facts(ci=ci, merged_at=merged, released_at=published, promoted_at=promoted, **tail, live_at=str(saved.get("live_at") or ""),
                   ios=ios.read_receipt(w.state_dir, version))
     rows = stage_rows(facts)
     old = {r["name"]: r for r in saved.get("stages", [])}

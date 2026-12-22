@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from typing import Any
+
+from steuermaschine.github import Gh
+from steuermaschine.models import Model
 
 BUILD, CANDIDATE, RELEASE = "build", "candidate", "release"
 MAIN, BRANCH, ELSEWHERE = "main", "branch", "elsewhere"
@@ -63,6 +67,19 @@ def reader(gh: Any, repo: str) -> Read:
             raise Unclear(f"{path} cannot be read ({why})")
         return None if why else data
     return read
+
+
+def off_stable(commands: Any, core_dir: str, repo: str, env: dict[str, str] | None = None) -> frozenset[str]:
+    """The tags X.Y.Z of the local Core clone CORE_DIR that are no release (yet): cut off main, and not public without the
+    pre-release flag. A tag alone cannot say it, for a promoted candidate stays off main. GitHub is asked only when there
+    is such a tag; without its answer none of them counts as a release."""
+    done = commands.run(["git", "-C", core_dir, "tag", "--no-merged", "refs/remotes/origin/main", "--list", "v*"], env=env, timeout=60)
+    cut_off = {tag for tag in done.out.split() if plain(tag)} if done.rc == 0 else set()
+    if not cut_off:
+        return frozenset()
+    rows, _ = Gh(commands, repo, timeout=30).try_json(["release", "list", "-R", repo, "-L", "200", "--json", "tagName,isPrerelease,isDraft"])
+    public = {str(r.get("tagName")) for r in rows if isinstance(r, dict) and r.get("isPrerelease") is False and r.get("isDraft") is False} if isinstance(rows, list) else set()
+    return frozenset(cut_off - public)
 
 
 def commit_of(read: Read, tag: str) -> str:
@@ -126,3 +143,61 @@ def exact(read: Read, version: str) -> str:
     if not where and not public:
         return ""
     raise Unclear(f"{tag} is neither on main nor the head of release/{tag}")
+
+
+class About(Model):
+    """What a plain number is now, for `sm why X.Y.Z`."""
+
+    version: str
+    stage: str = ""  # build | candidate | release | unknown; "" when nothing is tagged or published under the number
+    published_at: str = ""  # a candidate: on Beta since
+    promoted_at: str = ""  # a candidate that became the release
+    held: bool = False  # cut from main and still a pre-release: the older path, before its acceptance
+    why: str = ""  # why the stage is unknown
+
+    def line(self, now: float) -> str:
+        """One sentence; "" when nothing exists under this number."""
+        since, until = _epoch(self.published_at), _epoch(self.promoted_at)
+        if self.stage == "unknown":
+            text = f"stage unknown: {self.why}"
+        elif self.stage == CANDIDATE:
+            text = ("release candidate, tagged but not public yet" if since is None else
+                    f"release candidate, on Beta since {_utc(self.published_at)} ({(now - since) / 3600:.1f} h); promoted, the same files are the release")
+        elif self.stage == RELEASE and until is not None:
+            text = f"release since {_utc(self.promoted_at)}" + (f", promoted unchanged after {(until - since) / 3600:.1f} h on Beta" if since is not None else ", promoted from Beta")
+        elif self.stage == RELEASE:
+            text = "release cut from main" + (", held until its acceptance" if self.held else f", public since {_utc(self.published_at)}" if since is not None else ", not public yet")
+        else:
+            return ""
+        return f"v{self.version}: {text}"
+
+
+def about(read: Read, version: str) -> About:
+    """`exact` in the words of `sm why`; facts that cannot be read are said, never guessed."""
+    version, kept = version.removeprefix("v"), {}
+
+    def once(path: str) -> Any:
+        if path not in kept:
+            kept[path] = read(path)
+        return kept[path]
+
+    try:
+        found = exact(once, version)
+    except (Unclear, RuntimeError) as error:
+        return About(version=version, stage="unknown", why=str(error))
+    release = once(f"releases/tags/v{version}") if found else None
+    if not isinstance(release, dict) or release.get("draft") is not False:
+        return About(version=version, stage=found)
+    promoted = promoted_at(release.get("assets") or []) if found == RELEASE else ""
+    return About(version=version, stage=found, published_at=str(release.get("published_at") or ""), promoted_at=promoted, held=found == RELEASE and release.get("prerelease") is True)
+
+
+def _epoch(text: str) -> float | None:
+    try:
+        return datetime.fromisoformat(text).timestamp() if text else None
+    except ValueError:
+        return None
+
+
+def _utc(text: str) -> str:
+    return f"{text[:16].replace('T', ' ')} UTC"

@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm why X.Y.Z` says first what the number is: a release candidate and since when it is on Beta, the release and when it was
+  promoted, or a release cut from main. A stage that GitHub does not tell is said to be unknown. `sm status --releases` counts
+  both ways of numbering side by side: a promoted candidate is a release from its promotion on (channels, tokens per release),
+  Beta keeps it until the next one comes, and a bug met on a candidate did not reach Stable. A new issue, the sweep, the released
+  stamps and the checklist after a publication take no candidate for a release.
 - A candidate with a plain number goes to the internal TestFlight group like any other, and `beta` in `RELEASE_CHANNELS` counts as
   ready. After its promotion the same build stays: the follower uploads no second one.
 - A candidate with a plain number is followed like any other: the origin of its tag is proven before anything of it is built or

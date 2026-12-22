@@ -108,8 +108,14 @@ class Schema:
                 done = self.t.commands.run(["git", "-C", str(Path(str(core)).expanduser()), "tag", "--list", "v*", "--format=%(refname:short) %(creatordate:unix)"],
                                            cwd=self.t.root, env=self.t.env, timeout=60)
                 text = done.out if done.rc == 0 else ""
-            self._releases = schema.Releases.parse(text)
+            self._releases = schema.Releases.parse(text, self._candidates(str(Path(str(core)).expanduser())) if text else frozenset())
         return self._releases
+
+    def _candidates(self, core: str) -> frozenset[str]:
+        """Plain numbers that are candidates: a bug met on Beta was not met on the newest release."""
+        from ..release_lib import stage
+
+        return stage.off_stable(self.t.commands, core, str((self.rt.settings or {}).get("repo") or ""), self.t.env)
 
     def main_sha(self) -> str:
         core = (self.rt.settings or {}).get("core_repo_dir")

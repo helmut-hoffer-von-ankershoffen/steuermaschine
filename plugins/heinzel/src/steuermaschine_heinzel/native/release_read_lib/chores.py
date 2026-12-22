@@ -1,5 +1,6 @@
 import argparse, json, os, re, subprocess
 from . import wire  # moved: records, processes and what used to be separate scripts
+from ..release_lib import stage
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
 CORE_DIR = wire.core_checkout()  # moved: the read-only core checkout, from the plugin's settings
 PR_RE = re.compile(r"(?:#|PR\s*|pull/)(\d{3,4})\b")
@@ -38,13 +39,21 @@ def cmd_triage(a):
 RC = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*")  # NOSONAR
 
 
+def read(path):
+    """One REST path of Core for `stage`; None for what is not there or cannot be read: the stage is then unknown or none, never a candidate."""
+    try:
+        return json.loads(sh("gh", "api", f"repos/{CORE}/{path}"))
+    except ValueError:
+        return None
+
+
 def cmd_post(a):
     v = a.version
-    if RC.fullmatch(v):  # a release candidate is a pre-release: never Latest, never stable, never live on the Mini
+    if RC.fullmatch(v) or stage.about(read, v).stage == stage.CANDIDATE:  # a release candidate is a pre-release: never Latest, never stable, never live on the Mini
         print(f"Post-publish checklist for release candidate v{v} (a pre-release: not Latest, not stable; run in order):\n"
               f"  1. sm release train resume-ci --dry-run ; then without --dry-run\n  2. when main CI runs: sm ci rerun\n"
               f"  3. sm why {v}   (the pre-release, PyPI and iOS state of the candidate)\n"
-              f"  4. beads stay open: an rc releases nothing (no stamp-released); the Mini's stable hz does not take it\n"
+              f"  4. beads stay open: a candidate releases nothing (no stamp-released); the Mini's stable hz does not take it\n"
               f"  5. sm note 'v{v} release candidate published (pre-release, for Beta and Dev only)'")
         return
     print(f"Post-publish checklist for v{v} (run in order):\n  1. sm release train resume-ci --dry-run ; then without --dry-run\n"
