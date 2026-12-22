@@ -5,4 +5,5 @@ here="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || python3 -c 'import os,s
 if [ ! -x "$here/.venv/bin/steuermaschine" ] || [ "$here/pyproject.toml" -nt "$here/.venv/bin/steuermaschine" ] || [ "$here/plugins/heinzel/pyproject.toml" -nt "$here/.venv/bin/steuermaschine" ]; then
   uv sync --quiet --project "$here" >&2 && touch "$here/.venv/bin/steuermaschine" || { echo "sm: uv sync failed in $here" >&2; exit 70; }
 fi
+unset STEUERMASCHINE_LIVE  # what the launcher of the stable sm that started this shell saw, maybe hours ago
 exec "$here/.venv/bin/steuermaschine" "$@"

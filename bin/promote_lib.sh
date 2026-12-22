@@ -151,16 +151,19 @@ install_launcher() {
 #!/bin/sh
 # sm: the STABLE steuermaschine. It changes only through bin/promote (and bin/rollback) of the development checkout.
 # `current` is resolved ONCE per process tree: STEUERMASCHINE_PINNED carries the release to every sm a running sm starts,
-# so a switch never mixes two releases (or a new config with old code) in one tree.
+# so a switch never mixes two releases (or a new config with old code) in one tree. STEUERMASCHINE_LIVE is what `current`
+# named now, for each sm anew, also under a pin: a write command that finds another one there was started before a switch.
 root="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")/.." && pwd)"
 # A pin counts only when it is one release of THIS install (a direct child of releases/): anything else is ignored.
+live="$(cd "$root/current" 2>/dev/null && pwd -P)"
 rel=""; releases="$(cd "$root/releases" 2>/dev/null && pwd -P)"
 if [ -n "${STEUERMASCHINE_PINNED:-}" ] && [ -n "$releases" ]; then
   pin="$(cd "$STEUERMASCHINE_PINNED" 2>/dev/null && pwd -P)"
   case "$pin" in "$releases"/*/*|"") ;; "$releases"/*) [ -x "$pin/venv/bin/steuermaschine" ] && rel="$pin" ;; esac
 fi
-[ -n "$rel" ] || rel="$(cd "$root/current" && pwd -P)" || exit 70
-export STEUERMASCHINE_PINNED="$rel"
+[ -n "$rel" ] || rel="$live"
+[ -n "$rel" ] || { echo "sm: $root/current names no release" >&2; exit 70; }
+export STEUERMASCHINE_PINNED="$rel" STEUERMASCHINE_LIVE="$live"
 if [ -f "$rel/user-config.toml" ]; then export STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml"; fi   # code and config switch together
 export STEUERMASCHINE_RELEASE="$root/current"   # a running loop ends when this pointer names another release
 exec "$rel/venv/bin/steuermaschine" "$@"

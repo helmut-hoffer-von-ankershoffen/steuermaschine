@@ -351,7 +351,7 @@ WRITERS_LOCK = "writers.lock"  # in the project's state directory
 _WRITERS_HELD: contextvars.ContextVar[tuple[Any, ...]] = contextvars.ContextVar("steuermaschine_writers_lock", default=())
 """The open lock files this run holds, outermost first; None in the place of one that `writers_done` gave back."""
 _WRITERS_RUN: contextvars.ContextVar[tuple[Any, str] | None] = contextvars.ContextVar("steuermaschine_writers_run", default=None)
-"""The providers of this write run, and the release that was live when it began."""
+"""The providers of this write run, and the release that was live when its process started."""
 
 
 @contextlib.contextmanager
@@ -432,8 +432,8 @@ def _take_back(handles: list[Any]) -> None:
 
 
 def live_changed() -> bool:
-    """Whether another release became live since this write run began. Not whether it differs from the one this process
-    runs: that is always so on the canary, and in a process that an sm of the release before started."""
+    """Whether another release became live since this process started (`_live_at_start`). Not whether it differs from the
+    one this process runs: that is always so on the canary, and in a process that an sm of the release before started."""
     run = _WRITERS_RUN.get()
     return run is not None and _release() != run[1]
 
@@ -453,7 +453,7 @@ def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
         return
     commands, clock, met = rt.providers.commands, rt.providers.clock, 0
     until = clock.now() + SWITCH_SECONDS
-    token = _WRITERS_RUN.set((rt.providers, _release()))
+    token = _WRITERS_RUN.set((rt.providers, _live_at_start()))
     try:
         while True:
             while (pid := switch_pending(commands, clock.now())) is not None and clock.now() < until:
@@ -530,6 +530,17 @@ def _release() -> str:
 
     pointer = environment().steuermaschine_release or ""
     return os.path.realpath(pointer) if pointer else ""
+
+
+def _live_at_start() -> str:
+    """Which release was live when the launcher started this process: it takes over half a second from there to the first
+    look, and a switch in between must not go unseen. Now, without a launcher that says it."""
+    import os
+
+    from .config import environment
+
+    live, started = _release(), environment().steuermaschine_live or ""
+    return os.path.realpath(started) if live and started else live
 
 
 def _running_release() -> str:

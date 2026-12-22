@@ -300,8 +300,8 @@ world = ".sim/world.json"
 
 `sm self config` prints every effective value with its source: the core settings, the core tables `[github]` and
 `[sonar]`, every plugin table, and the process variables the core reads besides `SM_*` (`STEUERMASCHINE_HOME`,
-`STEUERMASCHINE_USER_CONFIG`, `STEUERMASCHINE_PROJECT`, `STEUERMASCHINE_RELEASE`, `STEUERMASCHINE_AGENT`, the XDG
-directories), which are one typed model too (`config.Environment`). A secret is a `SecretStr` and is printed
+`STEUERMASCHINE_USER_CONFIG`, `STEUERMASCHINE_PROJECT`, `STEUERMASCHINE_RELEASE`, `STEUERMASCHINE_LIVE`,
+`STEUERMASCHINE_AGENT`, the XDG directories), which are one typed model too (`config.Environment`). A secret is a `SecretStr` and is printed
 masked; a token is read only from the variable a setting names (`config.secret`).
 
 The core reads the environment in `config.py` only; `tests/test_core_settings.py` enforces it and lists the few
