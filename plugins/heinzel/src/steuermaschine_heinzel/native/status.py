@@ -257,7 +257,7 @@ def first_try_days(w: probes.World, now: float) -> list[first_try.FirstTryDay] |
         return None
     defaults = StatusSettings.model_fields
     outside, here = (list(w.settings.get(name) or defaults[name].default) for name in ("status_first_try_outside_jobs", "status_first_try_here_jobs"))
-    flaky = {row["test"] for row in ledger.rows(statedir.path(ledger.FILE))}
+    flaky = {row["test"] for row in ledger.rows(statedir.path(ledger.FILE)) if now - row["at"] <= ledger.DAYS * 86400}
     red = {str(run.get("headSha")) for run in runs if first_try.first_try(run) is False}
     return first_try.collect(runs, reads.attempt, reads.known, aggregate=core_facts.aggregate(), outside=outside, here=here, flaky=flaky,
                              proven={sha for sha in red if providers.store.load(suite.HEADS, sha)})

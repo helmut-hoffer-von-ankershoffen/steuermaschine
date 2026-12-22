@@ -96,12 +96,76 @@ def test_a_test_that_passes_alone_is_flaky_recorded_and_does_not_stop(world):
     rows = w.ledger()
     assert [row["test"] for row in rows] == [A, B] and rows[0]["load"] == 1.0 and rows[0]["seconds"] == 1.5 and rows[0]["message"] == "assert 1 == 2" and rows[0]["bead"] == "abc12"
     assert [path for path, _ in w.beads] == ["beads tasks add"] * 2 and w.beads[0][1]["tag"] == "flaky" and len(w.beads[0][1]["title"]) <= 110
-    w.machine.on("rev-parse HEAD^{tree}", "8" * 40)  # seen again on another tree: the same bead gets a note, no second bead
+    w.machine.on("rev-parse HEAD^{tree}", "8" * 40).on("rev-parse --abbrev-ref HEAD", "feat/other")  # seen again on another branch: the same bead gets a note, no second bead
     assert w.go().exit_code == 0
     assert [path for path, _ in w.beads[2:]] == ["beads tasks show", "beads tasks note"] * 2 and "seen 2 times" in w.beads[3][1]["text"]
     with native_runtime(w.rt):
         (top, _) = ledger.top(statedir.path(ledger.FILE), w.rt.providers.clock.now())
     assert (top.count, top.issue) == (2, "abc12") and "2x tests/" in top.line()
+
+
+def test_a_test_that_passes_only_alone_twice_in_a_row_on_a_branch_depends_on_order(world):
+    w = world(A)
+    tree = lambda digit: w.machine.on("rev-parse HEAD^{tree}", digit * 40)  # noqa: E731
+    assert w.go().exit_code == 0
+    tree("8")
+    done = w.go()
+    assert done.exit_code == 1 and "passed only alone: not flaky" in done.stderr and f"{A}" in done.stderr and "depends on order: assert 1 == 2" in done.stderr, done
+    assert len(w.ledger()) == 1 and "already failed on this tree" in w.go().stderr
+    tree("9")
+    assert w.go().exit_code == 1  # still in a row
+    tree("6")
+    w.failed = ()
+    assert w.go().exit_code == 0  # a full run in which it passed ends the row
+    tree("5")
+    w.failed = (A,)
+    assert w.go().exit_code == 0
+
+
+def test_the_callers_environment_cannot_shrink_or_change_the_suite(world, monkeypatch):
+    """Review of 9511979c: PYTEST_ADDOPTS="-k one_test" ran one test and the receipt spoke for the full suite."""
+    for name, value in (("PYTEST_ADDOPTS", "-k one_test"), ("PYTEST_PLUGINS", "x"), ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"), ("PYTHONPATH", "/other"), ("UV_PROJECT_ENVIRONMENT", "/venv")):
+        monkeypatch.setenv(name, value)
+    w = world(A)
+    assert w.go().exit_code == 0
+    for call in w.machine.ran("-m pytest"):
+        assert not {"PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "PYTHONPATH", "UV_PROJECT_ENVIRONMENT"} & set(call[2]) and call[2]["PATH"]
+
+
+def test_an_environment_that_is_not_the_lockfiles_is_refused_before_the_run(world):
+    w = world()
+    w.machine.on("uv sync --locked --check", Result(1, "", "The environment is outdated; run `uv sync` to update the environment"))
+    done = w.go()
+    assert done.exit_code == 1 and "not the one its uv.lock names" in done.stderr and "uv sync --locked" in done.stderr and not w.ran() and w.receipt() is None, done
+    w.machine.on("uv sync --locked --check", "").on("rev-parse HEAD:uv.lock", "f" * 40)
+    assert w.go().exit_code == 0 and w.receipt()["uv_lock"] == "f" * 40
+
+
+def test_both_sides_of_a_rename_are_judged(tmp_path):
+    """A module moved from src/ to plugins/ shows its old path too, so it needs the suite."""
+    from steuermaschine_heinzel.native.preflight_lib import head
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], capture_output=True, text=True, check=True).stdout
+
+    git("init", "-q")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "plugins").mkdir()
+    (tmp_path / "src/a.py").write_text("X = 1\n" * 20)
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    base = git("rev-parse", "HEAD").strip()
+    git("mv", "src/a.py", "plugins/a.py")
+    git("commit", "-qm", "two")
+    head.bind(base)
+    c = head.Ctx(wt=tmp_path, standards=[], sh=lambda cmd, cwd=None, **kw: (0, subprocess.run([str(w) for w in cmd], cwd=cwd, capture_output=True, text=True, check=True).stdout),
+                 gate=None, meta=None, scoped=None, gh=None, repo="")
+    assert sorted(c.changed()) == ["plugins/a.py", "src/a.py"]
+
+
+def test_an_endless_wait_is_no_setting():
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        suite.SuiteSettings(suite_wait_seconds=0)
 
 
 def test_a_tracker_that_does_not_answer_never_stops_the_suite(world, monkeypatch):

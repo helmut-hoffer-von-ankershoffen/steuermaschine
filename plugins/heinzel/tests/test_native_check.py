@@ -85,7 +85,7 @@ def test_a_web_change_runs_the_hooks_web_steps_and_the_selected_vitest_file_and_
     assert gated and all(call[2]["GIT_CONFIG_GLOBAL"] == "/dev/null" for call in gated)
     assert not machine.ran("ruff") and not machine.ran("mypy") and not machine.ran("coverage run")  # nothing a web change does not need
     # the diff is against the merge-base, and nothing is pushed or read from GitHub
-    assert machine.ran("git merge-base origin/main HEAD") and machine.ran(f"git diff --name-only {MAIN} HEAD")
+    assert machine.ran("git merge-base origin/main HEAD") and machine.ran(f"git diff --name-only --no-renames {MAIN} HEAD")
     assert not machine.ran("git push") and not [call for call in machine.calls if call[0][0] == "gh"]
     receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
     assert receipt["green"] is True and receipt["head"] == HEAD and receipt["base"] == MAIN and receipt["branch"] == "feat/thing"

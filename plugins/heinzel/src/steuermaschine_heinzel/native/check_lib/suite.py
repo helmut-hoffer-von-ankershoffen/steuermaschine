@@ -23,6 +23,8 @@ from ..lock_lib import refuse
 RECEIPT = "heinzel.suite"  # receipt store: one green run per tree and command
 FAILED = "heinzel.suite.failed"  # state store: the last red run of a tree and command, with its failures
 HEADS = "heinzel.suite.head"  # state store: a commit whose tree has a receipt, for readers that know only the commit
+LAST = "heinzel.suite.last"  # state store: the tests that passed only alone in the last full run of a branch
+ENVIRONMENT = ("PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT", "UV_NO_SYNC")  # with every PYTEST_*: what changes which tests run, or on what code
 MAX_RETRY = 5  # more failed tests than this are no flake: they are named, none is run again
 WIDTH = 300
 STOPPED = re.compile(r"^!{3,} (.+?) !{3,}\s*$", re.MULTILINE)  # pytest's own line for a session that ended early (a session timeout, an interrupt)
