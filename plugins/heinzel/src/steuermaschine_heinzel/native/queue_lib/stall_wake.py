@@ -275,6 +275,8 @@ def release_running() -> str:
     timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
     store = release_store()
     _frozen, drive, previous = timer.local_state(store)
+    if not drive and edge.setting("rc_path") == "branch":
+        drive = timer.cutting(store)
     if drive:
         return str(drive)
     if "unfinished" in str(previous or ""):

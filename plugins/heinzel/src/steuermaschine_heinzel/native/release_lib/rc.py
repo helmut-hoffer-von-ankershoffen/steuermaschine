@@ -41,7 +41,14 @@ DEPLOY_KEY, DEPLOY_ENVIRONMENT = "RELEASE_DEPLOY_KEY", "release"
 # follower, release_ci.follow_rc), so neither the app-store-connect environment nor HEINZEL_IOS_TESTFLIGHT is a
 # readiness check: that variable turns on Core's own final upload (release-tail.yml), a second uploader beside sm's.
 SIGNING_ENVIRONMENTS = ("macos-developer-id",)
-RELEASE_BRANCHES, TAGS = "refs/heads/release/*", "refs/tags/v*"
+RELEASE_BRANCHES, RC_TAGS, TAGS = "refs/heads/release/v*rc*", "refs/tags/v*rc*", "refs/tags/v*"
+RULESETS = (  # (the settings' names, the pattern, the rules it must have)
+    ("B1, B2", RELEASE_BRANCHES, ("creation", "update", "deletion", "non_fast_forward")),
+    ("B3', B4b", RC_TAGS, ("creation", "deletion")),
+    ("B4a", TAGS, ("update",)),
+)
+"""The rulesets of research release-branch-settings, section 2. Exact patterns, never a wider one: `v*` on the signing
+environment would let any hand-pushed tag reach it. Core's `release_cut.py ready` also reads their bypass actors."""
 PACKAGE = "heinzel"
 G1_TARGET, G1_STRETCH = 30.0, 20.0
 REQUEST_KIND, REQUEST_KEY = "release.rc", "requests"
@@ -105,19 +112,21 @@ def _variable(gh: Any, repo: str, name: str) -> tuple[str | None, str]:
     return str(data.get("value") or ""), ""
 
 
-def _rulesets(gh: Any, repo: str) -> tuple[set[str], str]:
-    """The ref patterns (`refs/heads/...`, `refs/tags/...`) the active rulesets include, or ("", why)."""
+def _rulesets(gh: Any, repo: str) -> tuple[set[tuple[str, str]], str]:
+    """(ref pattern, rule) of the active rulesets without an exclude, or (nothing, why)."""
     listed, why = gh.try_json(["api", f"repos/{repo}/rulesets"])
     if not isinstance(listed, list):
         return set(), why or "no answer"
-    found: set[str] = set()
+    found: set[tuple[str, str]] = set()
     for row in listed:
         if not isinstance(row, dict) or row.get("enforcement") != "active":
             continue
         one, why = gh.try_json(["api", f"repos/{repo}/rulesets/{row.get('id')}"])
         if not isinstance(one, dict):
             return set(), why or "no answer"
-        found |= {str(p) for p in ((one.get("conditions") or {}).get("ref_name") or {}).get("include") or []}
+        refs = (one.get("conditions") or {}).get("ref_name") or {}
+        if not refs.get("exclude"):
+            found |= {(str(p), str(r.get("type"))) for p in refs.get("include") or [] for r in one.get("rules") or []}
     return found, ""
 
 
@@ -158,22 +167,24 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
         checks.append(Check(name=f"secret {DEPLOY_KEY}", state=MISSING if absent else UNKNOWN,
                             detail=f"no environment {DEPLOY_ENVIRONMENT}" if absent else f"not readable with this token ({why})", needs=key_needs))
     patterns, why = _rulesets(gh, repo)
-    for pattern, label in ((RELEASE_BRANCHES, "B1-B2"), (TAGS, "B3-B4")):
-        needs = f"owner settings {label}: the reviewed ruleset text for {pattern} (after Core PRs C1-C3)"
+    for label, pattern, rules in RULESETS:
+        needs = f"owner settings {label}: the reviewed ruleset text for {pattern}"
+        absent_rules = [r for r in rules if (pattern, r) not in patterns]
         if why:
             checks.append(Check(name=f"ruleset {pattern}", state=UNKNOWN, detail=why, needs=needs))
         else:
-            checks.append(Check(name=f"ruleset {pattern}", state=OK if pattern in patterns else MISSING,
-                                detail="active" if pattern in patterns else "no active ruleset includes it", needs=needs))
+            checks.append(Check(name=f"ruleset {pattern}", state=MISSING if absent_rules else OK,
+                                detail=f"no active ruleset gives it: {', '.join(absent_rules)}" if absent_rules else "active", needs=needs))
     for env in SIGNING_ENVIRONMENTS:
         data, why, absent = _api(gh, f"repos/{repo}/environments/{env}/deployment-branch-policies")
-        needs = f"owner setting B5: tag v* on environment {env}"
+        needs = f"owner setting B5': tag v*rc* on environment {env}"
         rows = (data or {}).get("branch_policies") if isinstance(data, dict) else None
         if isinstance(rows, list):
-            tagged = any(isinstance(r, dict) and r.get("type") == "tag" and r.get("name") == "v*" for r in rows)
-            checks.append(Check(name=f"environment {env} admits tag v*", state=OK if tagged else MISSING, detail="yes" if tagged else "main only", needs=needs))
+            admitted = sorted(str(r.get("name")) for r in rows if isinstance(r, dict) and r.get("type") == "tag")
+            tagged = admitted == [RC_TAGS.removeprefix("refs/tags/")]
+            checks.append(Check(name=f"environment {env} admits tag v*rc*", state=OK if tagged else MISSING, detail="yes" if tagged else f"admits {', '.join(admitted) or 'no tag'}", needs=needs))
         else:
-            checks.append(Check(name=f"environment {env} admits tag v*", state=UNKNOWN, detail=why or "no answer", needs=needs))
+            checks.append(Check(name=f"environment {env} admits tag v*rc*", state=UNKNOWN, detail=why or "no answer", needs=needs))
     return checks, workflow
 
 
@@ -198,6 +209,17 @@ def summary(checks: list[Check]) -> str:
     if unread:
         parts.append("cannot read the setting " + ", ".join(f"{c.name} ({c.detail})" for c in unread))
     return "; ".join(parts)
+
+
+# ----------------------------------------------------------------------------- the requests of `sm release rc`
+CUTTING, TAGGED, PUBLISHED, FAILED, NOTHING = "cutting", "tagged", "published", "failed", "nothing"
+"""The state of a request that `sm release rc-follow` carries; a request without one is older and only a time."""
+
+
+def open_requests(data: Any) -> list[dict[str, Any]]:
+    """The requests that are not published or failed yet, newest first."""
+    rows = data.get("requests") if isinstance(data, dict) else None
+    return [r for r in rows or [] if isinstance(r, dict) and r.get("state") in (CUTTING, TAGGED)]
 
 
 # ----------------------------------------------------------------------------- the plan of `sm release rc`
@@ -474,7 +496,7 @@ def driver_requests(w: Any, tags: list[str]) -> list[dict[str, Any]]:
             if calls is None:
                 calls = statsreport.read_lines(Path(w.state_dir) / usagelog.FILE)
             matches = [at for row in calls if row.get("command") == "release drive"
-                       and (at := _epoch(row.get("started_at"))) is not None
+                       and (at := epoch(row.get("started_at"))) is not None
                        and isinstance(row.get("duration_ms"), (float, int)) and at <= start <= at + row["duration_ms"] / 1000 + 1]
             if len(matches) == 1:
                 start = matches[0]
@@ -488,14 +510,14 @@ def publication_requests(requests: list[dict[str, Any]], tag: str, published: st
     version = tag.removeprefix("v")
     previous = str(sample.get("published") or "")
     after = str(sample.get("request_after") or "")
-    if previous != published and (old := _epoch(previous)) is not None and (not after or old > (_epoch(after) or 0)):
+    if previous != published and (old := epoch(previous)) is not None and (not after or old > (epoch(after) or 0)):
         after = previous
     rows = [r for r in requests if not r.get("version") or r["version"] == version]
     # Only request_start is a verified driver time. Older start fields included guesses from release or PR creation.
     if published and previous == published and sample.get("request_start"):
         rows.append({"version": version, "at": sample["request_start"]})
-    if (cutoff := _epoch(after)) is not None:
-        rows = [r for r in rows if (at := _epoch(r.get("at"))) is not None and at > cutoff]
+    if (cutoff := epoch(after)) is not None:
+        rows = [r for r in rows if (at := epoch(r.get("at"))) is not None and at > cutoff]
     return rows, after
 
 
@@ -504,15 +526,15 @@ def requested_at(requests: list[dict[str, Any]], created: float | None, tag: str
     if created is None:
         return ""
     bound = [(at, str(r["at"])) for r in requests if r.get("version") == tag.removeprefix("v")
-             and (at := _epoch(r.get("at"))) is not None and at <= created]
+             and (at := epoch(r.get("at"))) is not None and at <= created]
     if bound:
         return min(bound)[1]
-    times = [(at, str(r["at"])) for r in requests if not r.get("version") and (at := _epoch(r.get("at"))) is not None
+    times = [(at, str(r["at"])) for r in requests if not r.get("version") and (at := epoch(r.get("at"))) is not None
              and created - REQUEST_WINDOW <= at <= created]
     return max(times)[1] if times else ""
 
 
-def _epoch(text: Any) -> float | None:
+def epoch(text: Any) -> float | None:
     try:
         return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp() if text else None
     except ValueError:
@@ -535,7 +557,7 @@ def _verdict(gh: Any, repo: str, tag: str) -> bool | None:
 
 
 def minutes_between(start: str, end: str) -> float | None:
-    a, b = _epoch(start), _epoch(end)
+    a, b = epoch(start), epoch(end)
     return None if a is None or b is None or b < a else round((b - a) / 60, 1)
 
 
@@ -552,11 +574,11 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     # The release list may lag the live tag, and sm why reads the saved samples directly.
     published = str(release.get("published_at") or "")
     current, _ = publication_requests(requests, tag, published, sample or {})
-    asked = requested_at(current, _epoch(published or created), tag)
+    asked = requested_at(current, epoch(published or created), tag)
     start = asked or created
     done = all(s.done for s in found)
-    end = max((s.at for s in found if s.at), key=lambda t: _epoch(t) or 0.0, default="")
-    a, b = _epoch(start), _epoch(end)
+    end = max((s.at for s in found if s.at), key=lambda t: epoch(t) or 0.0, default="")
+    a, b = epoch(start), epoch(end)
     minutes = (b - a) / 60 if asked and done and a is not None and b is not None and b >= a else None
     marked = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
     accepted = _verdict(gh, repo, tag) if marked else False
@@ -569,7 +591,7 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
 
 def publication_counts(tags: list[tuple[str, str]], now: float) -> tuple[int, int]:
     """Distinct public GitHub RC tags in the trailing hour and week, using publication time."""
-    stamped = [(tag, at) for tag, published in tags if is_rc(tag) and (at := _epoch(published)) is not None and at <= now]
+    stamped = [(tag, at) for tag, published in tags if is_rc(tag) and (at := epoch(published)) is not None and at <= now]
     return len({tag for tag, at in stamped if at > now - 3600}), len({tag for tag, at in stamped if at > now - 7 * 86400})
 
 
@@ -577,7 +599,7 @@ def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, py
          requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None,
          upload: Callable[[str], str] | None = None, history_error: str = "") -> RcView:
     """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
-    rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: _epoch(tp[1]) or 0.0, reverse=True)
+    rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: epoch(tp[1]) or 0.0, reverse=True)
     hour, week = (None, None) if history_error else publication_counts(rcs, now)
     if not rcs:
         checks, _ = readiness(gh, repo) if not history_error else ([], "")

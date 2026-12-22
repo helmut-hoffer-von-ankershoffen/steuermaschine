@@ -3,12 +3,17 @@
 The owner's authorization covers exactly this: the Release tag run of the protected-main release merge, whose tag and
 run head are that merge, whose tree is the tested release PR head, and whose release candidate passed. Anything else
 stays waiting for a person, with the reason said once. The GitHub environment and its protection are not touched.
+
+A candidate cut on its release branch waits in the Publish run of its own tag instead: `approve_candidate` approves that
+run when every condition of `rc_branch.mismatch` holds.
 """
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 ENVIRONMENT = "macos-developer-id"
+CHECK_AGAIN = 300.0
 WORKFLOW = ".github/workflows/release-tag.yml"
 
 
@@ -46,6 +51,45 @@ def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], pr: d
     return None
 
 
+def approve(repo: str, run: dict[str, Any], pending: list[dict[str, Any]], comment: str, gh: Callable[..., tuple[int, str]],
+            say: Callable[[str], None]) -> None:
+    """The one write: approve the signing environment of RUN, which the caller found inside the authorization."""
+    code, out = gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run['id']}/pending_deployments",
+                   "-F", f"environment_ids[]={pending[0]['environment']['id']}", "-f", "state=approved", "-f", f"comment={comment}")
+    say(f"ok   signing approved for run {run['id']} ({comment})" if code == 0
+        else f"signing run {run['id']}: approval was refused: {out.strip()[:160]}")
+
+
+def approve_candidate(tag: str, repo: str, gh: Callable[..., tuple[int, str]], ghj: Callable[..., Any], say: Callable[[str], None],
+                      told: dict[str, float], commands: Any, core: Path | None, now: float, alarm: Callable[[str], None] = lambda why: None) -> None:
+    """Approve the waiting signing of the candidate cut on `release/TAG` when `rc_branch.mismatch` finds nothing. TOLD: when
+    each refused run and reason was found; a refusal is said once, and the run is checked again after CHECK_AGAIN seconds
+    (the check reads GitHub and starts main's scripts). ALARM hears every refusal but one that only waits (`NotYet`)."""
+    from . import rc_branch
+
+    def get(path: str) -> Any:
+        return ghj("api", f"repos/{repo}/{path}", default=None)
+
+    waiting = get("actions/runs?status=waiting&event=push&per_page=20")
+    for run in (waiting or {}).get("workflow_runs", []) if isinstance(waiting, dict) else []:
+        if run.get("path") != rc_branch.PUBLISH or run.get("head_branch") != tag:
+            continue
+        if now < max((at for key, at in told.items() if key.startswith(f"{run.get('id')}:")), default=0.0) + CHECK_AGAIN:
+            continue
+        pending = get(f"actions/runs/{run.get('id')}/pending_deployments")
+        if not isinstance(pending, list) or not pending:
+            continue
+        if why := rc_branch.mismatch(tag, run, pending, repo, ENVIRONMENT, get, commands, core):
+            key = f"{run.get('id')}:{why}"
+            if key not in told:
+                say(f"signing run {run.get('id')} waits for a person: {why}")
+            told[key] = now if not isinstance(why, rc_branch.NotYet) else 0.0
+            if not isinstance(why, rc_branch.NotYet):
+                alarm(str(why))
+            continue
+        approve(repo, run, pending, f"{tag}: main's release source rule and base rule accept {str(run['head_sha'])[:9]}; Core's cut run made the tag", gh, say)
+
+
 def approve_waiting(tag: str, repo: str, gh: Callable[..., tuple[int, str]], ghj: Callable[..., Any],
                     say: Callable[[str], None], told: set[str], ci_file: Callable[[], str]) -> None:
     """Approve the release's waiting signing run when it matches; never raises and never stops the wait."""
@@ -78,9 +122,5 @@ def approve_waiting(tag: str, repo: str, gh: Callable[..., tuple[int, str]], ghj
                 told.add(f"{number}:{why}")
                 say(f"signing run {number} waits for a person: {why}")
             continue
-        environment = pending[0]["environment"]["id"]
         comment = f"{tag}: release merge {merge[:9]} has the tree of tested head {head[:9]}; candidate {candidate['id']} passed"
-        code, out = gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{number}/pending_deployments",
-                       "-F", f"environment_ids[]={environment}", "-f", "state=approved", "-f", f"comment={comment}")
-        say(f"ok   signing approved for run {number} ({comment})" if code == 0
-            else f"signing run {number}: approval was refused: {out.strip()[:160]}")
+        approve(repo, run, pending, comment, gh, say)

@@ -1,0 +1,618 @@
+"""A release candidate cut on its own release branch (setting rc_path = branch): what sm approves for signing, the
+follower from the dispatch to the published pre-release, and the RC timer on that path. GitHub is a table of paths."""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_native_rc_timer import NOW, facts_for, lane, run
+from test_native_release_ci import make
+from test_native_release_rc import SHA, ready
+
+from steuermaschine.engine import Refuse
+from steuermaschine.github import Gh
+from steuermaschine.github.testing import FakeGh
+from steuermaschine.native import using
+from steuermaschine.protocols import Result
+from steuermaschine.testing import FakeCommands, invoke
+from steuermaschine_heinzel.native import rc_follow, rc_timer, release_drive, release_rc
+from steuermaschine_heinzel.native.queue_lib import edge
+from steuermaschine_heinzel.native.release_lib import rc, rc_branch, signing
+
+REPO = "helmut-hoffer-von-ankershoffen/heinzel"
+VERSION, TAG = "0.9.99rc17", "v0.9.99rc17"
+STAMP, BASE, OTHER, TAG_OBJECT, MAIN = "a" * 40, "b" * 40, "d" * 40, "e" * 40, "f" * 40
+FORK = {"full_name": "someone/heinzel"}
+
+
+class Github:
+    """The approver's world: GitHub's records (`api`), and the local git, gh and Core main's scripts (`said`)."""
+
+    def __init__(self):
+        self.run = {"id": 7, "path": rc_branch.PUBLISH, "event": "push", "head_branch": TAG, "head_sha": STAMP, "run_attempt": 1,
+                    "head_repository": {"full_name": REPO}}
+        self.pending = [{"environment": {"id": 5, "name": signing.ENVIRONMENT}, "current_user_can_approve": True}]
+        self.cut = {"id": 9, "status": "completed", "path": rc_branch.CUT, "event": "workflow_dispatch", "head_branch": "main", "conclusion": "success",
+                    "head_repository": {"full_name": REPO}}
+        self.keys, self.variables = [{"id": 1}], [{"name": "RELEASE_CHANNELS", "value": "edge"}, {"name": "RELEASE_HOLD", "value": " "}]
+        self.artifacts = [{"expired": False, "workflow_run": {"id": 9}}]
+        self.bundle = f"{TAG_OBJECT} refs/tags/{TAG}\n"
+        self.said = {"cat-file": "tag", f"refs/tags/{TAG}^{{commit}}": STAMP, f"refs/remotes/origin/release/{TAG}": STAMP, f"{STAMP}^1": BASE,
+                     f"refs/tags/{TAG}": TAG_OBJECT, "verify": STAMP, "-c": "", "ready": json.dumps({"push": True, "missing": []})}
+        self.commands = FakeCommands()
+        self.commands.on(["git"], self.git)
+        self.commands.on(["uv"], self.script)
+        self.commands.on(["gh", "run", "download"], Result(0))
+        self.posts, self.lines, self.told, self.alarms = [], [], {}, []
+
+    def answer(self, key):
+        value = self.said[key]
+        return value if isinstance(value, Result) else Result(0, f"{value}\n")
+
+    def git(self, argv):
+        if argv[3] == "rev-parse":
+            return self.answer(argv[4])
+        if argv[3] == "bundle":
+            return Result(0, self.bundle)
+        return self.answer(argv[3]) if argv[3] in self.said else Result(0)
+
+    def script(self, argv):
+        return self.answer(next(word for word in ("verify", "ready", "-c") if word in argv))
+
+    def ghj(self, *args, default=None):
+        path = args[1].removeprefix(f"repos/{REPO}/")
+        table = {"actions/runs?status=waiting&event=push&per_page=20": {"workflow_runs": [self.run]}, "actions/runs/7/pending_deployments": self.pending,
+                 "keys?per_page=100": self.keys, "actions/variables?per_page=100": {"total_count": len(self.variables or []), "variables": self.variables},
+                 "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut}
+        found = table.get(path)
+        return default if found is None else found
+
+    def get(self, path):
+        return self.ghj("api", f"repos/{REPO}/{path}")
+
+    def approve(self, now=1000.0, core=Path("/core")):
+        signing.approve_candidate(TAG, REPO, lambda *a: (self.posts.append(a), (0, ""))[1], self.ghj, self.lines.append, self.told, self.commands, core, now,
+                                  self.alarms.append)
+        return self.posts
+
+    def removed(self):
+        return [Path(c[-1]).name for c in self.commands.calls if c[3:5] == ["worktree", "remove"]]
+
+
+def test_the_verified_tag_run_of_a_candidate_is_approved_for_the_signing_environment_only():
+    hub = Github()
+    posts = hub.approve()
+    assert len(posts) == 1 and f"repos/{REPO}/actions/runs/7/pending_deployments" in posts[0]
+    assert "environment_ids[]=5" in posts[0] and "state=approved" in posts[0] and hub.lines[0].startswith("ok   signing approved for run 7 (v0.9.99rc17")
+    assert hub.removed() == ["main", "stamp"]
+
+
+def test_every_check_runs_mains_scripts_from_mains_checkout_and_the_stamps_policy_only_after_the_source_rule():
+    hub = Github()
+    hub.approve()
+    added = {Path(c[-2]).name: c[-1] for c in hub.commands.calls if c[3:5] == ["worktree", "add"]}
+    assert added == {"main": "refs/remotes/origin/main", "stamp": f"refs/tags/{TAG}^{{commit}}"}
+    scripts = [c for c in hub.commands.calls if c[0] == "uv"]
+    assert [next(w for w in ("verify", "-c", "ready") if w in c) for c in scripts] == ["verify", "-c", "ready"]
+    assert all("/main/scripts/" in next(w for w in c if w.endswith(".py")) and "/stamp/scripts/" not in " ".join(c) for c in scripts)
+    assert scripts[0][-1] == BASE and scripts[1][-1] == BASE and scripts[1][-2].endswith("/main/scripts/release_signing_policy.py")
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    (lambda h: h.run.update(event="workflow_dispatch"), "is not the Publish run"),
+    (lambda h: h.run.update(head_repository=FORK), "is not the Publish run"),
+    (lambda h: h.run.update(run_attempt=4), "past the limit"),
+    (lambda h: h.run.update(run_attempt=None), "past the limit"),
+    (lambda h: h.pending.append({"environment": {"id": 6, "name": "pypi"}, "current_user_can_approve": True}), "other environments"),
+    (lambda h: h.pending[0].update(current_user_can_approve=False), "may not approve"),
+    (lambda h: h.keys.append({"id": 2}), "exactly one deploy key"),
+    (lambda h: setattr(h, "keys", None), "exactly one deploy key"),
+    (lambda h: setattr(h, "variables", None), "variables cannot be read"),
+    (lambda h: h.variables[1].update(value="tag"), "RELEASE_HOLD is set"),
+    (lambda h: h.said.update({"fetch": Result(128, "", "fatal: couldn't find remote ref")}), "git fetch: fatal"),
+    (lambda h: h.said.update({"worktree": Result(128, "", "fatal: no space")}), "git worktree: fatal"),
+    (lambda h: h.said.update({"cat-file": "commit"}), "not annotated"),
+    (lambda h: h.run.update(head_sha=OTHER), "the run is not at the tagged commit"),
+    (lambda h: h.said.update({f"refs/tags/{TAG}^{{commit}}": OTHER}), "the tag and its release branch differ"),
+    (lambda h: h.said.update({f"refs/remotes/origin/release/{TAG}": OTHER}), "the tag and its release branch differ"),
+    (lambda h: h.said.update(verify=Result(1, "", "refused: The stamp changes more")), "source rule refuses the tag: refused: The stamp changes more"),
+    (lambda h: h.said.update(verify=OTHER), "names another commit"),
+    (lambda h: h.said.update({"-c": Result(1, "", "PolicyError: main is red")}), "base rule refuses bbbbbbbbb: PolicyError: main is red"),
+    (lambda h: h.said.update(ready=json.dumps({"push": False, "missing": ["no rule"]})), "release settings are missing: no rule"),
+    (lambda h: h.said.update(ready="{}"), "release settings are missing"),
+    (lambda h: h.said.update(ready="no json"), "unreadable evidence (JSONDecodeError"),
+    (lambda h: h.cut.update(conclusion="failure"), "no green cut run"),
+    (lambda h: h.cut.update(head_branch="topic"), "no green cut run"),
+    (lambda h: h.cut.update(path=".github/workflows/other.yml"), "no green cut run"),
+    (lambda h: h.cut.update(head_repository=FORK), "no green cut run"),
+    (lambda h: h.artifacts[0].update(expired=True), "no green cut run"),
+    (lambda h: setattr(h, "artifacts", None), "no green cut run"),
+    (lambda h: setattr(h, "bundle", f"{OTHER} refs/tags/{TAG}\n"), "the deploy key may have been used elsewhere"),  # the same commit, another tag
+    (lambda h: h.commands.on(["gh", "run", "download"], Result(1, "", "gone")), "stamp of cut run 9 cannot be read: gone"),
+])
+def test_anything_else_waits_for_a_person_and_says_why_once(change, why):
+    hub = Github()
+    change(hub)
+    assert hub.approve() == [] and len(hub.lines) == 1 and hub.lines[0].startswith("signing run 7 waits for a person: ") and why in hub.lines[0], hub.lines
+    assert len(hub.alarms) == 1 and why in hub.alarms[0]  # a person hears it at the first refusal, not after two hours
+    calls = len(hub.commands.calls)
+    assert hub.approve(now=1100.0) == [] and len(hub.commands.calls) == calls  # not checked again at every look
+    assert hub.approve(now=1000.0 + signing.CHECK_AGAIN) == [] and len(hub.lines) == 1
+    assert not [c for c in hub.commands.calls if c[3:5] == ["worktree", "add"]] or "stamp" in hub.removed()
+
+
+def test_a_refused_run_is_approved_once_its_evidence_is_there():
+    hub = Github()
+    hub.cut.update(status="in_progress", conclusion=None)  # the cut run is just ending: a short wait, nobody is alarmed
+    assert hub.approve() == [] and hub.alarms == [] and "still ending" in hub.lines[0]
+    hub.cut.update(status="completed", conclusion="success")
+    assert len(hub.approve(now=1030.0)) == 1
+
+
+def test_the_channel_variable_is_what_mains_readiness_judges():
+    hub = Github()
+    hub.approve()
+    assert next(c for c in hub.commands.calls if "ready" in c)[-1] == "edge"
+    hub = Github()
+    hub.variables = []  # switched off meanwhile: Core's own readiness refuses it
+    hub.approve()
+    assert next(c for c in hub.commands.calls if "ready" in c)[-1] == ""
+
+
+def tagged_at(status):
+    return {f"git/ref/tags/{TAG}": {"ref": f"refs/tags/{TAG}", "object": {"type": "tag", "sha": TAG_OBJECT}},
+            f"git/tags/{TAG_OBJECT}": {"object": {"type": "commit", "sha": STAMP}}, "git/ref/heads/main": {"object": {"sha": MAIN}},
+            f"compare/{STAMP}...{MAIN}": {"status": status}}
+
+
+@pytest.mark.parametrize("status", ["ahead", "identical"])
+def test_a_tag_on_main_needs_no_proof_one_off_main_does_and_both_name_the_one_commit(status):
+    hub = Github()
+    answers = tagged_at(status)
+    get = lambda path: answers.get(path) or hub.get(path)  # noqa: E731
+    assert rc_branch.proven_commit(TAG, REPO, get, hub.commands, Path("/core")) == STAMP and hub.commands.calls == []
+    answers[f"compare/{STAMP}...{MAIN}"] = {"status": "diverged"}
+    assert rc_branch.proven_commit(TAG, REPO, get, hub.commands, Path("/core")) == STAMP and hub.commands.calls
+    answers[f"git/tags/{TAG_OBJECT}"] = {"object": {"type": "commit", "sha": OTHER}}
+    answers[f"compare/{OTHER}...{MAIN}"] = {"status": "diverged"}
+    with pytest.raises(rc_branch.Refused, match="moved while it was proven"):
+        rc_branch.proven_commit(TAG, REPO, get, hub.commands, Path("/core"))
+    answers = tagged_at("diverged")
+    hub.bundle = ""
+    with pytest.raises(rc_branch.Refused, match="no green cut run"):
+        rc_branch.proven_commit(TAG, REPO, get, hub.commands, Path("/core"))
+    for path in list(answers):
+        with pytest.raises(rc_branch.Refused, match="cannot be read"):
+            rc_branch.proven_commit(TAG, REPO, lambda p, path=path: None if p == path else answers.get(p), hub.commands, Path("/core"))
+
+
+def test_a_branch_with_the_tags_name_never_stands_in_for_the_tag():
+    """GitHub answers `commits/NAME` with the branch when a branch and a tag share NAME: at a commit of main it looked reviewed."""
+    hub = Github()
+    hub.bundle = ""
+    answers = tagged_at("diverged") | {f"commits/{TAG}": {"sha": MAIN}, f"compare/{MAIN}...main": {"status": "identical"},
+                                       f"compare/{MAIN}...{MAIN}": {"status": "identical"}}
+    get = lambda path: answers.get(path) or hub.get(path)  # noqa: E731
+    assert rc_branch.tag_commit(TAG, get) == STAMP and rc_branch.on_main(STAMP, get) is False
+    with pytest.raises(rc_branch.Refused, match="no green cut run"):
+        rc_branch.proven_commit(TAG, REPO, get, hub.commands, Path("/core"))
+    for ref in ({"ref": f"refs/tags/{TAG}x", "object": {"type": "commit", "sha": STAMP}}, {"ref": f"refs/tags/{TAG}", "object": {"type": "tree", "sha": STAMP}}, []):
+        assert rc_branch.tag_commit(TAG, {f"git/ref/tags/{TAG}": ref}.get) == ""
+
+
+def test_no_core_repository_another_tag_or_nothing_pending_approves_nothing():
+    hub = Github()
+    assert hub.approve(core=None) == [] and "set queue_core_repo" in hub.lines[0]
+    for change in (dict(head_branch="v0.9.99rc16"), dict(path=signing.WORKFLOW)):
+        hub = Github()
+        hub.run.update(change)
+        assert hub.approve() == [] and hub.lines == []
+    hub = Github()
+    hub.pending = []
+    assert hub.approve() == [] and hub.lines == []
+    assert str(rc_branch.mismatch("v0.9.99", {}, [], REPO, signing.ENVIRONMENT, dict().get, None, None)) == "the tag is no release candidate"
+
+
+# ----------------------------------------------------------------------------- the follower
+class TestflightStep:
+    made: list = []
+
+    def __init__(self):
+        self.calls = []
+        TestflightStep.made.append(self)
+
+    def start(self, version, proven=""):
+        self.calls.append(("start", version, proven))
+
+    def at_published(self, version):
+        self.calls.append(("published", version))
+
+    def lines(self):
+        return ["IOS-OK"]
+
+
+@pytest.fixture
+def gh():
+    return FakeGh()
+
+
+@pytest.fixture
+def rt(tmp_path, monkeypatch, gh):
+    rt = make(tmp_path, monkeypatch, gh)
+    monkeypatch.setattr(rc_follow.statedir, "path", lambda name: tmp_path / name)
+    monkeypatch.setattr(rc_follow.release_ios, "Stage", TestflightStep)
+    TestflightStep.made = []
+    rt.alarms, rt.started = {}, []
+    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": rt.alarms.__setitem__(key, text))
+    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": rt.alarms.pop(key, None) is not None)
+    monkeypatch.setattr(rc_follow, "start", lambda: rt.started.append(1))
+    rt.proofs = [STAMP]  # what the origin proof answers, one after another; the last one stays
+
+    def proof(tag, repo, get, commands, core):
+        answer = rt.proofs.pop(0) if len(rt.proofs) > 1 else rt.proofs[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(rc_branch, "proof", proof)
+    return rt
+
+
+def request(rt, state=rc.CUTTING, version=VERSION, **fields):
+    at = datetime.fromtimestamp(rt.providers.clock.now() - 60, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [{"at": at, "commit": BASE, "version": version, "state": state, **fields}, {"at": "old", "version": "0.9.99rc3"}]
+    rt.providers.store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"requests": rows})
+
+
+def stored(rt):
+    return rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)["requests"][0]
+
+
+def followed(rt, *args):
+    out = invoke(rt, ["--format", "json", "release", "rc-follow", *args])
+    return rc_follow.RcFollowed.model_validate(json.loads(out.stdout)), out.exit_code
+
+
+CUT_RUN = "actions/workflows/candidate.yml/runs"
+
+
+def on_github(gh, monkeypatch, steps):
+    """GitHub answers each look of the follower with the next step's facts; the last one stays."""
+    looks = iter(steps)
+    now = {}
+    real = rc_follow.runtime
+
+    def advance(*_):
+        now.clear()
+        now.update(next(looks, steps[-1]))
+        gh.on(f"git/ref/tags/{now.get('tag', TAG)}", {"ref": "x"} if now.get("tagged") else 404)
+        gh.on(CUT_RUN, {"workflow_runs": now.get("cut", [])})
+        gh.on("run view 1", now.get("log", '{"base": "b", "version": "0.9.99rc17"}'))
+        gh.on("releases/tags/", now.get("release", 404))
+        gh.on("actions/workflows/publish.yml/runs", {"workflow_runs": now.get("publish", [])})
+        gh.on("runs?status=waiting", {"workflow_runs": []})
+
+    advance()
+    clock = real().providers.clock
+    slept = clock.sleep
+    monkeypatch.setattr(clock, "sleep", lambda seconds: (slept(seconds), advance()))
+
+
+GREEN, RED = [{"id": 1, "status": "completed", "conclusion": "success"}], [{"id": 1, "status": "completed", "conclusion": "failure"}]
+RUNNING = [{"id": 1, "status": "in_progress", "conclusion": None}]
+PUBLIC = {"published_at": "2026-12-22T10:10:00Z", "draft": False}
+
+
+def test_a_cut_is_followed_to_its_publication_with_testflight_from_the_tag(rt, gh, monkeypatch):
+    request(rt)
+    with using(rt):
+        on_github(gh, monkeypatch, [{"cut": RUNNING}, {"tagged": True, "publish": RUNNING}, {"tagged": True, "release": {**PUBLIC, "draft": True}, "publish": GREEN},
+                                    {"tagged": True, "release": PUBLIC}])
+        done, code = followed(rt)
+    assert code == 0 and stored(rt)["tagged"] is True and done.state == rc.PUBLISHED and done.lines[-1] == f"RC PUBLISHED v{VERSION}" and "IOS-OK" in done.lines
+    assert stored(rt)["state"] == rc.PUBLISHED and rt.alarms == {}
+    assert TestflightStep.made[0].calls == [("start", VERSION, STAMP), ("published", VERSION)]
+
+
+def test_nothing_of_the_tag_is_built_before_its_origin_is_proven_and_a_refusal_alarms_at_once(rt, gh, monkeypatch):
+    request(rt, rc.TAGGED)
+    rt.proofs = [rc_branch.NotYet("the cut run is still ending"), rc_branch.Refused("no green cut run of main made this tag"), STAMP]
+    seen = []
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True}] * 14 + [{"tagged": True, "release": PUBLIC}])
+        sleep = rt.providers.clock.sleep
+        monkeypatch.setattr(rt.providers.clock, "sleep", lambda s: (seen.append((dict(rt.alarms), list(TestflightStep.made[0].calls))), sleep(s)))
+        _, code = followed(rt)
+    assert seen[0] == ({}, [])  # a short wait: no alarm, and nothing started
+    assert "no green cut run of main made this tag" in seen[1][0][rc_follow.REFUSED] and seen[1][1] == []
+    assert all(calls == [] for _, calls in seen[1:10])  # five minutes until the next look
+    assert code == 0 and TestflightStep.made[0].calls == [("start", VERSION, STAMP), ("published", VERSION)] and rc_follow.REFUSED not in rt.alarms
+
+
+def test_an_unproven_tag_that_is_published_anyway_never_reaches_testflight(rt, gh, monkeypatch):
+    request(rt, rc.TAGGED)
+    rt.proofs = [rc_branch.Refused("no green cut run")]
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True, "release": PUBLIC}])
+        assert followed(rt)[1] == 0
+    assert TestflightStep.made[0].calls == [] and rc_follow.REFUSED in rt.alarms
+
+
+def test_nothing_new_to_cut_ends_quietly_and_the_timer_asks_again(rt, gh, monkeypatch):
+    request(rt)
+    with using(rt):
+        on_github(gh, monkeypatch, [{"cut": GREEN, "log": '... {"base": "b", "nothing": "the newest release already holds this base"}'}])
+        done, code = followed(rt)
+    assert code == 0 and done.state == rc.NOTHING and done.lines[-1].startswith("NOTHING TO CUT") and rt.alarms == {}
+    assert stored(rt)["state"] == rc.NOTHING and rc_timer.branch_failed(rt.providers.store) == "" and rc_timer.cutting(rt.providers.store) == ""
+
+
+def test_a_crash_is_a_failed_candidate_with_an_alert_and_is_not_repeated_in_silence(rt, gh, monkeypatch):
+    request(rt)
+    monkeypatch.setattr(rc_follow, "cut_run", lambda *a: (_ for _ in ()).throw(ValueError("not a version: ")))
+    with using(rt):
+        on_github(gh, monkeypatch, [{}])
+        _, code = followed(rt)
+        assert code == 1 and "its follower crashed (ValueError: not a version: )" in rt.alarms[rc_follow.ALARM] and stored(rt)["state"] == rc.FAILED
+        assert not rc_follow.resume(rt.providers.store)
+        request(rt)
+        monkeypatch.setattr(rc_follow, "mark", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        rt.alarms.clear()
+        with pytest.raises(OSError, match="disk full"):
+            invoke(rt, ["release", "rc-follow"])
+        assert rc_follow.ALARM in rt.alarms  # said even when the state cannot be written
+
+
+def test_the_two_hours_count_from_the_request_not_from_each_start(rt, gh, monkeypatch):
+    request(rt, rc.TAGGED, at="2020-01-01T00:00:00Z")
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True, "publish": RUNNING}])
+        before = rt.providers.clock.now()
+        done, code = followed(rt)
+        assert code == 1 and "of the request (tagged)" in done.lines[-1] and rt.providers.clock.now() == before
+        request(rt, rc.TAGGED, at="2020-01-01T00:00:00Z")
+        on_github(gh, monkeypatch, [{"tagged": True, "release": PUBLIC}])
+        assert followed(rt)[1] == 0  # one look always comes first: it is out already
+
+
+def unasked(rt, gh, tags, status="diverged"):
+    gh.on("git/matching-refs/tags/v", "".join(f"refs/tags/{t}\n" for t in tags))
+    for name in tags:
+        gh.on(f"git/ref/tags/{name}", {"ref": f"refs/tags/{name}", "object": {"type": "commit", "sha": STAMP}})
+    gh.on("/commits/v", {"sha": MAIN})  # a branch of the same name on main never hides the tag
+    gh.on(f"compare/{MAIN}...{MAIN}", {"status": "identical"})
+    gh.on("git/ref/heads/main", {"object": {"sha": MAIN}})
+    gh.on(f"compare/{STAMP}...{MAIN}", {"status": status} if status else 500)
+    with using(rt):
+        return rc_follow.unasked_tags(rt)
+
+
+def test_a_candidate_tag_nobody_asked_for_is_alarmed_once(rt, gh):
+    old, new = ["v0.9.98", "v0.9.99rc16"], ["v0.9.98", "v0.9.99rc16", TAG]
+    assert unasked(rt, gh, old) == [] and rt.alarms == {}  # the first look only learns what is there
+    request(rt)
+    assert unasked(rt, gh, new) == []  # a cut without a tag is open: its number may not be known yet
+    request(rt, rc.TAGGED, tagged=True)
+    assert unasked(rt, gh, new) == [] and rt.alarms == {}
+    foreign = [*new, "v0.9.99rc18"]
+    assert unasked(rt, gh, foreign, status=None) == [] and rt.alarms == {}  # unreadable: looked at again
+    assert "v0.9.99rc18 was requested by nobody here" in unasked(rt, gh, foreign)[0]
+    assert "RC TAG NOBODY ASKED FOR: v0.9.99rc18" in rt.alarms.pop(f"{rc_follow.UNASKED}:v0.9.99rc18")
+    assert unasked(rt, gh, foreign) == [] and rt.alarms == {}
+    assert unasked(rt, gh, [*foreign, "v0.9.99rc19"], status="ahead") == [] and rt.alarms == {}  # the older path tags on main
+    gh.on("git/matching-refs/tags/v", 502)
+    with using(rt):
+        assert "could not be read" in rc_follow.unasked_tags(rt)[0]
+
+
+@pytest.mark.parametrize(("steps", "why"), [
+    ([{"cut": RED}], "Core's cut run 1 ended failure"),
+    ([{"cut": GREEN}], "pushed no tag"),
+    ([{"cut": RUNNING}], "not published within 2 h of the request (no tag yet)"),
+    ([{"tagged": True, "publish": RED}], "Publish run of v0.9.99rc17: run 1 ended failure; v0.9.99rc17 is spent"),
+    ([{"tagged": True, "publish": RUNNING}], "not published within 2 h of the request (tagged)"),
+])
+def test_a_candidate_that_does_not_get_out_fails_with_an_alert(rt, gh, monkeypatch, steps, why):
+    request(rt)
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.99rc16\n")
+    with using(rt):
+        on_github(gh, monkeypatch, steps)
+        done, code = followed(rt)
+    assert code == 1 and done.state == rc.FAILED and why in done.lines[-1] and why in rt.alarms[rc_follow.ALARM]
+    assert stored(rt)["state"] == rc.FAILED and why in stored(rt)["why"]
+
+
+def test_the_number_core_gave_the_candidate_is_followed(rt, gh, monkeypatch):
+    request(rt)
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.99rc16\nrefs/tags/v0.9.99rc18\n")
+    with using(rt):
+        on_github(gh, monkeypatch, [{"cut": GREEN}, {"tag": "v0.9.99rc18", "tagged": True, "release": PUBLIC}])
+        gh.on("git/ref/tags/v0.9.99rc18", {"ref": "x"})
+        gh.on("releases/tags/", PUBLIC)
+        done, code = followed(rt)
+    assert code == 0 and done.version == "0.9.99rc18" and stored(rt)["version"] == "0.9.99rc18" and stored(rt)["state"] == rc.PUBLISHED
+
+
+def test_one_process_follows_a_version_and_the_tick_starts_a_stopped_one_again(rt, gh):
+    store = rt.providers.store
+    with using(rt):
+        assert not rc_follow.resume(None) and not rc_follow.resume(store) and followed(rt)[0].lines == ["no open request"]
+        request(rt, rc.TAGGED)
+        assert rc_follow.resume(store) and rt.started == [1]
+        with store.lock(rc_follow.lock_name(VERSION)):
+            assert not rc_follow.resume(store) and rt.started == [1]
+            done, code = followed(rt)
+            assert code == 75 and "another process" in done.lines[-1]
+        assert followed(rt, "0.9.99rc1")[0].lines == ["no open request for 0.9.99rc1"]
+        request(rt, rc.FAILED)
+        assert not rc_follow.resume(store)
+
+
+def test_the_follower_waits_out_a_dispatch_that_holds_the_request_lock(rt, monkeypatch):
+    request(rt)
+    store = rt.providers.store
+    with using(rt):
+        clock, held = rt.providers.clock, store.lock(rc.REQUEST_KIND)
+        held.__enter__()
+        monkeypatch.setattr(clock, "sleep", lambda seconds: held.__exit__(None, None, None))
+        rc_follow.mark(store, VERSION, state=rc.TAGGED)
+        assert stored(rt)["state"] == rc.TAGGED
+        rc_follow.mark(store, "0.9.99rc99", state=rc.FAILED)  # no such request: nothing changes
+        assert stored(rt)["state"] == rc.TAGGED
+        with store.lock(rc.REQUEST_KIND), pytest.raises(release_rc.Busy):
+            monkeypatch.setattr(rc_follow, "LOCK_SECONDS", 0)
+            rc_follow.mark(store, VERSION, state=rc.FAILED)
+
+
+def test_the_detached_follower_is_this_interpreter(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr("steuermaschine.background.spawn_detached", lambda argv, env, cwd, log: calls.append((argv, log)) or 1)
+    monkeypatch.setattr(rc_follow.statedir, "path", lambda name: tmp_path / name)
+    rc_follow.start()
+    assert calls[0][0][1:] == ["-m", "steuermaschine.app", "release", "rc-follow"] and calls[0][1] == tmp_path / "rc-follow.log"
+
+
+# ----------------------------------------------------------------------------- sm release rc
+def test_a_dispatched_cut_is_open_followed_and_holds_the_next_one_until_its_tag(rt, gh):
+    ready(gh)
+    out = invoke(rt, ["release", "rc"])
+    assert out.exit_code == 0 and stored(rt)["state"] == rc.CUTTING and rt.started == [1] and "sm release rc-follow" in out.stdout
+    out = invoke(rt, ["release", "rc"])
+    assert out.exit_code == 75 and "has no tag yet" in out.stdout + out.stderr and len([c for c in gh.calls if c[1:3] == ["workflow", "run"]]) == 1
+    rows = rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)
+    rows["requests"][0]["state"] = rc.TAGGED  # published from its tag: the next one may be cut beside it
+    rt.providers.store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, rows)
+    assert invoke(rt, ["release", "rc"]).exit_code == 0 and rt.started == [1, 1]
+
+
+@pytest.mark.parametrize(("state", "tagged", "alarmed"), [(rc.NOTHING, False, True), (rc.FAILED, False, True), (rc.FAILED, True, False), (rc.PUBLISHED, True, False)])
+def test_a_tag_with_the_number_of_a_request_that_never_got_one_is_alarmed(rt, gh, state, tagged, alarmed):
+    """After a quiet "nothing" its number is simply the next one: whoever holds the key could use it unseen."""
+    assert unasked(rt, gh, ["v0.9.99rc16"]) == []
+    request(rt, state, **({"tagged": True} if tagged else {}))
+    assert bool(unasked(rt, gh, ["v0.9.99rc16", TAG])) is alarmed and (f"{rc_follow.UNASKED}:{TAG}" in rt.alarms) is alarmed
+
+
+def test_without_readable_tags_nothing_is_dispatched(rt, gh):
+    """A request without a version could never be followed: every start of its follower crashed."""
+    ready(gh)
+    gh.on("git/matching-refs/tags/v", 502)
+    out = invoke(rt, ["release", "rc"])
+    assert out.exit_code == 75 and "nothing dispatched" in out.stdout + out.stderr and rt.started == []
+    assert not [c for c in gh.calls if c[1:3] == ["workflow", "run"]]
+
+
+def test_a_follower_that_cannot_start_is_said_and_left_to_the_tick(rt, gh, monkeypatch):
+    ready(gh)
+    monkeypatch.setattr(rc_follow, "start", lambda: (_ for _ in ()).throw(OSError("no fork")))
+    out = invoke(rt, ["release", "rc"])
+    assert out.exit_code == 0 and "the queue tick starts it" in out.stdout and stored(rt)["state"] == rc.CUTTING
+
+
+@pytest.mark.parametrize(("ruleset", "change", "missing"), [
+    (1, {"rules": [{"type": "creation"}]}, "ruleset refs/heads/release/v*rc*"),
+    (2, {"rules": [{"type": "creation"}]}, "ruleset refs/tags/v*rc*"),
+    (3, {"rules": []}, "ruleset refs/tags/v*"),
+    (2, {"conditions": {"ref_name": {"include": [rc.RC_TAGS], "exclude": ["refs/tags/v0*"]}}}, "ruleset refs/tags/v*rc*"),
+])
+def test_a_ruleset_without_every_rule_or_with_an_exclude_is_missing(rt, gh, ruleset, change, missing):
+    ready(gh)
+    full = {1: (rc.RELEASE_BRANCHES, ("creation", "update", "deletion", "non_fast_forward")), 2: (rc.RC_TAGS, ("creation", "deletion")), 3: (rc.TAGS, ("update",))}
+    pattern, rules = full[ruleset]
+    gh.on(f"repos/{REPO}/rulesets/{ruleset}", {"conditions": {"ref_name": {"include": [pattern], "exclude": []}}, "rules": [{"type": r} for r in rules], **change})
+    out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
+    assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == [missing]
+
+
+@pytest.mark.parametrize("names", [["v*"], ["v*", "v*rc*"], []])
+def test_the_signing_environment_admits_candidate_tags_and_no_wider_pattern(rt, gh, names):
+    ready(gh)
+    gh.on("deployment-branch-policies", {"branch_policies": [{"name": "main", "type": "branch"}, *({"name": n, "type": "tag"} for n in names)]})
+    out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
+    assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == ["environment macos-developer-id admits tag v*rc*"]
+
+
+# ----------------------------------------------------------------------------- the timer and the old path
+@pytest.fixture
+def branch(monkeypatch):
+    monkeypatch.setenv("SM_HEINZEL__RC_PATH", "branch")
+    monkeypatch.setenv("SM_HEINZEL__RC_TIMER", "live")
+
+
+def facts(gh, store, runs, path="branch", **more):
+    facts_for(gh, runs, **more)
+    gh.on(f"repos/{REPO}/commits/main", {"sha": SHA})
+    return rc_timer.gather(Gh(gh, repo=REPO), store, REPO, "ci.yml", {}, 1.0, path)
+
+
+def test_the_branch_path_cuts_mains_tip_while_its_lanes_still_run(rt, gh, monkeypatch):
+    monkeypatch.setattr(rc_timer, "local_state", lambda store: ("", "", "the previous RC 0.9.99rc3 stopped unfinished"))
+    pending = [run(5, SHA, None, status="in_progress")]
+    found = facts(gh, rt.providers.store, pending)
+    assert rc_timer.decide("live", found)[::2] == ("would-cut", "0.9.99rc4") and found.sha == SHA
+    assert rc_timer.decide("live", facts(gh, rt.providers.store, [run(5, SHA, "failure")]))[1].startswith("main is red")
+    monkeypatch.setattr(rc_timer, "local_state", lambda store: ("", "", ""))
+    assert "is green in the push run" in rc_timer.decide("live", facts(gh, rt.providers.store, [run(5, SHA, None, status="in_progress"), lane(6, SHA, None, "in_progress")], "main"))[1]
+    gh.on(f"repos/{REPO}/commits/main", 500)
+    assert "fails closed" in rc_timer.decide("live", rc_timer.gather(Gh(gh, repo=REPO), rt.providers.store, REPO, "ci.yml", {}, 1.0, "branch"))[1]
+
+
+def test_a_cut_without_a_tag_and_a_failed_one_hold_the_timer_a_tagged_one_does_not(rt, gh, monkeypatch, tmp_path):
+    from steuermaschine_heinzel.native.queue_lib import hzlib
+
+    store, runs = rt.providers.store, [run(3, SHA), lane(4, SHA)]
+    monkeypatch.setattr(hzlib, "merge_frozen", lambda: False)
+    request(rt)
+    assert "has no tag yet" in rc_timer.decide("live", facts(gh, store, runs))[1]
+    monkeypatch.setattr(rc_timer, "read_main", lambda *a: ("", SHA, ""))
+    assert rc_timer.decide("live", facts(gh, store, runs, "main"))[0] == "would-cut"  # back on the old path it holds nothing
+    request(rt, rc.TAGGED)
+    assert rc_timer.decide("live", facts(gh, store, runs))[0] == "would-cut"
+    request(rt, rc.FAILED, ended=100.0, why="boom")
+    assert f"(boom): sm alarm ack {rc_follow.ALARM}" in rc_timer.decide("live", facts(gh, store, runs))[1]
+    store.save("alarms", "acks", {rc_follow.ALARM: 101.0})
+    assert rc_timer.decide("live", facts(gh, store, runs))[0] == "would-cut"
+
+
+def test_the_live_timer_starts_the_cut_instead_of_the_drive_and_wakes_a_stopped_follower(branch, tmp_path, monkeypatch, gh):
+    from steuermaschine_heinzel.native.queue_lib import overrides
+
+    rt, spawned, logs, started = make(tmp_path, monkeypatch, gh), [], [], []
+    assert rt.settings["rc_path"] == "branch"
+    monkeypatch.setattr(rc_timer.statedir, "path", lambda name: tmp_path / name)
+    monkeypatch.setattr(rc_timer, "local_state", lambda store: ("", "", ""))
+    monkeypatch.setattr(rc_timer, "spawn", lambda argv, log: spawned.append(argv) or 4242)
+    monkeypatch.setattr(rc_timer, "proc_start", lambda pid: "")
+    monkeypatch.setattr(overrides, "auto_audit", lambda action, **fields: None)
+    monkeypatch.setattr(rc_follow, "start", lambda: started.append(1))
+    monkeypatch.setattr("os.getloadavg", lambda: (1.0, 1.0, 1.0))
+    request(rt, rc.TAGGED)
+    facts(gh, None, [run(3, SHA), lane(4, SHA)])
+    with using(rt):
+        got = rc_timer.slot(rt, NOW, {}, "ci.yml", logs.append, lambda line: None)
+        assert got.action == "cut" and spawned[0][-3:] == ["steuermaschine.app", "release", "rc"] and started == [1]
+        assert "on its release branch" in got.line() and logs[0].startswith("rc follow: started again")
+        monkeypatch.setattr(rc_follow, "start", lambda: (_ for _ in ()).throw(OSError("no fork")))
+        rc_timer.slot(rt, NOW, {}, "ci.yml", logs.append, lambda line: None)
+        assert "rc follow did not start" in logs[-1]
+        again = rc_timer.rerun(rt, {"version": "0.9.99rc4", "count": 1}, NOW, load=1.0)
+        assert again.path == "branch"
+
+
+def test_the_old_drive_refuses_a_new_candidate_on_the_branch_path_and_resumes_one_it_started(branch, tmp_path, monkeypatch, gh):
+    rt = make(tmp_path, monkeypatch, gh)
+    monkeypatch.setattr(release_drive.statedir, "path", lambda name: tmp_path / name)
+    monkeypatch.setattr("steuermaschine_heinzel.native.driver.require", lambda name: None)
+    monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(now=lambda: 0.0, repo=REPO, gh_json=lambda *a: []))
+    monkeypatch.setattr(release_drive, "release_history", lambda *a: [])
+    with using(rt):
+        with pytest.raises(Refuse, match="cut on their release branch now"):
+            release_drive.release_drive(version="0.9.99rc4")
+        (tmp_path / "release").mkdir()
+        (tmp_path / "release" / "v0.9.99rc4.json").write_text("{}")
+        assert not release_drive.rc_on_branch("0.9.99rc4") and release_drive.rc_on_branch("0.9.99rc5")
+    monkeypatch.setenv("SM_HEINZEL__RC_PATH", "main")
+    with using(make(tmp_path, monkeypatch, gh)):
+        assert not release_drive.rc_on_branch("0.9.99rc5")

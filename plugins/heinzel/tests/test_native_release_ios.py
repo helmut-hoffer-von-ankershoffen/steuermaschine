@@ -967,7 +967,7 @@ def test_the_stage_at_publish_runs_beside_its_caller_and_never_raises(monkeypatc
 
     began, go = threading.Event(), threading.Event()
 
-    def slow(w, version, gate):
+    def slow(w, version, gate, proven):
         began.set()
         assert go.wait(10)
         return [f"IOS-OK {version} build 7"]
@@ -986,19 +986,19 @@ def test_the_stage_at_publish_runs_beside_its_caller_and_never_raises(monkeypatc
     assert not broken.started and broken.lines() == ["ios: not started (RuntimeError)"]
     # Whatever `stage` lets through (it catches every Exception) ends as a NOT-CLEAN line, never as a lost thread.
     monkeypatch.setattr(release_ios, "world", lambda: object())
-    monkeypatch.setattr(release_ios, "stage", lambda w, version, gate: (_ for _ in ()).throw(SystemExit(3)))
+    monkeypatch.setattr(release_ios, "stage", lambda w, version, gate, proven: (_ for _ in ()).throw(SystemExit(3)))
     died = release_ios.Stage()
     died.start("0.9.91")
     assert died.lines() == ["IOS NOT-CLEAN 0.9.91: the TestFlight step died (SystemExit: 3); sm release ios 0.9.91"]
 
 
 # ----------------------------------------------------------------------------- started at the tag (0.9.95: G1 55 min, iOS 23.5 min after publish)
-def at_tag(m, gate):
+def at_tag(m, gate, proven=""):
     """The step as the release driver starts it at the tag: `gate` stands for the wait for the published release."""
     from steuermaschine.native import NativeRuntime, using
     from steuermaschine_heinzel.native.go import world
     with using(NativeRuntime(m.rt.providers, m.rt.settings, m.rt.project)):
-        return release_ios.run(world(), m.version, gate=gate)
+        return release_ios.run(world(), m.version, gate=gate, proven=proven)
 
 
 def confirming(m):
@@ -1061,6 +1061,41 @@ def test_a_release_never_published_leaves_its_uploaded_build_not_clean_and_a_lat
     assert out.exit_code == 0 and len(m.uploads) == 1 and "ios: resuming verified 0.9.53 (32) at aaaaaaaaaaaa" in out.stdout
 
 
+def test_a_candidate_off_main_is_archived_at_its_tag_and_uploaded_only_once_it_is_published(tmp_path):
+    """Its testers get every uploaded build by themselves, so a build uploaded earlier would reach them before its release."""
+    m, seen = Mini(tmp_path), []
+
+    def published(seconds):
+        seen.append((len(m.archived), len(m.uploads), m.receipt()["running"]))
+        return None if len(seen) < 3 else ""
+    done = at_tag(m, published, SHA)
+    assert done.clean and done.build == "32" and len(m.uploads) == 1, done.lines
+    assert seen[:3] == [(1, 0, True)] * 3  # archived at once, beside the Mac release; nothing sent to Apple while it waits
+    again = at_tag(m, lambda seconds: "", SHA)  # a later run of the same candidate resumes its build
+    assert again.clean and len(m.uploads) == 1
+
+
+@pytest.mark.parametrize("fault", ["never", "moved"])
+def test_a_candidate_that_is_refused_or_moved_is_never_uploaded(tmp_path, fault):
+    m = Mini(tmp_path)
+
+    def gate(seconds):
+        m.remote_tag = "b" * 40 if fault == "moved" else m.remote_tag
+        return "" if fault == "moved" else "the release v0.9.53 was not published in time after its tag"
+    done = at_tag(m, gate, SHA)
+    assert not done.clean and len(m.archived) == 1 and m.uploads == [] and "nothing uploaded" in done.reason
+    assert not ios.submission_path(m.state, "0.9.53").exists()  # no build number is taken, no upload is left uncertain
+    if fault == "never":
+        assert ios.unconfirmed(m.receipt())  # the follower waits for the publication without using an attempt
+
+
+def test_only_the_proven_commit_is_checked_out(tmp_path):
+    m = Mini(tmp_path)
+    done = at_tag(m, lambda seconds: "", "b" * 40)
+    assert not done.clean and "was proven; nothing checked out" in done.reason and m.archived == [] and m.uploads == []
+    assert not [c for c in m.commands.calls if c[3:5] == ["worktree", "add"]]
+
+
 def test_a_failure_before_the_publish_never_waits_for_it(tmp_path):
     m = Mini(tmp_path)
     m.fail.update(archive=Result(65, "", "error: signing\n"))
@@ -1075,7 +1110,7 @@ def test_the_stage_gate_opens_at_publish_and_stops_when_the_release_call_ends(mo
     monkeypatch.setattr(release_ios, "world", lambda: type("W", (), {"settings": {"ios_publish_wait_minutes": 90}})())
     said, waiting = [], threading.Event()
 
-    def step(w, version, gate):
+    def step(w, version, gate, proven):
         waiting.set()
         while (reason := gate(0.01)) is None:
             pass

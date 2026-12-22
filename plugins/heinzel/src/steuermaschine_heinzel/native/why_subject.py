@@ -118,7 +118,7 @@ def release_candidate(version: str) -> rc.RcView:
     now = runtime().providers.clock.now()
     releases, history_error = activity.core_publications(gh, repo, now)
     tags = [(row.tag, row.published_at) for row in releases]
-    if found.published_at and not any(tag == found.tag and rc._epoch(at) == rc._epoch(found.published_at) for tag, at in tags):
+    if found.published_at and not any(tag == found.tag and rc.epoch(at) == rc.epoch(found.published_at) for tag, at in tags):
         history_error = history_error or "the release list does not match the requested publication"
     hour, week = (None, None) if history_error else rc.publication_counts(tags, now)
     return rc.RcView(newest=found, named=True, macs=macs, published_1h=hour, published_7d=week, history_error=history_error, unknown=unknown)

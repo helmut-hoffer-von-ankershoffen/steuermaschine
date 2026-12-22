@@ -31,7 +31,7 @@ from .. import state as statedir
 from . import mini, release_ios
 from .go import world
 from .release_lib import ios as ios_lib
-from .release_lib import rc
+from .release_lib import rc, rc_branch
 from .release_lib.binding import core_repo
 from .release_lib.ios_acceptance import accepted_latest
 
@@ -331,11 +331,15 @@ def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     if int(upload.get("ios_attempts") or 0) >= IOS_ATTEMPTS:  # exit 1, as for the Latest's iOS upload
         return Follow.model_validate({"rc": version, "rc_ios": "failed", "exit": 1,  # model_validate: the strict debt counts Field defaults as missing
                                        "lines": [f"follow: the iOS step of {version} failed {IOS_ATTEMPTS} times; run sm release ios {version} after the fix"]})
+    try:  # nothing of the tag is checked out or built before its origin is proven (a tag on main is reviewed code); only that commit is built
+        proven = rc_branch.proven_commit(f"v{version}", repo, lambda path: gh.try_json(["api", f"repos/{repo}/{path}"])[0], w.commands, rc_branch.core_repository(w.settings or {}))
+    except rc_branch.Refused as refusal:  # no attempt used: the next tick looks again; the RC's own follower alarms
+        return Follow.model_validate({"rc": version, "lines": [f"follow: the iOS step of {version} does not start: {refusal}"]})
     if dry_run:
         return Follow.model_validate({"rc": version, "lines": [f"dry-run: would start the iOS step of {version} (TestFlight {ios_lib.marketing_of(version)}, the next build)"]})
     upload["ios_attempts"] = int(upload.get("ios_attempts") or 0) + 1
     path.write_text(json.dumps(upload))  # counted before the step: a tick killed during the upload still counts
-    lines = release_ios.stage(w, version, gate=gate)
+    lines = release_ios.stage(w, version, gate=gate, proven=proven)
     after = ios_lib.read_receipt(receipts, version) or {}
     active = running(after, w.now(), ios_lib.confirm_minutes(w))
     if active or lines == [release_ios.deferred(version)]:

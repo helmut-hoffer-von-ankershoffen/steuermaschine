@@ -14,8 +14,8 @@ from test_native_status_metrics import world as metrics_world
 from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.testing import invoke
+from steuermaschine_heinzel.native import rc_follow, why_subject
 from steuermaschine_heinzel.native import status as status_area
-from steuermaschine_heinzel.native import why_subject
 from steuermaschine_heinzel.native.release_lib import rc
 from steuermaschine_heinzel.native.status_lib import metrics
 
@@ -53,10 +53,10 @@ def ready(gh, workflow=WORKFLOW):
     gh.on(f"repos/{REPO}/contents/scripts/release_cut.py", content("# cut"))
     gh.on("actions/variables/RELEASE_CHANNELS", {"name": "RELEASE_CHANNELS", "value": "edge"})
     gh.on("environments/release/secrets", {"secrets": [{"name": "RELEASE_DEPLOY_KEY"}]})
-    gh.on(f"repos/{REPO}/rulesets", [{"id": 1, "enforcement": "active"}, {"id": 2, "enforcement": "active"}, {"id": 3, "enforcement": "disabled"}])
-    gh.on(f"repos/{REPO}/rulesets/1", {"conditions": {"ref_name": {"include": [rc.RELEASE_BRANCHES]}}})
-    gh.on(f"repos/{REPO}/rulesets/2", {"conditions": {"ref_name": {"include": [rc.TAGS]}}})
-    gh.on("deployment-branch-policies", {"branch_policies": [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}]})
+    gh.on(f"repos/{REPO}/rulesets", [{"id": 1, "enforcement": "active"}, {"id": 2, "enforcement": "active"}, {"id": 3, "enforcement": "active"}, {"id": 4, "enforcement": "disabled"}])
+    for number, (_, pattern, rules) in enumerate(rc.RULESETS, 1):
+        gh.on(f"repos/{REPO}/rulesets/{number}", {"conditions": {"ref_name": {"include": [pattern]}}, "rules": [{"type": r} for r in rules]})
+    gh.on("deployment-branch-policies", {"branch_policies": [{"name": "main", "type": "branch"}, {"name": "v*rc*", "type": "tag"}]})
     gh.on("workflow run candidate.yml", "")
 
 
@@ -67,6 +67,7 @@ def gh():
 
 @pytest.fixture
 def rt(tmp_path, monkeypatch, gh):
+    monkeypatch.setattr(rc_follow, "start", lambda: None)  # never a real process
     return make(tmp_path, monkeypatch, gh)
 
 
@@ -102,7 +103,7 @@ def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_noth
     assert found.commit == SHA and found.version == "0.9.98rc1" and found.on_main
     missing = {c.name for c in found.checks if c.state == rc.MISSING}
     assert {"Core: .github/workflows/candidate.yml on main", "Core: scripts/release_cut.py on main", "variable RELEASE_CHANNELS",
-            "secret RELEASE_DEPLOY_KEY", "ruleset refs/heads/release/*", "ruleset refs/tags/v*", "environment macos-developer-id admits tag v*",
+            "secret RELEASE_DEPLOY_KEY", "ruleset refs/heads/release/v*rc*", "ruleset refs/tags/v*rc*", "ruleset refs/tags/v*", "environment macos-developer-id admits tag v*rc*",
             } == missing
     assert not any("HEINZEL_IOS_TESTFLIGHT" in c.name or "app-store-connect" in c.name for c in found.checks)  # no iOS setting
     assert not any("HEINZEL_IOS_TESTFLIGHT" in line or "app-store-connect" in line for line in gh.lines())
@@ -294,8 +295,9 @@ def test_readiness_edges_unreadable_ruleset_bad_workflow_bytes_variable_errors_a
     assert by["secret RELEASE_DEPLOY_KEY"].state == rc.MISSING and by["secret RELEASE_DEPLOY_KEY"].detail == "no environment release"
     assert "variable HEINZEL_IOS_TESTFLIGHT" not in by
     assert rc.summary(checks) == ("owner settings missing: secret RELEASE_DEPLOY_KEY; cannot read the setting "
-                                  f"variable RELEASE_CHANNELS ({by['variable RELEASE_CHANNELS'].detail}), ruleset refs/heads/release/* "
-                                  f"({by['ruleset refs/heads/release/*'].detail}), ruleset refs/tags/v* ({by['ruleset refs/tags/v*'].detail})")
+                                  f"variable RELEASE_CHANNELS ({by['variable RELEASE_CHANNELS'].detail}), ruleset refs/heads/release/v*rc* "
+                                  f"({by['ruleset refs/heads/release/v*rc*'].detail}), "
+                                  f"ruleset refs/tags/v*rc* ({by['ruleset refs/tags/v*rc*'].detail}), ruleset refs/tags/v* ({by['ruleset refs/tags/v*'].detail})")
     assert rc.Check(name="x", state=rc.OK, detail="d", needs="n").line() == "ok       x: d"
     gh.on("actions/variables/RELEASE_CHANNELS", {"value": "stable"})
     assert next(c for c in rc.readiness(client(gh), REPO)[0] if c.name == "variable RELEASE_CHANNELS").detail == "is 'stable'"
