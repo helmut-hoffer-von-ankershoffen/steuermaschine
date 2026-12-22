@@ -64,6 +64,7 @@ class WhyRelease(Model):
     stages: list[release_stages.Stage] = []
     about: stage.About | None = None  # what the number is now: candidate or release, and since when
     about_line: str = ""
+    newest: rc.Rc | None = None  # of a promoted candidate: the same proofs and clock `sm why` gave while it was on Beta
 
     def render(self) -> list[str]:
         return [*filter(None, [self.about_line]), *self.flight_lines()]
@@ -266,7 +267,8 @@ def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | 
             return WhyRelease(version=version, status=reviewed)
         if not known.stage and status.version != version:
             return WhyRelease(version=version, status=status, about=known, about_line=f"v{version}: nothing is tagged or published under this number")
-        return WhyRelease(version=version, status=status, stages=stage_table(version), about=known, about_line=said)
+        proofs = release_candidate(version).newest if known.promoted_at else None
+        return WhyRelease(version=version, status=status, stages=stage_table(version), about=known, about_line=said, newest=proofs)
     if what == "main":
         return ci_evidence.ci_main()
     if what == "url":

@@ -119,6 +119,17 @@ def test_a_plain_candidate_counts_as_a_candidate_and_as_stable_only_from_its_pro
     assert view.tried == "v0.9.101"  # the newest candidate
 
 
+def test_a_promoted_candidate_stays_published_in_the_scorecard():
+    """Its pre-release flag is gone: without the record it read as "not published yet: GitHub pre-release public"."""
+    release = {"published_at": "2026-12-26T10:00:00Z", "created_at": "2026-12-26T09:50:00Z", "draft": False, "prerelease": False, "assets": RECORD}
+    gh = Gh(FakeGh().on(f"releases/tags/{TAG}", release), repo=REPO)
+    found, _ = rc.one(gh, REPO, TAG, lambda *_: "", lambda _: "", [])
+    assert (found.stages[0].done, found.stages[0].detail, found.promoted_at) == (True, "promoted to Stable 2026-12-26T10:00", "2026-12-26T10:00:00Z")
+    assert rc.RcView(newest=found, named=True).headline().endswith("; promoted to Stable 2026-12-26T10:00")
+    found, _ = rc.one(Gh(FakeGh().on(f"releases/tags/{TAG}", {**release, "assets": []}), repo=REPO), REPO, TAG, lambda *_: "", lambda _: "", [])
+    assert found.stages[0].done is False and found.promoted_at == ""  # the flag is gone and nobody promoted it
+
+
 def test_pypi_is_no_stage_of_a_plain_candidate_and_g1_does_not_wait_for_it():
     release = {"published_at": "2026-12-26T10:00:00Z", "draft": False, "prerelease": True, "assets": []}
     names = [s.name for s in rc.stages(Gh(FakeGh(), repo=REPO), REPO, release, "0.9.100", lambda *_: "", lambda _: "")]

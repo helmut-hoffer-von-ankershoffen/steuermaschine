@@ -133,6 +133,8 @@ def test_why_says_when_a_candidate_became_the_release(why):
     assert done.stdout.splitlines()[:2] == ["v0.9.100: release since 2026-12-20 12:00 UTC, promoted unchanged after 24.0 h on Beta", "v0.9.100: no release in flight"], done
     data = json.loads(why.ask("0.9.100", "--format", "json").stdout)
     assert (data["about"]["stage"], data["about"]["promoted_at"]) == ("release", iso(2 * D))
+    newest = data["newest"]  # the clock and the proofs of its time on Beta stay readable
+    assert (newest["version"], newest["published_at"], newest["promoted_at"], newest["stages"][0]["done"]) == ("0.9.100", iso(3 * D), iso(2 * D), True)
 
 
 def test_why_of_a_release_cut_from_main_and_of_one_whose_stage_cannot_be_read(why):

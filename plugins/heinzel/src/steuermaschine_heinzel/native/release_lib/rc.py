@@ -27,6 +27,7 @@ from steuermaschine import statsreport, usagelog
 from steuermaschine.models import Model
 
 from .. import channels
+from . import stage
 
 RC = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)rc([0-9]+)")
 FINAL = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
@@ -391,6 +392,7 @@ class Rc(Model):
     url: str = ""
     created_at: str = ""
     published_at: str = ""
+    promoted_at: str = ""  # a candidate with a plain number that became the release
     start: str = ""
     start_kind: str = ""  # request | created
     end: str = ""
@@ -450,6 +452,8 @@ class RcView(Model):
         state = "published" if rc.published else "not published yet: " + ", ".join(s.name for s in rc.stages if not s.done)
         mark = "" if rc.met is None else ("  G1 MET" if rc.met else "  G1 NOT MET")
         accepted = {True: "accepted", False: "not yet judged", None: "acceptance unread"}[rc.accepted]
+        if rc.promoted_at:
+            accepted = f"promoted to Stable {rc.promoted_at[:16]}"
         if rc.rejected:
             accepted = "NOT ACCEPTED"
         return f"{label}{rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
@@ -492,8 +496,9 @@ def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Call
     assets = [a for a in release.get("assets") or [] if isinstance(a, dict)]
     public = bool(release.get("published_at")) and not release.get("draft")
     pre = bool(release.get("prerelease"))
-    out = [Stage(name="GitHub pre-release public", done=public and pre, at=str(release.get("published_at") or "") if public else "",
-                 detail="" if pre or not public else "published, but not marked a pre-release")]
+    promoted = stage.promoted_at(assets) if stage.plain(version) and not pre else ""  # the same files, on Stable now
+    out = [Stage(name="GitHub pre-release public", done=public and (pre or bool(promoted)), at=str(release.get("published_at") or "") if public else "",
+                 detail="" if pre or not public else f"promoted to Stable {promoted[:16]}" if promoted else "published, but not marked a pre-release")]
     wheel = _asset(assets, f"{PACKAGE}-{version}-py3-none-any.whl")
     digest = str((wheel or {}).get("digest") or "")
     if wheel is None or not digest.startswith("sha256:"):
@@ -648,6 +653,7 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     marked = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
     accepted = _verdict(gh, repo, tag) if marked else False
     return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=published,
+              promoted_at=stage.promoted_at(release.get("assets") or []) if stage.plain(version) and release.get("prerelease") is False else "",
               upload_accepted=upload(version) if upload else "",
               start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
               accepted=accepted, rejected=marked and accepted is False, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,
