@@ -173,13 +173,14 @@ class Captured:
 
 
 def gated(allow_full: bool = False, full: bool = True, timeout: int | None = None, force_rerun: str = "", rerun_flaky: str = "",
-          rerun_hint: str = "", lease: Any = None) -> Shell:
+          rerun_hint: str = "", lease: Any = None, max_wait: int = 0) -> Shell:
     """One heavy command through the run lock, as (exit code, output). 75: no slot; 2: the lock refuses the command.
     `full` False: a fast check (the fast lane: any load, never exclusive), stopped after `timeout` seconds (exit 124).
     `rerun_flaky`: the reason to rerun, once per tree, a command whose last failure there is a test failure; `rerun_hint`:
     the caller's flag for it, named when the lock refuses a repeat.
     `lease`: the check slot of the run (`check_lib.slots.Lease`). It is given back while the command queues, the queue time counts against what is
-    left of the run's wait, and a command not admitted within it ends the run (`Lease.refuse`)."""
+    left of the run's wait, and a command not admitted within it ends the run (`Lease.refuse`). `max_wait`: without a
+    lease, give up with 75 after this many seconds in the queue (0: wait as long as it takes)."""
 
     def gate(cmd: Sequence[object], cwd: object = None, env: dict[str, str] | None = None) -> tuple[int, str]:
         gate_lock = lock_of(allow_full)
@@ -189,7 +190,7 @@ def gated(allow_full: bool = False, full: bool = True, timeout: int | None = Non
             gate_lock.queued, gate_lock.admitted = lease.release, lease.retake
         outcome = gate_lock.run(Request(argv=[str(word) for word in cmd], environ=child_environment() | (env or {}), cwd=str(cwd or ""), full=full, timeout_seconds=timeout,
                                            force_rerun=force_rerun, rerun_flaky=rerun_flaky, rerun_hint=rerun_hint,
-                                           max_wait_seconds=0 if lease is None else max(1, int(lease.left()))))
+                                           max_wait_seconds=max_wait if lease is None else max(1, int(lease.left()))))
         if lease is not None:
             lease.queued(outcome.waited_seconds)
             if outcome.status == "gave_up":

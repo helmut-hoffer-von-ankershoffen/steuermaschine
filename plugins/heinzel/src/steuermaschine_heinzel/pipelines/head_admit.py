@@ -1,12 +1,15 @@
 """`sm head admit WORKTREE`: one head from a clean worktree to a queued PR, as one resumable engine pipeline.
 
-    check -> protected review (STOP, only for protected paths) -> pr* -> queue*
+    check -> suite -> protected review (STOP, only for protected paths) -> pr* -> queue*
 
 Core's CI runs the full matrix on every PR, so nothing is admitted first: no packet, no plan slot. One blocking STOP
 is kept: a head that changes `.github/`, the release, publish, PyPI or acceptance scripts, `quarantine.toml`, the
 coverage config or a `conftest.py` stops until a different agent approves the digest of exactly those paths
 (`sm review verdict`). The diff guard of `head pr` stays too (a flagged PR is queued only with --set reviewed=...).
 Every other head is queued and merges when CI and Sonar are green on its exact head.
+
+The suite step pushes nothing without a receipt that the full unit and integration suite passed on exactly this tree
+(`sm check --suite`); a change of documents, web or plugin files alone needs none.
 
 Each step runs the existing native command (`check`, `head pr`, `queue add`) through its review gate; nothing here
 reimplements one. The state is kept per head (the exact SHA); a new head is a new run that supersedes the old one.
@@ -26,6 +29,7 @@ from steuermaschine.native import unit
 from .. import dropped_release
 from .. import state as statedir
 from ..native import pr_owned, protected
+from ..native import suite as suite_evidence
 from ..native.queue_lib import hzlib
 from .common import need, ok, run
 
@@ -41,6 +45,7 @@ INPUTS = {
 }
 TRAPS = {
     "check": "Fix ALL findings in ONE commit: every correction is a new head and a new run of CI.",
+    "suite": "A test that fails here fails on CI too: fix it in the same commit; never push around the suite.",
     "protected review": "The reviewer reads the changed protected paths themselves, not the author's summary; any new commit changes the digest.",
     "pr": "One push, the checked commit, under the run lock: never push the head by hand while this run is open.",
     "queue": "A green PR unmerged after 15 minutes is an incident, not a wait: sm queue why PR.",
@@ -91,6 +96,17 @@ def check(ctx: Ctx) -> str:
         raise Refuse(not_ready(report.render()), f"fix all of it in one commit, then: sm head admit {wt}")
     later = getattr(report, "ci_must_run", None)
     return f"READY at {ctx.subject.key[:12]}" + (f"; deferred to CI: {', '.join(later)}" if later else "")
+
+
+# ----------------------------------------------------------------------------- the full local suite
+def suite_probe(ctx: Ctx) -> str | None:
+    wt = Path(ctx.subject.facts["worktree"])
+    found = suite_evidence.receipt(ctx.providers.store, ctx.providers.commands, wt, [str(word) for word in suite_evidence.setting(ctx, "suite_command")])
+    return suite_evidence.of_receipt(wt, found, ctx.subject.key).line() if found else None
+
+
+def suite(ctx: Ctx) -> str:
+    return str(ok("check", worktree=Path(ctx.subject.facts["worktree"]), suite_=True).render()[0])
 
 
 # ----------------------------------------------------------------------------- the blocking review of protected paths
@@ -244,12 +260,13 @@ def queue(ctx: Ctx) -> str:
 def pipeline() -> Pipeline:
     steps = [
         Step("check", check, probe=check_probe, binds=BINDS, trap=TRAPS["check"], changes="the check receipt of this head on this machine (sm check)"),
+        Step("suite", suite, probe=suite_probe, binds=BINDS, trap=TRAPS["suite"], changes="the suite receipt of this tree on this machine (sm check --suite)"),
         ReviewStop("protected review", protected_review, trap=TRAPS["protected review"], head=lambda ctx: ctx.subject.key),
         Step("pr", pr, probe=pr_probe, external=True, trap=TRAPS["pr"], changes="one push of the checked commit, the PR, the guard (sm head pr --live)",
              plan=lambda ctx: f"sm head pr {ctx.inputs.get('bead', 'BEAD')} TITLE --worktree {ctx.subject.facts['worktree']} --live"),
         Step("queue", queue, probe=queue_probe, external=True, trap=TRAPS["queue"], changes="one entry in the merge queue (sm queue add)",
              plan=lambda ctx: f"sm queue add {ctx.data.get('pr', 'PR')}"),
     ]
-    return Pipeline("head", VERB, "Ship one head: local check, push, PR and queue (CI merges on green); resumable.",
+    return Pipeline("head", VERB, "Ship one head: local check, full suite, push, PR and queue (CI merges on green); resumable.",
                     steps, identify, inputs=INPUTS, when="Use when a head is committed in its own worktree and should ship.", example_arg="~/Code/heinzel-fix",
                     unit=unit("head admit", anchor))

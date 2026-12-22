@@ -25,7 +25,11 @@ from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
+from .. import state as statedir
 from . import driver, performance
+from .check_lib import suite
+from .flakes_lib import first_try, ledger
+from .flakes_lib.reads import Reads
 from .go import world
 from .go_lib import legacy, probes
 from .release_lib import rc
@@ -50,6 +54,11 @@ class StatusSettings(BaseModel):
                                                           "an unmapped label stays as it is.")
     status_activity_cache_seconds: int = Field(60, description="`sm status --activity`: how long a complete answer is reused (0: read every time).")
     status_metrics_cache_seconds: int = Field(300, description="`sm status --metrics`: how long a complete answer is reused (0: read every time).")
+    status_first_try_outside_jobs: list[str] = Field(default=["Sonar *", "Dependency audit", "Dependency review"], description="`sm status --metrics`: CI jobs whose "
+                                                     "failure is an outside service's, not the change's (patterns), for the PR runs green at the first try.")
+    status_first_try_here_jobs: list[str] = Field(default=["Test (ubuntu-*", "Coverage*", "Lint*", "Conventional commits", "Build", "Plugin template", "Secret scan"],
+                                                  description="`sm status --metrics`: CI jobs whose failure `sm check` or the full local suite can show before the "
+                                                              "push (patterns); any other failing job runs only in CI.")
     status_vm_cores: int = Field(4, description="`sm status --metrics`: cores of one runner VM, for the idle core-minutes of the VM utilization goal.")
     status_decisions_file: Path | None = Field(None, description="The owner's open decisions, one per line (`- [ ] text`; `- [x]` is closed); `sm status --owner` lists the open ones.")
     status_runner_hosts: dict[str, str] = Field(default={}, description="`sm status --runners --host NAME`: NAME -> its SSH destination, "
@@ -108,6 +117,7 @@ class Status(Model):
     this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
     rate_limit: runners.RateLimit | None = None  # the shared GitHub account's remaining budget
     rc: str = ""  # the release candidates in one line, from the last `sm status --metrics`
+    first_try: str = ""  # PR runs green at the first try in one line, from the last `sm status --metrics`
     tracker: list[str] = []  # the tracker's sync per Mac (TRACKER, or ALARM past coord_tracker_sync_alarm_minutes)
     read_only: bool = True
     written: list[str] = []  # `--write`: what was moved and written
@@ -123,7 +133,7 @@ class Status(Model):
         markdown = self.view == "markdown"
         head = ([self.this_host.line()] if self.this_host else []) + self.tracker
         head = [*head, ""] if head and not markdown else []
-        lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else []) + ([self.rc] if self.rc else [])
+        lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else []) + ([self.rc] if self.rc else []) + ([self.first_try] if self.first_try else [])
         out = [*head, "**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
         out += table.render([p.model_dump() for p in self.prs], markdown).split("\n")
         while out and not out[-1]:
@@ -235,6 +245,24 @@ def collect_stats(w: probes.World, repo: str | None = None) -> prstats.PrStats:
     return prstats.build(nodes, names, now, data, holds, main_ok, whys)
 
 
+def first_try_days(w: probes.World, now: float) -> list[first_try.FirstTryDay] | None:
+    """Core's PR runs green at the first try, per day of the last week, newest first; None when GitHub did not answer."""
+    from .queue_lib import core_facts
+
+    providers: Any = runtime().providers
+    folder = w.settings.get("ci_flakes_cache_dir")
+    reads = Reads(providers.commands, w.repo, Path(str(folder)).expanduser() if folder else statedir.path("cache") / "flakes")
+    runs = reads.pr_runs(first_try.since(now))
+    if runs is None:
+        return None
+    defaults = StatusSettings.model_fields
+    outside, here = (list(w.settings.get(name) or defaults[name].default) for name in ("status_first_try_outside_jobs", "status_first_try_here_jobs"))
+    flaky = {row["test"] for row in ledger.rows(statedir.path(ledger.FILE))}
+    red = {str(run.get("headSha")) for run in runs if first_try.first_try(run) is False}
+    return first_try.collect(runs, reads.attempt, reads.known, aggregate=core_facts.aggregate(), outside=outside, here=here, flaky=flaky,
+                             proven={sha for sha in red if providers.store.load(suite.HEADS, sha)})
+
+
 def collect_metrics(w: probes.World) -> metrics.Metrics:
     """`sm status --metrics`: one search of the pull requests merged in 7 days and the Core publication history; kept for status_metrics_cache_seconds."""
     s = w.settings
@@ -273,13 +301,25 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
         receipt = ios.read_receipt(Path(w.state_dir), version) or {}
         return ios.delivered_at(receipt)  # the END of the step that put the build before testers, not its start
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    def read_first_try() -> list[Any] | None:
+        try:
+            days = first_try_days(w, now)
+        except Exception as error:
+            problems.append(f"PR checks green at the first try: {error}")
+            return None
+        if days is None:
+            problems.append("PR checks green at the first try: GitHub did not list the runs")
+        return days
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tried = pool.submit(contextvars.copy_context().run, read_first_try)
         nodes = pool.submit(prstats.fetch_kind, w.gh, "merged", searched, metrics.DOC)
         published = pool.submit(activity.core_publications, w.gh, w.repo, now)
         runners_view = pool.submit(contextvars.copy_context().run, read_runners)
         found, why_merged = nodes.result()
         releases, history_error = published.result()
         runners_data = runners_view.result()
+        tries = tried.result()
 
     def upload_accepted(version: str) -> str:
         return ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {})
@@ -296,12 +336,23 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
     found_metrics = metrics.build(found, releases, w.repo, now, [u for u in (why_merged, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
                                   cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view,
-                                  accepted=upload_accepted, started=lambda tag, published: rc.requested_at(requests, rc.epoch(published), tag))
+                                  accepted=upload_accepted, started=lambda tag, published: rc.requested_at(requests, rc.epoch(published), tag),
+                                  first_try=tries, flaky=ledger.top(statedir.path(ledger.FILE), now))
     goals.save(samples, store)
     if keep > 0 and not found_metrics.unknown:
         activity._write(path, {"at": now, "driver_clock": True, "rc_history_checked": True, "stable_metrics": True,
                                "metrics": found_metrics.model_dump(mode="json")})
     return found_metrics
+
+
+def first_try_line(state_dir: Path) -> str:
+    """Bare `sm status`: the first-try headline of the last `sm status --metrics` answer (no read of its own); "" before the first."""
+    try:
+        saved = json.loads((state_dir / "status-metrics.json").read_text())
+        line = first_try.headline([first_try.FirstTryDay.model_validate(day) for day in (saved.get("metrics") or {}).get("first_try") or []])
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+    return f"{line}  (sm status --metrics)" if line else ""
 
 
 def this_mac() -> list[rc.Mac]:
@@ -465,6 +516,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     return Status(gate=gate_rows, slots=usage, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
                   no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host(),
                   rate_limit=runners.rate_limit(w.gh), rc=rc_line(Path(w.state_dir)) if view != "stale" else "",
+                  first_try=first_try_line(Path(w.state_dir)) if view != "stale" else "",
                   tracker=tracker_sync() if view != "stale" else [])
 
 
@@ -498,6 +550,9 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "(1b) Core PR merge to the next stable release, 24 h median, <= 60 min. (2) PR open to merge, 24 h median, <= 15 min.\n"
     "(3) Green to merged, 24 h median, <= 2 min. (4) CI runs per merged PR, 24 h mean, <= 1.3.\n"
     "(5) Merged PRs per 24 h, >= 30. (5b) Stable Core releases and RCs published on GitHub per 24 h, >= 8.\n"
+    "(5c) PR checks green at the first try, >= 90 %, per day with the causes of the others: own (sm check or the full suite\n"
+    "would have shown it), flaky, outside (Sonar and the like), ci-only (nothing here repeats it), unread; and the FLAKY tests of\n"
+    "the local suite in 14 days. One run list per answer, jobs and logs of at most 8 new red runs, kept for good.\n"
     "One search of the PRs merged in 7 days and Core's GitHub publication history, kept for\n"
     "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md. Then (6) the newest release candidate:\n"
     "its stages to published (public pre-release, wheel attested, Mac app signed and notarized, PyPI, TestFlight) and\n"

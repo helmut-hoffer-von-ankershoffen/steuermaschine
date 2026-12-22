@@ -13,10 +13,12 @@ from typing import Any
 
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import native
+from steuermaschine.native import native, runtime
 
+from .. import state as statedir
 from . import queue as queue_commands
 from .ci_evidence_lib import main_evidence
+from .flakes_lib import ledger
 from .queue_lib import core_facts
 
 
@@ -80,11 +82,13 @@ class CiMain(Model):
     notes: list[str]  # what makes main unknown, or what is ignored and why
     queue_state: str  # green | red | unknown: the merge queue's verdict on main
     queue_would_record: dict[str, Any] = {}  # what the queue's tick would pin from this evidence (this command writes nothing)
+    flaky: list[ledger.FlakyTest] = []  # the most frequent flaky tests of the full local suite, 14 days
     next: str = ""  # the way out when main is unknown only because jobs of its push run were cancelled
     read_only: bool = True
 
     def render(self) -> list[str]:
         out = [r.line() for r in self.runs] + [f"  note: {n}" for n in self.notes] + [f"merge queue main_state: {self.queue_state}"]
+        out += [f"  flaky here: {test.line()}" for test in self.flaky]
         if self.next:
             out.append(f"NEXT: {self.next}")
         if self.queue_would_record:
@@ -150,4 +154,6 @@ def _plain(value: dict[str, Any]) -> dict[str, Any]:
     "unknown (a cancelled run with no newer green or pending run, a malformed row, an unproven batch) or what is ignored\n"
     "and why. The last line is the verdict the merge queue acts on: green, red or unknown."))
 def ci_main() -> CiMain:
-    return main_evidence_of(queue_commands._queue())
+    found = main_evidence_of(queue_commands._queue())
+    now = runtime().providers.clock.now()
+    return found.model_copy(update={"flaky": ledger.top(statedir.path(ledger.FILE), now)})

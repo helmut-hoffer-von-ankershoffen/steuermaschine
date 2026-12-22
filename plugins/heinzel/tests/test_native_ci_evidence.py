@@ -111,6 +111,19 @@ def test_ci_main_names_the_failing_jobs_and_the_queue_verdict_and_writes_nothing
     assert not (tmp_path / "queue.json").exists() and not [a for a in commands.calls if a[0] != "gh" or "-X" in a]
 
 
+def test_why_main_names_the_most_frequent_flaky_tests_of_the_local_suite(tmp_path):
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine_heinzel import state as statedir
+    from steuermaschine_heinzel.native.flakes_lib import ledger
+
+    rt = runtime_for(tmp_path, main_commands([run_row(11, GREEN)]))
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        path = statedir.path(ledger.FILE)
+    for load in (12, 40):
+        ledger.append(path, {"at": rt.providers.clock.now() - 5, "test": "tests/unit/f_test.py::test_f", "load": load, "bead": "abc12"})
+    assert "  flaky here: 2x tests/unit/f_test.py::test_f (highest load 40, issue abc12)" in invoke(rt, ["why", "main"]).stdout.splitlines()
+
+
 def test_ci_main_in_json_explains_a_cancelled_run(tmp_path):
     runs = [run_row(13, PENDING, status="in_progress"), run_row(12, RED, conclusion="cancelled"), run_row(11, GREEN)]
     out = invoke(runtime_for(tmp_path, main_commands(runs)), ["--format", "json", "why", "main"])

@@ -636,6 +636,7 @@ def test_pr_refuses_different_repository_on_the_second_read(rt, gh, worktree):
 def admit_args(rt, worktree, monkeypatch):
     rt.providers.vcs.h, rt.providers.vcs.b = HEAD, "fix/x"
     monkeypatch.setattr(head_admit, "check_probe", lambda ctx: "check ready")
+    monkeypatch.setattr(head_admit, "suite_probe", lambda ctx: "suite ready")
     monkeypatch.setattr(head_admit, "protected_changes", lambda ctx: [])
     return ["head", "admit", str(worktree.parent), "--set", "bead=abc", "--set", "title=fix(web): keep the draft", "--live"]
 

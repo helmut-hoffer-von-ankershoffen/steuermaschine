@@ -29,10 +29,11 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.preflight import SKIP, PreflightReport, Step
 
-from . import affected, gallery_sync, lock
+from . import affected, gallery_sync, lock, suite
 from . import preflight as _preflight
 from .affected_lib import select
 from .check_lib import budget, cheap, remote, slots, sm_repo
+from .check_lib import suite as evidence
 from .preflight_lib import head
 from .startload import start_load
 
@@ -313,10 +314,42 @@ SCOPE_KEYS = ("HZ_LOCAL_TEST_SCOPE", "HZ_LOCAL_TEST_SCOPE_SHA256", "HZ_LOCAL_MIX
 FORWARDED = ("WEB_TEST_FILES", "HZ_GATE_MAX_WAIT")
 
 
+def own_suites_only(c: cheap.Ctx) -> str:
+    """Why the head needs no full suite: Core's hook says that every changed path is a document or a web file, or it is a
+    plugin's; `sm check` runs the steps of those. '' when a path is code, and when the hook does not answer."""
+    changed = c.changed()
+    facts, why = cheap.hook_facts(c, changed, [])
+    own = {*(facts.get("web_files") or []), *(facts.get("doc_files") or [])}
+    if why or not changed or any(path not in own and not path.startswith("plugins/") for path in changed):
+        return ""
+    return f"only documents, web or plugin files changed ({len(changed)}): their own steps in sm check cover them"
+
+
+def covered_push(rt: Any, wt: Path, argv: list[str], env: dict[str, str]) -> tuple[int, str] | None:
+    """Core's pre-push script without the unit and integration tests that the suite receipt of this very tree covers; None
+    (the whole script then runs) without such a receipt, with uncommitted paths, or for a reviewed local scope."""
+    if any(key in env for key in SCOPE_KEYS):
+        return None
+    found = suite.receipt(rt.providers.store, rt.providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])
+    if found is None:
+        return None
+    note = f"the suite receipt of tree {str(found['tree'])[:12]} covers the unit and integration tests; every other step ran"
+    rt.say(f"the pre-push check does not repeat them: {note}")
+    with tempfile.TemporaryDirectory(prefix="sm-push-") as folder:
+        script = Path(folder) / "covered_push.py"
+        script.write_text(evidence.COVERED_PUSH, encoding="utf-8")
+        at = argv.index(HOOK_SCRIPT)
+        covered = [*argv[:at], str(script), json.dumps(list(found.get("left_to_ci") or [])), *argv[at:]]
+        return int(rt.providers.commands.passthrough(covered, cwd=str(wt), env={**env, remote.DELEGATED: "1"})), note
+
+
 def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
-    """Core's pre-push script for `wt`: on the validation host when there is one, else here; the same script, the same exit code."""
+    """Core's pre-push script for `wt`: on the validation host when there is one, else here; the same script, the same exit
+    code. With a suite receipt for this tree it runs here, without the tests the receipt covers."""
     env = child_environment()
     argv = ["uv", "run", "--no-project", "--script", HOOK_SCRIPT, "push", "--base", base]
+    if (done := covered_push(rt, wt, argv, env)) is not None:
+        return PushCheck(worktree=str(wt), code=done[0], note=done[1])
     scoped = [key for key in SCOPE_KEYS if key in env]
     host = None if local or scoped else validation_host(rt, wt)
     if scoped and not local:
@@ -417,6 +450,13 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "the host's cores). An unreachable host runs the checks here and says so; --local always runs here.\n"
     "--push-hook runs Core's pre-push script (scripts/scoped_checks.py push) the same way, with its exit code; Core's hook\n"
     "hands over to it when the clone opts in (git config hz.pushCheck sm). Reviewed local scopes always run here.\n"
+    "With a suite receipt for the same tree it leaves out the unit and integration tests the receipt covers; without one\n"
+    "nothing is left out.\n"
+    "--suite runs only the full unit and integration suite (setting suite_command), always on this machine, and writes its\n"
+    "receipt for the git tree: `sm ship` pushes a code change only with it, and a second worktree or a rebase with the same tree\n"
+    "reuses it. One suite at a time, in the heavy lane. A failed test runs once more, alone: if it passes, the suite counts and\n"
+    "the test goes to the ledger of flaky tests and to its issue; if not, the head is refused. The same tree is not tried\n"
+    "again without --rerun-flaky REASON. Documents, web and plugin files alone need no suite.\n"
     "Exit 0 READY, 1 NOT READY, 2 usage, 70 the host could not prepare the tree, 75 wait."))
 def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help="Core worktree whose HEAD is the head to check (default: the current directory)."),
           base: str | None = typer.Option(None, "--base", metavar="REV", help="The ref the head branched from (default: the setting preflight_base)."),
@@ -432,8 +472,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
           local: bool = typer.Option(False, "--local", help="Run on this machine, not on the validation host (the setting validate_host)."),
           push_hook: bool = typer.Option(False, "--push-hook", help="Run Core's pre-push check (scripts/scoped_checks.py push) of the current worktree, "
                                                                      "on the validation host when there is one; what Core's pre-push hook calls."),
+          suite_: bool = typer.Option(False, "--suite", help="Run only the full unit and integration suite and write its receipt for this tree (what `sm ship` asks for)."),
           full: bool = typer.Option(False, "--full", hidden=True, help="A full local run: the whole unit suite when nothing narrows the change, "
-                                                                      "through the heavy lane (load bar, exclusive push lane); logged.")) -> HeadCheck | PushCheck:
+                                                                      "through the heavy lane (load bar, exclusive push lane); logged.")) -> HeadCheck | PushCheck | suite.SuiteCheck:
     rt, usage = runtime(), "sm check --help"
     providers: Any = rt.providers
     if extended and (allow_full or full):
@@ -446,6 +487,10 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
             raise Refuse("--push-hook takes only --base and --local: the hook's own script decides what runs", usage, code=USAGE)
         return push_check(rt, wt, base or str(_preflight.setting(rt, "preflight_base")), local)
+    if suite_ is True:  # a direct call leaves the option unset
+        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or no_wait:
+            raise Refuse("--suite takes only --base and --rerun-flaky: the setting suite_command decides what runs", usage, code=USAGE)
+        return suite.run(rt, wt, own_suites_only(bound(rt, wt, base or str(_preflight.setting(rt, "preflight_base")))), reason)
     skipped = list(skip or [])
     registry = cheap.checks()
     if unknown := registry.unknown(skipped):

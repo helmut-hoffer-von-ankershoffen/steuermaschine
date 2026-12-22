@@ -1,0 +1,306 @@
+"""`sm check --suite`: the full local suite, its receipt per git tree, the one second run of a failed test, the ledger, and
+the pre-push hook that accepts the receipt. A scripted machine writes the JUnit reports; no real suite runs."""
+
+import json
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_native_check import DOCS, NONE, WEB, checkout
+from test_native_preflight import HEAD, core, native_runtime, rt  # noqa: F401  (core and rt are fixtures)
+
+from steuermaschine.protocols import Busy, Result
+from steuermaschine.testing import invoke
+from steuermaschine_heinzel import state as statedir
+from steuermaschine_heinzel.native import suite
+from steuermaschine_heinzel.native.check_lib import suite as evidence
+from steuermaschine_heinzel.native.flakes_lib import ledger
+
+TREE = "7" * 40
+A, B = "tests/unit/x_test.py::test_a", "tests/integration/y_test.py::TestB::test_b[1-2]"
+SUITE = "tests/unit tests/integration"
+
+
+def report(argv, failed=(), passed=3, message="assert 1 == 2"):
+    """Write the JUnit report the command asks for, as pytest does (xunit1)."""
+    root = ET.Element("testsuite")
+    for n in range(passed):
+        ET.SubElement(root, "testcase", file="tests/unit/ok_test.py", classname="tests.unit.ok_test", name=f"test_{n}")
+    for test in failed:
+        file, *classes, name = test.split("::")
+        case = ET.SubElement(root, "testcase", file=file, classname=".".join([file.removesuffix(".py").replace("/", "."), *classes]), name=name, time="1.5")
+        ET.SubElement(case, "failure", message=message)
+    Path(next(a.partition("=")[2] for a in argv if a.startswith("--junitxml="))).write_bytes(ET.tostring(ET.ElementTree(root).getroot()))
+    return Result(1 if failed else 0, "summary\n", "")
+
+
+@pytest.fixture
+def world(core, rt, monkeypatch):  # noqa: F811
+    class World:
+        beads: list = []
+
+        def __init__(self, *failed, alone=(), hook=NONE, changed="src/heinzel/x.py", **settings):
+            self.machine = checkout(core, hook).on("git diff --name-only", changed).on("rev-parse HEAD", HEAD).on("rev-parse HEAD^{tree}", TREE)
+            self.failed, self.alone = failed, alone
+            self.machine.on(SUITE, lambda argv: report(argv, self.failed))
+            for test in failed:
+                self.machine.on(f" {test}", lambda argv: report(argv, [argv[-1]] if argv[-1] in self.alone else [], passed=int(argv[-1] not in self.alone), message="again"))
+            self.rt, self.core = rt(self.machine, **settings), core
+
+        def go(self, *args):
+            return invoke(self.rt, ["check", str(core), "--suite", *args])
+
+        def ran(self, needle=SUITE):
+            return [" ".join(call[0]) for call in self.machine.ran(needle)]
+
+        def receipt(self):
+            return self.rt.providers.store.get_receipt(evidence.RECEIPT, evidence.key(TREE, suite.SuiteSettings().suite_command))
+
+        def ledger(self):
+            with native_runtime(self.rt):
+                return ledger.rows(statedir.path(ledger.FILE))
+
+    World.beads = []
+    monkeypatch.setattr(suite, "_call", lambda path, **kw: World.beads.append((path, kw)) or SimpleNamespace(bead="abc12", text="abc12 OPEN"))
+    return World
+
+
+def test_a_green_suite_writes_a_receipt_for_the_tree_and_is_not_run_again(world, tmp_path):
+    w = world()
+    done = w.go()
+    assert done.exit_code == 0 and "3 unit and integration tests passed on tree 777777777777 in" in done.stdout, done
+    kept = w.receipt()
+    assert (kept["tree"], kept["head"], kept["flaky"]) == (TREE, HEAD, []) and "tests/integration/e2e_lane_partition_test.py" in kept["left_to_ci"]
+    assert w.rt.providers.store.load(evidence.HEADS, HEAD) == {"tree": TREE}  # for readers that know only the commit
+    (line,) = w.ran()
+    assert line.startswith("uv run --no-sync python -m pytest -q -n 6 -p no:cacheprovider tests/unit tests/integration -m (unit or integration) and not perf")
+    (call,) = w.machine.ran(SUITE)
+    assert call[1] == str(w.core) and call[2]["HZ_GATE_HELD"] and call[2]["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert json.loads((tmp_path / "history.jsonl").read_text().splitlines()[-1])["lane"] == "heavy"
+    w.machine.on("rev-parse HEAD", "c" * 40).on("git rev-parse HEAD", "c" * 40)  # a rebase that changes nothing, or a second worktree: another commit, the same tree
+    assert "(receipt reused)" in w.go().stdout and len(w.ran()) == 1
+    w.machine.on("rev-parse HEAD^{tree}", "8" * 40)
+    assert w.go().exit_code == 0 and len(w.ran()) == 2  # another tree: another run
+
+
+def test_a_test_that_passes_alone_is_flaky_recorded_and_does_not_stop(world):
+    w = world(A, B)
+    done = w.go()
+    assert done.exit_code == 0 and f"flaky, passed alone: {A}, {B}" in done.stdout, done
+    (first, second) = [w.ran(f" {test}") for test in (A, B)]
+    assert len(first) == len(second) == 1 and first[0].endswith(A) and "-n" not in first[0].split() and "tests/unit " not in first[0]
+    assert w.receipt()["flaky"] == [A, B] and w.receipt()["passed"] == 5
+    rows = w.ledger()
+    assert [row["test"] for row in rows] == [A, B] and rows[0]["load"] == 1.0 and rows[0]["seconds"] == 1.5 and rows[0]["message"] == "assert 1 == 2" and rows[0]["bead"] == "abc12"
+    assert [path for path, _ in w.beads] == ["beads tasks add"] * 2 and w.beads[0][1]["tag"] == "flaky" and len(w.beads[0][1]["title"]) <= 110
+    w.machine.on("rev-parse HEAD^{tree}", "8" * 40)  # seen again on another tree: the same bead gets a note, no second bead
+    assert w.go().exit_code == 0
+    assert [path for path, _ in w.beads[2:]] == ["beads tasks show", "beads tasks note"] * 2 and "seen 2 times" in w.beads[3][1]["text"]
+    with native_runtime(w.rt):
+        (top, _) = ledger.top(statedir.path(ledger.FILE), w.rt.providers.clock.now())
+    assert (top.count, top.issue) == (2, "abc12") and "2x tests/" in top.line()
+
+
+def test_a_tracker_that_does_not_answer_never_stops_the_suite(world, monkeypatch):
+    def broken(path, **kw):
+        raise RuntimeError("no tracker")
+
+    w = world(A)
+    monkeypatch.setattr(suite, "_call", broken)
+    assert w.go().exit_code == 0 and w.ledger()[0]["bead"] == ""
+
+
+def test_a_closed_bead_is_replaced_by_a_new_one(world, monkeypatch):
+    w = world(A)
+    w.rt.providers.store.save(suite.BEAD, A, {"bead": "old11"})
+    calls = []
+    monkeypatch.setattr(suite, "_call", lambda path, **kw: calls.append(path) or SimpleNamespace(bead="new22", text="old11 title [P2 CLOSED]\nmore"))
+    assert w.go().exit_code == 0 and calls == ["beads tasks show", "beads tasks add"] and w.rt.providers.store.load(suite.BEAD, A) == {"bead": "new22"}
+
+
+def test_a_test_that_fails_again_alone_is_refused_by_name_and_message_and_not_tried_again(world):
+    w = world(A, B, alone=[B])
+    done = w.go()
+    assert done.exit_code == 1 and w.receipt() is None and w.ledger() == [], done
+    assert B in done.stderr and "again" in done.stderr and A not in done.stderr
+    again = w.go()
+    assert again.exit_code == 1 and "already failed on this tree" in again.stderr and B in again.stderr and len(w.ran()) == 1
+    w.failed = ()  # the load was the cause: once more, with a written reason
+    done = w.go("--rerun-flaky", "load 60, five-second timeouts")
+    assert done.exit_code == 0 and w.receipt()["rerun_flaky"].startswith("load 60") and len(w.ran()) == 2, done
+
+
+def test_many_failures_are_no_flake(world):
+    tests = [f"tests/unit/x_test.py::test_{n}" for n in range(evidence.MAX_RETRY + 1)]
+    w = world(*tests)
+    done = w.go()
+    assert done.exit_code == 1 and "6 tests failed in the full suite" in done.stderr and all(test in done.stderr for test in tests)
+    assert len(w.ran("-m pytest")) == 1 and w.receipt() is None
+
+
+@pytest.mark.parametrize(("answer", "why"), [
+    (lambda argv: report(argv, [A]) and Result(1, "!!!!!!!!! session-timeout: 900.0 sec exceeded !!!!!!!!!\n", ""), "pytest stopped early: session-timeout"),
+    (lambda argv: Result(4, "ERROR: file or directory not found", ""), "no readable report"),
+    (lambda argv: report(argv, passed=0), "0 passed"),
+    (lambda argv: report(argv) and Result(3, "INTERNALERROR", ""), "exit 3 with 3 passed"),
+    (lambda argv: Result(124, "", "timed out"), "stopped at its time limit"),
+])
+def test_a_run_that_did_not_end_proves_nothing_and_nothing_is_flaky(world, answer, why):
+    w = world(A)
+    w.machine.on(SUITE, answer)
+    done = w.go()
+    assert done.exit_code == 1 and "proves nothing" in done.stderr and why in done.stderr, done
+    assert w.receipt() is None and not w.ran(f" {A}") and w.ledger() == []
+
+
+def test_no_slot_for_the_second_run_decides_nothing_and_continues_there(world, monkeypatch):
+    w = world(A)
+    real = suite._preflight.gated
+
+    def gated(allow_full=False, full=True, *args, **kw):
+        return real(allow_full, full, *args, **kw) if full else (lambda *a, **k: (75, "sm gate: gave up"))
+
+    monkeypatch.setattr(suite._preflight, "gated", gated)
+    done = w.go()
+    assert done.exit_code == 75 and w.receipt() is None and w.ledger() == [], done
+    monkeypatch.setattr(suite._preflight, "gated", real)
+    assert w.go().exit_code == 0 and len(w.ran()) == 1 and w.receipt()["flaky"] == [A]  # the suite itself is not repeated
+
+
+def test_the_heavy_lane_without_a_slot_is_a_wait(world, monkeypatch):
+    monkeypatch.setattr(suite._preflight, "gated", lambda *a, **k: lambda *b, **c: (75, "sm gate: the heavy slot is held by 77 /w sleep 9"))
+    done = world().go()
+    assert done.exit_code == 75 and "held by 77" in done.stderr
+
+
+@pytest.mark.parametrize(("hook", "changed"), [(DOCS, "docs/adr/0001-x.md"), (WEB, "web/src/a.ts"), (NONE, "plugins/clock/a.py")])
+def test_documents_web_and_plugin_files_alone_need_no_suite(world, hook, changed):
+    w = world(hook=hook, changed=changed)
+    done = w.go()
+    assert done.exit_code == 0 and "no suite needed" in done.stdout and not w.ran(), done
+
+
+@pytest.mark.parametrize(("hook", "changed"), [(DOCS, "docs/adr/0001-x.md\nsrc/heinzel/x.py"), ({"error": "boom"}, "docs/adr/0001-x.md")])
+def test_a_code_path_or_a_hook_without_an_answer_needs_the_suite(world, hook, changed):
+    w = world(hook=hook, changed=changed)
+    assert w.go().exit_code == 0 and len(w.ran()) == 1
+
+
+def test_uncommitted_paths_a_moved_head_and_a_bad_command_write_no_receipt(world):
+    w = world()
+    w.machine.on("status --porcelain", " M src/heinzel/x.py")
+    assert "uncommitted" in w.go().stderr and not w.ran()
+    w = world()
+    w.machine.on(SUITE, lambda argv: w.machine.on("rev-parse HEAD^{tree}", "8" * 40) and report(argv))
+    done = w.go()
+    assert done.exit_code == 1 and "changed while the suite ran" in done.stderr and w.receipt() is None, done
+    assert world(suite_command=["make", "test"]).go().exit_code == 2
+    assert "no suite is configured" in world(suite_command=[]).go().stdout
+    assert world().go("--skip", "web").exit_code == 2
+
+
+def test_one_suite_at_a_time_and_the_wait_names_the_other(world, monkeypatch):
+    w = world(suite_wait_seconds=30)
+    store, real = w.rt.providers.store, w.rt.providers.store.lock
+    busy = [2]
+
+    def lock(name):
+        if name == suite.LOCK and busy[0]:
+            busy[0] -= 1
+            raise Busy(name, "pid 77 (sm ship) in ~/other")
+        return real(name)
+
+    monkeypatch.setattr(store, "lock", lock)
+    done = w.go()
+    assert done.exit_code == 0 and done.stderr.count("waits for the full suite of pid 77 (sm ship) in ~/other") == 1, done
+    busy[0] = 99
+    w.machine.on("rev-parse HEAD^{tree}", "8" * 40)
+    done = w.go()
+    assert done.exit_code == 75 and "pid 77" in done.stderr
+
+
+def test_the_desktop_test_is_left_out_by_name_and_listed_as_left_to_ci(world):
+    w = world()
+    (w.core / "tests/unit/heads").mkdir(parents=True)
+    (w.core / "tests/unit/heads/desktop_installation_test.py").write_text("")
+    (w.core / "tests/integration").mkdir()
+    assert w.go().exit_code == 0
+    assert "--ignore=tests/unit/heads/desktop_installation_test.py" in w.ran()[0]
+    assert "tests/unit/heads/desktop_installation_test.py" in w.receipt()["left_to_ci"]
+
+
+# -- the pre-push hook ------------------------------------------------------------------------------------------------
+
+def push(w, **env):
+    seen = []
+    w.machine.passthrough = lambda argv, cwd=None, env=None, timeout=None: seen.append((argv, Path(argv[4]).read_text() if argv[4].endswith("covered_push.py") else "")) or 0
+    return invoke(w.rt, ["check", str(w.core), "--push-hook", "--base", "origin/main"]), seen
+
+
+def test_the_push_hook_accepts_the_receipt_of_the_same_tree_only(world, monkeypatch):
+    w = world()
+    plain = ["uv", "run", "--no-project", "--script", "scripts/scoped_checks.py", "push", "--base", "origin/main"]
+    done, seen = push(w)
+    assert done.exit_code == 0 and [argv for argv, _ in seen] == [plain]  # no receipt: exactly today's script
+    assert w.go().exit_code == 0
+    done, seen = push(w)
+    ((argv, script),) = seen
+    assert argv[:4] == plain[:4] and argv[6:] == plain[4:] and script == evidence.COVERED_PUSH and json.loads(argv[5]) == w.receipt()["left_to_ci"]
+    assert "receipt of tree 777777777777" in done.stdout
+    monkeypatch.setenv("HZ_LOCAL_TEST_SCOPE", "/x")
+    assert push(w)[1][0][0] == plain
+    monkeypatch.delenv("HZ_LOCAL_TEST_SCOPE")
+    w.machine.on("status --porcelain", " M a.py")
+    assert push(w)[1][0][0] == plain
+    w.machine.on("status --porcelain", "").on("rev-parse HEAD^{tree}", "8" * 40)
+    assert push(w)[1][0][0] == plain
+
+
+HOOK = '''
+import json, sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+def python_overrides(changed, selected=None):
+    return ["LINT=1", "UNIT_TARGETS=" + " ".join(selected if selected is not None else ["tests/unit/a_test.py"])]
+def early_guard_commands(changed):
+    return [["uv", "run", "pytest", "tests/unit/ci_test.py", "-x"], ["uv", "run", "pytest", "tests/integration/left_test.py"],
+            ["uv", "run", "python", "scripts/generate.py"], ["uv", "run", "pytest", "tests/e2e/z_test.py"]]
+def main():
+    print(json.dumps({"argv": sys.argv[1:], "guards": early_guard_commands([]), "make": python_overrides([])}))
+    sys.exit(3)
+'''
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_the_covered_push_leaves_out_only_the_tests_the_receipt_covers(tmp_path, changed):
+    """The wrapper against a real interpreter: Core's exit code, its other steps and what the suite left out stay."""
+    (tmp_path / "scripts").mkdir()
+    hook = tmp_path / "scripts/scoped_checks.py"
+    hook.write_text(HOOK.replace("def early_guard_commands", "early_guard_commands = None\ndef other") .replace("early_guard_commands([])", "other([])") if changed else HOOK)
+    (tmp_path / "w.py").write_text(evidence.COVERED_PUSH)
+    done = subprocess.run([sys.executable, str(tmp_path / "w.py"), '["tests/integration/left_test.py"]', str(hook), "push", "--base", "B"], capture_output=True, text=True, check=False)
+    said = json.loads(done.stdout)
+    assert done.returncode == 3 and said["argv"] == ["push", "--base", "B"]
+    if changed:
+        assert len(said["guards"]) == 4 and said["make"][-1] == "UNIT_TARGETS=tests/unit/a_test.py" and "push script changed" in done.stderr
+    else:
+        assert [guard[-1] for guard in said["guards"]] == ["tests/integration/left_test.py", "scripts/generate.py", "tests/e2e/z_test.py"]
+        assert said["make"] == ["LINT=1", "UNIT_TARGETS=tests/unit/scoped_checks_test.py"]
+
+
+def test_the_ledger_skips_what_it_cannot_read_and_counts_only_recent_sightings(tmp_path):
+    path = tmp_path / "f.jsonl"
+    assert ledger.rows(path) == []
+    path.write_text('nonsense\n[]\n{"test": 1, "at": 2}\n')
+    for at, load in ((100.0, 5), (20 * 86400.0, 9), (20 * 86400.0 + 5, 7)):
+        ledger.append(path, {"at": at, "test": A, "load": load})
+    (seen,) = ledger.top(path, 20 * 86400.0 + 10)
+    assert (seen.count, seen.max_load) == (2, 9) and seen.line() == f"2x {A} (highest load 9)"
+
+
+def test_a_long_refusal_is_cut_and_says_so():
+    text = evidence.shown([evidence.Failure(f"t::{n}", "m") for n in range(25)])
+    assert "t::19" in text and "t::20" not in text and text.endswith("and 5 more")

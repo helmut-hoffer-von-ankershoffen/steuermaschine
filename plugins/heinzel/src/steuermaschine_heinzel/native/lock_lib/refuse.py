@@ -4,6 +4,8 @@ Refused: make pr (always: also with NO_PREFLIGHT=1 or --allow-full; the route is
 vitest run without a file filter. Allowed: pytest tests/..., vitest run src/..., make check-fast, git push, anything else."""
 import os
 import shlex
+from itertools import pairwise
+from pathlib import Path
 
 ROUTE = ("Allowed route: `sm head pr BEAD TITLE` (checks and prints what it would run), then the same with `--live`; `sm check` (lint, types, parity and the focused unit tests of the change, "
          "about 2 minutes, at any load); focused tests (`sm gate run -- pytest tests/path_test.py`, `sm gate run -- pnpm ... vitest run src/file.test.ts`, "
@@ -11,7 +13,7 @@ ROUTE = ("Allowed route: `sm head pr BEAD TITLE` (checks and prints what it woul
          "Override only with --allow-full (coordinator's call; never for make pr); a full local run also needs --full and waits for an idle machine.")
 NEVER_MAKE_PR = "`make pr` is never run on this machine (with or without NO_PREFLIGHT=1)"
 FULL_MAKE = {"pr", "preflight", "check", "coverage"}
-PATHLESS_OPTS_WITH_VALUE = {"-n", "-k", "-m", "-p", "-c", "--maxfail", "--timeout", "-o", "--cov", "--cov-report", "--durations",
+PATHLESS_OPTS_WITH_VALUE = {"--ignore", "--deselect", "-n", "-k", "-m", "-p", "-c", "--maxfail", "--timeout", "-o", "--cov", "--cov-report", "--durations",
                             "--workers", "--maxWorkers", "--reporter", "--config", "-C", "--dir", "--filter", "-F", "--session-timeout"}
 
 
@@ -164,30 +166,38 @@ def _pytest_runs(words, depth=0):
         yield words[3:]
 
 
-def _desktop_test_in(path):
-    """The names of the desktop tests the path selects (the file itself, or every one below a folder, sorted: the
-    order of a directory listing differs between file systems), else None."""
+def _ignored(args: list[str], base: Path) -> set[Path]:
+    """The files a pytest run leaves out by name (`--ignore=FILE`, `--ignore FILE`)."""
+    named = [a.partition("=")[2] for a in args if a.startswith("--ignore=")]
+    named += [value for flag, value in pairwise(args) if flag == "--ignore"]
+    return {(base / name).resolve() for name in named}
+
+
+def _desktop_paths(path: Path) -> list[Path]:
+    """The desktop tests the path selects: the file itself, or every one below a folder."""
     if path.name in DESKTOP_TESTS:
-        return path.name
-    if not path.is_dir():
-        return None
-    found: set[str] = set()
-    for _root, dirs, files in os.walk(path):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        found.update(name for name in DESKTOP_TESTS if name in files)
-    return ", ".join(sorted(found)) or None
+        return [path]
+    found: list[Path] = []
+    if path.is_dir():
+        for root, dirs, files in os.walk(path):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            found += [Path(root) / name for name in DESKTOP_TESTS if name in files]
+    return found
+
+
+def desktop_files(argv: list[str], cwd: str | os.PathLike[str] | None) -> list[str]:
+    """The desktop tests the pytest runs in the command select and do not leave out by name, relative to `cwd`, sorted
+    (the order of a directory listing differs between file systems)."""
+    base, found = Path(cwd or "."), set()
+    for args in _pytest_runs(_unwrap(argv)[1]):
+        skipped = _ignored(args, base)
+        for p in [p.split("::", 1)[0] for p in _positionals(args)] or ["."]:
+            found |= {os.path.relpath(hit, base) for hit in _desktop_paths(base / p) if hit.resolve() not in skipped}
+    return sorted(found)
 
 
 def desktop_refusal(argv: list[str], cwd: str | os.PathLike[str] | None) -> str | None:
     """The reason text when a pytest run in the command selects a desktop test: a named file, a folder (expanded)
-    that holds one, or no path at all (the whole suite below `cwd`). Else None."""
-    from pathlib import Path
-
-    base = Path(cwd or ".")
-    for args in _pytest_runs(_unwrap(argv)[1]):
-        paths = [p.split("::", 1)[0] for p in _positionals(args)] or ["."]
-        for p in paths:
-            found = _desktop_test_in(base / p)
-            if found:
-                return DESKTOP_BLOCKED.format(name=found)
-    return None
+    that holds one, or no path at all (the whole suite below `cwd`). A file left out by name (`--ignore`) does not count. Else None."""
+    names = sorted({os.path.basename(path) for path in desktop_files(argv, cwd)})
+    return DESKTOP_BLOCKED.format(name=", ".join(names)) if names else None
