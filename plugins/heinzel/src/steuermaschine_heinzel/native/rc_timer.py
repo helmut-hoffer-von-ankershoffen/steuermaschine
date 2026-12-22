@@ -239,6 +239,24 @@ def local_state(store: Any) -> tuple[str, str, str]:
     return frozen, drive, previous
 
 
+def previous_open(previous: str) -> str:
+    """PREVIOUS as `local_state` says it, unless it is an RC whose drive stopped before its receipt was finished while
+    GitHub finished the release: '' when that RC is published and its hosted tail is not red (`runner.tail_state`, the
+    rule the next drive itself waits by), else PREVIOUS with what is missing. Unreadable keeps it."""
+    found = re.fullmatch(r"the previous RC (\S+) stopped unfinished", previous)
+    if not found:
+        return previous
+    from .release_lib import runner
+
+    try:
+        why = runner.tail_state(found[1], json.loads((statedir.path("release") / f"v{found[1]}.json").read_text()))
+    except runner.Stop as stop:
+        why = str(stop)
+    except Exception as error:  # unreadable state fails closed
+        why = f"its release is unreadable ({error!r})"
+    return f"{previous}: {why}" if why else ""
+
+
 def read_main(gh: Any, repo: str, workflow: str, pinned: Any) -> tuple[str, str, str]:
     """(red, sha, why-no-sha): main's red state and the newest commit green in its push run and in the macOS lane."""
     from .queue_lib import main_lanes
@@ -275,6 +293,8 @@ def read_main(gh: Any, repo: str, workflow: str, pinned: Any) -> tuple[str, str,
 def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: float) -> Facts:
     f = Facts(load=load)
     f.frozen, f.drive, f.previous = local_state(store)
+    if f.previous and load <= MAX_LOAD and not f.frozen and not f.drive:
+        f.previous = previous_open(f.previous)
     if load > MAX_LOAD or f.frozen or f.drive or f.previous:
         return f  # a rule that needs no GitHub already decides
     f.red, f.sha, f.no_green = read_main(gh, repo, workflow, pinned)
@@ -646,7 +666,7 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
     held = f"load {current:.1f} is above {MAX_LOAD:.0f}" if current > MAX_LOAD else ""
     held = held or (frozen and f"merge freeze or a cut between freeze and tag: {frozen}") or drive or drive_running(now)
     if not held and previous and not (version in previous and "unfinished" in previous):
-        held = previous
+        held = previous_open(previous)
     if held:
         return Decision(**{**decision.model_dump(), "reason": f"the re-run of {version} after exit 75 waits: {held}"})
     decision = Decision(**{**decision.model_dump(), "reason": f"re-run after exit 75 ({count}/{RETRIES})"})

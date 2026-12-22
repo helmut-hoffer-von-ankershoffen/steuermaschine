@@ -1877,8 +1877,10 @@ def merge_rule_now(item: dict) -> str:
     when it still holds for that head and base, so `sm why` never asks for an authorization that is already given."""
     head = item.get("reviewed_head") or item.get("guarded_head") or ""
     authorization = item.get("guard_authorization") or {}
-    if head and authorization.get("head") == head and authorization_current(item):
-        return main_plan.gap(item["pr"], head, authorized_base=authorization.get("base", ""))
+    if head and authorization.get("head") == head:
+        if authorization_current(item):
+            return main_plan.gap(item["pr"], head, authorized_base=authorization.get("base", ""))
+        return main_plan.gap(item["pr"], head, bumps=False)
     if covered := item.get("batch_authorized"):  # a batch with guard-authorized members (batch_queue)
         return main_plan.gap(item["pr"], head, authorized_blobs=covered)
     return main_plan.gap(item["pr"], head)

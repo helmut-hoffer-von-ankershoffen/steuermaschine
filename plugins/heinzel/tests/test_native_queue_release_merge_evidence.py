@@ -9,14 +9,26 @@ import base64
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import test_native_queue_main_tip as tips
 from test_native_queue_auto_arm_rules import merges, tick
-from test_native_queue_commands import ARM, gh, invoke, nothing_real, queue_one, rt  # noqa: F401 - fixtures
-from test_native_queue_merge_rule import HEAD, MAIN, World, gap, obligate  # noqa: F401 - gap is a fixture
+from test_native_queue_commands import ARM, PR, gh, invoke, nothing_real, queue_one, rt  # noqa: F401 - fixtures
+from test_native_queue_merge_rule import HEAD, MAIN, World, approve, gap, obligate  # noqa: F401 - gap is a fixture
+from test_pipeline_head_admit import native
 
-from steuermaschine_heinzel.native.queue_lib import branch_update, candidate_main, core_facts, core_policy, hzlib, main_plan, main_tip
+from steuermaschine_heinzel.native.queue_lib import (
+    auto_arm,
+    branch_update,
+    candidate_main,
+    core_facts,
+    core_policy,
+    hzlib,
+    main_plan,
+    main_tip,
+    queue_daemon,
+)
 from steuermaschine_heinzel.native.queue_lib import release_candidate as rc
 from steuermaschine_heinzel.native.release_lib import base_lanes, runner
 
@@ -237,6 +249,7 @@ class Moved(World):
 
     def __init__(self, bump=None, commits=None, **options):
         super().__init__(status="diverged", **options)
+        self.main, self.fork = MAIN, FORK
         self.bump = copy.deepcopy(CASE["files"]) if bump is None else bump
         self.gained = {"status": "ahead", "behind_by": 0, "ahead_by": 1, "commits": [commit(MAIN, FORK)] if commits is None else commits}
         self.pull, self.behind, self.calls = {"mergeable": True}, 1, []
@@ -244,17 +257,21 @@ class Moved(World):
     def __call__(self, *args):
         text = " ".join(args)
         self.calls.append(text)
-        if text.endswith(f"/compare/{MAIN}...{self.head}"):
-            return 0, json.dumps({"status": self.status, "behind_by": self.behind, "merge_base_commit": {"sha": FORK}})
-        if text.endswith(f"/compare/{FORK}...{MAIN}"):
+        if "git/ref/heads/main" in text:
+            return 0, json.dumps({"object": {"sha": self.main}})
+        if args[:2] == ("pr", "view"):
+            return 0, json.dumps({"headRefOid": self.head, "baseRefOid": self.fork, "statusCheckRollup": self.rollup})
+        if text.endswith(f"/compare/{self.main}...{self.head}"):
+            return 0, json.dumps({"status": self.status, "behind_by": self.behind, "merge_base_commit": {"sha": self.fork}})
+        if text.endswith(f"/compare/{self.fork}...{self.main}"):
             files = [{"filename": name, "status": row["status"]} for name, row in self.bump.items()]
             return (0, json.dumps(self.gained | {"files": files})) if self.gained else (1, "")
         if text.endswith("/pulls/803"):  # GitHub keeps the base of the PR's last push
             code, out = super().__call__(*args)
-            return code, json.dumps(json.loads(out) | {"base": {"sha": FORK, "ref": "main"}} | self.pull)
+            return code, json.dumps(json.loads(out) | {"base": {"sha": self.fork, "ref": "main"}} | self.pull)
         path, _, ref = text.partition("contents/")[2].partition("?ref=")
         if path in self.bump and "raw" not in text:
-            body = self.bump[path]["head" if ref == MAIN else "base"]
+            body = self.bump[path]["head" if ref == self.main else "base"]
             return 0, json.dumps({"type": "file", "encoding": "base64", "content": base64.b64encode(body.encode()).decode()})
         return super().__call__(*args)
 
@@ -332,10 +349,86 @@ def test_the_required_checks_and_the_protected_review_stay_required(gap):  # noq
     assert "no verdict is recorded" in reason and not branch_update.diverged(reason)
 
 
-def test_a_head_bound_to_mains_tip_stays_diverged(gap):  # noqa: F811
-    assert branch_update.diverged(gap(Moved(), authorized_base=FORK))
+def test_a_full_pr_proof_bound_to_mains_tip_keeps_the_head_diverged_and_says_so(gap):  # noqa: F811
+    """full_pr.verify accepts only a run on main's current tip: the one exclusion that depends on the base."""
     obligate(gap.rt)
-    assert branch_update.diverged(gap(Moved()))
+    reason = gap(Moved(), authorized_base=FORK)
+    assert branch_update.diverged(reason) and "its checks do not carry over: its local check left the whole suite to PR CI" in reason
+
+
+# #1444 on 22 Dec 2026, 01:47 UTC: 58 green checks at NIGHT_HEAD, tested on rc19's successor 6a7a9a6f; main had gained rc20.
+NIGHT_HEAD, NIGHT_BASE, RC20 = ("e2546cdfde7654507247e0d9d3b93a4519712f1f", "6a7a9a6fe89b054a7814ca61ea4d5d7f9c63d1aa",
+                                "4d0ec2d2ecf94de332ddd671d13ab52581a27d7f")
+FINDINGS = ["changes .github/workflows/ci.yml"]
+
+
+def night_1444(**options):
+    """The PR's protected files (of 161 changed ones, none a release file) and the rc20 bump, whose shape is CASE's."""
+    bump = json.loads(json.dumps(CASE["files"]).replace("0.9.99rc16", "0.9.99rc19").replace("0.9.99rc17", "0.9.99rc20"))
+    world = Moved(bump, [commit(RC20, NIGHT_BASE, "chore(release): v0.9.99rc20 (#1446)")], head=NIGHT_HEAD,
+                  files=[".github/workflows/ci.yml", "scripts/release_candidate.py", "scripts/perf_bench.py"], **options)
+    world.main, world.fork = RC20, NIGHT_BASE
+    return world
+
+
+@pytest.fixture
+def judged(gap, monkeypatch):  # noqa: F811
+    """(merge rule of the tick, what `sm queue why` reads) for the authorized #1444 in WORLD."""
+    def run(world, base=NIGHT_BASE, found=FINDINGS):
+        monkeypatch.setattr(hzlib, "gh", world)
+        monkeypatch.setattr(hzlib, "requires_independent_review", lambda repo: False)
+        monkeypatch.setattr(queue_daemon, "guard_findings", lambda repo, number: (found, ""))
+        auth = {"head": NIGHT_HEAD, "base": base, "digest": queue_daemon.findings_digest(FINDINGS), "own_diff": "d" * 64, "reason": "read"}
+        item = {"key": "1444", "pr": "803", "repo": hzlib.CORE, "guarded_head": NIGHT_HEAD, "guard_authorization": auth}
+        with native(gap.rt):
+            return auto_arm.merge_rule(SimpleNamespace(**vars(queue_daemon)), item, NIGHT_HEAD), queue_daemon.merge_rule_now(item)
+
+    return run
+
+
+def test_the_night_1444_keeps_its_authorization_and_its_checks_over_the_rc20_bump(judged):
+    assert judged(night_1444()) == (("", False), "")
+    assert main_plan.BUMPED["803"] == "main gained only the bump to 0.9.99rc20 (4d0ec2d2)"
+
+
+@pytest.mark.parametrize(("options", "why"), [
+    ({"base": "e" * 40}, "operator authorization changed"),  # given on another base than the PR's
+    ({"found": ["another finding"]}, "operator authorization changed"),
+    ({"found": None}, "operator authorization changed"),
+])
+def test_an_authorization_that_does_not_hold_is_updated_and_read_again(judged, options, why):
+    (reason, wait), shown = judged(night_1444(), **options)
+    assert branch_update.diverged(reason) and why in reason and not wait and shown == reason
+
+
+def test_an_authorization_never_covers_more_than_bumps(judged):
+    world = night_1444()
+    world.gained["commits"] = [commit(RC20, NIGHT_BASE, "fix: x (#9)")]
+    (reason, wait), shown = judged(world)
+    assert branch_update.diverged(reason) and not wait
+    assert "its checks do not carry over: main gained 4d0ec2d2, which is no rc release bump" in shown == reason
+
+
+def test_an_authorization_on_a_base_below_the_merge_base_does_not_count(gap, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(hzlib, "requires_independent_review", lambda repo: False)
+    assert "no verdict is recorded" in gap(night_1444(), head=NIGHT_HEAD, authorized_base="e" * 40)
+
+
+def test_a_review_of_the_exact_head_counts_over_a_bump(gap):  # noqa: F811
+    paths = [".github/workflows/ci.yml", "scripts/release_candidate.py"]
+    world = night_1444()
+    assert "no verdict is recorded" in gap(world, head=NIGHT_HEAD)
+    approve(gap.rt, paths, head=NIGHT_HEAD)
+    assert gap(world, head=NIGHT_HEAD) == ""
+
+
+def test_queue_why_names_the_failed_condition(rt, gh, real_main_plan, monkeypatch):  # noqa: F811
+    world = Moved(files=["CHANGELOG.md"], head=PR["headRefOid"])
+    monkeypatch.setattr(hzlib, "gh", lambda *args: world(*args) if "/801" not in " ".join(args) else world(*[a.replace("/801", "/803") for a in args]))
+    queue_one(rt)
+    shown = invoke(rt, ["queue", "why"]).stdout
+    assert "diverged against main" in shown and "its checks do not carry over: main gained only the bump to 0.9.99rc17" in shown
+    assert "and the PR changes CHANGELOG.md too" in shown
 
 
 def test_the_night_a_changelog_only_recut_is_no_pure_bump(gap):  # noqa: F811
