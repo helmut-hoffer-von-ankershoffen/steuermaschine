@@ -158,7 +158,7 @@ def page(nodes):
 
 def world():
     fake = FakeGh()
-    fake.on("q=is:pr is:merged", page(NODES))
+    fake.on("q=is:pr is:merged", page(NODES)).on("run list -R " + CORE, [])
     fake.on(f"repos/{OWNER}/heinzel/releases?per_page=100",
             [{"tag_name": r.tag, "published_at": r.published_at, "draft": False, "html_url": "u"} for r in RELEASES if r.repo == CORE])
     return fake

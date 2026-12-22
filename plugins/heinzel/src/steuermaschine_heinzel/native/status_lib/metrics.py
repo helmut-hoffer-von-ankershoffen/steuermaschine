@@ -9,6 +9,8 @@
 5. merged pull requests per 24 hours.
 5b. GitHub publications of stable Core releases and RCs per working hour (rolling hour of working time, 07:00-23:00
    Europe/Berlin; the 24-hour count stays as `per_day`).
+5c. Core PR runs green at the first try, percent of the last 24 hours' UTC day, with the causes of the others
+   (flakes_lib/first_try.py); beside it the most frequent flaky tests of the local suite.
 6. G1 of the newest RC, from its recorded request through all its publication stages.
 
 Built only from what sm reads already: one search of the pull requests merged in 7 days (the same search `--stats`
@@ -27,6 +29,8 @@ from typing import Any
 
 from steuermaschine.models import Model
 
+from ..flakes_lib.first_try import FirstTryDay, headline
+from ..flakes_lib.ledger import FlakyTest
 from ..release_lib import rc as rc_names
 from ..release_lib.rc import RcView
 from . import activity, goals, prstats
@@ -39,7 +43,7 @@ FLAT = 0.05  # a change below 5 % is "flat"
 OUTSIDE_STABLE_CLOCK = ["request (ticket creation) to the release PR", "PyPI upload", "TestFlight upload"]
 
 # targets (the owner's, 13 Dec 2026; RC rate per working hour 21 Dec 2026): minutes, minutes, minutes, runs, per day, per working hour
-TARGETS = {"rc_g1": goals.G1_TARGET, "lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0, "rcs_per_hour": 4.0}
+TARGETS = {"rc_g1": goals.G1_TARGET, "lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0, "rcs_per_hour": 4.0, "first_try": 90.0}
 
 CONTEXTS = """commits(last: 1) { nodes { commit { oid checkSuites(first: 30) { nodes { workflowRun { workflow { name } } } }
   statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion completedAt } } } } } } }"""
@@ -91,6 +95,8 @@ class Metrics(Model):
     metrics: list[Metric] = []
     releases: list[Lead] = []  # the releases behind metric 1, newest first
     runner_wait: RunnerWait | None = None  # job wait for a runner, next to G3
+    first_try: list[FirstTryDay] = []  # Core PR runs green at the first try, per UTC day, newest first
+    flaky: list[FlakyTest] = []  # the most frequent flaky tests of the local suite, 14 days
     rc: RcView | None = None  # the release candidates: the newest with its stages and G1, or what is missing for the first
     read_at: str = ""
     merged_7d: int = 0
@@ -128,6 +134,8 @@ class Metrics(Model):
                 out.append("     outside this clock: " + "; ".join(m.not_measured))
             if m.note:
                 out.append(f"     {m.note}")
+        out += [f"     {day.line()}" for day in self.first_try]
+        out += [f"FLAKY  {test.line()}" for test in self.flaky]
         out += self.rc.render() if self.rc is not None else []
         return out + [f"UNKNOWN  {u}" for u in self.unknown]
 
@@ -140,6 +148,16 @@ def rc_metric(view: RcView) -> Metric:
     value = newest.minutes if newest else None
     return make("rc_g1", "release candidate: request to published (G1, newest RC)", "min", "lower", value, None, 1 if value is not None else 0,
                 stages=stages, note=view.headline())
+
+
+def first_try_metric(days: list[FirstTryDay], flaky: list[FlakyTest]) -> Metric:
+    """The first-try rate as one metric row, so every reader of `metrics` (the hz plugin's Acceleration tile) shows it with its causes."""
+    def rate(rows: list[FirstTryDay]) -> float | None:
+        runs = sum(d.runs for d in rows)
+        return 100 * sum(d.green for d in rows) / runs if runs else None
+
+    note = headline(days) + (f". Flaky here: {'; '.join(t.line() for t in flaky[:3])}" if flaky else "")
+    return make("first_try", "PR checks green at the first try (newest day)", "%", "higher", rate(days[:1]), rate(days), days[0].runs if days else 0, note=note)
 
 
 def minutes(seconds: float | None) -> float | None:
@@ -202,7 +220,7 @@ def met(value: float | None, target: float, better: str) -> bool | None:
     return None if value is None else (value <= target if better == "lower" else value >= target)
 
 
-LABELS = {"rc_g1": "6", "lead": "1", "release_lead": "1b", "open_to_merge": "2", "green_to_merged": "3", "ci_runs": "4", "merged_per_day": "5", "rcs_per_hour": "5b"}
+LABELS = {"rc_g1": "6", "lead": "1", "release_lead": "1b", "open_to_merge": "2", "green_to_merged": "3", "ci_runs": "4", "merged_per_day": "5", "rcs_per_hour": "5b", "first_try": "5c"}
 
 
 def make(key: str, title: str, unit: str, better: str, value: float | None, week: float | None, n: int, **more: Any) -> Metric:
@@ -245,7 +263,8 @@ def no_testflight(version: str) -> str:
 def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_repo: str, now: float, unknown: list[str] | None = None, *, gate: str,
           plugins_repo: str = "", runners: dict[str, Any] | None = None, cores: int = 4, store: dict[str, dict[str, dict[str, Any]]] | None = None,
           pypi: Callable[[str, str], str] = goals.pypi_upload, testflight: Callable[[str], str] = no_testflight, rc: RcView | None = None,
-          accepted: Callable[[str], str] | None = None, started: Callable[[str, str], str] | None = None) -> Metrics:
+          accepted: Callable[[str], str] | None = None, started: Callable[[str, str], str] | None = None,
+          first_try: list[FirstTryDay] | None = None, flaky: list[FlakyTest] | None = None) -> Metrics:
     """NODES: pull requests merged in the last 7 days (this module's search document); RELEASES: published
     releases of every repository (the core repository's are used); CORE_REPO, PLUGINS_REPO: OWNER/NAME; GATE: the name of the CI aggregate
     check; RUNNERS: the `sm status --runners` answer as data (None: unread); STORE: the kept goal samples (changed in place);
@@ -304,11 +323,12 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
                 float(published_hour), published_week / (7 * WORK_HOURS), published_hour, per_day=float(published_day),
                 note="counts Core's stable versions X.Y.Z and release candidates X.Y.ZrcN by GitHub publication time in the last 60 minutes of working time "
                      "(07:00-23:00 Europe/Berlin); 7d is the week's count over its 112 working hours; per_day is the count of the last 24 h"),
+           *([first_try_metric(first_try, flaky or [])] if first_try else []),
            *([rc_metric(rc)] if rc is not None else [])]
     store = store if store is not None else {"g1": {}, "g2": {}}
     plugins = [n for n in nodes if plugins_repo and str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == plugins_repo.lower()]
     header = [goals.g1(core, [r for r, _ in cut], store.setdefault("g1", {}), pypi, testflight, release_pr, LAST_RELEASES, now, accepted, started, rc),
               goals.g2(plugins, store.setdefault("g2", {}), pypi, now),
               goals.g3(runners, now, cores, store.setdefault("g3", {}))]
-    return Metrics(goals=header, metrics=out, releases=found, read_at=activity.utc(now), merged_7d=len(merged), unknown=unknown or [], rc=rc,
+    return Metrics(goals=header, metrics=out, releases=found, read_at=activity.utc(now), merged_7d=len(merged), unknown=unknown or [], rc=rc, first_try=first_try or [], flaky=flaky or [],
                    runner_wait=goals.runner_wait(runners, now))

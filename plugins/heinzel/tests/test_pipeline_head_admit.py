@@ -257,6 +257,31 @@ def test_ship_prints_what_a_check_deferred_to_ci(tmp_path):
     assert head_admit.check_probe(ctx) == f"`sm check` is green for {HEAD[:12]}; deferred to CI: 41 selected test files"
 
 
+# ----------------------------------------------------------------------------- the full local suite
+def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it(tmp_path):
+    from steuermaschine_heinzel.native import suite as native_suite
+    from steuermaschine_heinzel.native.check_lib import suite as evidence
+
+    tree = "7" * 40
+    gh = FakeGh().on("rev-parse HEAD^{tree}", tree).on("rev-parse HEAD", HEAD).on("status --porcelain", "")
+    rt = runtime(tmp_path, gh)
+    ctx = context(rt, tmp_path / "wt")
+    assert head_admit.suite_probe(ctx) is None
+
+    def failed(**kw):
+        assert kw["suite_"] is True
+        raise Refuse("NOT READY: 1 test(s) failed in the full suite and again alone:\n  tests/unit/a_test.py::test_a")
+
+    common.OVERRIDE["check"] = failed
+    with native(rt), pytest.raises(Refuse, match=r"tests/unit/a_test\.py::test_a"):
+        head_admit.suite(ctx)
+    common.OVERRIDE["check"] = lambda **kw: native_suite.SuiteCheck(worktree="wt", tree=tree, passed=9)
+    with native(rt):
+        assert head_admit.suite(ctx).startswith("9 unit and integration tests passed on tree 777777777777")
+    rt.providers.store.put_receipt(evidence.RECEIPT, evidence.key(tree, native_suite.SuiteSettings().suite_command), {"tree": tree, "head": OTHER, "passed": 9})
+    assert "9 unit and integration tests passed" in head_admit.suite_probe(ctx) and "(receipt reused)" in head_admit.suite_probe(ctx)
+
+
 # ----------------------------------------------------------------------------- the blocking review of protected paths
 class DiffCommands(FakeGh):
     """Answers the git calls of the protected review: the changed names, the merge-base and pyproject.toml at each side."""
@@ -409,7 +434,7 @@ def test_an_unreadable_diff_refuses_never_passes(tmp_path):
 
 def test_the_pipeline_has_no_admission_steps():
     names = [getattr(s, "name", "") for s in head_admit.pipeline().steps]
-    assert names == ["check", "protected review", "pr", "queue"]
+    assert names == ["check", "suite", "protected review", "pr", "queue"]
 
 
 CORE_PLAN = 'PROTECTED_FILES = (\n    "scripts/bootstrap-pyyaml.sh",\n    "src/heinzel/bootstrap_pyyaml.py",\n    "uv.lock",\n)\n'

@@ -43,6 +43,20 @@ class Reads:
         listed = self._json(self.gh(*args, "-L", str(limit), "--json", FIELDS), [])
         return listed if isinstance(listed, list) else []
 
+    def pr_runs(self, since: str, limit: int = 600) -> list[dict[str, Any]] | None:
+        """The pull request runs created on or after the day SINCE, newest first; None when GitHub did not answer. A list
+        that ends at LIMIT leaves out its oldest day: it is incomplete."""
+        text = self.gh("run", "list", "-R", self.repo, "--workflow", core_facts.ci_file(), "--event", "pull_request", "--created", f">={since}",
+                       "-L", str(limit), "--json", FIELDS)
+        listed = self._json(text, None)
+        if not isinstance(listed, list):
+            return None
+        cut = str(listed[-1].get("createdAt") or "")[:10] if len(listed) >= limit else ""
+        return [run for run in listed if str(run.get("createdAt") or "")[:10] != cut]
+
+    def known(self, run_id: int, attempt: int) -> bool:
+        return self.stem(f"{run_id}-{attempt}.json").exists()
+
     def attempt(self, run_id: int, attempt: int) -> dict[str, Any]:
         """Failing jobs and tests of one attempt; the raw log and the result are cached."""
         result = self.stem(f"{run_id}-{attempt}.json")

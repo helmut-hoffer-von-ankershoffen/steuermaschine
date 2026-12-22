@@ -6,6 +6,7 @@ the run agree. A route that cannot be taken is refused here, before a check, a p
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,6 +14,7 @@ from steuermaschine import verdicts
 from steuermaschine.engine import Refuse
 
 from ...pipelines.head_admit import protected_changes, repository_review_required
+from .. import suite
 from ..queue_lib import direct, hzlib
 from . import early, prepare, repos
 
@@ -99,11 +101,13 @@ def plan(rt: Any, worktree: str, given: dict[str, str], *, configured: str, no_q
     receipt, _why = verdicts.check_receipt(rt.providers.store, head)
     check = (f"already green for {head[:8]}" if receipt is not None and not behind else "sm check: the focused checks of what the head changes") if core \
         else "the repository's own push checks (sm head pr)"
+    evidence = suite.receipt(rt.providers.store, rt.providers.commands, Path(worktree), [str(word) for word in suite.setting(rt, "suite_command")]) if core and not behind else None
+    full = ("; then the full suite: " + (suite.of_receipt(Path(worktree), evidence).line() if evidence else "it runs unless only documents, web or plugin files changed")) if core else ""
     guard = "FLAG: queued only with --set reviewed=\"review: FILE\" or --authorize-guard REASON" if findings else \
         ("passed by the given review" if given.get("reviewed") else "no finding")
     return [f"PLAN     {found.repo} {found.branch} at {head[:8]}: bead={found.inputs.get('bead', 'none')}, title={found.inputs.get('title', '')!r}",
             f"1 main       {'behind: origin/main is merged in first (no conflict)' if behind else 'contains origin/main'}",
-            f"2 check      {check}",
+            f"2 check      {check}{full}",
             f"3 protected  {protected}",
             f"4 push, PR   one push of the head, the PR, the diff guard: {guard}",
             f"5 merge      {merge_step(found.repo, no_queue, hold)}",

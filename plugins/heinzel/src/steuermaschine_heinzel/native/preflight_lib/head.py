@@ -88,7 +88,7 @@ class Ctx:
         return self.sh(["git", *args], cwd=self.wt, input=input)
 
     def changed(self, *paths: str, filter_: str = "") -> list[str]:
-        args = ["diff", "--name-only", *([f"--diff-filter={filter_}"] if filter_ else []), BASE, "HEAD", "--", *paths]
+        args = ["diff", "--name-only", "--no-renames", *([f"--diff-filter={filter_}"] if filter_ else []), BASE, "HEAD", "--", *paths]
         return [p for p in self.git(*args)[1].splitlines() if p.strip()]
 
     def log(self, name: str, text: str) -> str:
