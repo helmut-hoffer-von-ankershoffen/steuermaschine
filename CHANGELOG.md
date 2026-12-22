@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The Bash hook no longer reads the text a command writes into a file (a here-document with a quoted end word) as commands. When
+  the same command line starts a shell, a script or ssh, everything is still read; the rule against `--no-verify` and force
+  pushes reads the whole text as before.
 - `sm why X.Y.Z` says first what the number is: a release candidate and since when it is on Beta, the release and when it was
   promoted, or a release cut from main. A stage that GitHub does not tell is said to be unknown. `sm status --releases` counts
   both ways of numbering side by side: a promoted candidate is a release from its promotion on (channels, tokens per release),

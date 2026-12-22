@@ -35,6 +35,44 @@ def test_segments_split_shell_c_strings_and_eval_again():
     assert floor.segments(" ; && ") == []
 
 
+STEP = "sm head apply packet.json"
+
+
+def runs_the_step(command):
+    return any(words[:3] == ["sm", "head", "apply"] for words in floor.segments(command))
+
+
+@pytest.mark.parametrize("command", [
+    f"cat > notes.md <<'M'\n{STEP}\nM",
+    f"cat > notes.md <<'M'\nA `{STEP}` waits; so does (it)\nM\ngit status",  # 22 Dec 2026: this blocked an edit of a changelog
+    f'tee notes.md <<"END OF IT"\n{STEP}\nEND OF IT',
+    f"cd /w; grep x y | head; python3 - <<-'PY'\ntext = \"\"\"\n{STEP}\n\"\"\"\n\t\tPY\nls",
+    f"cat > a <<'A' > /dev/null\n{STEP}\nA\ncat > b <<'B'\n{STEP}\nB",
+    f"cat <<'A' <<'B'\n{STEP}\nA\n{STEP}\nB",
+    f"git commit -m \"$(cat <<'M'\nfix: x\n\n{STEP}\nM\n)\"",
+    f"echo it\\'s; cat > a <<'A'  # it's a note\n{STEP}\nA",
+])
+def test_text_that_a_command_only_writes_is_no_command(command):
+    assert not runs_the_step(command) and floor.refusal(command.replace(STEP, "git stash")) is None
+
+
+@pytest.mark.parametrize("command", [
+    STEP, f"git status\n{STEP}", f"cat > notes.md <<'M'\ntext\nM\n{STEP}",
+    f"bash <<'M'\n{STEP}\nM", f"cat <<'M' | sh\n{STEP}\nM", f"env -i zsh -s <<'M'\n{STEP}\nM", f"ssh mini <<'M'\n{STEP}\nM",  # it is run
+    f"cat > x.sh <<'M'\n{STEP}\nM\nbash x.sh", f"cat > x <<'M'\n{STEP}\nM\n. ./x", f"cat > x <<'M'\n{STEP}\nM\nchmod +x x && ./x",
+    f"cat > x <<'M'\n{STEP}\nM\n/tmp/x", f"cat > x <<'M'\n{STEP}\nM\nsm gate run -- bash x", f"cat > x <<'M'\n{STEP}\nM\nbash -c 'date'",
+    f"cat > notes.md <<M\n$({STEP})\nM", f"cat > notes.md <<\\M\n{STEP}\nM",  # the shell runs $(...) in such a body; `\\M` is read as strictly
+    f"cat > notes.md <<'M'\n{STEP}", f"cat > notes.md <<'M'\n{STEP}\n M",  # it does not end
+    f"echo \"<<'M'\"\n{STEP}\nM", f"echo '<<\"M\"'\n{STEP}\nM", f"cat <<<'M'\n{STEP}\nM", f"ls # <<'M'\n{STEP}\nM", f"echo \"a\nb <<'M'\"\n{STEP}\nM",  # no here-document
+])
+def test_what_is_run_stays_covered_wherever_the_text_comes_from(command):
+    assert runs_the_step(command), floor.segments(command)
+
+
+def test_the_git_rule_reads_the_whole_text_as_before():
+    assert floor.refusal(f"cat > notes.md <<'M'\ngit push {SKIP}\nM") == floor.GIT_BLOCKED
+
+
 def test_programs_follow_wrappers_their_options_and_every_double_dash():
     words = ["env", "-i", "PATH=/bin", "nice", "-n", "10", "timeout", "30", "pytest", "-q"]
     assert [words[i] for i in floor.programs(words)] == ["env", "nice", "timeout", "pytest"]

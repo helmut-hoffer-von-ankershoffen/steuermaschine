@@ -107,6 +107,9 @@ READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep",
 WRAPPERS = {"env", "exec", "nohup", "time", "nice", "command", "builtin", "sudo", "xargs", "caffeinate", "timeout", "gtimeout"}
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+RUNS = SHELLS | {"source", ".", "ssh"}  # they run what they are given: a file written before, or their input
+SCRIPT = "a program named by its path"
+HEREDOC = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?[\w.-]+))""")
 SEGMENT = re.compile(r"&&|\|\||[;|&\n()`]|\$\(")
 
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}  # git options with a separate value
@@ -135,9 +138,72 @@ def words_of(segment: str) -> list[str]:
     return words
 
 
+def _heredocs(line: str, open_: list[str]) -> list[tuple[bool, str, bool]]:
+    """The here-documents LINE opens, in order: (tabs before the end word are ignored, end word, the word is quoted). OPEN_:
+    the quotes and brackets still open from the lines before, kept up to date here. A `<<` inside quotes opens none."""
+    found, at = [], 0
+    while at < len(line):
+        inside, char = open_[-1] if open_ else "", line[at]
+        if inside == "'":
+            if char == "'":
+                open_.pop()
+        elif char == "\\":
+            at += 1
+        elif line.startswith("$(", at):
+            open_.append("(")
+            at += 1
+        elif char == '"':
+            if inside == '"':
+                open_.pop()
+            else:
+                open_.append('"')
+        elif inside == '"':
+            pass
+        elif char in "'(":
+            open_.append(char)
+        elif char == ")" and inside == "(":
+            open_.pop()
+        elif char == "#" and (at == 0 or line[at - 1] in " \t;"):
+            break
+        elif line.startswith("<<<", at):
+            at += 2
+        elif match := HEREDOC.match(line, at):
+            found.append((bool(match[1]), match[2] or match[3] or match[4], match[4] is None))
+            at = match.end() - 1
+        at += 1
+    return found
+
+
+def commands_only(command: str) -> str:
+    """COMMAND without the text it only writes into a file: the body of a here-document whose end word is quoted, for the shell
+    runs nothing in such a body. Everything stays when that text could be run after all: when the command line starts a shell,
+    a script or ssh anywhere, or when a here-document does not end."""
+    lines, kept, open_, at = command.split("\n"), list[str](), list[str](), 0
+    while at < len(lines):
+        opened = _heredocs(lines[at], open_)
+        kept.append(lines[at])
+        at += 1
+        for tabs, word, quoted in opened:
+            end = next((n for n in range(at, len(lines)) if (lines[n].lstrip("\t") if tabs else lines[n]) == word), None)
+            if end is None:
+                return command
+            if not quoted:
+                kept += lines[at:end]
+            at = end + 1
+    rest = "\n".join(kept)
+    if len(rest) == len(command):
+        return command
+    run = [base(words[i]) if "/" not in words[i] or base(words[i]) in RUNS else SCRIPT for words in _split(rest) for i in programs(words)]
+    return command if any(name in RUNS or name == SCRIPT or name.endswith(".sh") for name in run) else rest
+
+
 def segments(command: str) -> list[list[str]]:
-    """The simple commands of a command line, each as words (leading VAR=value dropped); a shell's -c string and eval's
-    arguments are split again."""
+    """The simple commands of a command line, each as words (leading VAR=value dropped), without the text it only writes
+    (`commands_only`); a shell's -c string and eval's arguments are split again."""
+    return _split(commands_only(command))
+
+
+def _split(command: str) -> list[list[str]]:
     out: list[list[str]] = []
     for part in SEGMENT.split(command):
         words = words_of(part)
