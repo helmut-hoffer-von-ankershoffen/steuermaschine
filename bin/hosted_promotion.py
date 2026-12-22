@@ -35,7 +35,8 @@ CHECK_STEPS = (
 INTEGRATION_JOB = "Integration checks"
 SHARD_JOBS = tuple(f"Tests (shard {n}/4)" for n in range(1, 5))
 COVERAGE_JOB, SONAR_MAIN_JOB, SONAR_JOB = "Coverage floor", "SonarQube Cloud (main analysis)", "SonarQube Cloud Quality Gate"
-SHARDED_CHECKS = (*CHECK_STEPS[:4], "Static checks (tests, coverage and the debt ratchet run in the shard and coverage jobs)", "Run make audit")
+SHARDED_CHECKS = (*CHECK_STEPS[:4], "Static checks (tests, coverage and the debt ratchet run in the shard and coverage jobs)",
+                  "The gate review switch refuses when it is unset or mistyped", "Run make audit")
 SHARDED_COVERAGE = ("Combine, enforce the floor, write coverage.xml", "Debt ratchet (reads the combined .coverage)", CHECK_STEPS[-1])
 SUMMARY_STEP = "Require integration and test results"
 MACOS_15_JOB = "Test (macos-15, Python 3.15)"

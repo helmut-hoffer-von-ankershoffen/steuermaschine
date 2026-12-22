@@ -34,6 +34,10 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
           tar -xzf gitleaks.tgz -C /usr/local/bin gitleaks && rm gitleaks.tgz
       - run: make install
+      - name: No proofs from the checkout (only main's cache may bring them)
+        run: |
+          if [ -n "$(git ls-files -- .owner-squash-proofs)" ]; then echo "::error::.owner-squash-proofs is tracked: proofs never come from a commit"; exit 1; fi
+          rm -rf .owner-squash-proofs
       - name: Proofs of earlier runs on main (each owner squash is proven to GitHub once, not on every push)
         if: github.event_name == 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -88,6 +92,11 @@ jobs:
           if [ -n "$(git rev-list "$BEFORE..HEAD")" ]; then uv run cz check --rev-range "$BEFORE..HEAD"; fi
       - name: Static checks (tests, coverage and the debt ratchet run in the shard and coverage jobs)
         run: make lint typecheck typos doclint secrets
+      - name: The gate review switch refuses when it is unset or mistyped
+        # This test reads a workflow with PyYAML, which only this job installs: elsewhere it is skipped. Here a missing PyYAML is red.
+        run: |
+          uv run python -c 'import yaml'
+          env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run pytest -q -p no:cacheprovider tests/test_release_ci.py::test_the_gate_review_scope_skips_cleanly_only_on_an_explicit_false
       - run: make audit
 
   test:
@@ -274,7 +283,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
 
   sonar-main:
-    # Main's analysis from the same coverage.xml. It judges nothing here, and its failure holds no release.
+    # Main's analysis from the same coverage.xml. It judges nothing here. The release waits for the end of the whole run, so
+    # the scan (1:45 as a rule) has a limit of its own. A step at its limit fails, and continue-on-error makes that a pass
+    # (actions/runner, StepsRunner.cs); a JOB at its limit is cancelled, and that cancels the run: so the limit is on the step.
     name: SonarQube Cloud (main analysis)
     needs: coverage
     if: github.event_name == 'push'
@@ -295,6 +306,8 @@ jobs:
         run: echo "token=${{ secrets.SONAR_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
       - name: Submit main analysis to SonarQube Cloud
         if: steps.sonar.outputs.token == 'true'
+        continue-on-error: true
+        timeout-minutes: 4
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
