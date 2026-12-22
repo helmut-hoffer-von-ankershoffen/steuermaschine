@@ -44,6 +44,7 @@ def step(job, name):
 
 def test_the_review_switch_is_tested_where_pyyaml_is_and_never_skipped():
     body = step("integration", "The gate review switch")
+    assert all("--frozen --no-build --no-sync" in line for line in body.splitlines() if "uv run" in line)  # it installs nothing
     assert "import yaml" in body and SWITCH in body and "make install" in JOBS["integration"]
     assert f"def {SWITCH.rsplit('::', 1)[1]}(" in (Path(__file__).parent / "test_release_ci.py").read_text()
 
@@ -70,6 +71,11 @@ def test_a_hanging_analysis_is_cut_at_the_step_not_at_the_job():
     scan = step("sonar-main", "Submit main analysis")
     limit = int(re.search(r"timeout-minutes: (\d+)", scan)[1])
     assert "continue-on-error: true" in scan and limit <= 4 < int(re.search(r"\n    timeout-minutes: (\d+)", JOBS["sonar-main"])[1])
+
+
+def test_the_scripts_are_measured_and_only_the_packages_have_the_floor():
+    """Sonar counted 22 tested lines of scripts/ as untested: nobody measured them."""
+    assert "--cov=bin --cov=scripts" in JOBS["tests"] and '--omit="bin/*,scripts/*" --fail-under' in JOBS["coverage"]
 
 
 def test_the_analysis_of_main_holds_nothing_up():

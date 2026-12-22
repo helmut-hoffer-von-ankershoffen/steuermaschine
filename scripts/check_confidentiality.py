@@ -69,18 +69,19 @@ def _git(*args: str) -> str:
 
 def _github_api(path: str):
     """Read only the official API; never print response bodies or authentication errors. A failed read is tried three times."""
-    for wait in (*API_WAITS, None):
-        try:
-            result = subprocess.run(
-                ["gh", "api", "--hostname", "github.com", path],
-                check=True, capture_output=True, text=True, timeout=30,
-            )
-            return json.loads(result.stdout)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            if wait is None:
-                raise
-            time.sleep(wait)
-    raise AssertionError("unreachable")
+    for wait in API_WAITS:
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            return _ask_github(path)
+        time.sleep(wait)
+    return _ask_github(path)
+
+
+def _ask_github(path: str):
+    result = subprocess.run(
+        ["gh", "api", "--hostname", "github.com", path],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    return json.loads(result.stdout)
 
 
 class OwnerSquashProof:

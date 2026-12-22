@@ -67,6 +67,7 @@ from .startload import start_load
 TZ = ZoneInfo("Europe/Berlin")
 SLOT_SECONDS = 15 * 60
 HOURS = "0-24"  # the default of rc_timer_hours: round the clock
+NO_RUNS = "main's runs ("  # how `read_main` begins when it could not read them
 LOAD_RETRY_SECONDS = 180  # a slot skipped for the load alone is decided again this often
 RUNS = 40  # main's newest CI runs read for the green commit
 USER_FACING = re.compile(r"^(feat|fix|perf)(\([^)]*\))?!?:")
@@ -288,7 +289,7 @@ def read_main(gh: Any, repo: str, workflow: str, pinned: Any) -> tuple[str, str,
     rows, why = gh.try_json(["run", "list", "-R", repo, "--workflow", workflow, "--branch", "main", "-L", str(RUNS),
                              "--json", "status,conclusion,databaseId,headSha,displayTitle,event"])
     if not isinstance(rows, list) or not rows:
-        return "", "", f"main's runs ({why or 'none'})"
+        return "", "", f"{NO_RUNS}{why or 'none'})"
     push, lane = main_lanes.split_runs(rows)
     done = [r for r in sorted(rows, key=lambda r: -int(r.get("databaseId") or 0)) if r.get("status") == "completed"]
     for run in done:
@@ -339,36 +340,46 @@ def main_tip(gh: Any, repo: str) -> str:
 
 def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: float, path: str = "main", bar: float = 0.0) -> Facts:
     f = Facts(load=load, bar=bar)
+    held_here(f, store, path)
+    if f.busy() or f.frozen or f.drive or f.previous:
+        return f  # a rule that needs no GitHub already decides
+    f.red, f.sha, f.no_green = read_main(gh, repo, workflow, pinned)
+    if path == "branch" and not f.red and not f.no_green.startswith(NO_RUNS):
+        f.sha = main_tip(gh, repo)  # Core's cut finds the tested base at or before it; main's running lanes hold nothing
+        f.no_green = "" if f.sha else f"{NO_RUNS}its tip gave no answer)"
+    if not f.red and f.sha:
+        since_last_tag(f, gh, repo)
+    elif f.no_green.startswith(NO_RUNS):
+        f.unreadable = f.no_green
+    return f
+
+
+def held_here(f: Facts, store: Any, path: str) -> None:
+    """What this machine knows holds the cut: a freeze, a drive, a build before it."""
     f.frozen, f.drive, f.previous = local_state(store)
     if path == "branch":  # an RC of the old path that stopped or failed holds nothing: this cut has a branch of its own
         f.drive, f.previous = f.drive or cutting(store), branch_failed(store)
     elif f.previous and not f.busy() and not f.frozen and not f.drive:
         f.previous = previous_open(f.previous)
-    if f.busy() or f.frozen or f.drive or f.previous:
-        return f  # a rule that needs no GitHub already decides
-    f.red, f.sha, f.no_green = read_main(gh, repo, workflow, pinned)
-    if path == "branch" and not f.red and not f.no_green.startswith("main's runs ("):
-        f.sha = main_tip(gh, repo)  # Core's cut finds the tested base at or before it; main's running lanes hold nothing
-        f.no_green = "" if f.sha else "main's runs (its tip gave no answer)"
-    if f.red or not f.sha:
-        f.unreadable = f.no_green if f.no_green.startswith("main's runs (") else ""
-        return f
+
+
+def since_last_tag(f: Facts, gh: Any, repo: str) -> None:
+    """The tags and what was merged since the last one, or what of it could not be read."""
     f.tags, why = rc.tags(gh, repo)
     if why or not f.tags:
         f.unreadable = f"the tags ({why or 'none'})"
-        return f
+        return
     f.since = max((t for t in f.tags if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)), key=lambda t: rc.key(t.removeprefix("v")), default="")
     if not f.since:
         f.unreadable = "the last tag"
-        return f
+        return
     cmp, why = gh.try_json(["api", f"repos/{repo}/compare/{f.since}...{f.sha}"])
     if not isinstance(cmp, dict) or not isinstance(cmp.get("commits"), list):
         f.unreadable = f"the commits since {f.since} ({why or 'no answer'})"
-        return f
+        return
     f.subjects = [str((c.get("commit") or {}).get("message") or "").splitlines()[0] for c in cmp["commits"] if isinstance(c, dict)]
     total = cmp.get("total_commits")
     f.cutoff = type(total) is int and total > len(cmp["commits"])
-    return f
 
 
 # ----------------------------------------------------------------------------- one slot

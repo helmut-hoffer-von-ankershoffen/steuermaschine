@@ -307,7 +307,7 @@ def test_the_sharded_layout_of_main_is_evidence_and_every_part_counts():
 
 
 def test_scripts_in_the_coverage_are_in_no_group():
-    assert hosted.coverage(xml(FILES | {"bin/release_ci.py"}), FILES, BASELINE) == {"core": 100, "plugin": 100, "new": 100, "moved": 100}
+    assert hosted.coverage(xml(FILES | {"bin/release_ci.py", "scripts/check_confidentiality.py"}), FILES, BASELINE) == {"core": 100, "plugin": 100, "new": 100, "moved": 100}
     with pytest.raises(hosted.Refused):
         hosted.coverage(xml(FILES | {"elsewhere/x.py"}), FILES, BASELINE)
 

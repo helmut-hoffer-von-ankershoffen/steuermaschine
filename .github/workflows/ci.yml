@@ -93,10 +93,11 @@ jobs:
       - name: Static checks (tests, coverage and the debt ratchet run in the shard and coverage jobs)
         run: make lint typecheck typos doclint secrets
       - name: The gate review switch refuses when it is unset or mistyped
-        # This test reads a workflow with PyYAML, which only this job installs: elsewhere it is skipped. Here a missing PyYAML is red.
+        # This test reads a workflow with PyYAML, which only this job has (`make install`, the version and hash of uv.lock):
+        # elsewhere it is skipped. Here a missing PyYAML is red. Both commands use what is installed and install nothing.
         run: |
-          uv run python -c 'import yaml'
-          env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run pytest -q -p no:cacheprovider tests/test_release_ci.py::test_the_gate_review_scope_skips_cleanly_only_on_an_explicit_false
+          uv run --frozen --no-build --no-sync python -c 'import yaml'
+          env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --frozen --no-build --no-sync pytest -q -p no:cacheprovider tests/test_release_ci.py::test_the_gate_review_scope_skips_cleanly_only_on_an_explicit_false
       - run: make audit
 
   test:
@@ -183,9 +184,9 @@ jobs:
           print("\n".join(mine))
           PY
           test -s shard-files.txt
-          # bin/ too (as before the sharding): Sonar counts its scripts' new lines, which only tests load.
+          # bin/ and scripts/ too: Sonar counts the new lines of their scripts, which only tests load.
           xargs env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto \
-            --cov=steuermaschine --cov=steuermaschine_heinzel --cov=bin --cov-report= --cov-fail-under=0 < shard-files.txt
+            --cov=steuermaschine --cov=steuermaschine_heinzel --cov=bin --cov=scripts --cov-report= --cov-fail-under=0 < shard-files.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.shard }}
@@ -225,7 +226,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           uv run coverage combine .coverage.shard*
           floor=$(make --no-print-directory print-cov-floor)
-          uv run coverage report --omit="bin/*" --fail-under="$floor"  # the floor stays on the packages; bin is measured for Sonar only
+          uv run coverage report --omit="bin/*,scripts/*" --fail-under="$floor"  # the floor stays on the packages; the scripts are measured for Sonar only
           uv run coverage xml --fail-under=0
           test -s coverage.xml
           pct=$(python3 -c "import xml.etree.ElementTree as E; r=E.parse('coverage.xml').getroot().get; print(int(100*(int(r('lines-covered'))+int(r('branches-covered')))/(int(r('lines-valid'))+int(r('branches-valid')))))")

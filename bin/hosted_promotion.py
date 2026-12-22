@@ -22,6 +22,7 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 BRANCH = re.compile(r"(\d+)% \((\d+)/(\d+)\)")
 CORE = "src/steuermaschine/"
 PLUGIN = "plugins/heinzel/src/steuermaschine_heinzel/"
+SCRIPT = re.compile(r"(?:bin|scripts)/\w+\.py", re.ASCII)  # measured for Sonar only: in the totals, in no group
 TRUSTED = (".github/workflows/ci.yml", "Makefile", "pyproject.toml", "uv.lock", "docs/debt.json")
 MAX_ARCHIVE = 10 * 1024 * 1024
 MAX_XML = 50 * 1024 * 1024
@@ -172,6 +173,13 @@ def verify_jobs(jobs: list, run_id: int, sha: str, branch: str) -> None:
             "hosted integration job contains a summary step")
 
 
+def groups_of(name: str) -> list[str]:
+    """The coverage groups a file of the packages counts in."""
+    if name.startswith(CORE):
+        return ["core"]
+    return ["plugin", "moved" if re.search(r"/native/[^/]*_lib/", name) else "new"]
+
+
 def coverage(xml: bytes, expected_files: set[str], baseline: dict) -> dict[str, float]:
     require(len(xml) <= MAX_XML and b"<!DOCTYPE" not in xml.upper() and b"<!ENTITY" not in xml.upper(), "unsafe coverage XML")
     try:
@@ -184,10 +192,10 @@ def coverage(xml: bytes, expected_files: set[str], baseline: dict) -> dict[str, 
     seen = set()
     for cls in root.findall(".//class"):
         name = cls.get("filename")
-        script = isinstance(name, str) and re.fullmatch(r"bin/[A-Za-z0-9_]+\.py", name) is not None  # measured for Sonar only: in the totals, in no group
+        script = isinstance(name, str) and SCRIPT.fullmatch(name) is not None
         require(isinstance(name, str) and (name in expected_files or script) and name not in seen, "unknown or duplicate coverage file")
         seen.add(name)
-        kinds = [] if script else ["core"] if name.startswith(CORE) else ["plugin", "moved" if re.search(r"/native/[^/]*_lib/", name) else "new"]
+        kinds = [] if script else groups_of(name)
         lines = set()
         for line in cls.findall("./lines/line"):
             number, hits = line.get("number", ""), line.get("hits", "")
@@ -211,7 +219,7 @@ def coverage(xml: bytes, expected_files: set[str], baseline: dict) -> dict[str, 
             for kind in kinds:
                 groups[kind][0] += covered
                 groups[kind][1] += valid
-    require({name for name in seen if not name.startswith("bin/")} == expected_files and all(total > 0 for _, total in groups.values()), "coverage file inventory or group missing")
+    require({name for name in seen if not SCRIPT.fullmatch(name)} == expected_files and all(total > 0 for _, total in groups.values()), "coverage file inventory or group missing")
     try:
         root_totals = [int(root.attrib[name]) for name in ("lines-valid", "lines-covered", "branches-valid", "branches-covered")]
     except (KeyError, ValueError) as exc:
