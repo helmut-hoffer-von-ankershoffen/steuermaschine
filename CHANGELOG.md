@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The queue loop no longer uses a whole processor core while it is idle. It compared every queue item with its journal after each
+  pass of a second, and read and parsed the journal of main (98 MB) nine times for it. A process now reads each part of a
+  journal once, an idle pass only looks at the times of the files, and an alarm that is merely seen again is no new copy of
+  all alarms. `sm status` and every other command that reads the journals start faster too.
 - The standards step of `sm check` runs in sessions of 55 files with four workers, and a check has 120 s in total (it had 90): Core's list
   `scripts/preflight_standards.txt` names every test that only reads the repository, which no selection finds.
 - `sm check` on a loaded machine: a test file that the full suite of this very tree ran is not run again; a test command that
