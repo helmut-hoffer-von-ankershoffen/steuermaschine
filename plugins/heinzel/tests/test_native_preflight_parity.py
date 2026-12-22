@@ -135,6 +135,17 @@ def test_a_head_without_python_files_runs_no_type_check(core, capsys):
 
 # ---- standards -------------------------------------------------------------------------------------------------------
 
+def test_a_long_list_of_standards_runs_in_several_sessions_of_four_workers(core):
+    """106 files in one session took 123 s of the 150 s a command may take, at load 45."""
+    names = [f"tests/unit/rules/r{n:03}_test.py" for n in range(120)]
+    tree(core, {**dict.fromkeys(names, ""), p.STANDARDS_FILE: "tests/unit/rules/*_test.py\n"})
+    fake = Fake(core)
+    go(core, fake)
+    ran = [cmd for cmd in fake.calls if set(names) & set(cmd)]
+    assert [sum(word in names for word in cmd) for cmd in ran] == [55, 55, 10]
+    assert sorted(word for cmd in ran for word in cmd if word in names) == names and all(cmd[cmd.index("-n") + 1] == "4" for cmd in ran)
+
+
 def test_standards_run_whatever_the_selection_and_fail_the_head(core, capsys):
     tree(core, {"tests/unit/standards_test.py": "", "web/src/test/terminal-standards.test.ts": ""})
     fake = Fake(core, **{"gate uv run": lambda cmd: (1, "FAILED standards_test\n") if "pytest" in cmd else (0, "")})

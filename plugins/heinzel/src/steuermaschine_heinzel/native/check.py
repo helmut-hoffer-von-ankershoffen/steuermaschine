@@ -419,7 +419,7 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "under 4; a shared pool of file locks), at background priority. A run waits in line, first come first served, for a slot and\n"
     "for a 1-minute load at or under max(30, 2 * cores), up to 540 s; it gives its slot back while a command queues in the run\n"
     "lock, and that queue counts against the 540 s, not against the budget (--no-wait: no waiting at all). Then, a\n"
-    "or once the 90 s wall budget of the whole run spent with nothing\n"
+    "or once the 120 s wall budget of the whole run spent with nothing\n"
     "failed: exit 75, never READY, never a receipt: run the same command again. A failure found before the budget ended still\n"
     "fails (exit 1). Only a selection of more than 40 test files (and a change nothing narrows) is left to CI: the receipt then\n"
     "stores deferred: true and ci_must_run, and `sm check`, `sm ship` and `sm review verdict --approve` print \"deferred to CI: ...\".\n"

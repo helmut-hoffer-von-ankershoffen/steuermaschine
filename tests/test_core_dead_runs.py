@@ -17,13 +17,10 @@ from steuermaschine.github.forge import GitHub
 from steuermaschine.protocols import Result
 
 REPO = "example-org/heinzel"
-SINCE = "2026-12-07T19:16:53Z"
 NOW = datetime.fromisoformat("2026-12-23T00:03:00Z").timestamp()
 # as `gh api repos/OWNER/NAME/actions/runs/47899874103` answered on 23 Dec 2026, without the people and the links
-EDGE = {"id": 47899874103, "name": "Edge release", "head_branch": "main", "head_sha": "1e8ec541fb354e7e87777a51645630ce893f33c5",
-        "path": ".github/workflows/edge.yml", "display_title": "Edge release", "event": "workflow_run", "status": "queued", "conclusion": None,
-        "workflow_id": 402927602, "created_at": SINCE, "updated_at": SINCE, "run_attempt": 1, "run_started_at": SINCE}
-LIVE = {**EDGE, "id": 5, "name": "CI", "created_at": "2026-12-22T23:50:00Z", "run_started_at": "2026-12-22T23:50:00Z", "updated_at": "2026-12-22T23:50:00Z"}
+RECORDED = json.loads((Path(__file__).parent / "recorded" / "queued-run-47899874103.json").read_text())
+LIVE = {**RECORDED, "id": 5, "name": "CI", "created_at": "2026-12-22T23:50:00Z", "run_started_at": "2026-12-22T23:50:00Z", "updated_at": "2026-12-22T23:50:00Z"}
 LISTED = {"id": "databaseId", "name": "workflowName", "head_branch": "headBranch", "created_at": "createdAt", "run_started_at": "startedAt", "updated_at": "updatedAt"}
 
 
@@ -52,20 +49,21 @@ def runner(github: GitHubProcess) -> tuple[DeadRuns, list[str]]:
 
 
 def test_the_recorded_run_is_in_no_listing_and_is_named_once():
-    github = GitHubProcess(EDGE, LIVE)
+    github = GitHubProcess(RECORDED, LIVE)
     dead, said = runner(github)
     gh = Gh(dead, REPO)
     assert [run.id for run in GitHub(dead, REPO).active().runs] == ["5"]
     rows, why, truncated = gh.pages("actions/runs", {"status": "queued"}, key="workflow_runs")
     assert ([row["id"] for row in rows], why, truncated) == ([5], "", False)
     assert gh.json(["api", f"repos/{REPO}/actions/runs?status=queued&per_page=100"])["total_count"] == 1  # readers that compare the count
-    assert said == ["sm: left out, queued for more than a day without a job, GitHub never starts it: 47899874103 (Edge release on main, since 2026-12-07)"]
+    named = f"47899874103 ({RECORDED['name']} on main, since 2026-12-07)"
+    assert said == [f"sm: left out, queued for more than a day without a job, GitHub never starts it: {named}"]
     assert len([call for call in github.calls if "/jobs" in call[-1]]) == 1
 
 
 @pytest.mark.parametrize("status", [["--status", "queued"], ["--status=queued"], ["-s", "queued"], []])
 def test_a_reader_that_asks_for_one_field_gets_that_field_without_the_dead_run(status):
-    github = GitHubProcess(EDGE, LIVE)
+    github = GitHubProcess(RECORDED, LIVE)
     dead, said = runner(github)
     done = dead.run(["gh", "run", "list", "-R", REPO, *status, "--json", "headBranch", "--limit", "50"])
     assert json.loads(done.out) == [{"headBranch": "main"}] and len(said) == 1
@@ -73,25 +71,25 @@ def test_a_reader_that_asks_for_one_field_gets_that_field_without_the_dead_run(s
 
 
 @pytest.mark.parametrize(("row", "jobs"), [
-    (EDGE, '{"total_count": 1, "jobs": [{}]}'),  # a job waits for a runner of ours: that is a queue, not a corpse
-    (EDGE, ""), (EDGE, "[]"),  # not proved
-    ({**EDGE, "run_attempt": 2, "run_started_at": "2026-12-22T22:00:00Z"}, '{"total_count": 0}'),  # started again two hours ago
-    ({**EDGE, "status": "in_progress"}, '{"total_count": 0}'), ({**EDGE, "created_at": "", "run_started_at": None, "updated_at": "soon"}, '{"total_count": 0}'),
+    (RECORDED, '{"total_count": 1, "jobs": [{}]}'),  # a job waits for a runner of ours: that is a queue, not a corpse
+    (RECORDED, ""), (RECORDED, "[]"),  # not proved
+    ({**RECORDED, "run_attempt": 2, "run_started_at": "2026-12-22T22:00:00Z"}, '{"total_count": 0}'),  # started again two hours ago
+    ({**RECORDED, "status": "in_progress"}, '{"total_count": 0}'), ({**RECORDED, "created_at": "", "run_started_at": None, "updated_at": "soon"}, '{"total_count": 0}'),
 ])
 def test_what_is_not_proved_dead_stays(row, jobs):
-    dead, said = runner(GitHubProcess(row, jobs={EDGE["id"]: jobs}))
+    dead, said = runner(GitHubProcess(row, jobs={RECORDED["id"]: jobs}))
     assert Gh(dead, REPO).json(["api", f"repos/{REPO}/actions/runs"])["workflow_runs"] == [row] and not said
 
 
 def test_a_day_is_the_limit():
-    start = datetime.fromisoformat(SINCE).timestamp()
+    start = datetime.fromisoformat(RECORDED["created_at"]).timestamp()
     for age, left in ((DEAD_AFTER, 1), (DEAD_AFTER + 1, 0)):
-        dead = DeadRuns(GitHubProcess(EDGE).run, lambda age=age: start + age, lambda _text: None)
+        dead = DeadRuns(GitHubProcess(RECORDED).run, lambda age=age: start + age, lambda _text: None)
         assert len(json.loads(dead.run(["gh", "run", "list", "--json", "databaseId"]).out)) == left
 
 
 def test_one_page_of_several_stays_as_it_is():
-    dead, said = runner(GitHubProcess(EDGE, LIVE, total=140))
+    dead, said = runner(GitHubProcess(RECORDED, LIVE, total=140))
     assert Gh(dead, REPO).json(["api", f"repos/{REPO}/actions/runs?status=queued"])["total_count"] == 140 and not said
 
 
@@ -117,7 +115,7 @@ def test_every_command_runs_behind_it(tmp_path: Path, monkeypatch, capsys):
     """The one runner of a command, and it is still the runner that starts processes (some callers ask)."""
     commands = core_providers(tmp_path).commands
     assert isinstance(commands, Subprocess)
-    github = GitHubProcess(EDGE)
+    github = GitHubProcess(RECORDED)
     monkeypatch.setattr(Subprocess, "run", lambda _self, argv, **kw: github.run(argv, **kw))
     fresh = core_providers(tmp_path).commands
     assert json.loads(fresh.run(["gh", "run", "list", "--status", "queued", "--json", "createdAt"]).out) == []

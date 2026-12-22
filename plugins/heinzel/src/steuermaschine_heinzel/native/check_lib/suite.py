@@ -128,7 +128,7 @@ def shown(failures: Sequence[Failure | dict[str, Any]], most: int = 20) -> str:
 
 # Asked in a worktree of Core with the commit its change starts at: does the pull request's CI run everything, or only what the
 # change can affect? The answer is the one Core's CI gives itself: `selection` of scripts/ci_focus.py, where every doubt is
-# the full run, and before it the two cases in which ci.yml runs no Python tests at all (contexts.py; documents and the site).
+# the full run, and before it the two cases in which its workflow runs no Python tests at all (contexts.py; documents and the site).
 ASK_CI = r'''
 import json, re, subprocess, sys
 from pathlib import Path

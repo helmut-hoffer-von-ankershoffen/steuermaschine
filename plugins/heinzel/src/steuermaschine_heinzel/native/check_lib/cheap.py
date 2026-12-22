@@ -11,7 +11,7 @@ Nothing here knows which test belongs to which path. Three sources at the commit
   the standards  Core's scripts/preflight_standards.txt, else the setting `preflight_standards`
 
 Checks, in the order they run (every one runs, so one pass names every finding). The cheap, deterministic ones come
-first, so a loaded machine whose 90 s budget ends early has still run the global consistency checks hosted CI fails on
+first, so a loaded machine whose budget (120 s) ends early has still run the global consistency checks hosted CI fails on
 (bead m1l9u: the lane cost table, the hygiene and standards tests); what the budget leaves is named "not run":
   tree        clean tree, head ahead of the base: the receipt is bound to the commit, so the commit must be what ran
   ruff        format, lint and spelling of the changed Python files
@@ -905,7 +905,7 @@ def guarded(name: str, run: Any) -> Any:
                 c.budget.ensure()
                 began = c.budget.clock()
                 done = run(c)
-                if (took := c.budget.clock() - began) >= 1 and done.detail:  # where the 90 s went: the cost of each step that took a second or more
+                if (took := c.budget.clock() - began) >= 1 and done.detail:  # where the time went: the cost of each step that took a second or more
                     done.detail += f" [{took:.0f} s]"
                 return done
         except OverBudget as stop:
