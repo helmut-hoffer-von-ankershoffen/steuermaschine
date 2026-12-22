@@ -377,6 +377,10 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
     else:  # a batch with guard-authorized members: its protected files must be theirs, byte for byte (batch_queue)
         covered = item.get("batch_authorized")
         reason = main_plan.gap(item["pr"], pinned, authorized_blobs=covered) if covered else main_plan.gap(item["pr"], pinned)
+        if not reason and item.get("batch_findings"):  # as `authorization_current` for a single PR: read again before the merge
+            found, _shown = q.guard_findings(item["repo"], item["pr"])
+            if found is None or q.findings_digest(found) != item["guard_digest"]:
+                reason = "the diff guard findings of the batch are not the ones that were read, or cannot be read"
     return reason, bool(reason) and ("required checks not green" in reason or "cannot" in reason)
 
 
@@ -553,7 +557,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                 disarm(item["repo"], item["pr"])
             q.update(item["key"], detail=f"not armed: local full PR obligation unavailable: {error}")
             return
-        operator_authorized = bool(item.get("guard_authorization") or item.get("batch_authorized"))
+        operator_authorized = bool(item.get("guard_authorization") or item.get("batch_authorized") or item.get("batch_findings"))
         if obligation or operator_authorized:
             if armed:
                 proof = "operator guard authorization" if operator_authorized else "full PR proof"
