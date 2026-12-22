@@ -215,10 +215,12 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
     report = folder / f"{name}.xml"
     report.unlink(missing_ok=True)
     clock = rt.providers.clock
-    load = start_load(rt.settings, rt.providers.commands)
+    load, began_at = start_load(rt.settings, rt.providers.commands), suite.began(rt.providers.store)
     hint = f'sm check {wt} --suite --rerun-flaky "REASON" (once per tree, the reason is recorded)'
+    if began_at is None:
+        rt.providers.store.save(suite.BEGAN, "at", {"at": clock.now()})
     rt.say(f"suite: the full unit and integration suite of {wt.name} (about 5 to 8 minutes; the run lock says what it waits for)")
-    began = clock.now()
+    started = clock.now()
     with isolated_gate(_preflight.gated(False, True, int(setting(rt, "suite_timeout_seconds")), rerun_flaky=reason, rerun_hint=hint,
                                         environ=environment(), max_wait=int(setting(rt, "suite_wait_seconds")))) as gate:
         rc, output = gate(suite.argv(command, wt, report), cwd=wt)
@@ -229,7 +231,7 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
         raise Refuse(f"NOT READY: the full suite proves nothing: {why}\n{_preflight.head.tail(output)}"
                      + (f"\nfailed before that:\n{suite.shown(found.failures)}" if found and found.failures else ""), f"sm ship {wt} --live")
     assert found is not None  # unfinished() names a missing report
-    return {"passed": found.passed, "seconds": round(clock.now() - began, 1), "load": round(load, 1), "at": clock.now(),
+    return {"passed": found.passed, "seconds": round(clock.now() - started, 1), "load": round(load, 1), "at": clock.now(),
             "failures": [f.__dict__ for f in found.failures], "retried": False}
 
 

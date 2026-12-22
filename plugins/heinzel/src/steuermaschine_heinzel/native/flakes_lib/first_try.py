@@ -21,6 +21,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from steuermaschine.models import Model
 
@@ -44,7 +45,7 @@ class FirstTryCase(Model):
 
 
 class FirstTryDay(Model):
-    day: str  # UTC, as GitHub dates the run
+    day: str  # Europe/Berlin, as every measurement counts days
     runs: int = 0
     green: int = 0
     causes: dict[str, int] = {}
@@ -89,6 +90,13 @@ def first_try(run: dict[str, Any]) -> bool | None:
     return {"success": True, "failure": False, "timed_out": False, "startup_failure": False}.get(str(run.get("conclusion") or "")) if run.get("status") == "completed" else None
 
 
+def berlin_day(created: str) -> str:
+    try:
+        return datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d")
+    except ValueError:
+        return created[:10]
+
+
 def since(now: float, days: int = DAYS) -> str:
     return (datetime.fromtimestamp(now, UTC) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
 
@@ -107,7 +115,8 @@ def collect(runs: list[dict[str, Any]], attempt_of: Callable[[int, int], dict[st
         passed = first_try(run)
         if passed is None:
             continue
-        day = days.setdefault(str(run.get("createdAt") or "")[:10], FirstTryDay(day=str(run.get("createdAt") or "")[:10]))
+        date = berlin_day(str(run.get("createdAt") or ""))
+        day = days.setdefault(date, FirstTryDay(day=date))
         day.runs += 1
         reason = (left or {}).get(str(run.get("headSha") or ""), "")
         day.suite_left_to_ci += bool(reason)

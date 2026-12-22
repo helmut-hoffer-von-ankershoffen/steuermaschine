@@ -26,12 +26,13 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
 from .. import state as statedir
-from . import driver, performance
+from . import driver, measure, performance
 from .check_lib import suite
 from .flakes_lib import first_try, ledger
 from .flakes_lib.reads import Reads
 from .go import world
 from .go_lib import legacy, probes
+from .measure_lib.model import ReleaseMeasurements
 from .release_lib import rc
 from .status_lib import activity, gate, goals, metrics, owner, prstats, prtable, table
 
@@ -117,6 +118,7 @@ class Status(Model):
     this_host: driver.ThisHost | None = None  # this Mac's role from config/hosts.toml
     rate_limit: runners.RateLimit | None = None  # the shared GitHub account's remaining budget
     rc: str = ""  # the release candidates in one line, from the last `sm status --metrics`
+    releases: str = ""  # builds last hour, last candidate and last release in one line, from the last `sm status --releases`
     first_try: str = ""  # PR runs green at the first try in one line, from the last `sm status --metrics`
     tracker: list[str] = []  # the tracker's sync per Mac (TRACKER, or ALARM past coord_tracker_sync_alarm_minutes)
     read_only: bool = True
@@ -133,7 +135,7 @@ class Status(Model):
         markdown = self.view == "markdown"
         head = ([self.this_host.line()] if self.this_host else []) + self.tracker
         head = [*head, ""] if head and not markdown else []
-        lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else []) + ([self.rc] if self.rc else []) + ([self.first_try] if self.first_try else [])
+        lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else []) + [x for x in (self.releases, self.rc, self.first_try) if x]
         out = [*head, "**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
         out += table.render([p.model_dump() for p in self.prs], markdown).split("\n")
         while out and not out[-1]:
@@ -517,6 +519,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     return Status(gate=gate_rows, slots=usage, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
                   no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host(),
                   rate_limit=runners.rate_limit(w.gh), rc=rc_line(Path(w.state_dir)) if view != "stale" else "",
+                  releases=measure.headline(Path(w.state_dir)) if view != "stale" else "",
                   first_try=first_try_line(Path(w.state_dir)) if view != "stale" else "",
                   tracker=tracker_sync() if view != "stale" else [])
 
@@ -558,6 +561,11 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md. Then (6) the newest release candidate:\n"
     "its stages to published (public pre-release, wheel attested, Mac app signed and notarized, PyPI, TestFlight) and\n"
     "its G1 clock, or `No release candidates published yet` with what is missing; bare `sm status` shows its headline.\n"
+    "--releases: builds, release candidates and releases measured, by one function that the hz plugin, REST and MCP read too: the\n"
+    "seven results (lead time to Dev and to Stable, builds per hour, release candidates that became a release, bugs that reached Stable\n"
+    "and hours until fixed there, open bugs, hz itself) and the levers (PR checks green at the first try, minutes testing the same\n"
+    "tree twice, waiting for a runner, flaky tests, faults found before a build), where the time of a build goes, the channels and\n"
+    "the dated changes of the process. A gap is shown as a gap. Finished days are read once. Contract: docs/status-releases.md.\n"
     "--activity: today (since local midnight) and this week (the last 7 days): pull requests merged and opened, open ones\n"
     "ready, needs work, pending and held, with URL and reason; issues opened and closed, open by priority and kind, the oldest open\n"
     "P0/P1; per repository (status_stats_repos, else status_pr_repos; issue repo labels via status_bead_repos); and 14 days\n"
@@ -587,15 +595,21 @@ def status(md: bool = typer.Option(False, "--md", help="Markdown tables, for the
            repo: str | None = typer.Option(None, "--repo", metavar="NAME", help="With --stats: only this repository (NAME or OWNER/NAME)."),
            show_activity: bool = typer.Option(False, "--activity", help="Pull requests and issues moved today and this week, open PRs by state, 14 days of merges and closed beads; fast and cached."),
            show_metrics: bool = typer.Option(False, "--metrics", help="Is development accelerating: goals G1-G3 and five lead-time and throughput metrics, each with value, 7-day figure and target."),
+           show_releases: bool = typer.Option(False, "--releases", help="Builds, release candidates and releases measured: seven results and their levers, each with target, trend and cases."),
            show_performance: bool = typer.Option(False, "--performance", help="hz on every host over the last 30 days: response times, memory and CPU of its services, per version."),
            runners_view: bool = typer.Option(False, "--runners", help="The self-hosted runners and their jobs: online, busy, running now, last 24 h, waits, 7-day speed against hosted."),
            jobs: bool = typer.Option(False, "--jobs", help="With --runners: the full job tables, VMs and ledgers (the default is one line per Mac)."),
            host: list[str] | None = typer.Option(None, "--host", metavar="NAME", help="With --runners: also the VM host NAME over SSH (VMs, disk, supervisor, ledger); repeat for each host, up to 4.")
-           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView | metrics.Metrics | performance.Performance:
+           ) -> Status | PrTable | owner.OwnerUpdate | prstats.PrStats | activity.Activity | runners.RunnersView | metrics.Metrics | performance.Performance | ReleaseMeasurements:
     if host and not runners_view:
         raise Refuse("--host goes with --runners", "sm status --runners --host NAME", code=2)
     if jobs and not runners_view:
         raise Refuse("--jobs goes with --runners", "sm status --runners --jobs", code=2)
+    if show_releases:
+        if prs or owner_update or write or md or check or stale or stats or repo or show_activity or show_metrics or show_performance or runners_view or live:
+            raise Refuse("--releases is a view of its own; nothing goes with it", "sm status --releases", code=2)
+        w = world()
+        return measure.collect(w, tracker_rows, float(w.settings.get("status_metrics_cache_seconds") or 0))
     if show_performance:
         if prs or owner_update or write or md or check or stale or stats or repo or show_activity or show_metrics or runners_view or live:
             raise Refuse("--performance is a view of its own; nothing goes with it", "sm status --performance", code=2)

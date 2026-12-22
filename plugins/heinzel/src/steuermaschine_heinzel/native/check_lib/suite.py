@@ -28,6 +28,7 @@ ENVIRONMENT = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "
 """All that the check of the environment, the suite and a second run get from the caller: where programs, the home and
 temporary files are, the language, who runs it, and the run lock's own two. Everything else could change which tests run
 or on what code (PYTEST_ADDOPTS, also through UV_ENV_FILE; UV_PROJECT_ENVIRONMENT; HZ_TEST_TIMEOUT_SCALE), so nothing else goes through."""
+BEGAN = "heinzel.suite.began"  # state store: when this machine ran its first full suite
 LEFT = "heinzel.suite.left"  # state store: a commit whose suite was left to the pull request's CI, with the reason; never a receipt
 MAX_RETRY = 5  # more failed tests than this are no flake: they are named, none is run again
 WIDTH = 300
@@ -45,6 +46,12 @@ class Failure:
 class Outcome:
     passed: int = 0
     failures: tuple[Failure, ...] = ()
+
+
+def began(store: Any) -> float | None:
+    """When this machine ran its first full suite, None before it: no flaky test can have been seen earlier."""
+    at = (store.load(BEGAN, "at") or {}).get("at")
+    return float(at) if isinstance(at, int | float) else None
 
 
 def key(tree: str, command: Sequence[str]) -> str:
