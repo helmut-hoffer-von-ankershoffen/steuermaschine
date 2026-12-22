@@ -1,7 +1,10 @@
 """Core's signed channel file: an ALERT long before its 7 days are over, also when no run ever started."""
 
 import base64
+import http.client
+import io
 import json
+import urllib.error
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -85,3 +88,87 @@ def test_a_failed_run_alerts_at_once():
     run = {"id": 9, "path": ".github/workflows/channel-file.yml", "status": "completed", "conclusion": "failure", "head_branch": "main"}
     raised, _, _ = release_watch.judge([run], {}, release_watch.WORKFLOWS)
     assert list(raised) == ["release-workflow:channel-file.yml"]
+
+
+# ------------------------------------------------------------------------------------------------ our own address
+BOTH = {**ON, "actions/variables/CHANNEL_ADDRESS": {"value": "on"}}
+
+
+def address(github, own, switches=BOTH):
+    return channel_file.check(Gh(switches, github), "o/r", NOW, lambda: own)
+
+
+def test_our_address_is_quiet_with_the_same_bytes_and_unasked_until_switched_on():
+    assert address(document(1), document(1)) == [None, None]
+    assert channel_file.check(Gh(ON, document(1)), "o/r", NOW, lambda: pytest.fail("not switched on")) == [None]
+
+
+@pytest.mark.parametrize(("own", "words"), [
+    (None, "serves no file"),
+    ("<html>", "serves something else than the file"),
+    (document(5), "serves another file than GitHub since 60 min"),
+    (document(49), "is 49 h old"),
+])
+def test_our_address_alerts_when_it_does_not_have_githubs_file(own, words):
+    file, found = address(document(1), own)
+    assert file is None
+    assert (found["cls"], found["key"]) == ("ALERT", "channel-address") and words in found["text"]
+
+
+def test_the_two_copies_may_differ_while_a_new_file_settles():
+    assert address(document(0.3), document(5)) == [None, None]
+    assert address(document(0.4), document(5))[1] is not None
+
+
+def test_a_missing_answer_is_asked_once_more_and_then_a_blind_check(monkeypatch):
+    """One missing network answer raised the ALERT `serves no file`."""
+    asked = []
+
+    def opener(*answers):
+        left = list(answers)
+
+        def open_(request, timeout):
+            asked.append(request.full_url)
+            answer = left.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer.encode())
+
+        monkeypatch.setattr(channel_file.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=open_))
+
+    opener(urllib.error.URLError("no route"), document(1))
+    assert channel_file.check(Gh(BOTH, document(1)), "o/r", NOW) == [None, None] and len(asked) == 2
+    for lost in (urllib.error.URLError("no name"), TimeoutError("timed out"), http.client.IncompleteRead(b"")):
+        opener(lost, lost)
+        file, found = channel_file.check(Gh(BOTH, document(49)), "o/r", NOW)
+        assert file["key"] == "channel-file"  # the other check keeps its finding
+        assert (found["cls"], found["key"]) == ("WARN", "blind:channel-address") and "no answer twice" in found["text"]
+    asked.clear()
+    opener(urllib.error.HTTPError(channel_file.ADDRESS, 404, "gone", None, None))
+    assert channel_file.check(Gh(BOTH, document(1)), "o/r", NOW)[1]["key"] == "channel-address" and len(asked) == 1  # an answer is an answer
+
+
+def test_a_redirect_or_an_error_is_no_file():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            code = {"/file": 200, "/moved": 301}.get(self.path, 404)
+            self.send_response(code)
+            if code == 301:
+                self.send_header("Location", "/file")
+            self.end_headers()
+            self.wfile.write(b"the file" if code == 200 else b"")
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        assert [channel_file.online(base + path) for path in ("/file", "/moved", "/gone")] == ["the file", None, None]
+    finally:
+        server.shutdown()
+        server.server_close()
