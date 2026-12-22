@@ -89,6 +89,48 @@ def test_full_pr_refuses_unbound_identity_before_reader(monkeypatch, tmp_path, f
                        {"worktree": "relative" if failure == "missing-worktree" else str(tmp_path)})
 
 
+RECORDED = {"id": 51153453463, "head_sha": HEAD, "event": "pull_request", "status": "completed", "conclusion": "success", "run_attempt": 2,
+            "run_started_at": "2026-12-22T20:06:11Z", "created_at": "2026-12-22T19:48:26Z"}
+"""Core's run of 22 December 2026 as its list shows it: attempt 1 failed in one flaky test, attempt 2 was green (issue i71zf)."""
+
+
+@pytest.mark.parametrize(("rows", "chosen"), [
+    ([RECORDED], (51153453463, 2)),
+    ([RECORDED, {**RECORDED, "id": 51161141045, "conclusion": "cancelled", "run_attempt": 1}], (51153453463, 2)),
+    ([RECORDED, {**RECORDED, "id": 51164077446, "run_attempt": 1}], (51164077446, 1)),
+    ([{**RECORDED, "status": "in_progress", "conclusion": None}], None), ([{**RECORDED, "conclusion": "failure"}], None),
+    ([{**RECORDED, "run_attempt": True}], None), ([{**RECORDED, "run_attempt": 0}], None), ([{**RECORDED, "run_attempt": None}], None)])
+def test_a_green_rerun_is_handed_to_protected_mains_judge_with_its_attempt(monkeypatch, tmp_path, rows, chosen):
+    import policy_kit
+
+    monkeypatch.setattr(full_pr.core_facts, "at", lambda sha: policy_kit.policy(commit=sha))
+
+    def api(*args, **_kwargs):
+        path = args[1]
+        return ({"object": {"sha": BASE}} if "git/ref/" in path else
+                {"head": {"sha": HEAD}, "base": {"sha": BASE}, "merge_commit_sha": MERGE} if "/pulls/" in path else
+                {"commit": {"tree": {"sha": TREE}}} if "/commits/" in path else {"total_count": len(rows), "workflow_runs": rows})
+
+    asked = []
+
+    def judge(request):
+        asked.append((request["run"], request["attempt"]))
+        return {"type": "full-pr/v1", "head": HEAD, "base": BASE, "tree": TREE, "run": request["run"], "attempt": request["attempt"]}
+
+    monkeypatch.setattr(full_pr.hzlib, "ghj", api)
+    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", judge)
+    if chosen is None:
+        with pytest.raises(ValueError, match="no successful full PR CI run"):
+            full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
+        assert asked == []
+        return
+    proof = full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
+    assert asked == [chosen] and (proof["run"], proof["attempt"]) == chosen
+    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", lambda _: {**proof, "attempt": chosen[1] + 1})
+    with pytest.raises(ValueError, match="differs"):  # another attempt than the one that was asked about
+        full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
+
+
 def test_full_proof_binds_run_head_current_base_and_tree(monkeypatch, tmp_path):
     import policy_kit
 
@@ -124,7 +166,7 @@ def test_full_proof_binds_run_head_current_base_and_tree(monkeypatch, tmp_path):
     assert proof["run"] == 123
     assert policy_reads == [BASE]
     assert calls == [{"mode": "full-pr", "core_repo": str(tmp_path), "reader_head": BASE,
-                      "head": HEAD, "tree": TREE, "pr": 42, "run": 123}]
+                      "head": HEAD, "tree": TREE, "pr": 42, "run": 123, "attempt": 1}]
     monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", lambda _: {**proof, "base": "e" * 40})
     with pytest.raises(ValueError, match="differs"):
         full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})

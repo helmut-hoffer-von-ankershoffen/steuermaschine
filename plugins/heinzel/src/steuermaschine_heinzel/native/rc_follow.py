@@ -21,17 +21,20 @@ Review unit: this file and `release_lib/rc_branch.py`.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+from collections.abc import Iterator
 from typing import Any
 
 import typer
 
 from steuermaschine import WAITING
+from steuermaschine.engine import Wait
 from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import native, runtime
+from steuermaschine.native import live_changed, native, runtime, writers_paused
 from steuermaschine.protocols import Busy
 
 from .. import state as statedir
@@ -153,6 +156,21 @@ class Follower:
         done = self.gh.run(list(args), retry=False)
         return done.rc, done.out or done.err
 
+    @contextlib.contextmanager
+    def pause(self) -> Iterator[None]:
+        """Wait without the writers' lock, so that the live sm can be switched, and end when it was (exit 75): the request
+        stays open and the queue tick starts the follower of the new version. Not once the TestFlight step has begun: its
+        thread writes receipts under this very lock, so the switch waits for the publication (about 20 minutes)."""
+        if self.testflight.started:
+            yield
+            return
+        try:
+            with writers_paused():
+                yield
+        finally:  # first of all, also after a refusal: this version writes nothing any more
+            if live_changed():
+                raise Wait(f"another sm is live now: this version stops following {self.tag}; its request stays open", "the queue tick, which starts the follower again")
+
     def refused(self, why: str) -> None:
         """Said and pushed at once: until a person looks, nothing of this tag is signed or built here."""
         from .queue_lib import wire
@@ -192,7 +210,7 @@ class Follower:
         if self.proven or self.clock.now() < self.prove_at:
             return
         try:
-            self.proven = rc_branch.proof(self.tag, self.repo, self.get, self.commands, self.core, self.say)
+            self.proven = rc_branch.proof(self.tag, self.repo, self.get, self.commands, self.core, self.say, self.pause)
         except rc_branch.NotYet:
             return
         except rc_branch.Refused as refusal:
@@ -230,7 +248,8 @@ class Follower:
                 if self.clock.now() >= until:
                     has = "tagged" if self.request.get("state") == rc.TAGGED else "no tag yet"
                     return rc.FAILED, f"not published within {LIMIT_SECONDS // 3600} h of the request ({has})"
-                self.clock.sleep(POLL_SECONDS)
+                with self.pause():
+                    self.clock.sleep(POLL_SECONDS)
         finally:
             for line in self.testflight.lines():
                 self.say(line)
@@ -331,6 +350,8 @@ def rc_follow(version: str = typer.Argument("", metavar="[VERSION]", help="The c
             with store.lock(lock_name(out.version)):
                 try:
                     out.state, why = Follower(client(), core_repo(), row, say).run()
+                except Wait:  # another version is live: the request stays as it is
+                    raise
                 except Exception as error:  # a crash is a failed candidate: said, never repeated in silence
                     out.state, why = rc.FAILED, f"its follower crashed ({type(error).__name__}: {error})"
                 out.version, out.exit = str(row["version"]), int(out.state == rc.FAILED)

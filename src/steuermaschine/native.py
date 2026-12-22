@@ -348,7 +348,10 @@ def _group_command(run: Callable[..., Any]) -> Callable[..., Any]:
 
 
 WRITERS_LOCK = "writers.lock"  # in the project's state directory
-_WRITERS_HELD: contextvars.ContextVar[Any] = contextvars.ContextVar("steuermaschine_writers_lock", default=None)
+_WRITERS_HELD: contextvars.ContextVar[tuple[Any, ...]] = contextvars.ContextVar("steuermaschine_writers_lock", default=())
+"""The open lock files this run holds, outermost first; None in the place of one that `writers_done` gave back."""
+_WRITERS_RUN: contextvars.ContextVar[tuple[Any, str] | None] = contextvars.ContextVar("steuermaschine_writers_run", default=None)
+"""The providers of this write run, and the release that was live when it began."""
 
 
 @contextlib.contextmanager
@@ -366,7 +369,7 @@ def writers_lock(rt: Any, cmd: Any, exclusive: bool = False) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        token = _WRITERS_HELD.set(handle)
+        token = _WRITERS_HELD.set((*_WRITERS_HELD.get(), handle))
         try:
             yield
         finally:
@@ -380,21 +383,92 @@ def writers_done() -> bool:
     caller's promise, not checked: nothing after this call writes a state file."""
     import fcntl
 
-    handle = _WRITERS_HELD.get()
-    if handle is None:
+    held = _WRITERS_HELD.get()
+    if not held or held[-1] is None:
         return False
-    fcntl.flock(handle, fcntl.LOCK_UN)
-    _WRITERS_HELD.set(None)
+    fcntl.flock(held[-1], fcntl.LOCK_UN)
+    _WRITERS_HELD.set((*held[:-1], None))
     return True
+
+
+@contextlib.contextmanager
+def writers_paused() -> Iterator[None]:
+    """Give the writers' lock back for a long part of a write command that writes no state (tests that run for minutes, a
+    wait for another process), and take it again after it. The live sm may be switched in between: the lock is taken only
+    when no switch is announced, and `live_changed` says afterwards whether there was one. The caller's promise, not
+    checked: nothing inside writes a state file, and no other thread of this command does (they share the lock)."""
+    import fcntl
+
+    held = [handle for handle in _WRITERS_HELD.get() if handle is not None]
+    for handle in held:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    token = _WRITERS_HELD.set(())  # a pause inside this one has nothing to give back, and nothing to take
+    try:
+        yield
+    finally:
+        _WRITERS_HELD.reset(token)
+        _take_back(held)
+
+
+def _take_back(handles: list[Any]) -> None:
+    """Take the writers' lock again after a pause. A switch moves the state in two passes and the lock is free between
+    them: what is written there is lost. So, as a new writer does, look for its announcement before and after taking the
+    lock, and wait without it while there is one (however long: a command that has begun cannot be refused any more)."""
+    import fcntl
+
+    run, told = _WRITERS_RUN.get(), False
+    while handles:
+        while run and (pid := switch_pending(run[0].commands, run[0].clock.now())) is not None:
+            if not told:
+                typer.echo(f"sm: waits until the switch of the live sm is over (pid {pid})", err=True)
+                told = True
+            run[0].clock.sleep(1.0)
+        for handle in handles:
+            fcntl.flock(handle, fcntl.LOCK_SH)
+        if not run or switch_pending(run[0].commands, run[0].clock.now()) is None:
+            return
+        for handle in handles:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def live_changed() -> bool:
+    """Whether another release became live since this write run began. Not whether it differs from the one this process
+    runs: that is always so on the canary, and in a process that an sm of the release before started."""
+    run = _WRITERS_RUN.get()
+    return run is not None and _release() != run[1]
 
 
 @contextlib.contextmanager
 def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
     """One write run: the writers' lock (shared) for its whole length, and the pid of a pending switch (None: none, or
     `cmd` does not write). The native wrapper and every pipeline run go through here, so a promote or rollback and
-    `sm self migrate-state` see a pipeline (`sm release cut`, `sm head admit`) the same as a typed write command."""
-    with writers_lock(rt, cmd):
-        yield switch_pending(rt.providers.commands, rt.providers.clock.now()) if getattr(cmd, "writes", False) else None
+    `sm self migrate-state` see a pipeline (`sm release cut`, `sm head admit`) the same as a typed write command.
+
+    A switch announces itself only for the seconds it needs, so a run that meets one waits it out, without the lock: at
+    most SWITCH_SECONDS, then it is refused, as it is when another release became live meanwhile (pid 0: it was over
+    before this run saw it)."""
+    if not getattr(cmd, "writes", False) or _WRITERS_HELD.get():  # inside a write run the switch waits for that run
+        with writers_lock(rt, cmd):
+            yield None
+        return
+    commands, clock, met = rt.providers.commands, rt.providers.clock, 0
+    until = clock.now() + SWITCH_SECONDS
+    token = _WRITERS_RUN.set((rt.providers, _release()))
+    try:
+        while True:
+            while (pid := switch_pending(commands, clock.now())) is not None and clock.now() < until:
+                met = pid
+                clock.sleep(1.0)
+            with writers_lock(rt, cmd):
+                pid = switch_pending(commands, clock.now())  # announced between the look and the lock: wait again
+                if pid is None or clock.now() >= until:
+                    yield met if pid is None and live_changed() else pid
+                    return
+    finally:
+        _WRITERS_RUN.reset(token)
+
+
+SWITCH_SECONDS = 45.0  # above the time a switch may hold new writers back (bin/promote_lib.sh, SM_SWITCH_HOLD)
 
 
 SWITCH_PENDING = (".cache", "sm-promote-switch-pending")  # under the home directory; bin/promote writes its pid there

@@ -2,8 +2,10 @@
 the pre-push hook that accepts the receipt. A scripted machine writes the JUnit reports; no real suite runs."""
 
 import json
+import os
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
@@ -373,6 +375,80 @@ def test_a_release_is_seen_by_an_exclusive_run_and_not_by_the_lock_of_its_cut(wo
         with (tmp_path / "locks" / "gate.exclusive.lock").open("w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             assert "an exclusive run (a release" in suite.release_at_work(w.rt)
+
+
+def writers_free(home):
+    """Whether no write command holds the writers' lock now: what `sm self migrate-state` and bin/promote ask."""
+    import fcntl
+
+    with (Path(home) / "writers.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def test_a_suite_of_eleven_minutes_lets_the_live_sm_be_switched_and_a_queue_add_through(world, monkeypatch, tmp_path):
+    """22 Dec 2026: a suite held the writers' lock for its whole run; the switch gave up after 600 s, and every other write
+    command was refused all that time."""
+    import fcntl
+
+    from steuermaschine_heinzel.native import queue
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    w = world(A)
+    clock, store, home, pending = w.rt.providers.clock, w.rt.providers.store, Path(w.rt.project.home), tmp_path / ".cache" / "sm-promote-switch-pending"
+    for folder in (home, pending.parent):
+        folder.mkdir(parents=True, exist_ok=True)
+    began, seen, writes = clock.now(), [], []
+    monkeypatch.setattr(queue, "_changed", lambda action, argv, prs, after: seen.append((action, prs, writers_free(home))) or queue.QueueChanged.model_construct(action=action))
+    switch = (home / "writers.lock").open("a")
+
+    def switched(seconds):  # what the waiting `sm queue add` sees: the switch is over after three seconds
+        clock.t += seconds
+        if pending.exists() and clock.now() >= until[0]:
+            fcntl.flock(switch, fcntl.LOCK_UN)
+            pending.unlink()
+
+    until = [0.0]
+
+    def tests_run(argv):
+        clock.t += 5 * 60
+        seen.append(("quiet", writers_free(home)))  # the switch that only waits sees its moment, and nobody is refused
+        assert invoke(w.rt, ["queue", "add", "801"]).exit_code == 0
+        fcntl.flock(switch, fcntl.LOCK_EX | fcntl.LOCK_NB)  # now it switches
+        pending.write_text(f"{os.getpid()} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(clock.now()))}\n")
+        until[0] = clock.now() + 3
+        with monkeypatch.context() as during:
+            during.setattr(clock, "sleep", switched)
+            assert invoke(w.rt, ["queue", "add", "802"]).exit_code == 0 and clock.now() == until[0]
+        clock.t += 6 * 60 - 3
+        return report(argv, w.failed)
+
+    w.machine.on(SUITE, tests_run)
+    for name in ("save", "put_receipt"):
+        real = getattr(store, name)
+        monkeypatch.setattr(store, name, lambda *a, _real=real: (writes.append((a[0], writers_free(home))), _real(*a))[1])
+    done = w.go()
+    switch.close()
+    assert done.exit_code == 0 and clock.now() - began >= 660, done
+    assert seen == [("quiet", True), ("add", ["801"], False), ("add", ["802"], False)]  # each add held the lock itself while it wrote
+    assert {kind for kind, _ in writes} >= {evidence.RECEIPT, evidence.HEADS, evidence.FAILED} and not [kind for kind, free in writes if free]
+    assert w.receipt()["tree"] == TREE and w.ledger()[0]["test"] == A
+    w.failed = ()
+    assert "(receipt reused)" in w.go().stdout  # another process, the version that is live now: it reads the receipt
+
+
+def test_a_ship_whose_suite_ran_across_a_switch_keeps_the_receipt_and_goes_on_with_the_new_version(monkeypatch):
+    from steuermaschine_heinzel.pipelines import head_admit
+
+    ctx = SimpleNamespace(inputs={}, subject=SimpleNamespace(facts={"worktree": "/w"}))
+    monkeypatch.setattr(head_admit, "ok", lambda *a, **k: SimpleNamespace(render=lambda: ["3 tests passed on tree 777777777777"]))
+    assert head_admit.suite(ctx) == "3 tests passed on tree 777777777777"
+    monkeypatch.setattr(head_admit, "live_changed", lambda: True)
+    with pytest.raises(suite.Wait, match=r"another sm is live since the tests started \(3 tests passed on tree 777777777777\); the receipt is kept"):
+        head_admit.suite(ctx)
 
 
 def test_a_suite_left_to_ci_is_recorded_for_the_commit_and_is_no_receipt(world):

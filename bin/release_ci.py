@@ -358,9 +358,11 @@ SWITCH = r"""
 set -u
 export PYTHONDONTWRITEBYTECODE=1
 . "$LIB"
-mark_switch_pending || echo "follow: (the switch-pending file could not be written)" >&2
 trap clear_switch_pending EXIT
-wait_idle 1800 15 >/dev/null || { echo "follow: an admission or release step still runs after 30 min" >&2; exit 75; }
+# While it only waits it announces nothing, so everybody works on; the follower asks again every five minutes.
+wait_idle "$SM_SWITCH_WAIT" 5 >/dev/null || { echo "follow: an admission or release step still runs after ${SM_SWITCH_WAIT}s" >&2; exit 75; }
+wait_quiet "$VERIFIER_PYTHON" "$WRITERS_LOCK" "$SM_SWITCH_WAIT" || echo "follow: write commands followed each other for ${SM_SWITCH_WAIT}s; new ones wait now for up to ${SM_SWITCH_HOLD}s" >&2
+mark_switch_pending || echo "follow: (the switch-pending file could not be written)" >&2
 "$VERIFIER_PYTHON" -I "$STABLE/bin/verify_canary.py" "$REL" "$SEAL" || { echo "follow: canary environment changed before the switch" >&2; exit 1; }
 live=""; [ -x "$STABLE/current/venv/bin/steuermaschine" ] && live="$(cd "$STABLE/current" && pwd -P)"
 moved="$(mktemp)" || exit 1
@@ -935,9 +937,11 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
     why, blind = release_step(stable)
     if why:
         return hold(stable, tag, why, blind, at)
+    writers = release_state(stable)  # a path: `release_step` would have held the swap otherwise
     run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=clone)
     done = subprocess.run(["bash", "-c", SWITCH], check=False,
-                          env=lib_env(clone, stable, home, REL=str(rel), ID=rel.name, VERIFIER_PYTHON=sys.executable, SEAL=meta["environment"]))
+                          env=lib_env(clone, stable, home, REL=str(rel), ID=rel.name, VERIFIER_PYTHON=sys.executable, SEAL=meta["environment"],
+                                      WRITERS_LOCK=str(Path(writers) / "writers.lock")))
     if done.returncode == 75:
         raise Wait(hold(stable, tag, "a write step still runs (the switch waited for it); the next run swaps", False, at))
     if done.returncode != 0:

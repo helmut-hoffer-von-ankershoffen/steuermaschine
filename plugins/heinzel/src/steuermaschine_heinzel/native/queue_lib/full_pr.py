@@ -41,7 +41,12 @@ def required(head):
 
 
 def verify(pr, head, receipt):
-    """Authenticate one original full PR run against current protected main and the tested merge tree."""
+    """Authenticate the head's newest green full PR run against current protected main and the tested merge tree.
+
+    A rerun counts and the latest attempt decides (owner, 2 December 2026). Which attempt may count and what of the
+    earlier ones it may keep is judged by protected main's own reader (scripts/focused_gate.py), never here: a main
+    that knows no reruns yet refuses one.
+    """
     if not SHA.fullmatch(head) or not str(pr).isdigit():
         raise ValueError("invalid PR or head")
     repo = hzlib.CORE
@@ -67,17 +72,19 @@ def verify(pr, head, receipt):
         raise ValueError("the complete PR CI run inventory is unavailable")
     candidates = [row for row in rows if isinstance(row, dict) and row.get("head_sha") == head
                   and row.get("event") == "pull_request" and row.get("status") == "completed"
-                  and row.get("conclusion") == "success" and row.get("run_attempt") == 1
+                  and row.get("conclusion") == "success"
+                  and type(row.get("run_attempt")) is int and row["run_attempt"] >= 1
                   and type(row.get("id")) is int and row["id"] > 0]
     if not candidates:
-        raise ValueError("no successful original full PR CI run is available")
+        raise ValueError("no successful full PR CI run is available")
     worktree = receipt.get("worktree")
     if not isinstance(worktree, str) or not Path(worktree).is_absolute():
         raise ValueError("the local receipt has no absolute Core object source")
-    run_id = max(row["id"] for row in candidates)
-    expected = {"type": "full-pr/v1", "head": head, "base": base, "tree": tree, "run": run_id, "attempt": 1}
+    newest = max(candidates, key=lambda row: row["id"])
+    run_id, attempt = newest["id"], newest["run_attempt"]
+    expected = {"type": "full-pr/v1", "head": head, "base": base, "tree": tree, "run": run_id, "attempt": attempt}
     proof = main_checkpoint.isolated_reader({"mode": "full-pr", "core_repo": worktree, "reader_head": base,
-                                             "head": head, "tree": tree, "pr": int(pr), "run": run_id})
+                                             "head": head, "tree": tree, "pr": int(pr), "run": run_id, "attempt": attempt})
     if proof != expected:
         raise ValueError("protected full PR proof differs from the requested identity")
     return proof

@@ -18,7 +18,7 @@ from steuermaschine.engine import Engine, Options, Refuse, Report, Wait
 from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import native, runtime, switch_pending
+from steuermaschine.native import live_changed, native, runtime, switch_pending, writers_paused
 
 from ..pipelines.common import run
 from ..pipelines.head_admit import identify, pipeline, protected_changes, repository_review_required
@@ -114,7 +114,10 @@ def wait_for_merge(number: int, minutes: int) -> None:
             raise Wait(f"a promote (pid {pid}) is switching the live sm: the wait ends here; run the same command again", "the promote")
         if clock.now() + POLL_SECONDS > ceiling:
             raise Wait(f"PR #{number} is {state}, not merged after {minutes} minutes" + (f" ({detail})" if state == "unknown" else ""), "the merge queue")
-        clock.sleep(POLL_SECONDS)
+        with writers_paused():
+            clock.sleep(POLL_SECONDS)
+        if live_changed():
+            raise Wait("another sm is live now: the wait ends here; run the same command again", "the new version")
 
 
 def _pr(store: Any, pl: Any, key: str) -> int | None:

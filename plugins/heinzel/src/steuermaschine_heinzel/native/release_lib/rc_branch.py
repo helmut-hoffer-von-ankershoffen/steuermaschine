@@ -31,8 +31,11 @@ import json
 import re
 import tempfile
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
+
+from steuermaschine.engine import Wait
 
 from . import rc, stage
 
@@ -70,6 +73,8 @@ Read = Callable[[str], Any]
 """One REST path of the Core repository as JSON; None when it cannot be read."""
 Say = Callable[[str], None]
 """Writes one line to the log at once: a wait is said while it lasts."""
+Pause = Callable[[], AbstractContextManager[None]]
+"""What a long wait that writes nothing runs in."""
 
 
 class Refused(Exception):
@@ -152,8 +157,8 @@ def last_line(done: Any) -> str:
 class Checkouts:
     """Core's main and the tagged commit side by side, from the local Core repository, for main's scripts to judge."""
 
-    def __init__(self, commands: Any, core: Path, tag: str, folder: Path, say: Say = unsaid) -> None:
-        self.commands, self.core, self.tag, self.say = commands, core, tag, say
+    def __init__(self, commands: Any, core: Path, tag: str, folder: Path, say: Say = unsaid, pause: Pause = nullcontext) -> None:
+        self.commands, self.core, self.tag, self.say, self.pause = commands, core, tag, say, pause
         self.main, self.stamp, self.folder = folder / "main", folder / "stamp", folder
 
     def run(self, argv: list[str], what: str, cwd: Path | None = None, timeout: int = SCRIPT_SECONDS) -> str:
@@ -193,7 +198,8 @@ class Checkouts:
         waited = base_wait(policy)
         require(waited, f"{what}: not decided yet, and Core names no BASE_WAIT: {last_line(asked)}")
         self.say(f"wait main's base rule on {base[:9]}, at most {waited // 60} min: {last_line(asked)}")
-        self.core_script(what, "-c", BASE_RULE, str(policy), base, timeout=waited + SCRIPT_SECONDS)
+        with self.pause():  # Core's script only reads, for up to 20 minutes
+            self.core_script(what, "-c", BASE_RULE, str(policy), base, timeout=waited + SCRIPT_SECONDS)
 
 
 def check_stamp(tree: Checkouts, head: str, channels: str) -> None:
@@ -243,10 +249,11 @@ def check_cut(tree: Checkouts, repo: str, get: Read) -> None:
     raise Refused("no green cut run of main made this tag: the deploy key may have been used elsewhere")
 
 
-def proof(tag: str, repo: str, get: Read, commands: Any, core: Path | None, say: Say = unsaid) -> str:
+def proof(tag: str, repo: str, get: Read, commands: Any, core: Path | None, say: Say = unsaid, pause: Pause = nullcontext) -> str:
     """Conditions 3 to 8: the origin of TAG, without its waiting run; the tagged commit. Nothing of the tag is run or
     built here, except its signing policy once main's rules proved its bytes. Seconds, most of them GitHub reads; while
-    main's base rule waits for a retry up to `base_wait` more, which SAY hears.
+    main's base rule waits for a retry up to `base_wait` more, which SAY hears; that wait runs inside PAUSE, for a caller
+    that may give the writers' lock back then (no thread of it writes).
 
     Raises:
         Refused: A condition does not hold or cannot be read (NotYet: ask again soon).
@@ -255,13 +262,13 @@ def proof(tag: str, repo: str, get: Read, commands: Any, core: Path | None, say:
     require(core is not None, "main's scripts need the Core repository: set queue_core_repo in [heinzel]")
     try:
         channels = check_settings(get)
-        with tempfile.TemporaryDirectory(prefix="sm-rc-signing-") as folder, Checkouts(commands, Path(str(core)), tag, Path(folder).resolve(), say) as tree:
+        with tempfile.TemporaryDirectory(prefix="sm-rc-signing-") as folder, Checkouts(commands, Path(str(core)), tag, Path(folder).resolve(), say, pause) as tree:
             head = check_tag(tree)
             check_cut(tree, repo, get)
             check_stamp(tree, head, channels)
             require(check_settings(get) == channels, "RELEASE_CHANNELS changed while the tag was proven")  # the base rule may have waited long
             return head
-    except Refused:
+    except (Refused, Wait):  # Wait: PAUSE ended with another sm live
         raise
     except Exception as error:  # anything unreadable, of any shape, refuses
         raise Refused(f"unreadable evidence ({type(error).__name__}: {error})") from error

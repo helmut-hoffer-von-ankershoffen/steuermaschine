@@ -1103,6 +1103,24 @@ def test_a_write_command_under_the_switch_is_a_wait_not_a_failure(follower, monk
     assert "is live for all" in rc.follow(stable, clone, home, fake_run([], MIGRATING_SM), api_get, fake_pypi(), fetcher(), now=T0 + 600)
 
 
+def test_the_swap_looks_for_a_quiet_moment_of_the_writers_before_it_announces_itself(follower, monkeypatch, quiet_release_host, capfd):
+    """22 Dec 2026: the switch announced itself first and then waited 600 s for a suite, and every write command was refused meanwhile."""
+    stable, clone, home, _cand = follower
+    api_get = to_canary(follower, [])
+    monkeypatch.setenv("SM_SWITCH_WAIT", "0")
+    writers = quiet_release_host / "writers.lock"
+    writers.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_SH)\n"
+                               "print('held', flush=True)\nsys.stdin.read()", str(writers)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        assert "is live for all" in rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
+    finally:
+        holder.communicate("")
+    assert "write commands followed each other for 0s; new ones wait now for up to 20s" in capfd.readouterr().err  # then it asks them to wait
+    assert not (home / ".cache" / "sm-promote-switch-pending").exists()
+
+
 def test_an_older_release_is_never_installed_while_nothing_holds_the_swap(follower, monkeypatch, tmp_path):
     stable, clone, home, cand = follower
     monkeypatch.setenv("SM_RELEASE_STATE", str(tmp_path / "state"))
