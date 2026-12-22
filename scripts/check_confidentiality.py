@@ -41,6 +41,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -58,6 +59,8 @@ from steuermaschine_heinzel.confidentiality import (
 
 # Reviewed public baseline for the unchanged author-email exception. The address itself is never stored here.
 APPROVED_EMAIL_BASELINE = "686250077c0568d4787da1b48a6db23084c2b324"
+API_WAITS = (2, 10)
+"""Seconds before the second and the third try of one GitHub read: one lost answer of hundreds made main red."""
 
 
 def _git(*args: str) -> str:
@@ -65,12 +68,19 @@ def _git(*args: str) -> str:
 
 
 def _github_api(path: str):
-    """Read only the official API; never print response bodies or authentication errors."""
-    result = subprocess.run(
-        ["gh", "api", "--hostname", "github.com", path],
-        check=True, capture_output=True, text=True, timeout=30,
-    )
-    return json.loads(result.stdout)
+    """Read only the official API; never print response bodies or authentication errors. A failed read is tried three times."""
+    for wait in (*API_WAITS, None):
+        try:
+            result = subprocess.run(
+                ["gh", "api", "--hostname", "github.com", path],
+                check=True, capture_output=True, text=True, timeout=30,
+            )
+            return json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if wait is None:
+                raise
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 class OwnerSquashProof:
@@ -80,11 +90,21 @@ class OwnerSquashProof:
     and the candidate: exact squash or two-parent merge topology, verified signature, owner account, web-flow committer,
     and merged PR on this project's default branch. Other owner-account emails remain scanned.
     Missing or inconsistent evidence means scan the email normally.
+
+    A commit is proven once: `$OWNER_SQUASH_PROOFS` names a file of the commits GitHub attested in earlier runs on main (a
+    commit's id fixes its author, parents and message for good). Only runs on main write that cache, the baseline is asked
+    every time, and an entry never exempts another email than the baseline's.
     """
 
     def __init__(self):
         self.repo = None
         self.approved_email = None
+        name = os.environ.get("OWNER_SQUASH_PROOFS", "")
+        self.kept = Path(name) if name else None
+        self.proven: set[str] = set()
+        if self.kept is not None:
+            with contextlib.suppress(OSError):
+                self.proven = {line for line in self.kept.read_text(encoding="ascii").split() if re.fullmatch(r"[0-9a-f]{40}", line)}
 
     def eligible(self, sha: str, author_email: str) -> bool:
         """Fail closed on failed lookups or malformed proof without leaking API data."""
@@ -96,7 +116,15 @@ class OwnerSquashProof:
                 self.approved_email = baseline_email
             if author_email != self.approved_email:
                 return False
-            return self._eligible(sha, author_email)
+            if sha in self.proven:
+                return True
+            if not self._eligible(sha, author_email):
+                return False
+            self.proven.add(sha)
+            if self.kept is not None:
+                with self.kept.open("a", encoding="ascii") as file:
+                    file.write(f"{sha}\n")
+            return True
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             return False
 

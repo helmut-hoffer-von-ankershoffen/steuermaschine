@@ -4,4 +4,5 @@
 .venv/
 __pycache__/
 coverage.xml
+.owner-squash-proofs
 dist/

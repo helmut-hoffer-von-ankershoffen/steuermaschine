@@ -15,7 +15,7 @@ jobs:
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +34,13 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
           tar -xzf gitleaks.tgz -C /usr/local/bin gitleaks && rm gitleaks.tgz
       - run: make install
+      - name: Proofs of earlier runs on main (each owner squash is proven to GitHub once, not on every push)
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .owner-squash-proofs
+          key: owner-squash-${{ hashFiles('scripts/check_confidentiality.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: owner-squash-${{ hashFiles('scripts/check_confidentiality.py') }}-
       - name: Private-term deny-list (tree and commit messages)
         # The list lives in the repository secret PRIVATE_TERMS, never in the repository. On main a missing secret
         # fails closed; on a pull request from a fork (no secrets) it is skipped with a notice.
@@ -42,6 +49,7 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
+          OWNER_SQUASH_PROOFS: ${{ github.event_name == 'push' && format('{0}/.owner-squash-proofs', github.workspace) || '' }}
         run: |
           if [ -z "$CONFIDENTIAL_TERMS" ]; then
             if [ "$GITHUB_REF" = refs/heads/main ]; then echo "::error::PRIVATE_TERMS secret missing"; exit 1; fi
@@ -66,57 +74,31 @@ jobs:
           else
             uv run --no-build --script scripts/check_confidentiality.py --require --messages "$range"
           fi
+      - name: Keep the proofs (also of a failed scan, so the next run asks only for the rest)
+        if: always() && github.event_name == 'push' && hashFiles('.owner-squash-proofs') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .owner-squash-proofs
+          key: owner-squash-${{ hashFiles('scripts/check_confidentiality.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Conventional Commits (the commits this push or PR adds)
         env:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           case "$BEFORE" in ""|0000000000000000000000000000000000000000) BEFORE=$(git merge-base origin/main HEAD) ;; esac
           if [ -n "$(git rev-list "$BEFORE..HEAD")" ]; then uv run cz check --rev-range "$BEFORE..HEAD"; fi
-      - name: Static checks (pull request; tests and the debt ratchet run in the shard and coverage jobs)
-        if: github.event_name == 'pull_request'
+      - name: Static checks (tests, coverage and the debt ratchet run in the shard and coverage jobs)
         run: make lint typecheck typos doclint secrets
-      - run: make check
-        if: github.event_name == 'push'
       - run: make audit
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && github.event_name == 'push'
-        with:
-          name: coverage
-          path: coverage.xml
-          if-no-files-found: ignore
-      - name: Coverage summary
-        if: github.event_name == 'push'
-        run: |
-          pct=$(python3 -c "import xml.etree.ElementTree as E; r=E.parse('coverage.xml').getroot().get; print(int(100*(int(r('lines-covered'))+int(r('branches-covered')))/(int(r('lines-valid'))+int(r('branches-valid')))))")
-          echo "### Coverage: $pct% (line + branch)" >> "$GITHUB_STEP_SUMMARY"
-      - name: SonarQube Cloud token present?
-        id: sonar
-        run: echo "token=${{ secrets.SONAR_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
-      - name: SonarQube Cloud skipped
-        if: github.event_name == 'push' && steps.sonar.outputs.token != 'true'
-        run: echo "::notice::SonarQube Cloud skipped - the SONAR_TOKEN secret is not set"
-      - name: Submit main analysis to SonarQube Cloud
-        # Release consumes the push CI conclusion. Main analysis stays asynchronous.
-        if: github.event_name == 'push' && steps.sonar.outputs.token == 'true'
-        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   test:
-    # Push only. Pull requests test in the shard jobs and gate in the sonar job.
+    # Push only: the suite on a Mac. Linux is the shards' part, for pull requests and for main.
+    # It runs on the owner's ephemeral Tart VMs (owner 12-11: no GitHub-hosted macOS), only for a push to main of this
+    # repository: never a pull request, never a fork. It keeps its name `macos-15` (the promotion evidence names it); the
+    # VM's trust hook refuses any other event as a second lock.
     if: github.event_name == 'push'
-    name: ${{ format('Test ({0}, Python {1})', matrix.os, matrix.python) }}
-    # The macOS cell runs on the owner's ephemeral Tart VMs (owner 12-11: no GitHub-hosted macOS), only for a push to
-    # main of this repository: never a pull request, never a fork. The cell keeps its name `macos-15` (the promotion
-    # evidence names it); the VM's trust hook refuses any other event as a second lock.
-    runs-on: ${{ matrix.os == 'macos-15' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'helmut-hoffer-von-ankershoffen/steuermaschine' && fromJSON('["self-hosted","heinzel-mac-ci"]') || matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-        python: ["3.15"]
-        include: ${{ fromJSON(github.ref == 'refs/heads/main' && '[{"os":"macos-15","python":"3.15"}]' || '[]') }}
+    name: Test (macos-15, Python 3.15)
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'helmut-hoffer-von-ankershoffen/steuermaschine' && fromJSON('["self-hosted","heinzel-mac-ci"]') || 'macos-15' }}
+    timeout-minutes: 20
     env:
       # uv's own Python builds, as the stable install uses, never a runner's system Python.
       UV_PYTHON_PREFERENCE: only-managed
@@ -129,26 +111,24 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.5"
-          python-version: ${{ matrix.python }}
+          python-version: "3.15"
           enable-cache: true
       # PyYAML (a commitizen dependency, unused by the tests) has no wheel for 3.15 yet: skip it instead of building.
       - run: uv sync --all-packages --locked --no-build --no-install-package pyyaml
       - name: Require native Apple Silicon Python 3.15
-        if: matrix.os == 'macos-15'
         run: |
           uv run --no-sync python -c 'import platform,sys; sys.exit(0 if int(platform.mac_ver()[0].split(".")[0]) >= 15 and platform.machine() == "arm64" and sys.version_info[:2] == (3, 15) else "Expected macOS 15 or newer, arm64 and Python 3.15")'
       - name: Tests
-        run: env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider
+        run: env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto --durations=15 # auto: the cores of the VM
 
   tests:
-    # Pull requests: the whole suite in parallel shards (files balanced by test count, see conftest.py), each with
+    # Pull requests and main: the whole suite in parallel shards (files balanced by test count, see conftest.py), each with
     # pytest-xdist inside. Every shard writes its own coverage data file; `coverage` merges them.
     name: Tests (shard ${{ matrix.shard }}/4)
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
-      fail-fast: true
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4]
     env:
@@ -156,7 +136,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -169,12 +149,12 @@ jobs:
       - name: Tests (this shard, measured)
         # Whole files, balanced by test count (largest first), the same split on every shard.
         env:
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SHARD: ${{ matrix.shard }}
           SHARDS: "4"
           COVERAGE_FILE: ${{ github.workspace }}/.coverage.shard${{ matrix.shard }}
         run: |
-          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest --collect-only -q -p no:cacheprovider > collected.txt
           python3 - > shard-files.txt <<'PY'
           import os, re
@@ -208,7 +188,6 @@ jobs:
     # Merges the shards, enforces the coverage floor (as `make test` did) and the debt ratchet, publishes coverage.xml.
     name: Coverage floor
     needs: tests
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -217,7 +196,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -232,9 +211,9 @@ jobs:
           merge-multiple: true
       - name: Combine, enforce the floor, write coverage.xml
         env:
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           uv run coverage combine .coverage.shard*
           floor=$(make --no-print-directory print-cov-floor)
           uv run coverage report --omit="bin/*" --fail-under="$floor"  # the floor stays on the packages; bin is measured for Sonar only
@@ -294,8 +273,34 @@ jobs:
           fi
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
 
+  sonar-main:
+    # Main's analysis from the same coverage.xml. It judges nothing here, and its failure holds no release.
+    name: SonarQube Cloud (main analysis)
+    needs: coverage
+    if: github.event_name == 'push'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+      - name: SonarQube Cloud token present?
+        id: sonar
+        run: echo "token=${{ secrets.SONAR_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+      - name: Submit main analysis to SonarQube Cloud
+        if: steps.sonar.outputs.token == 'true'
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
   check:
-    # Preserve the required check name. Pull requests need integration, all shards, coverage and sonar; pushes keep the old two lanes.
+    # Preserve the required check name. Both need integration, all shards and coverage; pull requests also sonar, main also the Mac.
     needs: [integration, test, tests, coverage, sonar]
     if: '!cancelled()'
     runs-on: ubuntu-latest
@@ -310,17 +315,20 @@ jobs:
           COVERAGE: ${{ needs.coverage.result }}
           SONAR: ${{ needs.sonar.result }}
         run: |
+          # One test per line: `bash -e` does not stop at the first half of an `a && b`.
           test "$INTEGRATION" = success
+          test "$SHARDS" = success
+          test "$COVERAGE" = success
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            test "$SHARDS" = success && test "$COVERAGE" = success && test "$SONAR" = success && test "$TEST" = skipped
+            test "$SONAR" = success && test "$TEST" = skipped
           else
-            test "$TEST" = success && test "$SHARDS" = skipped && test "$COVERAGE" = skipped && test "$SONAR" = skipped
+            test "$TEST" = success && test "$SONAR" = skipped
           fi
 
   badge:
     # The coverage badge: an SVG on the orphan branch `badges`, shown by the README as a repository file (works for a
     # private repository, no external account).
-    needs: integration
+    needs: coverage
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

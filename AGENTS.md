@@ -39,7 +39,7 @@ uv run pytest plugins/heinzel/tests/test_native_<area>.py     # focused
 bin/sm-dev ...                                                # run the development tree
 bin/check --fast      # tests, help lint, typos, ruff, mypy strict and pyright (core), dead code
 bin/check             # the same plus coverage >= 90 % (core, plugin) and the plugin's debt ratchet
-make check            # what hosted CI runs: lint, type check, tests with coverage, secret scan
+make check            # what hosted CI covers (there in four shards): lint, type check, tests with coverage, secret scan
 ```
 
 `bin/check` is stricter than `make check`.
