@@ -77,6 +77,98 @@ def test_an_authorization_that_does_not_cover_the_head_goes_alone(protected, mon
     assert "batch_authorized" not in q.row("950") and audit() == []
 
 
+# ----------------------------------------------------------------------------- findings the operator read
+GONE = ("tests/unit/a_test.py", 12, "deleted", "test removed: def test_old():")
+SKIP = ("tests/unit/b_test.py", 3, "skip", "@pytest.mark.skipif(not DARWIN)")
+FILES = {"902": {GONE[0]: "a" * 40}, "903": {SKIP[0]: "b" * 40, "src/x.py": "c" * 40}}
+
+
+def read(pr: str, *found: Any, **fields: Any) -> dict[str, Any]:
+    """A PR queued with --authorize-guard past FOUND, as `sm queue add` writes it."""
+    digest = Queue([]).findings_digest(list(found))
+    return entry(pr, guard_digest=digest, guard_authorization=auth(pr, digest=digest, findings=sorted({f[2] for f in found})), **fields)
+
+
+@pytest.fixture
+def flagged(protected, monkeypatch):
+    """#902 and #903 with read findings, #901 clean; the combined diff #950 has both findings in the very same files."""
+    blobs = {**FILES, "950": {**FILES["902"], **FILES["903"]}}
+    monkeypatch.setattr(main_plan, "protected_blobs", lambda pr, head, base: {})
+    monkeypatch.setattr(main_plan, "changed_blobs", lambda pr, head, base: dict(blobs[pr]))
+    monkeypatch.setattr(main_plan, "gap", lambda *a, **k: "")
+    q = Queue([entry("901"), read("902", GONE), read("903", SKIP)])
+    q.found = {"902": [GONE], "903": [SKIP], "950": [GONE, SKIP]}
+    q.blobs = blobs
+    return q
+
+
+def test_prs_with_findings_the_operator_read_share_one_run(flagged):
+    """22 Dec 2026: 11 of 12 packages carried read findings; each would have gone alone, whatever else was ready."""
+    q = flagged
+    assert batch_queue.form_batch(q, 0) == "950"
+    batch = q.row("950")
+    assert [m["pr"] for m in batch["batch_members"]] == ["901", "902", "903"] and batch["batch_findings"] == ["deleted", "skip"]
+    [line] = audit()
+    assert [m.get("findings") for m in line["members"]] == [["tests/unit/a_test.py:12 deleted"], ["tests/unit/b_test.py:3 skip"]]
+    batch_queue.settle_batch(q)
+    assert not batch.get("batch_done") and auto_arm.merge_rule(q, batch, BATCH_HEAD) == ("", False)
+    q.found["950"] = [GONE, SKIP, ("src/x.py", 1, "coe", "continue-on-error: true")]
+    assert "not the ones that were read" in auto_arm.merge_rule(q, batch, BATCH_HEAD)[0]
+    q.found["950"] = None
+    assert "cannot be read" in auto_arm.merge_rule(q, batch, BATCH_HEAD)[0]
+    assert batch_queue.plain(q.row("902"), clean=CLEAN) == "queued with guard_authorization"  # RC preparation keeps it alone
+
+
+def closed_with(q, *alone):
+    assert batch_queue.form_batch(q, 0) == "" and "950" not in [r["key"] for r in q.items] and audit() == []
+    assert [q.row(n).get("batch_solo") for n in ("901", "902", "903")] == [HEADS[n] if n in alone else None for n in ("901", "902", "903")]
+
+
+def test_a_finding_that_only_the_combined_diff_has_was_read_by_nobody(flagged):
+    flagged.found["950"] = [GONE, SKIP, ("src/x.py", 9, "timeout", "TIMEOUT: 10 -> 60")]
+    closed_with(flagged, "902", "903")
+
+
+def test_a_flagged_file_that_another_change_touched_too_is_read_again_alone(flagged):
+    flagged.blobs["950"][GONE[0]] = "e" * 40  # main or another member changed the file: the line stands among other lines now
+    closed_with(flagged, "902")
+    flagged.blobs["950"][GONE[0]] = FILES["902"][GONE[0]]
+    flagged.found["950"] = [("tests/unit/a_test.py", 13, *GONE[2:]), SKIP]
+    flagged.update("902", batch_solo=None)
+    closed_with(flagged, "902")
+
+
+def test_an_unreadable_combined_diff_or_a_changed_finding_joins_nothing(flagged, monkeypatch):
+    del flagged.blobs["950"]
+    closed_with(flagged, "902", "903")
+    q = Queue([entry("901"), read("902", GONE), entry("904")])
+    q.found = {"902": [SKIP]}  # not what was authorized
+    assert batch_queue.form_batch(q, 0) == "950" and [m["pr"] for m in q.row("950")["batch_members"]] == ["901", "904"]
+    assert dict(batch_queue.plan(Queue([entry("901"), read("902", GONE)]), [entry("901"), read("902", GONE)]).alone)["902"].startswith("its evidence is unreadable: its diff guard")
+
+
+def test_findings_without_an_authorization_for_them_go_alone(protected):
+    row = {**read("902", GONE), "guard_authorization": None}
+    assert batch_queue.plain(row, clean=CLEAN, guard_ok=True) == "queued past diff guard findings"
+    assert batch_queue.plain({**read("902", GONE), "guard_digest": CLEAN}, clean=CLEAN, guard_ok=True) == "queued with guard_authorization"
+
+
+def test_a_member_queued_again_over_other_findings_releases_the_batch(flagged):
+    batch_queue.form_batch(flagged, 0)
+    flagged.update("902", **{k: read("902", GONE, SKIP)[k] for k in ("guard_digest", "guard_authorization")})
+    batch_queue.settle_batch(flagged)
+    assert flagged.row("950")["batch_done"] and "without the guard authorization" in flagged.row("950")["detail"]
+
+
+def test_the_changed_files_are_read_whole_or_not_at_all(monkeypatch):
+    counts = iter([2, 2, 2, 3])
+    monkeypatch.setattr(main_plan, "_snapshot", lambda pr, head, main: next(counts))
+    monkeypatch.setattr(main_plan, "_changed", lambda pr, count: {"a": "1" * 40, "b": "removed"})
+    assert main_plan.changed_blobs("902", HEADS["902"], MAIN) == {"a": "1" * 40, "b": "removed"}
+    with pytest.raises(ValueError, match="changed during collection"):
+        main_plan.changed_blobs("902", HEADS["902"], MAIN)
+
+
 def test_two_members_changing_one_protected_file_differently_are_not_covered():
     members = [{"protected": {WORKFLOW: BLOB, "Makefile": "m" * 40}}, {"protected": {WORKFLOW: "c" * 40}}, {}]
     assert batch_queue.covered_blobs(members) == {"Makefile": "m" * 40}

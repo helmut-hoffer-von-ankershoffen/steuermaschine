@@ -170,6 +170,15 @@ def release_scope(pr: str, base: str) -> str:
     return f"release-{pr}-{base}"
 
 
+def changed_blobs(pr: str, head: str, main: str) -> dict[str, str]:
+    """Every file the PR changes at HEAD against MAIN with its blob ("removed" for one that is gone). Raises ValueError."""
+    count = _snapshot(pr, head, main)
+    changed = _changed(pr, count)
+    if _snapshot(pr, head, main) != count:
+        raise ValueError("PR file inventory changed during collection")
+    return changed
+
+
 def protected_blobs(pr: str, head: str, main: str) -> dict[str, str]:
     return _protected(pr, head, main)[0]
 

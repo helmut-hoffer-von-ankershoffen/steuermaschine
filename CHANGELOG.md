@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A pull request whose diff guard findings the operator read (`sm queue add N --expected-head SHA --authorize-guard REASON`) joins a
+  batch: one CI run for up to five of them. The batch is queued only when every finding of the combined diff is one of those, in
+  a file that is byte for byte the one that was read; the findings are read again right before the merge.
 - A full pull request run that was green only after a rerun counts as evidence: the queue takes the head's newest green run with its
   latest attempt, and Core's own judge on main decides what of the earlier attempts may count.
 - The live sm can be switched while a full suite runs, and nobody is refused while a switch only waits. A suite, a ship that

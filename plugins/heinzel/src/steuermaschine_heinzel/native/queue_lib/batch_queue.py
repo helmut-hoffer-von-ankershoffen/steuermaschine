@@ -11,12 +11,15 @@ value below 2 is off); `sm queue batch` prints what a tick would combine now and
    never `queue_daemon.assess`), a conventional title, and no protected path changed (`main_plan.protected_blobs`).
    Anything else, or anything unreadable, goes alone through the unchanged single-PR path. A member behind main is fine:
    the batch is built on main's tip; one that conflicts goes alone, and there the queue's update of a diverged PR applies.
-   An operator guard authorization joins too when it covers the member's head (`authorized`: bound to the guarded head,
-   to the PR's own diff, and given over no diff guard findings), and no independent review is required: its protected
+   An operator guard authorization joins too when it covers the member's head (`authorized`: bound to the guarded head
+   and to the PR's own diff), and no independent review is required: its protected
    files (path and blob) go into the batch row (`batch_authorized`), and the batch merges only while every protected
    file of the COMBINED diff is byte-identical to one a member's authorization covers (`main_plan.gap`), through the
    same immediate merge as an authorized single PR. Two members changing one protected file are not covered: the batch
    needs work and its members go alone. Every such batch is written to the audit log.
+   Diff guard findings the operator read with that authorization do not keep the member alone: they are read again when
+   the batch forms, and the batch is queued only when every finding of the COMBINED diff is one of those, the same line of
+   a file that is byte-identical to the member's (`unread`). A finding nobody read sends the PRs that touch it alone.
    While batching is on and Core's ruleset does not require an up-to-date branch, a member that is only diverged from
    main waits for the next batch (at most JOIN_SECONDS) instead of a branch update of its own (`joins_batch`): its head,
    so its own and its protected diff, is unchanged, and the batch's combined CI on main's tip is the test.
@@ -129,14 +132,14 @@ def turns(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def authorized(item: dict[str, Any], clean: str | None) -> bool:
     """ITEM's operator guard authorization covers its head for a batch: bound to the guarded head and to the PR's own
-    diff (`own_diff`), given over no diff guard findings (CLEAN; None: not checked), and no independent review is
-    required (then only a verdict counts, and the authorization never did)."""
+    diff (`own_diff`), given over no diff guard findings (CLEAN; None: not checked) or over exactly those ITEM was queued
+    with, and no independent review is required (then only a verdict counts, and the authorization never did)."""
     auth = item.get("guard_authorization")
     if not isinstance(auth, dict) or not SHA.fullmatch(str(item.get("guarded_head") or "")):
         return False
     if auth.get("head") != item["guarded_head"] or not auth.get("own_diff") or not auth.get("base"):
         return False
-    if clean is not None and auth.get("digest") != clean:
+    if clean is not None and auth.get("digest") != clean and (not auth.get("digest") or auth["digest"] != item.get("guard_digest")):
         return False
     return not hzlib.requires_independent_review(hzlib.CORE)
 
@@ -157,7 +160,7 @@ def plain(item: dict[str, Any], updating: str = "", clean: str | None = None, *,
         return "queued with an expected head other than its guarded head"
     if item.get("batch_solo") == pin:
         return "goes alone after a batch"
-    if clean is not None and item.get("guard_digest") != clean:
+    if clean is not None and item.get("guard_digest") != clean and not (guard_ok and authorized(item, clean)):
         return "queued past diff guard findings"
     if updating and item["key"] == updating:
         return "the queue updates its branch"
@@ -201,10 +204,42 @@ def member_facts(q: Any, item: dict[str, Any]) -> dict[str, Any] | str:
         protected = main_plan.protected_blobs(item["pr"], pin, base["sha"])
         if protected and not guarded:
             return f"it changes protected paths ({', '.join(sorted(protected)[:3])}): it needs an authorization"
+        read = read_findings(q, item, pin, base["sha"]) if guarded else {}
     except Exception as error:  # noqa: BLE001 - unreadable evidence never joins a batch
         return f"its evidence is unreadable: {error}"
     facts = {"key": item["key"], "pr": str(item["pr"]), "head": pin, "bead": item.get("bead") or "", "title": title}
-    return {**facts, "protected": dict(protected)} if guarded else facts
+    return {**facts, "protected": dict(protected), **read} if guarded else facts
+
+
+def read_findings(q: Any, item: dict[str, Any], head: str, base: str) -> dict[str, Any]:
+    """What the operator read when ITEM was authorized over diff guard findings: them and the files they are in (path:
+    blob at HEAD); {} when there were none.
+
+    Raises:
+        ValueError: The findings of the PR now are not the ones that were authorized, or cannot be read.
+    """
+    digest = item["guard_authorization"].get("digest")
+    if digest == q.findings_digest([]):
+        return {}
+    found, _shown = q.guard_findings(hzlib.CORE, item["pr"])
+    if not found or q.findings_digest(found) != digest:
+        raise ValueError("its diff guard findings are not the ones that were authorized")
+    changed = main_plan.changed_blobs(item["pr"], head, base)
+    return {"digest": digest, "findings": [list(f) for f in found], "flagged": {f[0]: changed[f[0]] for f in found}}
+
+
+def unread(pr: str, head: str, base: str, found: list[Any], members: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The members to send alone because the combined diff has a finding nobody read: each finding must be one a member was
+    authorized over (the same path, line, rule and text), in a file that is that member's byte for byte. Those that touch
+    such a file; every member with read findings when it is no member's or the files cannot be read. [] when all were read."""
+    readers = [m for m in members if m.get("findings")]
+    try:
+        blobs = main_plan.changed_blobs(pr, head, base)
+    except Exception:  # noqa: BLE001 - unreadable: nobody can say what the combined files are
+        return readers or members
+    known = {(tuple(f), m["flagged"].get(f[0])) for m in readers for f in m["findings"]}
+    paths = {f[0] for f in found if (tuple(f), blobs.get(f[0])) not in known}
+    return ([m for m in readers if paths & set(m["flagged"])] or readers or members) if paths else []
 
 
 def squash_body() -> bool:
@@ -402,10 +437,16 @@ def form_batch(q: Any, now: float) -> str:
     pr = number.group(1)
     found, _shown = q.guard_findings(hzlib.CORE, pr)
     problems = combine_notes.problems(name, text)
-    if found is None or found or problems or q.pr_head(hzlib.CORE, pr) != head:
-        why = "the diff guard cannot read it" if found is None else problems[0] if problems else "its head moved" if not found else "the diff guard has findings"
+    if found is None or problems or q.pr_head(hzlib.CORE, pr) != head:
+        why = "the diff guard cannot read it" if found is None else problems[0] if problems else "its head moved"
         close_batch(q, pr, branch, f"not queued: {why}; the members go alone")
         for member in members:
+            q.update(member["key"], batch_solo=member["head"])
+        return ""
+    if found and (stale := unread(pr, head, base, found, members)):
+        close_batch(q, pr, branch, "not queued: the diff guard has a finding in the combined diff that was not read with a member's guard "
+                    f"authorization; {', '.join('#' + m['pr'] for m in stale)} go alone, the others batch again")
+        for member in stale:
             q.update(member["key"], batch_solo=member["head"])
         return ""
     covered = covered_blobs(members)
@@ -417,16 +458,17 @@ def form_batch(q: Any, now: float) -> str:
             q.update(member["key"], batch_solo=member["head"])
         return ""
     row = {"key": pr, "repo": hzlib.CORE, "pr": pr, "after": [], "status": "queued", "detail": "", "reruns": 0, "noted": "",
-           "added": int(now), "reviewed_head": "", "guarded_head": head, "bead": "", "guard_digest": q.findings_digest([]),
+           "added": int(now), "reviewed_head": "", "guarded_head": head, "bead": "", "guard_digest": q.findings_digest(found),
            "batch_members": members, "batch_base": base, "batch_branch": branch, "batch_round": round_, "batch_opened": int(now),
-           **({"batch_authorized": covered} if guarded else {})}
+           **({"batch_authorized": covered} if guarded else {}), **({"batch_findings": sorted({f[2] for f in found})} if found else {})}
     if guarded:  # the audit line comes first: no guarded batch is ever queued unaudited
         from . import overrides
 
         try:
             overrides.auto_audit("batch-guard-authorization", repo=hzlib.CORE, pr=pr, head=head, base=base,
-                                 members=[{"pr": m["pr"], "head": m["head"], "paths": sorted(m["protected"])} for m in guarded],
-                                 reason="guard-authorized members join a batch; the combined protected files must match theirs byte for byte")
+                                 members=[{"pr": m["pr"], "head": m["head"], "paths": sorted(m["protected"]),
+                                           **({"findings": [f"{f[0]}:{f[1]} {f[2]}" for f in m["findings"]]} if m.get("findings") else {})} for m in guarded],
+                                 reason="guard-authorized members join a batch; the combined protected and flagged files must match theirs byte for byte")
         except OSError as error:
             close_batch(q, pr, branch, f"not queued: its audit line cannot be written ({error}); the members stay queued")
             return ""
@@ -724,8 +766,9 @@ def settle_batch(q: Any) -> None:
         if row is None or row.get("status") != "queued" or row.get("guarded_head") != member["head"]:
             release_batch(q, batch, f"#{member['pr']} left the queue or was queued again at another head")
             return
-        if "protected" in member and not (authorized(row, q.findings_digest([])) and
-                                          (row.get("guard_authorization") or {}).get("head") == member["head"]):
+        given = row.get("guard_authorization") or {}
+        if "protected" in member and not (authorized(row, q.findings_digest([])) and given.get("head") == member["head"]
+                                          and given.get("digest") == member.get("digest", q.findings_digest([]))):
             release_batch(q, batch, f"#{member['pr']} was queued again without the guard authorization the batch relies on")
             return
         now = hzlib.ghj("pr", "view", member["pr"], "-R", hzlib.CORE, "--json", "state,headRefOid", default=None)
