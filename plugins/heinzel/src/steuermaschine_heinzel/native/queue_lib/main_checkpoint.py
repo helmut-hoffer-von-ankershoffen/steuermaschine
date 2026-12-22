@@ -591,7 +591,7 @@ def isolated_reader(request):
         ],
         input=canonical(request),
         capture_output=True,
-        timeout=180,
+        timeout=300,  # a whole run repeated: about 150 reads of GitHub, one after another
         check=False,
     )
     require(

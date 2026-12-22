@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import types
+from typing import Any
 
 REPOSITORY = "helmut-hoffer-von-ankershoffen/heinzel"
 MAX_INPUT = 8 * 1024 * 1024
@@ -37,7 +38,7 @@ def command(args, *, cwd=None, limit=16 * 1024 * 1024):
         return output.read(limit + 1)
 
 
-def api(path):
+def api(path: str) -> Any:
     return json.loads(command(["gh", "api", f"repos/{REPOSITORY}/{path}"]))
 
 
@@ -127,7 +128,7 @@ def verified_full_pr(request, fp, fg):
 
     gate = EvidenceGate(REPOSITORY, str(request["pr"]), head)
     expected = {"type": "full-pr-capacity/v1" if capacity else "full-pr/v1", "head": head, "base": base,
-                "tree": tree, "run": request["run"], "attempt": 2 if capacity else 1,
+                "tree": tree, "run": request["run"], "attempt": 2 if capacity else request["attempt"],
                 **({"original_attempt": 1} if capacity else {})}
     if capacity:
         proof = fg.verify_full_pr_capacity(gate, request["run"], read)
@@ -137,6 +138,9 @@ def verified_full_pr(request, fp, fg):
     else:
         verdict = fg.verify(gate, request["run"], "{}", read)
         fp.require(verdict == "Whole-project coverage measured by full PR CI", "not ordinary full PR evidence")
+        # The judge reads the latest attempt itself: the proof must name the one it judged.
+        judged = api(f"actions/runs/{request['run']}").get("run_attempt")
+        fp.require(type(judged) is int and judged == request["attempt"], "the run was repeated while it was judged")
     _pr, merge, current = fg.pull_identity(gate, head)
     fp.require(current == base and fp.object_id(f"{merge}^{{tree}}") == tree, "full PR merge tree or main moved")
     return expected
