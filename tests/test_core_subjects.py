@@ -235,3 +235,61 @@ def test_admission_and_go_read_candidates_once_and_recheck_a_match_under_lock(tm
     engine._supersede(pipeline, Subject("new", "new"), "work", lambda _: pytest.fail("stale write"))
     assert passes == ["head.admit"]
     assert loads == [(kind, "old")]
+
+
+# ----------------------------------------------------------------------------- a journal is read once
+def grown(tmp_path, rows=400):
+    """A journal whose size is one event nobody asks for, as the 95 MB of alarms in the journal of main."""
+    j = subjects.Journals(tmp_path)
+    j.append("branch", "main", "queue", {"n": 1}, 1.0)
+    for n in range(rows):
+        j.append("branch", "main", "alarms", {"n": n, "text": "x" * 500}, 2.0 + n)
+    return j, j.path("branch", "main")
+
+
+def test_a_look_at_a_journal_reads_only_what_was_appended_since_the_last_one(tmp_path, bytes_read):
+    j, path = grown(tmp_path)
+    fresh = subjects.Journals(tmp_path)
+    size = path.stat().st_size
+    assert fresh.latest("branch", "main", "queue") == {"n": 1} and size <= bytes_read.of(path) < 2 * size
+    bytes_read.clear()
+    for _ in range(60):
+        assert fresh.latest("branch", "main", "queue") == {"n": 1} and not fresh.append("branch", "main", "alarms", {"n": 399, "text": "x" * 500}, 9.0)
+    assert bytes_read.of(path) == 0
+    assert j.append("branch", "main", "queue", {"n": 2}, 10.0)  # another process
+    assert fresh.latest("branch", "main", "queue") == {"n": 2} and bytes_read.of(path) < 20_000
+
+
+def test_a_replaced_cut_or_torn_journal_is_read_again_and_never_guessed(tmp_path):
+    j, path = grown(tmp_path, rows=3)
+    assert j.latest("branch", "main", "queue") == {"n": 1}
+    other = tmp_path / "other"
+    other.write_text('{"at": 1, "data": {"n": 7}, "event": "queue"}\n' + "x" * 5000 + "\n")
+    other.replace(path)  # a new file, longer than the old one
+    assert j.latest("branch", "main", "queue") == {"n": 7}
+    path.write_text('{"event": "queue", "at": 1, "data": {"n": 8}}\n')  # shorter, and not written by append
+    assert j.latest("branch", "main", "queue") == {"n": 8}
+    with path.open("a") as handle:
+        handle.write('{"at": 2, "data": {"n": 9}, "ev')  # a crash in the middle of a line
+    assert j.latest("branch", "main", "queue") == {"n": 8} and not j.append("branch", "main", "queue", {"n": 8}, 3.0)
+    assert j.append("branch", "main", "queue", {"n": 10}, 4.0)  # it lands behind the torn line and cannot be read
+    assert j.latest("branch", "main", "queue") == {"n": 8} and j.append("branch", "main", "queue", {"n": 10}, 5.0)
+    assert j.latest("branch", "main", "queue") == {"n": 10} == subjects.Journals(tmp_path).latest("branch", "main", "queue")
+    assert [row["data"]["n"] for row in j.events("branch", "main", "queue")] == [8, 10]
+
+
+def test_an_event_named_inside_the_data_is_not_the_event_of_the_line(tmp_path):
+    j = subjects.Journals(tmp_path)
+    j.append("pr", "1", "queue", {"event": "alarms", "x": {"event": "alarms"}}, 1.0)
+    assert j.latest("pr", "1", "alarms") is None and j.latest("pr", "1", "queue")["event"] == "alarms"
+    assert j.events("pr", "1", "alarms") == [] and len(j.events("pr", "1", "queue")) == 1
+
+
+def test_threads_that_look_at_once_miss_nothing(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    grown(tmp_path, rows=200)
+    for _ in range(20):
+        fresh = subjects.Journals(tmp_path)
+        with ThreadPoolExecutor(8) as pool:
+            assert set(map(str, pool.map(lambda _n, fresh=fresh: fresh.latest("branch", "main", "queue"), range(16)))) == {"{'n': 1}"}

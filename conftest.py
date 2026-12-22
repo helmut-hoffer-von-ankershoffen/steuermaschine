@@ -21,6 +21,7 @@ import pwd
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -131,3 +132,41 @@ def _sandbox_home(tmp_path_factory, monkeypatch):
     for name in ("VITEST_MAX_WORKERS", "VITEST_MAX_THREADS", "VITEST_MAX_FORKS", "PYTEST_XDIST_AUTO_NUM_WORKERS"):
         monkeypatch.delenv(name, raising=False)
     yield home
+
+
+class BytesRead(dict):  # type: ignore[type-arg]
+    """Path -> bytes read from it through Python's own files since the test began (or `clear`)."""
+
+    def of(self, *under: Path) -> int:
+        return sum(count for path, count in self.items() if any(path == str(top) or path.startswith(f"{top}/") for top in under))
+
+
+@pytest.fixture
+def bytes_read(monkeypatch: pytest.MonkeyPatch) -> BytesRead:
+    """Counts what a test reads from files: a loop that reads everything again every second is right and still a fault."""
+    found, opened = BytesRead(), io.open
+
+    class Counting(io.FileIO):
+        def _count(self, number: int | None) -> None:
+            found[str(self.name)] = found.get(str(self.name), 0) + (number or 0)
+
+        def readinto(self, buffer: Any) -> int | None:
+            number = super().readinto(buffer)
+            self._count(number)
+            return number
+
+        def readall(self) -> bytes:
+            data = super().readall()
+            self._count(len(data or b""))
+            return data
+
+    def counting(file: Any, mode: str = "r", buffering: int = -1, encoding: str | None = None, errors: str | None = None, newline: str | None = None, **options: Any) -> Any:
+        if not isinstance(file, str | Path) or not ({"r", "+"} & set(mode)) or buffering != -1:
+            return opened(file, mode, buffering, encoding, errors, newline, **options)
+        raw = Counting(str(file), mode.replace("b", "").replace("t", ""))
+        buffered = io.BufferedRandom(raw) if "+" in mode else io.BufferedReader(raw)
+        return buffered if "b" in mode else io.TextIOWrapper(buffered, encoding, errors, newline)
+
+    monkeypatch.setattr(io, "open", counting)
+    monkeypatch.setattr(builtins, "open", counting)
+    return found

@@ -4,6 +4,7 @@ and a scripted `gh`. No network, no real `gh`, `bd` or state.
 fixtures/queue/state-2026-11-12.json: the last 25 entries and every other key of ~/.cache/hz-queue.json as the old
 loop wrote it, copied 2026-11-12 22:41 CET with `python3 -c 'json.load(...)'` (read only)."""
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -393,6 +394,54 @@ def test_the_loop_wakes_when_a_freeze_starts_and_disarms_at_once(rt, gh):
     woke = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
     assert woke.ran and woke.wake == "merge freeze started"
     assert [line for line in gh.lines() if line.startswith("pr merge")] == [f"pr merge 801 -R {CORE} --disable-auto"]
+
+
+class Minute(Exception):
+    """The end of the 60 idle passes."""
+
+
+def test_an_idle_minute_of_the_loop_reads_no_journal(rt, gh, bytes_read):
+    """Measured on 23 Dec 2026: 17 min 36 s of CPU in 33 min. After each pass of the 1 s loop, idle or not, every queue item was
+    compared with its whole journal, and the journal of main (98 MB) was read and parsed nine times."""
+    from steuermaschine.subjects import JournalStore
+
+    folder = statedir.root()
+    rt.providers.store, clock = JournalStore(folder), rt.providers.clock
+    queue_one(rt)
+    shutil.copy(rt.state_file, folder / "queue.json")
+    (folder / "alarm.json").write_text(json.dumps({f"lint:{n}": {"text": "x" * 300, "first": 1.0, "last": 2.0} for n in range(100)}))
+    for n in range(50):
+        rt.providers.store.journals.append("branch", "main", "alarms", {"n": n, "text": "x" * 20_000}, float(n))
+    journals, main = folder / "journals", folder / "journals" / "branch" / "main.jsonl"
+    gh.on("pr list", []).on("pr view 801", PR).on("pr merge 801", "")
+    passes = []
+
+    def sleep(seconds):
+        passes.append(bytes_read.of(journals))
+        if len(passes) == 60:
+            raise Minute
+        clock.t += seconds
+
+    clock.sleep = sleep
+    bytes_read.clear()
+    with contextlib.suppress(Minute):
+        invoke(rt, ["daemon", "queue", "--loop", "1"])
+    assert len(passes) == 60
+    assert rt.providers.store.journals.latest("branch", "main", "queue")["keys"]  # the first pass did mirror
+    assert main.stat().st_size > 1_000_000 and passes[0] < 4 * main.stat().st_size, passes[0]
+    assert passes[-1] == passes[0]  # the 59 idle passes read nothing
+
+
+def test_an_alarm_that_is_only_seen_again_writes_no_new_copy_of_all_alarms(tmp_path):
+    from steuermaschine.subjects import Journals
+    from steuermaschine_heinzel.native import journal_view
+
+    j, alarm = Journals(tmp_path / "journals"), {"cls": "WARN", "text": "stall", "first": 1.0, "last": 1.0, "notified": 1.0}
+    for last, text in ((1.0, "stall"), (2.0, "stall"), (3.0, "stall for an hour")):
+        (tmp_path / "alarm.json").write_text(json.dumps({"stall:801": {**alarm, "last": last, "notified": last, "text": text}}))
+        journal_view.mirror(j, tmp_path, last)
+    assert [row["at"] for row in j.events("branch", "main", "alarms")] == [1.0, 3.0]
+    assert journal_view.View(j).alarm_state() == {"stall:801": {"cls": "WARN", "text": "stall for an hour", "first": 1.0}}
 
 
 def test_a_freeze_that_starts_while_the_tick_arms_is_undone_at_once(rt, gh):

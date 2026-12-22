@@ -16,6 +16,7 @@ file no command keeps current.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,28 @@ from steuermaschine.subjects import Journals
 from .go_lib import legacy
 
 MAIN = ("branch", "main")
+FOLDERS = ("", "release", "train", "release-holds")  # of the state directory: where the files are that `mirror` reads
+MOVING = ("last", "notified")  # of an alarm: when it was seen and told again; a copy of 129 alarms for each such move made 95 MB in 12 days
+_mirrored: dict[Path, Any] = {}  # state directory -> `stamp` of the files as this process mirrored them last
 ITEMS = "items"
+
+
+def stamp(state_dir: Path) -> tuple[Any, ...] | None:
+    """Which files `mirror` would read and how they are: name, inode, size and time of each; None when that cannot be said."""
+    found: list[Any] = []
+    for folder in FOLDERS:
+        try:
+            with os.scandir(state_dir / folder) as entries:
+                for entry in entries:
+                    if entry.name.endswith((".log", ".lock", ".jsonl")) or entry.is_dir(follow_symlinks=False):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    found.append((folder, entry.name, info.st_ino, info.st_size, info.st_mtime_ns))
+        except FileNotFoundError:
+            found.append((folder, "", 0, 0, 0))
+        except OSError:
+            return None
+    return tuple(sorted(found))
 
 
 def mirror(journals: Journals | None, state_dir: Path, now: float) -> list[str]:
@@ -66,7 +88,7 @@ def mirror(journals: Journals | None, state_dir: Path, now: float) -> list[str]:
                 put("version", str(value["version"]), "receipt", value)
             put(*MAIN, "receipt", {"version": str(value.get("version")) if isinstance(value, dict) and value.get("version") else ""})
         else:
-            put(*MAIN, "alarms", value)
+            put(*MAIN, "alarms", {key: {k: v for k, v in row.items() if k not in MOVING} if isinstance(row, dict) else row for key, row in value.items()})
     put(*MAIN, "releases", {"accepted": legacy.accepted_versions(state_dir), "dropped": legacy.dropped_candidates(state_dir)})
     return changed
 
@@ -120,13 +142,20 @@ class View:
 
 
 def mirror_now() -> list[str]:
-    """`mirror` inside a native command: the runtime's journals and the plugin's state directory."""
+    """`mirror` inside a native command: the runtime's journals and the plugin's state directory. A loop that passes every
+    second mirrors only when one of the files changed since it last did."""
     from steuermaschine.native import runtime
 
     from .. import state as statedir
 
     rt = runtime()
-    return mirror(getattr(rt.providers.store, "journals", None), statedir.dashboard_dir(rt.settings), rt.providers.clock.now())
+    folder = statedir.dashboard_dir(rt.settings)
+    now = stamp(folder)  # before the files are read: a change meanwhile is seen by the next pass
+    if now is not None and _mirrored.get(folder) == now:
+        return []
+    changed = mirror(getattr(rt.providers.store, "journals", None), folder, rt.providers.clock.now())
+    _mirrored[folder] = now
+    return changed
 
 
 class Files:
