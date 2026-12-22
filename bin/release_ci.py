@@ -848,7 +848,10 @@ def start_canary(stable: Path, rel: Path, tag: str, release: dict[str, Any], sea
 
 
 def reject(stable: Path, tag: str, reason: str, at: float, run: Run = sh) -> str:
-    """vX is never installed again here; on GitHub it becomes a prerelease that is no longer Latest (users stop taking it)."""
+    """vX is never installed again here; on GitHub it becomes a prerelease that is no longer Latest (users stop taking it).
+    TAG names a file here and an argument of gh: anything but a release tag is refused."""
+    if not RELEASE_TAG.fullmatch(tag):
+        raise Refused("only a release tag vX.Y.Z can be rejected")
     (stable / "rejected").mkdir(exist_ok=True)
     (stable / "rejected" / tag).write_text(f"{now_stamp(at)} {reason}\n", encoding="utf-8")
     try:
@@ -953,6 +956,8 @@ def watch_swap(stable: Path, clone: Path, home: Path, run: Run, at: float) -> st
     try:
         meta = json.loads((stable / "swapped.json").read_text(encoding="utf-8"))
         tag, name, since = str(meta["tag"]), str(meta["release"]), float(meta["since"])
+        if not RELEASE_TAG.fullmatch(tag) or name != tag:  # as canary.json: the swap writes nothing else
+            raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         return ""
     if at - since > WATCH_SECONDS or (stable / "current").resolve().name != name:
