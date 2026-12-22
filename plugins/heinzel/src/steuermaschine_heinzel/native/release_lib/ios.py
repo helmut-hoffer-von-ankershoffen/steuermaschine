@@ -137,6 +137,22 @@ def dead(receipt: dict[str, Any], now: float) -> bool:
     return now - beat >= HEARTBEAT_STALE
 
 
+def archiving(state_dir: Path, now: float) -> str:
+    """The version whose app a living step archives now ('' when none): the one part of the step that needs this Mac's cores.
+    An unreadable receipt, one without a heartbeat and one whose heartbeat stopped say nothing."""
+    try:
+        names = [p.name[1:-5] for p in receipt_dir(state_dir).iterdir() if RECEIPT.fullmatch(p.name)]
+    except OSError:
+        return ""
+    for version in names:
+        data = read_receipt(state_dir, version) or {}
+        phases = data.get("phases")
+        if (data.get("running") and data.get("heartbeat") and not dead(data, now) and isinstance(phases, dict)
+                and phases.get("archive_start") and not phases.get("archive_end")):
+            return version
+    return ""
+
+
 def confirm_minutes(w: Any) -> int:
     """The bound of the confirmation on this Mac: the setting ios_wait_minutes, else CONFIRM_WAIT_MINUTES."""
     try:

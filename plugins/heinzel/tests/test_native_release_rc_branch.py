@@ -38,7 +38,7 @@ class Github:
         self.pending = [{"environment": {"id": 5, "name": signing.ENVIRONMENT}, "current_user_can_approve": True}]
         self.cut = {"id": 9, "status": "completed", "path": rc_branch.CUT, "event": "workflow_dispatch", "head_branch": "main", "conclusion": "success",
                     "head_repository": {"full_name": REPO}}
-        self.keys, self.variables = [{"id": 1}], [{"name": "RELEASE_CHANNELS", "value": "beta"}, {"name": "RELEASE_HOLD", "value": " "}]
+        self.keys, self.variables = [{"id": 1}], [{"name": "RELEASE_CHANNELS", "value": "rc"}, {"name": "RELEASE_HOLD", "value": " "}]
         self.artifacts = [{"expired": False, "workflow_run": {"id": 9}}]
         self.bundle = f"{TAG_OBJECT} refs/tags/{TAG}\n"
         self.said = {"cat-file": "tag", f"refs/tags/{TAG}^{{commit}}": STAMP, f"refs/remotes/origin/release/{TAG}": STAMP, f"{STAMP}^1": BASE,
@@ -234,7 +234,7 @@ def test_a_refused_run_is_approved_once_its_evidence_is_there():
 def test_the_channel_variable_is_what_mains_readiness_judges():
     hub = Github()
     hub.approve()
-    assert next(c for c in hub.commands.calls if "ready" in c)[-1] == "beta"
+    assert next(c for c in hub.commands.calls if "ready" in c)[-1] == "rc"
     hub = Github()
     hub.variables = []  # switched off meanwhile: Core's own readiness refuses it
     hub.approve()

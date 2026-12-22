@@ -151,11 +151,13 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
                 except ValueError:
                     workflow = ""
     value, why = _variable(gh, repo, CHANNELS)
-    channel_needs = f"owner setting, last: repository variable {CHANNELS} names {' or '.join(channels.CANDIDATE_WORDS)} (only after the cut job is on main)"
+    channel_needs = f"owner setting, last: repository variable {CHANNELS} names {channels.CANDIDATES} (only after the cut job is on main)"
     if why:
         checks.append(Check(name=f"variable {CHANNELS}", state=UNKNOWN, detail=why, needs=channel_needs))
-    elif value is None or not channels.cuts_candidates(value):
-        checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail="unset" if value is None else f"is {value!r}", needs=channel_needs))
+    elif value is None:
+        checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail="unset", needs=channel_needs))
+    elif not (cuts := channels.cuts_candidates(value))[0]:
+        checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail=f"is {value!r}" + (f": {cuts[1]}" if cuts[1] else ""), needs=channel_needs))
     else:
         checks.append(Check(name=f"variable {CHANNELS}", state=OK, detail=value))
     data, why, absent = _api(gh, f"repos/{repo}/environments/{DEPLOY_ENVIRONMENT}/secrets")

@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -313,17 +314,52 @@ def test_one_suite_at_a_time_and_the_wait_names_the_other(world, monkeypatch):
 
 def test_no_suite_starts_while_a_release_step_runs_or_waits_here(world, monkeypatch):
     w = world(suite_wait_seconds=30)
-    claims = ["a release cut is running", "an exclusive run (a release or critical-path push) waits for the load to fall", ""]
+    claims = ["the TestFlight step archives", "an exclusive run (a release or critical-path push) waits for the load to fall", ""]
     monkeypatch.setattr(suite, "release_at_work", lambda _: claims.pop(0) if len(claims) > 1 else claims[0])
     done = w.go()
     assert done.exit_code == 0 and done.stderr.count("suite: waits for the release:") == 2 and len(w.ran()) == 1, done
-    claims[:] = ["a release cut is running"]
+    claims[:] = ["the TestFlight step archives"]
     w.machine.on("rev-parse HEAD^{tree}", "8" * 40)
     done = w.go()
-    assert done.exit_code == 75 and "no suite starts beside a release: a release cut is running" in done.stderr and len(w.ran()) == 1
+    assert done.exit_code == 75 and "no suite starts beside a release: the TestFlight step archives" in done.stderr and len(w.ran()) == 1
 
 
-def test_a_release_is_seen_by_its_lock_and_by_an_exclusive_run(world, tmp_path):
+PHASES_OF_A_STEP = ["requested", "lock", "checkout", "archive_start", "archive_end", "publish_wait", "published", "upload_start", "upload_end", "listed", "valid"]
+
+
+@pytest.mark.parametrize("last", PHASES_OF_A_STEP)
+def test_a_suite_waits_for_the_archive_and_for_no_other_phase_of_the_testflight_step(world, last):
+    """22 Dec 2026: the step held its lock for 22 minutes, 3 of them archived; two suites waited at a load of 13."""
+    import fcntl
+
+    w = world()
+    now = w.rt.providers.clock.now()
+
+    def stamp(ago):
+        return datetime.fromtimestamp(now - ago, UTC).isoformat()
+
+    reached = PHASES_OF_A_STEP[:PHASES_OF_A_STEP.index(last) + 1]
+    receipt = {"version": "1.2.3rc4", "running": True, "heartbeat": stamp(20), "phases": {name: stamp(300) for name in reached}}
+    with native_runtime(w.rt):
+        folder = statedir.path("ios")
+        (folder / "work").mkdir(parents=True)
+        (folder / "v1.2.2.json").write_text('{"version": "1.2.2", "running": false}')
+        kept, busy = folder / "v1.2.3rc4.json", "the TestFlight step archives the iPhone app of 1.2.3rc4"
+        with (folder / "work" / "ios.lock").open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            assert suite.release_at_work(w.rt) == ""  # no receipt of it yet
+            kept.write_text(json.dumps(receipt))
+            assert suite.release_at_work(w.rt) == (busy if last == "archive_start" else "")
+            for silent in ({"heartbeat": stamp(180)}, {"heartbeat": ""}, {"heartbeat": "no time"}, {"running": False}, {"phases": None}, {"version": "9.9.9"}):
+                kept.write_text(json.dumps(receipt | silent))
+                assert suite.release_at_work(w.rt) == "", silent
+            kept.write_text("{")
+            assert suite.release_at_work(w.rt) == ""
+        kept.write_text(json.dumps(receipt))
+        assert suite.release_at_work(w.rt) == ""  # nobody holds the step's lock: it died
+
+
+def test_a_release_is_seen_by_an_exclusive_run_and_not_by_the_lock_of_its_cut(world, tmp_path):
     import fcntl
 
     w = world()
@@ -333,12 +369,7 @@ def test_a_release_is_seen_by_its_lock_and_by_an_exclusive_run(world, tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
-            assert suite.release_at_work(w.rt) == "a release cut is running"
-        ios = statedir.path("ios") / "work" / "ios.lock"
-        ios.parent.mkdir(parents=True)
-        with ios.open("w") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            assert "TestFlight step" in suite.release_at_work(w.rt)
+            assert suite.release_at_work(w.rt) == ""  # most of a cut waits for GitHub; its heavy steps are exclusive runs
         with (tmp_path / "locks" / "gate.exclusive.lock").open("w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             assert "an exclusive run (a release" in suite.release_at_work(w.rt)

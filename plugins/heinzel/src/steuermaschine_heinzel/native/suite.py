@@ -2,8 +2,8 @@
 
 Hosted CI repeated what this machine could have said: a unit or integration test that fails here too. So a code change is
 pushed only with a receipt that the whole suite passed on exactly its tree. One suite runs at a time on a machine (a lock
-of its own, which names its holder), in the heavy lane of the run lock, and none starts while a release cut or drive
-runs or waits for a step here. What the evidence is: `check_lib/suite.py`.
+of its own, which names its holder), in the heavy lane of the run lock, and none starts while a release needs this
+machine's cores (`release_at_work`). What the evidence is: `check_lib/suite.py`.
 
 The run gets only a short list of the caller's variables (`environment`), and starts only when the worktree's environment,
 seen with the same variables, is the one its lockfile names.
@@ -149,17 +149,16 @@ def one_at_a_time(rt: Any, wait: float) -> Iterator[None]:
 
 
 def release_at_work(rt: Any) -> str:
-    """What a release does on this machine right now, '' when nothing: its cut holds the release lock (freeze to tag),
-    the TestFlight step archives or uploads (its own lock), or a step of a cut or drive (an exclusive run of the run lock)
-    runs or waits. Unreadable says nothing: the run lock
+    """What of a release needs this machine's cores right now, '' when nothing: the TestFlight step archives (its receipt
+    says so; its lock alone does not, it is held through the wait for the publish, the upload and the questions to Apple), or
+    a step of a cut or drive (an exclusive run of the run lock) runs or waits. Unreadable says nothing: the run lock
     itself still lets no suite start beside an exclusive run."""
     from .lock import lock_of
     from .rc_timer import lock_held
+    from .release_lib import ios
 
-    if lock_held(statedir.path("release.lock")):
-        return "a release cut is running"
-    if lock_held(statedir.path("ios") / "work" / "ios.lock"):
-        return "the TestFlight step of a release is running"
+    if lock_held(statedir.path("ios") / "work" / "ios.lock") and (version := ios.archiving(statedir.root(), rt.providers.clock.now())):
+        return f"the TestFlight step archives the iPhone app of {version}"
     return str(lock_of().exclusive_claim())
 
 
