@@ -46,22 +46,26 @@ rel="$stable/releases/$id"
 say "candidate $id"
 
 sha="$full"; fresh_gate=0
+run_gate() {  # its output goes to a file whose name no other program can guess
+  gate_log="$(mktemp "${TMPDIR:-/tmp}/sm-promote-check.XXXXXX")" || die "no temporary file for the gate's output"
+  bin/check >"$gate_log" 2>&1
+}
 say "1/5 quality gate (bin/check)"
 if [ -n "$hosted_run" ]; then
   uv run python bin/hosted_promotion.py --repo "$hosted_repo" --run "$hosted_run" --sha "$sha" --installed "$stable/current/src" || die "hosted evidence failed"
   bin/check --hosted-static || die "local static and debt gate failed"
 elif [ "$recheck" = 0 ] && gate_passed "$stable" "$sha"; then
   say "    passed for this commit at $(cat "$(gate_receipt "$stable" "$sha")"); not repeated (--recheck runs it again)"
-elif ! bin/check >"/tmp/sm-promote-check.$$" 2>&1; then
-  grep -E "^check: (FAIL|RED)" "/tmp/sm-promote-check.$$" >&2
-  failed_tests "/tmp/sm-promote-check.$$" | sed 's/^/    /' >&2
-  if grep -qE "^check: FAIL (tests|help lint|names)" "/tmp/sm-promote-check.$$"; then rm -f "/tmp/sm-promote-check.$$"; die "tests, help lint or names fail"; fi
-  [ -n "$redok" ] || { rm -f "/tmp/sm-promote-check.$$"; die "the quality gate is red. Fix it, or state why it may go live anyway: bin/promote --red-gate-ok \"REASON\""; }
-  red="$(sed -n 's/^check: PROMOTE GATE RED: //p' "/tmp/sm-promote-check.$$" | tail -1)"
-  say "    RED GATE ACCEPTED: $redok (red: ${red:-unknown})"; rm -f "/tmp/sm-promote-check.$$"
+elif ! run_gate; then
+  grep -E "^check: (FAIL|RED)" "$gate_log" >&2
+  failed_tests "$gate_log" | sed 's/^/    /' >&2
+  if grep -qE "^check: FAIL (tests|help lint|names)" "$gate_log"; then rm -f "$gate_log"; die "tests, help lint or names fail"; fi
+  [ -n "$redok" ] || { rm -f "$gate_log"; die "the quality gate is red. Fix it, or state why it may go live anyway: bin/promote --red-gate-ok \"REASON\""; }
+  red="$(sed -n 's/^check: PROMOTE GATE RED: //p' "$gate_log" | tail -1)"
+  say "    RED GATE ACCEPTED: $redok (red: ${red:-unknown})"; rm -f "$gate_log"
   if record_red_gate "$stable" "$sha" "$redok" "${red:-unknown}"; then say "    reason recorded in $(red_gate_log "$stable")"; else say "    (the reason could not be recorded in $(red_gate_log "$stable"))"; fi
 else
-  say "    $(grep -E "^check: PASS tests" "/tmp/sm-promote-check.$$" | cut -c1-140)"; rm -f "/tmp/sm-promote-check.$$"
+  say "    $(grep -E "^check: PASS tests" "$gate_log" | cut -c1-140)"; rm -f "$gate_log"
   fresh_gate=1
 fi
 

@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from ... import environment  # moved: the process context is a typed model
+from ... import state as statedir
 from ..queue_lib import wire as _base
 from ..queue_lib.wire import PACKAGE, configure, fresh, module_of, moved, note, records_dir, setting  # noqa: F401 - the moved code's wiring
 from ..queue_lib.wire import run as _run
@@ -17,7 +18,7 @@ from . import moved_map
 
 _base.MAPS.setdefault("release_lib", moved_map)  # the moved code loads a moved tool by its old file name
 
-DEFAULT_RELEASE_DIR = "/private/tmp/heinzel-air-release"  # where the release PR has always been prepared
+RELEASE_WORK = "release-work"  # in the state directory: only this account may write there, unlike a fixed name in /tmp
 _conf: dict[str, Path] = {}
 
 
@@ -30,12 +31,21 @@ def configure_release(release_dir: Path | str | None = None, core_checkout: Path
             _conf[key] = Path(value).expanduser()
 
 
+def default_release_dir() -> Path:
+    """Where the release PR is prepared when no setting names a checkout: `heinzel` in a private folder of the state
+    directory. The clone itself is made by a person, never here."""
+    folder = statedir.path(RELEASE_WORK)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    return folder / "heinzel"
+
+
 def release_dir() -> str:
     """The checkout the release PR is prepared in. A native command sets it from its settings; a moved function
-    called directly keeps the old default and the old variable its tests set."""
+    called directly keeps the old variable its tests set."""
     if "release_dir" in _conf:
         return str(_conf["release_dir"])
-    return str(setting("release_dir") or environment.state_overrides().release_dir or DEFAULT_RELEASE_DIR)
+    return str(setting("release_dir") or environment.state_overrides().release_dir or default_release_dir())
 
 
 def core_checkout() -> str:

@@ -87,22 +87,22 @@ def unsaid(line: str) -> None:
     """The `Say` of a caller without a log."""
 
 
+def assigned(body: list[ast.stmt], name: str) -> Any:
+    """The constant a module gives NAME at its top level, alone or in a tuple (`NAME, OTHER = 1200, 60`); None without one."""
+    pairs = [(target, node.value) for node in body if isinstance(node, ast.Assign) for target in node.targets]
+    for target, value in pairs[:]:
+        if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+            pairs += zip(target.elts, value.elts, strict=False)
+    return next((value.value for target, value in pairs if isinstance(target, ast.Name) and target.id == name and isinstance(value, ast.Constant)), None)
+
+
 def base_wait(policy: Path) -> int:
     """Seconds Core's base rule may wait: BASE_WAIT of main's signing policy, at most BASE_WAIT_CAP; 0 when it names none."""
     try:
-        body = ast.parse(policy.read_text(encoding="utf-8")).body
+        found = assigned(ast.parse(policy.read_text(encoding="utf-8")).body, "BASE_WAIT")
     except (OSError, ValueError, SyntaxError):
         return 0
-    for node in body:
-        if not isinstance(node, ast.Assign):
-            continue
-        for target in node.targets:
-            pair = isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple)
-            names, values = (target.elts, node.value.elts) if pair else ([target], [node.value])  # type: ignore[attr-defined]
-            for name, value in zip(names, values, strict=False):
-                if isinstance(name, ast.Name) and name.id == "BASE_WAIT" and isinstance(value, ast.Constant) and type(value.value) is int:
-                    return max(0, min(value.value, BASE_WAIT_CAP))
-    return 0
+    return max(0, min(found, BASE_WAIT_CAP)) if type(found) is int else 0
 
 
 def require(condition: object, why: str) -> None:

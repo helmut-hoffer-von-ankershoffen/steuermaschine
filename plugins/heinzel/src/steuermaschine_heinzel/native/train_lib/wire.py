@@ -49,8 +49,8 @@ def notify_owner(text: str) -> bool:
 
     try:
         runtime().providers.notifier.notify("info", "release-train", text)
-    except Exception:  # noqa: BLE001 - as before: a missing or failing notifier is noted, it never stops the train
-        return False
+    except Exception:  # noqa: BLE001
+        return False  # a missing or failing notifier is noted, it never stops the train
     return True
 
 

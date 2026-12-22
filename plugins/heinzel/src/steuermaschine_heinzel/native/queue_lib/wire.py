@@ -90,7 +90,7 @@ def code_changed_at(module_file: str) -> float:
     if here == Path(__file__).resolve().parent:
         import steuermaschine
 
-        files += [p for p in here.parent.glob("*.py")] + [p for p in Path(steuermaschine.__file__).resolve().parent.rglob("*.py")]
+        files += [*here.parent.glob("*.py"), *Path(steuermaschine.__file__).resolve().parent.rglob("*.py")]
     return max(p.stat().st_mtime for p in files)
 
 

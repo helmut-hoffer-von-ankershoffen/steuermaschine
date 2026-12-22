@@ -23,7 +23,8 @@ class ReleaseSettings(BaseModel):
     files, so they stay where both sides have them, in the project's state directory (`state.py`)."""
 
     release_dir: Path | None = Field(None, description="The checkout in which a release PR is prepared: clean, on main, with the push hooks. Was the environment variable "
-                                                        "HZ_RELEASE_DIR of the step runner. Default: /private/tmp/heinzel-air-release.")
+                                                        "HZ_RELEASE_DIR of the step runner. Default: release-work/heinzel in the "
+                                                        "project's state directory, a folder only this account may open; clone Core there.")
     release_core_checkout: Path | None = Field(None, description="A checkout of the core repository that is only read: it reads the release tag history and Core's release policy at a commit."
                                                                   "`release assets` reads its tool and requirement lists. No default: unset, both commands refuse and name this key.")
     release_train_state_dir: Path | None = Field(None, description="The release train's state directory: one file, lock and log per version, the cadence file. Default: train/ in "
@@ -66,7 +67,7 @@ def required_core_checkout(command: str) -> Path:
 
 
 def release_dir() -> Path:
-    return path_setting("release_dir") or Path(wire.DEFAULT_RELEASE_DIR)
+    return path_setting("release_dir") or wire.default_release_dir()
 
 
 def moved(dotted: str):
