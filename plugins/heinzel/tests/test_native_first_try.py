@@ -116,3 +116,10 @@ def test_a_list_cut_at_its_limit_leaves_out_its_incomplete_oldest_day(tmp_path):
 
     reads = Reads(FakeGh().on("run list", [run(1), run(2, day=1), run(3, day=1)]), CORE, tmp_path)
     assert [r["databaseId"] for r in reads.pr_runs("2026-01-01", limit=3) or []] == [1] and len(reads.pr_runs("2026-01-01") or []) == 3
+
+
+def test_a_suite_left_to_ci_is_counted_green_or_not():
+    runs = [run(1, "success"), run(2), run(3, "success")]
+    (day,) = first_try.collect(runs, lambda rid, a: {"jobs": [UNIT], "tests": [T1]}, lambda rid, a: True, aggregate="CI OK", outside=OUTSIDE, here=HERE, flaky=(), proven=(),
+                               left={"sha1": "hotfix, users wait", "sha2": "load 90 all day"})
+    assert day.suite_left_to_ci == 2 and day.cases[0].suite_left_to_ci == "load 90 all day" and day.line().endswith("(1 own)  suite left to CI: 2")

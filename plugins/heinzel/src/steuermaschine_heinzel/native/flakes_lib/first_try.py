@@ -17,7 +17,7 @@ One read lists the runs; jobs and logs are read once per red run and kept for go
 from __future__ import annotations
 
 import fnmatch
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -40,6 +40,7 @@ class FirstTryCase(Model):
     cause: str
     jobs: list[str] = []
     tests: list[str] = []
+    suite_left_to_ci: str = ""  # the reason, when the local suite was left to CI for this commit
 
 
 class FirstTryDay(Model):
@@ -47,11 +48,13 @@ class FirstTryDay(Model):
     runs: int = 0
     green: int = 0
     causes: dict[str, int] = {}
+    suite_left_to_ci: int = 0  # runs whose local suite was left to CI (`sm ship --suite ci`), green or not
     cases: list[FirstTryCase] = []
 
     def line(self) -> str:
         why = ", ".join(f"{count} {cause}" for cause in CAUSES if (count := self.causes.get(cause, 0)))
-        return f"{self.day}  {self.green} of {self.runs}" + (f"  ({why})" if why else "")
+        return (f"{self.day}  {self.green} of {self.runs}" + (f"  ({why})" if why else "")
+                + (f"  suite left to CI: {self.suite_left_to_ci}" if self.suite_left_to_ci else ""))
 
 
 def matches(name: str, patterns: Sequence[str]) -> bool:
@@ -91,8 +94,9 @@ def since(now: float, days: int = DAYS) -> str:
 
 
 def collect(runs: list[dict[str, Any]], attempt_of: Callable[[int, int], dict[str, Any]], cached: Callable[[int, int], bool], *, reads: int = READS,
-            **rules: Any) -> list[FirstTryDay]:
-    """RUNS newest first. ATTEMPT_OF reads the jobs and tests of an attempt, CACHED says it costs nothing."""
+            left: Mapping[str, str] | None = None, **rules: Any) -> list[FirstTryDay]:
+    """RUNS newest first. ATTEMPT_OF reads the jobs and tests of an attempt, CACHED says it costs nothing.
+    LEFT: the commits whose local suite was left to CI, with the reason."""
     days: dict[str, FirstTryDay] = {}
     red = [run["databaseId"] for run in runs if first_try(run) is False]
     fresh = [rid for rid in red if not cached(rid, 1)][:reads]
@@ -105,6 +109,8 @@ def collect(runs: list[dict[str, Any]], attempt_of: Callable[[int, int], dict[st
             continue
         day = days.setdefault(str(run.get("createdAt") or "")[:10], FirstTryDay(day=str(run.get("createdAt") or "")[:10]))
         day.runs += 1
+        reason = (left or {}).get(str(run.get("headSha") or ""), "")
+        day.suite_left_to_ci += bool(reason)
         if passed:
             day.green += 1
             continue
@@ -112,7 +118,7 @@ def collect(runs: list[dict[str, Any]], attempt_of: Callable[[int, int], dict[st
         found = answers.get(rid) if cached(rid, 1) else None  # an answer that was not kept was no answer
         why = cause(run, found, **rules)
         day.causes = {**day.causes, why: day.causes.get(why, 0) + 1}
-        day.cases = [*day.cases, FirstTryCase(run_id=rid, branch=str(run.get("headBranch") or ""), cause=why, tests=list((found or {}).get("tests") or [])[:SHOWN],
+        day.cases = [*day.cases, FirstTryCase(run_id=rid, branch=str(run.get("headBranch") or ""), cause=why, suite_left_to_ci=reason, tests=list((found or {}).get("tests") or [])[:SHOWN],
                                               jobs=[job for job in (found or {}).get("jobs") or [] if job != rules["aggregate"]])]
     return sorted(days.values(), key=lambda d: d.day, reverse=True)
 

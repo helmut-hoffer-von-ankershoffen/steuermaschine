@@ -278,6 +278,10 @@ def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it
     common.OVERRIDE["check"] = lambda **kw: native_suite.SuiteCheck(worktree="wt", tree=tree, passed=9)
     with native(rt):
         assert head_admit.suite(ctx).startswith("9 unit and integration tests passed on tree 777777777777")
+    common.OVERRIDE["check"] = lambda **kw: pytest.fail("the suite was left to CI")
+    with native(rt):
+        assert "left to CI: hotfix, users wait" in head_admit.suite(context(rt, tmp_path / "wt", {"suite_ci": "hotfix, users wait"}))
+    assert head_admit.suite_probe(ctx) is None and native_suite.left_to_ci(rt.providers.store, HEAD) == "hotfix, users wait"
     rt.providers.store.put_receipt(evidence.RECEIPT, evidence.key(tree, native_suite.SuiteSettings().suite_command), {"tree": tree, "head": OTHER, "passed": 9})
     assert "9 unit and integration tests passed" in head_admit.suite_probe(ctx) and "(receipt reused)" in head_admit.suite_probe(ctx)
 

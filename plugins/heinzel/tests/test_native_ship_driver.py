@@ -55,14 +55,15 @@ def drive(tmp_path, monkeypatch, set_=None, fake=None, **options):
     with native(rt):
         return fake, ship_driver.ship(options.pop("target", None) or worktree(tmp_path), live=options.pop("live", False), approved="", author="", set_=set_,
                                       wait=options.pop("wait", None), no_queue=options.pop("no_queue", False), hold=options.pop("hold", False),
-                                      authorize_guard=options.pop("authorize_guard", None))
+                                      authorize_guard=options.pop("authorize_guard", None), suite=options.pop("suite", ""),
+                                      suite_reason=options.pop("suite_reason", ""))
 
 
 def test_the_driver_hands_the_given_inputs_to_the_pipeline_unchanged(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
     (pl, arg, opts), = fake.calls
     assert pl.id == "head.admit" and arg == worktree(tmp_path) and opts.live
-    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "authorize_guard": ""} and result.exit_code == 0 and not result.merged
+    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "suite_ci": "", "authorize_guard": ""} and result.exit_code == 0 and not result.merged
 
 
 def test_authorize_guard_is_handed_to_the_pipeline_for_this_run_only(tmp_path, monkeypatch):
@@ -84,6 +85,21 @@ def test_authorize_guard_is_refused_where_no_pushed_head_carries_it(tmp_path, mo
     assert stop.value.code == 2
     if options.get("target") == "812":  # the hint names the command that works for an open PR, never `sm ship N --authorize-guard`
         assert stop.value.next_cmd.startswith('sm queue add 812 --expected-head SHA --authorize-guard "REASON"') and "sm ship" not in stop.value.next_cmd
+
+
+def test_the_suite_is_left_to_ci_only_with_a_reason_and_for_this_run(tmp_path, monkeypatch):
+    fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True, suite="ci", suite_reason=" hotfix, users wait ")
+    assert fake.calls[0][2].inputs["suite_ci"] == "hotfix, users wait"
+    fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
+    assert fake.calls[0][2].inputs["suite_ci"] == ""
+
+
+@pytest.mark.parametrize("options", [{"suite": "ci"}, {"suite": "ci", "suite_reason": "short"}, {"suite_reason": "a reason alone"}, {"suite": "no", "suite_reason": "long enough"},
+                                     {"suite": "ci", "suite_reason": "long enough", "target": "812"}])
+def test_a_suite_left_to_ci_without_its_reason_is_refused(tmp_path, monkeypatch, options):
+    with pytest.raises(Refuse, match="--suite ci leaves the full suite") as stop:
+        drive(tmp_path, monkeypatch, set_=["title=fix: x"], live=True, **options)
+    assert stop.value.code == 2
 
 
 def test_an_unknown_input_name_is_refused(tmp_path, monkeypatch):
