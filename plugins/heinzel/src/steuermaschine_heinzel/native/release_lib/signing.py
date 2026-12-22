@@ -27,7 +27,7 @@ def candidate_mismatch(candidate: dict[str, Any] | None, head: str, tag: str, re
     if not candidate or candidate.get("head_sha") != head or candidate.get("head_branch") != f"release/{tag}" \
             or candidate.get("status") != "completed" or candidate.get("conclusion") != "success" \
             or (candidate.get("head_repository") or {}).get("full_name") != repo:
-        return "the release candidate of the tested head has not passed"
+        return "the build of the tested head has not passed"
     return None
 
 

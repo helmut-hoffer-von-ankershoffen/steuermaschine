@@ -46,7 +46,7 @@ def test_the_next_rc_is_one_above_the_highest_rc_tag_of_that_version():
 
 def test_an_rc_of_anything_but_the_next_patch_or_minor_after_the_latest_final_is_refused():
     for version in ("0.9.98rc1", "0.9.97rc1", "0.9.100rc1", "0.11.0rc1", "1.0.0rc1"):
-        assert "no release candidate of the next patch or minor after the latest final release 0.9.98" in refused(version, WITH_RC).message
+        assert "no build of the next patch or minor after the latest release 0.9.98" in refused(version, WITH_RC).message
     assert "(none known)" in refused("0.0.1rc1", []).message
 
 
@@ -100,7 +100,7 @@ def test_release_driver_looks_past_candidates_for_the_final(monkeypatch, count):
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=read))
     assert release_drive.release_drive(version=f"0.9.99rc{count + 1}", absorb=False) == "ran"
-    with pytest.raises(Refuse, match="not the next release candidate"):
+    with pytest.raises(Refuse, match="not the next build"):
         release_drive.release_drive(version=f"0.9.99rc{count + 2}", absorb=False)
 
 
@@ -250,7 +250,7 @@ def core(version, prerelease, held_assets=True):
 def test_an_rc_core_release_must_be_a_pre_release():
     assert snap.core_wheel_digest(core("0.9.99rc1", True, held_assets=False), "0.9.99rc1") == "a" * 64
     for prerelease in (False, None):
-        with pytest.raises(snap.InvalidSnapshot, match="release candidate is not published as a pre-release"):
+        with pytest.raises(snap.InvalidSnapshot, match="build is not published as a pre-release"):
             snap.core_wheel_digest(core("0.9.99rc1", prerelease), "0.9.99rc1")
 
 
@@ -277,7 +277,7 @@ def test_an_rc_app_must_be_a_pre_release_and_a_final_app_final():
     raw, app = profile("0.9.99rc1", True)
     assert snap.validate_profile(raw, "0.9.99rc1", "a" * 64, app) == hashlib.sha256(raw).hexdigest()
     raw, app = profile("0.9.99rc1", False)
-    with pytest.raises(snap.InvalidSnapshot, match="release candidate is not published as a pre-release"):
+    with pytest.raises(snap.InvalidSnapshot, match="build is not published as a pre-release"):
         snap.validate_profile(raw, "0.9.99rc1", "a" * 64, app)
     raw, app = profile("0.9.99", False)
     assert snap.validate_profile(raw, "0.9.99", "a" * 64, app) == hashlib.sha256(raw).hexdigest()

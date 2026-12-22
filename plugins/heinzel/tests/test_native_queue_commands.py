@@ -594,7 +594,7 @@ def test_a_pinned_failure_with_a_later_main_pass_is_not_listed_as_a_blocker(monk
 
 def test_why_rc_preparation_is_opt_in_and_keeps_verdict(rt, gh):
     out = invoke(rt, ["queue", "why", "--prepare-rc", "1.2.3rc4"])
-    assert out.exit_code == 0 and "RC preparation" in out.stdout
+    assert out.exit_code == 0 and "Build preparation" in out.stdout
     assert out.stdout.splitlines()[-1] == "verdict: nothing queued"
     assert "sm pr update" not in out.stdout and not gh.writes()
 
@@ -603,7 +603,7 @@ def test_top_level_why_can_call_queue_why_without_an_option(rt, gh):
     """The factory reader invokes the aggregate command, which calls queue_why directly."""
     out = invoke(rt, ["why"])
     assert out.exit_code == 0, (out.stdout, out.exception)
-    assert "RC preparation" not in out.stdout and not gh.writes()
+    assert "Build preparation" not in out.stdout and not gh.writes()
 
 
 def test_add_repository_and_number_reach_the_repo_hint_without_queueing(rt, gh):

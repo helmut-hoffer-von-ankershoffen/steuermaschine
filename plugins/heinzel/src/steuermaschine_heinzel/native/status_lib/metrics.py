@@ -146,7 +146,7 @@ def rc_metric(view: RcView) -> Metric:
     stages = [Stage(name=s.name, minutes=round(m, 1) if (m := goals.minutes_between(newest.start, s.at)) is not None else None)
               for s in newest.stages] if newest else []
     value = newest.minutes if newest else None
-    return make("rc_g1", "release candidate: request to published (G1, newest RC)", "min", "lower", value, None, 1 if value is not None else 0,
+    return make("rc_g1", "build: request to published (G1, newest build)", "min", "lower", value, None, 1 if value is not None else 0,
                 stages=stages, note=view.headline())
 
 
@@ -319,9 +319,9 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
            make("ci_runs", "CI runs per merged PR (24 h mean)", "runs", "lower", mean(runs(day)), mean(runs(merged)), len(runs(day)),
                 note="counts the CI check suites of the merged head; a rerun inside one suite is not visible to the GraphQL read, so this is a lower bound"),
            make("merged_per_day", "merged PRs per 24 h", "per day", "higher", float(len(day)), len(merged) / 7, len(day)),
-           make("rcs_per_hour", "stable Core releases and RCs published on GitHub per working hour (rolling)", "per working hour", "higher",
+           make("rcs_per_hour", "stable Core releases and builds published on GitHub per working hour (rolling)", "per working hour", "higher",
                 float(published_hour), published_week / (7 * WORK_HOURS), published_hour, per_day=float(published_day),
-                note="counts Core's stable versions X.Y.Z and release candidates X.Y.ZrcN by GitHub publication time in the last 60 minutes of working time "
+                note="counts Core's stable versions X.Y.Z and builds X.Y.ZrcN by GitHub publication time in the last 60 minutes of working time "
                      "(07:00-23:00 Europe/Berlin); 7d is the week's count over its 112 working hours; per_day is the count of the last 24 h"),
            *([first_try_metric(first_try, flaky or [])] if first_try else []),
            *([rc_metric(rc)] if rc is not None else [])]

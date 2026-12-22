@@ -182,7 +182,7 @@ def test_json_text_one_search_and_the_cache(tmp_path):
     text = run(tmp_path, world(), status_metrics_cache_seconds=0).stdout
     assert text.startswith("GOALS  due 2026-12-15 15:30") and "G3 VM utilization" in text
     assert "\n1. stable Core release PR open to GitHub publication" in text
-    assert "\n5b. stable Core releases and RCs published on GitHub per working hour" in text
+    assert "\n5b. stable Core releases and builds published on GitHub per working hour" in text
     assert "outside this clock" in text and data["metrics"][0]["title"] in text
     assert [g["key"] for g in data["goals"]] == ["g1", "g2", "g3"] and data["goals"][2]["window_24h"][-1]["host"] == "total"
 
@@ -193,7 +193,7 @@ def test_recent_legacy_cache_cannot_keep_the_inaccurate_stable_metric_title(tmp_
     path = next(tmp_path.rglob("status-metrics.json"))
     saved = json.loads(path.read_text())
     del saved["stable_metrics"]
-    saved["metrics"]["metrics"][0]["title"] = "request to RC published (median of last 10)"
+    saved["metrics"]["metrics"][0]["title"] = "request to published build (median of last 10)"
     path.write_text(json.dumps(saved))
 
     result = run(tmp_path, fake, "--format", "json")

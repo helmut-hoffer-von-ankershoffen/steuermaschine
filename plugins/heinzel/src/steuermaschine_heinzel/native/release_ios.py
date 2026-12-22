@@ -91,7 +91,7 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
     "App Store Connect not answering (429, 5xx, timeout) is waited out with a back-off within that bound.\n"
     "Retries resume a verified submission. A pre-existing unbound build requires an explicit replacement pinned to its ASC ID and the tag revision.\n"
     "The last line is `IOS-OK X.Y.Z build N ...` (exit 0) or `IOS NOT-CLEAN X.Y.Z: reason` (exit 1)."))
-def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z or release candidate X.Y.ZrcN; its tag vVERSION must exist."),
+def release_ios(version: str = typer.Argument(..., metavar="VERSION", help="The exact released Core version X.Y.Z or build X.Y.ZrcN; its tag vVERSION must exist."),
         supersede: str = typer.Option("", "--supersede-build-id", help=("Replace one existing build for VERSION by ASC ID: an unbound one, or the one a receipt from another revision records "
                     "(a replaced tag). Finals only: a replaced candidate tag is not superseded, cut the next candidate.")),
         expected_revision: str = typer.Option("", "--expected-revision", help="Required final tag commit when replacing an unbound build.")) -> ReleaseIos:

@@ -217,20 +217,20 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
         note = "waiting for " + " and ".join(missing) if missing else ""
         if rc.is_rc(tag):
             if view and view.tried == tag and not view.newest:
-                done, elapsed, note = False, None, "RC stages unread"
+                done, elapsed, note = False, None, "build stages unread"
             elif view and view.newest and tag == view.newest.tag:
                 item = view.newest
                 if item.minutes is not None:
                     start = item.start
                 end, elapsed = item.end, item.minutes
                 done = item.published and elapsed is not None
-                note = "" if done else "RC stages incomplete or request unknown"
+                note = "" if done else "build stages incomplete or request unknown"
             elif not start or not done:
                 done, elapsed = False, None
                 if not start:
                     note = "request unknown"
         samples.append(Sample(id=tag, start=start, end=end, minutes=elapsed, complete=done, note=note, accepted=str(e.get("accepted") or "")))
-    goal = summarize("g1", "G1", "request to RC published (build in the TestFlight internal group)", G1_TARGET, G1_STRETCH, samples,
+    goal = summarize("g1", "G1", "request to published build (build in the TestFlight internal group)", G1_TARGET, G1_STRETCH, samples,
                      ["clock: release driver request (old runs: first driver receipt if the invocation expired), release PR opening for finals; "
                       "second line: upload accepted by TestFlight"], now)
     if samples and rc.is_rc(samples[0].id):

@@ -332,7 +332,7 @@ def _prefetch(module: Any, data: dict[str, Any]) -> None:
     "reruns per run; Core and steuermaschine, main and queued PRs; never a release/* run or a real test failure). Each is\n"
     "also in the audit log overrides.jsonl. Do not rerun such a run by hand while these lines show it."))
 def queue_why(prepare_rc: Annotated[str, typer.Option("--prepare-rc", metavar="VERSION",
-                                              help="Find one local-only PR update while main CI runs on this tagged RC (X.Y.ZrcN).")] = "") -> QueueWhy:
+                                              help="Find one local-only PR update while main CI runs on this tagged build (X.Y.ZrcN).")] = "") -> QueueWhy:
     module = _queue()
     data = _load(module)
     _prefetch(module, data)  # only under `sm why`: alone it would ask reads the diagnosis may not need

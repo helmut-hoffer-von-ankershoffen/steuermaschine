@@ -334,7 +334,7 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
     store = goals.load(samples)
     goals.retain_requests(store["g1"], requests, [(tag, published) for tag, published in tags if tag in candidates])
     if history_error:
-        problems.append(f"RC publication counts: {history_error}")
+        problems.append(f"build publication counts: {history_error}")
     rc_view = collect_rc(w, w.repo, tags, now, testflight, problems, requests, history_error)
     found_metrics = metrics.build(found, releases, w.repo, now, [u for u in (why_merged, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
@@ -373,7 +373,7 @@ def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: flo
                        lambda version: ios.mapping(ios.read_receipt(Path(w.state_dir), version)),
                        lambda version: ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {}), history_error)
     except Exception as error:  # the other figures stand without it
-        problems.append(f"release candidates: {error}")
+        problems.append(f"builds: {error}")
         return None
 
 
@@ -387,7 +387,7 @@ def rc_line(state_dir: Path) -> str:
     if not isinstance(found, dict):
         return ""
     try:
-        return f"RC  {rc.RcView.model_validate(found).headline()}  (sm status --metrics)"
+        return f"Newest build  {rc.RcView.model_validate(found).headline()}  (sm status --metrics)"
     except ValueError:
         return ""
 
@@ -553,14 +553,14 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "(1) Stable Core release PR open to GitHub publication, last 10 median with CI, merge wait and publication stages, <= 20 min.\n"
     "(1b) Core PR merge to the next stable release, 24 h median, <= 60 min. (2) PR open to merge, 24 h median, <= 15 min.\n"
     "(3) Green to merged, 24 h median, <= 2 min. (4) CI runs per merged PR, 24 h mean, <= 1.3.\n"
-    "(5) Merged PRs per 24 h, >= 30. (5b) Stable Core releases and RCs published on GitHub per 24 h, >= 8.\n"
+    "(5) Merged PRs per 24 h, >= 30. (5b) Stable Core releases and builds published on GitHub per 24 h, >= 8.\n"
     "(5c) PR checks green at the first try, >= 90 %, per day with the causes of the others: own (sm check or the full suite\n"
     "would have shown it), flaky, outside (Sonar and the like), ci-only (nothing here repeats it), unread; and the FLAKY tests of\n"
     "the local suite in 14 days. One run list per answer, jobs and logs of at most 8 new red runs, kept for good.\n"
     "One search of the PRs merged in 7 days and Core's GitHub publication history, kept for\n"
-    "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md. Then (6) the newest release candidate:\n"
+    "status_metrics_cache_seconds (default 300). Contract: docs/status-metrics.md. Then (6) the newest build:\n"
     "its stages to published (public pre-release, wheel attested, Mac app signed and notarized, PyPI, TestFlight) and\n"
-    "its G1 clock, or `No release candidates published yet` with what is missing; bare `sm status` shows its headline.\n"
+    "its G1 clock, or `No builds published yet` with what is missing; bare `sm status` shows its headline.\n"
     "--releases: builds, release candidates and releases measured, by one function that the hz plugin, REST and MCP read too: the\n"
     "seven results (lead time to Dev and to Stable, builds per hour, release candidates that became a release, bugs that reached Stable\n"
     "and hours until fixed there, open bugs, hz itself) and the levers (PR checks green at the first try, minutes testing the same\n"

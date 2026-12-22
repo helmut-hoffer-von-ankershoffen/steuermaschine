@@ -13,7 +13,8 @@ visible, and give every group the unknown-command resolver. Nothing is deleted: 
 because service jobs and hooks call it.
 
 A stub for a read-only old name runs the new command with the same arguments and prints `Renamed: sm NEW (was: sm
-OLD)` on stderr. A stub for a writing old name prints that line and exits 2 (usage); it runs nothing. A `Renamed`
+OLD)` on stderr. A stub for a writing old name prints that line and exits 2 (usage); it runs nothing, unless the rename
+says `runs=True` (the old name keeps working for one version, with the same line). A `Renamed`
 with `stub=False` keeps the old command as it is (an internal caller still runs it) and only translates the old name
 in texts such as NEXT (`translate`).
 
@@ -56,6 +57,7 @@ class Renamed:
     old: str
     new: str
     stub: bool = True  # False: the old command keeps running unchanged (internal callers); only texts are translated
+    runs: bool = False  # a writing old name keeps running for one version: it says the new name on stderr, then does the same
 
     @property
     def path(self) -> str:
@@ -156,12 +158,12 @@ def _line(prog: str, new: str, old_path: str) -> str:
     return f"Renamed: {prog} {new} (was: {old_path})"
 
 
-def read_stub(target: Any, name: str, new: str, fixed: list[str], prog: str, old: str, echo: Callable[..., None]) -> Any:
+def read_stub(target: Any, name: str, new: str, fixed: list[str], prog: str, old: str, echo: Callable[..., None], read_only: bool = True) -> Any:
     """A copy of the new command under the old name: it prints the renamed line on stderr, then runs the new one."""
     stub = copy.copy(target)
     stub.name, stub.hidden = name, True
     stub.help = H(f"Renamed: {prog} {new} (was: {prog} {old}).", f"Use for callers that still type the old name; type `{prog} {new}` instead.",
-                  f"nothing by itself (read-only); it runs `{prog} {new}` and prints the new name on stderr.", f"{prog} {new} --help", f"{prog} {new}")
+                  f"nothing by itself{' (read-only)' if read_only else ''}; it runs `{prog} {new}` and prints the new name on stderr.", f"{prog} {new} --help", f"{prog} {new}")
     stub.short_help = f"Renamed: {prog} {new}"
     parse, invoke = target.parse_args, target.invoke
 
@@ -273,7 +275,7 @@ def apply(root: Any, items: Iterable[Any], writes: dict[str, bool], fail: Callab
             continue
         *parents, name = rename.old.split()
         read_only = (not writes[f"{prog} {rename.old}"]) if f"{prog} {rename.old}" in writes else bool(READ_ONLY.search(old.help or ""))
-        stub = read_stub(target, name, rename.new, fixed, prog, rename.old, echo) if read_only else write_stub(name, rename.new, prog, rename.old, fail, context)
+        stub = read_stub(target, name, rename.new, fixed, prog, rename.old, echo, read_only) if read_only or rename.runs else write_stub(name, rename.new, prog, rename.old, fail, context)
         stub.sm_stub = True
         _group(root, parents).commands[name] = stub
     for default in defaults:  # 3. a group that runs a default subcommand

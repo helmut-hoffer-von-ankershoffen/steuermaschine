@@ -21,7 +21,7 @@ start; created atomically) keeps a second drive from starting while one runs; ev
 - a reused pid (another start time) counts as an ended drive; a drive older than DRIVE_MAX_SECONDS is stopped (its
   process group, SIGTERM then SIGKILL) and a lock that cannot be read is removed, both with the ALERT
   `rc-timer-drive-stuck`; nothing needs a hand edit.
-Setting `rc_path`: "main" (default; the drive above) or "branch": the timer starts `sm release rc` instead, which cuts the
+Setting `rc_path`: "main" (default; the drive above) or "branch": the timer starts `sm release build` instead, which cuts the
 candidate on its own release branch (Core ADR 0114). Main is not frozen and gets no commit, so the rules are fewer: the
 commit is main's tip (Core's cut takes the newest tested base), a red main still holds the cut, main's running lanes and
 an RC still being published do not. A cut without a tag yet holds the next one, and so does a failed one until
@@ -86,11 +86,11 @@ def parse_hours(value: str) -> tuple[int, int]:
 class RcTimerSettings(BaseModel):
     """Settings of the RC timer (mixin of the plugin's table)."""
 
-    rc_timer: Literal["off", "shadow", "live"] = Field("shadow", description="The RC timer on the queue tick: off, shadow (log what it would cut, "
-                                                       "cut nothing; the default) or live (start one detached `sm release drive` of the next RC when it would cut).")
-    rc_path: Literal["main", "branch"] = Field("main", description="How a Core release candidate is cut: main (`sm release drive`: a release PR into a frozen "
-                                               "main; the default) or branch (`sm release rc`: Core's cut on release/vX.Y.ZrcN, main stays open).")
-    rc_timer_hours: str = Field(HOURS, description='The hours of the RC timer\'s 15-minute slots, "OPEN-CLOSE" in Europe/Berlin: "0-24" (round '
+    rc_timer: Literal["off", "shadow", "live"] = Field("shadow", description="The build timer on the queue tick: off, shadow (log what it would cut, "
+                                                       "cut nothing; the default) or live (start one detached `sm release drive` of the next build when it would cut).")
+    rc_path: Literal["main", "branch"] = Field("main", description="How a Core build is cut: main (`sm release drive`: a release PR into a frozen "
+                                               "main; the default) or branch (`sm release build`: Core's cut on release/vX.Y.ZrcN, main stays open).")
+    rc_timer_hours: str = Field(HOURS, description='The hours of the build timer\'s 15-minute slots, "OPEN-CLOSE" in Europe/Berlin: "0-24" (round '
                                 'the clock; the default), "7-23" (07:00 up to and including 22:45) or "22-6" (over midnight).')
 
     @field_validator("rc_timer_hours")
@@ -139,7 +139,7 @@ class Decision(Model):
             return f"would cut {self.version} on {self.sha[:8]}: {self.reason}"
         if self.action == "cut":
             if self.path == "branch":
-                return f"cut {self.version} on its release branch from main at {self.sha[:8]} or before (sm release rc, pid {self.pid}): {self.reason}"
+                return f"cut {self.version} on its release branch from main at {self.sha[:8]} or before (sm release build, pid {self.pid}): {self.reason}"
             return f"cut {self.version}, main green at {self.sha[:8]} when decided (sm release drive, pid {self.pid}): {self.reason}"
         if self.action == "cut-failed":
             return f"cut of {self.version} failed: {self.reason}"
@@ -188,7 +188,7 @@ def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     shown = "; ".join(s.split(" (#")[0][:70] for s in wanted[:3]) + (f"; +{len(wanted) - 3} more" if len(wanted) > 3 else "")
     version = rc.next_rc(f.tags)
     if not rc.is_rc(version):  # never finals
-        return "skipped", f"{version} is not a release candidate", "", f.sha
+        return "skipped", f"{version} is not a build", "", f.sha
     return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}: {shown}", version, f.sha
 
 
@@ -226,7 +226,7 @@ def local_state(store: Any) -> tuple[str, str, str]:
         drive = "a release command is running"
     pending = (store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("pending") if store is not None else None
     if not drive and pending:
-        drive = f"an RC dispatch at {pending.get('at')} for {pending.get('version')} is unconfirmed"
+        drive = f"a build dispatch at {pending.get('at')} for {pending.get('version')} is unconfirmed"
     previous = ""
     receipts = []
     for path in statedir.path("release").glob("v*.json"):
@@ -245,9 +245,9 @@ def local_state(store: Any) -> tuple[str, str, str]:
             if lock_held(path.with_suffix(".lock")):
                 drive = drive or f"the release drive of {version} is running"
             else:
-                previous = f"the previous RC {version} stopped unfinished"
+                previous = f"the previous build {version} stopped unfinished"
         elif data.get("accepted") is False and not data.get("absorbed_by"):
-            previous = f"the previous RC {version} failed and is unresolved"
+            previous = f"the previous build {version} failed and is unresolved"
     return frozen, drive, previous
 
 
@@ -255,7 +255,7 @@ def previous_open(previous: str) -> str:
     """PREVIOUS as `local_state` says it, unless it is an RC whose drive stopped before its receipt was finished while
     GitHub finished the release: '' when that RC is published and its hosted tail is not red (`runner.tail_state`, the
     rule the next drive itself waits by), else PREVIOUS with what is missing. Unreadable keeps it."""
-    found = re.fullmatch(r"the previous RC (\S+) stopped unfinished", previous)
+    found = re.fullmatch(r"the previous build (\S+) stopped unfinished", previous)
     if not found:
         return previous
     from .release_lib import runner
@@ -317,7 +317,7 @@ def branch_failed(store: Any) -> str:
     acked = acked_at(store, rc_follow.ALARM)
     if acked is not None and acked >= float(newest.get("ended") or 0):
         return ""
-    return f"the RC {newest.get('version')} was not published ({newest.get('why')}): sm alarm ack {rc_follow.ALARM}"
+    return f"the build {newest.get('version')} was not published ({newest.get('why')}): sm alarm ack {rc_follow.ALARM}"
 
 
 def main_tip(gh: Any, repo: str) -> str:
@@ -500,14 +500,14 @@ def lock_state(now: float) -> tuple[str, dict[str, Any], str]:
     if lock is None:
         return "none", {}, ""
     if not lock:
-        return "bad", {}, f"the RC timer's drive lock {DRIVE_LOCK} cannot be read or is malformed"
+        return "bad", {}, f"the build timer's drive lock {DRIVE_LOCK} cannot be read or is malformed"
     code = exit_code()
     if code:
         return "ended", lock, code
     version, pid = lock["version"], lock["pid"] or pid_file()
     if not pid:
         if now - lock["at"] < STARTING_SECONDS:
-            return "running", lock, f"the RC timer's drive of {version} is starting"
+            return "running", lock, f"the build timer's drive of {version} is starting"
         return "ended", lock, "unknown (it never recorded its pid)"
     if not alive(pid):
         return "ended", lock, "unknown (it ended without writing its exit code)"
@@ -515,7 +515,7 @@ def lock_state(now: float) -> tuple[str, dict[str, Any], str]:
     current = proc_start(pid) if started else ""
     if started and current and current != started:
         return "ended", lock, f"unknown (pid {pid} now belongs to another process)"
-    holder = f"the RC timer's drive of {version} runs (pid {pid} since {when(lock['at'])})"
+    holder = f"the build timer's drive of {version} runs (pid {pid} since {when(lock['at'])})"
     if now - lock["at"] > DRIVE_MAX_SECONDS:
         return "stuck", lock, f"{holder}, longer than {DRIVE_MAX_SECONDS // 3600} h"
     return "running", lock, holder
@@ -555,7 +555,7 @@ def backoff(store: Any, version: str) -> str:
     acked = acked_at(store, FAILED_ALARM)
     if acked is not None and acked >= at:
         return ""
-    return (f"the RC timer's drive of {version} failed ({failed.get('outcome')}) at {when(at)}: no new drive of it until "
+    return (f"the build timer's drive of {version} failed ({failed.get('outcome')}) at {when(at)}: no new drive of it until "
             f"sm alarm ack {FAILED_ALARM}")
 
 
@@ -564,7 +564,7 @@ def failure(store: Any, ds: dict[str, Any], version: str, sha: str, outcome: str
     from .queue_lib import edge
 
     unack(store, FAILED_ALARM)
-    edge.raise_alarm(FAILED_ALARM, "ALERT", f"RC TIMER DRIVE FAILED: sm release drive {version} {outcome}; see {DRIVE_LOG}; sm why {version}; "
+    edge.raise_alarm(FAILED_ALARM, "ALERT", f"BUILD TIMER DRIVE FAILED: sm release drive {version} {outcome}; see {DRIVE_LOG}; sm why {version}; "
                      f"no new drive of {version} until sm alarm ack {FAILED_ALARM}")
     return {**ds, "retry": None, "failed": {"version": version, "sha": sha, "at": int(now), "outcome": outcome}}
 
@@ -593,7 +593,7 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
         log(line)
         note(line)
         overrides.auto_audit("rc-timer-drive-end", outcome="malformed lock removed")
-        edge.raise_alarm(STUCK_ALARM, "ALERT", f"RC TIMER DRIVE STUCK: {text}; removed it; see {DRIVE_LOG}; sm release rc-timer")
+        edge.raise_alarm(STUCK_ALARM, "ALERT", f"BUILD TIMER DRIVE STUCK: {text}; removed it; see {DRIVE_LOG}; sm release rc-timer")
         return ""
     pid = int(lock["pid"] or pid_file())
     if kind == "stuck":
@@ -605,7 +605,7 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
             log(line)
             note(line)
             overrides.auto_audit("rc-timer-drive-stuck", version=lock["version"], pid=pid, outcome="SIGTERM")
-            edge.raise_alarm(STUCK_ALARM, "ALERT", f"RC TIMER DRIVE STUCK: {text}; stopped it; see {DRIVE_LOG}; sm why {lock['version']}")
+            edge.raise_alarm(STUCK_ALARM, "ALERT", f"BUILD TIMER DRIVE STUCK: {text}; stopped it; see {DRIVE_LOG}; sm why {lock['version']}")
         return text
     version, sha = str(lock["version"]), str(lock.get("sha") or "")
     stopped = bool(lock.get("stopped"))
@@ -640,7 +640,7 @@ def safe_intro(text: str) -> str:
 
 
 def drive_argv(version: str, text: str, path: str = "main") -> list[str]:
-    """`sm release drive VERSION [--intro TEXT]`, or `sm release rc` on the branch path (Core numbers it), by this program's own interpreter, wrapped so that the wrapper first
+    """`sm release drive VERSION [--intro TEXT]`, or `sm release build` on the branch path (Core numbers it), by this program's own interpreter, wrapped so that the wrapper first
     writes its pid to the pid file and at the end the exit code to the exit file. No intro: the drive drafts its own."""
     command = ["rc"] if path == "branch" else ["drive", version, *(["--intro", text] if text else [])]
     argv = [sys.executable, "-m", "steuermaschine.app", "release", *command]
@@ -679,7 +679,7 @@ def cut(store: Any, decision: Decision, now: float, retries: int = 0) -> Decisio
     base = decision.model_dump()
     lock = {"pid": 0, "version": decision.version, "sha": decision.sha, "at": int(now), "intro": decision.intro, "retries": retries}
     if not take_lock(lock):
-        return Decision(**{**base, "action": "skipped", "reason": f"the RC timer's drive lock {DRIVE_LOCK} is held"})
+        return Decision(**{**base, "action": "skipped", "reason": f"the build timer's drive lock {DRIVE_LOCK} is held"})
     for name in (DRIVE_EXIT, DRIVE_PID):
         statedir.path(name).unlink(missing_ok=True)
     ds = read_json(statedir.path(DRIVE_STATE))
@@ -729,7 +729,7 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     settle(store, now, log, note)
     try:
         if rc_follow.resume(store):
-            log("rc follow: started again for an open release candidate")
+            log("rc follow: started again for an open build")
     except OSError as error:
         log(f"rc follow did not start: {error!r}")
     if path_of(rt) == "branch":
@@ -793,7 +793,7 @@ def mode_mismatch(configured: str, running: str, row: Any) -> str:
         return ""
     at = f" at {row.get('at')}" if isinstance(row, dict) and row.get("at") else ""
     shown = f"its log last printed `rc timer ({printed})`{at}" if printed else f"it runs `rc timer ({running})`"
-    return (f"RC TIMER MODE MISMATCH: the setting rc_timer is {configured}, but the queue daemon runs {running} ({shown}): "
+    return (f"BUILD TIMER MODE MISMATCH: the setting rc_timer is {configured}, but the queue daemon runs {running} ({shown}): "
             f"restart the queue daemon; the switch is done when the queue log prints `rc timer ({configured})`")
 
 
@@ -811,17 +811,17 @@ def check_mode(rt: Any, configured: str | None = None) -> str:
 
 
 @native("release rc-timer", writes=False, help=H(
-    "What the RC timer would do right now: would it cut a Core release candidate, or why not (this command never cuts).",
-    "Use when you want to see why the RC timer logged `skipped` or `would cut`, or to check its rules against today's main.",
-    "nothing (read-only: Core's runs, tags and compare on GitHub, the release files and the load); it never dispatches an RC.",
-    "sm release rc-timer", "sm release rc (the owner's manual request); the queue log holds the timer's line of every slot",
+    "What the build timer would do right now: would it cut a Core build, or why not (this command never cuts).",
+    "Use when you want to see why the build timer logged `skipped` or `would cut`, or to check its rules against today's main.",
+    "nothing (read-only: Core's runs, tags and compare on GitHub, the release files and the load); it never dispatches a build.",
+    "sm release rc-timer", "sm release build (the owner's manual request); the queue log holds the timer's line of every slot",
     "The queue tick decides every 15 minutes, in the queue log and the state row rc-timer.json.\n"
     "Setting rc_timer_hours: the hours with slots, OPEN-CLOSE in Europe/Berlin; default 0-24 (round the clock), 7-23 pauses at night.\n"
     "Setting rc_timer: off | shadow (default) | live; live: the tick starts one detached `sm release drive X.Y.ZrcN --intro ...`\n"
     "under the lock rc-timer-drive.lock when it would cut; exit 75 re-runs it (at most 4 times); a failed drive raises the ALERT\n"
     "rc-timer-drive-failed and no new drive of that version starts until it is acknowledged; a stuck one rc-timer-drive-stuck.\n"
-    "Setting rc_path: main (default; that drive) or branch: the tick starts `sm release rc`, Core cuts on release/vX.Y.ZrcN, main stays open.\n"
-    "Skips: load above 25, a merge freeze or a cut between freeze and tag, a release drive running, an unresolved failed RC, red main,\n"
+    "Setting rc_path: main (default; that drive) or branch: the tick starts `sm release build`, Core cuts on release/vX.Y.ZrcN, main stays open.\n"
+    "Skips: load above 25, a merge freeze or a cut between freeze and tag, a release drive running, an unresolved failed build, red main,\n"
     "no commit green including the macOS lane, nothing user-facing (feat, fix, perf) since the last tag, or the timer's own\n"
     "drive still running. Never finals."))
 def rc_timer_cmd() -> Decision:

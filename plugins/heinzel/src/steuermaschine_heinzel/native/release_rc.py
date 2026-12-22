@@ -1,4 +1,4 @@
-"""`sm release rc [COMMIT]`: request one release candidate (RC) of Core on its PR-tested base.
+"""`sm release build [COMMIT]`: request one release candidate (RC) of Core on its PR-tested base.
 
 It prints the plan (commit, next RC version, the base rule, what an RC publishes) and Core's readiness, read only:
 Core's cut job on main and the owner's settings. While anything there is missing it dispatches nothing and exits 75
@@ -42,7 +42,7 @@ def dispatch(gh: Gh, repo: str, args: list[str], plan: rc.RcPlan, at: float, tag
             pending = (before or {}).get("pending")
             if pending:
                 if f"v{pending['version']}" not in tags:
-                    raise Refuse(f"previous RC dispatch at {pending['at']} is unconfirmed; inspect it before retrying", check)
+                    raise Refuse(f"previous build dispatch at {pending['at']} is unconfirmed; inspect it before retrying", check)
                 kept.insert(0, pending)  # its tag appeared since the interrupted dispatch
             store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"pending": request, "requests": kept})
             done = gh.run(args, retry=False)
@@ -59,21 +59,21 @@ def dispatch(gh: Gh, repo: str, args: list[str], plan: rc.RcPlan, at: float, tag
             except OSError:
                 plan.lines.append(f"Dispatch succeeded but its receipt remains pending. Do not retry. Check with {check}.")
     except Busy as error:
-        raise Refuse("another RC dispatch is in progress", check) from error
+        raise Refuse("another build dispatch is in progress", check) from error
     except OSError as error:
-        raise Refuse("cannot save the RC request, check its state before retrying", check) from error
+        raise Refuse("cannot save the build request, check its state before retrying", check) from error
 
 
 @native("release rc", writes=True, help=H(
-    "Request one release candidate (RC) of Core on its PR-tested base: the plan, Core's readiness, then the dispatch.",
-    "Use when a merged change should reach the Edge hosts, PyPI and TestFlight as an RC now (G1: request to published <= 30 min).",
+    "Request one build (build) of Core on its PR-tested base: the plan, Core's readiness, then the dispatch.",
+    "Use when a merged change should reach the hosts on the Dev channel, PyPI and TestFlight as a build now (G1: request to published <= 30 min).",
     "only when Core's cut job and the owner's settings are in place: dispatches Core's cut workflow on main and records the "
     "request time in the state store; its follower approves the verified signing and starts TestFlight. Otherwise nothing (GitHub reads only); it never changes a setting.",
-    "sm release rc", "sm status --metrics (the RC view: stages and G1); sm why X.Y.ZrcN",
+    "sm release build", "sm status --metrics (the build view: stages and G1); sm why X.Y.ZrcN",
     "COMMIT: a commit on main (default: main's head); Core's cut job takes the newest tested base at or before it.\n"
     "The version is X.Y.ZrcN: X.Y.Z the next stable, N from the tags. READINESS lists, read only, Core's cut job on main\n"
     "and each owner setting (the deploy key secret, the release/v*rc* and v* rulesets, the Mac signing environment's tag rule,\n"
-    "the channel variable); no iOS setting: the controller's follower uploads the RC's iOS build. `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
+    "the channel variable); no iOS setting: the controller's follower uploads the build's iOS build. `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
     "Exit 75 NOT-READY: something is missing or unreadable (fail closed), nothing was dispatched; 0: dispatched (or --dry-run with everything ready); 2: COMMIT is not on main."))
 def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A commit on Core's main; default: main's head."),
                dry_run: bool = typer.Option(False, "--dry-run", help="Print the plan and the readiness; dispatch nothing.")) -> rc.RcPlan:
@@ -81,14 +81,14 @@ def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A comm
     gh, repo = client(), core_repo()
     sha, on_main, why = rc.resolve(gh, repo, commit or "main")
     if not sha:
-        raise Refuse(f"cannot read the commit {commit or 'main'} of {repo}: {why}", "sm release rc", code=2 if commit else 1)
+        raise Refuse(f"cannot read the commit {commit or 'main'} of {repo}: {why}", "sm release build", code=2 if commit else 1)
     if not on_main:
-        raise Refuse(f"{sha[:12]} is not on main{f' ({why})' if why else ''}: an RC is cut from a merged commit only", "sm release rc", code=2)
+        raise Refuse(f"{sha[:12]} is not on main{f' ({why})' if why else ''}: a build is cut from a merged commit only", "sm release build", code=2)
     found, why = rc.tags(gh, repo)
     checks, workflow = rc.readiness(gh, repo)
     plan = rc.RcPlan(commit=sha, requested=commit, on_main=True, version=rc.next_rc(found) if not why else "", checks=checks)
     if why:
-        plan.lines.append(f"UNKNOWN  the tags could not be read ({why}); Core's cut job numbers the RC itself")
+        plan.lines.append(f"UNKNOWN  the tags could not be read ({why}); Core's cut job numbers the build itself")
     if rc.blocking(checks):  # missing or unreadable: fail closed
         plan.exit = WAITING
         plan.lines.append(f"NOT-READY: {rc.summary(checks)}; nothing dispatched")
@@ -100,10 +100,10 @@ def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A comm
     args = ["workflow", "run", rc.CUT_WORKFLOW, "-R", repo, "--ref", "main"]
     if commit:
         if not rc.takes_commit(workflow):
-            raise Refuse(f"Core's {rc.CUT_WORKFLOW} takes no input `commit`; it cuts from main's newest tested base", "sm release rc", code=2)
+            raise Refuse(f"Core's {rc.CUT_WORKFLOW} takes no input `commit`; it cuts from main's newest tested base", "sm release build", code=2)
         args += ["-f", f"commit={sha}"]
     if not plan.version:  # a request is followed by its version
-        raise Refuse(f"the tags could not be read ({why}); nothing dispatched", "sm release rc", code=WAITING)
+        raise Refuse(f"the tags could not be read ({why}); nothing dispatched", "sm release build", code=WAITING)
     if cutting := [r for r in rc.open_requests(runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)) if r["state"] == rc.CUTTING]:
         raise Refuse(f"the cut of {cutting[0]['version']} requested at {cutting[0]['at']} has no tag yet; the next one starts when it is tagged or failed",
                      "sm release rc-follow", code=WAITING)

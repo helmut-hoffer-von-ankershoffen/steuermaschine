@@ -1,7 +1,7 @@
 """`sm release rc-follow [VERSION]`: carry a release candidate cut on its release branch from the dispatch to the
 published pre-release (setting `rc_path` = "branch"; Core ADR 0114). Main is not frozen and gets no commit.
 
-`sm release rc` dispatches Core's cut and starts this command detached; the queue tick starts it again while a request is
+`sm release build` dispatches Core's cut and starts this command detached; the queue tick starts it again while a request is
 open, so a stopped process or a restarted Mac loses nothing. One process per version (the store lock). It
 
 - waits for the tag Core's cut pushes; a cut run that failed, or ended green without a tag, fails the request;
@@ -156,7 +156,7 @@ class Follower:
         """Said and pushed at once: until a person looks, nothing of this tag is signed or built here."""
         from .queue_lib import edge
 
-        edge.raise_alarm(REFUSED, "ALERT", f"RC NOT TRUSTED: {self.tag}: {why}; its signing is not approved and TestFlight not started; it is checked again "
+        edge.raise_alarm(REFUSED, "ALERT", f"BUILD NOT TRUSTED: {self.tag}: {why}; its signing is not approved and TestFlight not started; it is checked again "
                          f"every {int(signing.CHECK_AGAIN // 60)} min; sm why {self.version}")
 
     def cut(self) -> tuple[str, str] | None:
@@ -261,7 +261,7 @@ def unasked_tags(rt: Any) -> list[str]:
         if reviewed is None:
             found.discard(tag)  # unreadable: looked at again
         elif not reviewed:  # on main: the older path's own release
-            edge.raise_alarm(f"{UNASKED}:{tag}", "ALERT", f"RC TAG NOBODY ASKED FOR: {tag} at {commit[:9]} is off main and no `sm release rc` here requested it: a cut "
+            edge.raise_alarm(f"{UNASKED}:{tag}", "ALERT", f"BUILD TAG NOBODY ASKED FOR: {tag} at {commit[:9]} is off main and no `sm release build` here requested it: a cut "
                              f"dispatched by hand, or the deploy key was used elsewhere. Its signing is not approved here; sm why {tag.removeprefix('v')}")
             lines.append(f"rc follow: {tag} was requested by nobody here: ALERT {UNASKED}:{tag}")
     store.save(SEEN_KIND, rc.REQUEST_KEY, {"tags": sorted(found | set(seen))})
@@ -295,10 +295,10 @@ def lock_name(version: str) -> str:
 
 
 @native("release rc-follow", writes=True, help=H(
-    "Carry a release candidate cut on its release branch to its published pre-release: signing approval and TestFlight.",
-    "Use when `sm release rc` dispatched a cut and its follower stopped; the queue tick starts it again by itself.",
+    "Carry a build cut on its release branch to its published pre-release: signing approval and TestFlight.",
+    "Use when `sm release build` dispatched a cut and its follower stopped; the queue tick starts it again by itself.",
     "approves the macOS signing of the candidate's own tag run when every check passes, starts the TestFlight step, records the request's state.",
-    "sm release rc-follow", "sm status --metrics (the RC view); sm why X.Y.ZrcN",
+    "sm release rc-follow", "sm status --metrics (the build view); sm why X.Y.ZrcN",
     "VERSION: an open request; default: the oldest one nobody follows. The signing is approved only when Core main's own\n"
     "scripts, run from main, accept the tag, its base and the release settings, a green cut run of main made this very tag,\n"
     "one deploy key exists and RELEASE_HOLD is empty; anything else waits for a person, with the reason.\n"
@@ -327,12 +327,12 @@ def rc_follow(version: str = typer.Argument("", metavar="[VERSION]", help="The c
                     out.state, why = rc.FAILED, f"its follower crashed ({type(error).__name__}: {error})"
                 out.version, out.exit = str(row["version"]), int(out.state == rc.FAILED)
                 if out.state == rc.FAILED:  # before the state is written: writing it can fail too
-                    edge.raise_alarm(ALARM, "ALERT", f"RC NOT PUBLISHED: v{out.version}: {why}; sm why {out.version}; the RC timer waits until sm alarm ack {ALARM}")
+                    edge.raise_alarm(ALARM, "ALERT", f"BUILD NOT PUBLISHED: v{out.version}: {why}; sm why {out.version}; the build timer waits until sm alarm ack {ALARM}")
                 mark(store, out.version, state=out.state, ended=runtime().providers.clock.now(), why=why)
         except Busy:
             continue
-        said = {rc.FAILED: f"RC FAILED v{out.version}: {why}", rc.NOTHING: f"NOTHING TO CUT: {why}"}
-        out.lines.append(said.get(out.state, f"RC PUBLISHED v{out.version}"))
+        said = {rc.FAILED: f"BUILD FAILED v{out.version}: {why}", rc.NOTHING: f"NOTHING TO CUT: {why}"}
+        out.lines.append(said.get(out.state, f"BUILD PUBLISHED v{out.version}"))
         return out
     out.exit = WAITING
     out.lines.append("every open request is followed by another process")

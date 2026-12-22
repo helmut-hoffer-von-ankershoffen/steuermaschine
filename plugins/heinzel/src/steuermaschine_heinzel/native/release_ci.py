@@ -164,7 +164,7 @@ def release_run(
     if version in ("next", "patch"):
         version = "next"
     elif re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+", version):
-        raise Refuse(f"{version} is a release candidate: Core's cut job numbers and cuts RCs", "sm release rc", code=2)
+        raise Refuse(f"{version} is a build: Core's cut job numbers and cuts builds", "sm release build", code=2)
     elif not EXACT.fullmatch(version):
         guard(version, None, "")  # refuses a non-version with the driver's own words
     if local:
@@ -364,7 +364,7 @@ def follow(dry_run: bool, ios: bool = True) -> Follow:
     try:
         found = follow_rc(gh, core_repo(), done.version or None, dry_run)
     except Exception as error:  # the Latest's result of this tick stands; the candidate's step is said, and tried next tick
-        found = Follow.model_validate({"rc": "?", "exit": 1, "lines": [f"follow: the release candidate's iOS step failed ({type(error).__name__}: {str(error)[:200]})"]})
+        found = Follow.model_validate({"rc": "?", "exit": 1, "lines": [f"follow: the build's iOS step failed ({type(error).__name__}: {str(error)[:200]})"]})
     if not found.rc:
         return done
     return done.model_copy(update={"rc": found.rc, "rc_ios": found.rc_ios, "exit": max(done.exit, found.exit), "lines": [*done.lines, *found.lines]})

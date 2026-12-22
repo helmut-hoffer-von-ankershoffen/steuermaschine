@@ -120,8 +120,8 @@ def rc_due(row: Any, now: float, release: str, cut_since: float, hours: str = "0
     written = float(row.get("written") or 0)
     if not since or now - since < RC_DUE_SECONDS or now - written > row_max_age(hours, written, now) or cut_since >= since:
         return ""
-    return (f"the RC timer would cut {row.get('version')} on {str(row.get('sha'))[:8]} for {int((now - since) / 60)} min and "
-            "nothing cut it: sm release rc-timer, then sm release rc")
+    return (f"the build timer would cut {row.get('version')} on {str(row.get('sha'))[:8]} for {int((now - since) / 60)} min and "
+            "nothing cut it: sm release rc-timer, then sm release build")
 
 
 def stall_keys(alarms: dict[str, Any], now: float, rc: bool = False) -> list[str]:
@@ -409,7 +409,7 @@ def tick(log: Callable[[str], None], note: Callable[[str], None], now: float) ->
             edge.clear_alarm(key)
         timer_live = edge.setting("rc_timer") == "live"
         due = timer_due(now, release_running()) if timer_live else ""
-        mark(RC_DUE, "ALERT", due and f"RC DUE: {due}")  # a live timer's stall pages the owner whatever the wake does
+        mark(RC_DUE, "ALERT", due and f"BUILD DUE: {due}")  # a live timer's stall pages the owner whatever the wake does
         action, reason = decide(mode, "", "", "", "")
         line = f"stall wake (off): {reason}"
     else:
@@ -425,7 +425,7 @@ def evaluate(mode: str, state: dict[str, Any], alarms: Callable[[], dict[str, An
     live = mode == "live"
     release = release_running()
     due = timer_due(now, release)
-    mark(RC_DUE, "ALERT" if live or edge.setting("rc_timer") == "live" else "WARN", due and f"RC DUE: {due}")
+    mark(RC_DUE, "ALERT" if live or edge.setting("rc_timer") == "live" else "WARN", due and f"BUILD DUE: {due}")
     keys = stall_keys(alarms(), now, rc=bool(edge.setting("stall_wake_rc_due")))
     folder = edge.setting("asks_transcripts_dir")
     idle = coordinator_idle(keys, newest_transcript(Path(str(folder)) if folder else None), now)

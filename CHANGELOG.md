@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- One word per thing in what sm says: a build is every version cut from main, a release candidate is a plain number on its
+  way to Stable, a release is a promoted candidate; the channels are Dev, Beta and Stable. `sm release build [COMMIT]` is the
+  new name of `sm release rc`; the old name does the same for one version and says the new one on stderr. The alarm texts,
+  `sm status`, `sm why` and the help texts follow; the names of settings, alarm keys and JSON fields are unchanged.
+  `sm self lint --naming` checks the words.
 - Memory leak watch on the performance history of every host, instead of a sampler on one Mac: a web or daemon process that
   keeps growing over 8, 24 or 72 measured hours of one life raises the ALERT `memory-leak:HOST:SERVICE` with the growth per
   hour and since when; `sm status --performance` lists it in `leaks`. Samples now hold the footprint too (`web_footprint_mb`,

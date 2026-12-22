@@ -1,4 +1,4 @@
-"""Release candidates (RCs) of Core: their names, the plan of `sm release rc`, and the RC view of `sm status --metrics`,
+"""Release candidates (RCs) of Core: their names, the plan of `sm release build`, and the RC view of `sm status --metrics`,
 `sm status` and `sm why X.Y.ZrcN`.
 
 An RC is `X.Y.ZrcN` (PEP 440): X.Y.Z is the next stable version, N counts up from the tags. Core cuts it on its
@@ -9,7 +9,7 @@ TestFlight build is available to the internal group. G1 needs a request on this 
 establish how long the driver took.
 
 Reads only (GitHub's REST API through `gh`, PyPI and the iOS receipt through the callers' functions), except
-`dispatch`, the one write of `sm release rc`. Nothing here sets a variable, a secret, a ruleset or an environment: the
+`dispatch`, the one write of `sm release build`. Nothing here sets a variable, a secret, a ruleset or an environment: the
 readiness checks name the owner setting that is missing and leave it to the owner.
 """
 
@@ -139,7 +139,7 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
         data, why, absent = _api(gh, f"repos/{repo}/contents/{path}?ref=main")
         if absent:
             checks.append(Check(name=f"Core: {path} on main", state=MISSING, detail="not built yet",
-                                needs="Core PRs C1 (RC names in the release scripts) and C2 (the cut job that replaces edge.yml)"))
+                                needs="Core PRs C1 (build names in the release scripts) and C2 (the cut job that replaces edge.yml)"))
         elif not isinstance(data, dict):
             checks.append(Check(name=f"Core: {path} on main", state=UNKNOWN, detail=why or "no answer"))
         else:
@@ -211,7 +211,7 @@ def summary(checks: list[Check]) -> str:
     return "; ".join(parts)
 
 
-# ----------------------------------------------------------------------------- the requests of `sm release rc`
+# ----------------------------------------------------------------------------- the requests of `sm release build`
 CUTTING, TAGGED, PUBLISHED, FAILED, NOTHING = "cutting", "tagged", "published", "failed", "nothing"
 """The state of a request that `sm release rc-follow` carries; a request without one is older and only a time."""
 
@@ -222,7 +222,7 @@ def open_requests(data: Any) -> list[dict[str, Any]]:
     return [r for r in rows or [] if isinstance(r, dict) and r.get("state") in (CUTTING, TAGGED)]
 
 
-# ----------------------------------------------------------------------------- the plan of `sm release rc`
+# ----------------------------------------------------------------------------- the plan of `sm release build`
 class RcPlan(Model):
     commit: str = ""
     requested: str = ""  # the COMMIT argument as given; "" = main's head
@@ -240,10 +240,10 @@ class RcPlan(Model):
     lines: list[str] = []
 
     def render(self) -> list[str]:
-        out = ["RC PLAN",
+        out = ["BUILD PLAN",
                f"  commit     {self.commit or '?'}" + (" (main's head)" if not self.requested else f" (requested {self.requested})")
                + ("" if self.on_main else "  NOT ON MAIN"),
-               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the RC)",
+               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the build)",
                f"  base       {self.base_rule}",
                f"  publishes  {'; '.join(self.publishes)}",
                "READINESS (read only; no setting is changed here)",
@@ -367,7 +367,7 @@ class RcView(Model):
     published_7d: int | None = None  # distinct published GitHub RC tags; None without complete history
     history_error: str = ""
     named: bool = False  # an explicitly requested tag need not be the newest
-    checks: list[Check] = []  # only when no RC is published yet, or for `sm release rc`
+    checks: list[Check] = []  # only when no RC is published yet, or for `sm release build`
     macs: list[Mac] = []
     target: float = G1_TARGET
     stretch: float = G1_STRETCH
@@ -378,9 +378,9 @@ class RcView(Model):
         if self.newest is None and self.tried:
             return f"{self.tried}: no such release" if self.absent else f"{label}{self.tried} could not be read: {self.why}"
         if self.newest is None and self.history_error:
-            return "Release candidate history incomplete"
+            return "Build history incomplete"
         if self.newest is None:
-            return f"No release candidates published yet: {summary(self.checks) if self.checks else 'readiness not read'}"
+            return f"No builds published yet: {summary(self.checks) if self.checks else 'readiness not read'}"
         rc = self.newest
         took = "-" if rc.minutes is None else f"{rc.minutes:.1f} min"
         state = "published" if rc.published else "not published yet: " + ", ".join(s.name for s in rc.stages if not s.done)
@@ -391,7 +391,7 @@ class RcView(Model):
         return f"{label}{rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
 
     def render(self) -> list[str]:
-        out = [f"RELEASE CANDIDATES  {self.headline()}"]
+        out = [f"BUILDS  {self.headline()}"]
         if self.newest is not None:
             out += [f"     {s.line()}" for s in self.newest.stages]
             if self.newest.upload_accepted:
@@ -400,9 +400,9 @@ class RcView(Model):
             out.append(f"     G1 clock: {self.newest.start[:16] or '-'} -> {self.newest.end[:16] or '-'}  target <= {self.target:g}, stretch <= {self.stretch:g}")
         if self.newest is not None or self.published_7d is not None or self.history_error:
             count = str(self.published_7d) if self.published_7d is not None else f"unknown ({self.history_error or 'release history not read'})"
-            out.append(f"     GitHub RCs published in the last 7 days: {count}")
+            out.append(f"     GitHub builds published in the last 7 days: {count}")
         if self.published_1h is not None:
-            out.append(f"     GitHub RCs published in the last hour: {self.published_1h} (target 4)")
+            out.append(f"     GitHub builds published in the last hour: {self.published_1h} (target 4)")
         out += [f"     {c.line()}" for c in self.checks]
         out += [f"     {m.line()}" for m in self.macs]
         return out + [f"UNKNOWN  {u}" for u in self.unknown]
@@ -462,7 +462,7 @@ def request_history(w: Any, store: Any, tags: list[str], unknown: list[str]) -> 
             requests.append(pending)
         return requests + driver_requests(w, tags)
     except (OSError, ValueError, TypeError, AttributeError) as error:
-        unknown.append(f"release candidates: request history unreadable ({type(error).__name__})")
+        unknown.append(f"builds: request history unreadable ({type(error).__name__})")
         return []
 
 
@@ -607,5 +607,5 @@ def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, py
     newest, why = one(gh, repo, rcs[0][0], pypi, testflight, requests, ios_build, upload, sample={"published": rcs[0][1]})
     if newest is None:  # it is in the release list, so it is published: never "none published yet"
         return RcView(tried=rcs[0][0], why=why, published_7d=week, published_1h=hour, history_error=history_error, macs=macs,
-                      unknown=[f"release candidates: cannot read releases ({rcs[0][0]}: {why})"])
+                      unknown=[f"builds: cannot read releases ({rcs[0][0]}: {why})"])
     return RcView(newest=newest, published_7d=week, published_1h=hour, history_error=history_error, macs=macs)

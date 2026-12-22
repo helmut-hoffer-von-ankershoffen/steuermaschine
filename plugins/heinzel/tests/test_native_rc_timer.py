@@ -99,7 +99,7 @@ def test_perf_and_breaking_feat_count_as_user_facing():
 
 @pytest.mark.parametrize("field,value,needle", [
     ("frozen", "scope release", "merge freeze"), ("drive", "a release command is running", "release command"),
-    ("previous", "the previous RC 0.9.99rc3 failed and is unresolved", "failed and is unresolved"), ("load", 25.5, "load 25.5 is above 25"),
+    ("previous", "the previous build 0.9.99rc3 failed and is unresolved", "failed and is unresolved"), ("load", 25.5, "load 25.5 is above 25"),
     ("unreadable", "the tags (boom)", "fails closed")])
 def test_each_skip_rule_names_its_reason(field, value, needle):
     f = t.Facts(sha=A, since="v1", subjects=["fix: x"], tags=["v0.9.99rc3"], **{field: value})
@@ -317,7 +317,7 @@ def test_exit_75_runs_the_same_drive_again_at_the_next_slot_a_bounded_number_of_
     assert drive.tick(NOW + 900).action == "cut"
     calls = len(gh.calls)
     # the drive left its own unfinished receipt: the normal path would skip on it, the re-run resumes it
-    monkeypatch.setattr(t, "local_state", lambda store: ("", "", "the previous RC 0.9.99rc4 stopped unfinished"))
+    monkeypatch.setattr(t, "local_state", lambda store: ("", "", "the previous build 0.9.99rc4 stopped unfinished"))
     for n in range(1, t.RETRIES + 1):
         drive.end(75)
         again = drive.tick(NOW + 900 * (n + 1))
@@ -334,7 +334,7 @@ def test_exit_75_runs_the_same_drive_again_at_the_next_slot_a_bounded_number_of_
 def test_a_re_run_waits_for_the_load_a_freeze_or_another_failed_rc(drive, gh, tmp_path, monkeypatch):
     (tmp_path / t.DRIVE_STATE).write_text(json.dumps({"retry": {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}}))
     for local, load, needle in [(("", "", ""), 30.0, "load 30.0"), (("scope release", "", ""), 1.0, "merge freeze"),
-                                (("", "", "the previous RC 0.9.99rc3 failed and is unresolved"), 1.0, "0.9.99rc3 failed")]:
+                                (("", "", "the previous build 0.9.99rc3 failed and is unresolved"), 1.0, "0.9.99rc3 failed")]:
         monkeypatch.setattr(t, "local_state", lambda store, local=local: local)
         got = t.rerun(drive.rt, {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}, NOW, load=load)
         assert got.action == "skipped" and needle in got.reason and "re-run of 0.9.99rc4 after exit 75 waits" in got.reason
@@ -414,7 +414,7 @@ def test_live_starts_nothing_when_a_skip_rule_holds(drive, gh, facts, monkeypatc
 
 
 @pytest.mark.parametrize("local", [("scope release", "", ""), ("", "a release command is running", ""),
-                                   ("", "", "the previous RC 0.9.99rc3 failed and is unresolved")])
+                                   ("", "", "the previous build 0.9.99rc3 failed and is unresolved")])
 def test_live_starts_nothing_under_a_freeze_a_running_drive_or_a_failed_rc(drive, gh, monkeypatch, local):
     facts_for(gh, [run(3, A), lane(4, A)])
     monkeypatch.setattr(t, "local_state", lambda store: local)
@@ -711,7 +711,7 @@ def stopped(tmp_path, monkeypatch, gh):
 
 
 def test_the_night_a_stopped_drive_of_a_published_rc_does_not_hold_the_next_cut(stopped):
-    assert t.local_state(None)[2] == "the previous RC 0.9.99rc20 stopped unfinished"  # the receipt alone, as that night
+    assert t.local_state(None)[2] == "the previous build 0.9.99rc20 stopped unfinished"  # the receipt alone, as that night
     facts = stopped.gather()
     assert facts.previous == "" and t.decide("live", facts)[:3:2] == ("would-cut", "0.9.99rc21")
     stopped.tail = [RC20_TAIL | {"status": "in_progress", "conclusion": None}]  # 01:47 UTC: the tail may still run
@@ -729,9 +729,9 @@ def test_the_night_a_stopped_drive_of_a_published_rc_does_not_hold_the_next_cut(
 def test_a_stopped_drive_of_an_rc_that_is_not_out_or_red_still_holds_and_says_why(stopped, change, why):
     vars(stopped).update(change)
     action, reason, version, _sha = t.decide("live", stopped.gather())
-    assert (action, version) == ("skipped", "") and reason.startswith("the previous RC 0.9.99rc20 stopped unfinished: ") and why in reason
+    assert (action, version) == ("skipped", "") and reason.startswith("the previous build 0.9.99rc20 stopped unfinished: ") and why in reason
 
 
 def test_an_unreadable_receipt_still_holds(stopped, tmp_path, monkeypatch):
-    monkeypatch.setattr(t, "local_state", lambda store: ("", "", "the previous RC 0.9.99rc21 stopped unfinished"))
+    monkeypatch.setattr(t, "local_state", lambda store: ("", "", "the previous build 0.9.99rc21 stopped unfinished"))
     assert "is unreadable" in stopped.gather().previous
