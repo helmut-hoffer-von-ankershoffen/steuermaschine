@@ -66,7 +66,7 @@ def setting(settings: Mapping, name: str):
     return LockSettings.model_fields[name].default if value is None else value
 
 
-def start_bar(settings: Mapping) -> float:
+def start_bar(settings: Mapping[str, object]) -> float:
     """The load at or above which no heavy local run starts: `lock_start_load`, never above MAX_LOAD; 0: off. The build
     timer's drive goes by the same bar (`rc_timer.load_bar`)."""
     return min(MAX_LOAD, max(0.0, float(setting(settings, "lock_start_load"))))
