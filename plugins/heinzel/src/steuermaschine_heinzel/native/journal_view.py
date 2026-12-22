@@ -3,7 +3,7 @@
 The queue loop, the release runner and the train write their own working files (queue.json, release.json,
 release/vX.Y.Z.json, train/vX.Y.Z.json, alarm.json, the hold files); those programs are not changed here. Every command
 that runs them (`daemon queue`, `daemon train`, `queue add|drop|hold|unhold`, `head ship`, `release resume`,
-`sm release VERSION`) and `sm self migrate-state` call `mirror`: what changed goes into the journal of its subject:
+`sm release drive VERSION`) and `sm self migrate-state` call `mirror`: what changed goes into the journal of its subject:
 
     pr/<N>            queue    the queue entry of the PR (status, detail, added, wait reason)
     version/<X.Y.Z>   train    the train of that version; tail: its release tail; receipt: the receipt in flight

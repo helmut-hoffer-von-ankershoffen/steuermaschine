@@ -300,8 +300,8 @@ world = ".sim/world.json"
 
 `sm self config` prints every effective value with its source: the core settings, the core tables `[github]` and
 `[sonar]`, every plugin table, and the process variables the core reads besides `SM_*` (`STEUERMASCHINE_HOME`,
-`STEUERMASCHINE_USER_CONFIG`, `STEUERMASCHINE_PROJECT`, `STEUERMASCHINE_RELEASE`, `STEUERMASCHINE_AGENT`, the XDG
-directories), which are one typed model too (`config.Environment`). A secret is a `SecretStr` and is printed
+`STEUERMASCHINE_USER_CONFIG`, `STEUERMASCHINE_PROJECT`, `STEUERMASCHINE_RELEASE`, `STEUERMASCHINE_LIVE`,
+`STEUERMASCHINE_AGENT`, the XDG directories), which are one typed model too (`config.Environment`). A secret is a `SecretStr` and is printed
 masked; a token is read only from the variable a setting names (`config.secret`).
 
 The core reads the environment in `config.py` only; `tests/test_core_settings.py` enforces it and lists the few
@@ -381,7 +381,7 @@ Everything Heinzelmännchen-specific. The core has no word of it (`tests/test_co
 | Part | Where | State |
 |---|---|---|
 | Native commands: `head`, `ci`, `queue`, `release`, `daemon`, `mini`, `beads`, `doc`, `gate`, `guard`, `timing`, `lim`, `note`, `status`, `tick`, `why` | `native/<area>.py`, logic in `native/<area>_lib/`; registry `native/__init__.py` | built, live; every command `@native` with a result model |
-| Pipelines `head admit` and `release cut` | `pipelines/head_admit.py`, `pipelines/release_cut.py`, `pipelines/common.py` | built; hidden from help, because `sm release VERSION` (Core's release workflow) is the way in today; each step calls a native command through `native.call`, so that command's own writers' lock holds |
+| Pipelines `head admit` and `release cut` | `pipelines/head_admit.py`, `pipelines/release_cut.py`, `pipelines/common.py` | built; hidden from help, because `sm release drive VERSION` is the way in today; each step calls a native command through `native.call`, so that command's own writers' lock holds |
 | Tool map | `toolmap.py`, registered through `Plugin.tool_map()` | built |
 
 ### The two pipelines
@@ -399,8 +399,8 @@ review: a different agent approves the digest of exactly those paths. Both pipel
 voids that command's verdict, not the pipeline's. Tests replace a step through `pipelines.common.OVERRIDE`; an override
 never opens a shut gate.
 
-Both pipelines are hidden from `sm -h`. To release, type `sm release VERSION`, which starts Core's release workflow;
-`sm release resume` is what that workflow calls. `release cut` and its steps remain for repair when `sm why VERSION`
+Both pipelines are hidden from `sm -h`. To release, type `sm release drive VERSION`; it takes every option of
+`sm release resume` and adds a guard against a mistyped version. `release cut` and its steps remain for repair when `sm why VERSION`
 names them: [RUNBOOK-release-cut.md](RUNBOOK-release-cut.md). Their inputs: `sm head admit --help`,
 `sm release cut --help`.
 

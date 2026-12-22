@@ -61,19 +61,30 @@ def dispatchable(gh, view, history=None):
     gh.on("run view 5", view)
 
 
+def test_a_real_release_refuses_before_any_dispatch_and_names_the_driver(rt, gh):
+    """Run 49738367626 (16 Dec 2026): Core's workflow refuses every real run, and the command promised to cut 0.9.98."""
+    dispatchable(gh, run_view())
+    for typed, driven in (("0.9.54", "0.9.54"), ("next", "patch")):
+        out = invoke(rt, ["release", typed])
+        assert out.exit_code == 1 and "refuses every real run" in out.stderr and f"sm release drive {driven}" in out.stderr
+    assert not [c for c in gh.calls if "workflow" in c]
+    help_text = invoke(rt, ["release", "--help"]).stdout + invoke(rt, ["release", "run", "--help"]).stdout + invoke(rt, ["release", "drive", "--help"]).stdout
+    assert "sm release drive 0.9.55" in help_text and "sm release drive 0.9.54" in help_text
+
+
 def test_release_version_is_short_for_release_run_and_dispatches_the_ci_chain(rt, gh):
     dispatchable(gh, run_view())
-    out, done = doc(rt, area.ChainRun, "release", "0.9.54")
-    assert out.exit_code == 0 and done.mode == "ci" and done.run_id == 5 and done.lines[-1] == "RELEASED (run 5)"
+    out, done = doc(rt, area.ChainRun, "release", "0.9.54", "--dry-run")
+    assert out.exit_code == 0 and done.mode == "ci" and done.run_id == 5 and done.lines[-1] == "DRY RUN OK (run 5)"
     dispatched = next(c for c in gh.calls if "workflow" in c and "run" in c and "release-chain.yml" in c)
     assert dispatched[dispatched.index("--ref") + 1] == "main"
-    assert "version=0.9.54" in dispatched and "dry_run=false" in dispatched
+    assert "version=0.9.54" in dispatched and "dry_run=true" in dispatched
     assert gh.writes() == []  # a workflow dispatch is the only write, and it changes no repository state by itself
 
 
 def test_a_failed_run_exits_1_and_says_how_to_resume(rt, gh):
     dispatchable(gh, run_view(conclusion="failure"))
-    out, done = doc(rt, area.ChainRun, "release", "run", "0.9.54")
+    out, done = doc(rt, area.ChainRun, "release", "run", "0.9.54", "--dry-run")
     assert out.exit_code == 1 and "ended failure" in done.lines[-1] and "dispatch again" in done.lines[-1]
     assert "Cut v0.9.54: failure" in done.lines
 
@@ -88,13 +99,13 @@ def test_dry_run_and_next_reach_the_workflow_inputs(rt, gh):
 
 def test_no_watch_returns_after_the_dispatch(rt, gh):
     dispatchable(gh, run_view(status="in_progress", conclusion=""))
-    out, done = doc(rt, area.ChainRun, "release", "0.9.54", "--no-watch")
+    out, done = doc(rt, area.ChainRun, "release", "0.9.54", "--no-watch", "--dry-run")
     assert out.exit_code == 0 and done.status == "in_progress" and "sm release status" in done.lines[0]
 
 
 def test_a_run_still_going_after_the_timeout_waits(rt, gh):
     dispatchable(gh, run_view(status="in_progress", conclusion=""))
-    out, done = doc(rt, area.ChainRun, "release", "0.9.54", "--timeout", "0")
+    out, done = doc(rt, area.ChainRun, "release", "0.9.54", "--timeout", "0", "--dry-run")
     assert out.exit_code == 75 and "still in_progress" in done.lines[-1]
 
 
@@ -102,7 +113,7 @@ def test_release_run_looks_past_candidates_for_the_final(rt, gh):
     history = [{"tagName": f"v0.9.54rc{n}"} for n in range(10, 0, -1)] + [{"tagName": "v0.9.53"}]
     dispatchable(gh, run_view(), history)
     out = invoke(rt, ["release", "0.9.54"])
-    assert out.exit_code == 0, out.stderr
+    assert out.exit_code == 1 and "sm release drive 0.9.54" in out.stderr  # a right version: the driver is named, no typo
 
 
 def test_release_run_waits_when_the_older_releases_cannot_be_read(rt, gh):
@@ -119,10 +130,9 @@ def test_a_mistyped_version_refuses_before_any_dispatch(rt, gh):
 
 
 def test_a_dispatch_without_a_new_run_refuses_instead_of_guessing(rt, gh):
-    gh.on("release list -R helmut-hoffer-von-ankershoffen/heinzel -L 10", [{"tagName": "v0.9.53"}])
     gh.on(LISTING, [{"databaseId": 4}])
     gh.on(WORKFLOW, "")
-    out = invoke(rt, ["release", "0.9.54"])
+    out = invoke(rt, ["release", "0.9.54", "--dry-run"])
     assert out.exit_code == 1 and "no new run appeared" in out.stderr + out.stdout
 
 

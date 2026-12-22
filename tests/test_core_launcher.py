@@ -56,6 +56,22 @@ def test_a_pin_to_a_release_of_this_install_wins_over_current(tmp_path):
     assert run(root, str(root / "releases" / "b"))[0] == "b"
 
 
+def test_the_launcher_says_what_is_live_now_for_each_sm_anew(tmp_path):
+    """The sm that another one starts keeps its pin, but not what was live when that one started."""
+    root = layout(tmp_path)
+    for name in ("a", "b"):
+        (root / "releases" / name / "venv" / "bin" / "steuermaschine").write_text('#!/bin/sh\necho "$STEUERMASCHINE_PINNED $STEUERMASCHINE_LIVE"\n')
+    a, b = (str((root / "releases" / name).resolve()) for name in ("a", "b"))
+    assert run_env(root).stdout.split() == [a, a]
+    assert run_env(root, STEUERMASCHINE_PINNED=b, STEUERMASCHINE_LIVE=b).stdout.split() == [b, a]
+    with_canary_launcher(root)
+    (root / "canary").symlink_to("releases/b")
+    assert run_env(root, "sm-canary", STEUERMASCHINE_LIVE=b).stdout.split() == [b, a]  # the canary runs b while a is live
+    (root / "current").unlink()
+    gone = run_env(root)
+    assert gone.returncode == 70 and "names no release" in gone.stderr
+
+
 def test_a_pin_outside_this_install_is_ignored(tmp_path):
     root = layout(tmp_path)
     foreign = release(tmp_path / "elsewhere", "evil")

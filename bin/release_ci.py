@@ -824,7 +824,7 @@ rel="$(cd "$root/canary" 2>/dev/null && pwd -P)" || rel=""
     [ -x "$rel/venv/bin/steuermaschine" ] && [ ! -L "$rel/venv/bin/steuermaschine" ] || exec "$root/bin/sm" "$@"
 @VERIFIER_PYTHON@ -I "$root/bin/verify_canary.py" "$rel" "@CANARY_SEAL@" || exec "$root/bin/sm" "$@"
 export PYTHONDONTWRITEBYTECODE=1
-export STEUERMASCHINE_PINNED="$rel"
+export STEUERMASCHINE_PINNED="$rel" STEUERMASCHINE_LIVE="$(cd "$root/current" 2>/dev/null && pwd -P)"
 if [ -f "$rel/user-config.toml" ]; then export STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml"; fi
 export STEUERMASCHINE_RELEASE="$root/current"
 exec "$rel/venv/bin/steuermaschine" "$@"

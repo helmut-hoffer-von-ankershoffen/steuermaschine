@@ -204,9 +204,17 @@ def test_operator_authorized_entry_is_never_armed(monkeypatch, already_armed):
     assert_immediate_merge(monkeypatch, already_armed, operator_authorized=True)
 
 
-def assert_immediate_merge(monkeypatch, already_armed, *, operator_authorized):
+@pytest.mark.parametrize("already_armed", [False, True])
+def test_a_batch_with_read_findings_is_never_armed(monkeypatch, already_armed):
+    """GitHub's auto-merge would merge it later, and nobody would read the findings again."""
+    assert_immediate_merge(monkeypatch, already_armed, operator_authorized=True, batch=True)
+
+
+def assert_immediate_merge(monkeypatch, already_armed, *, operator_authorized, batch=False):
     item = {"repo": auto_arm.hzlib.CORE, "pr": "42", "key": "core:42", "guarded_head": HEAD}
-    if operator_authorized:
+    if batch:  # no protected file: only the findings keep it off auto-merge
+        item.update(batch_members=[{}], batch_findings=["skip"], guard_digest="read")
+    elif operator_authorized:
         item["guard_authorization"] = {"head": HEAD, "base": BASE}
     info = {"state": "OPEN", "headRefOid": HEAD, "author": {"login": "owner"},
             "statusCheckRollup": [], "autoMergeRequest": {} if not already_armed else {"enabled": True}}
@@ -234,7 +242,8 @@ def assert_immediate_merge(monkeypatch, already_armed, *, operator_authorized):
     authorization_checks = iter([True, False])
     q = SimpleNamespace(deps_met=lambda *_: True, assess=lambda *_: "ready", log=lambda *_: None,
                         update=lambda *_args, **_kwargs: None, plan_guard=queue_daemon.plan_guard,
-                        authorization_current=lambda _: next(authorization_checks))
+                        authorization_current=lambda _: next(authorization_checks), guard_findings=lambda *_: ([], ""),
+                        findings_digest=lambda _: "read" if next(authorization_checks) else "others")
     auto_arm.one(q, item, [item])
     assert actions == (["disarm"] if already_armed else ["immediate"])
 

@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm release X.Y.Z` without `--dry-run` refuses at once and names `sm release drive X.Y.Z`, the command that cuts a release; it
+  dispatched Core's workflow before, which refuses every real run. The help, the runbook and `sm why X.Y.Z` name the driver too.
+- A pull request whose diff guard findings the operator read (`sm queue add N --expected-head SHA --authorize-guard REASON`) joins a
+  batch: one CI run for up to five of them. The batch is queued only when every finding of the combined diff is one of those, in
+  a file that is byte for byte the one that was read; the findings are read again right before the merge.
 - A full pull request run that was green only after a rerun counts as evidence: the queue takes the head's newest green run with its
   latest attempt, and Core's own judge on main decides what of the earlier attempts may count.
 - The live sm can be switched while a full suite runs, and nobody is refused while a switch only waits. A suite, a ship that
@@ -17,6 +22,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `bin/promote --wait-idle`) and announces itself only then, for at most 20 seconds for each of its two moves of the state; a
   write command that meets it waits it out. A ship or a follower that finds another version live ends with exit 75; the suite's
   receipt and the candidate's request stay. A copy that a switch which gave up left behind no longer replaces a newer state.
+- A write command that starts while the live sm is being switched ends with exit 75 instead of running on in the old version: the
+  launcher now says which release was live when it started the command (`STEUERMASCHINE_LIVE`).
 - The default of `release_dir` is `release-work/heinzel` in the project's state directory, a folder only this account may open. It
   was a fixed name under `/private/tmp`, which another program could make first. The setting and `HZ_RELEASE_DIR` are unchanged;
   whoever used the default clones Core at the new place. `bin/promote` and `bin/merge-slice` no longer use guessable names either.
