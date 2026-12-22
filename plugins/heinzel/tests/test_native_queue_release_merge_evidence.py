@@ -308,6 +308,36 @@ def test_a_daily_run_that_fails_after_the_focused_pass_was_kept_holds_from_then_
     assert main_tip.judged(q) == "red"  # unreadable holds too
 
 
+def lane_attempt(world, attempt, jobs):
+    """The jobs of one attempt of the lane on the tip, for the queue's reader and the paged one."""
+    run = NIGHT["lane"]["id"]
+    rows = [{"id": i, "name": n, "run_id": run, "run_attempt": attempt, "head_sha": TIP, "status": "completed", "conclusion": c}
+            for i, (n, c) in enumerate(jobs.items(), start=1)]
+    for query in ("per_page=100", "per_page=100&page=1"):
+        world.table[f"actions/runs/{run}/attempts/{attempt}/jobs?{query}"] = {"total_count": len(rows), "jobs": rows}
+
+
+@pytest.mark.parametrize(("latest", "first", "expected"), [
+    ({"macOS tests": "skipped"}, {"macOS tests": "failure"}, "red"),  # it ran short and did not repeat the failed Mac test
+    ({"macOS tests": "skipped"}, None, "red"),  # attempt 1 cannot be read
+    (None, {"macOS tests": "success"}, "red"),
+    ({"macOS tests": "skipped"}, {"macOS tests": "skipped", "Secret scan": "failure"}, "green"),
+    ({"macOS tests": "success"}, {"macOS tests": "failure"}, "green"),  # the rerun repeated it
+])
+def test_the_candidate_never_hides_a_macos_failure_of_an_earlier_attempt(monkeypatch, real_main_tip, latest, first, expected):
+    """Review of b5d60b23: without a pin rule A saw only the green end of the rerun, in the queue and in the release driver."""
+    runs = [listed(NIGHT["lane"], "completed", "success", attempt=2), listed(NIGHT["push"])]
+    world = Night(monkeypatch, runs)
+    for attempt, jobs in ((2, latest), (1, first)):
+        if jobs is not None:
+            lane_attempt(world, attempt, {**jobs, "CI OK": "success"})
+    assert main_tip.judged(world.q()) == expected
+    assert ("ran no macOS job" in main_tip.LAST[-1].reason) is (expected == "red")
+    rows = [NIGHT["lane"] | {"status": "completed", "conclusion": "success", "run_attempt": 2}, NIGHT["push"] | {"status": "in_progress", "conclusion": None}]
+    world.table[f"actions/workflows/ci.yml/runs?head_sha={TIP}&per_page=100"] = {"total_count": 2, "workflow_runs": rows}
+    assert runner.candidate_proves(TIP) is (expected == "green")
+
+
 def test_a_pin_that_ended_before_both_base_runs_began_does_not_hold_a_focused_candidate(monkeypatch, real_main_tip):
     world = base_night(monkeypatch, tips.OLD_PIN)
     assert main_tip.judged(world.q()) == "green" and world.data["main_failure"] == tips.OLD_PIN

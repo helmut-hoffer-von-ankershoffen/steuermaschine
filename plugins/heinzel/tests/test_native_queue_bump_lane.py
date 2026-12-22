@@ -153,6 +153,80 @@ def test_a_pinned_lane_failure_newer_than_the_parents_lane_stays(monkeypatch, re
     assert main_tip.judged(world.q()) == "red" and world.data["main_failure"] == pin
 
 
+def rerun(monkeypatch, **pin):
+    """The bump's short lane failed on attempt 1, was pinned, and is green on attempt 2."""
+    world = Bumped(monkeypatch, pin={**lane(LANE, TIP, "failure"), **pin})
+    world.runs[0] = lane(LANE, TIP, attempt=2)
+    world.jobs[(LANE, 1)] = [*short(LANE, TIP), job("Secret scan", "failure", LANE)]
+    return world
+
+
+def test_a_short_lane_that_passes_on_its_rerun_clears_its_own_pin(monkeypatch, real_main_tip):
+    """The rerun keeps the run number, which is newer than the parent's lane: main stayed red for good."""
+    world = Bumped(monkeypatch)
+    world.runs[0] = lane(LANE, TIP, "failure")
+    assert main_tip.judged(world.q()) == "red" and world.data["main_failure"]["databaseId"] == LANE
+    world.runs[0] = lane(LANE, TIP, attempt=2)
+    assert main_tip.judged(world.q()) == "green" and world.data["main_failure"] == {}
+
+
+@pytest.mark.parametrize("pin", [
+    {"databaseId": LANE + 1}, {"databaseId": LANE - 1}, {"headSha": PINNED}, {"headSha": None}, {"attempt": 2}, {"attempt": 3}, {"attempt": None}, {"attempt": "1"},
+])
+def test_only_a_later_attempt_of_the_pinned_run_itself_clears_it(monkeypatch, real_main_tip, pin):
+    world = rerun(monkeypatch, **pin)
+    assert main_tip.judged(world.q()) == "red" and world.data["main_failure"] == {**lane(LANE, TIP, "failure"), **pin}
+    assert "is newer than the lane proof" in main_tip.LAST[-1].reason
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: w.runs.__setitem__(0, lane(LANE, TIP, status="in_progress", attempt=2)),
+    lambda w: w.runs.__setitem__(0, lane(LANE, TIP, "failure", attempt=2)),
+    lambda w: w.runs.__setitem__(0, lane(LANE, TIP, "cancelled", attempt=2)),
+    lambda w: w.runs.__setitem__(0, {**lane(LANE, TIP), "attempt": None}),
+    lambda w: w.jobs.update({LANE: [{**j, "conclusion": "cancelled"} if j["name"] == "Changed paths" else j for j in w.jobs[LANE]]}),
+    lambda w: w.jobs.pop(LANE),
+    lambda w: w.jobs.pop(BASE_LANE),
+    lambda w: base_lane(w, conclusion="failure"),
+    lambda w: setattr(w, "message", "fix: x (#1410)"),
+])
+def test_a_rerun_that_is_not_green_or_a_parent_that_proves_nothing_keeps_the_pin(monkeypatch, real_main_tip, change):
+    world = rerun(monkeypatch)
+    change(world)
+    assert main_tip.judged(world.q()) in ("red", "unknown") and world.data["main_failure"]["databaseId"] == LANE
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+@pytest.mark.parametrize(("first", "why"), [
+    (lane_jobs(LANE, TIP, failed=tips.MACOS[0]), "attempt 1 did not pass " + tips.MACOS[0]),
+    ([*lane_jobs(LANE, TIP)[:1], job("macOS web end-to-end", "cancelled", LANE)], "attempt 1 did not pass macOS web end-to-end"),
+    ([job(tips.MACOS[0], None, LANE)], "attempt 1 did not pass"),
+    (None, "attempt 1 cannot be read"),
+])
+def test_a_macos_failure_of_an_earlier_attempt_is_not_hidden_by_a_short_rerun(monkeypatch, real_main_tip, pinned, first, why):
+    """Review of b5d60b23: attempt 1 ran the full lane and a Mac test failed; a rerun of the whole run ended short."""
+    world = rerun(monkeypatch)
+    pin = world.data["main_failure"] = world.data["main_failure"] if pinned else {}
+    world.jobs[(LANE, 1)] = first
+    assert main_tip.judged(world.q()) == "red" and world.data["main_failure"] == pin and why in main_tip.LAST[-1].reason
+
+
+def test_every_earlier_attempt_is_read(monkeypatch, real_main_tip):
+    world = rerun(monkeypatch)
+    world.runs[0] = lane(LANE, TIP, attempt=3)
+    world.jobs[(LANE, 2)] = lane_jobs(LANE, TIP, failed=tips.MACOS[0])
+    assert main_tip.judged(world.q()) == "red" and "attempt 2 did not pass" in main_tip.LAST[-1].reason
+    world.jobs[(LANE, 2)] = lane_jobs(LANE, TIP)  # the suites ran and passed there
+    assert main_tip.judged(world.q()) == "green"
+
+
+def test_a_hidden_macos_failure_of_a_bump_further_down_holds_too(monkeypatch, real_main_tip):
+    world = Bumped(monkeypatch, (TIP, "b" * 40, BASE))
+    world.runs[2] = {**world.runs[2], "attempt": 2}
+    world.jobs[(LANE - 1, 1)] = lane_jobs(LANE - 1, "b" * 40, failed=tips.MACOS[0])
+    assert main_tip.judged(world.q()) == "red" and "at its parent bbbbbbbb: attempt 1 did not pass" in main_tip.LAST[-1].reason
+
+
 def test_a_short_lane_on_a_content_commit_proves_nothing(monkeypatch, real_main_tip):
     runs, jobs = tips.green_tip()
     world = World(monkeypatch, runs, {**jobs, LANE: short(LANE, TIP)}, commit=CODE_COMMIT)
