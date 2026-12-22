@@ -88,6 +88,7 @@ def scripted(runs=(), main_runs=(), variables=()):
     c = FakeCommands()
     c.on(["gh", "run", "list", "-R", "helmut-hoffer-von-ankershoffen/heinzel", "-L", "100"], Result(0, json.dumps(list(runs))))
     c.on(["gh", "run", "list", "-R", "helmut-hoffer-von-ankershoffen/heinzel", "--workflow"], Result(0, json.dumps(list(main_runs))))
+    c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/variables/CHANNEL_FILE"], Result(1, "", "gh: Not Found (HTTP 404)"))  # off
     c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/variables?per_page=100"], Result(0, json.dumps({"variables": list(variables)})))
     c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/5/jobs?per_page=100"], Result(0, json.dumps({"jobs": alarm_cases.JOBS["5"]})))
     c.on(["ps"], Result(0, "  1 01:00 /sbin/launchd\n"))
