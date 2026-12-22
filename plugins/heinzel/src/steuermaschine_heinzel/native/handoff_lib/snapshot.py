@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from steuermaschine import pushing
 from steuermaschine.github import Gh
 from steuermaschine.models import Model
 
@@ -163,7 +164,14 @@ class World:
             self.step("commit", self.git(self.root, "-c", "commit.gpgsign=false", "commit", "-q", "--only", "-m", str(get(self.s, "handoff_commit_message")), "--", *present))
         sending = ahead + (1 if committed else 0)
         if sending:
-            self.step("push", self.git(self.root, "push", "-q", remote, f"{branch}:{branch}", timeout=300))
+            made, before = self.git(self.root, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", f"{remote}/{branch}")
+            self.step("rev-parse", made)
+            self.step("rev-parse", before)
+            done = pushing.push(["git", "-C", str(self.root), "push", "-q", remote, f"{branch}:{branch}"], run=self.commands.run, where=self.root,
+                                sha=made.out.strip(), ref=f"refs/heads/{branch}", before=before.out.strip(), remote=remote, timeout=300, env=self.env)
+            if done.lost:
+                raise StepFailed(f"{done.lost}; the commit stays in the tracker's repository")
+            self.step("push", done)
         return Handoff(snapshot_file=str(snapshot), committed=committed, pushed=bool(sending), published_commits=sending, staged=present,
                        commit=self.git(self.root, "rev-parse", "--short", "HEAD").out.strip())
 

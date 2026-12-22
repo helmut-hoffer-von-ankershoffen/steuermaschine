@@ -515,6 +515,26 @@ def test_pr_names_the_failing_hook_and_test_lines_of_a_failed_push(rt, gh, workt
     assert not any(c[:3] == ["gh", "pr", "create"] for c in gh.calls)
 
 
+DROPPED = Result(243, "confidential terms in the commits being pushed....Passed\n", "Connection to github.com closed by remote host.\n")
+
+
+def test_pr_pushes_once_more_when_only_the_connection_was_lost(rt, gh, worktree):
+    live_pr(gh)
+    gh.on("ls-remote --heads origin refs/heads/fix/x", "").on("gate run --max-wait", DROPPED, Result(0, "", ""))
+    out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
+    assert out.exit_code == 0 and "pushing once more" in out.stdout + out.stderr, out
+    assert sum("push" in c and "gate" in c for c in gh.calls) == 2
+
+
+def test_pr_says_plainly_that_the_connection_was_lost(rt, gh, worktree):
+    live_pr(gh)
+    gh.on("ls-remote --heads origin refs/heads/fix/x", "").on("gate run --max-wait", DROPPED)
+    out = invoke(rt, ["head", "pr", "abc", "fix: x", "--body-file", str(worktree), "--live"])
+    assert out.exit_code == 243 and "head pr: connection to GitHub lost during the push" in out.stderr, out
+    assert "confidential" not in out.stderr.split("no PR was opened")[0]
+    assert sum("push" in c and "gate" in c for c in gh.calls) == 2 and not any(c[:3] == ["gh", "pr", "create"] for c in gh.calls)
+
+
 def test_a_push_failure_without_a_known_line_shows_the_last_lines():
     assert push_failure.digest("") == ""
     assert push_failure.digest("a\n\nb\n") == "a | b"
@@ -1030,7 +1050,7 @@ def test_a_guard_authorization_for_a_repository_without_a_queue_is_refused_befor
         out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--authorize-guard", "fixture text", *live])
         assert out.exit_code == 2 and "cannot pass --authorize-guard" in out.stderr and "sm review dispatch" not in out.stderr, out
         assert f"sm queue add sm N --expected-head {HEAD} --authorize-guard" in out.stderr
-    assert not any("pr create" in line or "push" in line for line in gh.lines()) and not rt.providers.store.load("direct-merge", "pending")
+    assert not any("pr create" in line or "push" in line.split() for line in gh.lines()) and not rt.providers.store.load("direct-merge", "pending")
     from steuermaschine_heinzel.native.ship_lib import pr as ship_pr
     from steuermaschine_heinzel.native.ship_lib import repos
 

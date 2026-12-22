@@ -314,3 +314,11 @@ def test_unverified_origin_or_public_main_is_never_used(rt, git, needle, answers
     assert "private-token" not in out.stderr
     assert any("merge" in c and "--no-ff" in c for c in git.calls) is merged
     assert not any("push" in c for c in git.calls)
+
+
+def test_a_lost_connection_is_named_and_pushed_once_more(rt, git):  # noqa: F811
+    git.on("rev-parse HEAD", HEAD + "\n", MERGE + "\n").on("ls-remote --heads origin refs/heads/fix/x", f"{HEAD}\trefs/heads/fix/x\n")
+    git.on(f"push --no-follow-tags origin {MERGE}:refs/heads/fix/x", Result(243, "terms...Passed", "Connection to github.com closed by remote host."))
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 1 and "connection to GitHub lost during the push" in out.stderr and "sm pr update 109 again" in out.stderr, out
+    assert sum("push" in c and "gate" in c for c in git.calls) == 2

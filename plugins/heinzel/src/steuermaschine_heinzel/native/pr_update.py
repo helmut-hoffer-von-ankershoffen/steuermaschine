@@ -19,6 +19,7 @@ from typing import Any
 import typer
 from pydantic import Field
 
+from steuermaschine import pushing
 from steuermaschine.config import child_environment
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
@@ -200,7 +201,11 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
 
     entry = queued_entry(repo, number) if requeue_after else None
     verify_origin(rt, where, repo)
-    pushed = run([*deps.gate(), "git", "-C", str(where), "push", "--no-follow-tags", "origin", f"{out.after}:refs/heads/{branch}"], timeout=3600)
+    pushed = pushing.push([*deps.gate(), "git", "-C", str(where), "push", "--no-follow-tags", "origin", f"{out.after}:refs/heads/{branch}"],
+                          run=run, where=where, sha=out.after, ref=f"refs/heads/{branch}", before=head, timeout=3600)
+    if pushed.lost:
+        raise Refuse(f"{pushed.lost}; the merge commit {out.after[:8]} stays in the worktree",
+                     f"run sm pr update {number} again: it pushes this merge commit and merges nothing twice", code=1)
     if pushed.rc:
         cause = pushed.err.strip().splitlines()
         first = cause[0].removeprefix("sm: ") if cause else ""

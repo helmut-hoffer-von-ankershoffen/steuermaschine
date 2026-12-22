@@ -80,7 +80,7 @@ def test_handoff_checks_first_then_writes_commits_only_its_file_and_pushes_fast_
     done = invoke(rt_of(tmp_path, c, repo), ["doc", "handoff"])
     assert done.stdout == "handoff: committed and pushed 1 commit(s), on the remote at abc1234\n"
     assert (repo / "research/open-work.md").read_text().startswith("# Open work\n")
-    assert verbs(c) == ["rev-parse", "fetch", "merge-base", "rev-list", "add", "diff", "commit", "push", "rev-parse"]
+    assert verbs(c) == ["rev-parse", "fetch", "merge-base", "rev-list", "add", "diff", "commit", "rev-parse", "rev-parse", "config", "push", "rev-parse"]
     calls = [call for call in c.calls if call[:3] == ["git", "-C", str(repo)]]
     assert ["git", "-C", str(repo), "add", "--", "research/open-work.md"] in calls  # only the file it wrote
     assert ["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-q", "--only", "-m", "docs: refresh the tracking document", "--", "research/open-work.md"] in calls
@@ -219,3 +219,18 @@ def test_hour_and_handoff_units_do_not_pull_in_the_plugins_whole_registry():
         files = set(found.files)
         assert not {area + "__init__.py", area + "queue.py", area + "tick.py"} & files, found.path  # a change elsewhere in the plugin does not reach them
         assert {area + "handoff.py", area + "handoff_lib/hour.py"} <= files
+
+
+def test_a_lost_connection_is_named_and_the_handoff_pushed_once_more(tmp_path):
+    c, repo = world(tmp_path)
+    before, git = c.rules[-1][1], []
+
+    def dropping(argv):
+        if "push" in argv:
+            git.append(argv)
+            return Result(128, "", "Connection to github.com closed by remote host.\n")
+        return ok("main\trefs/heads/main\n") if "ls-remote" in argv else before(argv)
+
+    c.on(["git"], dropping)
+    done = invoke(rt_of(tmp_path, c, repo), ["doc", "handoff"])
+    assert done.exit_code == 1 and "connection to GitHub lost" in done.stderr and len(git) == 2, done

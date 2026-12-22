@@ -20,6 +20,7 @@ from typing import Any
 import typer
 from pydantic import Field
 
+from steuermaschine import pushing
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
@@ -137,6 +138,7 @@ def _notes(repo: Path) -> tuple[str, ...]:
 def export(push: bool = True, by: str = "") -> StateMove:
     repo = records()
     tree = worktree(repo)
+    theirs = ""
     if push and git("ls-remote", "--exit-code", "--heads", "origin", BRANCH, cwd=repo).rc == 0:
         _must(git("fetch", "--quiet", "origin", f"{BRANCH}:refs/remotes/origin/{BRANCH}", cwd=repo), f"git fetch origin {BRANCH}")
         theirs = _must(git("rev-parse", f"origin/{BRANCH}", cwd=tree), "git rev-parse").strip()
@@ -159,7 +161,10 @@ def export(push: bool = True, by: str = "") -> StateMove:
     out.commit = _must(git("rev-parse", "HEAD", cwd=tree), "git rev-parse").strip()
     out.lines = [f"export-state: {len(changed)} changed, {len(removed)} removed, commit {out.commit[:12]}"]
     if push:
-        done = git("push", "--quiet", "origin", f"{BRANCH}:{BRANCH}", cwd=tree)
+        done = pushing.push(["git", "-C", str(tree), "push", "--quiet", "origin", f"{BRANCH}:{BRANCH}"], run=runtime().providers.commands.run,
+                            where=tree, sha=out.commit, ref=f"refs/heads/{BRANCH}", before=theirs, timeout=120)
+        if done.lost:
+            raise Refuse(f"{done.lost}; the commit stays in {tree}", f"git -C {tree} push origin {BRANCH}:{BRANCH}", code=1)
         if done.rc:
             raise Refuse(f"push of {BRANCH} refused: {((done.err or done.out).strip().splitlines() or [''])[-1][:200]}; another Mac may be writing it: "
                          "never two writers, so this Mac stops here", "sm daemon import-state", code=1)

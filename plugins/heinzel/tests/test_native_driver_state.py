@@ -109,3 +109,22 @@ def test_a_second_writer_is_refused_and_does_not_push(tmp_path, monkeypatch, rem
     assert out.exit_code == 1
     run(pro, pro_state, monkeypatch, "import-state")
     assert (pro_state / "heinzel" / "queue.json").read_text() == "2"
+
+
+def test_a_lost_connection_is_named_and_not_taken_for_another_writer(tmp_path, monkeypatch, remote):
+    rt, state, _ = mac(tmp_path, monkeypatch, remote, "mini")
+    (state / "heinzel").mkdir(parents=True)
+    (state / "heinzel" / "queue.json").write_text("{}")
+    pushes = []
+
+    class Dropping(Git):
+        def run(self, argv, timeout=None, **_):
+            if "push" in argv:
+                pushes.append(argv)
+                return Result(128, "", "Connection to github.com closed by remote host.\n")
+            return super().run(argv, timeout)
+
+    rt._providers.commands = Dropping()
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(state))
+    out = invoke(rt, ["daemon", "export-state"])
+    assert out.exit_code == 1 and "connection to GitHub lost" in out.stderr and "another Mac" not in out.stderr and len(pushes) == 2, out

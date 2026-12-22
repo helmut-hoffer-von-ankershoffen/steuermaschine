@@ -838,6 +838,13 @@ def test_make_throwaway_pushes_one_empty_commit_from_a_temporary_worktree(tmp_pa
     cli.EDGE = cli.Edge(commands=Subprocess())
     monkeypatch.setattr(cli, "CORE_CLONE", clone)
     monkeypatch.setattr(cli, "SCRATCH", tmp_path / "scratch")
+    hook = clone / "hooks" / "pre-push"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\necho refused by the hook >&2\nexit 1\n")
+    hook.chmod(0o755)
+    with pytest.raises(SystemExit, match="git push failed: refused by the hook"):
+        cli.make_throwaway("fix/clock", tip)
+    hook.unlink()
     target, new = cli.make_throwaway("fix/clock", tip)
     assert target == f"validation/fix-clock-{tip[:8]}" and new != tip
     assert scratch_git("rev-parse", f"refs/heads/{target}", cwd=bare) == new
