@@ -456,7 +456,8 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "receipt for the git tree: `sm ship` pushes a code change only with it, and a second worktree or a rebase with the same tree\n"
     "reuses it. One suite at a time, in the heavy lane. A failed test runs once more, alone: if it passes, the suite counts and\n"
     "the test goes to the ledger of flaky tests and to its issue; if not, the head is refused, and so is a test that needed this\n"
-    "in two full runs of the branch in a row (it depends on the order). The caller's PYTEST_* variables do not reach the run,\n"
+    "in two full runs of the branch in a row (it depends on the order), unless another branch saw it in the last 14 days. Only\n"
+    "PATH, HOME, TMPDIR, the language and the user reach the run,\n"
     "and the worktree's environment must be the one uv.lock names. The same tree is not tried again without --rerun-flaky REASON. Documents, web and plugin files alone need no suite.\n"
     "Exit 0 READY, 1 NOT READY, 2 usage, 70 the host could not prepare the tree, 75 wait."))
 def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help="Core worktree whose HEAD is the head to check (default: the current directory)."),

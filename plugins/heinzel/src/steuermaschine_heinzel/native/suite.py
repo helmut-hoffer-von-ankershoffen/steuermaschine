@@ -4,12 +4,13 @@ Hosted CI repeated what this machine could have said: a unit or integration test
 pushed only with a receipt that the whole suite passed on exactly its tree. One suite runs at a time on a machine (a lock
 of its own, which names its holder), in the heavy lane of the run lock. What the evidence is: `check_lib/suite.py`.
 
-The run gets none of the caller's PYTEST_* variables and no other Python path (they could shrink or change what runs), and
-starts only when the worktree's environment is the one its lockfile names.
+The run gets only a short list of the caller's variables (`environment`), and starts only when the worktree's environment,
+seen with the same variables, is the one its lockfile names.
 
 A failed test is run again alone, once. Passes it, the suite counts and the sighting goes to the ledger
 (`flakes_lib/ledger.py`) and to the test's one bead; fails it again, the head is refused. A test that needs this in two
-full runs of one branch in a row is no flake: it depends on the order or on what this change does to it, and is refused. Neither the suite nor the second
+full runs of one branch in a row is no flake: it depends on the order or on what this change does to it, and is
+refused; unless the ledger saw it on another branch in the last days, for then the fault is not this branch's. Neither the suite nor the second
 run is repeated on the same tree afterwards, except by `--rerun-flaky REASON` (once, recorded).
 """
 
@@ -25,6 +26,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from steuermaschine import USAGE, WAITING
+from steuermaschine.config import child_environment
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.models import Model
 from steuermaschine.protocols import Busy
@@ -164,7 +166,7 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
     folder = statedir.path("suite")
     folder.mkdir(parents=True, exist_ok=True)
     check = [str(word) for word in setting(rt, "suite_environment_check")]
-    if check and (synced := rt.providers.commands.run(check, cwd=str(wt), timeout=300)).rc:
+    if check and (synced := rt.providers.commands.run(check, cwd=str(wt), timeout=300, env=environment())).rc:
         raise Refuse(f"NOT READY: the environment of {wt} is not the one its uv.lock names, so the suite would test other packages: "
                      f"{(synced.err or synced.out).strip()[-300:]}", f"(cd {wt} && uv sync --locked), then sm ship {wt} --live")
     report = folder / f"{name}.xml"
@@ -175,7 +177,7 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
     rt.say(f"suite: the full unit and integration suite of {wt.name} (about 5 to 8 minutes; the run lock says what it waits for)")
     began = clock.now()
     with isolated_gate(_preflight.gated(False, True, int(setting(rt, "suite_timeout_seconds")), rerun_flaky=reason, rerun_hint=hint,
-                                        drop=suite.ENVIRONMENT, drop_prefixes=("PYTEST_",), max_wait=int(setting(rt, "suite_wait_seconds")))) as gate:
+                                        environ=environment(), max_wait=int(setting(rt, "suite_wait_seconds")))) as gate:
         rc, output = gate(suite.argv(command, wt, report), cwd=wt)
     if rc == WAITING:
         raise Wait(f"the full suite did not start: {output.strip()[-400:]}", "the heavy lane of the run lock; run the same command again")
@@ -194,7 +196,7 @@ def again_alone(rt: Any, wt: Path, command: list[str], name: str, failures: list
 
     still = []
     report = statedir.path("suite") / f"{name}.alone.xml"
-    with isolated_gate(_preflight.gated(False, False, ALONE_SECONDS, max_wait=ALONE_WAIT, drop=suite.ENVIRONMENT, drop_prefixes=("PYTEST_",))) as gate:
+    with isolated_gate(_preflight.gated(False, False, ALONE_SECONDS, max_wait=ALONE_WAIT, environ=environment())) as gate:
         for failure in failures:
             report.unlink(missing_ok=True)
             rc, output = gate(suite.alone(command, failure["test"], report), cwd=wt)
@@ -238,6 +240,12 @@ def hash_of(text: str) -> int:
     import zlib
 
     return zlib.crc32(text.encode())
+
+
+def environment() -> dict[str, str]:
+    """The one environment of the lockfile check, the suite and a second run."""
+    everything = child_environment()
+    return {name: everything[name] for name in suite.ENVIRONMENT if name in everything}
 
 
 def branch_of(rt: Any, wt: Path) -> str:
@@ -298,7 +306,9 @@ def run(rt: Any, wt: Path, own_only: str, reason: str = "") -> SuiteCheck:
                 store.save(suite.FAILED, name, {**record, "failures": still, "retried": True})
                 raise _refused(wt, still, f"{len(still)} test(s) failed in the full suite and again alone")
         family, only_alone = branch_of(rt, wt), [failure["test"] for failure in failures]
-        before = set((store.load(suite.LAST, family) or {}).get("tests") or [])
+        now = rt.providers.clock.now()
+        elsewhere = {row["test"] for row in ledger.rows(statedir.path(ledger.FILE)) if row.get("branch") != family and now - row["at"] <= ledger.DAYS * 86400}
+        before = set((store.load(suite.LAST, family) or {}).get("tests") or []) - elsewhere
         store.save(suite.LAST, family, {"tests": only_alone, "tree": tree})
         if repeated := [{**failure, "message": f"depends on order: {failure.get('message') or 'no message'}"} for failure in failures if failure["test"] in before]:
             store.save(suite.FAILED, name, {**record, "failures": repeated, "retried": True})

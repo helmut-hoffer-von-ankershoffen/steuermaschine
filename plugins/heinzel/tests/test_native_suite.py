@@ -18,6 +18,7 @@ from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native import suite
 from steuermaschine_heinzel.native.check_lib import suite as evidence
 from steuermaschine_heinzel.native.flakes_lib import ledger
+from steuermaschine_heinzel.native.lock import WORKER_CAPS
 
 TREE = "7" * 40
 A, B = "tests/unit/x_test.py::test_a", "tests/integration/y_test.py::TestB::test_b[1-2]"
@@ -122,14 +123,38 @@ def test_a_test_that_passes_only_alone_twice_in_a_row_on_a_branch_depends_on_ord
     assert w.go().exit_code == 0
 
 
-def test_the_callers_environment_cannot_shrink_or_change_the_suite(world, monkeypatch):
-    """Review of 9511979c: PYTEST_ADDOPTS="-k one_test" ran one test and the receipt spoke for the full suite."""
-    for name, value in (("PYTEST_ADDOPTS", "-k one_test"), ("PYTEST_PLUGINS", "x"), ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"), ("PYTHONPATH", "/other"), ("UV_PROJECT_ENVIRONMENT", "/venv")):
-        monkeypatch.setenv(name, value)
+def test_check_suite_and_second_run_get_the_same_short_list_of_variables(world, monkeypatch):
+    """Reviews of 9511979c and 240be238: PYTEST_ADDOPTS shrank the suite, UV_ENV_FILE brought it back, and the lockfile
+    check looked at another environment than the suite."""
+    for name in ("PYTEST_ADDOPTS", "UV_ENV_FILE", "UV_PROJECT_ENVIRONMENT", "PYTHONPATH", "HZ_TEST_TIMEOUT_SCALE", "ANYTHING_ELSE"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
     w = world(A)
     assert w.go().exit_code == 0
-    for call in w.machine.ran("-m pytest"):
-        assert not {"PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "PYTHONPATH", "UV_PROJECT_ENVIRONMENT"} & set(call[2]) and call[2]["PATH"]
+    own = {"GIT_CONFIG_GLOBAL", "PYTEST_DEBUG_TEMPROOT", *WORKER_CAPS}  # what the check and the run lock add themselves
+    calls = [w.machine.ran("uv sync --locked --check"), w.machine.ran(SUITE), w.machine.ran(f" {A}")]
+    assert [len(c) for c in calls] == [1, 1, 1]
+    seen = []
+    for ((_, where, env),) in calls:
+        assert where == str(w.core) and set(env) - own <= set(evidence.ENVIRONMENT)
+        seen.append({name: env.get(name) for name in evidence.ENVIRONMENT if name != "HZ_GATE_HELD"})
+    assert seen[0] == seen[1] == seen[2] and seen[0]["LANG"] == "de_DE.UTF-8" and seen[0]["PATH"]
+
+
+def test_a_test_another_branch_saw_is_not_this_branchs_fault(world):
+    """Review of 240be238: a test that main breaks stopped every branch from its second full run on."""
+    w = world(A)
+    trees = iter("89654")
+
+    def on(branch):
+        w.machine.on("rev-parse HEAD^{tree}", next(trees) * 40).on("rev-parse --abbrev-ref HEAD", branch)
+        return w.go()
+
+    assert on("main").exit_code == on("feat/a").exit_code == on("feat/a").exit_code == 0  # recorded, not refused
+    assert [row["branch"] for row in w.ledger()] == ["main", "feat/a", "feat/a"]
+    assert [path for path, _ in w.beads].count("beads tasks add") == 1 and [path for path, _ in w.beads].count("beads tasks note") == 2
+    w.rt.providers.clock.t += 15 * 86400  # long ago is no excuse
+    assert on("feat/a").exit_code == 1
 
 
 def test_an_environment_that_is_not_the_lockfiles_is_refused_before_the_run(world):

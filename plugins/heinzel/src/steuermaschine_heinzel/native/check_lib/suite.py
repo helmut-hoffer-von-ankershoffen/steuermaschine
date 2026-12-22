@@ -24,7 +24,10 @@ RECEIPT = "heinzel.suite"  # receipt store: one green run per tree and command
 FAILED = "heinzel.suite.failed"  # state store: the last red run of a tree and command, with its failures
 HEADS = "heinzel.suite.head"  # state store: a commit whose tree has a receipt, for readers that know only the commit
 LAST = "heinzel.suite.last"  # state store: the tests that passed only alone in the last full run of a branch
-ENVIRONMENT = ("PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT", "UV_NO_SYNC")  # with every PYTEST_*: what changes which tests run, or on what code
+ENVIRONMENT = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "SHELL", "HZ_GATE_HELD", "SM_CALLER")
+"""All that the check of the environment, the suite and a second run get from the caller: where programs, the home and
+temporary files are, the language, who runs it, and the run lock's own two. Everything else could change which tests run
+or on what code (PYTEST_ADDOPTS, also through UV_ENV_FILE; UV_PROJECT_ENVIRONMENT; HZ_TEST_TIMEOUT_SCALE), so nothing else goes through."""
 MAX_RETRY = 5  # more failed tests than this are no flake: they are named, none is run again
 WIDTH = 300
 STOPPED = re.compile(r"^!{3,} (.+?) !{3,}\s*$", re.MULTILINE)  # pytest's own line for a session that ended early (a session timeout, an interrupt)
