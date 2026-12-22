@@ -393,11 +393,13 @@ def test_run_release(monkeypatch):
 @pytest.fixture
 def watcher(monkeypatch):
     """Scripts the waits of the keep_hold thread only (its 60 s ones: Thread.start and join use Event.wait too) and joins
-    that thread before the test's directory goes: left running it refreshed gate.hold in a later test (nhyuj)."""
+    that thread before the test's directory goes: left running it refreshed gate.hold in a later test (nhyuj). A thread
+    an earlier test left behind waits for real: it once took the answers meant for this test (PR 293)."""
     before, wait = set(threading.enumerate()), threading.Event.wait
     answers: list[bool] = []
     monkeypatch.setattr(train.threading.Event, "wait",
-                        lambda self, timeout=None: (answers.pop(0) if answers else True) if timeout == 60 else wait(self, timeout))
+                        lambda self, timeout=None: (answers.pop(0) if answers else True)
+                        if timeout == 60 and threading.current_thread() not in before else wait(self, timeout))
     yield answers
     for thread in set(threading.enumerate()) - before:
         thread.join(5)
