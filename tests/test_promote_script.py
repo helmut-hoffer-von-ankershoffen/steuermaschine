@@ -104,7 +104,10 @@ def test_the_switch_pending_file_names_this_promote_and_only_it_removes_it(tmp_p
     bash("clear_switch_pending", tmp_path)
     assert pending.read_text() == "1 other\n"
     text = PROMOTE.read_text()
-    assert text.index("mark_switch_pending") < text.index("wait_idle $((") and "trap clear_switch_pending EXIT" in text
+    assert "trap clear_switch_pending EXIT" in text
+    for path in (PROMOTE, PROMOTE.with_name("rollback"), PROMOTE.with_name("release_ci.py")):  # it announces itself only when it has waited
+        text = path.read_text()
+        assert text.index("wait_idle ") < text.index("wait_quiet ") < text.index("mark_switch_pending ||") < text.index("migrate_state_to ")
 
 
 def test_a_red_gate_let_through_records_its_reason_next_to_the_receipts(tmp_path):
@@ -171,7 +174,7 @@ def test_a_refused_move_stops_the_switch(tmp_path):
 def test_promote_and_rollback_migrate_the_state_before_they_switch():
     promote, rollback = PROMOTE.read_text(), PROMOTE.with_name("rollback").read_text()
     assert promote.index("migrate_state_to") < promote.index('say "5/5 switch"') and promote.index("wait_idle $((wait_min") < promote.index("migrate_state_to")
-    assert rollback.index("wait_idle") < rollback.index("migrate_state_to") < rollback.index("python3 -")
+    assert rollback.index("wait_idle") < rollback.index("migrate_state_to") < rollback.index("python3 - ")
 
 
 # ngjd: the switch holds the writers' lock exclusively, so no write command (they hold it shared) runs under it
@@ -209,6 +212,39 @@ def test_promote_waits_while_a_writer_holds_the_lock_shared_and_times_out_cleanl
         assert waited.stdout.strip() == "rc=0" and time.monotonic() - started > 0.5, waited.stderr
     finally:
         holder.wait(timeout=30)
+
+
+def test_the_wait_for_a_quiet_moment_announces_nothing_and_lets_every_other_writer_run(tmp_path):
+    import sys
+    import time
+
+    lock, pending = tmp_path / "writers.lock", tmp_path / ".cache" / "sm-promote-switch-pending"
+    assert bash(f'wait_quiet "{sys.executable}" "{lock}" 0; echo rc=$?', tmp_path).stdout.strip() == "rc=0"  # no lock file: nobody ever wrote
+    holder = subprocess.Popen([sys.executable, "-c", HOLD_SHARED, str(lock), "3"])
+    try:
+        for _ in range(100):
+            if Path(str(lock) + ".held").exists():
+                break
+            time.sleep(0.05)
+        assert bash(f'wait_quiet "{sys.executable}" "{lock}" 0; echo rc=$?', tmp_path).stdout.strip() == "rc=1"
+        waiting = subprocess.Popen(["bash", "-c", f'. "{LIB}"; wait_quiet "{sys.executable}" "{lock}" 30; echo rc=$?'], stdout=subprocess.PIPE, text=True,
+                                   env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
+        time.sleep(0.5)
+        for _ in range(3):  # `sm queue add` and others, while the switch waits
+            other = subprocess.run([sys.executable, "-c", TRY_SHARED, str(lock)], capture_output=True, text=True, check=False, timeout=30)
+            assert other.stdout.strip() == "free" and not pending.exists()
+        assert waiting.poll() is None
+        assert (waiting.communicate(timeout=30)[0] or "").strip() == "rc=0"
+    finally:
+        holder.wait(timeout=30)
+
+
+def test_the_switch_bounds_the_wait_of_a_release_that_knows_the_option(tmp_path):
+    entry = tmp_path / "sm"
+    entry.write_text('#!/bin/sh\ncase "$*" in "self migrate-state --help") echo "  --wait SECONDS" ;; *--list*) echo "{}" ;; *) echo "$*" >> "$HOME/calls" ;; esac\n')
+    entry.chmod(0o755)
+    done = bash(f'SM_SWITCH_HOLD=7; migrate_state_to "{entry}" c.toml; echo rc=$?', tmp_path)
+    assert done.stdout.strip() == "rc=0" and (tmp_path / "calls").read_text() == "self migrate-state --wait 7\n"
 
 
 def test_promote_takes_the_writers_lock_before_it_switches():

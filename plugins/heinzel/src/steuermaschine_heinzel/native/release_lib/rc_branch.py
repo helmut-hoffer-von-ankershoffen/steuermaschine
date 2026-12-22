@@ -32,6 +32,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from steuermaschine.native import writers_paused
+
 from . import rc
 
 PUBLISH = ".github/workflows/publish.yml"
@@ -181,7 +183,8 @@ class Checkouts:
         waited = base_wait(policy)
         require(waited, f"{what}: not decided yet, and Core names no BASE_WAIT: {last_line(asked)}")
         self.say(f"wait main's base rule on {base[:9]}, at most {waited // 60} min: {last_line(asked)}")
-        self.core_script(what, "-c", BASE_RULE, str(policy), base, timeout=waited + SCRIPT_SECONDS)
+        with writers_paused():  # Core's script only reads, for up to 20 minutes: a switch of the live sm does not wait for it
+            self.core_script(what, "-c", BASE_RULE, str(policy), base, timeout=waited + SCRIPT_SECONDS)
 
 
 def check_stamp(tree: Checkouts, head: str, channels: str) -> None:

@@ -31,7 +31,7 @@ from steuermaschine import WAITING
 from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import native, runtime
+from steuermaschine.native import native, runtime, writers_paused
 from steuermaschine.protocols import Busy
 
 from .. import state as statedir
@@ -229,7 +229,8 @@ class Follower:
                 if self.clock.now() >= until:
                     has = "tagged" if self.request.get("state") == rc.TAGGED else "no tag yet"
                     return rc.FAILED, f"not published within {LIMIT_SECONDS // 3600} h of the request ({has})"
-                self.clock.sleep(POLL_SECONDS)
+                with writers_paused():  # up to two hours: the live sm may be switched meanwhile
+                    self.clock.sleep(POLL_SECONDS)
         finally:
             for line in self.testflight.lines():
                 self.say(line)

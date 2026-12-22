@@ -21,8 +21,8 @@ The floor is:
   write a merge commit with GitHub's own subject, which the private-term deny-list refused (sm #109, #110);
   `sm pr update N` merges origin/main locally with a clean subject and pushes through the hooks;
 - no new admission or release write step (`sm head prepare|apply|admit|validate`, `sm release admit|resume`) while
-  bin/promote is switching the live sm (`switch_refusal`): promote writes PENDING with its pid before it waits for the
-  running steps to end, and removes it after the switch. A file whose pid is gone, or was reused by a process that
+  bin/promote is switching the live sm (`switch_refusal`): promote writes PENDING with its pid when the running steps
+  have ended, for the seconds of the switch, and removes it after it. A file whose pid is gone, or was reused by a process that
   started after the file was written, is stale and ignored.
 
 `FULL` names the full rule set that `sm-guard` tries as well; when it cannot load, the floor alone decides.
@@ -58,10 +58,8 @@ SWITCH_BLOCKED = ("Blocked: bin/promote is switching the live sm (pid {pid}); no
 PENDING = (".cache", "sm-promote-switch-pending")  # under the home directory; bin/promote writes its pid there
 SM_PROGRAMS = {"sm", "steuermaschine", "sm-dev"}
 EXACT_VERSION = re.compile(r"\d+\.\d+\.\d+(?:rc[1-9]\d*)?", re.ASCII)  # a final X.Y.Z or a release candidate X.Y.ZrcN
-ONE_WORD_STEPS = {"ship"}  # top-level verbs that are a write step by themselves: `sm ship WORKTREE` (not `group verb`)
 WRITE_STEPS = {("head", "prepare"), ("head", "apply"), ("head", "admit"), ("head", "validate"), ("release", "admit"), ("release", "resume"),
-               ("release", "cut"), ("release", "drive"), ("release", "run"),
-               ("ship",)}  # the same steps as busy_steps in bin/promote_lib.sh (a test holds them equal)
+               ("release", "cut"), ("release", "drive"), ("release", "run")}  # the same steps as busy_steps in bin/promote_lib.sh (a test holds them equal)
 
 # The former git hook, verbatim.
 GIT = re.compile(r"\bgit\b[^;&|\n]*?\b(push|commit)\b[^;&|\n]*")
@@ -329,12 +327,10 @@ def _elapsed_seconds(text: str) -> float | None:
 
 
 def sm_step(words: list[str], start: int) -> tuple[str, ...] | None:
-    """The command path (two words; one for a top-level verb in ONE_WORD_STEPS) of an sm call whose program is words[start], skipping `--format X`."""
+    """The command path (two words) of an sm call whose program is words[start], skipping `--format X`."""
     rest = words[start + 1:]
     while rest and rest[0].startswith("--format"):
         rest = rest[1:] if "=" in rest[0] else rest[2:]
-    if rest and rest[0] in ONE_WORD_STEPS:
-        return (rest[0],)
     if len(rest) >= 2 and rest[0] == "release" and EXACT_VERSION.fullmatch(rest[1]):
         return ("release", "run")  # `sm release 0.9.92` is `sm release run 0.9.92`, the default verb of the group
     return (rest[0], rest[1]) if len(rest) >= 2 else None

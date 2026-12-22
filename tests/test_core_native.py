@@ -1,5 +1,6 @@
 """Native commands: registered with @native, built into the tree, rendered in text and json, gated by a review."""
 
+import contextlib
 import json
 import sys
 import types
@@ -249,6 +250,85 @@ def test_a_write_command_waits_while_a_promote_switches_the_live_sm(tmp_path, mo
     assert invoke(r, ["demo", "list"]).exit_code == 0  # read commands are not held
     pending.write_text("999999999 2026-11-13T16:00:00Z\n")  # a dead pid: stale, ignored
     assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n"
+
+
+def test_a_write_command_waits_out_a_short_switch_and_then_runs_unless_another_release_is_live(tmp_path, monkeypatch):
+    import os
+
+    from steuermaschine import native as native_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".cache").mkdir()
+    pending = tmp_path / ".cache" / "sm-promote-switch-pending"
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+    r = rt(allow_unreviewed=True)
+    clock, slept = r.providers.clock, []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock.t += seconds
+        if len(slept) == 7:
+            pending.unlink()  # the switch needed seven seconds
+
+    monkeypatch.setattr(clock, "sleep", sleep)
+    assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n" and slept == [1.0] * 7
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+    slept.clear()
+    monkeypatch.setattr(native_mod, "live_changed", lambda: True)  # this process still runs the old release
+    changed = invoke(r, ["demo", "write", "x"])
+    assert changed.exit_code == 75 and changed.stdout == "" and "run the same command again" in changed.stderr
+    monkeypatch.setattr(clock, "sleep", lambda seconds: setattr(clock, "t", clock.t + seconds))
+    before = clock.t
+    pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
+    assert invoke(r, ["demo", "write", "x"]).exit_code == 75 and clock.t - before == native_mod.SWITCH_SECONDS  # one that hangs: refused as before
+
+
+def test_a_paused_write_command_lets_a_switch_in_and_takes_every_lock_again(tmp_path):
+    import fcntl
+    from types import SimpleNamespace
+
+    from steuermaschine import native as native_mod
+
+    r = SimpleNamespace(project=SimpleNamespace(home=tmp_path))
+    outer, inner = SimpleNamespace(path="ship", writes=True), SimpleNamespace(path="check", writes=True)
+
+    def free():
+        with (tmp_path / native_mod.WRITERS_LOCK).open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    with native_mod.writers_paused():  # no lock held: nothing to give back
+        pass
+    with native_mod.writers_lock(r, outer), native_mod.writers_lock(r, inner):
+        assert not free()
+        with native_mod.writers_paused():
+            assert free()  # both are given back
+            with native_mod.writers_paused():
+                pass
+            assert free()  # a pause in a pause takes nothing
+        assert not free()
+        with contextlib.suppress(ValueError), native_mod.writers_paused():
+            raise ValueError
+        assert not free()  # taken again after an error too
+        assert native_mod.writers_done() and not native_mod.writers_done() and not free()  # the outer command still writes
+        with native_mod.writers_paused():
+            assert free()
+        assert not free()
+    assert free()
+
+
+@pytest.mark.parametrize(("live", "pinned", "changed"), [("", "", False), ("a", "a", False), ("b", "a", True), ("a", "", False)])
+def test_whether_another_release_became_live_is_read_from_the_pointer(tmp_path, monkeypatch, live, pinned, changed):
+    from steuermaschine import native as native_mod
+
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(native_mod, "_release", lambda: str(tmp_path / live) if live else "")
+    monkeypatch.setattr(native_mod, "_running_release", lambda: str(tmp_path / pinned) if pinned else native_mod._release())
+    assert native_mod.live_changed() is changed
 
 
 def test_a_command_that_writes_only_with_its_option_is_a_read_during_a_promote(tmp_path, monkeypatch):

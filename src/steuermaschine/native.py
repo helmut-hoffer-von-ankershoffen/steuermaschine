@@ -348,7 +348,8 @@ def _group_command(run: Callable[..., Any]) -> Callable[..., Any]:
 
 
 WRITERS_LOCK = "writers.lock"  # in the project's state directory
-_WRITERS_HELD: contextvars.ContextVar[Any] = contextvars.ContextVar("steuermaschine_writers_lock", default=None)
+_WRITERS_HELD: contextvars.ContextVar[tuple[Any, ...]] = contextvars.ContextVar("steuermaschine_writers_lock", default=())
+"""The open lock files this run holds, outermost first; None in the place of one that `writers_done` gave back."""
 
 
 @contextlib.contextmanager
@@ -366,7 +367,7 @@ def writers_lock(rt: Any, cmd: Any, exclusive: bool = False) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        token = _WRITERS_HELD.set(handle)
+        token = _WRITERS_HELD.set((*_WRITERS_HELD.get(), handle))
         try:
             yield
         finally:
@@ -380,21 +381,63 @@ def writers_done() -> bool:
     caller's promise, not checked: nothing after this call writes a state file."""
     import fcntl
 
-    handle = _WRITERS_HELD.get()
-    if handle is None:
+    held = _WRITERS_HELD.get()
+    if not held or held[-1] is None:
         return False
-    fcntl.flock(handle, fcntl.LOCK_UN)
-    _WRITERS_HELD.set(None)
+    fcntl.flock(held[-1], fcntl.LOCK_UN)
+    _WRITERS_HELD.set((*held[:-1], None))
     return True
+
+
+@contextlib.contextmanager
+def writers_paused() -> Iterator[None]:
+    """Give the writers' lock back for a long part of a write command that writes no state (tests that run for minutes, a
+    wait for another process), and take it again after it. The live sm may be switched in between: taking the lock waits
+    out the seconds of such a switch, and `live_changed` says afterwards whether there was one. The caller's promise,
+    not checked: nothing inside writes a state file."""
+    import fcntl
+
+    held = [handle for handle in _WRITERS_HELD.get() if handle is not None]
+    for handle in held:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    token = _WRITERS_HELD.set(())  # a pause inside this one has nothing to give back, and nothing to take
+    try:
+        yield
+    finally:
+        _WRITERS_HELD.reset(token)
+        for handle in held:
+            fcntl.flock(handle, fcntl.LOCK_SH)
+
+
+def live_changed() -> bool:
+    """Whether another release is live than the one this process runs."""
+    live = _release()
+    return bool(live) and live != _running_release()
 
 
 @contextlib.contextmanager
 def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
     """One write run: the writers' lock (shared) for its whole length, and the pid of a pending switch (None: none, or
     `cmd` does not write). The native wrapper and every pipeline run go through here, so a promote or rollback and
-    `sm self migrate-state` see a pipeline (`sm release cut`, `sm head admit`) the same as a typed write command."""
+    `sm self migrate-state` see a pipeline (`sm release cut`, `sm head admit`) the same as a typed write command.
+
+    A switch announces itself only for the seconds it needs, so a run that meets one waits it out, without the lock: at
+    most SWITCH_SECONDS, then it is refused, as it is when another release is live afterwards."""
+    if not getattr(cmd, "writes", False) or _WRITERS_HELD.get():  # inside a write run the switch waits for that run
+        with writers_lock(rt, cmd):
+            yield None
+        return
+    clock, met = rt.providers.clock, None
+    until = clock.now() + SWITCH_SECONDS
+    while (pid := switch_pending(rt.providers.commands, clock.now())) is not None and clock.now() < until:
+        met = pid
+        clock.sleep(1.0)
     with writers_lock(rt, cmd):
-        yield switch_pending(rt.providers.commands, rt.providers.clock.now()) if getattr(cmd, "writes", False) else None
+        pending = switch_pending(rt.providers.commands, clock.now())
+        yield met if pending is None and met is not None and live_changed() else pending
+
+
+SWITCH_SECONDS = 45.0  # above the time a switch may hold new writers back (bin/promote_lib.sh, SM_SWITCH_HOLD)
 
 
 SWITCH_PENDING = (".cache", "sm-promote-switch-pending")  # under the home directory; bin/promote writes its pid there

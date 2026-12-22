@@ -13,6 +13,10 @@ A failed test is run again alone, once. Passes it, the suite counts and the sigh
 full runs of one branch in a row is no flake: it depends on the order or on what this change does to it, and is
 refused; unless the ledger saw it on another branch in the last days, for then the fault is not this branch's. Neither the suite nor the second
 run is repeated on the same tree afterwards, except by `--rerun-flaky REASON` (once, recorded).
+
+The writers' lock is held only while a suite writes (its start, its receipt, the ledger): it is given back while the tests
+run and while the suite waits. So the live sm may be switched under a running suite. Its receipt is kept by tree and
+command, which the new version reads too; with another suite command there it finds none and says that it runs one.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from steuermaschine import USAGE, WAITING
 from steuermaschine.config import child_environment
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.models import Model
+from steuermaschine.native import writers_paused
 from steuermaschine.protocols import Busy
 
 from .. import state as statedir
@@ -141,7 +146,8 @@ def one_at_a_time(rt: Any, wait: float) -> Iterator[None]:
             if who != told:
                 rt.say(f"suite: waits for the full suite of {who}")
                 told = who
-            clock.sleep(POLL_SECONDS)
+            with writers_paused():
+                clock.sleep(POLL_SECONDS)
     try:
         yield
     finally:
@@ -172,7 +178,8 @@ def yield_to_release(rt: Any, wait: float) -> None:
         if busy != told:
             rt.say(f"suite: waits for the release: {busy}")
             told = busy
-        clock.sleep(POLL_SECONDS)
+        with writers_paused():
+            clock.sleep(POLL_SECONDS)
 
 
 def leave_to_ci(rt: Any, wt: Path, reason: str) -> str:
@@ -211,7 +218,9 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
     folder = statedir.path("suite")
     folder.mkdir(parents=True, exist_ok=True)
     check = [str(word) for word in setting(rt, "suite_environment_check")]
-    if check and (synced := rt.providers.commands.run(check, cwd=str(wt), timeout=300, env=environment())).rc:
+    with writers_paused():
+        synced = rt.providers.commands.run(check, cwd=str(wt), timeout=300, env=environment()) if check else None
+    if synced is not None and synced.rc:
         raise Refuse(f"NOT READY: the environment of {wt} is not the one its uv.lock names, so the suite would test other packages: "
                      f"{(synced.err or synced.out).strip()[-300:]}", f"(cd {wt} && uv sync --locked), then sm ship {wt} --live")
     report = folder / f"{name}.xml"
@@ -224,7 +233,8 @@ def full_run(rt: Any, wt: Path, command: list[str], name: str, reason: str) -> d
     rt.say(f"suite: the full unit and integration suite of {wt.name} (about 5 to 8 minutes; the run lock says what it waits for)")
     started = clock.now()
     with isolated_gate(_preflight.gated(False, True, int(setting(rt, "suite_timeout_seconds")), rerun_flaky=reason, rerun_hint=hint,
-                                        environ=environment(), max_wait=int(setting(rt, "suite_wait_seconds")))) as gate:
+                                        environ=environment(), max_wait=int(setting(rt, "suite_wait_seconds")))) as gate, \
+            writers_paused():  # the tests write nothing of sm's state, and they run for minutes
         rc, output = gate(suite.argv(command, wt, report), cwd=wt)
     if rc == WAITING:
         raise Wait(f"the full suite did not start: {output.strip()[-400:]}", "the heavy lane of the run lock; run the same command again")
@@ -246,7 +256,8 @@ def again_alone(rt: Any, wt: Path, command: list[str], name: str, failures: list
     with isolated_gate(_preflight.gated(False, False, ALONE_SECONDS, max_wait=ALONE_WAIT, environ=environment())) as gate:
         for failure in failures:
             report.unlink(missing_ok=True)
-            rc, output = gate(suite.alone(command, failure["test"], report), cwd=wt)
+            with writers_paused():
+                rc, output = gate(suite.alone(command, failure["test"], report), cwd=wt)
             if rc == WAITING:
                 raise Wait(f"the second run of {failure['test']} did not start: {output.strip()[-300:]}", "a fast slot of the run lock; run the same command again")
             found = _read(report)
