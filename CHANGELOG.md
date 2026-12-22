@@ -12,9 +12,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - A full pull request run that was green only after a rerun counts as evidence: the queue takes the head's newest green run with its
   latest attempt, and Core's own judge on main decides what of the earlier attempts may count.
 - The live sm can be switched while a full suite runs, and nobody is refused while a switch only waits. A suite, a ship that
-  waits for its merge and the follower of a release candidate hold the writers' lock only while they write. The switch looks for
-  a quiet moment first (2 minutes, or `bin/promote --wait-idle`) and announces itself only then, for at most 20 seconds; a write
-  command that meets it waits it out. A ship whose suite ran across a switch ends with exit 75 and keeps the receipt.
+  waits for its merge and the follower of a release candidate (until its TestFlight step begins) hold the writers' lock only
+  while they write, and take it again only when no switch is announced. The switch looks for a quiet moment first (2 minutes, or
+  `bin/promote --wait-idle`) and announces itself only then, for at most 20 seconds for each of its two moves of the state; a
+  write command that meets it waits it out. A ship or a follower that finds another version live ends with exit 75; the suite's
+  receipt and the candidate's request stay. A copy that a switch which gave up left behind no longer replaces a newer state.
 - The default of `release_dir` is `release-work/heinzel` in the project's state directory, a folder only this account may open. It
   was a fixed name under `/private/tmp`, which another program could make first. The setting and `HZ_RELEASE_DIR` are unchanged;
   whoever used the default clones Core at the new place. `bin/promote` and `bin/merge-slice` no longer use guessable names either.

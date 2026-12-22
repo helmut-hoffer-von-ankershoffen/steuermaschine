@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -132,6 +133,34 @@ def test_wait_polls_the_queue_until_it_merges(tmp_path, monkeypatch):
     seen = iter(["queued", "queued", "merged"])
     rt, result = waiting(tmp_path, monkeypatch, json.dumps({"state": "OPEN"}), lambda **_kw: entries((7, next(seen), ""))())
     assert result.merged and rt.providers.clock.slept == [ship_driver.POLL_SECONDS] * 2
+
+
+def test_wait_holds_no_writers_lock_and_ends_when_another_sm_became_live(tmp_path, monkeypatch):
+    import fcntl
+    from types import SimpleNamespace
+
+    from steuermaschine import native as native_mod
+
+    live, free = ["/releases/a"], []
+    monkeypatch.setattr(native_mod, "_release", lambda: live[-1])
+    real = ship_driver.writers_paused
+
+    @contextlib.contextmanager
+    def switched():
+        with real():
+            with lock.open("a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the switch gets in at once
+                free.append(True)
+            if len(free) == 2:
+                live.append("/releases/b")
+            yield
+
+    monkeypatch.setattr(ship_driver, "writers_paused", switched)
+    outer = SimpleNamespace(project=SimpleNamespace(home=tmp_path / "home-of-sm"), providers=runtime(tmp_path).providers)
+    lock = outer.project.home / native_mod.WRITERS_LOCK
+    with native_mod.writing(outer, SimpleNamespace(path="ship", writes=True)), pytest.raises(Wait, match="another sm is live now"):
+        waiting(tmp_path, monkeypatch, json.dumps({"state": "OPEN"}), entries((7, "queued", "")), minutes=30)
+    assert free == [True, True]
 
 
 def test_wait_reaches_its_ceiling_with_exit_75(tmp_path, monkeypatch):

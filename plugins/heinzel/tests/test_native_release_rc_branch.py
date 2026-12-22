@@ -1,6 +1,8 @@
 """A release candidate cut on its own release branch (setting rc_path = branch): what sm approves for signing, the
 follower from the dispatch to the published pre-release, and the RC timer on that path. GitHub is a table of paths."""
 
+import contextlib
+import fcntl
 import json
 import subprocess
 import sys
@@ -13,6 +15,7 @@ from test_native_rc_timer import NOW, facts_for, lane, run
 from test_native_release_ci import make
 from test_native_release_rc import SHA, ready
 
+from steuermaschine import native as native_mod
 from steuermaschine.engine import Refuse
 from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
@@ -303,6 +306,10 @@ class TestflightStep:
         self.calls = []
         TestflightStep.made.append(self)
 
+    @property
+    def started(self):
+        return bool(self.calls)
+
     def start(self, version, proven=""):
         self.calls.append(("start", version, proven))
 
@@ -328,9 +335,12 @@ def rt(tmp_path, monkeypatch, gh):
     monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": rt.alarms.__setitem__(key, text))
     monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": rt.alarms.pop(key, None) is not None)
     monkeypatch.setattr(rc_follow, "start", lambda: rt.started.append(1))
+    rt.waits = lambda: None  # what happens while main's base rule waits
     rt.proofs = [STAMP]  # what the origin proof answers, one after another; the last one stays
 
-    def proof(tag, repo, get, commands, core, say):
+    def proof(tag, repo, get, commands, core, say, pause):
+        with pause():  # main's base rule waits
+            rt.waits()
         answer = rt.proofs.pop(0) if len(rt.proofs) > 1 else rt.proofs[0]
         if isinstance(answer, Exception):
             raise answer
@@ -429,6 +439,66 @@ def test_an_unproven_tag_that_is_published_anyway_never_reaches_testflight(rt, g
         on_github(gh, monkeypatch, [{"tagged": True, "release": PUBLIC}])
         assert followed(rt)[1] == 0
     assert TestflightStep.made[0].calls == [] and rc_follow.REFUSED in rt.alarms
+
+
+def lock_free(rt):
+    """Whether a switch of the live sm would get the writers' lock now."""
+    with (Path(rt.project.home) / "writers.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def test_the_follower_gives_the_writers_lock_back_until_its_testflight_step_begins(rt, gh, monkeypatch):
+    """The step's thread writes receipts under the lock of this very command."""
+    request(rt)
+    seen = []
+    rt.waits = lambda: seen.append(("base rule", lock_free(rt)))
+    with using(rt):
+        on_github(gh, monkeypatch, [{"cut": RUNNING}, {"tagged": True}, {"tagged": True}, {"tagged": True, "release": PUBLIC}])
+        sleep = rt.providers.clock.sleep
+        monkeypatch.setattr(rt.providers.clock, "sleep", lambda s: (seen.append((TestflightStep.made[0].started, lock_free(rt))), sleep(s)))
+        assert followed(rt)[1] == 0
+    assert seen == [(False, True), (False, True), ("base rule", True), (True, False)]
+
+
+@pytest.mark.parametrize("while_", ["cutting", "base rule", "refusal"])
+def test_a_follower_that_finds_another_version_live_ends_and_leaves_the_request_to_the_new_one(rt, gh, monkeypatch, while_):
+    request(rt, rc.CUTTING if while_ == "cutting" else rc.TAGGED)
+    before, live = stored(rt), ["/releases/a"]
+    monkeypatch.setattr(native_mod, "_release", lambda: live[-1])
+    rt.waits = lambda: live.append("/releases/b")
+    if while_ == "refusal":
+        rt.proofs = [rc_branch.Refused("main is red")]
+    with using(rt):
+        on_github(gh, monkeypatch, [{"cut": RUNNING} if while_ == "cutting" else {"tagged": True}])
+        if while_ == "cutting":
+            sleep = rt.providers.clock.sleep
+            monkeypatch.setattr(rt.providers.clock, "sleep", lambda s: (live.append("/releases/b"), sleep(s)))
+        done = invoke(rt, ["release", "rc-follow"])
+        assert done.exit_code == 75 and "another sm is live now" in done.stderr, done
+        assert stored(rt) == before and rt.alarms == {} and TestflightStep.made[0].calls == []  # nothing written, nothing started
+        assert rc_follow.resume(rt.providers.store) and rt.started == [1]  # the queue tick starts the follower of the new version
+
+
+def test_the_origin_proof_of_an_approval_never_gives_the_lock_back(tmp_path, monkeypatch):
+    """It runs beside the TestFlight step; only the proof before that step may pause."""
+    monkeypatch.setattr(native_mod, "writers_paused", lambda: pytest.fail("the lock was given back"))
+    monkeypatch.setattr(rc_follow, "writers_paused", lambda: pytest.fail("the lock was given back"))
+    hub = WaitingCore(tmp_path, needs=360)
+    assert len(hub.approve()) == 1 and hub.lines[0].startswith("wait main's base rule")
+    paused = []
+
+    @contextlib.contextmanager
+    def pause():
+        paused.append("begin")
+        yield
+        paused.append("end")
+
+    (tmp_path / "clock").write_text("0")
+    assert rc_branch.proof(TAG, REPO, hub.get, hub.commands, Path("/core"), hub.lines.append, pause) == STAMP and paused == ["begin", "end"]
 
 
 def test_nothing_new_to_cut_ends_quietly_and_the_timer_asks_again(rt, gh, monkeypatch):
