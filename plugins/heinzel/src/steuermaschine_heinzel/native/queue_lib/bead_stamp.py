@@ -1,17 +1,17 @@
 """The merge stamp on a bead: a note line and a label, written with the bead tracker's own command."""
 
 import argparse, json, os, re, subprocess, sys, time
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from steuermaschine.config import child_environment, search_path
 
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
-ROOT = str(edge.records_dir())  # moved: the checkout with the bead database, from the plugin's settings
+ROOT = str(wire.records_dir())  # moved: the checkout with the bead database, from the plugin's settings
 PREFIX = "heinzel-management-"
 ENV = child_environment(PATH=os.path.expanduser("~/.local/bin") + ":/opt/homebrew/bin:" + search_path())
 
 
 def run(*a, cwd=ROOT):
-    r = edge.run(list(a), capture_output=True, text=True, cwd=cwd, env=ENV, check=False)
+    r = wire.run(list(a), capture_output=True, text=True, cwd=cwd, env=ENV, check=False)
     return r.returncode, r.stdout.strip()
 
 

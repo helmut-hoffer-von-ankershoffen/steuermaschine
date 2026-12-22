@@ -92,7 +92,7 @@ def test_only_the_genuine_held_core_release_is_accepted(case):
     elif case == "draft_final":
         core |= {"draft": True, "prerelease": False}
     elif case == "foreign_tag":
-        core["tag_name"] = "edge-v1.2.3"
+        core["tag_name"] = "v1.2.3.dev1"
     elif case == "no_tag":
         del core["tag_name"]
     elif case == "no_manifest":

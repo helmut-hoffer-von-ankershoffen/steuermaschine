@@ -12,7 +12,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from ..queue_lib import edge
+from ..queue_lib import wire
 from . import deps
 from .push_gate_rules import OK, WAIT
 
@@ -23,7 +23,7 @@ def check(target: str, minimum: int | None = None, keep_file: Path | str | None 
     """Run the moved push gate for a PR number or a branch without a PR. `minimum` is the main CI queue age in minutes
     that makes the info line appear (default 15); `keep_file` is accepted and ignored."""
     deps.configure()
-    module = edge.fresh(f"{edge.PACKAGE}.ship_lib.push_gate_cli")
+    module = wire.fresh(f"{wire.PACKAGE}.ship_lib.push_gate_cli")
     argv = ["push-gate", str(target)]
     if minimum is not None:
         argv += ["--min", str(minimum)]

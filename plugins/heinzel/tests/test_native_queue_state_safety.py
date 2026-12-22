@@ -17,7 +17,7 @@ def state(tmp_path, monkeypatch):
     (tmp_path / ".cache").mkdir()
     path = tmp_path / ".cache" / "queue.json"
     monkeypatch.setenv("HZ_QUEUE_STATE", str(path))
-    monkeypatch.setattr(qd.edge, "raise_alarm", lambda key, level, text, source="queue": RAISED.append((key, level, text)))
+    monkeypatch.setattr(qd.wire, "raise_alarm", lambda key, level, text, source="queue": RAISED.append((key, level, text)))
     RAISED.clear()
     return path
 

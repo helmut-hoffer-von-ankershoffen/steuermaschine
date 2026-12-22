@@ -1,4 +1,4 @@
-"""The edges of the moved release train: this program as a child process, the run lock, notes, the owner
+"""The wiring of the moved release train: this program as a child process, the run lock, notes, the owner
 notification, a command line of the batch view. Nothing here holds train logic and nothing here starts a script of
 the old tool set."""
 
@@ -7,9 +7,9 @@ from __future__ import annotations
 import shlex
 from typing import Any
 
-from ..queue_lib import edge as _base
-from ..queue_lib.edge import note, records_dir, run  # noqa: F401 - the moved code's edge
-from ..release_lib.edge import sm
+from ..queue_lib import wire as _base
+from ..queue_lib.wire import note, records_dir, run  # noqa: F401 - the moved code's wiring
+from ..release_lib.wire import sm
 from . import moved_map
 
 _base.MAPS.setdefault("train_lib", moved_map)  # a test asks for the moved train by its old file name
@@ -55,5 +55,5 @@ def notify_owner(text: str) -> bool:
 
 
 def setting(name: str) -> Any:
-    """A value of the plugin's settings for the moved train (see queue_lib.edge.setting)."""
+    """A value of the plugin's settings for the moved train (see queue_lib.wire.setting)."""
     return _base.setting(name)

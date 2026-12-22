@@ -33,15 +33,15 @@ class Clock:
 @pytest.fixture
 def f(tmp_path):
     mod = load()
-    mod.EDGE = mod.Edge(clock=Clock())
+    mod.WIRE = mod.Wire(clock=Clock())
     mod.STATE = tmp_path / "runs" / "focused.jsonl"
     mod.SCRATCH = tmp_path / "scratch"
     mod.STATE.parent.mkdir()
     lines = []
-    mod.EDGE.out = lines.append
-    mod.EDGE.err = lines.append
+    mod.WIRE.out = lines.append
+    mod.WIRE.err = lines.append
     mod.lines = lines
-    mod.EDGE.journal = lambda text: lines.append("J:" + text)
+    mod.WIRE.journal = lambda text: lines.append("J:" + text)
     return mod
 
 
@@ -82,7 +82,7 @@ def test_wait_polls_until_the_attempt_completes_and_reports(f, monkeypatch):
     assert f.wait(5, ["tests"], False, "label") == 0
     text = "\n".join(f.lines)
     assert "run 5 attempt 1: completed/success" in text and "tally: FOCUSED TALLY 3/3 green" in text and "artifacts: dump" in text and "gh run download 5" in text
-    assert f.EDGE.result["jobs"] == [{"name": "tests", "conclusion": "success"}] and f.EDGE.clock.sleeps == [f.POLL]
+    assert f.WIRE.result["jobs"] == [{"name": "tests", "conclusion": "success"}] and f.WIRE.clock.sleeps == [f.POLL]
 
 
 def test_wait_failure_prints_the_log_and_json_mode(f, monkeypatch):
@@ -91,7 +91,7 @@ def test_wait_failure_prints_the_log_and_json_mode(f, monkeypatch):
     monkeypatch.setattr(f, "tally_of", lambda rid: "")
     monkeypatch.setattr(f, "fail_log", lambda rid: "LOG TAIL\n")
     assert f.wait(5, None, False, "label", attempt=2) == 1
-    assert "LOG TAIL" in f.lines and f.EDGE.result["faillog"] == "LOG TAIL\n" and "(no matching jobs)" not in f.lines
+    assert "LOG TAIL" in f.lines and f.WIRE.result["faillog"] == "LOG TAIL\n" and "(no matching jobs)" not in f.lines
     f.lines.clear()
     assert f.wait(5, None, True, "label", attempt=2) == 1
     assert json.loads(next(line for line in f.lines if line.startswith("{")))["conclusion"] == "failure"
@@ -239,8 +239,8 @@ class Store:
 
 
 def test_cmd_status_and_watch(f, monkeypatch):
-    f.EDGE.store = Store()
-    done = {"run": 5, "kind": "rerun", "what": "w", "branch": "fix/x", "attempt": 2, "jobs": 1, "arm_jobs": 0, "at": "t", "t": f.EDGE.clock.now(), "result": "success", "status": "completed"}
+    f.WIRE.store = Store()
+    done = {"run": 5, "kind": "rerun", "what": "w", "branch": "fix/x", "attempt": 2, "jobs": 1, "arm_jobs": 0, "at": "t", "t": f.WIRE.clock.now(), "result": "success", "status": "completed"}
     f.STATE.write_text(json.dumps(done) + "\n" + json.dumps({**done, "run": 6, "branch": "other"}) + "\n")
     f.STATE.with_suffix(".pending").write_text("x")
     assert f.cmd_status(args(branch=None, json=False)) == 0

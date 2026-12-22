@@ -26,6 +26,8 @@ from typing import Any
 from steuermaschine import statsreport, usagelog
 from steuermaschine.models import Model
 
+from .. import channels
+
 RC = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)rc([0-9]+)")
 FINAL = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?"
@@ -35,7 +37,6 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?"
 CUT_WORKFLOW = "candidate.yml"
 CUT_FILES = (f".github/workflows/{CUT_WORKFLOW}", "scripts/release_cut.py")
 CHANNELS = "RELEASE_CHANNELS"
-CHANNEL = "edge"
 DEPLOY_KEY, DEPLOY_ENVIRONMENT = "RELEASE_DEPLOY_KEY", "release"
 # Only the Mac app is signed in Core's CI at the tag. A candidate's iOS build is the driver's `sm release ios` (its
 # follower, release_ci.follow_rc), so neither the app-store-connect environment nor HEINZEL_IOS_TESTFLIGHT is a
@@ -139,7 +140,7 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
         data, why, absent = _api(gh, f"repos/{repo}/contents/{path}?ref=main")
         if absent:
             checks.append(Check(name=f"Core: {path} on main", state=MISSING, detail="not built yet",
-                                needs="Core PRs C1 (build names in the release scripts) and C2 (the cut job that replaces edge.yml)"))
+                                needs="Core PRs C1 (build names in the release scripts) and C2 (the cut job)"))
         elif not isinstance(data, dict):
             checks.append(Check(name=f"Core: {path} on main", state=UNKNOWN, detail=why or "no answer"))
         else:
@@ -150,10 +151,10 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
                 except ValueError:
                     workflow = ""
     value, why = _variable(gh, repo, CHANNELS)
-    channel_needs = f"owner setting, last: repository variable {CHANNELS}={CHANNEL} (only after the cut job replaced edge.yml)"
+    channel_needs = f"owner setting, last: repository variable {CHANNELS} names {' or '.join(channels.CANDIDATE_WORDS)} (only after the cut job is on main)"
     if why:
         checks.append(Check(name=f"variable {CHANNELS}", state=UNKNOWN, detail=why, needs=channel_needs))
-    elif value is None or CHANNEL not in re.split(r"[,\s]+", value):
+    elif value is None or not channels.cuts_candidates(value):
         checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail="unset" if value is None else f"is {value!r}", needs=channel_needs))
     else:
         checks.append(Check(name=f"variable {CHANNELS}", state=OK, detail=value))

@@ -85,14 +85,14 @@ def queue_one(rt, **fields):
 def test_every_file_the_queue_reads_or_writes_is_inside_the_sandbox(rt, tmp_path):
     """No default path may apply in a test: state, lock, log, notes, alarm state, holds and the flakes cache."""
     from steuermaschine.native import NativeRuntime, using
-    from steuermaschine_heinzel.native.queue_lib import edge, hzlib, stall
+    from steuermaschine_heinzel.native.queue_lib import hzlib, stall, wire
 
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         module = area._queue()
-    paths = [module.state_path(), module.lock_path(), statedir.root() / "queue.log", edge.notes_file(), edge.records_dir(), stall.state_path(),
+    paths = [module.state_path(), module.lock_path(), statedir.root() / "queue.log", wire.notes_file(), wire.records_dir(), stall.state_path(),
              hzlib.release_holds(), statedir.root() / "merge-freeze", statedir.root() / "note.lock", module.KNOWN_FILE, module.FIRST]
     assert all(tmp_path in path.parents or statedir.root() in path.parents for path in paths), paths
-    assert module.state_path() == rt.state_file and edge.notes_file() == rt.notes
+    assert module.state_path() == rt.state_file and wire.notes_file() == rt.notes
     assert statedir.root() in hzlib.load("hz-flakes").CACHE.parents  # the queue reads a run's failing tests through a fresh copy
 
 

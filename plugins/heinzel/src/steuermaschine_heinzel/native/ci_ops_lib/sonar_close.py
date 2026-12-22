@@ -6,8 +6,8 @@ PR: --pull-request NUMBER --issue KEY [--issue KEY ...] selects only exact,
 PR-scoped reviewed rows. Only --apply changes Sonar; every closure has a reason.
 
 Moved from the former closing tool with every check unchanged. What changed: the `sonar` CLI is started through the
-`Commands` provider (`Edge`), the options arrive typed instead of through argparse, and what was printed is collected
-(`Edge.out`, `Edge.written`) for the result model. The CLI is signed in by itself: no token passes through here.
+`Commands` provider (`Wire`), the options arrive typed instead of through argparse, and what was printed is collected
+(`Wire.out`, `Wire.written`) for the result model. The CLI is signed in by itself: no token passes through here.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 TRANSITIONS = {"falsepositive", "accept"}
 
 
-class Edge:
+class Wire:
     """How the functions below reach the world. `bind` sets it for one command."""
 
     def __init__(self, commands: Any = None, out: Callable[[str], None] | None = None) -> None:
@@ -33,12 +33,12 @@ class Edge:
         self.project = ""
 
 
-EDGE = Edge()
+WIRE = Wire()
 
 
-def bind(edge: Edge) -> None:
-    global EDGE
-    EDGE = edge
+def bind(wire: Wire) -> None:
+    global WIRE
+    WIRE = wire
 
 
 class Stop(ValueError):
@@ -49,7 +49,7 @@ def api(method: str, endpoint: str, data: dict[str, str] | None = None) -> str:
     command = ["sonar", "api", method, endpoint]
     if data is not None:
         command += ["--data", json.dumps(data)]
-    done = EDGE.commands.run(command, timeout=60)
+    done = WIRE.commands.run(command, timeout=60)
     if done.rc != 0:
         raise Stop(f"sonar api {method} {endpoint}: {(done.err or done.out).strip()[:200]}")
     return done.out
@@ -163,7 +163,7 @@ def close_reviewed(args: Any) -> int:
         raise Stop("--issue must name distinct exact keys")
     config = tomllib.loads(args.config.read_text())
     rows = reviewed_rows(config)
-    project = EDGE.project = config["project"]
+    project = WIRE.project = config["project"]
     if args.pull_request is not None:
         selected = [row for row in rows if row.get("pull_request") == args.pull_request and row.get("issue") in args.issue]
         if len(selected) != len(args.issue):
@@ -174,18 +174,18 @@ def close_reviewed(args: Any) -> int:
         total, issues = open_findings(project)
         plan = main_plan(project, [row for row in rows if "pull_request" not in row], issues)
     # Validate the complete plan before the first comment or transition.
-    EDGE.plan, EDGE.open_before = plan, total
-    EDGE.out(f"open before: {total}")
+    WIRE.plan, WIRE.open_before = plan, total
+    WIRE.out(f"open before: {total}")
     for row, issue in plan:
-        EDGE.out(f"{'closing' if args.apply else 'would close'} {issue['key']} {row['file']}:{issue.get('line')} {row['rule']}")
+        WIRE.out(f"{'closing' if args.apply else 'would close'} {issue['key']} {row['file']}:{issue.get('line')} {row['rule']}")
         if args.apply:
             api("post", "/api/issues/add_comment", {"issue": issue["key"], "text": row["reason"]})
-            EDGE.written.append((issue["key"], "comment"))
+            WIRE.written.append((issue["key"], "comment"))
             api("post", "/api/issues/do_transition", {"issue": issue["key"], "transition": row.get("transition", "falsepositive")})
-            EDGE.written.append((issue["key"], "transition"))
+            WIRE.written.append((issue["key"], "transition"))
     if args.apply:
-        EDGE.open_after = open_findings(project, args.pull_request, args.issue)[0]
-        EDGE.out(f"open after: {EDGE.open_after}")
+        WIRE.open_after = open_findings(project, args.pull_request, args.issue)[0]
+        WIRE.out(f"open after: {WIRE.open_after}")
     return 0
 
 

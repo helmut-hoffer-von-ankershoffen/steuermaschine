@@ -1,7 +1,7 @@
 """The merge queue, native: `sm queue add | list | why | drop`.
 
 The queue's logic is the moved module `queue_lib/queue_daemon.py` (verbatim; `port/move.py verify` proves it). This
-module is its edge: typed options instead of the argument parser, a result model instead of printed lines, and the
+module is its command layer: typed options instead of the argument parser, a result model instead of printed lines, and the
 plugin's settings instead of fixed paths. The state file stays the one the running loop writes, in its exact format,
 so the switch from the old loop loses nothing.
 """
@@ -32,7 +32,7 @@ from .. import environment
 from .. import state as statedir
 from . import driver, kept, queue_hold, readmemo
 from .journal_view import mirrored
-from .queue_lib import auto_arm, edge, eta, main_plan, overrides
+from .queue_lib import auto_arm, eta, main_plan, overrides, wire
 from .queue_lib.eta import QueueEta, QueueStats
 
 GROUP = Group("queue", H(
@@ -170,9 +170,9 @@ def _settings() -> dict:
 def _queue() -> Any:
     """A fresh copy of the moved queue module, bound to the configured state file and management checkout."""
     conf = _settings()
-    edge.configure(conf.get("queue_records_dir"))
+    wire.configure(conf.get("queue_records_dir"))
     main_plan.configure(conf.get("queue_core_repo"))
-    module = edge.fresh(f"{edge.PACKAGE}.queue_lib.queue_daemon")
+    module = wire.fresh(f"{wire.PACKAGE}.queue_lib.queue_daemon")
     module.hzlib.MERGE_TIER_MODE = str(conf.get("merge_tier_mode") or "auto")  # Core ADR 0149: read from main unless forced
     if conf.get("queue_state_file"):
         state = Path(str(conf["queue_state_file"])).expanduser()

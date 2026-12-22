@@ -62,8 +62,8 @@ def test_three_failing_days_in_a_row_flag_the_bead_once_a_day(monkeypatch):
                (DAY, report("pass")), (DAY, report("fail", "macOS"))]
     lines, flags = q.streak_lines(entries(), reports, DAY)
     assert len(lines) == 1 and "failed 3 days in a row" in lines[0] and lines[0].startswith("QUARANTINE-STREAK(3qj)")
-    # edge changed: the once-a-day marks are in the store, no longer in a cache directory
-    monkeypatch.setattr(q, "EDGE", q.Edge(store=MemoryStore(), clock=FakeClock(), bead_prefix="tracker-"))
+    # wire changed: the once-a-day marks are in the store, no longer in a cache directory
+    monkeypatch.setattr(q, "WIRE", q.Wire(store=MemoryStore(), clock=FakeClock(), bead_prefix="tracker-"))
     calls = []
     assert len(q.flag_beads(flags, DAY, run=lambda args: calls.append(args) or (0, ""))) == 1
     assert q.flag_beads(flags, DAY, run=lambda args: calls.append(args) or (0, "")) == []
@@ -71,7 +71,7 @@ def test_three_failing_days_in_a_row_flag_the_bead_once_a_day(monkeypatch):
 
 
 def test_a_full_bead_id_is_not_prefixed_twice(monkeypatch):
-    monkeypatch.setattr(q, "EDGE", q.Edge(store=MemoryStore(), clock=FakeClock(), bead_prefix="tracker-"))
+    monkeypatch.setattr(q, "WIRE", q.Wire(store=MemoryStore(), clock=FakeClock(), bead_prefix="tracker-"))
     calls = []
     assert len(q.flag_beads([("tracker-3qj", TEST, 3)], DAY, run=lambda args: calls.append(args) or (0, ""))) == 1
     assert calls[0][:3] == ["bd", "update", "tracker-3qj"]

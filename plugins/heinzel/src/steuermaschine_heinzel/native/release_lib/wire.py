@@ -1,6 +1,6 @@
-"""The edges of the moved release code: its records, its checkouts, how a process starts, and the commands that used
+"""The wiring of the moved release code: its records, its checkouts, how a process starts, and the commands that used
 to be scripts of their own (the run lock, shipping a PR). Nothing here holds release logic and nothing here starts a
-script of the old tool set. The queue's edge module is the base; this one adds what only the release code needs."""
+script of the old tool set. The queue's wiring module is the base; this one adds what only the release code needs."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import sys
 from pathlib import Path
 
 from ... import environment  # moved: the process context is a typed model
-from ..queue_lib import edge as _base
-from ..queue_lib.edge import PACKAGE, configure, fresh, module_of, moved, note, records_dir, setting  # noqa: F401 - the moved code's edge
-from ..queue_lib.edge import run as _run
+from ..queue_lib import wire as _base
+from ..queue_lib.wire import PACKAGE, configure, fresh, module_of, moved, note, records_dir, setting  # noqa: F401 - the moved code's wiring
+from ..queue_lib.wire import run as _run
 from . import moved_map
 
 _base.MAPS.setdefault("release_lib", moved_map)  # the moved code loads a moved tool by its old file name

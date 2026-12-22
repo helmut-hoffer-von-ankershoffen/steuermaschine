@@ -11,7 +11,7 @@ import pytest
 from test_native_queue_auto_arm_rules import merges, tick
 from test_native_queue_commands import HEAD, PR, gh, items, nothing_real, queue_one, rt  # noqa: F401 - fixtures
 
-from steuermaschine_heinzel.native.queue_lib import branch_update, edge, main_plan, main_tip
+from steuermaschine_heinzel.native.queue_lib import branch_update, main_plan, main_tip, wire
 
 
 def diverged(pr="801", head=HEAD, status="diverged"):
@@ -41,8 +41,8 @@ def spawned(monkeypatch, alarms):
 @pytest.fixture
 def alarms(monkeypatch):
     raised = []
-    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
-    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": True)
+    monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
+    monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": True)
     return raised
 
 

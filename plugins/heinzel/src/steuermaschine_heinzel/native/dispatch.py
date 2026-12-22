@@ -1,7 +1,7 @@
 """`sm ci one ...`: re-run the failing job of a CI run, or dispatch one lane or a few test ids on a hosted runner.
 
 The logic is `dispatch_lib/focused.py` (moved) and `dispatch_lib/rules.py` (its pure decisions). This module is the
-edge: typed options, the result model, and the binding of the library to the providers and settings of this call.
+wire: typed options, the result model, and the binding of the library to the providers and settings of this call.
 """
 
 from __future__ import annotations
@@ -121,7 +121,7 @@ def journal(rt, text: str) -> None:
     rt.providers.store.save(JOURNAL, day, page)
 
 
-def bound(rt, lines: list[str], problems: list[str]) -> focused.Edge:
+def bound(rt, lines: list[str], problems: list[str]) -> focused.Wire:
     """Bind the moved library to this call's providers and settings."""
     s = rt.settings
 
@@ -134,11 +134,11 @@ def bound(rt, lines: list[str], problems: list[str]) -> focused.Edge:
         problems.append(text)
         rt.say(text)
 
-    edge = focused.Edge(commands=rt.providers.commands, clock=rt.providers.clock, store=rt.providers.store,
+    wire = focused.Wire(commands=rt.providers.commands, clock=rt.providers.clock, store=rt.providers.store,
                         journal=lambda text: journal(rt, text), out=lines.append, err=say)
-    focused.bind(edge, str(s.get("repo") or ""), path("dispatch_state_file", "focused-runs.jsonl"), Path(str(clone)).expanduser() if clone else Path("core-clone-not-set"),
+    focused.bind(wire, str(s.get("repo") or ""), path("dispatch_state_file", "focused-runs.jsonl"), Path(str(clone)).expanduser() if clone else Path("core-clone-not-set"),
                  path("dispatch_scratch_dir", "scratch"), caps(s))
-    return edge
+    return wire
 
 
 def caps(settings: Mapping[str, Any] | None) -> c.Caps:
@@ -151,14 +151,14 @@ def call(action: str, fn, args: SimpleNamespace, next_cmd: str) -> FocusedRun:
     rt = runtime()
     lines: list[str] = []
     problems: list[str] = []
-    edge = bound(rt, lines, problems)
+    wire = bound(rt, lines, problems)
     try:
         code = fn(args)
     except SystemExit as stop:
         if isinstance(stop.code, int):  # the SHA guard: its reasons were said line by line
             raise Refuse("\n".join(problems) or f"refused (exit {stop.code})", next_cmd, code=stop.code or 1) from None
         raise Refuse(str(stop.code).removeprefix("refusing: "), next_cmd) from None
-    found = edge.result or {}
+    found = wire.result or {}
     started = next((int(line.rsplit(": run ", 1)[1]) for line in lines if ": run " in line and line.rsplit(": run ", 1)[1].isdigit()), None)
     return FocusedRun(action=action, code=int(code or 0), run=found.get("run") or started, url=found.get("url") or "", attempt=found.get("attempt"),
                       status=found.get("status") or ("started" if started else ""), conclusion=found.get("conclusion") or "",

@@ -1,4 +1,4 @@
-"""The edges of the moved queue code: where its records are, how a moved module loads another moved tool, how a
+"""The wiring of the moved queue code: where its records are, how a moved module loads another moved tool, how a
 process is started, and the three things that used to be scripts of their own (note, bead stamp, alarm). Nothing here
 holds queue logic, and nothing here starts a script of the old tool set."""
 

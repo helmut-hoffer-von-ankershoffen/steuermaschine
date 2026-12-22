@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import auto_revert, edge, hzlib
+from steuermaschine_heinzel.native.queue_lib import auto_revert, hzlib, wire
 
 CORE = hzlib.CORE
 RED, GREEN = "a" * 40, "b" * 40
@@ -84,8 +84,8 @@ def world(monkeypatch):
 
     monkeypatch.setattr(hzlib, "gh", gh)
     monkeypatch.setattr(hzlib, "note", lambda text: None)
-    monkeypatch.setattr(edge, "run", fake_run)
-    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": alarms.append((key, level, text)))
+    monkeypatch.setattr(wire, "run", fake_run)
+    monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": alarms.append((key, level, text)))
     monkeypatch.setattr(auto_revert.main_lanes, "split_runs", lambda rows: (rows, []))
     return SimpleNamespace(calls=calls, gits=gits, alarms=alarms, answers=answers)
 
@@ -168,7 +168,7 @@ def test_a_green_main_clears_the_alerts_of_older_red_runs_only(world, monkeypatc
 
     cleared = []
     monkeypatch.setattr(stall, "load", lambda: {"main-red:2": {}, "main-red:9": {}, "prs:stale": {}})
-    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": cleared.append(key))
+    monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": cleared.append(key))
     world.answers["run list"] = [run(GREEN, "success", 5), run(RED, "failure", 2)]
     assert auto_revert.check(Queue()) == "" and cleared == ["main-red:2"]
 
@@ -195,7 +195,7 @@ def recovered(world, monkeypatch, guarded=False):
     world.disarmed = True
     world.before_close = lambda: None
     world.after_close = lambda: None
-    monkeypatch.setattr(edge, "clear_alarm", world.cleared.append)
+    monkeypatch.setattr(wire, "clear_alarm", world.cleared.append)
     monkeypatch.setattr(stall, "load", lambda: {})
     world.tip = main_tip.TipVerdict("green", "full proof", RED, world.green.copy())
     monkeypatch.setattr(main_tip, "read", lambda q: world.tip)

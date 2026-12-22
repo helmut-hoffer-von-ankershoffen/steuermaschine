@@ -9,7 +9,7 @@ import pytest
 from test_native_queue_auto_arm_rules import merges, tick
 from test_native_queue_commands import HEAD, PR, gh, items, nothing_real, queue_one, rt  # noqa: F401 - fixtures
 
-from steuermaschine_heinzel.native.queue_lib import auto_arm, branch_update, edge, hzlib
+from steuermaschine_heinzel.native.queue_lib import auto_arm, branch_update, hzlib, wire
 
 SM, PLUGINS = hzlib.SM, hzlib.PLUGINS
 TIP, NEXT_TIP = "a" * 40, "b" * 40
@@ -24,8 +24,8 @@ def main_at(gh, repo, sha):  # noqa: F811
 @pytest.fixture
 def alarms(monkeypatch):
     raised = []
-    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
-    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": True)
+    monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
+    monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": True)
     return raised
 
 

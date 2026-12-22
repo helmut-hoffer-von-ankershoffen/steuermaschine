@@ -356,7 +356,7 @@ def clear_local_branch(r: Any, work: str, version: str) -> None:
 
 def prepare(r: Any, version: str) -> dict[str, Any]:
     """The notes-only release commit on current main: the version stays, CHANGELOG.md gains the commits since."""
-    record, work = current(r), r.edge.release_dir()
+    record, work = current(r), r.wire.release_dir()
     tag, branch, original = f"v{version}", f"release/v{version}", current(r)["original"]
     clear_local_branch(r, work, version)
     if r.git_ref(work, "ls-remote", "--heads", "origin", f"refs/heads/{branch}"):
@@ -414,7 +414,7 @@ def write_notes(r: Any, work: str, version: str) -> None:
         for argv in ([*uv, "git-cliff", "--offline", "--tag", tag, "--ignore-tags", f"^{re.escape(tag)}$", "--output", "CHANGELOG.md"],
                      [*uv, "python", "scripts/changelog_intros.py", str(kept), "CHANGELOG.md", "--version", version, "--intro", intro],
                      [*uv, "python", "scripts/changelog_combines.py", "CHANGELOG.md", "--version", version]):
-            done = r.edge.run(argv, cwd=work, env=r.child_environment(), capture_output=True, text=True, check=False)
+            done = r.wire.run(argv, cwd=work, env=r.child_environment(), capture_output=True, text=True, check=False)
             if done.returncode:
                 raise r.Stop(f"replace-tag: {argv[5]} failed; the release checkout is preserved: {(done.stderr or '').strip()[-200:]}")
 
@@ -423,7 +423,7 @@ def guard_open(r: Any, version: str, pushed: bool) -> None:
     record = current(r)
     original, candidate = record["original"], record["candidate"]
     try:
-        recovery_pr.local(r.edge.release_dir(), version, original["commit"], candidate["base"], candidate["head"])
+        recovery_pr.local(r.wire.release_dir(), version, original["commit"], candidate["base"], candidate["head"])
         preflight(version, original)
         recovery_pr.remote(version, original["commit"], original["pr"], candidate["base"], candidate["head"], pushed)
     except Refuse as exc:
@@ -447,7 +447,7 @@ def delete_remote_branch(r: Any, version: str, head: str) -> None:
 
 
 def open_pr(r: Any, version: str) -> dict[str, Any]:
-    record, work, tag = current(r), r.edge.release_dir(), f"v{version}"
+    record, work, tag = current(r), r.wire.release_dir(), f"v{version}"
     candidate = record["candidate"]
     head, base = candidate["head"], candidate["base"]
     found = open_prs(r, version)
@@ -515,7 +515,7 @@ def await_candidate(r: Any, version: str, timeout: float) -> dict[str, Any]:
 
 def reroll(r: Any, version: str, run: dict[str, Any]) -> None:
     """A failed first attempt: its PR is closed, its branches deleted at the exact head, the freeze lifted."""
-    record, work = current(r), r.edge.release_dir()
+    record, work = current(r), r.wire.release_dir()
     candidate, branch = record["candidate"], f"release/v{version}"
     number, head = str(candidate["pr"]), candidate["head"]
     pr = r.hzlib.ghj("pr", "view", number, "-R", r.CORE, "--json", "state,headRefOid", default=None)
@@ -634,7 +634,7 @@ def retag_record(r: Any, run_id: int) -> dict[str, Any] | None:
     found = [a for a in (listed or {}).get("artifacts", []) if a.get("name") == RETAG_ARTIFACT] if isinstance(listed, dict) else []
     if not found:
         return None
-    done = r.edge.run(["gh", "api", f"repos/{r.CORE}/actions/artifacts/{found[0]['id']}/zip"], capture_output=True, check=False, timeout=30)
+    done = r.wire.run(["gh", "api", f"repos/{r.CORE}/actions/artifacts/{found[0]['id']}/zip"], capture_output=True, check=False, timeout=30)
     try:
         with zipfile.ZipFile(io.BytesIO(done.stdout)) as archive:
             data = json.loads(archive.read("release-retag.json"))
@@ -718,7 +718,7 @@ def verify_replaced(r: Any, version: str, timeout: float) -> None:
 def sync_local_tag(r: Any, version: str) -> None:
     """The release checkout's vX force-fetched to the verified replacement: a clone that fetched the old tag keeps it
     (git never moves an existing tag on a plain fetch), and the tail's iOS step archived that stale commit (0.9.83)."""
-    replaced, tag, work = current(r)["replaced"], f"v{version}", r.edge.release_dir()
+    replaced, tag, work = current(r)["replaced"], f"v{version}", r.wire.release_dir()
     git(r, work, "fetch", "--no-tags", "origin", f"+refs/tags/{tag}:refs/tags/{tag}")
     local = (r.git_ref(work, "rev-parse", "--verify", "-q", f"refs/tags/{tag}"),
              r.git_ref(work, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}"))

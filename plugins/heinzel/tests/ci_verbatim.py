@@ -110,11 +110,11 @@ restarts or opens hz. A sample is one JSON line: tree pids with parents, per pro
 ports, children, orphans, zombies, RSS and virtual memory, CPU over 2 s, threads, uptime, the on-disk package version,
 the load and the seconds the web took to answer. `table` is the report, `findings` the check.
 
-The caller fills EDGE (`configure`): run (the process runner), state (directory of samples.jsonl, rotated at 20 MB),
+The caller fills WIRE (`configure`): run (the process runner), state (directory of samples.jsonl, rotated at 20 MB),
 config (an optional TOML file that overrides DEFAULTS), daemon_label (the launchd label of the daemon)."""'''
-LEAKWATCH_DEFAULTS = '''EDGE: dict = {}  # run, state, config, daemon_label: set by the caller
+LEAKWATCH_DEFAULTS = '''WIRE: dict = {}  # run, state, config, daemon_label: set by the caller
 
-DEFAULTS = {  # thresholds of the check and the report; a TOML file (EDGE["config"]) overrides single values
+DEFAULTS = {  # thresholds of the check and the report; a TOML file (WIRE["config"]) overrides single values
     "port": 8737, "allowed_ports": [8737], "window_hours": 6,
     "fds_max": 500, "rss_max_mb": 800, "close_wait_max": 5, "orphans_max": 0, "zombies_max": 0, "cpu_idle_max": 25.0, "cpu_window_minutes": 10,
     "min_samples": 6, "rise_rel": 0.10, "fds_slope_per_hour": 10, "sockets_slope_per_hour": 10, "close_wait_slope_per_hour": 2,
@@ -123,19 +123,19 @@ DEFAULTS = {  # thresholds of the check and the report; a TOML file (EDGE["confi
 
 
 def configure(**values):
-    """Replace the edges with the caller's."""
-    EDGE.clear()
-    EDGE.update(values)'''
+    """Replace the wiring with the caller's."""
+    WIRE.clear()
+    WIRE.update(values)'''
 LEAKWATCH_RULES = [
     (r'\A#!/usr/bin/env -S uv run --script\n.*?"""hz-leakwatch sample.*?"""', LEAKWATCH_DOC),
     (r"import re\nimport subprocess\nimport sys\nimport time", "import re\nimport time"),
     (r"HERE = Path\(__file__\)\.resolve\(\)\.parent\n", LEAKWATCH_DEFAULTS + "\n\n\n"),
-    (r'return Path\(os\.environ\.get\("HZ_LEAKWATCH_STATE"\) or Path\.home\(\) / "\.local/state/hz-leakwatch"\)', 'return Path(str(EDGE["state"])).expanduser()'),
+    (r'return Path\(os\.environ\.get\("HZ_LEAKWATCH_STATE"\) or Path\.home\(\) / "\.local/state/hz-leakwatch"\)', 'return Path(str(WIRE["state"])).expanduser()'),
     (r'return tomllib\.loads\(Path\(os\.environ\.get\("HZ_LEAKWATCH_CONFIG"\) or HERE / "leakwatch\.toml"\)\.read_text\(\)\)',
-     'override = tomllib.loads(Path(str(EDGE["config"])).expanduser().read_text()) if EDGE.get("config") else {}\n'
-     '    return {**DEFAULTS, "daemon_label": str(EDGE.get("daemon_label") or ""), **override}'),
+     'override = tomllib.loads(Path(str(WIRE["config"])).expanduser().read_text()) if WIRE.get("config") else {}\n'
+     '    return {**DEFAULTS, "daemon_label": str(WIRE.get("daemon_label") or ""), **override}'),
     (r"    try:\n        done = subprocess\.run\(cmd, capture_output=True, text=True, timeout=30, check=False\)\n"
-     r"    except \(OSError, subprocess\.SubprocessError\):\n        return \"\"\n    return done\.stdout", '    return str(EDGE["run"](cmd, timeout=30).out or "")'),
+     r"    except \(OSError, subprocess\.SubprocessError\):\n        return \"\"\n    return done\.stdout", '    return str(WIRE["run"](cmd, timeout=30).out or "")'),
     (r"\n\n# --- commands -+\n\ndef main\(argv: list\[str\]\) -> int:.*\Z", "\n"),
 ]
 WHOLE = {"jev": ("hz_jev.py", MOVED, RULES), "leakwatch": ("hz-leakwatch", LEAKWATCH, LEAKWATCH_RULES)}

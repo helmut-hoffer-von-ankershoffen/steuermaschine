@@ -1,4 +1,4 @@
-"""The edges of the moved queue code: process runner, note, bead stamp, alarm state, cross-tool loads. No script of
+"""The wiring of the moved queue code: process runner, note, bead stamp, alarm state, cross-tool loads. No script of
 the old tool set is started anywhere; these are the functions that replaced the five reaches the queue had."""
 
 import json
@@ -18,7 +18,7 @@ from steuermaschine.native import NativeRuntime, using
 from steuermaschine.protocols import Result
 from steuermaschine.testing import fake_providers
 from steuermaschine_heinzel import state as statedir
-from steuermaschine_heinzel.native.queue_lib import edge, hzlib, stall
+from steuermaschine_heinzel.native.queue_lib import hzlib, stall, wire
 
 
 @pytest.fixture(autouse=True)
@@ -28,9 +28,9 @@ def throwaway(tmp_path, monkeypatch):
     monkeypatch.setenv("HZ_ALARM_NOTIFY", "off")
     (tmp_path / "records").mkdir()
     (tmp_path / "records" / "AGENTS.md").write_text("## 9. Log\n")
-    edge.configure(tmp_path / "records")
+    wire.configure(tmp_path / "records")
     yield
-    edge.configure(None)
+    wire.configure(None)
 
 
 def inside(commands):
@@ -44,7 +44,7 @@ def test_no_module_of_the_package_reaches_a_script_directory_or_loads_a_sibling_
             continue
         text = path.read_text()
         assert "SourceFileLoader" not in text or path.name == "main_checkpoint_reader.py", path
-        assert not re.search(r"edge\.(sibling|scripts_dir)|sys\.path\.(insert|append)\(.*(TOOLS|tools)", text), path
+        assert not re.search(r"wire\.(sibling|scripts_dir)|sys\.path\.(insert|append)\(.*(TOOLS|tools)", text), path
         assert not re.search(r"""\[str\([^\]]*/ ["']hz-""", text), path  # no argv that starts an old script
 
 
@@ -60,8 +60,8 @@ def test_note_appends_the_line_the_note_tool_wrote(tmp_path):
     """0.9.76: one line per queue event went into the tracking document until the doc lint's size limit turned red.
     The line goes to the log file of the day, where `sm note` writes; the tracking document is never touched."""
     log = tmp_path / "records" / "research" / "log" / f"{time.strftime('%Y-%m-%d')}.md"
-    assert edge.notes_file() == log and not log.parent.exists()
-    assert edge.note("  queue:   batch:\n 801  ") is True and edge.note("") is False
+    assert wire.notes_file() == log and not log.parent.exists()
+    assert wire.note("  queue:   batch:\n 801  ") is True and wire.note("") is False
     lines = log.read_text().splitlines()
     assert len(lines) == 1
     assert re.fullmatch(r"- \d\d-\d\d \d\d:\d\d queue: batch: 801", lines[0]) and lines[0][2:13] == time.strftime("%m-%d %H:%M")
@@ -74,20 +74,20 @@ def test_note_appends_the_line_the_note_tool_wrote(tmp_path):
 
 def test_a_note_that_cannot_be_written_never_fails_the_caller(tmp_path):
     (tmp_path / "a-file").write_text("not a directory")
-    edge.configure(tmp_path / "a-file" / "deeper")  # the log folder cannot be made under a file
-    assert edge.note("x") is False
+    wire.configure(tmp_path / "a-file" / "deeper")  # the log folder cannot be made under a file
+    assert wire.note("x") is False
 
 
 def test_raise_alarm_writes_the_alarm_state_format_and_clear_removes_only_the_queue_source(tmp_path):
-    entry = edge.raise_alarm("stall:801", "ALERT", "#801 queued 20 min, BLOCKED with green checks")
+    entry = wire.raise_alarm("stall:801", "ALERT", "#801 queued 20 min, BLOCKED with green checks")
     assert entry["key"] == "stall:801" and entry["new"] is True and entry["pushed"] is False
     data = json.loads((tmp_path / "alarm.json").read_text())
     assert set(data["stall:801"]) == {"first", "last", "sources", "notified", "acked", "cls", "text"}
     assert (data["stall:801"]["cls"], data["stall:801"]["sources"], data["stall:801"]["acked"]) == ("ALERT", ["queue"], False)
     stall.process([{"cls": "ALERT", "key": "stall:801", "text": "t"}], "watch", complete=False)
-    assert edge.clear_alarm("stall:801") is True
+    assert wire.clear_alarm("stall:801") is True
     assert json.loads((tmp_path / "alarm.json").read_text())["stall:801"]["sources"] == ["watch"]
-    assert edge.clear_alarm("stall:801") is False and edge.clear_alarm("stall:801", "watch") is True
+    assert wire.clear_alarm("stall:801") is False and wire.clear_alarm("stall:801", "watch") is True
     assert json.loads((tmp_path / "alarm.json").read_text()) == {}
 
 
@@ -95,13 +95,13 @@ def test_stamp_merged_writes_note_and_label_through_the_runner_and_swallows_ever
     bd = FakeGh().on("state,mergeCommit,mergedAt", {"state": "MERGED", "mergeCommit": {"oid": "a" * 40}, "mergedAt": "2026-11-12T21:00:00Z"})
     bd.on("show heinzel-management-abc", {"labels": []}).on("update heinzel-management-abc", "").on("label add heinzel-management-abc", "")
     with inside(bd):
-        assert edge.stamp_merged("abc", "801") == 0
+        assert wire.stamp_merged("abc", "801") == 0
         assert [c[0] for c in bd.calls] == ["gh", "bd", "bd", "bd"]
         assert bd.calls[2][1:4] == ["update", "heinzel-management-abc", "--append-notes"] and bd.calls[2][4].endswith("merged_in: PR #801 sha=aaaaaaaa at=2026-11-12T21:00:00Z")
         assert bd.calls[3][1:] == ["label", "add", "heinzel-management-abc", "merged-801"]
-        assert edge.stamp_merged("abc", "not-a-number") is None
+        assert wire.stamp_merged("abc", "not-a-number") is None
         bd.on("state,mergeCommit,mergedAt", {"state": "OPEN"})
-        assert edge.stamp_merged("abc", "801") == 1  # refused: not merged; nothing written
+        assert wire.stamp_merged("abc", "801") == 1  # refused: not merged; nothing written
         assert len([c for c in bd.calls if c[0] == "bd"]) == 3
     assert capsys.readouterr() == ("", "")  # as when the stamp was a process whose output nobody read
 
@@ -117,15 +117,15 @@ def test_run_goes_through_the_runner_inside_a_native_command_and_keeps_the_excep
 
     ok = Runner(Result(0, "out", "err"))
     with inside(ok):
-        done = edge.run(["gh", "api", "x"], capture_output=True, text=True, check=False, timeout=15, env={"A": "1"})
+        done = wire.run(["gh", "api", "x"], capture_output=True, text=True, check=False, timeout=15, env={"A": "1"})
         assert (done.returncode, done.stdout, done.stderr, done.args) == (0, "out", "err", ["gh", "api", "x"])
         assert ok.calls == [(["gh", "api", "x"], None, 15, {"A": "1"})]
     with inside(Runner(Result(124, "", "timed out after 15s: gh"))), pytest.raises(subprocess.TimeoutExpired):
-        edge.run(["gh"], capture_output=True, text=True, timeout=15)  # review finding S1: the moved retry on a timeout stays alive
+        wire.run(["gh"], capture_output=True, text=True, timeout=15)  # review finding S1: the moved retry on a timeout stays alive
     with inside(Runner(Result(127, "", "[Errno 2] No such file or directory: 'gh'"))), pytest.raises(FileNotFoundError):
-        edge.run(["gh"], capture_output=True, text=True)
+        wire.run(["gh"], capture_output=True, text=True)
     with inside(Runner(Result(1, "", "boom"))), pytest.raises(subprocess.CalledProcessError):
-        edge.run(["gh"], capture_output=True, text=True, check=True)
+        wire.run(["gh"], capture_output=True, text=True, check=True)
 
 
 def test_the_moved_admission_read_retries_once_after_a_timeout_through_the_runner():
@@ -139,10 +139,10 @@ def test_the_moved_admission_read_retries_once_after_a_timeout_through_the_runne
 def test_run_outside_a_native_command_and_for_calls_the_runner_cannot_express_is_the_plain_call(monkeypatch):
     seen = []
     monkeypatch.setattr(subprocess, "run", lambda argv, *a, **k: seen.append((argv, k)) or subprocess.CompletedProcess(argv, 0, "", ""))
-    edge.run(["gh", "x"], capture_output=True, text=True)
+    wire.run(["gh", "x"], capture_output=True, text=True)
     with inside(FakeGh()):
-        edge.run(["gh", "api", "--input", "-"], input="{}", capture_output=True, text=True)
-        edge.run(["gh", "api", "zip"], stdout=subprocess.PIPE)
+        wire.run(["gh", "api", "--input", "-"], input="{}", capture_output=True, text=True)
+        wire.run(["gh", "api", "zip"], stdout=subprocess.PIPE)
     assert [argv for argv, _ in seen] == [["gh", "x"], ["gh", "api", "--input", "-"], ["gh", "api", "zip"]]
 
 
@@ -154,7 +154,7 @@ def test_the_checkpoint_reader_starts_as_a_program_of_its_own_and_gets_past_its_
 
     reader = Path(main_checkpoint_reader.__file__)
     assert "main_checkpoint_reader.py" in moved_map.STANDALONE
-    assert "from . import" not in reader.read_text() and "edge." not in reader.read_text()
+    assert "from . import" not in reader.read_text() and "wire." not in reader.read_text()
     done = subprocess.run([sys.executable, "-I", str(reader)], input=b"{}", capture_output=True, timeout=60, check=False)
     assert b"relative import" not in done.stderr and b"ImportError" not in done.stderr and b"ModuleNotFoundError" not in done.stderr, done.stderr
     assert b"KeyError: 'reader_head'" in done.stderr  # it read the (empty) request: every import worked
@@ -217,23 +217,23 @@ def test_a_strict_call_still_goes_through_the_core_runner(tmp_path, monkeypatch)
             return super().run(argv, cwd=cwd, timeout=timeout, env=env)
 
     with inside(Counting()):
-        done = edge.run([sys.executable, "-c", "print('x')"], capture_output=True, text=True, check=False, errors=None)
+        done = wire.run([sys.executable, "-c", "print('x')"], capture_output=True, text=True, check=False, errors=None)
         assert done.stdout == "x\n" and Counting.calls == 1
-        lenient = edge.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff')"], capture_output=True, text=True, errors="replace")
+        lenient = wire.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff')"], capture_output=True, text=True, errors="replace")
         assert lenient.stdout == "\ufffd" and Counting.calls == 1
 
 
 def test_the_records_checkout_has_no_default_and_refuses_naming_the_key():
     from steuermaschine.engine import Refuse
-    from steuermaschine_heinzel.native.queue_lib import edge
+    from steuermaschine_heinzel.native.queue_lib import wire
 
-    refusing = edge.REFUSING_RECORDS_DIR  # conftest keeps the production function here
-    saved = list(edge._records)
+    refusing = wire.REFUSING_RECORDS_DIR  # conftest keeps the production function here
+    saved = list(wire._records)
     try:
-        edge.configure(None)
+        wire.configure(None)
         with pytest.raises(Refuse, match="queue_records_dir"):
             refusing()
-        edge.configure("/r")
+        wire.configure("/r")
         assert refusing() == Path("/r")
     finally:
-        edge._records[:] = saved
+        wire._records[:] = saved

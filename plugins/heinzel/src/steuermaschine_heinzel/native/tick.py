@@ -2,7 +2,7 @@
 
 The logic is in `tick_lib/` (moved): `checks.py` on `hub.py` (the watch of one run or PR), `watch.py` (the deadline
 watch), `timing.py` (gate, hosted and stage timings), `legacy.py` (marker files of the scripted era, read-only).
-This module is the edge: typed options, the result models, and the binding of the library to this call's providers
+This module is the command layer: typed options, the result models, and the binding of the library to this call's providers
 and settings. Everything here reads. A crash report or a change of the tool environment is acknowledged with the
 core's `sm alarm ack tick:crash` / `sm alarm ack tick:venv`; the tick only reads those acknowledgements.
 
@@ -114,7 +114,7 @@ def ci_watch(target: list[str] = typer.Argument(..., metavar="RUN|PR|URL", help=
              timeout: int | None = typer.Option(None, "--timeout", metavar="MINUTES", min=0, help="Give up after this long with exit 2; default 90.")) -> Watched:
     p = providers()
     core = repository()
-    hub.bind(hub.Edge(commands=p.commands, clock=p.clock), core)
+    hub.bind(hub.Wire(commands=p.commands, clock=p.clock), core)
     checks.POLL = int(setting("tick_poll_seconds"))
     minutes = int(setting("tick_watch_timeout_minutes")) if timeout is None else timeout
     if repo and "/" not in repo:  # a repository word, as in `plugins 38`
@@ -276,7 +276,7 @@ TIMING = Group("timing", H(
     "sm timing hosted RUN   (what waits now: sm next)"))
 
 
-def bound(lines: list[str], problems: list[str]) -> timing.Edge:
+def bound(lines: list[str], problems: list[str]) -> timing.Wire:
     rt = runtime()
 
     def say(text: str) -> None:
@@ -285,10 +285,10 @@ def bound(lines: list[str], problems: list[str]) -> timing.Edge:
 
     history = (rt.settings or {}).get("lock_history") or LockSettings.model_fields["lock_history"].default
     p = providers()
-    edge = timing.Edge(commands=p.commands, clock=p.clock, out=lines.append, err=say)
+    wire = timing.Wire(commands=p.commands, clock=p.clock, out=lines.append, err=say)
     beads = folder("tick_beads_dir")
-    timing.bind(edge, repository(), str(setting("tick_bead_prefix")), str(beads) if beads else "", Path(str(history)).expanduser())
-    return edge
+    timing.bind(wire, repository(), str(setting("tick_bead_prefix")), str(beads) if beads else "", Path(str(history)).expanduser())
+    return wire
 
 
 class GateWaits(Model):
@@ -378,12 +378,12 @@ def timing_hosted(runs: list[str] = typer.Argument(..., metavar="RUN...", help="
         raise Refuse("hosted requires 1 to 8 distinct positive run IDs", "sm timing hosted --help", code=2)
     lines: list[str] = []
     problems: list[str] = []
-    edge = bound(lines, problems)
-    if timing.hosted(list(runs), False) or edge.result is None:
+    wire = bound(lines, problems)
+    if timing.hosted(list(runs), False) or wire.result is None:
         raise Refuse("; ".join(problems) or "hosted timing unavailable", "sm timing hosted --help")
     rows = [HostedRun(**{**run, "jobs": [HostedJob(**{("dispatch_to_start_seconds" if k == "dispatch_to_start_s" else "job_wall_seconds" if k == "job_wall_s" else k): v
-                                                      for k, v in job.items()}) for job in run["jobs"]]}) for run in edge.result["runs"]]
-    return HostedTiming(repository=edge.result["repository"], runs=rows, lines=lines)
+                                                      for k, v in job.items()}) for job in run["jobs"]]}) for run in wire.result["runs"]]
+    return HostedTiming(repository=wire.result["repository"], runs=rows, lines=lines)
 
 
 class Interval(Model):
@@ -430,7 +430,7 @@ def timing_stages(bead: str = typer.Option(..., "--bead", metavar="ID", help="Th
                   tag: str | None = typer.Option(None, "--tag", metavar="vX.Y.Z", help="The exact final release tag.")) -> StageTiming:
     lines: list[str] = []
     problems: list[str] = []
-    edge = bound(lines, problems)
+    wire = bound(lines, problems)
     if folder("tick_beads_dir") is None:
         raise Refuse("the setting tick_beads_dir (the tracker's directory) is not set", "sm self config")
     if not timing.bead_id(bead):
@@ -440,7 +440,7 @@ def timing_stages(bead: str = typer.Option(..., "--bead", metavar="ID", help="Th
     if tag is not None and (not tag.startswith("v") or not timing.VERSION.fullmatch(tag[1:]) or len(tag) > 64):
         raise Refuse("--tag requires an exact final Core release tag vX.Y.Z", "sm timing stages --help", code=2)
     code = timing.stages(timing.BEAD_PREFIX + bead.removeprefix(timing.BEAD_PREFIX), int(pr), tag, False)
-    found = edge.result
+    found = wire.result
     if found is None:
         reason = next((json.loads(text).get("reason") for text in reversed(problems) if text.startswith("{")), "") or "stage timing unavailable"
         raise Refuse(str(reason), "sm timing stages --help")

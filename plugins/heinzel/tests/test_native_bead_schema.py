@@ -11,7 +11,7 @@ from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native.tasks_lib import fields, repair, schema
 
 P = "heinzel-management-"
-TAGS = "v0.9.57 1795000000\nv0.9.58 1799000000\nedge-v1 1799000001\n"  # git tag --format; NOW is 1800000000
+TAGS = "v0.9.57 1795000000\nv0.9.58 1799000000\nv0.9.59.dev1 1799000001\n"  # git tag --format; NOW is 1800000000
 V = schema.load()
 WHO = ["--by", "claude", "--as", "checker-3"]
 

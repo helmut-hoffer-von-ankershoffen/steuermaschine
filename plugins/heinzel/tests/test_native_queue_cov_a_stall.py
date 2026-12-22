@@ -166,17 +166,17 @@ def test_push_paths(monkeypatch):
     assert stall.push("t") is False
     monkeypatch.setenv("HZ_ALARM_NOTIFY", "/bin/notify")
     calls = []
-    monkeypatch.setattr(stall.edge, "run", lambda argv, **kw: calls.append(argv) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr(stall.wire, "run", lambda argv, **kw: calls.append(argv) or SimpleNamespace(returncode=0))
     assert stall.push("hello") is True and calls == [["/bin/notify", "hello"]]
-    monkeypatch.setattr(stall.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(stall.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=1))
     assert stall.push("hello") is False
 
     def boom(argv, **kw):
         raise subprocess.TimeoutExpired(argv, 30)
 
-    monkeypatch.setattr(stall.edge, "run", boom)
+    monkeypatch.setattr(stall.wire, "run", boom)
     assert stall.push("hello") is False
-    monkeypatch.setattr(stall.edge, "run", lambda argv, **kw: (_ for _ in ()).throw(FileNotFoundError()))
+    monkeypatch.setattr(stall.wire, "run", lambda argv, **kw: (_ for _ in ()).throw(FileNotFoundError()))
     assert stall.push("hello") is False
 
 
@@ -192,7 +192,7 @@ def test_a_failed_push_is_logged_shown_locally_and_recorded_until_one_arrives(st
             return SimpleNamespace(returncode=0)
         return SimpleNamespace(returncode=remote[0], stderr="config not found: https://x/bot123456789:" + "A" * 35 + "\nmore")
 
-    monkeypatch.setattr(stall.edge, "run", run)
+    monkeypatch.setattr(stall.wire, "run", run)
     out = stall.process([{"cls": "ALERT", "key": "a", "text": 'boom "quoted"'}], "queue", NOW)
     assert out[0]["pushed"] and calls[1][-1] == 'ALERT boom "quoted"' and "boom" not in " ".join(calls[1][:-1])
     unsent = stall.undelivered()

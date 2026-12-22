@@ -28,6 +28,6 @@ def test_only_closed_needs_work_rows_go(monkeypatch, view, left):
     qd.save({"items": [row("1", "needs work"), row("3", "queued"), row("4", "merged")]})
     cleared = []
     monkeypatch.setattr(hzlib, "ghj", lambda *a, default=None: view)
-    closed_rows.tick(SimpleNamespace(**vars(qd) | {"edge": SimpleNamespace(clear_alarm=cleared.append)}))
+    closed_rows.tick(SimpleNamespace(**vars(qd) | {"wire": SimpleNamespace(clear_alarm=cleared.append)}))
     assert [i["key"] for i in qd.load()["items"]] == left
     assert cleared == (["queue-red:1", "queue-green:1"] if "1" not in left else [])

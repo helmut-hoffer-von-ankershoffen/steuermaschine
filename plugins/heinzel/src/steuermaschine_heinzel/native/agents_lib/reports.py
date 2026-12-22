@@ -26,7 +26,7 @@ FILE = "agent-reports-v2.json"
 STATES = {"running", "waiting", "blocked", "done", "failed"}
 REPOS = {"core": hzlib.CORE, "plugins": hzlib.PLUGINS, "sm": hzlib.SM}
 ROLES = ("coordinator", "builder", "reviewer", "tester", "worker")
-ACTIVITIES = ("accessibility", "build", "ci", "design", "docs", "edge", "implementation", "investigation", "monitoring",
+ACTIVITIES = ("accessibility", "beta", "build", "ci", "design", "dev", "docs", "implementation", "investigation", "monitoring",
               "plugins", "quality", "queue", "release", "review", "stable", "testing", "throughput", "updater")
 # A public role or work area plus an optional numeric slot, never a personal ID.
 AGENT = re.compile(r"/root(?:/(?:" + "|".join((*ROLES, *ACTIVITIES)) + r")(?:-[1-9][0-9]?)?)?")

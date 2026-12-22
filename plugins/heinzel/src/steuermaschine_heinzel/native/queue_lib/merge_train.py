@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import edge  # moved: siblings are imported relatively, no sys.path entry
+from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from ... import environment  # moved: the process context is a typed model
 from . import direct, hzlib, main_plan  # noqa: E402
 from steuermaschine.config import child_environment
@@ -39,7 +39,7 @@ CORE = "helmut-hoffer-von-ankershoffen/heinzel"
 FREEZE = statedir.path("merge-freeze")
 FAILED = ("FAILURE", "CANCELLED", "TIMED_OUT")
 RELEASE_DIR = statedir.path("release")  # hz-release tail receipts vX.Y.Z.json
-INTERVENTIONS = edge.records_dir() / "research/mini-onboarding-2026-11-07/interventions.log"
+INTERVENTIONS = wire.records_dir() / "research/mini-onboarding-2026-11-07/interventions.log"
 RELEASE_BRANCH = re.compile(r"release/v([0-9]+)\.([0-9]+)\.([0-9]+)")
 LOGGED: set[tuple[str, str, frozenset]] = set()  # (pr, head, checks) already logged: once per decision, not per poll
 MAX_MERGE_DIAGNOSTIC_BYTES = 512
@@ -59,7 +59,7 @@ def gh(*args: str) -> tuple[int, str]:
     env = child_environment(GH_DEBUG="") if is_merge else None
     limit = hzlib.gh_timeout(args)
     try:
-        done = edge.run(
+        done = wire.run(
             ["gh", *args], capture_output=True, text=True, check=False,
             env=env, errors="replace" if is_merge else None, timeout=limit,
         )
@@ -161,7 +161,7 @@ def release_acceptance_waiver(repo: str, pr: str, branch: str, head: str, rollup
                "pull_request Acceptance dry runs test the published build, not this candidate")
         line = f"#{pr} ADVISORY on release PR {branch} at {head[:9]}: {', '.join(sorted(waived))}: {why}"
         print(line, flush=True)
-        log = Path(edge.setting("queue_interventions_log") or INTERVENTIONS)
+        log = Path(wire.setting("queue_interventions_log") or INTERVENTIONS)
         try:
             with log.open("a") as handle:
                 handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} merge train: {line}\n")

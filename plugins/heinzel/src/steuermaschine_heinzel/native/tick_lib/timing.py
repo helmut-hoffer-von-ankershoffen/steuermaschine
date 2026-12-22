@@ -8,8 +8,8 @@
 
 Moved from the former wait tool with its checks unchanged. What changed is how it reaches the world: GitHub through the
 one `Gh` client and the tracker through the `Commands` provider, the time through the `Clock`, the history file, the
-repository and the tracker directory through settings (`bind`), output through `out`/`warn` (the edge collects it) and
-the result as data in `EDGE.result`. Not moved: the diagnosis of the biggest wait (it is `go` now) and the block
+repository and the tracker directory through settings (`bind`), output through `out`/`warn` (the wiring collects it) and
+the result as data in `WIRE.result`. Not moved: the diagnosis of the biggest wait (it is `go` now) and the block
 appended to the velocity log (a write into a tracked document).
 
 Read-only on GitHub, never starts a run.
@@ -37,7 +37,7 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 BEAD_SUFFIX = re.compile(r"[a-z0-9]{2,6}")
 
 
-class Edge:
+class Wire:
     """How the functions below reach the world. `bind` sets it for one command; a test sets what it needs."""
 
     def __init__(self, commands: Any = None, clock: Any = None, out: Any = None, err: Any = None):
@@ -46,25 +46,25 @@ class Edge:
         self.result: dict[str, Any] | None = None  # what the last report found, for the result model
 
 
-EDGE = Edge()
+WIRE = Wire()
 REPO = ""  # OWNER/NAME of the core repository (setting `repo`)
 BEAD_PREFIX = ""  # setting `tick_bead_prefix`
 BEAD_ROOT = ""  # the tracker's directory (setting `tick_beads_dir`)
 HIST = Path("gate-history.jsonl")  # the run lock's history (setting `lock_history`)
 
 
-def bind(edge: Edge, repo: str, bead_prefix: str, bead_root: str, history: Path) -> None:
-    global EDGE, REPO, BEAD_PREFIX, BEAD_ROOT, HIST
-    EDGE, REPO, BEAD_PREFIX, BEAD_ROOT, HIST = edge, repo, bead_prefix, bead_root, history
+def bind(wire: Wire, repo: str, bead_prefix: str, bead_root: str, history: Path) -> None:
+    global WIRE, REPO, BEAD_PREFIX, BEAD_ROOT, HIST
+    WIRE, REPO, BEAD_PREFIX, BEAD_ROOT, HIST = wire, repo, bead_prefix, bead_root, history
 
 
 def out(text: str = "") -> None:
-    EDGE.out(text) if EDGE.out else print(text, flush=True)
+    WIRE.out(text) if WIRE.out else print(text, flush=True)
 
 
 def warn(text: str = "") -> None:
-    if EDGE.err:
-        EDGE.err(text)
+    if WIRE.err:
+        WIRE.err(text)
     else:
         import sys
 
@@ -90,12 +90,12 @@ class StagesUnavailable(RuntimeError):
 
 
 def sh(*a: str) -> str:
-    r = EDGE.commands.run(list(a), timeout=90)
+    r = WIRE.commands.run(list(a), timeout=90)
     return r.out if r.rc == 0 else ""
 
 
 def gh(*a: str) -> Any:
-    r = Gh(EDGE.commands, timeout=90, clock=EDGE.clock).run(list(a))
+    r = Gh(WIRE.commands, timeout=90, clock=WIRE.clock).run(list(a))
     text = r.out if r.rc == 0 else ""
     return json.loads(text) if text.strip() else []
 
@@ -114,7 +114,7 @@ def gate_stats(path: Path | str | None = None, since: float = 3600) -> dict[str,
                 rows.append(json.loads(l))
             except ValueError:
                 pass
-    cut = EDGE.clock.now() - since
+    cut = WIRE.clock.now() - since
     rec = [r for r in rows if datetime.strptime(r["at"], "%Y-%m-%dT%H:%M:%S%z").timestamp() >= cut]
     w = [r.get("waited_s", 0) for r in rec]
     ran = [r.get("ran_s", 0) for r in rec]
@@ -238,7 +238,7 @@ def hosted(run_ids: list[str], as_json: bool) -> int:
         except HostedUnavailable as error:
             warn(f"timing hosted: run {run_id}: {error}")
             return 1
-    EDGE.result = {"repository": REPO, "runs": runs}
+    WIRE.result = {"repository": REPO, "runs": runs}
     if as_json:
         out(json.dumps({"repository": REPO, "runs": runs}, indent=1))
         return 0
@@ -320,7 +320,7 @@ def stage_snapshot(bead: str, number: int, tag: str | None) -> dict[str, Any]:
             or repo.get("full_name") != REPO or pr.get("state") not in ("open", "closed")
             or type(pr.get("merged")) is not bool or (pr["merged"] and pr["state"] != "closed")):
         raise StagesUnavailable("invalid or mismatched Core PR record")
-    now = datetime.fromtimestamp(EDGE.clock.now(), timezone.utc).isoformat()  # noqa: UP017
+    now = datetime.fromtimestamp(WIRE.clock.now(), timezone.utc).isoformat()  # noqa: UP017
     opened, merged = pr.get("created_at"), pr.get("merged_at")
     intervals = {"bead_to_pr": stage_interval(created, opened)}
     no_merge = {"state": "not_applicable", "seconds": None, "reason": "PR has no merge"}
@@ -350,12 +350,12 @@ def stages(bead: str, number: int, tag: str | None, as_json: bool) -> int:
     try:
         snapshot = stage_snapshot(bead, number, tag)
     except StagesUnavailable as error:
-        EDGE.result = None
+        WIRE.result = None
         warn(json.dumps({"event": "wait.stages.outcome", **event, "outcome": "unavailable", "reason": str(error)}))
         return 1
     intervals = snapshot["intervals"]
     incomplete = any(row["state"] == "unavailable" for row in intervals.values())
-    EDGE.result = snapshot
+    WIRE.result = snapshot
     warn(json.dumps({"event": "wait.stages.outcome", **event, "outcome": "partial" if incomplete else "ok",
                      "intervals": {key: row["state"] for key, row in intervals.items()}}))
     if as_json:

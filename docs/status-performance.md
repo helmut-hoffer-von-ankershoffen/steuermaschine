@@ -27,7 +27,7 @@ Another host asks the controller over ssh; when that fails, `problem` says why a
 | Field | Meaning |
 | --- | --- |
 | `time`, `host` | when (ISO 8601, UTC) and where |
-| `hz_version`, `channel` | the installed hz and its channel, `edge` or `stable` |
+| `hz_version`, `channel` | the installed hz and its channel, `dev`, `beta` or `stable` |
 | `load_1m`, `cores`, `high_load` | the 1-minute load before the measurement, the CPU cores, and whether load per core was at least `performance_high_load` (default 1.0) |
 | `cli_start_ms`, `cli_start_cpu_ms` | wall and CPU time of `hz --version`, the faster of two runs |
 | `cli_op_ms` | wall time of `hz system daemon status --json`, the faster of two runs |

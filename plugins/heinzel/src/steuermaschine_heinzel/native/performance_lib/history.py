@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .. import channels
+
 FILE = "performance.jsonl"
 DAY = 86400
 
@@ -34,7 +36,7 @@ def read(path: Path, since: float = 0) -> list[dict[str, Any]]:
         except ValueError:
             continue
         if isinstance(sample, dict) and sample.get("host") and at(sample) >= max(since, 1):
-            out.append(sample)
+            out.append(sample | {"channel": channels.current(str(sample.get("channel") or ""))})
     return sorted(out, key=at)
 
 

@@ -241,7 +241,7 @@ def test_rss_context_describes_changed_children_as_tree_totals(tool):
 
 def test_sample_writes_jsonl_and_rotates(tool, home, monkeypatch):
     lw = tool("hz-leakwatch")
-    monkeypatch.setattr(lw, "EDGE", {"state": str(home / "state")})
+    monkeypatch.setattr(lw, "WIRE", {"state": str(home / "state")})
     monkeypatch.setattr(lw, "MAX_BYTES", 200)
     calls = []
 

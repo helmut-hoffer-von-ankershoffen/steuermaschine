@@ -41,7 +41,7 @@ def scripted(rel, monkeypatch, version, order, tips, green=lambda tip: True, lan
     monkeypatch.setattr(rel, "main_tip_green", tip_green)
     monkeypatch.setattr(rel.base_lanes, "check", lanes_check)
     monkeypatch.setattr(rel.hzlib, "sleep", lambda seconds: None)
-    monkeypatch.setattr(rel.edge, "hint_release", lambda: order.append(("hint", "", frozen())))
+    monkeypatch.setattr(rel.wire, "hint_release", lambda: order.append(("hint", "", frozen())))
     real_step = rel.step
 
     def step(name, *a, **kw):
@@ -275,11 +275,11 @@ def test_the_final_checks_prices_once_as_before(tool, home, monkeypatch):
 def test_release_hint_uses_the_configured_gate_and_needs_no_command(tmp_path):
     from steuermaschine.native import NativeRuntime, using
     from steuermaschine.testing import fake_providers
-    from steuermaschine_heinzel.native.release_lib import edge
+    from steuermaschine_heinzel.native.release_lib import wire
 
     providers = fake_providers()
     settings = {"lock_directory": tmp_path, "lock_prefix": "cut", "lock_history": tmp_path / "history"}
     with using(NativeRuntime(providers, settings, None)):
-        edge.hint_release()
+        wire.hint_release()
     assert float((tmp_path / "cut.exclusive.lock").read_text()) == providers.clock.now()
-    edge.hint_release()  # a moved function called without a native runtime still works
+    wire.hint_release()  # a moved function called without a native runtime still works

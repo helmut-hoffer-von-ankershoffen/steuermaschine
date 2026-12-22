@@ -27,7 +27,7 @@ from . import hzlib
 from . import release_candidate as rc
 from . import core_policy
 from . import job_proof
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 
 MAX_SEGMENTS = 20
 MAX_CONFIG = 8192
@@ -116,7 +116,7 @@ def download(path: str, limit: int, *, allow_escape_sequences: bool = False) -> 
     """Bound binary output while gh follows the authenticated artifact redirect."""
     with tempfile.TemporaryFile() as output:
         flags = ["--allow-escape-sequences"] if allow_escape_sequences else []
-        process = edge.run(
+        process = wire.run(
             ["gh", "api", *flags, f"repos/{hzlib.CORE}/{path}"],
             stdout=output,
             stderr=subprocess.PIPE,
@@ -577,7 +577,7 @@ def refusal_line(stderr: bytes) -> str:
 
 
 def isolated_reader(request):
-    result = edge.run(
+    result = wire.run(
         [
             "uv",
             "run",

@@ -20,7 +20,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from . import edge  # moved: siblings are imported relatively, no sys.path entry
+from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from . import hzlib  # noqa: E402
 from . import core_facts  # noqa: E402
 
@@ -88,7 +88,7 @@ def write_ruleset(repo: str, data: dict, before: set[str]) -> bool:
         return False
     body = {k: data[k] for k in ("name", "target", "enforcement", "conditions", "rules", "bypass_actors") if k in data}
     try:
-        done = edge.run(
+        done = wire.run(
             ["gh", "api", "-X", "PUT", f"repos/{hzlib.OWNER}/{repo}/rulesets/{data['id']}", "--input", "-"],
             input=json.dumps(body), capture_output=True, text=True, check=False, timeout=hzlib.GH_WRITE_TIMEOUT,
         )

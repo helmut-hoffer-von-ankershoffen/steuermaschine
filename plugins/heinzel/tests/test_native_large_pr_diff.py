@@ -58,7 +58,7 @@ def exact_diff(tmp_path, monkeypatch):
             return comparison
         raise AssertionError(f"Unexpected GitHub API call {args}")
 
-    run = guard.edge.run
+    run = guard.wire.run
 
     def process(argv, **kwargs):
         if argv[:3] == ["gh", "pr", "diff"]:
@@ -71,9 +71,9 @@ def exact_diff(tmp_path, monkeypatch):
         assert kwargs["env"]["GIT_ATTR_NOSYSTEM"] == "1"
         return run(argv, **kwargs)
 
-    monkeypatch.setattr(guard.edge, "setting", lambda name: tmp_path)
+    monkeypatch.setattr(guard.wire, "setting", lambda name: tmp_path)
     monkeypatch.setattr(guard.hzlib, "ghj", api)
-    monkeypatch.setattr(guard.edge, "run", process)
+    monkeypatch.setattr(guard.wire, "run", process)
     return git, base, head, replies, comparison, calls
 
 
@@ -101,14 +101,14 @@ def test_oversize_diff_refuses_untracked_attributes_that_hide_a_source_hunk(exac
 
 
 def test_oversize_diff_refuses_local_attributes_added_while_reading(exact_diff, tmp_path, monkeypatch):
-    run = guard.edge.run
+    run = guard.wire.run
 
     def process(argv, **kwargs):
         if "--binary" in argv:
             (tmp_path / ".git" / "info" / "attributes").write_text("test_gate.py -diff\n")
         return run(argv, **kwargs)
 
-    monkeypatch.setattr(guard.edge, "run", process)
+    monkeypatch.setattr(guard.wire, "run", process)
     assert guard.diff_text(REPO, "997") is None
 
 
@@ -150,7 +150,7 @@ def test_oversize_diff_refuses_missing_or_untrusted_objects(exact_diff, mutation
     (1, "", "HTTP 502: failed", None),
 ])
 def test_other_gh_responses_do_not_try_the_local_fallback(monkeypatch, code, output, error, expected):
-    monkeypatch.setattr(guard.edge, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, code, output, error))
+    monkeypatch.setattr(guard.wire, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, code, output, error))
     monkeypatch.setattr(guard, "large_diff", lambda *args: pytest.fail("unexpected object fallback"))
     assert guard.diff_text(REPO, "997") == expected
 
@@ -159,7 +159,7 @@ def test_diff_transport_timeout_refuses_without_using_local_objects(monkeypatch)
     def timeout(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
-    monkeypatch.setattr(guard.edge, "run", timeout)
+    monkeypatch.setattr(guard.wire, "run", timeout)
     monkeypatch.setattr(guard, "large_diff", lambda *args: pytest.fail("unexpected object fallback"))
     assert guard.diff_text(REPO, "997") is None
 
@@ -169,7 +169,7 @@ LINES = "could not find pull request diff: HTTP 406: Sorry, the diff exceeded th
 
 @pytest.mark.parametrize("error", [LIMIT, LINES])
 def test_either_github_size_refusal_reads_the_local_objects(monkeypatch, error):
-    monkeypatch.setattr(guard.edge, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", error))
+    monkeypatch.setattr(guard.wire, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", error))
     monkeypatch.setattr(guard, "large_diff", lambda repo, number: f"local {repo} {number}")
     assert guard.diff_text(REPO, "997") == f"local {REPO} 997"
 

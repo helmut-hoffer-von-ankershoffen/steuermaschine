@@ -23,6 +23,7 @@ import re
 from shlex import join
 from typing import Any
 
+from .. import channels
 from ..mini_lib import host as fleet
 
 RUNS = 2
@@ -139,7 +140,7 @@ def parse(host: str, text: str, now: str, high_load: float) -> dict[str, Any]:
     """One sample from the script's output; `processes` holds the CPU totals the next sample needs."""
     blocks = _blocks(text)
     first = {mark: rest for mark, rest, _ in reversed(blocks)}
-    sample: dict[str, Any] = {"time": now, "host": host, "hz_version": "", "channel": first.get("channel") or "stable", "load_1m": None, "cores": None, "high_load": None}
+    sample: dict[str, Any] = {"time": now, "host": host, "hz_version": "", "channel": channels.current(first.get("channel") or "stable"), "load_1m": None, "cores": None, "high_load": None}
     sample.update(dict.fromkeys(METRICS))
     missing: dict[str, str] = {}
     load = re.search(r"\d+(?:\.\d+)?", first.get("load", ""))

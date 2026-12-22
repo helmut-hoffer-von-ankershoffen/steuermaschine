@@ -13,7 +13,7 @@ import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from . import gh_budget, ruleset
 from ... import state as statedir  # the plugin's state paths
 
@@ -38,7 +38,7 @@ def queue_repos() -> dict[str, str]:
     status_pr_repos (same owner) by its name and, for `heinzel-X`, by `X` (L2, 0.9.59: `sm queue add sm 109` was refused)."""
     out = {**SHORT, **QUEUE_ONLY}
     try:
-        names = edge.setting("status_pr_repos") or []
+        names = wire.setting("status_pr_repos") or []
     except Exception:  # noqa: BLE001 - outside a runtime the reviewed list alone
         names = []
     for name in names if isinstance(names, list) else []:
@@ -315,7 +315,7 @@ def tool_required_checks(repo: str) -> set[str]:
 
 
 def _gh_process(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
-    return edge.run(["gh", *args], capture_output=True, text=True, check=False, timeout=timeout)
+    return wire.run(["gh", *args], capture_output=True, text=True, check=False, timeout=timeout)
 
 
 GH_READ_TIMEOUT = 120  # seconds; a stalled gh must not hold the queue or release lock while launchd sees a live process
@@ -389,11 +389,11 @@ def _reset_of(resource: str) -> int | None:
     return int(str(done.stdout).strip()) if done.returncode == 0 and str(done.stdout).strip() else None
 
 
-# gh_budget is shared; a fresh copy (edge.fresh, named `...hzlib__N`) must not take its lookup over from the real module.
-if __name__ == f"{edge.PACKAGE}.queue_lib.hzlib" or gh_budget.reset_lookup is gh_budget._no_lookup:
+# gh_budget is shared; a fresh copy (wire.fresh, named `...hzlib__N`) must not take its lookup over from the real module.
+if __name__ == f"{wire.PACKAGE}.queue_lib.hzlib" or gh_budget.reset_lookup is gh_budget._no_lookup:
     gh_budget.reset_lookup = _reset_of
-gh_budget.alarm = edge.raise_alarm  # type: ignore[assignment]
-gh_budget.clear_alarm = edge.clear_alarm  # type: ignore[assignment]
+gh_budget.alarm = wire.raise_alarm  # type: ignore[assignment]
+gh_budget.clear_alarm = wire.clear_alarm  # type: ignore[assignment]
 
 
 def ghj(*args: str, default=None):
@@ -404,7 +404,7 @@ def ghj(*args: str, default=None):
         return default
 
 
-MERGE_TIER_MODE = "auto"  # the setting merge_tier_mode, bound by the queue's edge (sm queue ..., sm daemon queue)
+MERGE_TIER_MODE = "auto"  # the setting merge_tier_mode, bound by the queue's wiring (sm queue ..., sm daemon queue)
 
 
 def merge_tier() -> bool:
@@ -424,7 +424,7 @@ def merge_tier() -> bool:
 
 def load(name: str):
     """Load a sibling tool script (no extension) as a module."""
-    return edge.moved(name)  # moved: a fresh copy of the module the tool moved to; never a script
+    return wire.moved(name)  # moved: a fresh copy of the module the tool moved to; never a script
 
 
 HEAD_SETTLE_SECONDS = 60  # `sm queue add` reads a PR head again this long while GitHub settles after a push
@@ -461,7 +461,7 @@ def failed_runs(rollup: list) -> list[int]:
 
 
 def note(text: str) -> None:
-    edge.note(text)  # moved: the same line in the same document, written here
+    wire.note(text)  # moved: the same line in the same document, written here
 
 
 def say(text: str) -> None:
@@ -694,7 +694,7 @@ def flaky_node_ids() -> dict[str, str]:
     from datetime import datetime, timezone
     try:
         out = subprocess.run(["bd", "list", "-l", "flaky", "--json"], capture_output=True, text=True, timeout=30,
-                             cwd=str(edge.records_dir()), check=False)
+                             cwd=str(wire.records_dir()), check=False)
         beads = json.loads(out.stdout) if out.returncode == 0 else []
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
@@ -719,7 +719,7 @@ def flaky_bead(test: str, nodes: dict[str, str]) -> str | None:
 
 def _known_registry() -> list:
     from . import known_failures as hz_digest
-    return hz_digest.load_known(str(edge.setting("queue_known_failures_file") or edge.records_dir() / "research" / "known-failures.toml"))
+    return hz_digest.load_known(str(wire.setting("queue_known_failures_file") or wire.records_dir() / "research" / "known-failures.toml"))
 
 
 def classify_attempt(run_id: int, attempt: int) -> tuple[str, str]:

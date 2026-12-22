@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The old name of the Dev channel is gone from the code, the files' names, the texts and the test data; a test fails when it
+  comes back. sm reads hz's old stored value (`edge`, up to 0.9.99rc32) in one place and shows `dev`. The readiness of
+  release candidates accepts `beta`, `rc` or, for now, `edge` in Core's variable `RELEASE_CHANNELS`. The release watch and the
+  rejection check no longer know Core's switched-off workflow `edge.yml`; the agent report activities are now `dev` and `beta`.
 - `sm status --releases` says what the work costs in tokens, approximately: per closed issue, pull request, build, release
   candidate and release, coordination per build, by model and role, per review round, from cache, and the ten most expensive
   issues. Each version shows what cutting it and what its contents cost. Source are the numbers in Claude Code's local records

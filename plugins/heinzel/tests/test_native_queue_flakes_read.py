@@ -21,9 +21,9 @@ def test_test_names_from_pytest_vitest_and_playwright_lines():
 
 
 def test_gh_returns_stdout_or_nothing(monkeypatch):
-    monkeypatch.setattr(fr.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=0, stdout="out"))
+    monkeypatch.setattr(fr.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=0, stdout="out"))
     assert fr.gh("api", "x") == "out"
-    monkeypatch.setattr(fr.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout="err"))
+    monkeypatch.setattr(fr.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout="err"))
     assert fr.gh("api", "x") == ""
 
 

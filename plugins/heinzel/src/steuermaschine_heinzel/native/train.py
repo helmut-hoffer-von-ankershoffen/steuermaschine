@@ -14,7 +14,7 @@ command says so on stderr. The same holds for HZ_RELEASE_DIR: a release of the t
 checkout, which the child gets as the setting release_dir.
 
 Review unit of the write commands here: this file, `train_lib/`, `queue_lib/` (the main gate, the freeze and the flow
-flag are read through the queue's shared library) and `release_lib/` (the edge, the wording of old names).
+flag are read through the queue's shared library) and `release_lib/` (the wiring, the wording of old names).
 """
 
 from __future__ import annotations
@@ -41,9 +41,9 @@ from steuermaschine.protocols import Busy
 from .. import environment
 from . import driver
 from .journal_view import mirrored
-from .queue_lib import edge as base
 from .queue_lib import hzlib
-from .train_lib import edge, legacy, resume_ci
+from .queue_lib import wire as base
+from .train_lib import legacy, resume_ci, wire
 from .train_lib.names import translate
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -487,7 +487,7 @@ def release_train_resume_ci(dry_run: bool = typer.Option(False, "--dry-run", hel
         done = client.run(list(args), retry=False)
         return done.rc, done.out
 
-    listed = rt.providers.commands.run([*edge.sm(), "--format", "json", "queue", "list", "--active"])
+    listed = rt.providers.commands.run([*wire.sm(), "--format", "json", "queue", "list", "--active"])
     try:
         queued = {str(entry["pr"]) for entry in json.loads(listed.out)["entries"] if entry.get("status") == "queued"} if listed.rc == 0 else set()
     except (ValueError, KeyError, TypeError):

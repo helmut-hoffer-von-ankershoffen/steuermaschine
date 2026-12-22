@@ -1,5 +1,5 @@
 """What moved into this directory: the old tool file and its module here. Read by `port/move.py` (which writes and
-verifies the moved sources) and by `edge.py` (which answers the moved code's own cross-tool loads). Part of the
+verifies the moved sources) and by `wire.py` (which answers the moved code's own cross-tool loads). Part of the
 reviewed code: the review digest of the queue commands covers this file."""
 
 # Whole files, moved verbatim: old file -> module in this directory.
@@ -90,41 +90,41 @@ PATCHES: list[tuple[str, str, str, str]] = [
         "    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))\n"
         "    loader.exec_module(module)\n"
         "    return module\n",
-        "    return edge.moved(name)  # moved: a fresh copy of the module the tool moved to; never a script\n",
+        "    return wire.moved(name)  # moved: a fresh copy of the module the tool moved to; never a script\n",
         "a cross-tool load runs the moved module; a tool that is not part of this package raises, nothing is executed from a directory",
     ),
     (
         "hzlib.py",
-        '    edge.run([str(TOOLS / "hz-note"), text], capture_output=True, check=False)\n',
-        "    edge.note(text)  # moved: the same line in the same document, written here\n",
-        "the note script is not started; its one append (lock, date, line) is edge.note",
+        '    wire.run([str(TOOLS / "hz-note"), text], capture_output=True, check=False)\n',
+        "    wire.note(text)  # moved: the same line in the same document, written here\n",
+        "the note script is not started; its one append (lock, date, line) is wire.note",
     ),
     (
         "hzlib.py",
         'str(TOOLS.parent / "research" / "known-failures.toml")',
-        'str(edge.records_dir() / "research" / "known-failures.toml")',
+        'str(wire.records_dir() / "research" / "known-failures.toml")',
         "the known-failures registry is read from the configured records checkout",
     ),
     (
         "hz-queue",
         '    here = Path(__file__).resolve().parent\n    return max((here / name).stat().st_mtime for name in ("hz-queue", "hzlib.py", "hz-merge-train", "hz-merge-gate", "main_batch.py", "known_main_infra.py", "main_checkpoint.py", "main_checkpoint_reader.py", "release_candidate.py", "release_candidate_policy.py"))\n',
-        "    return edge.code_changed_at(__file__)  # moved: the loop restarts itself when any file next to this module changed\n",
+        "    return wire.code_changed_at(__file__)  # moved: the loop restarts itself when any file next to this module changed\n",
         "the running loop re-executes itself when its own code changed; its code is now this package, not ten script files",
     ),
     (
         "hz-queue",
-        '        edge.run([str(Path(__file__).resolve().parent / "hz-stamp"), item["bead"], "--merged", item["pr"]], capture_output=True, check=False)\n',
-        '        edge.stamp_merged(item["bead"], item["pr"])  # moved: the stamp is written here, no script is started\n',
+        '        wire.run([str(Path(__file__).resolve().parent / "hz-stamp"), item["bead"], "--merged", item["pr"]], capture_output=True, check=False)\n',
+        '        wire.stamp_merged(item["bead"], item["pr"])  # moved: the stamp is written here, no script is started\n',
         "the stamp script is not started; its merge stamp is the moved function bead_stamp.do_stamp, output captured and failure ignored as before",
     ),
     (
         "hz-stamp",
         'ROOT = os.path.expanduser("~/Code/heinzel-management")\n',
-        "ROOT = str(edge.records_dir())  # moved: the checkout with the bead database, from the plugin's settings\n",
+        "ROOT = str(wire.records_dir())  # moved: the checkout with the bead database, from the plugin's settings\n",
         "the bead tracker runs in the configured records checkout",
     ),
 ]
 # How many lines the rules and patches change in the moved modules, and in the moved tests. `port/move.py verify` fails
 # when the count moves, so a new patch cannot slip in unseen: whoever adds one changes this number in the same commit.
-EDGE_LINES = 51
-TEST_EDGE_LINES = 15
+WIRE_LINES = 51
+TEST_WIRE_LINES = 15

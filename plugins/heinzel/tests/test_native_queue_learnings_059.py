@@ -12,7 +12,7 @@ from test_native_queue_commands import ARM, CORE, HEAD, MAIN_RUNS, PR, gh, items
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native import queue as area
-from steuermaschine_heinzel.native.queue_lib import auto_arm, edge, hzlib
+from steuermaschine_heinzel.native.queue_lib import auto_arm, hzlib, wire
 
 SM = "helmut-hoffer-von-ankershoffen/steuermaschine"
 RED_MAIN = [{**MAIN_RUNS[0], "conclusion": "failure", "databaseId": 501, "headSha": "2" * 40}]
@@ -31,8 +31,8 @@ def merges(gh):  # noqa: F811
 @pytest.fixture
 def alarms(monkeypatch):
     raised = []
-    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
-    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": True)
+    monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": raised.append((key, level, text)) or {})
+    monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": True)
     return raised
 
 

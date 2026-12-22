@@ -1,7 +1,7 @@
 """Shipping one head, native: `sm head push | pr | ship | guard`.
 
 The logic is in `ship_lib/`: the moved push gate (verbatim; `port/move.py verify`), and `ship_lib/ship.py`, the
-port of the former ship shell script. This module is the edge:
+port of the former ship shell script. This module is the command layer:
 typed options, a result model, the plugin's settings. What a moved tool printed stays on its stream; hints name `sm`.
 """
 
@@ -39,7 +39,7 @@ GROUP = Group("head", H(
     "sm head push 801", "the NEXT line the command prints"))
 
 # What the write commands execute: ship_lib calls the queue's add (native/queue.py),
-# the diff guard and the edges (queue_lib), and the preflight area's CI meta preflight (`meta_of`) and its check of
+# the diff guard and the wiring (queue_lib), and the preflight area's CI meta preflight (`meta_of`) and its check of
 # the title and body a PR would publish (`texts_check`) in native/preflight.py + preflight_lib. `head combine-close`
 # (native/merges.py) and `head merge-ready` (native/merge_ready.py) are other areas' commands; nothing here runs them.
 def _translate(text: str) -> list[str]:

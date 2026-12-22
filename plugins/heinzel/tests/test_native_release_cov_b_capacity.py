@@ -42,12 +42,12 @@ def test_get_requires_evidence(monkeypatch):
 
 
 def test_download(monkeypatch):
-    monkeypatch.setattr(cap.edge, "run", lambda cmd, **k: SimpleNamespace(returncode=0, stdout=b"zip"))
+    monkeypatch.setattr(cap.wire, "run", lambda cmd, **k: SimpleNamespace(returncode=0, stdout=b"zip"))
     assert cap.download(5) == b"zip"
-    monkeypatch.setattr(cap.edge, "run", lambda cmd, **k: SimpleNamespace(returncode=1, stdout=b""))
+    monkeypatch.setattr(cap.wire, "run", lambda cmd, **k: SimpleNamespace(returncode=1, stdout=b""))
     with pytest.raises(cap.InvalidCapacity):
         cap.download(5)
-    monkeypatch.setattr(cap.edge, "run", lambda cmd, **k: SimpleNamespace(returncode=0, stdout=b"x" * (1024 * 1024 + 1)))
+    monkeypatch.setattr(cap.wire, "run", lambda cmd, **k: SimpleNamespace(returncode=0, stdout=b"x" * (1024 * 1024 + 1)))
     with pytest.raises(cap.InvalidCapacity):
         cap.download(5)
 

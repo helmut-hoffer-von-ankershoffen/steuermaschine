@@ -309,8 +309,8 @@ def test_a_machine_of_18_cores_and_48_gb_runs_9_checks_and_starts_one_at_load_36
         grants = [stack.enter_context(slots.pool(tmp_path, host=pro, wait=0.0, demote=lambda: None)) for _ in range(10)]
         assert sorted(g.slot for g in grants if g.granted) == list(range(9))
         assert not grants[9].granted and "no check slot of 9 was free" in grants[9].deferred
-    with slots.pool(tmp_path, host=pro, load=lambda: 36.0, demote=lambda: None) as edge:
-        assert edge.granted
+    with slots.pool(tmp_path, host=pro, load=lambda: 36.0, demote=lambda: None) as wire:
+        assert wire.granted
     with slots.pool(tmp_path, host=pro, load=lambda: 37.0, wait=0.0) as busy:
         assert not busy.granted and "load 37 is over 36" in busy.deferred
 
@@ -366,8 +366,8 @@ def test_a_check_waits_out_a_load_over_30_and_starts_at_30(tmp_path):
     loads = iter([31.0, 31.0, 12.0])
     with slots.pool(tmp_path, load=lambda: next(loads), sleep=naps.append, demote=lambda: None) as later:
         assert later.granted and len(naps) == 2
-    with slots.pool(tmp_path, load=lambda: 30.0, demote=lambda: None) as edge:
-        assert edge.granted  # a check starts at 30, not over it
+    with slots.pool(tmp_path, load=lambda: 30.0, demote=lambda: None) as wire:
+        assert wire.granted  # a check starts at 30, not over it
     assert not hasattr(slots, "SIM_SLOTS")  # no simulator slot: sm check starts no simulator
 
 

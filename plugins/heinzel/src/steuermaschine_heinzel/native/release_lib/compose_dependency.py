@@ -10,9 +10,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ..queue_lib import hzlib
-from ..queue_lib.edge import ProcessError
 from ..queue_lib.release_candidate import unique_object
-from . import edge, snapshot
+from ..queue_lib.wire import ProcessError
+from . import snapshot, wire
 
 ARTIFACT = "standard-app-dependency"
 MEMBER = ARTIFACT + ".json"
@@ -96,7 +96,7 @@ def read_receipt(artifact, run_id, head):
         and 0 < artifact["size_in_bytes"] <= ARCHIVE_LIMIT,
         "dependency artifact origin or size differs",
     )
-    result = edge.run(["gh", "api", "--hostname", "github.com", f"repos/{hzlib.PLUGINS}/actions/artifacts/{artifact['id']}/zip"], check=True, capture_output=True, timeout=30)
+    result = wire.run(["gh", "api", "--hostname", "github.com", f"repos/{hzlib.PLUGINS}/actions/artifacts/{artifact['id']}/zip"], check=True, capture_output=True, timeout=30)
     raw = result.stdout
     require(len(raw) == artifact["size_in_bytes"] and artifact.get("digest") == "sha256:" + hashlib.sha256(raw).hexdigest(), "dependency artifact digest differs")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -114,7 +114,7 @@ def checked_assets(repo, tag, revision, assets):
                 "incomplete release asset",
             )
             args = ["gh", "release", "download", tag, "--repo", f"github.com/{repo}", "--pattern", name, "--dir", directory]
-            edge.run(args, check=True, capture_output=True, timeout=120)
+            wire.run(args, check=True, capture_output=True, timeout=120)
             path = Path(directory, name)
             require(path.stat().st_size == asset["size"], "release asset size differs")
             with path.open("rb") as stream:
@@ -122,7 +122,7 @@ def checked_assets(repo, tag, revision, assets):
             args = ["gh", "attestation", "verify", str(path), "--repo", repo, "--hostname", "github.com", "--source-digest", revision, "--deny-self-hosted-runners"]
             if repo == hzlib.PLUGINS:
                 args.extend(["--source-ref", "refs/heads/main", "--signer-workflow", f"{repo}/.github/workflows/release.yml"])
-            edge.run(args, check=True, capture_output=True, timeout=120)
+            wire.run(args, check=True, capture_output=True, timeout=120)
 
 
 def tag_publication(tag):

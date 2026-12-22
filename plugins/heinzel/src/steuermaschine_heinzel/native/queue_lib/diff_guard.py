@@ -31,7 +31,7 @@ from pathlib import Path
 
 from steuermaschine.config import child_environment
 
-from . import edge  # moved: siblings are imported relatively, no sys.path entry
+from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from . import hzlib  # noqa: E402
 from . import core_facts  # noqa: E402
 
@@ -101,12 +101,12 @@ def large_diff(repo: str, number: str) -> str | None:
     if not re.fullmatch(r"[1-9][0-9]*", number):
         return None
     if repo == hzlib.CORE:
-        clone = edge.setting("core_repo_dir")
+        clone = wire.setting("core_repo_dir")
         return clone_diff(repo, number, Path(clone).expanduser()) if clone else None
     with tempfile.TemporaryDirectory(prefix="sm-pr-diff-") as scratch:
         for args in (("init", "--quiet", "--bare", "--template=", scratch),
                      ("-C", scratch, "remote", "add", "origin", f"https://github.com/{repo}.git")):
-            if edge.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
+            if wire.run(["git", *args], capture_output=True, text=True, timeout=30, env=object_environment(), check=False).returncode:
                 return None
         return clone_diff(repo, number, Path(scratch))
 
@@ -122,7 +122,7 @@ def fetch_commits(clone: Path, shas: list[str]) -> None:
     argv = ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", str(clone), "fetch", "--quiet", "--no-tags",
             "--no-write-fetch-head", "--no-recurse-submodules", "origin", *shas]
     env = child_environment(drop_prefixes=("GIT_",), GIT_TERMINAL_PROMPT="0")
-    edge.run(argv, capture_output=True, text=True, timeout=FETCH_TIMEOUT, env=env, check=False)
+    wire.run(argv, capture_output=True, text=True, timeout=FETCH_TIMEOUT, env=env, check=False)
 
 
 def clone_diff(repo: str, number: str, clone: Path) -> str | None:
@@ -135,7 +135,7 @@ def clone_diff(repo: str, number: str, clone: Path) -> str | None:
         argv = ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", f"--attr-source={source.head}",
                 "-c", "core.quotePath=false", "-c", "core.attributesFile=/dev/null",
                 "-C", str(clone), *args]
-        done = edge.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=30, env=env, check=False)
+        done = wire.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=30, env=env, check=False)
         return done.stdout if done.returncode == 0 else None
 
     prefixes = ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
@@ -184,7 +184,7 @@ def diff_text(repo: str, number: str) -> str | None:
             return diff.stdout if diff.stdout.strip() else None
         if DIFF_LIMIT_ERROR in diff.stderr and "PullRequest.diff too_large" in diff.stderr.splitlines():
             return large_diff(repo, number)
-    except (OSError, ValueError, edge.ProcessTimeout):
+    except (OSError, ValueError, wire.ProcessTimeout):
         return None
     return None
 

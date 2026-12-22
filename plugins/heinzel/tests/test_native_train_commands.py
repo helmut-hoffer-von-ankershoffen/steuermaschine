@@ -267,14 +267,14 @@ def test_the_train_starts_one_release_as_sm_release_resume_and_its_runner_as_sm_
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         module = area.train()
     assert (rt.home / "train", rt.home / "checkout") == (module.STATE_DIR, module.CHECKOUT)
-    sm = module.edge.sm()
-    assert module.edge.train_run("0.9.41") == [*sm, "daemon", "train", "--run", "0.9.41"]
+    sm = module.wire.sm()
+    assert module.wire.train_run("0.9.41") == [*sm, "daemon", "train", "--run", "0.9.41"]
     env = module.Real().release_env()
     assert env["SM_HEINZEL__RELEASE_DIR"] == str(rt.home / "checkout") == env["HZ_RELEASE_DIR"]
     assert "HZ_GATE_PRIORITY" not in env and "HZ_GATE_HOLD_EXEMPT" not in env  # the run lock reads no environment
-    assert module.edge.gate() == [*sm, "gate", "run", "--priority", "2", "--hold-exempt", "--"]  # the options instead
+    assert module.wire.gate() == [*sm, "gate", "run", "--priority", "2", "--hold-exempt", "--"]  # the options instead
     source = Path(module.__file__).read_text()
-    assert 'cmd = [*edge.sm(), "release", "resume", version, "--intro", intro, "--snapshot-acceptance", "--candidate-gate", "--live"]' in source
+    assert 'cmd = [*wire.sm(), "release", "resume", version, "--intro", intro, "--snapshot-acceptance", "--candidate-gate", "--live"]' in source
     assert 'with_name("hz-' not in source and '["hz-' not in source  # no path to, and no argument list of, an old tool
 
 
@@ -382,10 +382,10 @@ def test_the_version_probe_runs_under_the_run_lock_with_priority_and_hold_exempt
 
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         module = area.train()
-        monkeypatch.setattr(module.edge, "run", run)
+        monkeypatch.setattr(module.wire, "run", run)
         module.Real().prepare_checkout("0.9.40", "0.9.41")
     probe, env = next(call for call in calls if "bump-my-version" in call[0])
-    sm = module.edge.sm()
+    sm = module.wire.sm()
     assert probe == [*sm, "gate", "run", "--priority", "2", "--hold-exempt", "--", "uv", "run", "--frozen", "bump-my-version", "show", "current_version"]
     assert env["SM_HEINZEL__RELEASE_DIR"] == str(rt.home / "checkout") and "HZ_GATE_PRIORITY" not in env
 
@@ -576,7 +576,7 @@ def test_unblock_refuses_a_not_accepted_train_and_bad_arguments(rt, gh, monkeypa
 def test_the_local_train_refuses_an_unset_records_checkout_before_its_first_step(tmp_path, monkeypatch, gh, argv):
     import subprocess
 
-    from steuermaschine_heinzel.native.queue_lib import edge
+    from steuermaschine_heinzel.native.queue_lib import wire
 
     make(tmp_path, monkeypatch, gh)
     monkeypatch.delenv("SM_HEINZEL__QUEUE_RECORDS_DIR", raising=False)
@@ -586,11 +586,11 @@ def test_the_local_train_refuses_an_unset_records_checkout_before_its_first_step
     rt = Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings, _providers=fake_providers(commands=gh))
     monkeypatch.setattr(area, "run", lambda *a, **k: pytest.fail("the train ran a step without a records checkout"))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("the train started a process"))
-    saved = list(edge._records)
+    saved = list(wire._records)
     try:
         out = invoke(rt, argv)
     finally:
-        edge._records[:] = saved
+        wire._records[:] = saved
     assert out.exit_code != 0 and "queue_records_dir" in out.stderr, out
     assert gh.writes() == []
 

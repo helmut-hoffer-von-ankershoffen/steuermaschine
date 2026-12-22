@@ -331,10 +331,10 @@ def outside_contract(requirements: list[str], libraries: dict[str, int]) -> list
         probes = {f"{major + 1}.0", f"{major + 1}.99", f"{major + 50}.0", f"{max(major - 1, 0)}.999", "0.0.1"}
         for clause in named.specifier:  # every boundary of the range and the versions just past it (!=16.0,<16.5 admits 16.1)
             try:
-                edge = Version(clause.version.removesuffix(".*"))
+                wire = Version(clause.version.removesuffix(".*"))
             except InvalidVersion:
                 continue
-            probes |= {str(edge), f"{edge.major}.{edge.minor}.{edge.micro + 1}", f"{edge.major}.{edge.minor + 1}", f"{edge.major + 1}.0"}
+            probes |= {str(wire), f"{wire.major}.{wire.minor}.{wire.micro + 1}", f"{wire.major}.{wire.minor + 1}", f"{wire.major + 1}.0"}
         others = [Version(v) for v in sorted(probes) if Version(v).major != major]
         inside = [Version(f"{major}.{minor}") for minor in range(100)]
         if any(named.specifier.contains(v, prereleases=True) for v in others) or not any(named.specifier.contains(v) for v in inside):

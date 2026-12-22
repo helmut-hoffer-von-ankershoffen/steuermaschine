@@ -6,7 +6,7 @@ restarts or opens hz. A sample is one JSON line: tree pids with parents, per pro
 ports, children, orphans, zombies, RSS and virtual memory, CPU over 2 s, threads, uptime, the on-disk package version,
 the load and the seconds the web took to answer. `table` is the report, `findings` the check.
 
-The caller fills EDGE (`configure`): run (the process runner), state (directory of samples.jsonl, rotated at 20 MB),
+The caller fills WIRE (`configure`): run (the process runner), state (directory of samples.jsonl, rotated at 20 MB),
 config (an optional TOML file that overrides DEFAULTS), daemon_label (the launchd label of the daemon), runtime (an
 optional path of the web's ui/runtime.json: its ready `instance` is the evidence of a restart; the web restarts with
 os.execve on the same PID, so a PID is never evidence)."""
@@ -22,9 +22,9 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-EDGE: dict = {}  # run, state, config, daemon_label: set by the caller
+WIRE: dict = {}  # run, state, config, daemon_label: set by the caller
 
-DEFAULTS = {  # thresholds of the check and the report; a TOML file (EDGE["config"]) overrides single values
+DEFAULTS = {  # thresholds of the check and the report; a TOML file (WIRE["config"]) overrides single values
     "port": 8737, "allowed_ports": [8737], "window_hours": 6,
     "fds_max": 500, "rss_max_mb": 800, "close_wait_max": 5, "orphans_max": 0, "zombies_max": 0, "cpu_idle_max": 25.0, "cpu_window_minutes": 10,
     "min_samples": 6, "rise_rel": 0.10, "fds_slope_per_hour": 10, "sockets_slope_per_hour": 10, "close_wait_slope_per_hour": 2,
@@ -33,9 +33,9 @@ DEFAULTS = {  # thresholds of the check and the report; a TOML file (EDGE["confi
 
 
 def configure(**values):
-    """Replace the edges with the caller's."""
-    EDGE.clear()
-    EDGE.update(values)
+    """Replace the wiring with the caller's."""
+    WIRE.clear()
+    WIRE.update(values)
 
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -45,17 +45,17 @@ FD_KINDS = {"REG": "files", "DIR": "files", "CHR": "files", "VREG": "files", "IP
 
 
 def state_dir() -> Path:
-    return Path(str(EDGE["state"])).expanduser()
+    return Path(str(WIRE["state"])).expanduser()
 
 
 def load_config() -> dict:
-    override = tomllib.loads(Path(str(EDGE["config"])).expanduser().read_text()) if EDGE.get("config") else {}
-    return {**DEFAULTS, "daemon_label": str(EDGE.get("daemon_label") or ""), **override}
+    override = tomllib.loads(Path(str(WIRE["config"])).expanduser().read_text()) if WIRE.get("config") else {}
+    return {**DEFAULTS, "daemon_label": str(WIRE.get("daemon_label") or ""), **override}
 
 
 def run(cmd: list[str]) -> str:
     """The only way this tool touches the system: a read-only command, '' when it fails."""
-    return str(EDGE["run"](cmd, timeout=30).out or "")
+    return str(WIRE["run"](cmd, timeout=30).out or "")
 
 
 # --- parsing (pure, tested with fixtures) -------------------------------------------------------------------------------
@@ -277,7 +277,7 @@ def take_sample(cfg: dict, sleep=time.sleep, clock=time.time, probe=probe_web, l
     sample = _take_sample(cfg, sleep, clock)
     sample["load1"] = round(loadavg()[0], 1)
     sample["web_s"] = probe(cfg["port"]) if sample.get("running") else None
-    sample["instance"] = ready_instance(EDGE.get("runtime")) if sample.get("running") else None
+    sample["instance"] = ready_instance(WIRE.get("runtime")) if sample.get("running") else None
     return sample
 
 

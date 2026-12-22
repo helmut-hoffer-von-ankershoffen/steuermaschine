@@ -13,7 +13,7 @@ from steuermaschine.native import runtime
 from steuermaschine.plugins import old_variable
 
 from ... import state as statedir  # the plugin's state paths
-from . import edge
+from . import wire
 
 
 class ReleaseSettings(BaseModel):
@@ -66,14 +66,14 @@ def required_core_checkout(command: str) -> Path:
 
 
 def release_dir() -> Path:
-    return path_setting("release_dir") or Path(edge.DEFAULT_RELEASE_DIR)
+    return path_setting("release_dir") or Path(wire.DEFAULT_RELEASE_DIR)
 
 
 def moved(dotted: str):
-    """A fresh copy of a moved module (`release_lib.runner`), with the edges bound to the settings."""
-    edge.configure(conf().get("queue_records_dir"))
-    edge.configure_release(release_dir(), core_checkout())
-    return edge.fresh(f"{edge.PACKAGE}.{dotted}")
+    """A fresh copy of a moved module (`release_lib.runner`), with the wiring bound to the settings."""
+    wire.configure(conf().get("queue_records_dir"))
+    wire.configure_release(release_dir(), core_checkout())
+    return wire.fresh(f"{wire.PACKAGE}.{dotted}")
 
 
 def captured(call, *args, **kwargs) -> tuple[int, list[str], list[str]]:

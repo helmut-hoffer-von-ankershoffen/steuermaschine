@@ -231,7 +231,7 @@ def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: 
             or (row["status"] != "queued" and info.get("headRefOid") != pinned) or not green_checks(info, row["repo"])):
         if row is not None and row.get("green_waiting_since"):
             q.update(item["key"], green_waiting_since=None)
-        q.edge.clear_alarm(key)
+        q.wire.clear_alarm(key)
         return
     since = row.get("green_waiting_since")
     if not since:
@@ -239,7 +239,7 @@ def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: 
         since = now
     detail = str(row.get("detail") or "no reason recorded")
     if refused(row):  # a refusal does not pass with time: say it at once, not after the green wait
-        q.edge.raise_alarm(key, "ALERT", f"queued PR {item['key']} has green checks and is refused: {detail}; clear it: {clearing_command(q, row)}")
+        q.wire.raise_alarm(key, "ALERT", f"queued PR {item['key']} has green checks and is refused: {detail}; clear it: {clearing_command(q, row)}")
         return
     minutes = int((now - since) / 60)
     armed = bool(info.get("autoMergeRequest"))
@@ -254,7 +254,7 @@ def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: 
     state = "" if armed else " (not armed)"
     text = (f"queued PR {item['key']} has green checks and is not merged after {minutes} min{state}: {detail}{holder}; "
             f"clear it: {clearing_command(q, row)}")
-    q.edge.raise_alarm(key, "ALERT", text)
+    q.wire.raise_alarm(key, "ALERT", text)
 
 
 def refused(row: dict[str, Any]) -> bool:
@@ -313,9 +313,9 @@ def hold(q: Any, why: str, excepted: Callable[[dict[str, Any]], bool]) -> None:
 
 def authors() -> set[str]:
     """The logins whose PRs the queue may arm (the setting auto_queue_authors; default the owner)."""
-    from . import edge
+    from . import wire
 
-    return {str(a).lower() for a in (edge.setting("auto_queue_authors") or [hzlib.OWNER])}
+    return {str(a).lower() for a in (wire.setting("auto_queue_authors") or [hzlib.OWNER])}
 
 
 def disarm_all(repo: str = hzlib.CORE) -> list[str]:

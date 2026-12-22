@@ -3,7 +3,7 @@ command is a fake; no network, no git, no gh.
 
 Moved from the former tool's tests. The test bodies and assertions are unchanged except where they named an old command
 or the hosted step (now `sm head validate`); each such place is marked `# was:`. The helpers `go`, `result` and the
-fake's `key` changed with the edge: the checks get their fakes through `preflight.bound` instead of a `sh` argument."""
+fake's `key` changed with the wiring: the checks get their fakes through `preflight.bound` instead of a `sh` argument."""
 import json
 from pathlib import Path
 
@@ -115,7 +115,7 @@ SEEN: list[bytes] = []  # the selection bytes scoped coverage read, per run
 
 
 def call(core, fake, argv, fmt="json"):
-    """`sm head preflight ARGV` with every edge of the checks answered by the fake."""
+    """`sm head preflight ARGV` with every outside call of the checks answered by the fake."""
     def bound(rt, worktree, allow_full=False, force_rerun=""):
         m.bind("origin/main")
         return m.Ctx(wt=worktree, sh=fake, gate=lambda cmd, cwd=None, env=None: fake(["gate", *cmd], cwd=cwd), meta=lambda c: fake(["meta", c.branch or c.sha], cwd=c.wt),

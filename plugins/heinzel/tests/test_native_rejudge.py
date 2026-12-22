@@ -244,11 +244,11 @@ def test_sonar_close_apply_ends_with_the_rejudge_and_never_fails_the_closure(tmp
     rt = runtime_for(tmp_path, github(), ci_ops_sonar_closures_file=str(tmp_path / "closures.toml"))
     asked = []
     def close(args):
-        ci_ops.sonar_close.EDGE.project = PROJECT
+        ci_ops.sonar_close.WIRE.project = PROJECT
         asked.append((args.apply, args.pull_request))
 
     monkeypatch.setattr(ci_ops.sonar_close, "close_reviewed", close)
-    monkeypatch.setattr(ci_ops, "closures_of", lambda edge, live: ([ci_ops.Closure(issue="K", file="f", rule="r", transition="falsepositive", reason="x", state="closed")], []))
+    monkeypatch.setattr(ci_ops, "closures_of", lambda wire, live: ([ci_ops.Closure(issue="K", file="f", rule="r", transition="falsepositive", reason="x", state="closed")], []))
     calls = []
     monkeypatch.setattr(rejudge, "rejudge", lambda pr: calls.append(pr) or rejudge.Rejudge(pr=pr, head=HEAD, ci_run="1", gate_run="2", found_by="x", state="running"))
     out = invoke(rt, ["review", "sonar", "--pull-request", "803", "--issue", "K", "--apply"])
@@ -277,10 +277,10 @@ def test_sonar_close_does_not_rejudge_another_projects_pr_number(tmp_path, monke
     rt = runtime_for(tmp_path, gh, ci_ops_sonar_closures_file=str(tmp_path / "closures.toml"))
 
     def close(args):
-        ci_ops.sonar_close.EDGE.project = "example_plugins"
+        ci_ops.sonar_close.WIRE.project = "example_plugins"
 
     monkeypatch.setattr(ci_ops.sonar_close, "close_reviewed", close)
-    monkeypatch.setattr(ci_ops, "closures_of", lambda edge, live: ([ci_ops.Closure(issue="K", file="f", rule="r", transition="falsepositive", reason="x", state="closed")], []))
+    monkeypatch.setattr(ci_ops, "closures_of", lambda wire, live: ([ci_ops.Closure(issue="K", file="f", rule="r", transition="falsepositive", reason="x", state="closed")], []))
     monkeypatch.setattr(rejudge, "rejudge", lambda pr: pytest.fail(f"wrong project: {pr}"))
     out = invoke(rt, ["--format", "json", "review", "sonar", "803", "--issue", "K", "--apply"])
     assert out.exit_code == 0, out
@@ -335,10 +335,10 @@ def test_rejudge_without_gate_checks_follows_the_gate_run_conclusion():
 def test_sonar_close_reports_the_closures_when_the_rejudge_breaks_and_exits_1(tmp_path, monkeypatch):
     rt = runtime_for(tmp_path, github(), ci_ops_sonar_closures_file=str(tmp_path / "closures.toml"))
     def close(args):
-        ci_ops.sonar_close.EDGE.project = PROJECT
+        ci_ops.sonar_close.WIRE.project = PROJECT
 
     monkeypatch.setattr(ci_ops.sonar_close, "close_reviewed", close)
-    monkeypatch.setattr(ci_ops, "closures_of", lambda edge, live: ([ci_ops.Closure(issue="K", file="f", rule="r", transition="falsepositive", reason="x", state="closed")], []))
+    monkeypatch.setattr(ci_ops, "closures_of", lambda wire, live: ([ci_ops.Closure(issue="K", file="f", rule="r", transition="falsepositive", reason="x", state="closed")], []))
 
     def broken(pr):
         raise KeyError("head")

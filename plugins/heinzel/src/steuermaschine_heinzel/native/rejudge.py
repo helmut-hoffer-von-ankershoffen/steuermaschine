@@ -45,18 +45,18 @@ class Reader(Protocol):
 
 
 @dataclass
-class Edge:
+class Wire:
     gh: Gh
     clock: Any
 
 
-def edge() -> Edge:
+def wire() -> Wire:
     rt = runtime()
     repo = str(rt.settings.get("repo") or "")
     if not repo:
         raise Refuse("the setting `repo` (OWNER/NAME of the core repository) is empty", "sm self config")
     providers = rt.providers
-    return Edge(gh=Gh(providers.commands, repo=repo, timeout=12.0, clock=providers.clock), clock=providers.clock)
+    return Wire(gh=Gh(providers.commands, repo=repo, timeout=12.0, clock=providers.clock), clock=providers.clock)
 
 
 # ------------------------------------------------------------------ reads
@@ -345,7 +345,7 @@ def gate_input_environment(log: str) -> dict[str, list[str]]:
 
 def rejudge(pr: int, wait_minutes: int = 15, dry_run: bool = False, gate_run_id: str = "") -> Rejudge:
     """Re-run the Merge gate run of the PR's current head after its CI completed and Sonar is OK with all ratings A."""
-    w = edge()
+    w = wire()
     view, why = w.gh.api(f"pulls/{pr}")
     if why or not isinstance(view, dict):
         raise Refuse(f"PR {pr} cannot be read: {why or 'no answer'}", f"sm ci why {pr}")

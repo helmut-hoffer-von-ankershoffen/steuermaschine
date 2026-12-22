@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from ... import state as statedir  # the plugin's state paths
 from . import core_facts  # noqa: E402
 REQUIRED = core_facts.CONTEXTS  # contexts main requires (Core's release policy); the caller drops what the rules do not demand
@@ -121,7 +121,7 @@ def stall_alarm(key: str, state: str | None, rollup: list[dict], required, since
 # ---------- de-duplication and the owner push ----------
 
 def state_path() -> Path:
-    return Path(edge.setting("alarm_state_file") or statedir.path("alarm.json"))
+    return Path(wire.setting("alarm_state_file") or statedir.path("alarm.json"))
 
 
 def load() -> dict:
@@ -168,10 +168,10 @@ def quiet_hours(now: float) -> bool:
 
 def notifier() -> str:
     """The owner push command, the same route as hz-train; '' when none is configured."""
-    chosen = edge.setting("alarm_notify")
+    chosen = wire.setting("alarm_notify")
     if chosen == "off":
         return ""
-    return chosen or edge.setting("release_train_notify") or next(iter(sorted(glob.glob(str(
+    return chosen or wire.setting("release_train_notify") or next(iter(sorted(glob.glob(str(
         Path.home() / ".claude/plugins/synced/*/telegram-bridge/skills/telegram-notify/scripts/send.sh")))), "")
 
 
@@ -193,7 +193,7 @@ def send(command: str, text: str) -> str:
         return "no notifier is configured (set alarm_notify)"
     name = Path(command).name
     try:
-        done = edge.run([command, text], capture_output=True, text=True, check=False, timeout=30)
+        done = wire.run([command, text], capture_output=True, text=True, check=False, timeout=30)
     except (OSError, subprocess.SubprocessError) as error:
         return f"{name}: {type(error).__name__}"
     if done.returncode == 0:
@@ -209,7 +209,7 @@ def local_notification(text: str) -> bool:
     script = ["on run argv", 'display notification (item 1 of argv) with title "Heinzel alarm"', "end run"]
     try:
         argv = [OSASCRIPT, *(part for line in script for part in ("-e", line)), "--", redacted(text)]
-        return edge.run(argv, capture_output=True, text=True, check=False, timeout=10).returncode == 0
+        return wire.run(argv, capture_output=True, text=True, check=False, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -227,7 +227,7 @@ def log_failure(reason: str) -> None:
 def push(text: str) -> bool:
     """Push TEXT to the owner; when that fails, log why and show it on this Mac instead. True when either showed it."""
     _outcome.clear()
-    if edge.setting("alarm_notify") == "off":
+    if wire.setting("alarm_notify") == "off":
         return False
     reason = send(notifier(), text)
     if not reason:
@@ -258,7 +258,7 @@ def record_delivery(data: dict[str, Any], now: float) -> None:
 
 
 def renotify_seconds() -> float:
-    return float(edge.setting("alarm_renotify_minutes") or 120) * 60
+    return float(wire.setting("alarm_renotify_minutes") or 120) * 60
 
 
 def process(alarms: list[dict], source: str, now: float | None = None, notify=push, complete: bool = True) -> list[dict]:

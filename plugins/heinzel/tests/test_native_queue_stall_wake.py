@@ -213,9 +213,9 @@ def world(tmp_path, monkeypatch):
     settings = {"stall_wake": "shadow", "asks_transcripts_dir": str(transcripts), "stall_wake_dir": str(tmp_path)}
     raised: dict[str, tuple[str, str]] = {}
     monkeypatch.setattr(stall_wake.statedir, "path", lambda name, under=None: state / name)
-    monkeypatch.setattr(stall_wake.edge, "setting", settings.get)
-    monkeypatch.setattr(stall_wake.edge, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, (level, text)) or {})
-    monkeypatch.setattr(stall_wake.edge, "clear_alarm", lambda key, source="queue": bool(raised.pop(key, None)))
+    monkeypatch.setattr(stall_wake.wire, "setting", settings.get)
+    monkeypatch.setattr(stall_wake.wire, "raise_alarm", lambda key, level, text, source="queue": raised.__setitem__(key, (level, text)) or {})
+    monkeypatch.setattr(stall_wake.wire, "clear_alarm", lambda key, source="queue": bool(raised.pop(key, None)))
     fresh = {"last": NOW}
     monkeypatch.setattr(stall, "load", lambda: {"queue-red:1419": alarm(last=fresh["last"])})
     monkeypatch.setattr(stall_wake, "release_running", lambda: "")

@@ -2,7 +2,7 @@
 
 import re
 import subprocess
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 
 MEMBERS = re.compile(r"^(?:Combines #(\d+)\b.*|Merged via this PR:\s*(.*))$", re.M)
 
@@ -31,7 +31,7 @@ def missing(commit_bodies: list[str], changelog: str) -> list[str]:
 def audit(work: str, base: str) -> list[str]:
     """Check the release checkout `work` against the commits since the previous tag up to `base`."""
     def git(*args: str) -> str:
-        done = edge.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+        done = wire.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
         return done.stdout if done.returncode == 0 else ""
     last = git("describe", "--tags", "--abbrev=0", "--match", "v*", base).strip()
     bodies = [b for b in git("log", "--format=%B%x00", f"{last}..{base}" if last else base).split("\x00") if b.strip()]

@@ -147,8 +147,8 @@ def test_a_final_app_never_satisfies_an_rc(rel, monkeypatch):
 
 def test_the_release_script_gets_the_exact_rc_version(rel, monkeypatch):
     seen = []
-    monkeypatch.setattr(rel.edge, "gate", lambda: ["gate"])
-    monkeypatch.setattr(rel.edge, "run", lambda argv, **kw: seen.append(argv))
+    monkeypatch.setattr(rel.wire, "gate", lambda: ["gate"])
+    monkeypatch.setattr(rel.wire, "run", lambda argv, **kw: seen.append(argv))
     rel.run_release_script("/w", "0.9.99rc1", "intro")
     rel.run_release_script("/w", "patch", "intro")
     assert seen == [["gate", "bash", "scripts/release.sh", "0.9.99rc1"], ["gate", "bash", "scripts/release.sh", "patch"]]

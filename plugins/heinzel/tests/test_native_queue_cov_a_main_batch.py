@@ -258,7 +258,7 @@ def test_main_outside_and_inside_a_push(monkeypatch, tmp_path):
         calls.append(kw["timeout"])
         return SimpleNamespace(stdout=json.dumps(data[endpoint]))
 
-    monkeypatch.setattr(mb.edge, "run", fake_run)
+    monkeypatch.setattr(mb.wire, "run", fake_run)
     out.write_text("")
     mb.main()
     assert out.read_text().splitlines() == ["full=false", f"base={BASE}", f"run={RUN}"] and calls and max(calls) <= 2

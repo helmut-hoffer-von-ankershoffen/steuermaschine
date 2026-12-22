@@ -72,7 +72,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from . import edge  # moved: siblings are imported relatively, no sys.path entry
+from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from . import combine_notes as hz_combine_notes  # noqa: E402
 from . import gh_budget  # noqa: E402
 from . import hzlib  # noqa: E402
@@ -98,12 +98,12 @@ BATCH_SECONDS = 300
 MAX_CORE_BATCH = 5  # explicit public proof may delegate intermediate runs; a red final run names the batch to bisect
 SITE_PATH = re.compile(r"docs/.*|[^/]*\.md|mkdocs\.yml|scripts/(site_[a-z_]+|check_docs)\.py")
 SITE_EXCEPT = re.compile(r"(CHANGELOG|README)\.md|docs/.*\.sh")
-FIRST = edge.records_dir() / "research" / "queue-first.txt"
+FIRST = wire.records_dir() / "research" / "queue-first.txt"
 DONE = ("merged", "needs work")
 
 
 def state_path() -> Path:
-    return Path(edge.setting("queue_state_file") or statedir.path("queue.json"))
+    return Path(wire.setting("queue_state_file") or statedir.path("queue.json"))
 
 
 class StateUnreadable(RuntimeError):
@@ -143,7 +143,7 @@ def unreadable(why: str) -> StateUnreadable:
     """Raise the alarm (best effort) and return the error to raise: a broken state file is never read as empty."""
     text = f"queue state {state_path()} is unreadable ({why}); nothing is merged or changed until it is repaired"
     try:
-        edge.raise_alarm("queue-state", "ALERT", text)
+        wire.raise_alarm("queue-state", "ALERT", text)
     except Exception:  # noqa: BLE001 - the refusal below is the loud part; a failed alarm write must not hide it
         pass
     return StateUnreadable(text)
@@ -949,7 +949,7 @@ def later_main_gap() -> str:
     # CI intentionally skips the product matrix on documentation-only main pushes. The immediately
     # preceding commit still has to prove recovery; a different or unreadable history cannot cover it.
     for child, parent in zip(done, done[1:]):
-        if not docs_recovery_edge(child, parent):
+        if not docs_recovery_wire(child, parent):
             break
         if first_full_recovery(pinned, parent, lane_runs):
             tip = done[0]["headSha"]
@@ -997,7 +997,7 @@ def full_recovery_gap(pinned: dict[str, Any], row: dict[str, Any], lane_runs: li
     return ""
 
 
-def docs_recovery_edge(child: dict, parent: dict) -> bool:
+def docs_recovery_wire(child: dict, parent: dict) -> bool:
     from . import docs_recovery
 
     if not docs_recovery.green_push(child) or not docs_recovery.green_push(parent) or child["databaseId"] <= parent["databaseId"]:
@@ -1054,7 +1054,7 @@ def lane_repairs(pinned: dict, lane_done: list[dict]) -> bool:
 
 
 # --- main-rerun and restored-by-rerun (policy 2026-11-07, options (iii)+(ii); MERGES ONLY, never releases) -----------
-KNOWN_FILE = edge.records_dir() / "research" / "known-failures.toml"
+KNOWN_FILE = wire.records_dir() / "research" / "known-failures.toml"
 KNOWN_MAIN_INFRA = KNOWN_FILE.with_name("known-main-infra.toml")
 GREEN_JOB = ("success", "skipped", "neutral")
 
@@ -1062,7 +1062,7 @@ GREEN_JOB = ("success", "skipped", "neutral")
 def known_registry() -> list:
     """Entries of research/known-failures.toml still within their `until` deadline (the setting queue_known_failures_file overrides)."""
     from . import known_failures as hz_digest
-    return hz_digest.load_known(str(edge.setting("queue_known_failures_file") or KNOWN_FILE))
+    return hz_digest.load_known(str(wire.setting("queue_known_failures_file") or KNOWN_FILE))
 
 
 FAILED_TEST = re.compile(r"^(?:\S+Z )?[ \t]*FAILED (tests/\S+?)(?: - |$)", re.MULTILINE)
@@ -1216,9 +1216,9 @@ def record_flaky_main(now: float) -> None:
         key = f"main-flaky:{found['run']}" if found else ""
         before = load().get("main_flaky_alarm", "")
         if before and before != key:
-            edge.clear_alarm(before)
+            wire.clear_alarm(before)
         if found:
-            edge.raise_alarm(key, "ALERT", flaky_text(found))
+            wire.raise_alarm(key, "ALERT", flaky_text(found))
         if before != key:
             update(main_flaky_alarm=key)
     except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
@@ -1436,8 +1436,8 @@ def bead_info(bead: str) -> dict:
     """The bead from Beads (`bd show --json`), {} when unknown."""
     import subprocess
     try:
-        out = edge.run(["bd", "show", bead, "--json"], capture_output=True, text=True, timeout=30,
-                             cwd=edge.records_dir()).stdout
+        out = wire.run(["bd", "show", bead, "--json"], capture_output=True, text=True, timeout=30,
+                             cwd=wire.records_dir()).stdout
         data = json.loads(out)
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
@@ -1760,7 +1760,7 @@ def record_merge(item: dict) -> None:
     sha = main_commit(item)
     update(item["key"], merge_sha=sha)
     if item.get("bead") and item["repo"] == hzlib.CORE and sha:
-        edge.stamp_merged(item["bead"], item["pr"])  # moved: the stamp is written here, no script is started
+        wire.stamp_merged(item["bead"], item["pr"])  # moved: the stamp is written here, no script is started
 
 
 UPDATED = "behind main: the branch was updated"  # merge_train.train's detail after its own update-branch of a Core head
@@ -2108,7 +2108,7 @@ def tick(now: float | None = None) -> None:
     merge_direct()
     record_flaky_main(now)
     record_stale(now)  # after the merges: a slow GitHub read never delays them
-    record_release_workflows()  # one conditional read: a broken Release tag, Publish, tail, chain, candidate or edge run
+    record_release_workflows()  # one conditional read: a broken Release tag, Publish, tail, chain, candidate or Dev build run
     record_sm_main()  # one conditional read: a red main of steuermaschine itself blocks every sm release
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
@@ -2172,7 +2172,7 @@ def train_tick(now: float | None = None) -> None:
     update(last_batch=now, blocked="")
     log("batch: " + ", ".join(i["key"] for i in ready))
     core = [item for item in ready if item["repo"] == hzlib.CORE]
-    want_intent = (bool(edge.setting("queue_main_batch_publish")) and len(core) > 1
+    want_intent = (bool(wire.setting("queue_main_batch_publish")) and len(core) > 1
                    and all(not reviewed_exception(item) or item.get("reviewed_progress_main") for item in core))
     base = (hzlib.ghj("api", f"repos/{hzlib.CORE}/commits/main", default={}) or {}) if want_intent else {}
     base = base.get("sha", "") if isinstance(base, dict) else ""
@@ -2217,14 +2217,14 @@ def train_tick(now: float | None = None) -> None:
             log(text)
             hzlib.note(f"sm queue: {text}")
             try:
-                edge.raise_alarm(f"merge-unknown:{item['key']}", "ALERT", text)
+                wire.raise_alarm(f"merge-unknown:{item['key']}", "ALERT", text)
             except Exception as error:  # noqa: BLE001 - the log and the note above already say it
                 log(f"alarm failed: {error!r}")
             break  # main's state is uncertain: merge nothing more on top of it in this tick
         if merged and item.get("merge_unknown"):
             update(item["key"], merge_unknown=False)
             try:
-                edge.clear_alarm(f"merge-unknown:{item['key']}")
+                wire.clear_alarm(f"merge-unknown:{item['key']}")
             except Exception as error:  # noqa: BLE001 - a stale alarm is visible, not harmful
                 log(f"alarm clear failed: {error!r}")
         if not merged and not item.get("reviewed_head") and str(detail).startswith("reviewed head changed"):
@@ -2401,7 +2401,7 @@ def core_batch(ready: list[dict]) -> list[dict]:
 
 
 def tools_changed_at() -> float:
-    return edge.code_changed_at(__file__)  # moved: the loop restarts itself when any file next to this module changed
+    return wire.code_changed_at(__file__)  # moved: the loop restarts itself when any file next to this module changed
 
 
 def queue_stamp() -> tuple | None:

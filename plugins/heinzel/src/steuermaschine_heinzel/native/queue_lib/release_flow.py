@@ -15,7 +15,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import edge  # moved: the flag and the directory are settings
+from . import wire  # moved: the flag and the directory are settings
 from ... import state as statedir  # the plugin's state paths
 
 FLAG = "HZ_RELEASE_TAG_ON_MAIN"  # the old variable of the setting queue_release_tag_on_main
@@ -29,17 +29,17 @@ class FlowError(Exception):
 
 def flow_dir() -> Path:
     """The setting queue_release_flow_dir only for tests (their conftest isolates it); never set it for real releases."""
-    return Path(edge.setting("queue_release_flow_dir") or statedir.path("release-flow"))
+    return Path(wire.setting("queue_release_flow_dir") or statedir.path("release-flow"))
 
 
 def flag_file() -> Path:
-    flow = edge.setting("queue_release_flow_dir")
+    flow = wire.setting("queue_release_flow_dir")
     return Path(flow) / "release-tag-on-main" if flow else statedir.path("release-tag-on-main")
 
 
 def flag_on() -> bool:
     """The coordinator's switch for NEW versions only; default OFF."""
-    return bool(edge.setting("queue_release_tag_on_main")) or flag_file().exists()
+    return bool(wire.setting("queue_release_tag_on_main")) or flag_file().exists()
 
 
 def sidecar(version: str) -> Path:

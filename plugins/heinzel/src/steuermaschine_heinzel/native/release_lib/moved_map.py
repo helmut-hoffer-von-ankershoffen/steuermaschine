@@ -1,5 +1,5 @@
 """What moved into this directory: the release step runner and what it runs (rejection, candidate policy and
-capacity, snapshot, notes audit). Read by `port/move.py` and registered with the edge module for cross-tool loads.
+capacity, snapshot, notes audit). Read by `port/move.py` and registered with the wiring module for cross-tool loads.
 Part of the reviewed code: the review digest of the release write commands covers this file."""
 
 RUNNER = "hz-release"  # the old file name, as a name: a patch row is a table row, not a command line
@@ -20,37 +20,37 @@ PATCHES: list[tuple[str, str, str, str]] = [
     (
         RUNNER,
         '    work = os.environ.get("HZ_RELEASE_DIR", "/private/tmp/heinzel-air-release")\n',
-        '    work = edge.release_dir()  # moved: the release checkout comes from the settings of the native command\n',
+        '    work = wire.release_dir()  # moved: the release checkout comes from the settings of the native command\n',
         'the release checkout is the setting release_dir; a moved function called directly keeps the old variable and default',
     ),
     (
         RUNNER,
         '            f"approved, from {work} resume with `{Path(__file__).resolve().with_name(\'hz-gate\')} git push --quiet "\n',
-        '            f"approved, from {work} resume with `{\' \'.join(edge.gate())} git push --quiet "\n',
+        '            f"approved, from {work} resume with `{\' \'.join(wire.gate())} git push --quiet "\n',
         'the hint names the native run lock command instead of the path of the old lock script',
     ),
     (
         RUNNER,
         '    gate = str(Path(__file__).resolve().with_name("hz-gate"))\n    env = os.environ | RELEASE_PR_PUSH_ENV\n',
-        '    gate = edge.gate()  # moved: the run lock is `sm gate run --`, no script is started\n    env = os.environ | RELEASE_PR_PUSH_ENV\n',
+        '    gate = wire.gate()  # moved: the run lock is `sm gate run --`, no script is started\n    env = os.environ | RELEASE_PR_PUSH_ENV\n',
         'the release branch push runs under the native run lock',
     ),
     (
         RUNNER,
-        '        pushed = edge.run([gate, "git", "push", "--quiet", "origin", f"{checked_head}:{destination}"],\n',
-        '        pushed = edge.run([*gate, "git", "push", "--quiet", "origin", f"{checked_head}:{destination}"],\n',
+        '        pushed = wire.run([gate, "git", "push", "--quiet", "origin", f"{checked_head}:{destination}"],\n',
+        '        pushed = wire.run([*gate, "git", "push", "--quiet", "origin", f"{checked_head}:{destination}"],\n',
         'the lock command is several words now, so it is spliced into the argument list',
     ),
     (
         RUNNER,
         '    gate = str(Path(__file__).resolve().with_name("hz-gate"))\n    argv = [gate, "bash", "scripts/release.sh", bump]\n',
-        '    gate = edge.gate()  # moved: the run lock is `sm gate run --`, no script is started\n    argv = [*gate, "bash", "scripts/release.sh", bump]\n',
+        '    gate = wire.gate()  # moved: the run lock is `sm gate run --`, no script is started\n    argv = [*gate, "bash", "scripts/release.sh", bump]\n',
         "the core repository's own release script runs under the native run lock",
     ),
     (
         RUNNER,
-        '    done = edge.run([str(Path(__file__).resolve().with_name("hz-ship")), str(pr)], capture_output=True,\n',
-        '    done = edge.run(edge.ship(pr), capture_output=True,  # moved: `sm head ship PR`, no script is started\n',
+        '    done = wire.run([str(Path(__file__).resolve().with_name("hz-ship")), str(pr)], capture_output=True,\n',
+        '    done = wire.run(wire.ship(pr), capture_output=True,  # moved: `sm head ship PR`, no script is started\n',
         'tag-on-green-main only: the bump PR is shipped with the native command',
     ),
     (
@@ -62,7 +62,7 @@ PATCHES: list[tuple[str, str, str, str]] = [
     (
         'release_candidate_policy.py',
         "APPROVED_SOURCES = {'.github/workflows/ci.yml': '4ba621c12257aca5ea01cb63c6b96b741e911f761df6a68e92fb3c55b79cdc2c', 'scripts/release_candidate.py': '596afe5f2c5aff2fe384d795af0bf9d1872ab53f41e17080bce43b7e389e0b78'}\n",
-        'APPROVED_SOURCES = edge.approved_pins()  # moved: the pins are the hashes of the reviewed files in approved_sources/\n',
+        'APPROVED_SOURCES = wire.approved_pins()  # moved: the pins are the hashes of the reviewed files in approved_sources/\n',
         'one source of truth for the pins: the reviewed bytes kept in release_lib/approved_sources/; the two literal hashes are what these files hash to',
     ),
 ]
@@ -103,14 +103,14 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
     (
         'test_release_candidate_capacity.py',
         "    blobs = {cap.strict.WORKFLOW: (TOOLS / 'tests/fixtures/release-candidate-ci.yml').read_bytes(),\n             cap.strict.RECORDER: (TOOLS / 'release_candidate.py').read_bytes()}\n",
-        '    blobs = {cap.strict.WORKFLOW: cap.policy.edge.approved.blob(cap.strict.WORKFLOW),\n             cap.strict.RECORDER: cap.policy.edge.approved.blob(cap.strict.RECORDER)}\n',
+        '    blobs = {cap.strict.WORKFLOW: cap.policy.wire.approved.blob(cap.strict.WORKFLOW),\n             cap.strict.RECORDER: cap.policy.wire.approved.blob(cap.strict.RECORDER)}\n',
         'the reviewed workflow and recorder are the files the pins are computed from (the old fixture was a stale copy: 48 failures)',
     ),
     (
         'test_release_candidate_capacity.py',
         "    assert hashlib.sha256((TOOLS / 'release_candidate.py').read_bytes()).hexdigest() == cap.policy.APPROVED_SOURCES[cap.strict.RECORDER]\n",
         "    assert hashlib.sha256(__import__('moved_support').unmoved(cap.strict)).hexdigest() == cap.policy.APPROVED_SOURCES[cap.strict.RECORDER]\n",
-        'the reader this package runs is the reviewed recorder: its module without the edge lines hashes to the pin',
+        'the reader this package runs is the reviewed recorder: its module without the wiring lines hashes to the pin',
     ),
     (
         'test_release_candidate_capacity.py',
@@ -121,25 +121,25 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
     (
         'test_release_candidate_policy.py',
         '    assert hashlib.sha256((TOOLS / "release_candidate.py").read_bytes()).hexdigest() == policy.APPROVED_SOURCES[release_candidate.RECORDER]\n    reviewed_workflow = TOOLS / "tests/fixtures/release-candidate-ci.yml"\n',
-        '    assert hashlib.sha256(__import__("moved_support").unmoved(release_candidate)).hexdigest() == policy.APPROVED_SOURCES[release_candidate.RECORDER]\n    reviewed_workflow = policy.edge.approved.file(release_candidate.WORKFLOW)\n',
+        '    assert hashlib.sha256(__import__("moved_support").unmoved(release_candidate)).hexdigest() == policy.APPROVED_SOURCES[release_candidate.RECORDER]\n    reviewed_workflow = policy.wire.approved.file(release_candidate.WORKFLOW)\n',
         'the reader this package runs is the reviewed recorder, and the reviewed workflow is the file its pin is computed from',
     ),
     (
         'test_release_candidate_policy.py',
         '    fixture = (TOOLS / "tests/fixtures/release-candidate-ci.yml").read_bytes()\n    recorder = (TOOLS / "release_candidate.py").read_bytes()\n',
-        '    fixture = policy.edge.approved.blob(release_candidate.WORKFLOW)\n    recorder = policy.edge.approved.blob(release_candidate.RECORDER)\n',
+        '    fixture = policy.wire.approved.blob(release_candidate.WORKFLOW)\n    recorder = policy.wire.approved.blob(release_candidate.RECORDER)\n',
         'the reviewed bytes come from the one place the pins are computed from (the old fixture was a stale copy: 2 failures)',
     ),
     (
         'test_release_pr_gate.py',
         '        if command[0].endswith("hz-gate") and command[1:4] == ["bash", "scripts/release.sh", "patch"]:\n',
-        '        if command == [*release.edge.gate(), "bash", "scripts/release.sh", "patch"]:\n',
+        '        if command == [*release.wire.gate(), "bash", "scripts/release.sh", "patch"]:\n',
         'the lock command is the native one',
     ),
     (
         'test_release_pr_gate.py',
         '    gate = str(Path(release.__file__).resolve().with_name("hz-gate"))\n    script_call = next((command, kwargs) for command, kwargs in calls if "scripts/release.sh" in command)\n    assert script_call == ([gate, "bash", "scripts/release.sh", "patch"], {\n',
-        '    gate = release.edge.gate()\n    script_call = next((command, kwargs) for command, kwargs in calls if "scripts/release.sh" in command)\n    assert script_call == ([*gate, "bash", "scripts/release.sh", "patch"], {\n',
+        '    gate = release.wire.gate()\n    script_call = next((command, kwargs) for command, kwargs in calls if "scripts/release.sh" in command)\n    assert script_call == ([*gate, "bash", "scripts/release.sh", "patch"], {\n',
         'the lock command is the native one',
     ),
     (
@@ -151,7 +151,7 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
     (
         'test_release_pr_gate.py',
         '    gate = str(Path(release.__file__).resolve().with_name("hz-gate"))\n\n    def run(command, **kwargs):\n        calls.append(command)\n        if command[0] == gate:\n            if missing:\n                raise FileNotFoundError(gate)\n',
-        '    gate = release.edge.gate()\n\n    def run(command, **kwargs):\n        calls.append(command)\n        if command[:len(gate)] == gate:\n            if missing:\n                raise FileNotFoundError(gate[0])\n',
+        '    gate = release.wire.gate()\n\n    def run(command, **kwargs):\n        calls.append(command)\n        if command[:len(gate)] == gate:\n            if missing:\n                raise FileNotFoundError(gate[0])\n',
         'the lock command is the native one',
     ),
     (
@@ -177,7 +177,7 @@ TEST_PATCHES: list[tuple[str, str, str, str]] = [
 FIXTURES: tuple[str, ...] = ('acceptance-snapshot.yml', 'candidate-reused-carriers.json', 'pypi-legacy.yml', 'rejection-compose.yml')
 # How many lines the rules and patches change in the moved modules, and in the moved tests. `port/move.py verify` fails
 # when a count moves, so a new patch cannot slip in unseen: whoever adds one changes the number in the same commit.
-EDGE_LINES = 48
-TEST_EDGE_LINES = 35
+WIRE_LINES = 48
+TEST_WIRE_LINES = 35
 # Lines the rules and patches remove from the moved modules (a patch that only deletes adds no line to the count above).
-EDGE_REMOVED_LINES = 47
+WIRE_REMOVED_LINES = 47

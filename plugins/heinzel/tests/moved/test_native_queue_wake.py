@@ -163,8 +163,8 @@ def test_idle_wait_remains_terminable_by_launchd_signal(tool, home):
     script = (
         "import sys; "
         f"sys.path[:0] = {[p for p in sys.path if p]!r}; "
-        "from steuermaschine_heinzel.native.queue_lib import edge; "
-        f"edge.configure({str(home / 'Code' / 'heinzel-management')!r}); "  # queue_records_dir has no default
+        "from steuermaschine_heinzel.native.queue_lib import wire; "
+        f"wire.configure({str(home / 'Code' / 'heinzel-management')!r}); "  # queue_records_dir has no default
         "from steuermaschine_heinzel.native.queue_lib import queue_daemon as q; "
         "print('ready', flush=True); q.wait_for_tick(300, q.tools_changed_at())"
     )

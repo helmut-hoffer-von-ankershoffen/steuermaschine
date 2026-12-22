@@ -119,11 +119,11 @@ def test_owner_waiver_needs_a_recorded_waiver_and_every_option(facts):
 
 
 def test_waiver_binds_the_records_checkout_before_its_known_check(facts):
-    from steuermaschine_heinzel.native.queue_lib import edge
-    edge.configure(None)
+    from steuermaschine_heinzel.native.queue_lib import wire
+    wire.configure(None)
     facts.proof["owner_waiver"] = {"job": JOBS, "bead": "omr0c", "run_id": 13, "owner_quote": WAIVER["owner_quote"]}
     recovery.recovery_merge(*ARGS, apply=False, **WAIVER)
-    assert str(edge.records_dir()) == "/records"
+    assert str(wire.records_dir()) == "/records"
 
 
 def test_unreadable_evidence_and_an_unconfirmed_merge_refuse(facts, monkeypatch):

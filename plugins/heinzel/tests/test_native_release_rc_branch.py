@@ -18,7 +18,7 @@ from steuermaschine.native import using
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import rc_follow, rc_timer, release_drive, release_rc
-from steuermaschine_heinzel.native.queue_lib import edge
+from steuermaschine_heinzel.native.queue_lib import wire
 from steuermaschine_heinzel.native.release_lib import rc, rc_branch, signing
 
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
@@ -36,7 +36,7 @@ class Github:
         self.pending = [{"environment": {"id": 5, "name": signing.ENVIRONMENT}, "current_user_can_approve": True}]
         self.cut = {"id": 9, "status": "completed", "path": rc_branch.CUT, "event": "workflow_dispatch", "head_branch": "main", "conclusion": "success",
                     "head_repository": {"full_name": REPO}}
-        self.keys, self.variables = [{"id": 1}], [{"name": "RELEASE_CHANNELS", "value": "edge"}, {"name": "RELEASE_HOLD", "value": " "}]
+        self.keys, self.variables = [{"id": 1}], [{"name": "RELEASE_CHANNELS", "value": "beta"}, {"name": "RELEASE_HOLD", "value": " "}]
         self.artifacts = [{"expired": False, "workflow_run": {"id": 9}}]
         self.bundle = f"{TAG_OBJECT} refs/tags/{TAG}\n"
         self.said = {"cat-file": "tag", f"refs/tags/{TAG}^{{commit}}": STAMP, f"refs/remotes/origin/release/{TAG}": STAMP, f"{STAMP}^1": BASE,
@@ -154,7 +154,7 @@ def test_a_refused_run_is_approved_once_its_evidence_is_there():
 def test_the_channel_variable_is_what_mains_readiness_judges():
     hub = Github()
     hub.approve()
-    assert next(c for c in hub.commands.calls if "ready" in c)[-1] == "edge"
+    assert next(c for c in hub.commands.calls if "ready" in c)[-1] == "beta"
     hub = Github()
     hub.variables = []  # switched off meanwhile: Core's own readiness refuses it
     hub.approve()
@@ -245,8 +245,8 @@ def rt(tmp_path, monkeypatch, gh):
     monkeypatch.setattr(rc_follow.release_ios, "Stage", TestflightStep)
     TestflightStep.made = []
     rt.alarms, rt.started = {}, []
-    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": rt.alarms.__setitem__(key, text))
-    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": rt.alarms.pop(key, None) is not None)
+    monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": rt.alarms.__setitem__(key, text))
+    monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": rt.alarms.pop(key, None) is not None)
     monkeypatch.setattr(rc_follow, "start", lambda: rt.started.append(1))
     rt.proofs = [STAMP]  # what the origin proof answers, one after another; the last one stays
 

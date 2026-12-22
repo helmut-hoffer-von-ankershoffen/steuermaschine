@@ -1,4 +1,4 @@
-"""The load guard: the former tool's four tests moved onto the library (state, clock and signals through `Edge`), and
+"""The load guard: the former tool's four tests moved onto the library (state, clock and signals through `Wire`), and
 `sm daemon loadguard` through the command tree on fakes (the exact calls, in order; off without review; json).
 
 Changed in the moved tests: the old ones persisted the paused list in a file under an environment variable and read the
@@ -46,8 +46,8 @@ class Ticker:
         def save(stopped):
             self.state = list(stopped)
 
-        edge = loadguard.Edge(kill=kill, now=lambda: 1000.0, load_state=lambda: list(self.state), save_state=save, log=self.logs.append)
-        return loadguard.tick(ps, load, edge, home, uid)
+        wire = loadguard.Wire(kill=kill, now=lambda: 1000.0, load_state=lambda: list(self.state), save_state=save, log=self.logs.append)
+        return loadguard.tick(ps, load, wire, home, uid)
 
 
 @pytest.fixture

@@ -67,7 +67,7 @@ def green_tip(run=49200000000, lane_run=49200000009):
 
 DOCS_COMMIT = {"sha": TIP, "parents": [{"sha": PARENT}], "files": [
     {"filename": "AGENTS.md", "status": "modified"},
-    {"filename": "docs/adr/0114-green-main-releases-to-edge-and-acceptance-promotes-to-stable.md", "status": "modified"},
+    {"filename": "docs/adr/0114-acceptance-promotes-to-stable.md", "status": "modified"},
     {"filename": "docs/adr/README.md", "status": "modified"}]}
 CODE_COMMIT = {**DOCS_COMMIT, "files": [{"filename": "src/heinzel/x.py", "status": "modified"}]}
 

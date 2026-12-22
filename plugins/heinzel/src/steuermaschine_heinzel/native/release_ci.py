@@ -306,7 +306,7 @@ def publish_gate(gh: Gh, repo: str, version: str, limit: float) -> ios_lib.Gate:
 def follow_rc(gh: Gh, repo: str, latest: str | None, dry_run: bool) -> Follow:
     """The driver's iOS step of the newest release candidate: started at its tag (beside the signing of the Mac app),
     TestFlight X.Y.Z with the next build number (`sm release ios`), confirmed once the pre-release is published. A
-    candidate is never made live here (that is the edge Macs' own updater) and never goes beyond the internal group."""
+    candidate is never made live here (that is the own updater of the Macs on Beta and Dev) and never goes beyond the internal group."""
     version = newest_rc(gh, repo, latest)
     if not version:
         return Follow.model_validate({})

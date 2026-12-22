@@ -3,9 +3,9 @@
 from pathlib import Path
 
 import pytest
-from steuermaschine_heinzel.native.queue_lib import edge
+from steuermaschine_heinzel.native.queue_lib import wire
 
-TOOLS = Path(edge.__file__).resolve().parent  # what the old tests called the tools directory: where the moved modules are
+TOOLS = Path(wire.__file__).resolve().parent  # what the old tests called the tools directory: where the moved modules are
 
 
 # The old tools whose tests are kept but which never moved into the plugin: only these skip for an unknown name. Any
@@ -14,12 +14,12 @@ NOT_MOVED = frozenset({"hz-ask", "hz-brief", "hz-hour", "hz-next", "hz-watch"})
 
 
 def load(name: str):
-    dotted = edge.module_of(name)
+    dotted = wire.module_of(name)
     if dotted is None and name.removesuffix(".py") not in NOT_MOVED:
-        pytest.fail(f"{name} is not in the move tables (edge.MAPS) and not in NOT_MOVED: a renamed tool must keep its tests running")
-    if dotted is None or not edge.whole(name):
+        pytest.fail(f"{name} is not in the move tables (wire.MAPS) and not in NOT_MOVED: a renamed tool must keep its tests running")
+    if dotted is None or not wire.whole(name):
         pytest.skip(f"{name} as a whole has not moved into the plugin (yet, or it belongs to another slice)")
-    module = edge.fresh(dotted)
+    module = wire.fresh(dotted)
     if hasattr(module, "publish_acceptance"):  # no test writes the public acceptance marker; its own tests use real_
         module.real_publish_acceptance = module.publish_acceptance
         module.publish_acceptance = lambda *_: None
@@ -33,7 +33,7 @@ def load(name: str):
 
 
 def unmoved(module) -> bytes:
-    """The source of a moved module as it was before the move: without the edge import and with the plain process
-    call. Used to show that the reader this package runs is, edge lines aside, the reviewed recorder."""
-    lines = [line for line in Path(module.__file__).read_text().splitlines(keepends=True) if not line.startswith("from . import edge")]
-    return "".join(lines).replace("edge.run(", "subprocess.run(").encode()
+    """The source of a moved module as it was before the move: without the wiring import and with the plain process
+    call. Used to show that the reader this package runs is, wire lines aside, the reviewed recorder."""
+    lines = [line for line in Path(module.__file__).read_text().splitlines(keepends=True) if not line.startswith("from . import wire")]
+    return "".join(lines).replace("wire.run(", "subprocess.run(").encode()

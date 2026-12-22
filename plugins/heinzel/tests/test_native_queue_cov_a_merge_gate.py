@@ -79,11 +79,11 @@ def test_write_ruleset_refuses_drops_and_reports_refusals(monkeypatch, capsys):
     assert mg.write_ruleset("heinzel", data, {"CI OK", "gone"}) is False
     assert "refusing a write that would drop" in capsys.readouterr().err
     seen = []
-    monkeypatch.setattr(mg.edge, "run", lambda argv, **kw: seen.append((argv, json.loads(kw["input"]))) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(mg.wire, "run", lambda argv, **kw: seen.append((argv, json.loads(kw["input"]))) or SimpleNamespace(returncode=0, stdout="", stderr=""))
     assert mg.write_ruleset("heinzel", data, {"CI OK"}) is True
     argv, body = seen[0]
     assert argv[-3:] == ["/rulesets/7".join([f"repos/{OWNER}/heinzel", ""]), "--input", "-"] and "extra" not in body and body["name"] == "main"
-    monkeypatch.setattr(mg.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout="o", stderr="e"))
+    monkeypatch.setattr(mg.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout="o", stderr="e"))
     assert mg.write_ruleset("heinzel", data, set()) is False
     assert "GitHub refused the ruleset: o e" in capsys.readouterr().err
 

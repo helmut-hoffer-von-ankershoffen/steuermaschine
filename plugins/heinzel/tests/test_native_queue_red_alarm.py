@@ -1,4 +1,4 @@
-"""The one alarm for a queued PR with failed checks: GitHub is scripted at hzlib, the alarm file at the queue's edge."""
+"""The one alarm for a queued PR with failed checks: GitHub is scripted at hzlib, the alarm file at the queue's wire."""
 
 from types import SimpleNamespace
 
@@ -39,9 +39,9 @@ class Hub:
         return (0, self.logs[number]) if number in self.logs else (1, "")
 
     def q(self):
-        edge = SimpleNamespace(raise_alarm=lambda key, level, text: self.alarms.__setitem__(key, text),
+        wire = SimpleNamespace(raise_alarm=lambda key, level, text: self.alarms.__setitem__(key, text),
                                clear_alarm=lambda key: (self.cleared.append(key), self.alarms.pop(key, None)))
-        return SimpleNamespace(**vars(qd) | {"edge": edge})
+        return SimpleNamespace(**vars(qd) | {"wire": wire})
 
 
 @pytest.fixture

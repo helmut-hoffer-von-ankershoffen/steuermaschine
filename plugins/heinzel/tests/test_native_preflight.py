@@ -1,4 +1,4 @@
-"""`sm head preflight`, `sm head meta` and `sm head coverage` through the whole command tree with their real edges:
+"""`sm head preflight`, `sm head meta` and `sm head coverage` through the whole command tree with their real wiring:
 the run lock, the one GitHub client, the commit-meta check and scoped coverage, on a scripted machine. Text and json.
 No network, no real git, gh or make; the lock files, the terms file and every output live under tmp_path."""
 
@@ -103,7 +103,7 @@ def native_runtime(runtime):
 
 # ---- head preflight ------------------------------------------------------------------------------------------------
 
-def test_preflight_ready_in_text_reaches_every_edge_the_native_way(core, rt, tmp_path):
+def test_preflight_ready_in_text_reaches_every_wire_the_native_way(core, rt, tmp_path):
     machine = Machine()
     done = invoke(rt(machine), ["head", "preflight", str(core)])
     assert done.exit_code == 0, done
@@ -208,7 +208,7 @@ def test_the_consumer_check_is_a_full_suite_the_run_lock_refuses_until_the_coord
     assert machine.ran("worktree add --detach")[0][0][:3] == ["git", "-C", str(tmp_path / "plugins")]  # the setting, when --plugins-repo is not given
 
 
-# ---- the edges by themselves ----------------------------------------------------------------------------------------
+# ---- the wiring by itself ----------------------------------------------------------------------------------------
 
 def test_a_gated_command_runs_in_its_directory_and_its_output_is_captured_not_printed(core, rt, tmp_path, capfd):
     with native_runtime(rt(Subprocess())):

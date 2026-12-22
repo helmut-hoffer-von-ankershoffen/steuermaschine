@@ -582,8 +582,8 @@ def clear_stale_marker(u: Updater, s: dict[str, Any]) -> str:
 
 
 def follows(version: str) -> bool:
-    """Whether the live Mini may be brought to `version`: any final, a release candidate only on the edge channel."""
-    return CHANNEL == "edge" or not re.fullmatch(RC_VERSION, version)
+    """Whether the live Mini may be brought to `version`: any final, never a release candidate."""
+    return not re.fullmatch(RC_VERSION, version)
 
 
 def rc_reason(version: str) -> str:

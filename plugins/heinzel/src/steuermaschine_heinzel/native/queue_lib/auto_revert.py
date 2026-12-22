@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import edge, hzlib, main_lanes, revert_recovery
+from . import hzlib, main_lanes, revert_recovery, wire
 
 SQUASH = re.compile(r"^(?P<title>.+) \(#(?P<pr>\d+)\)$")
 RELEASE = re.compile(r"^(release\b|revert\b|chore\(release\)|feat(\([^)]*\))?!?: integrate\b)", re.IGNORECASE)
@@ -54,7 +54,7 @@ def clear_recovered(green_run: int) -> None:
     for key in list(stall.load()):
         name, _, run = key.partition(":")
         if name == "main-red" and run.isdigit() and int(run) < green_run:
-            edge.clear_alarm(key)
+            wire.clear_alarm(key)
 
 
 def turned_red(q: Any) -> dict[str, Any]:
@@ -115,14 +115,14 @@ def revert_exists(branch: str) -> bool:
 
 def git(cwd: Path, *argv: str) -> Any:
     """One git call in the disposable clone, through the plugin's process runner."""
-    return edge.run(["git", "-C", str(cwd), *argv], capture_output=True, text=True, timeout=600)
+    return wire.run(["git", "-C", str(cwd), *argv], capture_output=True, text=True, timeout=600)
 
 
 def make_revert(sha: str, merge: dict[str, Any], branch: str, subject: str, body: str) -> tuple[str, str]:
     """Push BRANCH with the one revert commit; its exact SHA and an empty reason, else an empty SHA and why. Nothing is forced."""
     with tempfile.TemporaryDirectory(prefix="sm-revert-") as tmp:
         work = Path(tmp) / "core"
-        cloned = edge.run(["git", "clone", "--quiet", "--filter=blob:none", f"--depth={DEPTH}", "--branch", "main", "--single-branch",
+        cloned = wire.run(["git", "clone", "--quiet", "--filter=blob:none", f"--depth={DEPTH}", "--branch", "main", "--single-branch",
                            f"https://github.com/{hzlib.CORE}.git", str(work)], capture_output=True, text=True, timeout=900)
         if cloned.returncode != 0:
             return "", "the clone of Core failed"
@@ -256,7 +256,7 @@ def finish(q: Any, red: dict[str, Any], key: str, text: str, record: dict[str, A
     q.log(f"auto-revert: {text}")
     hzlib.note(f"sm queue: auto-revert: {text}")
     try:
-        edge.raise_alarm(key, "ALERT", text)
+        wire.raise_alarm(key, "ALERT", text)
     except Exception as error:  # noqa: BLE001 - the log and the note already say it
         q.log(f"alarm failed: {error!r}")
     return text

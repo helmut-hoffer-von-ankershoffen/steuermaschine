@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import edge, hzlib
+from steuermaschine_heinzel.native.queue_lib import hzlib, wire
 
 SHA, OTHER = "a" * 40, "b" * 40
 
@@ -21,7 +21,7 @@ def rel(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HZ_RELEASE_FLOW_DIR", str(tmp_path / "flow"))
     monkeypatch.setattr(hzlib, "_gh_process", lambda *a, **_: subprocess.CompletedProcess(a, 1, "", ""))
-    module = edge.fresh(edge.module_of("hz-release"))
+    module = wire.fresh(wire.module_of("hz-release"))
     module.remember(version="0.9.41")
     world = {"head": SHA, "listed": [], "by_id": {}, "calls": []}
 

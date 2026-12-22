@@ -1,7 +1,7 @@
 """`sm check`: the cheap checks of exactly what one Core head changes, before any review or push, and the receipt.
 
 The checks are `check_lib/cheap.py`; what belongs to a changed path comes from Core at the commit (its selector, as
-`sm head select` reads it, its hook and its standards list). This module is the edge: the options, the result model,
+`sm head select` reads it, its hook and its standards list). This module is the command layer: the options, the result model,
 the binding to this call's providers, and the one write: a green run on a clean tree writes the check receipt of the
 commit (`steuermaschine.verdicts.record_check`), which `sm review verdict --approve` asks for when a digest binds
 that commit.
@@ -112,7 +112,7 @@ def rerun_hint(wt: object) -> str:
 
 
 def bound(rt: Any, wt: Path, base: str, allow_full: bool = False, full: bool = False, rerun_flaky: str = "") -> cheap.Ctx:
-    """The context of one run: the preflight's edges, with the merge-base as the base (what the head itself changes)."""
+    """The context of one run: the preflight's wiring, with the merge-base as the base (what the head itself changes)."""
     inner = _preflight.bound(rt, wt, allow_full or full, full, None if full else cheap.FAST_SECONDS, rerun_flaky=rerun_flaky, rerun_hint=rerun_hint(wt))
     c = cheap.Ctx(full=full, wt=wt, standards=inner.standards, sh=inner.sh, gate=inner.gate, meta=inner.meta, gh=inner.gh, repo=inner.repo)
     c.sha = c.git("rev-parse", "HEAD")[1].strip()

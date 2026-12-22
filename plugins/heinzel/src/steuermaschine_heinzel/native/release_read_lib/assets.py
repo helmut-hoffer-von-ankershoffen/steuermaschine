@@ -1,10 +1,10 @@
 """hz-assets-health: probe the REAL GET (Range 0-100, never HEAD) of every external asset hooks and CI download.
 200/206 = OK; 5xx, 4xx other than 416, timeouts = BAD. URLs are parsed from the core repo, not hardcoded."""
 import argparse, json, os, re, sys, time, tomllib, urllib.request, urllib.error
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from ... import state as statedir  # the plugin's state paths
 
-CORE = edge.core_checkout()  # moved: the read-only core checkout, from the plugin's settings
+CORE = wire.core_checkout()  # moved: the read-only core checkout, from the plugin's settings
 CACHE = str(statedir.path("assets-health.json"))
 PLATFORMS = ("darwin-arm64", "linux-x86_64")
 WHEEL_URL = ("plugin-tools wheel", "https://github.com/helmut-hoffer-von-ankershoffen/heinzel-plugins/releases/download/tools-v0.2.1/heinzel_plugin_tools-0.2.1-py3-none-any.whl")

@@ -22,7 +22,7 @@ PLUGINS = "helmut-hoffer-von-ankershoffen/heinzel-plugins"
 @pytest.fixture(autouse=True)
 def fresh_library(monkeypatch):
     """Every test starts with an unbound library and the former poll interval."""
-    monkeypatch.setattr(hub, "EDGE", hub.Edge())
+    monkeypatch.setattr(hub, "WIRE", hub.Wire())
     monkeypatch.setattr(hub, "CORE", CORE)
     monkeypatch.setattr(checks, "POLL", 30)
 

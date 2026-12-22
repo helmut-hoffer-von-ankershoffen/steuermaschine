@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from ... import environment  # moved: the process context is a typed model
 from . import core_facts  # noqa: E402
 
@@ -351,7 +351,7 @@ def main() -> None:
             remaining = deadline - time.monotonic()
             # A subprocess timeout bounds even a hung remote request by the remaining admission budget.
             # The fixed gh API invocation has no shell or arbitrary host; the hosted runner supplies gh.
-            done = edge.run(  # noqa: S603
+            done = wire.run(  # noqa: S603
                 ["gh", "api", f"repos/{REPOSITORY}/{endpoint}"],  # noqa: S607
                 capture_output=True,
                 text=True,

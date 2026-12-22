@@ -7,11 +7,11 @@ times as local. Both are pure functions over gh data so they are tested without 
 import json, os, subprocess, sys
 from datetime import datetime, timedelta, timezone
 from . import digest as d  # moved: the definitions of the digest module this table needs
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 from ... import state as statedir  # the plugin's state paths
 from ..queue_lib import core_facts
 R = "helmut-hoffer-von-ankershoffen/heinzel"
-LIST = "research/release-a.txt"  # moved: in the records checkout (edge.records_dir()); one PR number per word; '#' starts a comment line
+LIST = "research/release-a.txt"  # moved: in the records checkout (wire.records_dir()); one PR number per word; '#' starts a comment line
 
 
 def parse_ts(s):
@@ -96,7 +96,7 @@ def table(rows):
 
 
 def _gh(*a):
-    r = edge.run(["gh", *a], capture_output=True, text=True, timeout=60)
+    r = wire.run(["gh", *a], capture_output=True, text=True, timeout=60)
     return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
 
 
@@ -104,7 +104,7 @@ def intended(words):
     if words:
         return [int(w.lstrip("#")) for w in words]
     try:
-        text = open(edge.records_dir() / LIST, encoding="utf-8").read()
+        text = open(wire.records_dir() / LIST, encoding="utf-8").read()
     except OSError:
         return []
     return [int(w.lstrip("#")) for line in text.splitlines() if not line.startswith("#") for w in line.split() if w.lstrip("#").isdigit()]
@@ -121,9 +121,9 @@ def queue_status():
 def plan(words):
     prs = intended(words)
     if not prs:
-        print(f"no PRs: pass numbers or list them in {edge.records_dir() / LIST}")
+        print(f"no PRs: pass numbers or list them in {wire.records_dir() / LIST}")
         return 2
-    known = d.load_known(str(edge.records_dir() / "research" / "known-failures.toml"))
+    known = d.load_known(str(wire.records_dir() / "research" / "known-failures.toml"))
     q, now = queue_status(), datetime.now(timezone.utc)
     rows = []
     for n in prs:

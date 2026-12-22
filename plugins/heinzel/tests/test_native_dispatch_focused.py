@@ -109,7 +109,7 @@ def test_the_caps_are_the_accounts_and_come_from_settings_not_from_constants():
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
     mod = load()
-    mod.EDGE = mod.Edge(store=FileStore(tmp_path / "store"), clock=FakeClock())
+    mod.WIRE = mod.Wire(store=FileStore(tmp_path / "store"), clock=FakeClock())
     monkeypatch.setattr(mod, "STATE", tmp_path / "runs.jsonl")
     monkeypatch.setattr(mod, "note", lambda *_: None)
     monkeypatch.setattr(mod, "gh", lambda *_a, **_kw: pytest.fail("unexpected GitHub call"))
@@ -238,7 +238,7 @@ def test_uncertain_inventory_refuses_before_start(cli, monkeypatch, payload, ret
     monkeypatch.setattr(cli, "ghj", lambda *_: payload)
     with pytest.raises(SystemExit, match=r"inventory|uncertain"):
         cli.admit(lambda _: pytest.fail("started without evidence"), False, False)
-    assert cli.EDGE.clock.slept == retries
+    assert cli.WIRE.clock.slept == retries
 
 
 def test_failed_inventory_api_refuses_before_start(cli, monkeypatch):
@@ -248,7 +248,7 @@ def test_failed_inventory_api_refuses_before_start(cli, monkeypatch):
     monkeypatch.setattr(cli, "ghj", unavailable)
     with pytest.raises(SystemExit, match="unavailable"):
         cli.admit(lambda _: pytest.fail("started without evidence"), False, False)
-    assert cli.EDGE.clock.slept == [2.0, 5.0]
+    assert cli.WIRE.clock.slept == [2.0, 5.0]
 
 
 def test_partial_job_inventory_refuses_before_start(cli, monkeypatch):
@@ -263,7 +263,7 @@ def test_partial_job_inventory_refuses_before_start(cli, monkeypatch):
     monkeypatch.setattr(cli, "ghj", github)
     with pytest.raises(SystemExit, match="incomplete GitHub jobs"):
         cli.admit(lambda _: pytest.fail("started without job evidence"), False, False)
-    assert cli.EDGE.clock.slept == [2.0, 5.0]
+    assert cli.WIRE.clock.slept == [2.0, 5.0]
 
 
 @pytest.mark.parametrize("receipt", [True, False])
@@ -835,7 +835,7 @@ def test_make_throwaway_pushes_one_empty_commit_from_a_temporary_worktree(tmp_pa
 
     monkeypatch.setattr(cli, "ghj", github)
     monkeypatch.setenv("SM_TEST_ALLOW_LOCAL_PUSH", "git push")  # the push goes to a bare repository in tmp_path
-    cli.EDGE = cli.Edge(commands=Subprocess())
+    cli.WIRE = cli.Wire(commands=Subprocess())
     monkeypatch.setattr(cli, "CORE_CLONE", clone)
     monkeypatch.setattr(cli, "SCRATCH", tmp_path / "scratch")
     hook = clone / "hooks" / "pre-push"

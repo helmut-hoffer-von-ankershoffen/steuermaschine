@@ -191,7 +191,7 @@ def test_a_slot_logs_once_writes_the_row_and_notes_a_change(rt, gh, tmp_path, mo
 def drive(tmp_path, monkeypatch, gh):
     """A live runtime with a fake spawn, liveness, process start time, stop, alarms and audit log; the state directory is
     TMP_PATH."""
-    from steuermaschine_heinzel.native.queue_lib import edge, overrides
+    from steuermaschine_heinzel.native.queue_lib import overrides, wire
 
     monkeypatch.setattr(t.statedir, "path", lambda name: tmp_path / name)
     monkeypatch.setenv("SM_HEINZEL__RC_TIMER", "live")
@@ -209,8 +209,8 @@ def drive(tmp_path, monkeypatch, gh):
     monkeypatch.setattr(t, "alive", lambda pid: pid in d.running)
     monkeypatch.setattr(t, "proc_start", lambda pid: d.running.get(pid, ""))
     monkeypatch.setattr(t, "stop", lambda pid, sig: d.stops.append((pid, sig)))
-    monkeypatch.setattr(edge, "raise_alarm", lambda key, level, text, source="queue": d.alarms.__setitem__(key, (level, text)))
-    monkeypatch.setattr(edge, "clear_alarm", lambda key, source="queue": d.alarms.pop(key, None) is not None)
+    monkeypatch.setattr(wire, "raise_alarm", lambda key, level, text, source="queue": d.alarms.__setitem__(key, (level, text)))
+    monkeypatch.setattr(wire, "clear_alarm", lambda key, source="queue": d.alarms.pop(key, None) is not None)
     monkeypatch.setattr(overrides, "auto_audit", lambda action, **fields: d.audit.append({"action": action, **fields}))
     d.tick = lambda now: t.slot(d.rt, now, {}, "ci.yml", d.logs.append, d.notes.append)
     d.end = lambda code: (tmp_path / t.DRIVE_EXIT).write_text(f"{code}\n") or d.running.pop(d.pid, None)
@@ -644,7 +644,7 @@ def test_local_state_reads_freeze_pending_dispatch_running_drive_and_bad_receipt
     assert drive == "the release drive of 0.9.99rc4 is running" and previous == ""
 
 
-def test_main_reading_edge_cases(gh):
+def test_main_reading_odd_cases(gh):
     g = Gh(gh, repo=REPO)
     gh.on("run list", [])
     assert t.read_main(g, REPO, "ci.yml", {})[2].startswith("main's runs (")

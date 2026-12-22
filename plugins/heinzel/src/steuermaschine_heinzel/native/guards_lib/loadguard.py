@@ -7,7 +7,7 @@ It never signals the live service (no pytest under ~/Code), a run that has the r
 ancestors, another user's process, or a process it did not pause.
 
 Moved from the former loadguard with its decisions unchanged (`plan`, `ungated_roots`, the tick). What changed is the
-edge: the process table, the signals, the clock and the paused list come in through `Edge` (providers and the store), and
+wire: the process table, the signals, the clock and the paused list come in through `Wire` (providers and the store), and
 an ancestor is also gated when it is an sm process (`smprocs.Shapes`, the real process shapes, not the spelling `sm ...`) that
 runs one of `GATED_PATHS`. Without established shapes (`shapes=None`) it pauses nothing; continuing what it paused goes on.
 
@@ -115,7 +115,7 @@ def orphaned_children(procs: dict[int, dict], entry: dict, uid: int) -> list[int
 
 
 @dataclass
-class Edge:
+class Wire:
     """How `tick` reaches the world: a recorder in a test, the providers in the command."""
 
     kill: Callable[[int, int], object]
@@ -125,32 +125,32 @@ class Edge:
     log: Callable[[str], None] = field(default=lambda line: None)
 
 
-def tick(ps_text: str, load: float, edge: Edge, home: str, uid: int, shapes: Shapes | None = ENTRY_SHAPES) -> str:
+def tick(ps_text: str, load: float, wire: Wire, home: str, uid: int, shapes: Shapes | None = ENTRY_SHAPES) -> str:
     procs = parse_ps(ps_text)
-    loaded = edge.load_state()
+    loaded = wire.load_state()
     # A paused root that is gone, or whose pid now runs something else, needs no continue; its children might.
     stopped = [e for e in loaded if e["pid"] in procs and procs[e["pid"]]["cmd"] == e["cmd"]]
     for entry in (e for e in loaded if e not in stopped):
         orphans = orphaned_children(procs, entry, uid)
         for pid in reversed(orphans):
-            edge.kill(pid, signal.SIGCONT)
+            wire.kill(pid, signal.SIGCONT)
         if orphans:
-            edge.log(f"SIGCONT {len(orphans)} paused child process(es) of test tree {entry['pid']}, whose root is gone: {orphans}")
+            wire.log(f"SIGCONT {len(orphans)} paused child process(es) of test tree {entry['pid']}, whose root is gone: {orphans}")
     for entry in stopped:
-        held = edge.now() - float(entry.get("at") or edge.now())
+        held = wire.now() - float(entry.get("at") or wire.now())
         if held > HELD_ALARM_SECONDS:
-            edge.log(f"ALARM: test tree {entry['pid']} paused for {held / 60:.0f} min (load never fell below {RESUME_LOAD:.0f}); "
+            wire.log(f"ALARM: test tree {entry['pid']} paused for {held / 60:.0f} min (load never fell below {RESUME_LOAD:.0f}); "
                      f"continue it by hand with kill -CONT {' '.join(str(p) for p in entry['pids'])}")
     action, subject, pids = plan(procs, stopped, load, home, uid, shapes)
     if action == "stop":
         for pid in pids:  # the root first, so it cannot start new workers while its children are being paused
-            edge.kill(pid, signal.SIGSTOP)
-        stopped.append({"pid": subject["pid"], "cmd": subject["cmd"], "pids": pids, "at": edge.now()})
-        edge.log(f"load {load:.0f} > {STOP_LOAD:.0f}: SIGSTOP ungated test tree {subject['pid']} ({len(pids)} processes): {subject['cmd'][:200]}")
+            wire.kill(pid, signal.SIGSTOP)
+        stopped.append({"pid": subject["pid"], "cmd": subject["cmd"], "pids": pids, "at": wire.now()})
+        wire.log(f"load {load:.0f} > {STOP_LOAD:.0f}: SIGSTOP ungated test tree {subject['pid']} ({len(pids)} processes): {subject['cmd'][:200]}")
     elif action == "resume":
         for pid in reversed(pids):
-            edge.kill(pid, signal.SIGCONT)
+            wire.kill(pid, signal.SIGCONT)
         stopped = [e for e in stopped if e["pid"] != subject["pid"]]
-        edge.log(f"load {load:.0f} < {RESUME_LOAD:.0f}: SIGCONT test tree {subject['pid']} ({len(pids)} processes) after {edge.now() - subject['at']:.0f}s")
-    edge.save_state(stopped)
+        wire.log(f"load {load:.0f} < {RESUME_LOAD:.0f}: SIGCONT test tree {subject['pid']} ({len(pids)} processes) after {wire.now() - subject['at']:.0f}s")
+    wire.save_state(stopped)
     return f"{action} {subject['pid'] if subject else ''}".strip()

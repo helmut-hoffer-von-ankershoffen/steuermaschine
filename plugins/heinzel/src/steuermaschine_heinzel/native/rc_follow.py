@@ -154,9 +154,9 @@ class Follower:
 
     def refused(self, why: str) -> None:
         """Said and pushed at once: until a person looks, nothing of this tag is signed or built here."""
-        from .queue_lib import edge
+        from .queue_lib import wire
 
-        edge.raise_alarm(REFUSED, "ALERT", f"BUILD NOT TRUSTED: {self.tag}: {why}; its signing is not approved and TestFlight not started; it is checked again "
+        wire.raise_alarm(REFUSED, "ALERT", f"BUILD NOT TRUSTED: {self.tag}: {why}; its signing is not approved and TestFlight not started; it is checked again "
                          f"every {int(signing.CHECK_AGAIN // 60)} min; sm why {self.version}")
 
     def cut(self) -> tuple[str, str] | None:
@@ -186,7 +186,7 @@ class Follower:
 
     def prove(self) -> None:
         """The tag's origin, asked again every CHECK_AGAIN seconds after a refusal; proven, the TestFlight archive starts."""
-        from .queue_lib import edge
+        from .queue_lib import wire
 
         if self.proven or self.clock.now() < self.prove_at:
             return
@@ -199,7 +199,7 @@ class Follower:
             self.say(f"{self.tag} is not trusted: {refusal}")
             self.refused(str(refusal))
             return
-        edge.clear_alarm(REFUSED)
+        wire.clear_alarm(REFUSED)
         self.say(f"ok   {self.tag} at {self.proven[:9]} is Core's own cut")
         self.testflight.start(self.version, self.proven)
 
@@ -235,7 +235,7 @@ class Follower:
 def unasked_tags(rt: Any) -> list[str]:
     """The queue tick on the branch path: an ALERT for each candidate tag off main that no request here asked for (the
     deploy key was used elsewhere, or a cut was dispatched by hand). The tags of the first look only count as known."""
-    from .queue_lib import edge
+    from .queue_lib import wire
 
     store, repo = rt.providers.store, core_repo()
     gh = Gh(rt.providers.commands, repo=repo, timeout=20.0, clock=rt.providers.clock)
@@ -261,7 +261,7 @@ def unasked_tags(rt: Any) -> list[str]:
         if reviewed is None:
             found.discard(tag)  # unreadable: looked at again
         elif not reviewed:  # on main: the older path's own release
-            edge.raise_alarm(f"{UNASKED}:{tag}", "ALERT", f"BUILD TAG NOBODY ASKED FOR: {tag} at {commit[:9]} is off main and no `sm release build` here requested it: a cut "
+            wire.raise_alarm(f"{UNASKED}:{tag}", "ALERT", f"BUILD TAG NOBODY ASKED FOR: {tag} at {commit[:9]} is off main and no `sm release build` here requested it: a cut "
                              f"dispatched by hand, or the deploy key was used elsewhere. Its signing is not approved here; sm why {tag.removeprefix('v')}")
             lines.append(f"rc follow: {tag} was requested by nobody here: ALERT {UNASKED}:{tag}")
     store.save(SEEN_KIND, rc.REQUEST_KEY, {"tags": sorted(found | set(seen))})
@@ -305,7 +305,7 @@ def lock_name(version: str) -> str:
     "The same origin check comes before TestFlight archives anything. Exit 0: published, nothing new to cut, or nothing open.\n"
     "1: failed (ALERT rc-branch-failed). 75: every open request is followed already."))
 def rc_follow(version: str = typer.Argument("", metavar="[VERSION]", help="The candidate X.Y.ZrcN of an open request; default: the oldest nobody follows.")) -> RcFollowed:
-    from .queue_lib import edge
+    from .queue_lib import wire
 
     store, out = runtime().providers.store, RcFollowed(version=version)
 
@@ -327,7 +327,7 @@ def rc_follow(version: str = typer.Argument("", metavar="[VERSION]", help="The c
                     out.state, why = rc.FAILED, f"its follower crashed ({type(error).__name__}: {error})"
                 out.version, out.exit = str(row["version"]), int(out.state == rc.FAILED)
                 if out.state == rc.FAILED:  # before the state is written: writing it can fail too
-                    edge.raise_alarm(ALARM, "ALERT", f"BUILD NOT PUBLISHED: v{out.version}: {why}; sm why {out.version}; the build timer waits until sm alarm ack {ALARM}")
+                    wire.raise_alarm(ALARM, "ALERT", f"BUILD NOT PUBLISHED: v{out.version}: {why}; sm why {out.version}; the build timer waits until sm alarm ack {ALARM}")
                 mark(store, out.version, state=out.state, ended=runtime().providers.clock.now(), why=why)
         except Busy:
             continue

@@ -58,8 +58,8 @@ def rel(tool, home, monkeypatch, tmp_path):
     r.world, r.done = w, []
     monkeypatch.setattr(r.hzlib, "gh", w.gh)
     monkeypatch.setattr(r.hzlib, "ghj", w.ghj)
-    monkeypatch.setattr(r.edge, "run", w.run)
-    monkeypatch.setattr(r.edge, "release_dir", lambda: str(tmp_path / "work"))
+    monkeypatch.setattr(r.wire, "run", w.run)
+    monkeypatch.setattr(r.wire, "release_dir", lambda: str(tmp_path / "work"))
     monkeypatch.setattr(r, "has_tag", lambda repo, tag: w.tag)
     monkeypatch.setattr(r, "pypi_has", lambda name, version: w.pypi)
     monkeypatch.setattr(r, "rejection_guard", lambda version: None)

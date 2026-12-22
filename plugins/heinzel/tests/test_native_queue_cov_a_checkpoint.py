@@ -97,12 +97,12 @@ def test_download_bounds_output(monkeypatch):
             return SimpleNamespace(returncode=rc_code)
         return fake
 
-    monkeypatch.setattr(mc.edge, "run", run(b"zipdata"))
+    monkeypatch.setattr(mc.wire, "run", run(b"zipdata"))
     assert mc.download("a", 100) == b"zipdata"
-    monkeypatch.setattr(mc.edge, "run", run(b"x" * 200))
+    monkeypatch.setattr(mc.wire, "run", run(b"x" * 200))
     with pytest.raises(rc.CandidateError, match="oversized"):
         mc.download("a", 100)
-    monkeypatch.setattr(mc.edge, "run", run(b"", 1))
+    monkeypatch.setattr(mc.wire, "run", run(b"", 1))
     with pytest.raises(rc.CandidateError, match="unavailable"):
         mc.download("a", 100)
 
@@ -191,17 +191,17 @@ def test_isolated_reader_and_segment(monkeypatch):
         seen.append((argv, kw))
         return SimpleNamespace(returncode=0, stdout=b'{"a": 1}', stderr=b"")
 
-    monkeypatch.setattr(mc.edge, "run", run)
+    monkeypatch.setattr(mc.wire, "run", run)
     assert mc.isolated_reader({"x": 1}) == {"a": 1} and seen[0][1]["input"] == b'{"x":1}' and "-I" in seen[0][0]
     assert mc.isolated_segment("/core", "r", "h", "b", 7, {}) == {"a": 1}
     assert json.loads(seen[1][1]["input"])["run"] == 7
-    monkeypatch.setattr(mc.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b"x" * 3000 + b"bad\xff"))
+    monkeypatch.setattr(mc.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b"x" * 3000 + b"bad\xff"))
     with pytest.raises(rc.CandidateError, match=r"protected focused reader refused: .*bad"):
         mc.isolated_reader({})
-    monkeypatch.setattr(mc.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=0, stdout=b"x" * (5 * 1024 * 1024 + 1), stderr=b""))
+    monkeypatch.setattr(mc.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=0, stdout=b"x" * (5 * 1024 * 1024 + 1), stderr=b""))
     with pytest.raises(rc.CandidateError):
         mc.isolated_reader({})
-    monkeypatch.setattr(mc.edge, "run", lambda argv, **kw: SimpleNamespace(returncode=0, stdout=b'{"a": 1, "a": 2}', stderr=b""))
+    monkeypatch.setattr(mc.wire, "run", lambda argv, **kw: SimpleNamespace(returncode=0, stdout=b'{"a": 1, "a": 2}', stderr=b""))
     with pytest.raises(ValueError):
         mc.isolated_reader({})
 

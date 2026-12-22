@@ -1,7 +1,7 @@
 import argparse, json, os, re, subprocess
-from . import edge  # moved: records, processes and what used to be separate scripts
+from . import wire  # moved: records, processes and what used to be separate scripts
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
-CORE_DIR = edge.core_checkout()  # moved: the read-only core checkout, from the plugin's settings
+CORE_DIR = wire.core_checkout()  # moved: the read-only core checkout, from the plugin's settings
 PR_RE = re.compile(r"(?:#|PR\s*|pull/)(\d{3,4})\b")
 
 
@@ -20,7 +20,7 @@ def triage(beads, shows, merged):
 
 
 def sh(*a):
-    return edge.run(a, capture_output=True, text=True).stdout
+    return wire.run(a, capture_output=True, text=True).stdout
 
 
 def cmd_triage(a):
@@ -45,7 +45,7 @@ def cmd_post(a):
               f"  1. sm release train resume-ci --dry-run ; then without --dry-run\n  2. when main CI runs: sm ci rerun\n"
               f"  3. sm why {v}   (the pre-release, PyPI and iOS state of the candidate)\n"
               f"  4. beads stay open: an rc releases nothing (no stamp-released); the Mini's stable hz does not take it\n"
-              f"  5. sm note 'v{v} release candidate published (pre-release, Edge only)'")
+              f"  5. sm note 'v{v} release candidate published (pre-release, for Beta and Dev only)'")
         return
     print(f"Post-publish checklist for v{v} (run in order):\n  1. sm release train resume-ci --dry-run ; then without --dry-run\n"
           f"  2. when main CI runs: sm ci rerun\n  3. sm release verify --mini   (expect latest={v} cli=daemon=web={v})\n"

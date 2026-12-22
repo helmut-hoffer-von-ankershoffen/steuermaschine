@@ -7,10 +7,10 @@ import pytest
 
 from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native.release_admit_lib import release_identity as ri
-from steuermaschine_heinzel.native.release_lib import edge as release_edge
+from steuermaschine_heinzel.native.release_lib import wire as release_wire
 from steuermaschine_heinzel.native.release_read_lib import chores
 from steuermaschine_heinzel.native.ship_lib import push_gate_rules as rules
-from steuermaschine_heinzel.native.train_lib import edge as train_edge
+from steuermaschine_heinzel.native.train_lib import wire as train_wire
 
 
 def test_pr_refs_find_every_form_of_a_pull_request_reference_once():
@@ -78,21 +78,21 @@ def test_child_command_lines_start_this_program_and_name_the_gate_and_ship_verbs
     fake = tmp_path / "sm"
     fake.write_text("")
     monkeypatch.setattr(sys, "argv", [str(fake)])
-    assert release_edge.sm() == [str(fake)]
-    assert release_edge.gate()[-5:] == ["gate", "run", "--full", "--exclusive", "--"]
-    assert release_edge.ship(7)[-3:] == ["head", "ship", "7"]
+    assert release_wire.sm() == [str(fake)]
+    assert release_wire.gate()[-5:] == ["gate", "run", "--full", "--exclusive", "--"]
+    assert release_wire.ship(7)[-3:] == ["head", "ship", "7"]
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["sm"])  # started as ./sm: the child, in another directory, gets the absolute path
-    assert release_edge.sm() == [str(fake)]
+    assert release_wire.sm() == [str(fake)]
     monkeypatch.setattr(sys, "argv", ["pytest"])
-    monkeypatch.setattr(release_edge.shutil, "which", lambda name: None)
-    assert release_edge.sm() == ["sm"]
-    assert train_edge.gate()[-5:] == ["run", "--priority", "2", "--hold-exempt", "--"]
-    assert train_edge.train_run("1.2.3")[-3:] == ["train", "--run", "1.2.3"]
+    monkeypatch.setattr(release_wire.shutil, "which", lambda name: None)
+    assert release_wire.sm() == ["sm"]
+    assert train_wire.gate()[-5:] == ["run", "--priority", "2", "--hold-exempt", "--"]
+    assert train_wire.train_run("1.2.3")[-3:] == ["train", "--run", "1.2.3"]
 
 
 def test_the_owner_notification_is_false_outside_a_native_command_and_when_the_notifier_fails(monkeypatch):
-    assert train_edge.notify_owner("x") is False  # no runtime here
+    assert train_wire.notify_owner("x") is False  # no runtime here
     import steuermaschine.native as native
 
     class Notifier:
@@ -107,7 +107,7 @@ def test_the_owner_notification_is_false_outside_a_native_command_and_when_the_n
     for fail, expected in ((False, True), (True, False)):
         notifier = Notifier(fail)
         monkeypatch.setattr(native, "runtime", lambda n=notifier: type("R", (), {"providers": type("P", (), {"notifier": n})()})())
-        assert train_edge.notify_owner("hello") is expected
+        assert train_wire.notify_owner("hello") is expected
         assert notifier.sent == ([("info", "release-train", "hello")] if expected else [])
 
 

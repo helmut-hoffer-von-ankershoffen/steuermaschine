@@ -1,6 +1,6 @@
 """The queue checks the main plan of the head it pins (reviewed or guarded), and every tick call to gh is bounded:
 `gh api` with a field or a body is a POST (write timeout), the freeze wait gives up, the ruleset PUT, the flake reads
-and the in-flight run count carry a timeout. GitHub is monkeypatched at hzlib and edge; the state lives in tmp_path."""
+and the in-flight run count carry a timeout. GitHub is monkeypatched at hzlib and the wiring; the state lives in tmp_path."""
 
 import subprocess
 from types import SimpleNamespace
@@ -103,7 +103,7 @@ def test_ruleset_put_is_bounded(monkeypatch, capsys):
         seen.update(kwargs)
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
-    monkeypatch.setattr(merge_gate.edge, "run", run)
+    monkeypatch.setattr(merge_gate.wire, "run", run)
     rules = {"id": 1, "name": "n", "rules": [{"type": "required_status_checks",
                                               "parameters": {"required_status_checks": [{"context": "CI OK"}]}}]}
     assert merge_gate.write_ruleset("r", rules, {"CI OK"}) is False
@@ -118,7 +118,7 @@ def test_flakes_read_gh_is_bounded(monkeypatch, capsys):
         seen.update(kwargs)
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
-    monkeypatch.setattr(flakes_read.edge, "run", run)
+    monkeypatch.setattr(flakes_read.wire, "run", run)
     assert flakes_read.gh("run", "view", "1", "--log-failed") == ""
     assert seen["timeout"] == hzlib.GH_READ_TIMEOUT
     assert "timed out" in capsys.readouterr().err

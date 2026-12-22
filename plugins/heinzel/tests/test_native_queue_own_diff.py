@@ -131,7 +131,7 @@ def test_authorization_and_carry_read_the_same_way(monkeypatch, repo):
     """`own_diff.digest` (both callers) fetches the exact commits into the clone and reads the digest there."""
     fetched = []
     monkeypatch.setattr(own_diff, "main_tip", lambda r: repo.base)
-    monkeypatch.setattr(own_diff.edge, "setting", lambda name: str(repo.path) if name == "core_repo_dir" else None)
+    monkeypatch.setattr(own_diff.wire, "setting", lambda name: str(repo.path) if name == "core_repo_dir" else None)
     import steuermaschine_heinzel.native.queue_lib.diff_guard as diff_guard
 
     monkeypatch.setattr(diff_guard, "fetch_commits", lambda clone, shas: fetched.append((clone, shas)))

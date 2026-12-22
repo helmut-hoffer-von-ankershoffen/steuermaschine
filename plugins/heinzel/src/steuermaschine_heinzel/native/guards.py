@@ -3,7 +3,7 @@ tick (`sm daemon loadguard`), the agent load governor (`sm mini governor`, `sm d
 `sm lim` is the core's (`steuermaschine.commands.lim`); plugin.py hands it the setting `guards_lim_dir`. The leak sampler is `sm mini leakwatch sample` (native/leakwatch.py): a second sampler here
 (`sm daemon leakwatch`, an unbounded store no command read) was retired after its review.
 
-The logic is `guards_lib/` (moved, decisions unchanged). This module is the edge: typed options, result models, and the
+The logic is `guards_lib/` (moved, decisions unchanged). This module is the command layer: typed options, result models, and the
 binding of the library to the providers (processes, clock, store) and the settings of the call.
 
 Exported for the read slice (no command here): `loadguard_paused` and `governor_digest` below, and
@@ -273,9 +273,9 @@ def loadguard_tick() -> LoadguardTick:
     shapes, why = sm_shapes()
     if shapes is None:
         lines.append(f"{stamp(clock.now())} the process shapes of sm could not be established ({why}): nothing is paused")
-    edge = loadguard.Edge(kill=killer(commands), now=clock.now, load_state=load_state, save_state=save_state,
+    wire = loadguard.Wire(kill=killer(commands), now=clock.now, load_state=load_state, save_state=save_state,
                           log=lambda line: lines.append(f"{stamp(clock.now())} {line}"))
-    done = loadguard.tick(listing.out, load, edge, str(Path("~").expanduser()), user_id(), shapes)
+    done = loadguard.tick(listing.out, load, wire, str(Path("~").expanduser()), user_id(), shapes)
     word, _, pid = done.partition(" ")
     return LoadguardTick(action=word, pid=int(pid) if pid else None, load=round(load, 1), readable=shapes is not None, lines=lines)
 
