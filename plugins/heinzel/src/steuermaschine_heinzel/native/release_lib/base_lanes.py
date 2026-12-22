@@ -76,7 +76,7 @@ def rows(base: str, api: Callable[[str], Any]) -> list[dict[str, Any]]:
         raise Red(f"cannot read main's CI runs on the release base {base[:9]}")
     return [{"databaseId": r.get("id"), "event": r.get("event"), "displayTitle": r.get("display_title"),
              "headSha": r.get("head_sha"), "status": r.get("status"), "conclusion": r.get("conclusion"),
-             "attempt": r.get("run_attempt")} for r in runs if r.get("head_branch") == "main"]
+             "attempt": r.get("run_attempt"), "createdAt": r.get("created_at")} for r in runs if r.get("head_branch") == "main"]
 
 
 def check(base: str, api: Callable[[str], Any]) -> str | None:

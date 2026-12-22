@@ -18,7 +18,8 @@ that ends at the tip. The newest completed run on the judged commit that ran the
                                                         run on the commit is not read
     nothing on the tip ran the cells                 -> green when the tip is a release merge whose tested head has the
                                                         same tree and a green candidate (candidate_main), no run on the
-                                                        tip ended without success and no failure is pinned; else NONE:
+                                                        tip ended without success and a pinned failure is older than
+                                                        what tested the tree (weigh_pin; its record stays); else NONE:
                                                         the caller reads it as red (fail closed)
     the tip, a run's jobs or the policy unreadable   -> UNKNOWN
 
@@ -36,11 +37,13 @@ an older commit never decides. Nothing here is overridden.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
 from . import candidate_main, main_lanes
+from . import release_candidate as rc
 from .release_candidate import CandidateError
 
 GREEN, RED, NONE, UNKNOWN = "green", "red", "none", "unknown"
@@ -63,6 +66,7 @@ class TipVerdict:
     pending: dict[str, Any] | None = None  # a run on the tip that has not completed (NONE: what arming waits for)
     evidence: str = ""  # GREEN on a later attempt of a push run: the failed jobs of its earlier attempts (rule 12-02)
 
+    over: dict[str, Any] | None = None  # GREEN by a candidate: the older pinned failure it was weighed against
     timeout: str = ""  # Proven history detail. It grants no waiver of the missing tip proof.
 
     def line(self) -> str:
@@ -298,10 +302,11 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
     lanes = [r for r in lane_runs if q.valid_main_run(r)]
     tier = q.MergeTier()
     data = q.load()
-    verdict = judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, data.get("main_failure") or {}, tier, earlier)
-    if verdict.state != NONE or data.get("main_failure") or data.get("red_batch"):
+    pin = data.get("main_failure") or None  # taken before the reads below: `judged` compares it with the record after them
+    verdict = judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, pin or {}, tier, earlier)
+    if verdict.state != NONE or data.get("red_batch"):
         return verdict
-    return by_candidate(verdict, [r for r in rows if r.get("headSha") == tip], api, q.core_facts.at)
+    return by_candidate(verdict, [r for r in rows if r.get("headSha") == tip], api, q.core_facts.at, pin)
 
 
 def api(path: str) -> Any:
@@ -311,19 +316,54 @@ def api(path: str) -> Any:
     return hzlib.ghj("api", f"repos/{hzlib.CORE}/{path}", default=None)
 
 
-def by_candidate(verdict: TipVerdict, at_tip: list[dict[str, Any]], get: Callable[[str], Any], policy_at: Callable[[str], Any]) -> TipVerdict:
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # GitHub's UTC times: they compare as text
+
+
+def weigh_pin(pin: dict[str, Any], tip: str, found: candidate_main.Evidence, get: Callable[[str], Any]) -> None:
+    """Raise unless the recorded failure PIN is older than what tested TIP's tree. An unreadable pin or time holds.
+
+    Always: the pin is on another commit of main (so below TIP), its run number is below the candidate's, and it is no
+    cancelled schedule's (that one takes no waiver). A full candidate ran every job itself. A focused one leaves jobs to
+    its base's push run and macOS lane, so the pinned run must also have ended before both of those were created: run
+    numbers follow the start, and a daily run can fail long after a newer run passed."""
+    run, sha = pin.get("databaseId"), pin.get("headSha")
+    if (type(run) is not int or not isinstance(sha, str) or len(sha) != 40 or sha == tip or run >= found.run
+            or pin.get("cancelled_schedule")):
+        raise CandidateError(f"the pinned failure run {run} is not older than candidate run {found.run}, or takes no waiver")
+    if not found.focused:
+        return
+    read = get(f"actions/runs/{run}")
+    ended = read.get("updated_at") if isinstance(read, dict) and read.get("id") == run and read.get("status") == "completed" else None
+    try:
+        begun = [(row.get("databaseId"), row.get("createdAt")) for row in rc.base_runs(get, found.base)]
+    except Exception as error:
+        raise CandidateError(f"the pinned failure run {run} cannot be weighed: {error}") from error
+    for number, created in begun:
+        if not (isinstance(ended, str) and TIME.fullmatch(ended) and isinstance(created, str) and TIME.fullmatch(created)
+                and type(number) is int and run < number and ended < created):
+            raise CandidateError(f"the pinned failure run {run} is not proven older than run {number} on the focused candidate's base "
+                                 f"(ended {ended or 'unreadable'}, created {created or 'unreadable'})")
+
+
+def by_candidate(verdict: TipVerdict, at_tip: list[dict[str, Any]], get: Callable[[str], Any], policy_at: Callable[[str], Any],
+                 pin: dict[str, Any] | None = None) -> TipVerdict:
     """VERDICT (NONE) turned GREEN by the release candidate of the same tree, unless a run in AT_TIP ended in anything but
-    success or is being rerun (its earlier attempt ended red or cancelled). Refused evidence is named in the reason."""
+    success or is being rerun (its earlier attempt ended red or cancelled), or the recorded failure PIN is not older
+    (weigh_pin). Refused evidence is named in the reason. The queue's arming and the release driver both ask here; the
+    driver passes no pin, and its release PR still merges on the base's own lanes only."""
     bad = next((r for r in at_tip if (r.get("conclusion") != "success" if r.get("status") == "completed" else r.get("attempt") != 1)), None)
     try:
         if bad is not None:
             raise CandidateError(f"run {bad.get('databaseId')} on the tip did not end green")
         found = candidate_main.evidence(verdict.tip, get, policy_at)
+        if pin:
+            weigh_pin(pin, verdict.tip, found, get)
     except candidate_main.NotARelease:
         return verdict
     except CandidateError as error:
         return replace(verdict, reason=f"{verdict.reason}; no candidate evidence: {error}")
-    return TipVerdict(GREEN, found.line(), verdict.tip, None, verdict.pending)
+    after = f", newer than the pinned failure run {pin['databaseId']}" if pin else ""
+    return TipVerdict(GREEN, found.line() + after, verdict.tip, None, verdict.pending, over=pin)
 
 
 MEMO: list[str] = []
@@ -363,12 +403,12 @@ def judged(q: Any) -> str:
     if tip.state == UNKNOWN:
         return "unknown"
     data = q.load()
-    if tip.state == GREEN and tip.run is None and (data.get("main_failure") or data.get("red_batch")):
-        # a failure recorded while the candidate was read: a candidate never clears one, and its proof does not count here
+    if tip.state == GREEN and tip.run is None and ((data.get("main_failure") or None) != tip.over or data.get("red_batch")):
+        # a failure recorded while the candidate was read was not weighed: its proof does not count here
         LAST[:] = [TipVerdict(NONE, "a failure was recorded while its candidate was read", tip.tip, None, tip.pending)]
         return "red"
     if tip.state == GREEN:
-        if data.get("main_failure") or data.get("red_batch"):
+        if tip.run is not None and (data.get("main_failure") or data.get("red_batch")):  # a candidate never clears a record
             q.update(main_failure={}, red_batch={})  # the tip's own full pass: an older failure no longer holds
         run = tip.run or {}
         if tip.run is None and tip.tip not in NAMED:

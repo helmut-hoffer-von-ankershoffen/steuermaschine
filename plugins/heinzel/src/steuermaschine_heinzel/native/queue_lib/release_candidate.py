@@ -153,29 +153,53 @@ def missing_workload(jobs: list[dict[str, Any]], names: frozenset[str], what: st
     return None
 
 
+RED = ("failure", "timed_out", "startup_failure")
+
+
+def base_runs(get: Callable[[str], Any], base: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Main's green Linux push run and macOS lane on `base`, from one read of its CI runs, when no run of main there is red.
+
+    Any event counts: a daily or dispatched full run can fail in a job neither the candidate nor the base's own two runs
+    ran. A cancelled one is red when a job of it failed or timed out; a cancelled macOS lane is main_lanes.split_runs's.
+
+    Raises:
+        Exception: A run is red, one of the two is missing or not green, or the runs cannot be read (CandidateError, Red).
+    """
+    from ..release_lib import base_lanes  # release_lib imports queue_lib: a module-level import would be a cycle
+    from . import main_lanes
+
+    rows = base_lanes.rows(base, get)
+    waiting = base_lanes.verdict(base, rows)
+    require(waiting is None, str(waiting))
+    for row in rows:
+        ended, attempt = row.get("conclusion"), row.get("attempt")
+        if ended == "cancelled" and not main_lanes.is_macos_lane(row):
+            require(type(row.get("databaseId")) is int and type(attempt) is int, "a cancelled run on the release base cannot be read")
+            if any(job.get("conclusion") in RED for job in job_inventory(get, row["databaseId"], attempt)):
+                ended = "cancelled after a failed job"
+        require(ended not in (*RED, "cancelled after a failed job"),
+                f"main's {row.get('event')} run {row.get('databaseId')} on the release base {base[:9]} ended {ended}")
+    push, lane = main_lanes.split_runs(rows)
+    push = [r for r in push if r.get("event") == "push" and r.get("headSha") == base]
+    lane = [r for r in lane if r.get("headSha") == base]
+    require(len(push) == 1 and len(lane) == 1, "the deciding runs on the release base are not unique")
+    return push[0], lane[0]
+
+
 def base_tested(get: Callable[[str], Any], base: str, policy: Policy | None = None) -> str | None:
     """None when main's Linux push run and macOS lane on `base` itself ran Core's focused base jobs with success; else why.
 
-    base_lanes.check only means the two runs ended green (jobs skipped count): a docs-only base's push run is green with
+    base_runs only means the two runs ended green and no other run there red (jobs skipped count): a docs-only base's push run is green with
     every test job skipped. So the jobs of the deciding runs are read too, by name: every name of the policy's
     `focused_base_push_jobs` in the push run and of `focused_base_macos_jobs` in the macOS lane needs completed success,
     exactly Core's `focused_base`. Nothing beneath the base is read: its own runs tested its whole tree. Anything
     unreadable, and a policy without the base lists, refuses.
     """
-    from ..release_lib import base_lanes  # release_lib imports queue_lib: a module-level import would be a cycle
-    from . import main_lanes
-
     try:
-        waiting = base_lanes.check(base, get)
-        if waiting is not None:
-            return waiting
+        push, lane = base_runs(get, base)
         require(policy is not None and policy.focused_base, "the policy names no focused base jobs")
         wanted = policy.focused_base  # type: ignore[union-attr]
-        push, lane = main_lanes.split_runs(base_lanes.rows(base, get))
-        push = [r for r in push if r.get("event") == "push" and r.get("headSha") == base]
-        lane = [r for r in lane if r.get("headSha") == base]
-        require(len(push) == 1 and len(lane) == 1, "the deciding runs on the release base are not unique")
-        for what, row, names in (("main's Linux push run", push[0], wanted["push"]), ("main's macOS lane", lane[0], wanted["macos"])):
+        for what, row, names in (("main's Linux push run", push, wanted["push"]), ("main's macOS lane", lane, wanted["macos"])):
             require(type(row.get("databaseId")) is int and type(row.get("attempt")) is int, f"cannot read {what}")
             why = missing_workload(job_inventory(get, row["databaseId"], row["attempt"]), names, what)
             if why is not None:
