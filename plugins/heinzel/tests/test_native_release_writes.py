@@ -602,7 +602,8 @@ def test_the_ios_stage_starts_at_publish_beside_the_tail_and_neither_waits_for_t
     order: list[str] = []
     began, go = threading.Event(), threading.Event()
 
-    def testflight(w, version, gate):
+    def testflight(w, version, gate, proven):
+        assert proven == ""  # the driver's own release on main: uploaded at the tag as before
         began.set()
         assert gate(30) == ""  # the runner said the release is published: the build may be confirmed
         assert go.wait(10)  # still building while the tail and the Mini update finish
@@ -701,7 +702,8 @@ def test_patch_starts_the_ios_stage_at_publish_and_an_error_while_it_runs_is_sai
     rt = make(tmp_path, monkeypatch, FakeGh())
     began, go, built = threading.Event(), threading.Event(), []
 
-    def testflight(w, version, gate):
+    def testflight(w, version, gate, proven):
+        assert proven == ""  # the driver's own release on main: uploaded at the tag as before
         began.set()
         assert go.wait(10)
         built.append(version)
@@ -783,7 +785,8 @@ def test_the_ios_stage_starts_at_the_tag_and_a_release_not_published_stops_it_no
     gates: list[str] = []
     began = threading.Event()
 
-    def testflight(w, version, gate):
+    def testflight(w, version, gate, proven):
+        assert proven == ""  # the driver's own release on main: uploaded at the tag as before
         began.set()
         while (reason := gate(0.01)) is None:
             pass
@@ -828,7 +831,8 @@ def test_a_release_call_that_raises_after_the_tag_stops_the_waiting_ios_step_at_
     rt = make(tmp_path, monkeypatch, FakeGh())
     began, stopped, reasons = threading.Event(), threading.Event(), []
 
-    def testflight(w, version, gate):
+    def testflight(w, version, gate, proven):
+        assert proven == ""  # the driver's own release on main: uploaded at the tag as before
         began.set()
         while (reason := gate(0.05)) is None:
             pass
@@ -873,7 +877,8 @@ def test_a_release_candidate_driven_by_sm_release_starts_its_ios_step_at_the_tag
     seen: list[tuple[str, str | None]] = []
     began = threading.Event()
 
-    def testflight(w, version, gate):
+    def testflight(w, version, gate, proven):
+        assert proven == ""  # the driver's own release on main: uploaded at the tag as before
         began.set()  # archive and upload run from the tag on
         seen.append((version, gate(30)))  # "" once the publish hook ran
         return [f"IOS-OK {version} build 40 (TestFlight 0.9.99 (40)) IN_BETA_TESTING in the internal TestFlight group"]
