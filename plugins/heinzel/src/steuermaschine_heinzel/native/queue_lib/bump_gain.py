@@ -6,6 +6,8 @@ classifier that admits a focused release candidate (release_candidate: release_f
 between the merge base and main is a `chore(release): vXrcN (#N)` with one parent that modifies the release files, version
 and lock among them, by the version bump alone. A final (it moves copier.yml), a CHANGELOG-only recut and anything
 unreadable are no bump. Verdicts are kept per commit and per range; an unreadable one is read again.
+
+`parent_of` asks the same of one commit: main_tip takes the macOS side of a bump whose lane ran no suite from its parent.
 """
 
 from __future__ import annotations
@@ -22,12 +24,14 @@ CLASSIFIED = frozenset({*rc.BUMP_LINES, rc.ACCEPTANCE, "CHANGELOG.md"})
 """The files bump_only has a rule for: the scope while Core's policy names none; a policy's focused_scope narrows it."""
 _CHAINS: dict[tuple[str, str], tuple[tuple[str, str, str], ...]] = {}  # (base, main) -> (parent, sha, version) oldest first
 _OTHER: dict[tuple[str, str], str] = {}  # (base, main) -> why main gained something else: definite, never an unreadable read
+_PARENTS: dict[tuple[str, frozenset[str]], str] = {}  # (a proven pure bump, scope) -> its one parent
 _VERDICTS: dict[tuple[str, frozenset[str]], str] = {}  # (commit, scope) -> '' for a pure bump, else why not
 
 
 def forget() -> None:
     _CHAINS.clear()
     _OTHER.clear()
+    _PARENTS.clear()
     _VERDICTS.clear()
 
 
@@ -70,6 +74,31 @@ def _verdict(get: Callable[[str], Any], parent: str, sha: str, version: str, sco
     return why
 
 
+def _scope(policy: Any) -> frozenset[str]:
+    require(policy is not None, "Core's release policy is unreadable")
+    return CLASSIFIED & policy.focused_scope if policy.focused_scope else CLASSIFIED
+
+
+def parent_of(get: Callable[[str], Any], sha: str, policy: Any) -> str:
+    """The one parent of SHA when SHA is a pure rc bump on it.
+
+    Raises:
+        CandidateError: SHA is anything else, or it cannot be read.
+    """
+    scope = _scope(policy)
+    if (sha, scope) in _PARENTS:
+        return _PARENTS[sha, scope]
+    commit = get(f"commits/{sha}")
+    require(isinstance(commit, dict) and commit.get("sha") == sha, f"commit {sha[:8]} is unreadable")
+    named, parents = release_subject(commit), [p.get("sha") for p in commit.get("parents") or []]
+    require(named is not None and rc.RC_VERSION.fullmatch(named[0]), f"{sha[:8]} is no rc release bump")
+    require(len(parents) == 1 and rc.valid_sha(parents[0]), f"{sha[:8]} has not exactly one parent")
+    why = _verdict(get, parents[0], sha, named[0], scope)  # type: ignore[index]
+    require(not why, f"{sha[:8]} is no pure bump: {why}")
+    _PARENTS[sha, scope] = parents[0]
+    return str(parents[0])
+
+
 def gained(get: Callable[[str], Any], compare: dict[str, Any], main: str, policy: Any) -> tuple[str, tuple[str, ...]]:
     """(evidence, the commits a PR's base may name) when main gained only bumps since COMPARE's merge base (main...head).
 
@@ -79,8 +108,7 @@ def gained(get: Callable[[str], Any], compare: dict[str, Any], main: str, policy
     require(compare.get("status") == "diverged", f"GitHub calls the head {compare.get('status') or 'unreadable'}, not diverged")
     base = (compare.get("merge_base_commit") or {}).get("sha")
     require(rc.valid_sha(base) and rc.valid_sha(main), "the merge base is unreadable")
-    require(policy is not None, "Core's release policy at main is unreadable")
-    scope = CLASSIFIED & policy.focused_scope if policy.focused_scope else CLASSIFIED
+    scope = _scope(policy)
     chain = _chain(get, str(base), main, compare.get("behind_by"))
     for parent, sha, version in chain:
         if why := _verdict(get, parent, sha, version, scope):
