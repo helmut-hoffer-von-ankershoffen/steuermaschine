@@ -49,12 +49,12 @@ SURFACE = Surface(
         "Use when you wait for a reviewer, or to find the brief again.",
         "nothing (read-only).", "sm review next --format json", "the run's command with --approved SHA256 once a review is recorded")),
         ("release", H(
-        "release: one version from main to Stable, in GitHub Actions; bare: where the recent releases stand.",
-        "Use when a release is due, running or stopped: the same command continues where it stopped.",
-        "`release VERSION` dispatches Core's workflow \"Release\", which cuts, merges, tags, publishes and accepts; bare: nothing (read-only).",
-        "sm release 0.9.55", "sm why 0.9.55 while it runs; the production host deploys an accepted release by itself",
-        "VERSION is X.Y.Z or `next` (the release in flight, else the next patch), and the release in flight, the latest\n"
-        "release or the next patch or minor after it. --dry-run checks the cut and the tail and publishes nothing.\n"
+        "release: one version from main to Stable; bare: where the recent releases stand.",
+        "Use when a release is due, running or stopped: `sm release drive VERSION` cuts it, and goes on where it stopped.",
+        "`release drive VERSION` cuts, merges, tags, publishes and accepts; `release VERSION --dry-run` checks the cut in Core's workflow; bare: nothing (read-only).",
+        "sm release drive 0.9.55", "sm why 0.9.55 while it runs; the production host deploys an accepted release by itself",
+        "VERSION is X.Y.Z: the release in flight, the latest release or the next patch or minor after it. `sm release VERSION`\n"
+        "without --dry-run refuses and names `sm release drive VERSION`: Core's workflow refuses every real run.\n"
         "`sm release plugin NAME` releases one plugin whose version on main is not published yet.\n"
         "`sm release build [COMMIT]` requests a build X.Y.ZrcN on the PR-tested base (NOT-READY names what is missing).")),),
     rules=("  WORKTREE        a git worktree of one change on its own branch; PR a pull request number of the core repository.",),
@@ -76,7 +76,7 @@ RELEASE_BUILD = Verb("release build", "release rc")  # every version cut from ma
 REVIEW_NEXT = Verb("review next", "review list")
 RUNNERS_APPLY = Verb("self runners apply", "runners apply")
 
-RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | plugin NAME")  # `sm release 0.9.55` runs Core's CI release chain; bare: where the releases stand
+RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | plugin NAME")  # `sm release 0.9.55 --dry-run` runs Core's CI release chain; bare: where the releases stand
 
 # Old visible names with a new verb. A stub (the default) where the new verb runs the very same command: a read-only
 # one runs it and says `Renamed:` on stderr, a writing one exits 2 and names it. Where the new verb reads more or
@@ -100,7 +100,7 @@ RENAMES = [
     Renamed("doc hour", "status --write", stub=False), Renamed("doc handoff", "status --write --live", stub=False),
     Renamed("tick", "alarm list --check", stub=False), Renamed("alarm check", "alarm list --check", stub=False), Renamed("doc asks", "alarm list", stub=False),
     Renamed("go", "next", stub=False),
-    Renamed("release resume", "release drive", stub=False),  # every option of resume; `sm release VERSION` is the CI chain
+    Renamed("release resume", "release drive", stub=False),  # every option of resume; `sm release VERSION` is the CI chain's check
     Renamed("head ship", "ship --live", stub=False),
     Renamed("queue add", "ship", stub=False),
     Renamed("queue list", "why", stub=False),

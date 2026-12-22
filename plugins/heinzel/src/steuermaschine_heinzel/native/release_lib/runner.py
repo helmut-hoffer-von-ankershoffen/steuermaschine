@@ -3390,7 +3390,7 @@ def recut_candidate(version: str, reason: str, intro: str, timeout: float, snaps
     on_branch = git_ref(work, "rev-parse", "--abbrev-ref", "HEAD") == branch
     if on_branch and git_run(work, "switch", "-q", "main").returncode:
         raise Stop(f"recut: dropped, but the canonical clone cannot leave {branch}; switch it to main, delete {branch}, "
-                   f"then sm release {version} --intro ...")
+                   f"then sm release drive {version} --intro ...")
     deleted = git_run(work, "update-ref", "-d", f"refs/heads/{branch}", head)
     if deleted.returncode:
         raise Stop(f"recut: dropped, but the local {branch} moved off {head[:12]}; it is preserved for review")
@@ -3398,7 +3398,7 @@ def recut_candidate(version: str, reason: str, intro: str, timeout: float, snaps
     try:
         return release_core(version, intro, timeout, snapshot_acceptance, candidate_gate=candidate_gate, reviewed_queue=reviewed_queue)
     except Stop as stop:
-        raise Stop(f"{stop} (the old candidate is dropped; continue with `sm release {version}` and the same --intro)") from None
+        raise Stop(f"{stop} (the old candidate is dropped; continue with `sm release drive {version}` and the same --intro)") from None
 
 
 def bind_unpinned_drop(version: str, data: dict, binding: str, hold_pin: tuple[int, tuple[int, int]] | None,

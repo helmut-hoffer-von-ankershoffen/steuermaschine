@@ -145,8 +145,11 @@ def test_why_of_a_release_cut_from_main_and_of_one_whose_stage_cannot_be_read(wh
     why.gh.on("git/ref/heads/main", 502)
     said = why.ask("0.9.99").stdout.splitlines()
     assert said[0].startswith("v0.9.99: stage unknown: git/ref/heads/main cannot be read") and said[1] == "v0.9.99: no release in flight"
-    why.gh.on("api repos/", 404)
-    assert why.ask("0.9.200").stdout.splitlines() == ["v0.9.200: nothing is tagged or published under this number", "v0.9.200: no release in flight"]
+    assert not [line for line in said if line.startswith("NEXT")]
+    why.gh.on("api repos/", 404)  # only a number nobody used is offered to the driver: never one that is on Beta, public or unread
+    said = why.ask("0.9.200").stdout.splitlines()
+    assert said[:2] == ["v0.9.200: nothing is tagged or published under this number", "v0.9.200: no release in flight"]
+    assert len(said) == 3 and said[2].startswith("NEXT     sm release drive 0.9.200 ")
 
 
 def test_a_candidate_of_the_old_kind_is_explained_as_before(why):

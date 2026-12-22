@@ -27,7 +27,8 @@ class Queue:
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.items, self.logs, self.state = rows, [], "green"
-        self.findings: list[Any] | None = []
+        self.findings: list[Any] | None = []  # of every PR without its own in `found`
+        self.found: dict[str, list[Any] | None] = {}
         self.head = BATCH_HEAD
         self.extra: dict[str, Any] = {}
         self.alarms: dict[str, str] = {}
@@ -65,10 +66,10 @@ class Queue:
         return True
 
     def guard_findings(self, repo: str, number: str):
-        return self.findings, ""
+        return self.found.get(number, self.findings), ""
 
     def findings_digest(self, found: list[Any]) -> str:
-        return "digest"
+        return f"read {sorted(found)}" if found else "digest"
 
     def pr_head(self, repo: str, number: str) -> str:
         return self.head

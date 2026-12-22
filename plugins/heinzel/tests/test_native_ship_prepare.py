@@ -101,7 +101,7 @@ def test_the_title_is_the_newest_conventional_subject_and_the_bead_comes_from_a_
     git = Git(log=[("fix(ship): resolve inputs first", "Why.\n\nBead: heinzel-management-ab12c\n"), ("older", "")])
     fake, result = drive(tmp_path, monkeypatch, git)
     (_, _, opts), = fake.calls
-    assert opts.inputs == {"bead": "heinzel-management-ab12c", "title": "fix(ship): resolve inputs first", "no_queue": "", "suite_ci": "", "authorize_guard": ""}
+    assert opts.inputs == {"bead": "heinzel-management-ab12c", "title": "fix(ship): resolve inputs first", "no_queue": "", "suite_ci": "", "suite_local": "", "authorize_guard": ""}
     assert any("bead=heinzel-management-ab12c (from a trailer of the commits)" in d for d in result.derived) and any("title=" in d for d in result.derived)
     assert "DERIVED" in "\n".join(result.render())
 
@@ -114,7 +114,8 @@ def test_the_bead_comes_from_the_branch_name_else_the_plain_default(tmp_path, mo
 
 def test_a_set_input_beats_what_is_derived(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, Git(), set_=["bead=abc", "title=fix: mine"])
-    assert fake.calls[0][2].inputs == {"bead": "abc", "title": "fix: mine", "no_queue": "", "suite_ci": "", "authorize_guard": ""} and not any(d.startswith("title=") for d in result.derived)
+    inputs = fake.calls[0][2].inputs
+    assert inputs == {"bead": "abc", "title": "fix: mine", "no_queue": "", "suite_ci": "", "suite_local": "", "authorize_guard": ""} and not any(d.startswith("title=") for d in result.derived)
 
 
 def test_an_open_pr_of_the_branch_keeps_its_title_whatever_the_newest_commit_says(tmp_path, monkeypatch):

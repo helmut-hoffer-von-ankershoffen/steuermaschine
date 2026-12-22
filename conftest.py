@@ -125,7 +125,7 @@ def _sandbox_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     monkeypatch.setenv("STEUERMASCHINE_HOME", str(home / ".local" / "state" / "steuermaschine"))
     for name in list(os.environ):
-        if name.startswith("SM_") or name in ("STEUERMASCHINE_PLUGIN", "STEUERMASCHINE_PROJECT", "STEUERMASCHINE_USER_CONFIG", "STEUERMASCHINE_RELEASE", "STEUERMASCHINE_PINNED") or name.startswith("HZ_"):
+        if name.startswith("SM_") or name in ("STEUERMASCHINE_PLUGIN", "STEUERMASCHINE_PROJECT", "STEUERMASCHINE_USER_CONFIG", "STEUERMASCHINE_RELEASE", "STEUERMASCHINE_PINNED", "STEUERMASCHINE_LIVE") or name.startswith("HZ_"):
             monkeypatch.delenv(name, raising=False)
     # the worker caps an outer `sm gate run` exports: a caller's lower value wins, so they would change what tests see
     for name in ("VITEST_MAX_WORKERS", "VITEST_MAX_THREADS", "VITEST_MAX_FORKS", "PYTEST_XDIST_AUTO_NUM_WORKERS"):

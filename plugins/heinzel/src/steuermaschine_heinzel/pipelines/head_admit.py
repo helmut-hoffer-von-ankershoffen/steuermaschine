@@ -8,8 +8,9 @@ coverage config or a `conftest.py` stops until a different agent approves the di
 (`sm review verdict`). The diff guard of `head pr` stays too (a flagged PR is queued only with --set reviewed=...).
 Every other head is queued and merges when CI and Sonar are green on its exact head.
 
-The suite step pushes nothing without a receipt that the full unit and integration suite passed on exactly this tree
-(`sm check --suite`); a change of documents, web or plugin files alone needs none.
+The suite step leaves the full unit and integration suite to the pull request's CI when that runs everything; for a change
+that Core's CI narrows to the tests it can affect, for a tree whose suite was red here, and with `sm ship --suite local` it
+runs here before the push (`sm check --suite`). A change of documents, web or plugin files alone needs none.
 
 Each step runs the existing native command (`check`, `head pr`, `queue add`) through its review gate; nothing here
 reimplements one. The state is kept per head (the exact SHA); a new head is a new run that supersedes the old one.
@@ -42,11 +43,12 @@ INPUTS = {
     "reviewed": "the written reason of an independent review, when the diff guard flagged the PR",
     "no_queue": "non-empty: open the PR and stop before the queue (`sm ship --no-queue`); empty again queues it",
     "suite_ci": "the reason to leave the full suite to the pull request's CI (`sm ship --suite ci --suite-reason`), for this run only",
+    "suite_local": "non-empty: run the full suite here before the push, for this run only (`sm ship --suite local`)",
     "authorize_guard": "the operator's reason for `sm queue add --authorize-guard`, pinned to the pushed head (`sm ship --authorize-guard`)",
 }
 TRAPS = {
     "check": "Fix ALL findings in ONE commit: every correction is a new head and a new run of CI.",
-    "suite": "A test that fails here fails on CI too: fix it in the same commit; never push around the suite.",
+    "suite": "A test that fails here fails on CI too: fix it in the same commit; never push around a red suite.",
     "protected review": "The reviewer reads the changed protected paths themselves, not the author's summary; any new commit changes the digest.",
     "pr": "One push, the checked commit, under the run lock: never push the head by hand while this run is open.",
     "queue": "A green PR unmerged after 15 minutes is an incident, not a wait: sm queue why PR.",
@@ -87,14 +89,11 @@ def not_ready(lines: list[str]) -> str:
 
 def check(ctx: Ctx) -> str:
     wt = ctx.subject.facts["worktree"]
-    try:
-        report = run("check", worktree=Path(wt))
-    except Wait as stop:
-        if "out of its local budget" not in str(stop):  # a busy machine or an unrun selection: the same command again later
-            raise
-        report = run("check", worktree=Path(wt), extended=True)  # the same checks with more time, not another stop
+    report = run("check", worktree=Path(wt), extended=True)  # nobody waits at the keyboard for the 90 s answer; it only ran everything twice
     if getattr(report, "exit_code", 0):
-        raise Refuse(not_ready(report.render()), f"fix all of it in one commit, then: sm head admit {wt}")
+        why = not_ready(report.render())
+        load = f'   (only the machine\'s load failed it: sm check {wt} --rerun-flaky "REASON", then this command again)' if "--rerun-flaky" in why else ""
+        raise Refuse(why, f"fix all of it in one commit, then: sm head admit {wt}{load}")
     later = getattr(report, "ci_must_run", None)
     return f"READY at {ctx.subject.key[:12]}" + (f"; deferred to CI: {', '.join(later)}" if later else "")
 
@@ -109,6 +108,11 @@ def suite_probe(ctx: Ctx) -> str | None:
 def suite(ctx: Ctx) -> str:
     if reason := str(ctx.inputs.get("suite_ci") or ""):
         return suite_evidence.leave_to_ci(ctx, Path(ctx.subject.facts["worktree"]), reason)
+    if not ctx.inputs.get("suite_local") and not suite_evidence.failed_here(ctx, Path(ctx.subject.facts["worktree"])):
+        full, why = suite_evidence.full_ci_run(ctx, Path(ctx.subject.facts["worktree"]))
+        if full:
+            return f"the pull request's own full CI run is the proof ({why})"
+        ctx.say(f"the full suite runs here before the push: {why}")
     line = str(ok("check", worktree=Path(ctx.subject.facts["worktree"]), suite_=True).render()[0])
     if live_changed():  # the lock was free while the tests ran: the other steps belong to the version that is live now
         raise Wait(f"another sm is live since the tests started ({line}); the receipt is kept, so they do not run again", "the new version; run the same command again")

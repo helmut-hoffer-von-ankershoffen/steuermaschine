@@ -280,7 +280,7 @@ def test_release_refuses_a_typo_and_a_version_that_is_neither_current_nor_next(t
     typo = invoke(rt, ["release", "0.9.5x"])
     assert typo.exit_code == 2 and "'0.9.5x' is no version" in typo.stderr and not ran
     far = invoke(rt, ["release", "0.9.80"])
-    assert far.exit_code == 2 and "0.9.53, 0.9.54, 0.10.0" in far.stderr and "sm release 0.9.54" in far.stderr and not ran
+    assert far.exit_code == 2 and "0.9.53, 0.9.54, 0.10.0" in far.stderr and "sm release drive 0.9.54" in far.stderr and not ran
     assert release_drive.allowed("", "") == [] and release_drive.released([]) == ""
 
 
@@ -386,11 +386,11 @@ def test_the_driver_writes_its_own_gap_note_for_exit_1_and_70_and_runs_the_ios_s
     monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ReleaseRun(action="resume", version="0.9.54", exit=1, stopped="compose failed"))
     release_drive.release_drive(version="0.9.54", absorb=False)
-    assert notes == ["sm gap: `sm release 0.9.54` exited 1: compose failed"] and not stages
+    assert notes == ["sm gap: `sm release drive 0.9.54` exited 1: compose failed"] and not stages
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
     with pytest.raises(RuntimeError):
         release_drive.release_drive(version="0.9.54", absorb=False)
-    assert notes[-1] == "sm gap: `sm release 0.9.54` exited 70: RuntimeError: boom"
+    assert notes[-1] == "sm gap: `sm release drive 0.9.54` exited 70: RuntimeError: boom"
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ReleaseRun(action="resume", version="0.9.54", exit=75, stopped="WAITING"))
     release_drive.release_drive(version="0.9.54", absorb=False)
     assert len(notes) == 2  # exit 75 is not a gap

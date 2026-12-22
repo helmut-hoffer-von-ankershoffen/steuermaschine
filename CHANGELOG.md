@@ -30,6 +30,20 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   cut, the pre-release flag, the promotion record. So a candidate with a plain number X.Y.Z counts as a candidate, is stable only
   from its promotion on, never goes live on the Mini, is made Stable by Core's `promote.yml` only, and stamps no issue as
   released. `sm status --activity` names the `stage` of each release and, for a promoted one, `promoted_at`.
+- `sm check` on a loaded machine: a test file that the full suite of this very tree ran is not run again; a test command that
+  failed by a time limit or a crashed worker at a load over one per core runs once more by itself when the load is lower, with
+  the reason in the gate history and the receipt; checks of Core worktrees run one after another. `sm ship` starts its check with
+  the extended budget, so does `--rerun-flaky`, and the last line of a refused ship names `--rerun-flaky` where it can help.
+- A GitHub run that has been queued for more than a day and has no job is left out wherever `sm` lists runs, and named once on
+  stderr. GitHub never starts such a run and refuses to cancel it; `sm self runners apply` waited two weeks for one of 7 Dec 2026.
+- `sm ship` no longer runs the full local suite before every push: the pull request's own full CI run is the proof. When Core's
+  selector narrows that run to the tests a small change can affect, or the suite of this tree was red here, it still runs here
+  first. `--suite local` runs it by choice; `--suite ci --suite-reason REASON` leaves it to CI in every case, as before.
+- `sm release X.Y.Z` without `--dry-run` refuses at once and names `sm release drive X.Y.Z`, the command that cuts a release; it
+  dispatched Core's workflow before, which refuses every real run. The help, the runbook and `sm why X.Y.Z` name the driver too.
+- A pull request whose diff guard findings the operator read (`sm queue add N --expected-head SHA --authorize-guard REASON`) joins a
+  batch: one CI run for up to five of them. The batch is queued only when every finding of the combined diff is one of those, in
+  a file that is byte for byte the one that was read; the findings are read again right before the merge.
 - A full pull request run that was green only after a rerun counts as evidence: the queue takes the head's newest green run with its
   latest attempt, and Core's own judge on main decides what of the earlier attempts may count.
 - The live sm can be switched while a full suite runs, and nobody is refused while a switch only waits. A suite, a ship that

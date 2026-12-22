@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -221,21 +222,20 @@ def test_check_adopts_a_green_receipt_and_refuses_a_red_run(tmp_path):
         assert head_admit.check(ctx) == f"READY at {HEAD[:12]}"
 
 
-def test_a_spent_local_budget_runs_the_check_again_with_the_extended_one(tmp_path):
+def test_the_check_of_a_ship_has_the_extended_budget_from_the_start(tmp_path):
+    """The run of 90 s and then the same again with 600 s cost a loaded machine every check twice."""
     rt = runtime(tmp_path)
     ctx = context(rt, tmp_path / "wt")
     asked = []
 
     def check(**options):
         asked.append(options.get("extended", False))
-        if not options.get("extended"):
-            raise Wait("sm check ran out of its local budget with nothing failed: tests", "again")
         return HeadResult(action="check", target="wt", verdict="ok", exit=0)
 
     common.OVERRIDE["check"] = check
     with native(rt):
         assert head_admit.check(ctx) == f"READY at {HEAD[:12]}"
-    assert asked == [False, True]
+    assert asked == [True]
 
     def busy(**options):
         raise Wait("sm check ran nothing: no free slot", "later")
@@ -243,6 +243,16 @@ def test_a_spent_local_budget_runs_the_check_again_with_the_extended_one(tmp_pat
     common.OVERRIDE["check"] = busy
     with native(rt), pytest.raises(Wait, match="ran nothing"):
         head_admit.check(ctx)
+
+
+@pytest.mark.parametrize(("said", "named"), [("refusing: ... rerun it once: sm check wt --rerun-flaky \"REASON\"", True), ("assert 1 == 2", False)])
+def test_the_last_line_of_a_ship_names_the_way_past_a_failure_of_the_load(tmp_path, said, named):
+    rt = runtime(tmp_path)
+    ctx = context(rt, tmp_path / "wt")
+    common.OVERRIDE["check"] = lambda **options: SimpleNamespace(exit_code=1, render=lambda: ["[FAIL] guards: x", "NOT READY", said])
+    with native(rt), pytest.raises(Refuse) as stop:
+        head_admit.check(ctx)
+    assert ("--rerun-flaky" in stop.value.next_cmd) is named and stop.value.next_cmd.startswith("fix all of it in one commit")
 
 
 def test_ship_prints_what_a_check_deferred_to_ci(tmp_path):
@@ -258,7 +268,7 @@ def test_ship_prints_what_a_check_deferred_to_ci(tmp_path):
 
 
 # ----------------------------------------------------------------------------- the full local suite
-def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it(tmp_path):
+def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it(tmp_path, monkeypatch):
     from steuermaschine_heinzel.native import suite as native_suite
     from steuermaschine_heinzel.native.check_lib import suite as evidence
 
@@ -282,6 +292,18 @@ def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it
     with native(rt):
         assert "left to CI: hotfix, users wait" in head_admit.suite(context(rt, tmp_path / "wt", {"suite_ci": "hotfix, users wait"}))
     assert head_admit.suite_probe(ctx) is None and native_suite.left_to_ci(rt.providers.store, HEAD) == "hotfix, users wait"
+    monkeypatch.setattr(native_suite, "full_ci_run", lambda rt, wt: (True, "uv.lock: selects the full set"))
+    with native(rt):  # the pull request's own run tests everything: nothing runs here, and that is no exception to record
+        assert head_admit.suite(ctx) == "the pull request's own full CI run is the proof (uv.lock: selects the full set)"
+        assert native_suite.left_to_ci(rt.providers.store, HEAD) == "hotfix, users wait"
+    here = lambda **kw: native_suite.SuiteCheck(worktree="wt", tree=tree, passed=9)  # noqa: E731
+    common.OVERRIDE["check"] = here
+    with native(rt):  # by choice
+        assert head_admit.suite(context(rt, tmp_path / "wt", {"suite_local": "yes"})).startswith("9 unit and integration tests passed")
+    rt.providers.store.save(evidence.FAILED, evidence.key(tree, native_suite.SuiteSettings().suite_command), {"failures": [{"test": "tests/unit/a_test.py::test_a"}]})
+    with native(rt):  # it was red here: never left to CI in silence
+        assert head_admit.suite(ctx).startswith("9 unit and integration tests passed")
+    rt.providers.store.delete(evidence.FAILED, evidence.key(tree, native_suite.SuiteSettings().suite_command))
     rt.providers.store.put_receipt(evidence.RECEIPT, evidence.key(tree, native_suite.SuiteSettings().suite_command), {"tree": tree, "head": OTHER, "passed": 9})
     assert "9 unit and integration tests passed" in head_admit.suite_probe(ctx) and "(receipt reused)" in head_admit.suite_probe(ctx)
 

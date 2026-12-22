@@ -7,6 +7,8 @@ that finish at once either stalled for hours or, run without a lock, pushed the 
                    48 GB, never under 4), each an exclusive `flock` (kernel-held: a crashed run frees it)
   start bar        no check starts at a load over max(30, 2 * cores) (`start_max_load`)
   wait             a run waits in this process for its turn, first come first served, at most `WAIT_SECONDS` (540)
+  Core checks      one at a time (`AT_ONCE`, waiting up to `LINE_SECONDS`): on 22 Dec 2026 three checks of three worktrees
+                   pushed each other's tests over their limits of 4 and 5 s, and none of them passed for 25 minutes
 
 The wait covers a full pool and a load over the bar. Turns are tickets in `<dir>/sm-check.queue`, each held by a `flock`
 (a crashed waiter's ticket is dropped). A run that is still without a slot then is never READY: `pool` yields a `Grant`
@@ -50,6 +52,8 @@ from .budget import NoSlot
 
 MIN_START_MAX_LOAD = 30.0
 WAIT_SECONDS = 540.0
+AT_ONCE = 1  # checks of Core worktrees, each with several test sessions
+LINE_SECONDS = 1800.0  # and how long one of them waits for the others
 POLL_SECONDS = 1.0
 
 
@@ -285,12 +289,13 @@ def pool(
     load: Callable[[], float] = lambda: os.getloadavg()[0],
     demote: Callable[[], None] | None = None,
     host: Machine | None = None,
+    at_once: int | None = None,
 ) -> Iterator[Grant]:
     """Wait for a slot of `kind` in the order of arrival; hold it for the body. A wait that ends without one yields a
-    deferred Grant, never an error."""
+    deferred Grant, never an error. `at_once`: fewer slots than the machine would give."""
     directory.mkdir(parents=True, exist_ok=True)
     host = host or machine()
-    slots, limit = check_slots(host), start_max_load(host)
+    slots, limit = min(check_slots(host), at_once or check_slots(host)), start_max_load(host)
     started, told = clock(), False
     lease = Lease(directory, kind, slots, wait)
     with _ticket(line_dir(directory, kind)) as ticket:
@@ -306,7 +311,7 @@ def pool(
                 grant = Grant(kind, deferred=reason)
                 break
             if not told:
-                say(f"sm check: {why or f'all {slots} {kind} slots of this machine are busy'}; waiting in line up to {wait:g} s")
+                say(f"sm check: {why or (f'all {slots} {kind} slots of this machine are busy' if slots > 1 else f'another {kind} runs')}; waiting in line up to {wait:g} s")
                 told = True
             sleep(poll)
     try:

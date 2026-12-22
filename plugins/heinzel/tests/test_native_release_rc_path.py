@@ -41,7 +41,7 @@ def test_the_next_rc_is_one_above_the_highest_rc_tag_of_that_version():
     release_drive.guard("0.10.0rc2", WITH_RC, "")
     assert release_drive.next_rc("0.9.99", WITH_RC) == 3 and release_drive.next_rc("0.9.100", WITH_RC) == 1
     for version, want in (("0.9.99rc1", "0.9.99rc3"), ("0.9.99rc2", "0.9.99rc3"), ("0.9.99rc4", "0.9.99rc3"), ("0.10.0rc3", "0.10.0rc2")):
-        assert f"sm release {want}" in refused(version, WITH_RC).next_cmd
+        assert f"sm release drive {want}" in refused(version, WITH_RC).next_cmd
 
 
 def test_an_rc_of_anything_but_the_next_patch_or_minor_after_the_latest_final_is_refused():
@@ -136,7 +136,7 @@ def test_the_next_rc_may_start_once_the_previous_rc_is_tagged(monkeypatch):
     assert seen == [["api", "repos/o/r/git/matching-refs/tags/v0.9.99rc"]]
     with pytest.raises(Refuse, match=r"that is 0\.9\.99rc4") as caught:  # too high: no rc5 tag exists, no resume hint
         release_drive.release_drive(version="0.9.99rc5", absorb=False)
-    assert "resume" not in caught.value.message and caught.value.next_cmd == "sm release 0.9.99rc4"
+    assert "resume" not in caught.value.message and caught.value.next_cmd == "sm release drive 0.9.99rc4"
     assert ran == ["0.9.99rc4"]
 
 
@@ -164,7 +164,7 @@ def test_an_older_or_published_rc_is_refused_with_the_next_number(monkeypatch):
     assert run_rc(monkeypatch, "0.9.99rc2", TAGS3) == []  # tagged AND published
     with pytest.raises(Refuse, match="already tagged and published") as caught:
         release_drive.guard("0.9.99rc2", WITH_RC, "", lambda base: [{"tagName": f"v{base}rc{n}"} for n in (1, 2, 3)])
-    assert caught.value.next_cmd == "sm release 0.9.99rc4" and "resume" not in caught.value.message
+    assert caught.value.next_cmd == "sm release drive 0.9.99rc4" and "resume" not in caught.value.message
 
 
 def test_the_first_rc_counts_its_tag(monkeypatch):
@@ -187,7 +187,7 @@ def test_a_tag_lower_than_the_highest_release_and_malformed_tags(monkeypatch):
 def test_the_hint_for_a_wrong_base_counts_the_tags():
     with pytest.raises(Refuse) as caught:
         release_drive.guard("0.9.100rc1", FINAL, "", lambda base: [{"tagName": "v0.9.99rc1"}])
-    assert caught.value.next_cmd == "sm release 0.9.99rc2"
+    assert caught.value.next_cmd == "sm release drive 0.9.99rc2"
 
 
 @pytest.mark.parametrize("refs", [RuntimeError("gh: HTTP 502"), {"message": "Not Found"}, ["refs/tags/v0.9.99rc3"], [{"message": "x"}], [{"ref": None}], [{"ref": "heads/main"}]])
