@@ -304,3 +304,56 @@ def test_baseline_remains_single_parent_squash_only(checker, monkeypatch):
 
     monkeypatch.setattr(module, "_git", git)
     assert scan_ci(module) == 1
+
+
+# ------------------------------------------------------------------------------------ proven once, asked again when lost
+def test_a_commit_is_proven_once_and_kept(checker, tmp_path, monkeypatch):
+    """Every push asked GitHub three times per commit of main's history: 5 to 7 minutes, and one lost answer made main red."""
+    module, _, fields, calls = checker
+    kept = tmp_path / "proofs"
+    monkeypatch.setenv("OWNER_SQUASH_PROOFS", str(kept))
+    assert scan_ci(module) == 0 and kept.read_text() == f"{SHA}\n" and len(calls) == 7
+    calls.clear()
+    assert scan_ci(module) == 0 and len(calls) == 4 and not any(SHA in path for path in calls)  # the baseline, every time
+    fields[1] = "other-fictional-marker@example.invalid"
+    assert scan_ci(module) == 1  # an entry exempts the baseline's email only
+    fields[1] = EMAIL
+    fields[4] = "fix: x\n\nPrivate-Trailer: fictional-marker"
+    assert scan_ci(module) == 1  # and never the message
+
+
+def test_a_refused_commit_is_not_kept_and_a_broken_file_proves_nothing(checker, tmp_path, monkeypatch):
+    module, answers, _, _ = checker
+    kept = tmp_path / "proofs"
+    kept.write_text("not a commit\n*\n")
+    monkeypatch.setenv("OWNER_SQUASH_PROOFS", str(kept))
+    answers["repos/sample/project/pulls/1"]["merged"] = False
+    assert scan_ci(module) == 1 and SHA not in kept.read_text()
+
+
+def test_a_kept_proof_counts_only_with_a_proven_baseline(checker, tmp_path, monkeypatch):
+    module, answers, _, _ = checker
+    (tmp_path / "proofs").write_text(f"{SHA}\n")
+    monkeypatch.setenv("OWNER_SQUASH_PROOFS", str(tmp_path / "proofs"))
+    answers[f"repos/sample/project/commits/{module.APPROVED_EMAIL_BASELINE}"]["commit"]["verification"]["verified"] = False
+    assert scan_ci(module) == 1
+
+
+def test_one_lost_answer_is_asked_again(monkeypatch):
+    spec = importlib.util.spec_from_file_location("confidentiality_retry_fixture", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    waits, answers = [], [subprocess.CalledProcessError(1, "gh"), subprocess.CompletedProcess([], 0, '{"id": 1}', "")]
+
+    def run(*args, **kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    assert module._github_api("x") == {"id": 1} and waits == [2]
+    answers[:] = [subprocess.TimeoutExpired("gh", 30)] * 3
+    with pytest.raises(subprocess.TimeoutExpired):
+        module._github_api("x")

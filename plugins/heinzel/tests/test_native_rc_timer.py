@@ -13,6 +13,7 @@ from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.native import using
 from steuermaschine.testing import invoke
+from steuermaschine_heinzel.native import lock
 from steuermaschine_heinzel.native import queue as queue_cmd
 from steuermaschine_heinzel.native import rc_timer as t
 
@@ -46,12 +47,12 @@ def rt(tmp_path, monkeypatch, gh):
     return make(tmp_path, monkeypatch, gh)
 
 
-def facts_for(gh, runs, subjects=("fix: a bug (#1)",), tags=("v0.9.98", "v0.9.99rc3"), pinned=None, load=1.0):
+def facts_for(gh, runs, subjects=("fix: a bug (#1)",), tags=("v0.9.98", "v0.9.99rc3"), pinned=None, load=1.0, bar=12.0):
     gh.on("run list", runs)
     gh.on("git/matching-refs/tags/v", "".join(f"refs/tags/{x}\n" for x in tags))
     gh.on("/compare/", {"commits": [{"commit": {"message": s + "\n\nbody"}} for s in subjects]})
     g = Gh(gh, repo=REPO)
-    return t.gather(g, None, REPO, "ci.yml", pinned or {}, load)
+    return t.gather(g, None, REPO, "ci.yml", pinned or {}, load, bar=bar)
 
 
 @pytest.fixture(autouse=True)
@@ -99,17 +100,17 @@ def test_perf_and_breaking_feat_count_as_user_facing():
 
 @pytest.mark.parametrize("field,value,needle", [
     ("frozen", "scope release", "merge freeze"), ("drive", "a release command is running", "release command"),
-    ("previous", "the previous build 0.9.99rc3 failed and is unresolved", "failed and is unresolved"), ("load", 25.5, "load 25.5 is above 25"),
+    ("previous", "the previous build 0.9.99rc3 failed and is unresolved", "failed and is unresolved"), ("load", 25.0, "load 25.0 is at or above 25"),
     ("unreadable", "the tags (boom)", "fails closed")])
 def test_each_skip_rule_names_its_reason(field, value, needle):
-    f = t.Facts(sha=A, since="v1", subjects=["fix: x"], tags=["v0.9.99rc3"], **{field: value})
+    f = t.Facts(sha=A, since="v1", subjects=["fix: x"], tags=["v0.9.99rc3"], bar=25.0, **{field: value})
     action, reason, _, _ = t.decide("shadow", f)
     assert action == "skipped" and needle in reason
 
 
 def test_a_busy_machine_or_a_freeze_reads_no_github(gh):
     g = Gh(gh, repo=REPO)
-    assert t.gather(g, None, REPO, "ci.yml", {}, 40.0).load == 40.0 and gh.calls == []
+    assert t.gather(g, None, REPO, "ci.yml", {}, 40.0, bar=40.0).load == 40.0 and gh.calls == []
 
 
 def test_off_decides_nothing_and_live_decides_by_the_shadow_rules():
@@ -339,6 +340,78 @@ def test_a_re_run_waits_for_the_load_a_freeze_or_another_failed_rc(drive, gh, tm
         got = t.rerun(drive.rt, {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}, NOW, load=load)
         assert got.action == "skipped" and needle in got.reason and "re-run of 0.9.99rc4 after exit 75 waits" in got.reason
     assert drive.spawned == []
+
+
+# ----------------------------------------------------------------------------- the load
+def loaded(monkeypatch, *loads):
+    """The timer's measure answers LOADS one after the other, the last one for good; how often it was asked."""
+    left, asked = list(loads), []
+    monkeypatch.setattr(t, "load_now", lambda rt: asked.append(1) or (left.pop(0) if len(left) > 1 else left[0]))
+    return asked
+
+
+def configured(drive, tmp_path, monkeypatch, gh, **settings):
+    for name, value in settings.items():
+        monkeypatch.setenv(f"SM_HEINZEL__{name.upper()}", str(value))
+    drive.rt = make(tmp_path, monkeypatch, gh)
+
+
+@pytest.mark.parametrize("setting,bar", [(30, 30.0), (60, lock.MAX_LOAD), (0, 0.0)])
+def test_the_drive_goes_by_the_run_locks_start_bar_and_measure(drive, gh, tmp_path, monkeypatch, setting, bar):
+    configured(drive, tmp_path, monkeypatch, gh, lock_start_load=setting, lock_load_root="/code")
+    with using(drive.rt):
+        policy = lock.policy(drive.rt.settings, drive.rt.providers.commands, drive.rt.providers.clock)
+    assert t.load_bar(drive.rt) == policy.start_load == bar
+    table = "  1 0 0.0 /sbin/launchd\n 10 1 250.0 /code/x/pytest\n 11 1 900.0 mds_stores\n"
+    commands = SimpleNamespace(run=lambda argv, timeout: SimpleNamespace(rc=0, out=table))
+    machine = SimpleNamespace(settings=drive.rt.settings, providers=SimpleNamespace(commands=commands))
+    monkeypatch.setattr(t.os, "getloadavg", lambda: (99.0, 99.0, 99.0))
+    assert t.load_now(machine) == 2.5  # our own processes, not the indexer, as every start bar
+
+
+def test_a_slot_skipped_for_the_load_is_decided_again_within_minutes(drive, gh, tmp_path, monkeypatch):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    asked = loaded(monkeypatch, 50.0, 51.0, 3.0)
+    first = drive.tick(at(15, 15))
+    assert first.action == "skipped" and first.busy and first.reason.startswith("load 50.0 is at or above 12")
+    assert drive.tick(at(15, 17)) is None and len(asked) == 1
+    assert drive.tick(at(15, 18)).busy and len(drive.logs) == len(drive.notes) == 1  # still busy: nothing new to say
+    assert drive.tick(at(15, 20)) is None and drive.spawned == []
+    assert drive.tick(at(15, 21)).action == "cut" and len(drive.spawned) == 1 and len(drive.logs) == 2
+    assert drive.tick(at(15, 25)) is None and len(drive.spawned) == 1  # the slot is spent
+
+
+@pytest.mark.parametrize("local", [("scope release", "", ""), ("", "a release command is running", ""),
+                                   ("", "", "the previous build 0.9.99rc3 failed and is unresolved")])
+def test_only_the_load_is_decided_again_and_every_other_rule_still_holds_then(drive, gh, monkeypatch, local):
+    facts_for(gh, [run(3, A), lane(4, A)])
+    loaded(monkeypatch, 50.0, 1.0)
+    monkeypatch.setattr(t, "local_state", lambda store: local)
+    assert drive.tick(at(15, 15)).busy
+    again = drive.tick(at(15, 18))
+    assert again.action == "skipped" and not again.busy and "load" not in again.reason
+    assert drive.tick(at(15, 22)) is None and drive.spawned == []
+
+
+def test_a_re_run_held_by_the_load_starts_within_the_slot(drive, tmp_path, monkeypatch):
+    (tmp_path / t.DRIVE_STATE).write_text(json.dumps({"retry": {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}}))
+    loaded(monkeypatch, 50.0, 1.0)
+    assert drive.tick(at(15, 15)).busy and drive.spawned == []
+    assert drive.tick(at(15, 18)).action == "cut" and len(drive.spawned) == 1
+
+
+def test_no_load_holds_a_cut_on_a_release_branch_but_a_red_main_does(drive, gh, tmp_path, monkeypatch):
+    configured(drive, tmp_path, monkeypatch, gh, rc_path="branch")
+    monkeypatch.setattr(t.rc_follow, "resume", lambda store: False)
+    monkeypatch.setattr(t.rc_follow, "unasked_tags", lambda rt: [])
+    monkeypatch.setattr(t, "main_tip", lambda gh, repo: A)
+    loaded(monkeypatch, 500.0)
+    facts_for(gh, [run(5, B, "failure"), run(3, A), lane(4, A)])
+    red = drive.tick(at(15, 15))
+    assert red.action == "skipped" and "main is red" in red.reason and not red.busy and drive.spawned == []
+    facts_for(gh, [run(3, A), lane(4, A)])
+    assert drive.tick(at(15, 30)).action == "cut" and drive.spawned[0][-1] == "rc"
+    assert t.rerun(drive.rt, {"version": "0.9.99rc4", "sha": A, "count": 1}, at(15, 45), load=500.0).reason.find("load") == -1
 
 
 def test_a_reused_pid_counts_as_an_ended_drive(drive, gh, tmp_path):

@@ -22,6 +22,7 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 BRANCH = re.compile(r"(\d+)% \((\d+)/(\d+)\)")
 CORE = "src/steuermaschine/"
 PLUGIN = "plugins/heinzel/src/steuermaschine_heinzel/"
+SCRIPT = re.compile(r"(?:bin|scripts)/\w+\.py", re.ASCII)  # measured for Sonar only: in the totals, in no group
 TRUSTED = (".github/workflows/ci.yml", "Makefile", "pyproject.toml", "uv.lock", "docs/debt.json")
 MAX_ARCHIVE = 10 * 1024 * 1024
 MAX_XML = 50 * 1024 * 1024
@@ -33,6 +34,11 @@ CHECK_STEPS = (
     "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
 )
 INTEGRATION_JOB = "Integration checks"
+SHARD_JOBS = tuple(f"Tests (shard {n}/4)" for n in range(1, 5))
+COVERAGE_JOB, SONAR_MAIN_JOB, SONAR_JOB = "Coverage floor", "SonarQube Cloud (main analysis)", "SonarQube Cloud Quality Gate"
+SHARDED_CHECKS = (*CHECK_STEPS[:4], "Static checks (tests, coverage and the debt ratchet run in the shard and coverage jobs)",
+                  "The gate review switch refuses when it is unset or mistyped", "Run make audit")
+SHARDED_COVERAGE = ("Combine, enforce the floor, write coverage.xml", "Debt ratchet (reads the combined .coverage)", CHECK_STEPS[-1])
 SUMMARY_STEP = "Require integration and test results"
 MACOS_15_JOB = "Test (macos-15, Python 3.15)"
 MACOS_15_STEP = "Require native Apple Silicon Python 3.15"
@@ -102,6 +108,17 @@ def good_job(job: dict, required_steps: tuple[str, ...], vm: bool = False) -> No
                 f"required step missing or unsuccessful: {name}")
 
 
+def of_this_run(job: dict, run_id: int, sha: str) -> None:
+    require(type(job.get("run_id")) is int and job["run_id"] == run_id and type(job.get("run_attempt")) is int and job["run_attempt"] == 1
+            and job.get("head_sha") == sha, "job identity differs")
+
+
+def only_summary(by_name: dict) -> None:
+    allowed = {"Set up job", SUMMARY_STEP, "Complete job"}
+    require(all(isinstance(step, dict) and step.get("name") in allowed for step in by_name["check"]["steps"]),
+            "hosted summary job contains unexpected steps")
+
+
 def verify_jobs(jobs: list, run_id: int, sha: str, branch: str) -> None:
     """Require the complete legacy or split CI layout for this exact push."""
     by_name = {}
@@ -110,6 +127,20 @@ def verify_jobs(jobs: list, run_id: int, sha: str, branch: str) -> None:
                 "malformed or duplicate hosted job")
         by_name[job["name"]] = job
 
+    sharded = SHARD_JOBS[0] in by_name  # main since 22 Dec 2026: the shards test Linux, one Mac job tests macOS
+    if sharded:
+        require(branch == "main", "the sharded layout is main's")
+        skipped = by_name.pop(SONAR_JOB, None)  # the pull requests' own gate: on main it is listed, and skipped
+        require(skipped is None or skipped.get("conclusion") == "skipped", "a pull request job ran on main")
+        by_name.pop(SONAR_MAIN_JOB, None)  # it judges nothing: its result is no evidence
+        steps = {"check": (SUMMARY_STEP,), INTEGRATION_JOB: SHARDED_CHECKS, COVERAGE_JOB: SHARDED_COVERAGE, MACOS_15_JOB: (MACOS_15_STEP, "Tests"),
+                 "badge": ("Write badges/coverage.svg",), **{name: ("Tests (this shard, measured)",) for name in SHARD_JOBS}}
+        require(set(by_name) == set(steps), "hosted jobs do not match a complete CI layout")
+        for name, wanted in steps.items():
+            of_this_run(by_name[name], run_id, sha)
+            good_job(by_name[name], wanted, vm=name == MACOS_15_JOB)
+        only_summary(by_name)
+        return
     required = {"check": CHECK_STEPS, "Test (ubuntu-24.04, Python 3.15)": ("Tests",)}
     if branch == "main":
         if MACOS_15_JOB in by_name:
@@ -133,17 +164,20 @@ def verify_jobs(jobs: list, run_id: int, sha: str, branch: str) -> None:
         required[INTEGRATION_JOB] = CHECK_STEPS
     for name, steps in required.items():
         job = by_name[name]
-        require(type(job.get("run_id")) is int and job["run_id"] == run_id
-                and type(job.get("run_attempt")) is int and job["run_attempt"] == 1
-                and job.get("head_sha") == sha, "job identity differs")
+        of_this_run(job, run_id, sha)
         good_job(job, steps, vm=name == MACOS_15_JOB and job.get("labels") == VM_LABELS)
     if names == split:
-        allowed = {"Set up job", SUMMARY_STEP, "Complete job"}
-        require(all(isinstance(step, dict) and step.get("name") in allowed for step in by_name["check"]["steps"]),
-                "hosted summary job contains unexpected steps")
+        only_summary(by_name)
     integration = by_name[INTEGRATION_JOB if names == split else "check"]
     require(not any(isinstance(step, dict) and step.get("name") == SUMMARY_STEP for step in integration["steps"]),
             "hosted integration job contains a summary step")
+
+
+def groups_of(name: str) -> list[str]:
+    """The coverage groups a file of the packages counts in."""
+    if name.startswith(CORE):
+        return ["core"]
+    return ["plugin", "moved" if re.search(r"/native/[^/]*_lib/", name) else "new"]
 
 
 def coverage(xml: bytes, expected_files: set[str], baseline: dict) -> dict[str, float]:
@@ -158,9 +192,10 @@ def coverage(xml: bytes, expected_files: set[str], baseline: dict) -> dict[str, 
     seen = set()
     for cls in root.findall(".//class"):
         name = cls.get("filename")
-        require(isinstance(name, str) and name in expected_files and name not in seen, "unknown or duplicate coverage file")
+        script = isinstance(name, str) and SCRIPT.fullmatch(name) is not None
+        require(isinstance(name, str) and (name in expected_files or script) and name not in seen, "unknown or duplicate coverage file")
         seen.add(name)
-        kinds = ["core"] if name.startswith(CORE) else ["plugin", "moved" if re.search(r"/native/[^/]*_lib/", name) else "new"]
+        kinds = [] if script else groups_of(name)
         lines = set()
         for line in cls.findall("./lines/line"):
             number, hits = line.get("number", ""), line.get("hits", "")
@@ -184,7 +219,7 @@ def coverage(xml: bytes, expected_files: set[str], baseline: dict) -> dict[str, 
             for kind in kinds:
                 groups[kind][0] += covered
                 groups[kind][1] += valid
-    require(seen == expected_files and all(total > 0 for _, total in groups.values()), "coverage file inventory or group missing")
+    require({name for name in seen if not SCRIPT.fullmatch(name)} == expected_files and all(total > 0 for _, total in groups.values()), "coverage file inventory or group missing")
     try:
         root_totals = [int(root.attrib[name]) for name in ("lines-valid", "lines-covered", "branches-valid", "branches-covered")]
     except (KeyError, ValueError) as exc:

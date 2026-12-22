@@ -264,3 +264,55 @@ def test_branch_counts_and_coverage_rounding_respect_debt():
     below = xml_data.replace(b'(194/199)', b'(193/199)').replace(b'branches-covered="572"', b'branches-covered="571"')
     with pytest.raises(hosted.Refused):
         hosted.coverage(below, FILES, BASELINE)
+
+
+SHA = "a" * 40
+
+
+def sharded():
+    def job(name, steps, **more):
+        return {"name": name, "run_id": 1, "run_attempt": 1, "head_sha": SHA, "status": "completed", "conclusion": "success", "runner_id": 10, "runner_name": "GitHub Actions 10",
+                "runner_group_id": 0, "runner_group_name": "GitHub Actions", "labels": ["ubuntu-24.04"],
+                "steps": [{"name": step, "status": "completed", "conclusion": "success"} for step in steps], **more}
+
+    vm = {"labels": hosted.VM_LABELS, "runner_name": "ghr-mini-pro-2-20261222-161240", "runner_group_id": 1, "runner_group_name": "Default"}
+    return [job("Integration checks", hosted.SHARDED_CHECKS), *(job(name, ("Tests (this shard, measured)",)) for name in hosted.SHARD_JOBS),
+            job(hosted.COVERAGE_JOB, hosted.SHARDED_COVERAGE), job(hosted.MACOS_15_JOB, (hosted.MACOS_15_STEP, "Tests"), **vm), job("badge", ("Write badges/coverage.svg",)),
+            job("check", ("Set up job", hosted.SUMMARY_STEP, "Complete job")), job(hosted.SONAR_JOB, (), conclusion="skipped", runner_id=0),
+            job(hosted.SONAR_MAIN_JOB, (), conclusion="failure")]
+
+
+def test_the_sharded_layout_of_main_is_evidence_and_every_part_counts():
+    hosted.verify_jobs(sharded(), 1, SHA, "main")
+    with pytest.raises(hosted.Refused):
+        hosted.verify_jobs(sharded(), 1, SHA, "feature")
+    for at in range(9):
+        jobs = sharded()
+        jobs[at]["conclusion"] = "failure"
+        with pytest.raises(hosted.Refused):
+            hosted.verify_jobs(jobs, 1, SHA, "main")
+        with pytest.raises(hosted.Refused):
+            hosted.verify_jobs([job for n, job in enumerate(sharded()) if n != at], 1, SHA, "main")
+        jobs = sharded()
+        jobs[at]["steps"] = jobs[at]["steps"][:0]
+        with pytest.raises(hosted.Refused):
+            hosted.verify_jobs(jobs, 1, SHA, "main")
+    jobs = sharded()
+    jobs[9]["conclusion"] = "success"
+    with pytest.raises(hosted.Refused):
+        hosted.verify_jobs(jobs, 1, SHA, "main")
+    jobs = [*sharded(), sharded()[0] | {"name": "Something else"}]
+    with pytest.raises(hosted.Refused):
+        hosted.verify_jobs(jobs, 1, SHA, "main")
+
+
+def test_scripts_in_the_coverage_are_in_no_group():
+    assert hosted.coverage(xml(FILES | {"bin/release_ci.py", "scripts/check_confidentiality.py"}), FILES, BASELINE) == {"core": 100, "plugin": 100, "new": 100, "moved": 100}
+    with pytest.raises(hosted.Refused):
+        hosted.coverage(xml(FILES | {"elsewhere/x.py"}), FILES, BASELINE)
+
+
+def test_the_workflow_has_the_steps_the_evidence_names():
+    text = (BIN.parent / ".github/workflows/ci.yml").read_text()
+    for name in (*hosted.SHARDED_CHECKS, *hosted.SHARDED_COVERAGE, hosted.MACOS_15_JOB, hosted.MACOS_15_STEP, hosted.COVERAGE_JOB, hosted.SONAR_JOB, hosted.SONAR_MAIN_JOB, hosted.SUMMARY_STEP):
+        assert name.removeprefix("Run ") in text, name
