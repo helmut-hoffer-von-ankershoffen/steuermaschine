@@ -228,3 +228,22 @@ def test_without_a_live_checker_the_candidate_checker_decides_and_says_so(setup)
     assert done.returncode == 1 and "(bootstrap)" in done.stderr
     receipt(stable, cand, base=live)
     assert verdict_holds(stable, repo, cand, SCRIPT).returncode == 0
+
+
+def test_a_revision_is_never_an_option_of_git(tmp_path):
+    """`git log --output=FILE` opens FILE for writing: the span and the commit are values, whatever they look like."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("promote_verdict_options", Path(__file__).resolve().parents[1] / "bin" / "promote_verdict.py")
+    pv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pv)
+    repo, target = tmp_path / "repo", tmp_path / "written"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    sha = commit(repo, "a")
+    with pytest.raises(pv.Refused):
+        pv.identities(repo, "none", f"--output={target}")
+    assert not target.exists() and pv.identities(repo, "none", sha) and pv.full_sha(repo, "HEAD") == sha
+    for value in ("--all", "--help"):
+        with pytest.raises(pv.Refused):
+            pv.full_sha(repo, value)

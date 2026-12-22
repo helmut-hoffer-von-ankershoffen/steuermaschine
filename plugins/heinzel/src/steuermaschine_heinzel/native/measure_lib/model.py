@@ -75,6 +75,66 @@ class TimePart(Model):
 class Mark(Model):
     date: str
     text: str
+    at: str = ""  # UTC, when the minute is known: it then divides the list of versions too
+
+
+class VersionCost(Model):
+    """Weighted tokens of one version, in millions."""
+
+    version: str
+    kind: str  # build | candidate | release
+    url: str = ""
+    published_at: str = ""
+    cutting: float | None = None  # coordination since the version before
+    contents: float | None = None  # the pull requests in it whose cost is known, so at least this; None: fewer than half are known
+    changes: int = 0
+    changes_known: int = 0
+
+    def line(self) -> str:
+        inside = "not known" if self.contents is None else f"{'at least ' if self.changes_known < self.changes else ''}{self.contents:g} M"
+        return f"{self.version}: cutting {'no data' if self.cutting is None else f'{self.cutting:g} M'}, contents {inside}, {self.changes} change{'' if self.changes == 1 else 's'}"
+
+
+class BeadCost(Model):
+    """Weighted tokens of one issue in the last 7 days, in millions."""
+
+    id: str
+    title: str = ""
+    size: str = ""
+    status: str = ""
+    tokens: float = 0.0
+    building: float = 0.0
+    reviewing: float = 0.0
+    other: float = 0.0
+
+    def line(self) -> str:
+        return f"{self.id} {self.title[:70]}: {self.tokens:g} M ({self.size or '?'}, {self.status}; building {self.building:g}, reviewing {self.reviewing:g})"
+
+
+class TokenUse(Model):
+    """What the work costs in tokens. Approximate: list-price weights, and only Claude Code's records on this Mac."""
+
+    approximate: bool = True
+    gap: str = ""  # why there is nothing
+    since: str = ""  # the first recorded day
+    weights: str = ""
+    weighted: float | None = None  # millions, last 7 days, like all below
+    plain: dict[str, float] = {}  # new input, cache writes, cache reads, output
+    roles: dict[str, float] = {}  # percent of the weighted tokens
+    unattributed: float | None = None  # percent of building and reviewing that names no issue and no pull request
+    headline: list[Measure] = []
+    measures: list[Measure] = []
+    versions: list[VersionCost] = []  # newest first
+    beads: list[BeadCost] = []
+
+    def render(self) -> list[str]:
+        if self.gap:
+            return [f"TOKENS  no data: {self.gap}"]
+        out = [f"TOKENS (approximate; {self.weights})", *(f"  {m.line()}" for m in self.headline)]
+        out.append(f"  Last 7 days: {self.weighted:g} M weighted; plain: " + ", ".join(f"{k} {v:g} M" for k, v in self.plain.items()))
+        out.append("  " + ", ".join(f"{k} {v:g} %" for k, v in self.roles.items()) + f"; {'?' if self.unattributed is None else f'{self.unattributed:g}'} % of the work names no issue or pull request")
+        out += [f"  {m.line()}" for m in self.measures]
+        return [*out, "  BY VERSION", *(f"    {v.line()}" for v in self.versions[:10]), "  MOST EXPENSIVE ISSUES, 7 DAYS", *(f"    {b.line()}" for b in self.beads)]
 
 
 class ReleaseMeasurements(Model):
@@ -88,6 +148,7 @@ class ReleaseMeasurements(Model):
     channels: list[Channel] = []
     results: list[Measure] = []
     levers: list[Measure] = []
+    tokens: TokenUse | None = None
     time_parts: list[TimePart] = []  # where the time of a build goes, in order
     longest_part: str = ""
     marks: list[Mark] = []  # changes of the process, for the charts
@@ -108,6 +169,7 @@ class ReleaseMeasurements(Model):
         out = [self.headline(), "CHANNELS", *(f"  {c.line()}" for c in self.channels), "RESULTS", *(f"  {m.line()}" for m in self.results)]
         parts = ", ".join(f"{p.name} {'-' if p.minutes is None else f'{p.minutes:g}'}" for p in self.time_parts)
         out += ["LEVERS", *(f"  {m.line()}" for m in self.levers), f"WHERE THE TIME GOES (median min per build): {parts}" + (f"; longest: {self.longest_part}" if self.longest_part else "")]
+        out += self.tokens.render() if self.tokens is not None else []
         out += [f"NEXT  {m.name}: {m.next_step}" for m in [*self.results, *self.levers] if m.met is False and m.next_step]
         return [*out, *(f"MARK  {m.date}  {m.text}" for m in self.marks), *(f"UNKNOWN  {u}" for u in self.unknown)]
 

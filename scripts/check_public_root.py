@@ -15,6 +15,7 @@ only from releases made on public history, by hand); every push to the old priva
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,9 @@ def root() -> str:
 
 
 def descends(sha: str, base: str) -> bool:
+    """SHA is a commit id or HEAD. Anything else is refused: git takes `--help` as an option and answers 0, a pass."""
+    if sha != "HEAD" and not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False
     return subprocess.run(["git", "merge-base", "--is-ancestor", base, sha], capture_output=True).returncode == 0
 
 

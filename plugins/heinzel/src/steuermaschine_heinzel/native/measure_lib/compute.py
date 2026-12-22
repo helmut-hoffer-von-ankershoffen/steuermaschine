@@ -24,6 +24,7 @@ RECORD = "promotion.json"  # Core's promotion puts it on the release: its upload
 WORK_OPEN, WORK_CLOSE = 7, 23  # Europe/Berlin
 TOLERANCE = 5.0  # seconds between GitHub's mergedAt and the merge commit's own time
 FLAT = 0.05
+SIDE = 3  # days with a value that each side of a trend needs
 PRODUCT = frozenset({"core", "apple", "desktop", "plugin"})  # repo labels whose bugs a user of a release meets
 PROCESS = frozenset({"ci", "queue", "flaky"})  # labels of bugs in the machinery, not in the product
 WORSE = 0.10  # a build is marked when a figure is this much worse than the last release on the same host
@@ -97,9 +98,9 @@ def tenth(values: Sequence[float]) -> float | None:
 
 
 def trend(days: Sequence[DayValue], better: str) -> str:
-    """The mean of the last 7 days with a value against the 7 before; unknown without two values on each side."""
+    """The mean of the last 7 days with a value against the 7 before; unknown without SIDE values on each side."""
     recent, before = ([d.value for d in part if d.value is not None] for part in (days[-7:], days[-14:-7]))
-    if len(recent) < 2 or len(before) < 2:
+    if len(recent) < SIDE or len(before) < SIDE:
         return "unknown"
     now, then = statistics.fmean(recent), statistics.fmean(before)
     if abs(now - then) <= FLAT * max(abs(then), 1e-9):

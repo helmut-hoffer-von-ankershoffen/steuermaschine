@@ -19,12 +19,13 @@ unchanged. A **release** is a promoted candidate. Channels: Dev, Beta, Stable. D
 | `channels[]` | `name`, `version` ("" for none yet), `published_at`, `age_hours`, `url`, `note` |
 | `results[]`, `levers[]` | the measures below |
 | `time_parts[]`, `longest_part` | where the time of a build goes, in order: `name`, `minutes` (median of the last 7 days, null when no build says it), `n`. `cut` and `focused checks` need sm's receipt of the release pull request's CI: a build cut on its own release branch has none, so these two rest on the builds that do |
-| `marks[]` | dated changes of the process (`date`, `text`) from `config/process-marks.toml` of the records checkout, for the charts |
+| `tokens` | what the work costs in tokens, below |
+| `marks[]` | dated changes of the process (`date`, `text`, and `at` in UTC when the minute is known) from `config/process-marks.toml` of the records checkout, for the charts |
 | `since`, `read_at`, `unknown[]` | the first measured day, when it was read (UTC), what could not be read |
 
 A measure: `key`, `name`, `unit`, `better` (`lower` or `higher`), `target` (null: none), `window` (what `value` covers), `value`,
 `slowest_tenth` (null under ten values), `n`, `met` (null without a target or a value), `trend` (`better`, `worse`, `flat`,
-`unknown`: the last 7 days against the 7 before, 5 % band, two values needed on each side), `days[]` (`date`, `value`, `n`,
+`unknown`: the last 7 days against the 7 before, 5 % band, three days with a value needed on each side), `days[]` (`date`, `value`, `n`,
 oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `unit` when it is not the measure's own, `note`, for hz also `figures` and `worse`; at most 40), `note`, `gap`,
 `next_step`. **A gap is a gap:** a day or value without data, or that could not be read, is null, never 0 and never met, and `gap` says why.
 
@@ -46,6 +47,33 @@ oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `unit` when it is
 | `runner_wait` | median minutes a self-hosted job waited in 24 h, from the last `sm status --metrics`, on the day it was read (no value when that is over a day ago); `cases[]`: how busy each host is | <= 1 |
 | `flaky_tests` | tests that failed in the full local suite and passed alone, last 14 days; null before this host's first suite | 0 |
 | `faults_before_build` | percent of faults stopped before a build: PR checks red by the change's own mistake and refused local suites, against product bugs found on a version or on main. A day whose causes are not read yet has no value. Faults a reviewer found are not recorded yet | none |
+
+## What the work costs in tokens (`tokens`)
+
+Approximate, and marked so. Source: the usage records Claude Code keeps on this host, in the folder of the setting `asks_transcripts_dir`
+(the coordinator's sessions and their agents). Read are numbers, the time, the model, the working folder and an agent's type, title and end;
+never what was said. A title only serves to find the issue or pull request it names and is in no answer. Tokens of other tools are not in
+these records: a day with fewer than 100 calls is a gap, not a cheap day.
+
+**One weighted figure.** Each token counts by its list price: 1 is one new input token of Opus 5.6, there output counts 5, a cache write
+1.25 (for an hour 2) and a cache read 0.05. `weights` says it, `plain` has the four kinds unweighted. All figures are millions, of the last 7 days
+unless `window` says otherwise.
+
+| Field | Meaning |
+| --- | --- |
+| `headline[]` | `tokens_per_bead`: all work except coordination, divided by the closed issues; `coordination_per_build`: coordination divided by the builds |
+| `measures[]` | the measures below, each like a result, with days and cases; a trend of a quotient compares the two weeks as a whole, and a day with fewer than 3 closed issues or merged pull requests has no value of its own |
+| `versions[]` | newest first: `cutting`, the coordination since the version before, null when nothing at all is recorded in between; `contents`, the pull requests in it (`changes`) whose agents name them (`changes_known`), so a lower bound; null when fewer than half are known |
+| `beads[]` | the ten issues that cost most: `size`, `status`, `tokens`, `building`, `reviewing`, `other` |
+| `roles`, `unattributed` | percent building, reviewing, coordinating (the sessions themselves, chores, shipping) and other; percent of the work that names no issue and no pull request |
+| `gap` | why there is nothing |
+
+`tokens_bead_median` (issues whose agents name them, by size), `tokens_per_pr`, `tokens_per_build`, `tokens_per_candidate`, `tokens_per_release`
+(all work since the one before), `tokens_dear_models` (share of Opus and Fable; the cases say who used which model), `tokens_review_round` (with
+the rounds per reviewed pull request), `tokens_lost` (agents without an end, earlier runs of the same title), `tokens_cached` (plain tokens).
+
+Left out, because the records cannot say it honestly: rework after the first ready (reviewers name their pull request, builders mostly do not, so
+it would look far too large), blocking findings per token (verdicts are not recorded as numbers) and agents that only waited.
 
 Reads: one page of releases with their tag commits, and per day the merged pull requests and the CI runs. A finished day is
 read once and kept in `measurements/` of the state directory, so an answer reads today and yesterday (about six calls), plus

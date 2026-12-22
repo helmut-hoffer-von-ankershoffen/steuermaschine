@@ -14,6 +14,7 @@ import json
 import tomllib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +26,8 @@ from .. import state as statedir
 from .check_lib import suite
 from .flakes_lib import first_try, ledger
 from .flakes_lib.reads import Reads
-from .measure_lib import compute, sources
-from .measure_lib.model import DayValue, Mark, Measure, ReleaseMeasurements
+from .measure_lib import compute, sources, token_links, token_records, tokens
+from .measure_lib.model import DayValue, Mark, Measure, ReleaseMeasurements, TokenUse
 from .performance_lib import history
 
 ANSWER = "release-measurements.json"
@@ -39,13 +40,18 @@ class MeasureSettings(BaseModel):
     """Settings of the measurements, a mixin of the plugin's table."""
 
     status_measure_since: str = Field("2026-12-13", description="`sm status --releases`: the first day that is measured (Europe/Berlin).")
-    status_process_marks_file: Path | None = Field(None, description="`sm status --releases`: dated changes of the process for the charts, TOML rows `[[mark]] date text`; "
+    status_process_marks_file: Path | None = Field(None, description="`sm status --releases`: dated changes of the process for the charts, TOML rows `[[mark]] date text` and, when known, `time`; "
                                                                      "none: config/process-marks.toml of the records checkout (queue_records_dir), when it is there.")
 
 
 def setting(settings: Any, name: str) -> Any:
     value = settings.get(name)
     return MeasureSettings.model_fields[name].default if value is None else value
+
+
+def _minute(row: dict[str, Any]) -> str:
+    """The moment of a mark that has a time (`time = "14:03"`, Europe/Berlin), in UTC."""
+    return compute._utc(datetime.fromisoformat(f"{row['date']}T{row['time']}").replace(tzinfo=sources.BERLIN).timestamp()) if row.get("time") else ""
 
 
 def marks(settings: Any, since: str) -> tuple[list[Mark], str]:
@@ -57,8 +63,8 @@ def marks(settings: Any, since: str) -> tuple[list[Mark], str]:
         return [], ""
     try:
         rows = tomllib.loads(path.read_text(encoding="utf-8")).get("mark", [])
-        return sorted((Mark(date=str(r["date"]), text=str(r["text"])) for r in rows if str(r["date"]) >= since), key=lambda m: m.date), ""
-    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError) as error:
+        return sorted((Mark(date=str(r["date"]), text=str(r["text"]), at=_minute(r)) for r in rows if str(r["date"]) >= since), key=lambda m: m.date), ""
+    except (OSError, ValueError, KeyError, TypeError) as error:
         return [], f"process marks: {error}"
 
 
@@ -80,6 +86,20 @@ def with_history(reader: sources.Sources, found: list[Measure], days: list[str])
         older = [DayValue(date=day, value=row.get("value"), n=int(row.get("n") or 0)) for day, row in kept[m.key].items() if day < days[0]]
         m.days = [*older, *m.days]
     reader.remember(HISTORY, kept)
+
+
+def token_use(settings: Any, state: Path, rows: list[dict[str, Any]] | None, merged: list[dict[str, Any]], versions: list[compute.Version] | None, changes: list[compute.Merge],
+              days: list[str], now: float) -> TokenUse:
+    """The tokens part, from Claude Code's records in the folder of the setting asks_transcripts_dir (the coordinator's sessions and their agents)."""
+    folder = settings.get("asks_transcripts_dir")
+    if not folder:
+        return TokenUse(gap="no folder with usage records is set (setting asks_transcripts_dir)")
+    try:
+        runs = token_records.read(Path(str(folder)).expanduser(), sources.bounds(days[0])[0] - sources.DAY)
+    except OSError as error:
+        return TokenUse(gap=f"the usage records could not be read ({type(error).__name__})")
+    known = None if rows is None else token_links.links(rows, merged, state)
+    return tokens.collect(runs, known, versions, changes, token_links.merged_per_day(state), days, now)
 
 
 def collect(w: Any, tracker_rows: Callable[[], tuple[list[dict[str, Any]], str]], keep: float) -> ReleaseMeasurements:
@@ -144,14 +164,15 @@ def collect(w: Any, tracker_rows: Callable[[], tuple[list[dict[str, Any]], str]]
         compute.flaky_tests(ledger.top(statedir.path(ledger.FILE), now), sightings, tries, days, suite.began(providers.store)),
         compute.faults_before(rows, tries, refused, days, schema.metadata, unread_runs),
     ]
-    with_history(reader, [*results, *levers], days)
+    spent = token_use(settings, folder, rows, [r for part in merged.values() for r in part or []], None if released is None else versions, changes, days, now)
+    with_history(reader, [*results, *levers, *spent.headline, *spent.measures], days)
     parts = compute.time_parts(versions, changes, sources.receipts(statedir.path("release")), now)
     known = [p for p in parts if p.minutes is not None]
     dated, why_marks = marks(settings, since)
     unknown = [*reader.unknown, *([f"issues: {why_issues or 'the tracker answered an empty list'}"] if rows is None else []), *([why_marks] if why_marks else [])]
     hour = metrics.working_start(now)
     answer = ReleaseMeasurements(read_at=compute._utc(now), since=since, channels=compute.channels(None if released is None else versions, now), results=results, levers=levers, time_parts=parts,
-                                 longest_part=max(known, key=lambda p: p.minutes or 0).name if known else "", marks=dated, unknown=unknown,
+                                 tokens=spent, longest_part=max(known, key=lambda p: p.minutes or 0).name if known else "", marks=dated, unknown=unknown,
                                  builds_last_hour=None if released is None else sum(1 for v in versions if v.from_main and hour <= v.published <= now))
     if keep > 0 and released is not None:
         path = folder / ANSWER

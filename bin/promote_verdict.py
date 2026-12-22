@@ -72,7 +72,7 @@ def git(repo: Path, *args: str) -> str:
 
 
 def full_sha(repo: Path, rev: str) -> str:
-    return git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").strip()
+    return git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}").strip()
 
 
 def promoted_base(stable: Path, repo: Path) -> str:
@@ -98,7 +98,7 @@ def promoted_base(stable: Path, repo: Path) -> str:
 def identities(repo: Path, base: str, commit: str) -> set[str]:
     """Every author, committer and Co-Authored-By of the commits from base to commit, as names and emails."""
     span = commit if base == "none" else f"{base}..{commit}"
-    out = git(repo, "log", "--format=%an%x1f%ae%x1f%cn%x1f%ce%x1f%(trailers:key=Co-Authored-By,valueonly,separator=%x1f)%x1e", span)
+    out = git(repo, "log", "--format=%an%x1f%ae%x1f%cn%x1f%ce%x1f%(trailers:key=Co-Authored-By,valueonly,separator=%x1f)%x1e", "--end-of-options", span)  # SPAN is a revision, never an option (`--output=` writes a file)
     found: set[str] = set()
     for field in re.split(r"[\x1e\x1f]", out):
         found |= _forms(field)

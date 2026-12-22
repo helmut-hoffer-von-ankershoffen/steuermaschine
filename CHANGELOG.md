@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm status --releases` says what the work costs in tokens, approximately: per closed issue, pull request, build, release
+  candidate and release, coordination per build, by model and role, per review round, from cache, and the ten most expensive
+  issues. Each version shows what cutting it and what its contents cost. Source are the numbers in Claude Code's local records
+  (setting `asks_transcripts_dir`), weighted by list price; never what was said. Contract: `docs/status-releases.md`.
 - One word per thing in what sm says: a build is every version cut from main, a release candidate is a plain number on its
   way to Stable, a release is a promoted candidate; the channels are Dev, Beta and Stable. `sm release build [COMMIT]` is the
   new name of `sm release rc`; the old name does the same for one version and says the new one on stderr. The alarm texts,

@@ -1168,6 +1168,29 @@ def test_a_tool_stall_after_the_swap_rolls_back_by_symlink(follower):
     assert "was rejected here" in rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 900)
 
 
+@pytest.mark.parametrize("tag", ["../../escaped", "/etc/x", "v1.2.3/../../x", "--help", "", "v1.2", "v1.2.3rc1"])
+def test_only_a_release_tag_can_be_rejected(tmp_path, tag):
+    """TAG becomes a file name and an argument of gh; `../../escaped` was written beside the install."""
+    stable = tmp_path / "install" / "stable"
+    stable.mkdir(parents=True)
+    calls = []
+    with pytest.raises(rc.Refused, match="only a release tag"):
+        rc.reject(stable, tag, "x", T0, lambda *a, **k: calls.append(a) or "")
+    assert calls == [] and [p.name for p in stable.parent.iterdir()] == ["stable"] and list(stable.iterdir()) == []
+    assert "is marked rejected" in rc.reject(stable, "v1.2.3", "x", T0, lambda *a, **k: "") and (stable / "rejected" / "v1.2.3").is_file()
+
+
+@pytest.mark.parametrize("record", [{"tag": "../../escaped", "release": "v0.0.3"}, {"tag": "v0.0.3", "release": "../x"}, {"tag": "v0.0.4", "release": "v0.0.3"}])
+def test_a_swap_record_that_names_no_release_starts_no_rollback(tmp_path, monkeypatch, record):
+    stable = tmp_path / "stable"
+    (stable / "releases" / "v0.0.3").mkdir(parents=True)
+    (stable / "current").symlink_to("releases/v0.0.3")
+    monkeypatch.setattr(rc, "tool_errors", lambda *a: [T0, T0 + 1])
+    monkeypatch.setattr(rc.subprocess, "run", lambda *a, **k: pytest.fail("a rollback started"))
+    (stable / "swapped.json").write_text(json.dumps({**record, "since": T0}))
+    assert rc.watch_swap(stable, tmp_path, tmp_path, fake_run([]), T0 + 5) == ""
+
+
 def test_the_stall_rule_counts_two_tool_errors_within_ten_minutes():
     assert not rc.stalled([]) and not rc.stalled([0.0]) and not rc.stalled([0.0, 601.0])
     assert rc.stalled([0.0, 600.0]) and rc.stalled([0.0, 1000.0, 1300.0])
