@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- Whether a Core version is a build, a candidate or a release is read from GitHub, no longer from its number: where its tag was
+  cut, the pre-release flag, the promotion record. So a candidate with a plain number X.Y.Z counts as a candidate, is stable only
+  from its promotion on, never goes live on the Mini, is made Stable by Core's `promote.yml` only, and stamps no issue as
+  released. `sm status --activity` names the `stage` of each release and, for a promoted one, `promoted_at`.
 - The default of `release_dir` is `release-work/heinzel` in the project's state directory, a folder only this account may open. It
   was a fixed name under `/private/tmp`, which another program could make first. The setting and `HZ_RELEASE_DIR` are unchanged;
   whoever used the default clones Core at the new place. `bin/promote` and `bin/merge-slice` no longer use guessable names either.

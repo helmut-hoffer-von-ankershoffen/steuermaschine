@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import json
 import socket
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -328,14 +329,15 @@ def collect_metrics(w: probes.World) -> metrics.Metrics:
         return ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {})
 
     tags = [(r.tag, r.published_at) for r in releases]
-    candidates = [tag for tag, _ in tags if rc.is_rc(tag)][:metrics.LAST_RELEASES]
+    plain = {r.tag for r in releases if r.candidate}
+    candidates = [tag for tag, _ in tags if rc.is_candidate(tag, plain)][:metrics.LAST_RELEASES]
     requests = rc.request_history(w, runtime().providers.store, candidates, problems)
     samples = Path(w.state_dir) / "status-metrics-samples.json"
     store = goals.load(samples)
-    goals.retain_requests(store["g1"], requests, [(tag, published) for tag, published in tags if tag in candidates])
+    goals.retain_requests(store["g1"], requests, [(tag, published) for tag, published in tags if tag in candidates], plain)
     if history_error:
         problems.append(f"build publication counts: {history_error}")
-    rc_view = collect_rc(w, w.repo, tags, now, testflight, problems, requests, history_error)
+    rc_view = collect_rc(w, w.repo, tags, now, testflight, problems, requests, history_error, plain)
     found_metrics = metrics.build(found, releases, w.repo, now, [u for u in (why_merged, *problems) if u], gate=gate_name,
                                   plugins_repo=hzlib.PLUGINS if hzlib.PLUGINS.lower() in {n.lower() for n in names} else "", runners=runners_data,
                                   cores=int(s.get("status_vm_cores") or 4), store=store, testflight=testflight, rc=rc_view,
@@ -364,14 +366,14 @@ def this_mac() -> list[rc.Mac]:
 
 
 def collect_rc(w: probes.World, repo: str, tags: list[tuple[str, str]], now: float, testflight: Any, problems: list[str],
-               requests: list[dict[str, Any]] | None = None, history_error: str = "") -> rc.RcView | None:
+               requests: list[dict[str, Any]] | None = None, history_error: str = "", plain: Collection[str] = ()) -> rc.RcView | None:
     """The RC view of `sm status --metrics`: the newest published RC, or Core's readiness for the first one."""
     from .release_lib import ios
 
     try:
         return rc.view(w.gh, repo, tags, now, goals.pypi_upload, testflight, requests or [], this_mac(),
                        lambda version: ios.mapping(ios.read_receipt(Path(w.state_dir), version)),
-                       lambda version: ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {}), history_error)
+                       lambda version: ios.accepted_at(ios.read_receipt(Path(w.state_dir), version) or {}), history_error, plain)
     except Exception as error:  # the other figures stand without it
         problems.append(f"builds: {error}")
         return None

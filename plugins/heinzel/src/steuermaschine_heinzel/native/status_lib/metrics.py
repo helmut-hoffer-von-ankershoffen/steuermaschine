@@ -31,7 +31,7 @@ from steuermaschine.models import Model
 
 from ..flakes_lib.first_try import FirstTryDay, headline
 from ..flakes_lib.ledger import FlakyTest
-from ..release_lib import rc as rc_names
+from ..release_lib import stage
 from ..release_lib.rc import RcView
 from . import activity, goals, prstats
 from .goals import Goal, RunnerWait
@@ -287,16 +287,18 @@ def build(nodes: list[dict[str, Any]], releases: list[activity.Release], core_re
         return statistics.fmean(values) if values else None
 
     def released(rows: list[tuple[dict[str, Any], float, float]]) -> list[float]:
-        times = sorted(t for r in mine if (t := prstats.epoch(r.published_at)) is not None)
+        times = sorted(at for _, at in stable)
         return [(next(t for t in times if t >= at) - at) / 60 for n, at, _ in rows if str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == core_repo.lower()
                 and any(t >= at for t in times)]
 
     core = [n for n in nodes if str((n.get("repository") or {}).get("nameWithOwner") or "").lower() == core_repo.lower()]
     published = [(r, at) for r in releases if r.repo.lower() == core_repo.lower()
                  and (at := prstats.epoch(r.published_at)) is not None and at <= now]
-    stable = [(r, at) for r, at in published if rc_names.FINAL.fullmatch(r.tag)]
+    # by the stage, never by the number: a candidate may carry X.Y.Z, and it counts as stable from its promotion on
+    stable = sorted(((r, at) for r, _ in published if r.kind == stage.RELEASE and (at := prstats.epoch(r.released_at)) is not None),
+                    key=lambda found: found[1], reverse=True)
     mine = [r for r, _ in stable]
-    cut = [(r, at) for r, at in published if rc_names.FINAL.fullmatch(r.tag) or rc_names.is_rc(r.tag)]
+    cut = [(r, at) for r, at in published if r.kind in (stage.RELEASE, stage.CANDIDATE)]
     found = leads(core, mine[:LAST_RELEASES], gate)
     totals = [lead.total_minutes for lead in found if lead.total_minutes is not None]
     stable_week = [r for r, at in stable if at >= now - WEEK]

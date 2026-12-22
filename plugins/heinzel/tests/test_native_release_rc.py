@@ -381,7 +381,7 @@ def test_sm_why_and_sm_status_pass_the_receipts_testflight_name_to_the_rc_view(t
         names.append(ios_build(tag.removeprefix("v")))
         return None, "not found"
 
-    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None, upload=None, history_error=""):
+    def view(gh, repo, tags, now, pypi, testflight, requests, macs, ios_build=None, upload=None, history_error="", plain=()):
         names.append(ios_build("0.9.98rc1"))
         return rc.RcView()
     monkeypatch.setattr(rc, "one", one)

@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -72,6 +72,11 @@ def key(version: str) -> tuple[int, int, int, float]:
 
 def is_rc(text: str) -> bool:
     return RC.fullmatch(text) is not None
+
+
+def is_candidate(tag: str, plain: Collection[str]) -> bool:
+    """A candidate by its number, or one of PLAIN: the tags X.Y.Z that were cut as candidates."""
+    return is_rc(tag) or tag in plain
 
 
 def next_rc(tags: list[str]) -> str:
@@ -426,7 +431,7 @@ def _asset(assets: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
 
 def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
            ios_build: Callable[[str], str] | None = None) -> list[Stage]:
-    """The five conditions of PUBLISHED for one RC release (the REST release object). IOS_BUILD: what TestFlight calls
+    """The conditions of PUBLISHED for one candidate's release (the REST release object). IOS_BUILD: what TestFlight calls
     the candidate's build (`0.9.99rc1 = TestFlight 0.9.99 (61)`), shown with the stage."""
     assets = [a for a in release.get("assets") or [] if isinstance(a, dict)]
     public = bool(release.get("published_at")) and not release.get("draft")
@@ -445,8 +450,9 @@ def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Call
     app = _asset(assets, f"{PACKAGE}-desktop-swift-{version}-darwin-arm64.tar.gz")
     out.append(Stage(name="Mac app signed and notarized", done=app is not None, at=str((app or {}).get("updated_at") or ""),
                      detail="Publish uploads only the signed, notarized build" if app else "no desktop app on the release"))
-    at = pypi(PACKAGE, version)
-    out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
+    if is_rc(version):  # a candidate with a plain number reaches PyPI only with its promotion: PyPI would take it for a release
+        at = pypi(PACKAGE, version)
+        out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
     at = testflight(version)
     name = ios_build(version) if ios_build else ""
     out.append(Stage(name="TestFlight build in internal group", done=bool(at), at=at,
@@ -592,18 +598,18 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
               stages=found), ""
 
 
-def publication_counts(tags: list[tuple[str, str]], now: float) -> tuple[int, int]:
-    """Distinct public GitHub RC tags in the trailing hour and week, using publication time."""
-    stamped = [(tag, at) for tag, published in tags if is_rc(tag) and (at := epoch(published)) is not None and at <= now]
+def publication_counts(tags: list[tuple[str, str]], now: float, plain: Collection[str] = ()) -> tuple[int, int]:
+    """Distinct public GitHub candidates in the trailing hour and week, using publication time. PLAIN: see `is_candidate`."""
+    stamped = [(tag, at) for tag, published in tags if is_candidate(tag, plain) and (at := epoch(published)) is not None and at <= now]
     return len({tag for tag, at in stamped if at > now - 3600}), len({tag for tag, at in stamped if at > now - 7 * 86400})
 
 
 def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
          requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None,
-         upload: Callable[[str], str] | None = None, history_error: str = "") -> RcView:
-    """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
-    rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: epoch(tp[1]) or 0.0, reverse=True)
-    hour, week = (None, None) if history_error else publication_counts(rcs, now)
+         upload: Callable[[str], str] | None = None, history_error: str = "", plain: Collection[str] = ()) -> RcView:
+    """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order). PLAIN: see `is_candidate`."""
+    rcs = sorted(((t, p) for t, p in release_tags if is_candidate(t, plain)), key=lambda tp: epoch(tp[1]) or 0.0, reverse=True)
+    hour, week = (None, None) if history_error else publication_counts(rcs, now, plain)
     if not rcs:
         checks, _ = readiness(gh, repo) if not history_error else ([], "")
         return RcView(checks=checks, macs=macs, published_1h=hour, published_7d=week, history_error=history_error)

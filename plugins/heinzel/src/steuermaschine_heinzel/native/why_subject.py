@@ -95,6 +95,18 @@ def checkout_repo() -> str | None:
     return found if found and found.lower() != world().repo.lower() else None
 
 
+def is_plain_candidate(version: str) -> bool:
+    """Whether X.Y.Z is a candidate now. A stage that cannot be read is not guessed: the release view says what it can."""
+    from .release_ci import client
+    from .release_lib import stage
+    from .release_lib.binding import core_repo
+
+    try:
+        return stage.exact(stage.reader(client(), core_repo()), version) == stage.CANDIDATE
+    except (stage.Unclear, RuntimeError):
+        return False
+
+
 def release_candidate(version: str) -> rc.RcView:
     """`sm why X.Y.ZrcN`: that RC's stages and G1 (read only); not published: Core's readiness for it."""
     from . import driver
@@ -120,7 +132,7 @@ def release_candidate(version: str) -> rc.RcView:
     tags = [(row.tag, row.published_at) for row in releases]
     if found.published_at and not any(tag == found.tag and rc.epoch(at) == rc.epoch(found.published_at) for tag, at in tags):
         history_error = history_error or "the release list does not match the requested publication"
-    hour, week = (None, None) if history_error else rc.publication_counts(tags, now)
+    hour, week = (None, None) if history_error else rc.publication_counts(tags, now, {row.tag for row in releases if row.candidate})
     return rc.RcView(newest=found, named=True, macs=macs, published_1h=hour, published_7d=week, history_error=history_error, unknown=unknown)
 
 
@@ -236,7 +248,7 @@ def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | 
     if what == "version":
         found = VERSION.fullmatch(str(subject))
         version = found.group(1) if found else str(subject)
-        if rc.is_rc(version):
+        if rc.is_rc(version) or is_plain_candidate(version):
             return release_candidate(version)
         status = release_read.release_status(line=False)
         if status.version == version and status.phase == release_read.REVIEWED_PHASE:

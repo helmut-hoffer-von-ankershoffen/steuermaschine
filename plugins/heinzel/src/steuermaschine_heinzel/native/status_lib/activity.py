@@ -24,6 +24,7 @@ from typing import Any
 
 from steuermaschine.models import Model
 
+from ..release_lib import stage as stages
 from ..tasks_lib import handoffs
 from . import table
 
@@ -83,6 +84,23 @@ class Release(Model):
     tag: str
     published_at: str  # UTC
     url: str = ""
+    stage: str = ""  # Core's version tags: build | candidate | release, by the release's flag
+    promoted_at: str = ""  # UTC: when a candidate with a plain number became the release
+
+    @property
+    def kind(self) -> str:
+        """The stage; of a row without one (an answer kept by an older sm), by its number alone."""
+        return self.stage or stages.listed(self.tag, None)
+
+    @property
+    def candidate(self) -> bool:
+        """It was cut as a candidate, whatever it is now."""
+        return self.kind == stages.CANDIDATE or bool(self.promoted_at)
+
+    @property
+    def released_at(self) -> str:
+        """When people on Stable got it."""
+        return self.promoted_at or self.published_at
 
 
 class PrActivity(Model):
@@ -320,7 +338,8 @@ def releases(gh: Any, names: list[str], now: float, history: Path | None, keep: 
             return [], why or "no list in the answer"
         if history is None and any(not isinstance(r, dict) or not r.get("tag_name") or (not r.get("draft") and epoch(r.get("published_at")) is None) for r in data):
             return [], "incomplete GitHub release rows"
-        return [{key: r.get(key) for key in ("tag_name", "published_at", "draft", "html_url")} for r in data if isinstance(r, dict)], ""
+        return [{key: r.get(key) for key in ("tag_name", "published_at", "draft", "html_url", "prerelease")} | {"promoted_at": stages.promoted_at(r.get("assets") or [])}
+                for r in data if isinstance(r, dict)], ""
 
     def complete(rows: list[dict[str, Any]]) -> bool:
         """This page is the last one needed: the list ends on it, or it reaches RELEASE_DAYS back."""
@@ -361,7 +380,8 @@ def releases(gh: Any, names: list[str], now: float, history: Path | None, keep: 
             unknown.append(f"releases of {name}: {why}")
         if read_at is not None:
             store[name] = {"at": read_at, "rows": rows, "cut": cut}
-        found += [Release(repo=name, tag=str(r.get("tag_name") or ""), published_at=utc(at), url=str(r.get("html_url") or ""))
+        found += [Release(repo=name, tag=str(r.get("tag_name") or ""), published_at=utc(at), url=str(r.get("html_url") or ""),
+                          stage=stages.listed(str(r.get("tag_name") or ""), r.get("prerelease")), promoted_at=str(r.get("promoted_at") or ""))
                   for r in rows if not r.get("draft") and (at := epoch(r.get("published_at"))) is not None]
     if keep > 0 and history is not None:
         _write(history, store)

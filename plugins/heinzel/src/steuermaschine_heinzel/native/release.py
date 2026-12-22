@@ -27,6 +27,7 @@ from pydantic import Field
 
 from steuermaschine import WAITING
 from steuermaschine.engine import Refuse
+from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
@@ -304,8 +305,9 @@ def release_resume(
     publishing = action in ("resume", "replace-tag", "republish")  # all end in the normal tail of an exact release
     if live and (not publishing or not EXACT.fullmatch(version)):
         raise Refuse("--live goes with resuming an exact X.Y.Z only", "sm release resume 0.9.53 --live", code=2)
-    if live and not mini.follows(version):  # before anything runs: an rc is never handed to the live Mini
-        raise Refuse(mini.rc_reason(version), f"sm release resume {version}", code=2)
+    commands: Any = world().commands if live else None
+    if live and (why := mini.held_back(Gh(commands, timeout=20.0), version)):  # before anything runs: a candidate is never handed to the live Mini
+        raise Refuse(why, f"sm release resume {version}", code=2)
     module = runner()
     if publishing:  # its candidate gate reads the known failures and beads of the records checkout
         wire.require_records()

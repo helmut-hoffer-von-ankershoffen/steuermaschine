@@ -16,7 +16,7 @@ import json
 import re
 import statistics
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -161,11 +161,11 @@ def _verified_start(row: dict[str, Any]) -> str:
     return start if minutes_between(start, published) is not None else ""
 
 
-def retain_requests(store: dict[str, dict[str, Any]], requests: list[dict[str, Any]], tags: list[tuple[str, str]]) -> None:
+def retain_requests(store: dict[str, dict[str, Any]], requests: list[dict[str, Any]], tags: list[tuple[str, str]], plain: Collection[str] = ()) -> None:
     """Keep the request window for each tag even if the driver journal is unavailable or the invocation log rotated."""
     current = []
     for tag, published in tags:
-        if not rc.is_rc(tag):
+        if not rc.is_candidate(tag, plain):
             continue
         entry = store.setdefault(tag, {})
         rows, after = rc.publication_requests(requests, tag, published, entry)
@@ -190,11 +190,14 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
     the version-specific start of a release candidate. The newest RC must pass the same five stages as the RC detail view."""
     for rel in releases[:limit]:
         entry = store.setdefault(rel.tag, {})
+        if rel.candidate and not rc.is_rc(rel.tag):
+            entry["candidate"] = True  # a plain number: kept, for the list may no longer reach it
+        candidate = rc.is_rc(rel.tag) or bool(entry.get("candidate"))
         # A newly read publication cannot validate an orphaned request in the old cache.
         if entry.get("published") != rel.published_at:
             entry.pop("request_start", None)
         entry.update(published=rel.published_at, order=rel.published_at)
-        if rc.is_rc(rel.tag):
+        if candidate:
             observed = started(rel.tag, rel.published_at) if started else ""
             entry["start"] = observed or _verified_start(entry)
         elif (node := find(core, rel.tag)) is not None and not entry.get("start"):
@@ -202,20 +205,21 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
         version = rel.tag.removeprefix("v")
         if accepted is not None and not entry.get("accepted"):
             entry["accepted"] = accepted(version)
-        if not entry.get("pypi"):
+        if not entry.get("pypi") and not entry.get("candidate"):  # a plain number reaches PyPI only with its promotion
             entry["pypi"] = pypi(CORE_PACKAGE, version)
         if not entry.get("testflight"):
             entry["testflight"] = testflight(version)
     samples = []
     for tag, e in sorted(store.items(), key=lambda kv: str(kv[1].get("order") or ""), reverse=True):
-        ends = [t for t in (e.get("published"), e.get("pypi"), e.get("testflight")) if t]
+        wanted = [("TestFlight", "testflight")] if e.get("candidate") else [("PyPI", "pypi"), ("TestFlight", "testflight")]
+        ends = [t for t in (e.get("published"), *(e.get(k) for _, k in wanted)) if t]
         end = max(ends, key=lambda t: parse(t) or 0) if ends else ""
-        done = bool(e.get("published") and e.get("pypi") and e.get("testflight"))
-        missing = [n for n, k in (("PyPI", "pypi"), ("TestFlight", "testflight")) if not e.get(k)]
+        missing = [n for n, k in wanted if not e.get(k)]
+        done = bool(e.get("published")) and not missing
         start = str(e.get("start") or "")
         elapsed = minutes_between(start, end)
         note = "waiting for " + " and ".join(missing) if missing else ""
-        if rc.is_rc(tag):
+        if rc.is_rc(tag) or e.get("candidate"):
             if view and view.tried == tag and not view.newest:
                 done, elapsed, note = False, None, "build stages unread"
             elif view and view.newest and tag == view.newest.tag:
@@ -233,7 +237,7 @@ def g1(core: list[dict[str, Any]], releases: list[activity.Release], store: dict
     goal = summarize("g1", "G1", "request to published build (build in the TestFlight internal group)", G1_TARGET, G1_STRETCH, samples,
                      ["clock: release driver request (old runs: first driver receipt if the invocation expired), release PR opening for finals; "
                       "second line: upload accepted by TestFlight"], now)
-    if samples and rc.is_rc(samples[0].id):
+    if samples and (rc.is_rc(samples[0].id) or store[samples[0].id].get("candidate")):
         # The headline judges the same candidate as the RC row, never an older median or an unfinished tail.
         goal.latest = samples[0].minutes if samples[0].complete else None
         goal.met = None if goal.latest is None else goal.latest <= G1_TARGET
