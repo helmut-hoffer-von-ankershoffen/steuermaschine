@@ -272,13 +272,17 @@ def _bumped(pr: str, head: str, main: str, compare: dict[str, Any]) -> tuple[str
     return evidence, bases
 
 
-def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs: dict[str, str] | None = None) -> str:
+def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs: dict[str, str] | None = None,
+        bumps: bool = True) -> str:
     """'' when the merge rule holds for the pinned head of PR, else the refusal reason (always starting with PREFIX).
     Protected changes need a verdict or a revalidated operator authorization for this head and base; a batch PR's need
     AUTHORIZED_BLOBS: its members' authorized protected files, matched path and blob (`batch_queue.covered_blobs`).
     A PR that edits the workflows can add a job with a required check's name, so green checks alone are insufficient.
-    A pass remembers the main tip it compared; `moved` reads main again before the merge. A head with an operator
-    authorization (AUTHORIZED_BASE) is bound to its base: main's bumps keep it diverged, and the update carries it."""
+    A pass remembers the main tip it compared; `moved` reads main again before the merge.
+    A review or authorization is given for the exact head, which a bump of main leaves alone: an authorization whose base
+    (AUTHORIZED_BASE) is the PR's merge base or one of the bumps still holds. Only a head whose full PR proof is bound to
+    main's tip stays diverged over a bump (`_bumped`). BUMPS False: the authorization itself could not be confirmed, so a
+    diverged head is updated and its own diff read again (`sm pr update`)."""
     forget(pr)
     BUMPED.pop(str(pr), None)
     bases: tuple[str, ...] = ()
@@ -301,11 +305,12 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs:
         compare = hzlib.ghj("api", f"repos/{hzlib.CORE}/compare/{main}...{head}", default={}) or {}
         if compare.get("status") not in ("ahead", "identical"):
             why = ""
-            if compare.get("status") == "diverged" and not authorized_base:
-                try:
-                    BUMPED[str(pr)], bases = _bumped(pr, head, main, compare)
-                except Exception as error:  # noqa: BLE001 - fail closed: not proven to be bumps alone, so it stays diverged
-                    why = f" ({error})"
+            try:
+                if not bumps:
+                    raise ValueError("its operator authorization changed or is unreadable")
+                BUMPED[str(pr)], bases = _bumped(pr, head, main, compare)
+            except Exception as error:  # noqa: BLE001 - fail closed: not proven to be bumps alone, so it stays diverged
+                why = f"; its checks do not carry over: {error}"
             if not bases:
                 return (f"{PREFIX}: #{pr} ({head[:8]}) is {compare.get('status') or 'unreadable'} against main {main[:8]}: "
                         f"update the branch and let CI test it again{why}")
@@ -314,7 +319,7 @@ def gap(pr: str, head: str = "", *, authorized_base: str = "", authorized_blobs:
             return f"{PREFIX}: {unprovable_text(pr, head, paths)}"
     except Exception as error:  # noqa: BLE001 - fail closed: every error is a named refusal
         return f"{PREFIX}: cannot check #{pr}: {error}"
-    authorized = (authorized_base == main or covered(blobs, authorized_blobs)) and not hzlib.requires_independent_review(hzlib.CORE)
+    authorized = (authorized_base in (main, *bases) or covered(blobs, authorized_blobs)) and not hzlib.requires_independent_review(hzlib.CORE)
     if blobs and not authorized and (reason := _verdict(head, blobs, release_scope(pr, main), str(pr))):
         way = "" if hzlib.requires_independent_review(hzlib.CORE) else "; a batch PR is never authorized itself: its members go alone" if authorized_blobs else (
             f"; no review is required here: sm queue add {pr} --expected-head {head} --authorize-guard REASON "

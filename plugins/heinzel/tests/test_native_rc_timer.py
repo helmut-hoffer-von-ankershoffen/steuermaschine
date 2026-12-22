@@ -3,6 +3,7 @@ GitHub is `FakeGh`; the drive's process is a fake `spawn`, nothing real is ever 
 
 import json
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,7 @@ from steuermaschine_heinzel.native import rc_timer as t
 
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
 A, B, C = "a" * 40, "b" * 40, "c" * 40
+REAL_LOCAL_STATE = t.local_state
 def at(hour, minute=0, second=0):
     return datetime(2026, 12, 20, hour, minute, second, tzinfo=t.TZ).timestamp()
 
@@ -681,3 +683,55 @@ def test_the_queue_tick_checks_the_mode_after_the_slot(monkeypatch):
     monkeypatch.setattr(t, "check_mode", lambda rt: (_ for _ in ()).throw(RuntimeError("x")))
     q.record_rc_timer(NOW)
     assert lines == ["rc timer mode check failed: RuntimeError('x')"]
+
+
+# -- a drive stopped by hand while GitHub finished the release (rc20, 22 Dec 2026) -------------------------------------
+RC20 = Path(__file__).parent / "fixtures" / "release" / "receipt-0.9.99rc20-stopped.json"
+RC20_TAIL = {"databaseId": 50945857782, "status": "completed", "conclusion": "success", "displayTitle": "Release tail v0.9.99rc20",
+             "createdAt": "2026-12-22T01:34:22Z"}
+RC20_RELEASE = {"tag_name": "v0.9.99rc20", "draft": False, "prerelease": True, "published_at": "2026-12-22T01:34:06Z",
+                "assets": [{"name": n} for n in ("acceptance.json", "artifact-manifest.json", "release-record.json")]}
+
+
+@pytest.fixture
+def stopped(tmp_path, monkeypatch, gh):
+    """rc20's real receipt (no `finished`), its published release and its hosted tail; GATHER decides from them."""
+    from steuermaschine_heinzel.native.queue_lib import hzlib
+
+    (tmp_path / "release").mkdir(exist_ok=True)
+    (tmp_path / "release" / "v0.9.99rc20.json").write_text(RC20.read_text())
+    monkeypatch.setattr(t.statedir, "path", lambda name: tmp_path / name)
+    monkeypatch.setattr(hzlib, "merge_frozen", lambda: False)
+    monkeypatch.setattr(t, "local_state", REAL_LOCAL_STATE)
+    world = SimpleNamespace(release=RC20_RELEASE, tail=[RC20_TAIL], marker={"version": "0.9.99rc20", "accepted": True})
+    monkeypatch.setattr(hzlib, "ghj", lambda *args, default=None: world.tail if args[:2] == ("run", "list") else world.release or default)
+    monkeypatch.setattr(hzlib, "gh", lambda *args: (0, json.dumps(world.marker)))
+    world.gather = lambda: facts_for(gh, [run(3, A), lane(4, A)], tags=("v0.9.98", "v0.9.99rc20"))
+    return world
+
+
+def test_the_night_a_stopped_drive_of_a_published_rc_does_not_hold_the_next_cut(stopped):
+    assert t.local_state(None)[2] == "the previous RC 0.9.99rc20 stopped unfinished"  # the receipt alone, as that night
+    facts = stopped.gather()
+    assert facts.previous == "" and t.decide("live", facts)[:3:2] == ("would-cut", "0.9.99rc21")
+    stopped.tail = [RC20_TAIL | {"status": "in_progress", "conclusion": None}]  # 01:47 UTC: the tail may still run
+    stopped.release = RC20_RELEASE | {"assets": RC20_RELEASE["assets"][1:]}
+    assert stopped.gather().previous == ""
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    ({"release": None}, "it is not published"),
+    ({"release": RC20_RELEASE | {"draft": True}}, "it is not published"),
+    ({"tail": None}, "unreadable"),
+    ({"tail": [RC20_TAIL | {"conclusion": "failure"}]}, "ended failure"),
+    ({"marker": {"version": "0.9.99rc20", "accepted": False}}, "no ACCEPTED verdict"),
+])
+def test_a_stopped_drive_of_an_rc_that_is_not_out_or_red_still_holds_and_says_why(stopped, change, why):
+    vars(stopped).update(change)
+    action, reason, version, _sha = t.decide("live", stopped.gather())
+    assert (action, version) == ("skipped", "") and reason.startswith("the previous RC 0.9.99rc20 stopped unfinished: ") and why in reason
+
+
+def test_an_unreadable_receipt_still_holds(stopped, tmp_path, monkeypatch):
+    monkeypatch.setattr(t, "local_state", lambda store: ("", "", "the previous RC 0.9.99rc21 stopped unfinished"))
+    assert "is unreadable" in stopped.gather().previous

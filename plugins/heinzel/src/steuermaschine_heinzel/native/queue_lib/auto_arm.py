@@ -372,7 +372,7 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
         # main moved under an authorization bound to the PR's own change (bead u4fit): when the head is the authorized
         # one and only behind main, the queue updates it (`sm pr update` re-checks the own diff)
         if (not refusal and branch_update.carried(item) and q.pr_head(item["repo"], item["pr"]) == auth.get("head") == pinned
-                and branch_update.diverged(gap := main_plan.gap(item["pr"], pinned, authorized_base=auth.get("base") or "unknown"))):
+                and branch_update.diverged(gap := main_plan.gap(item["pr"], pinned, bumps=False))):
             reason = gap
     else:  # a batch with guard-authorized members: its protected files must be theirs, byte for byte (batch_queue)
         covered = item.get("batch_authorized")
@@ -587,6 +587,8 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                                                              expected_head=pinned, pre_merge_guard=guard,
                                                              immediate_merge=operator_authorized)
             q.update(item["key"], detail=f"{'merged' if done else 'not merged'}: {detail}")
+            if done and (bumped := main_plan.BUMPED.get(str(item["pr"]))):
+                q.log(f"{item['key']}: merged at {pinned[:8]} ({bumped})")
             return
     if candidate:
         merge_release(q, item, candidate)

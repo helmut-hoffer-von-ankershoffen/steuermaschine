@@ -76,7 +76,7 @@ def gained(get: Callable[[str], Any], compare: dict[str, Any], main: str, policy
     Raises:
         CandidateError: Main gained anything else, or it cannot be read.
     """
-    require(compare.get("status") == "diverged", "the head has no comparable history")
+    require(compare.get("status") == "diverged", f"GitHub calls the head {compare.get('status') or 'unreadable'}, not diverged")
     base = (compare.get("merge_base_commit") or {}).get("sha")
     require(rc.valid_sha(base) and rc.valid_sha(main), "the merge base is unreadable")
     require(policy is not None, "Core's release policy at main is unreadable")
