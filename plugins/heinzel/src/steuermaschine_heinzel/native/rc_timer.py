@@ -25,7 +25,12 @@ Setting `rc_path`: "main" (default; the drive above) or "branch": the timer star
 candidate on its own release branch (Core ADR 0114). Main is not frozen and gets no commit, so the rules are fewer: the
 commit is main's tip (Core's cut takes the newest tested base), a red main still holds the cut, main's running lanes and
 an RC still being published do not. A cut without a tag yet holds the next one, and so does a failed one until
-`sm alarm ack rc-branch-failed`. Every tick starts a stopped follower of an open request again (`rc_follow.resume`).
+`sm alarm ack rc-branch-failed`. No load holds this cut: what it runs here is GitHub calls, git and short scripts, and the
+iOS archive some minutes later, which the load at the slot says nothing about. Every tick starts a stopped follower of an open request again (`rc_follow.resume`).
+
+Load: the drive of the path "main" runs full local gates here, so it starts below the run lock's own start bar only (setting
+`lock_start_load`, measured by `startload.start_load`, as a cut by hand). A slot skipped for the load alone is decided again
+every LOAD_RETRY_SECONDS until it closes; every other skip stands until the next slot.
 
 Start and end go to the queue log, the state row, the day's log and the audit log auto-actions.jsonl. Finals are never
 cut here and `release_train_auto_cut` is never read.
@@ -55,13 +60,14 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
 from .. import state as statedir
-from . import rc_follow
+from . import lock, rc_follow
 from .release_lib import rc
+from .startload import start_load
 
 TZ = ZoneInfo("Europe/Berlin")
 SLOT_SECONDS = 15 * 60
 HOURS = "0-24"  # the default of rc_timer_hours: round the clock
-MAX_LOAD = 25.0
+LOAD_RETRY_SECONDS = 180  # a slot skipped for the load alone is decided again this often
 RUNS = 40  # main's newest CI runs read for the green commit
 USER_FACING = re.compile(r"^(feat|fix|perf)(\([^)]*\))?!?:")
 STATE_FILE = "rc-timer.json"
@@ -104,6 +110,7 @@ class Facts(Model):
     """Everything one decision reads; gathered once, so the decision itself is a pure function."""
 
     load: float = 0.0
+    bar: float = 0.0  # no cut at or above this load; 0: the load holds nothing
     frozen: str = ""  # who holds a merge freeze or a release in flight; "" when none
     drive: str = ""  # a release command or tail is running now, or an RC dispatch is unconfirmed
     previous: str = ""  # the previous RC failed or stopped and nothing resolved it
@@ -115,6 +122,10 @@ class Facts(Model):
     since: str = ""  # the last tag
     unreadable: str = ""  # the first thing that could not be read
     cutoff: bool = False  # the compare listed fewer commits than it counts: no basis for an intro
+
+    def busy(self) -> str:
+        """Why the load holds the cut ('' when it does not)."""
+        return f"load {self.load:.1f} is at or above {self.bar:.0f} (lock_start_load)" if self.bar and self.load >= self.bar else ""
 
 
 Action = Literal["would-cut", "cut", "cut-failed", "skipped", "off"]
@@ -132,6 +143,7 @@ class Decision(Model):
     intro: str = ""  # live only: the --intro of the drive
     pid: int = 0  # live only: the started drive
     path: str = "main"  # the setting rc_path
+    busy: bool = False  # skipped for the load alone: decided again within the slot
     due: bool = False  # the rules would cut (in live mode also when the cut could not start): the stall rc-due reads it
 
     def line(self) -> str:
@@ -166,8 +178,8 @@ def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     """(action, reason, version, sha) for the facts, in the order of the owner's rules; the first rule that holds wins."""
     if mode == "off":
         return "off", "rc_timer is off", "", ""
-    if f.load > MAX_LOAD:
-        return "skipped", f"load {f.load:.1f} is above {MAX_LOAD:.0f}", "", ""
+    if f.busy():
+        return "skipped", f.busy(), "", ""
     if f.frozen:
         return "skipped", f"merge freeze or a cut between freeze and tag: {f.frozen}", "", ""
     if f.drive:
@@ -325,14 +337,14 @@ def main_tip(gh: Any, repo: str) -> str:
     return str(data.get("sha") or "") if isinstance(data, dict) else ""
 
 
-def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: float, path: str = "main") -> Facts:
-    f = Facts(load=load)
+def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: float, path: str = "main", bar: float = 0.0) -> Facts:
+    f = Facts(load=load, bar=bar)
     f.frozen, f.drive, f.previous = local_state(store)
     if path == "branch":  # an RC of the old path that stopped or failed holds nothing: this cut has a branch of its own
         f.drive, f.previous = f.drive or cutting(store), branch_failed(store)
-    elif f.previous and load <= MAX_LOAD and not f.frozen and not f.drive:
+    elif f.previous and not f.busy() and not f.frozen and not f.drive:
         f.previous = previous_open(f.previous)
-    if load > MAX_LOAD or f.frozen or f.drive or f.previous:
+    if f.busy() or f.frozen or f.drive or f.previous:
         return f  # a rule that needs no GitHub already decides
     f.red, f.sha, f.no_green = read_main(gh, repo, workflow, pinned)
     if path == "branch" and not f.red and not f.no_green.startswith("main's runs ("):
@@ -368,6 +380,17 @@ def path_of(rt: Any) -> str:
     return str(rt.settings.get("rc_path") or "main")
 
 
+def load_bar(rt: Any) -> float:
+    """The load at or above which the timer starts no cut (0: none): the run lock's start bar for the drive, whose full
+    gates run here; nothing for a cut on a release branch, which GitHub's runners do."""
+    return 0.0 if path_of(rt) == "branch" else lock.start_bar(rt.settings)
+
+
+def load_now(rt: Any) -> float:
+    """The load a cut by hand is measured by. Tests replace this."""
+    return start_load(rt.settings, rt.providers.commands)
+
+
 def slot_of(now: float, hours: str = HOURS) -> str | None:
     """The 15-minute slot of NOW in Berlin as 'YYYY-MM-DD HH:MM', or None outside HOURS. The hour that the end of summer
     time repeats is marked ' CET' the second time, so each of its slots has its own name."""
@@ -396,13 +419,13 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
     facts = Facts()
     if mode != "off":
-        current = os.getloadavg()[0] if load is None else load
+        current, bar = load_now(rt) if load is None else load, load_bar(rt)
         holder = drive_running(now)
         if holder:
-            facts = Facts(load=current, drive=holder)
+            facts = Facts(load=current, bar=bar, drive=holder)
         else:
             gh = Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock)
-            facts = gather(gh, rt.providers.store, core_repo(), workflow, pinned, current, path_of(rt))
+            facts = gather(gh, rt.providers.store, core_repo(), workflow, pinned, current, path_of(rt), bar)
     action, reason, version, sha = decide(mode, facts)
     due = action == "would-cut"
     text = ""
@@ -413,7 +436,7 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
         else:
             text = "" if facts.cutoff else safe_intro(intro(facts.subjects))
     return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now, hours_of(rt)) or "",
-                    hours=hours_of(rt), intro=text, due=due, path=path_of(rt))
+                    hours=hours_of(rt), intro=text, due=due, path=path_of(rt), busy=bool(facts.busy()))
 
 
 # ----------------------------------------------------------------------------- the live drive (lock, start, settle)
@@ -707,23 +730,22 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
     decision = Decision(mode="live", action="skipped", reason="", version=version, sha=str(retry.get("sha") or ""), at=stamp,
                         slot=slot_of(now, hours_of(rt)) or "", hours=hours_of(rt), intro=str(retry.get("intro") or ""), due=True)
     decision.path = path_of(rt)
-    current = os.getloadavg()[0] if load is None else load
+    busy = Facts(load=load_now(rt) if load is None else load, bar=load_bar(rt)).busy()
     frozen, drive, previous = local_state(rt.providers.store)
     if decision.path == "branch":
         drive, previous = drive or cutting(rt.providers.store), branch_failed(rt.providers.store)
-    held = f"load {current:.1f} is above {MAX_LOAD:.0f}" if current > MAX_LOAD else ""
-    held = held or (frozen and f"merge freeze or a cut between freeze and tag: {frozen}") or drive or drive_running(now)
+    held = busy or (frozen and f"merge freeze or a cut between freeze and tag: {frozen}") or drive or drive_running(now)
     if not held and previous and not (version in previous and "unfinished" in previous):
         held = previous_open(previous)
     if held:
-        return Decision(**{**decision.model_dump(), "reason": f"the re-run of {version} after exit 75 waits: {held}"})
+        return Decision(**{**decision.model_dump(), "reason": f"the re-run of {version} after exit 75 waits: {held}", "busy": bool(busy)})
     decision = Decision(**{**decision.model_dump(), "reason": f"re-run after exit 75 ({count}/{RETRIES})"})
     return cut(rt.providers.store, decision, now, retries=count)
 
 
 def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -> Decision | None:
     """The tick's call: every tick it settles a drive the timer started (live); at most once per slot inside
-    rc_timer_hours it decides, starts the drive (or its re-run after exit 75) in live mode, logs, writes the state row
+    rc_timer_hours (again every LOAD_RETRY_SECONDS while only the load holds it) it decides, starts the drive (or its re-run after exit 75) in live mode, logs, writes the state row
     and notes a change."""
     store = rt.providers.store
     settle(store, now, log, note)
@@ -741,7 +763,8 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     mark = slot_of(now, hours_of(rt))
     path = statedir.path(STATE_FILE)
     row = read_json(path)
-    if mark is None or (isinstance(row, dict) and row.get("slot") == mark):
+    seen = isinstance(row, dict) and row.get("slot") == mark
+    if mark is None or (seen and not (row.get("busy") and now - float(row.get("written") or 0) >= LOAD_RETRY_SECONDS)):
         return None
     mode = str(rt.settings.get("rc_timer") or "shadow")
     retry = (read_json(statedir.path(DRIVE_STATE)) or {}).get("retry") if mode == "live" else None
@@ -751,8 +774,10 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
         decision = evaluate(rt, now, pinned, workflow)
         if decision.mode == "live" and decision.action == "would-cut":
             decision = cut(store, decision, now)
-    log(f"rc timer ({decision.mode}): {decision.line()}")
-    changed = (row or {}).get("line") != decision.line()
+    quiet = decision.busy and bool((row or {}).get("busy"))  # still the load: one line per slot, no new note
+    if not (quiet and seen):
+        log(f"rc timer ({decision.mode}): {decision.line()}")
+    changed = not quiet and (row or {}).get("line") != decision.line()
     if decision.action in ("cut", "cut-failed") or (changed and decision.action in ("would-cut", "skipped")):
         note(f"rc timer ({decision.mode}): {decision.line()}")
     # since when it would cut this very commit: the stall predicate rc-due (queue_lib/stall_wake.py) reads it
@@ -821,7 +846,8 @@ def check_mode(rt: Any, configured: str | None = None) -> str:
     "under the lock rc-timer-drive.lock when it would cut; exit 75 re-runs it (at most 4 times); a failed drive raises the ALERT\n"
     "rc-timer-drive-failed and no new drive of that version starts until it is acknowledged; a stuck one rc-timer-drive-stuck.\n"
     "Setting rc_path: main (default; that drive) or branch: the tick starts `sm release build`, Core cuts on release/vX.Y.ZrcN, main stays open.\n"
-    "Skips: load above 25, a merge freeze or a cut between freeze and tag, a release drive running, an unresolved failed build, red main,\n"
+    "Skips: a load at or above lock_start_load (at most 40; rc_path main only, decided again every 3 minutes),\n"
+    "a merge freeze or a cut between freeze and tag, a release drive running, an unresolved failed build, red main,\n"
     "no commit green including the macOS lane, nothing user-facing (feat, fix, perf) since the last tag, or the timer's own\n"
     "drive still running. Never finals."))
 def rc_timer_cmd() -> Decision:

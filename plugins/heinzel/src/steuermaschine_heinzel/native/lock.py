@@ -66,6 +66,12 @@ def setting(settings: Mapping, name: str):
     return LockSettings.model_fields[name].default if value is None else value
 
 
+def start_bar(settings: Mapping) -> float:
+    """The load at or above which no heavy local run starts: `lock_start_load`, never above MAX_LOAD; 0: off. The build
+    timer's drive goes by the same bar (`rc_timer.load_bar`)."""
+    return min(MAX_LOAD, max(0.0, float(setting(settings, "lock_start_load"))))
+
+
 def docs_only_push(commands, command: Sequence[str]) -> bool:
     """Whether the command pushes a branch that, against origin/main, changes only documentation."""
     command = list(command)
@@ -115,7 +121,7 @@ def policy(settings: Mapping, commands, clock, allow_full: bool = False, cwd: st
                   max_load=min(MAX_LOAD, float(setting(settings, "lock_max_load"))), heavy_slots=max(1, min(HEAVY_SLOTS, int(setting(settings, "lock_heavy_slots")))),
                   heavy_slot_limit=HEAVY_SLOTS, extra_slot_load=float(setting(settings, "lock_extra_slot_load")),
                   cpu_budget=int(setting(settings, "lock_cpu_budget")), worker_caps=WORKER_CAPS, light_slots=int(setting(settings, "lock_light_slots")),
-                  start_load=min(MAX_LOAD, max(0.0, float(setting(settings, "lock_start_load")))), reserved_slots=max(0, int(setting(settings, "lock_reserved_slots"))),
+                  start_load=start_bar(settings), reserved_slots=max(0, int(setting(settings, "lock_reserved_slots"))),
                   fast_slots=fast_slots(settings),
                   exclusive_commands=PUSH_COMMANDS if setting(settings, "lock_push_lane") else (),
                   # Core verifies the prepared branch and renders its release notes between two exclusive gate runs.
