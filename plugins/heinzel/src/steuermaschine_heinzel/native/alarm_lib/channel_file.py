@@ -15,6 +15,8 @@ from . import rules
 
 KEY = "channel-file"
 STALE_HOURS = 48
+AHEAD_MINUTES = 10
+"""hz refuses a file dated further ahead than this."""
 FIX = "gh workflow run channel-file.yml --ref main, then read that run"
 
 
@@ -38,6 +40,8 @@ def age_alarm(document: str | None, now: float) -> dict[str, str] | None:
         issued, expires = dates(document)
     except ValueError:
         return rules.alarm("ALERT", KEY, f"CHANNEL FILE online is unreadable: Beta and Dev Macs find no update; {FIX}")
+    if issued > now + AHEAD_MINUTES * 60:
+        return rules.alarm("ALERT", KEY, "CHANNEL FILE online is dated in the future: hz refuses it, so Beta and Dev Macs find no update; find out who signed it")
     if now - issued <= STALE_HOURS * 3600:
         return None
     left = (expires - now) / 3600

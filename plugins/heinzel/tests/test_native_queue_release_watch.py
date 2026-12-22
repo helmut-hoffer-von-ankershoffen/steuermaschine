@@ -303,3 +303,46 @@ def test_the_queue_tick_runs_the_sm_watch_and_survives_its_failure(monkeypatch):
     monkeypatch.setattr(rw, "sm_tick", lambda log: 1 / 0)
     queue_daemon.record_sm_main()
     assert lines[0] == "watched" and "main failed: ZeroDivisionError" in lines[1]
+
+
+# ------------------------------------------------------------------ promote.yml: refusing a candidate is its normal answer
+JUDGE, MAKE, FINISH = "Judge the proofs of v0.9.101", "Make v0.9.101 Stable", "Bring v0.9.101 to PyPI and its standard app to Latest"
+PROMOTION = "release-workflow:promote.yml"
+
+
+def promotion(rid, title="Promote v0.9.101", conclusion="failure"):
+    return run(rid, "promote.yml", conclusion, event="workflow_dispatch") | {"display_title": title}
+
+
+def failed(*names):
+    return 0, json.dumps({"jobs": [{"name": name, "conclusion": "failure"} for name in names]})
+
+
+def test_a_refused_promotion_and_a_dry_run_are_no_alarm_and_are_read_once(world):
+    rows = [promotion(9, "Promote v0.9.101 (dry run)"), promotion(8)]
+    world.answers += [(0, answer(rows)), failed(JUDGE), (0, answer([], status=304))]
+    assert world.tick() == {} and world.raised == {}
+    assert world.tick() == {}
+    assert len([call for call in world.calls if "/jobs?" in call[1]]) == 1  # the dry run by its title, the refusal once
+
+
+@pytest.mark.parametrize("job", [MAKE, FINISH])
+def test_a_promotion_that_failed_after_its_proofs_alerts_and_no_later_refusal_hides_it(world, job):
+    world.answers += [(0, answer([promotion(8)])), failed(job)]
+    assert list(world.tick()) == [PROMOTION]
+    world.answers += [(0, answer([promotion(9), promotion(8)])), failed(JUDGE)]
+    assert list(world.tick()) == [PROMOTION] and "runs/8" in world.raised[PROMOTION]
+    world.answers.append((0, answer([promotion(10, conclusion="success"), promotion(9), promotion(8)])))
+    assert world.tick() == {} and world.cleared == [PROMOTION]
+
+
+def test_a_promotion_that_never_started_alerts(world):
+    world.answers += [(0, answer([promotion(8, conclusion="startup_failure")])), failed()]
+    assert list(world.tick()) == [PROMOTION]
+
+
+def test_unreadable_jobs_are_no_verdict_and_are_asked_again(world):
+    world.answers += [(0, answer([promotion(8)])), (1, "")]
+    assert world.tick() == {} and any("are unreadable; asked again" in line for line in world.logs)
+    world.answers += [(0, answer([promotion(8)])), failed(MAKE)]
+    assert list(world.tick()) == [PROMOTION]

@@ -14,6 +14,9 @@ limit, and the kept rows are used). For every release workflow (setting release_
   holds (an older `failure` does: a skipped push run after a failed tag says nothing about that tag).
 Runs whose head branch is an RC tag (`v*rc*`, release-branch RCs publish this way) count like runs on main: they are
 read in a second conditional list read (`event=push`, kept as tag_etag/tag_runs), and an unreadable one changes nothing.
+promote.yml also ends as failed when it refuses a candidate and names the missing proof, its normal answer, always in its
+first job and also in a dry run. Such a run is no verdict and is passed over (`refusals`): only a promotion that failed
+after its proofs were judged is an ALERT.
 A workflow without a run in the listed window keeps its last verdict. A failing run newer than the one an ALERT was
 acknowledged for raises it again. An unreadable list changes nothing (it is logged): no verdict from a missing answer.
 
@@ -51,7 +54,10 @@ PREFIX = "release-workflow:"
 SM_STATE = "sm-main-watch.json"
 SM_PREFIX = "sm-main-red:"
 JOBS_SHOWN = 6
-FIELDS = ("id", "name", "path", "event", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url", "run_attempt")
+PROMOTE = "promote.yml"
+DRY_RUN, JUDGING = "(dry run)", "Judge the proofs of "
+"""How Core's promote.yml marks a run that writes nothing in its title, and what its judging job's name starts with."""
+FIELDS = ("id", "name", "path", "event", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url", "run_attempt", "display_title")
 GREEN = ("success", "neutral")
 
 
@@ -201,6 +207,30 @@ def judge(rows: list[dict[str, Any]], alarmed: dict[str, int], watched: tuple[st
     return raise_, clear, after
 
 
+def attempt(run: dict[str, Any]) -> str:
+    return f"{run.get('id')}/{run.get('run_attempt') or 1}"
+
+
+def refusals(rows: list[dict[str, Any]], kept: dict[str, Any], log: Callable[[str], None]) -> dict[str, bool | None]:
+    """Per failed run of promote.yml (`ID/ATTEMPT`): True, it refused a candidate or was a dry run; False, it failed as a
+    promotion; None, its jobs cannot be read, so it is no verdict now and is asked again. KEPT is what was read before."""
+    found: dict[str, bool | None] = {}
+    for run in rows:
+        if workflow_of(run) != PROMOTE or run.get("conclusion") not in BAD:
+            continue
+        name = attempt(run)
+        if isinstance(kept.get(name), bool):
+            found[name] = kept[name]
+        elif str(run.get("display_title") or "").endswith(DRY_RUN):
+            found[name] = True
+        else:
+            jobs = failed_jobs(run, hzlib.CORE)
+            found[name] = None if jobs is None else bool(jobs) and all(job.startswith(JUDGING) for job in jobs)
+            if jobs is None:
+                log(f"release workflows: the jobs of promotion run {run.get('id')} are unreadable; asked again")
+    return found
+
+
 def tick(log: Callable[[str], None]) -> dict[str, str]:
     """One tick (module doc): the ALERTs raised now, by key."""
     path = statedir.path(STATE)
@@ -218,7 +248,8 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
         tag_rows, tag_etag = [r for r in known.get("tag_runs") or [] if isinstance(r, dict)], str(known.get("tag_etag") or "")
     rows = [*rows, *(r for r in tag_rows if r.get("id") not in {m.get("id") for m in rows})]
     alarmed = {str(k): int(v) for k, v in (known.get("alarmed") or {}).items() if isinstance(v, int)}
-    raise_, clear, after = judge(rows, alarmed, watched)
+    refused = refusals(rows, known.get("refused") or {}, log) if PROMOTE in watched else {}
+    raise_, clear, after = judge([r for r in rows if refused.get(attempt(r), False) is False], alarmed, watched)
     for name in clear:
         edge.clear_alarm(name)
         log(f"release workflows: {name} cleared")
@@ -230,14 +261,15 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
             log(f"release workflows: ALERT {message}")
         edge.raise_alarm(name, "ALERT", message)
     write_state(path, {"etag": etag, "runs": [r for r in rows if r.get("head_branch") == "main"], "tag_etag": tag_etag,
-                       "tag_runs": [r for r in rows if r.get("head_branch") != "main"], "alarmed": after})
+                       "tag_runs": [r for r in rows if r.get("head_branch") != "main"], "alarmed": after,
+                       "refused": {k: v for k, v in refused.items() if v is not None}})
     return raise_
 
 
 # ----------------------------------------------------------------------------- steuermaschine's own main
-def failed_jobs(run: dict[str, Any]) -> list[str] | None:
+def failed_jobs(run: dict[str, Any], repo: str = hzlib.SM) -> list[str] | None:
     """The names of RUN's failed jobs (its newest attempt); None when they cannot be read. A run that never started has none."""
-    code, out = hzlib.gh("api", f"repos/{hzlib.SM}/actions/runs/{run.get('id')}/jobs?filter=latest&per_page=100")
+    code, out = hzlib.gh("api", f"repos/{repo}/actions/runs/{run.get('id')}/jobs?filter=latest&per_page=100")
     try:
         jobs = json.loads(out)["jobs"] if code == 0 else None
         return None if jobs is None else [str(j["name"]) for j in jobs if j.get("conclusion") in BAD]

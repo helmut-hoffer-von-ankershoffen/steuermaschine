@@ -47,6 +47,12 @@ def test_a_fresh_file_is_quiet_and_one_over_two_days_old_alerts_with_the_time_le
     assert "it expired" in expired["text"]
 
 
+def test_a_file_dated_in_the_future_alerts():
+    assert channel_file.check(Gh(ON, document(-0.1)), "o/r", NOW) == [None]  # clocks differ by minutes
+    (found,) = channel_file.check(Gh(ON, document(-1)), "o/r", NOW)
+    assert "dated in the future" in found["text"]
+
+
 @pytest.mark.parametrize("release", [{"assets": []}, "gh: Not Found (HTTP 404)"])
 def test_a_missing_file_alerts(release):
     (found,) = channel_file.check(Gh({**ON, "releases/tags/channels": release}), "o/r", NOW)
