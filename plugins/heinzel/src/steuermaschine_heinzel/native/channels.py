@@ -31,6 +31,11 @@ def renamed(text: str) -> str:
     return re.sub(rf"(?<![a-z]){OLD}(?![a-z])", DEV, text)
 
 
+def plain_numbers(value: str | None) -> bool:
+    """Whether RELEASE_CHANNELS makes Core cut candidates as plain X.Y.Z."""
+    return PLAIN_NUMBERS in re.split(r"[,\s]+", value or "")
+
+
 def cuts_candidates(value: str) -> tuple[bool, str]:
     """(ready, why not): whether RELEASE_CHANNELS makes Core cut candidates on their own branch that sm can follow."""
     words = set(re.split(r"[,\s]+", value))

@@ -405,6 +405,7 @@ def test_no_load_holds_a_cut_on_a_release_branch_but_a_red_main_does(drive, gh, 
     monkeypatch.setattr(t.rc_follow, "resume", lambda store: False)
     monkeypatch.setattr(t.rc_follow, "unasked_tags", lambda rt: [])
     monkeypatch.setattr(t, "main_tip", lambda gh, repo: A)
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": "rc"})
     loaded(monkeypatch, 500.0)
     facts_for(gh, [run(5, B, "failure"), run(3, A), lane(4, A)])
     red = drive.tick(at(15, 15))

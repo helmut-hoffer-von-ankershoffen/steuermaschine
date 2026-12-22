@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm release build` and the build timer can cut a candidate with a plain number: the next X.Y.Z above every number a tag or a
+  release branch used up, never while the last rcN has no final release. The readiness then asks the rules of every `v*` tag. A
+  signing environment that admits a wider tag pattern counts only when nobody but the deploy key can make such a tag. With
+  `beta` in `RELEASE_CHANNELS`, `sm release X.Y.Z` no longer cuts a new version from main.
 - Whether a Core version is a build, a candidate or a release is read from GitHub, no longer from its number: where its tag was
   cut, the pre-release flag, the promotion record. So a candidate with a plain number X.Y.Z counts as a candidate, is stable only
   from its promotion on, never goes live on the Mini, is made Stable by Core's `promote.yml` only, and stamps no issue as

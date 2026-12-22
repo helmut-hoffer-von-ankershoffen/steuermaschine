@@ -617,3 +617,41 @@ def test_why_only_reuses_a_request_for_the_live_publication(tmp_path, monkeypatc
         item = why_subject.release_candidate("0.9.98rc1").newest
     assert item.start == iso((expected or 30) * 60)
     assert (item.start_kind == "request") is (expected is not None)
+
+
+def plain_ready(gh, without=()):
+    """Core and the owner's settings with candidates under plain numbers."""
+    ready(gh)
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": "beta"})
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.99rc33\nrefs/tags/v0.9.99\nrefs/tags/v0.9.100\n")
+    gh.on("git/matching-refs/heads/release/v", "refs/heads/release/v0.9.100\n")
+    gh.on(f"repos/{REPO}/rulesets", [{"id": n, "enforcement": "active"} for n in (1, 2, 3)])
+    rules = {1: (["refs/heads/release/v*"], ["creation", "update", "deletion", "non_fast_forward"], []), 2: (["refs/tags/v*"], ["creation", "update"], []),
+             3: (["refs/tags/v*"], ["deletion"], [rc.BUILD_TAGS])}  # Core deletes old Dev builds: the deletion rule leaves them out
+    for number, (include, kinds, exclude) in rules.items():
+        kept = [{"type": k} for k in kinds if (number, k) not in without]
+        gh.on(f"repos/{REPO}/rulesets/{number}", {"conditions": {"ref_name": {"include": include, "exclude": exclude}}, "rules": kept})
+    gh.on("deployment-branch-policies", {"branch_policies": [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}]})
+
+
+def test_with_beta_the_plan_has_the_next_plain_number_no_pypi_and_asks_the_rules_of_every_v_tag(gh, rt):
+    plain_ready(gh)
+    checks, _ = rc.readiness(client(gh), REPO)
+    assert [c.name for c in checks if c.state != rc.OK] == ["variable RELEASE_CHANNELS"]  # sm cannot follow such a candidate yet
+    assert {"ruleset refs/heads/release/v*", "ruleset refs/tags/v*", "environment macos-developer-id admits tag v*"} <= {c.name for c in checks}
+    out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
+    plan = json.loads(out.stdout)
+    assert plan["version"] == "0.9.101" and plan["plain"] is True and not [p for p in plan["publishes"] if "PyPI" in p] and out.exit_code == 75
+
+
+@pytest.mark.parametrize(("without", "missing"), [
+    ((2, "creation"), ["ruleset refs/tags/v*", "environment macos-developer-id admits tag v*"]),  # else a hand-pushed tag would be signed
+    ((3, "deletion"), ["ruleset refs/tags/v*"]), ((1, "creation"), ["ruleset refs/heads/release/v*"])])
+def test_with_beta_a_missing_rule_on_plain_tags_or_their_branches_blocks(gh, without, missing):
+    plain_ready(gh, [without])
+    assert [c.name for c in rc.readiness(client(gh), REPO)[0] if c.state != rc.OK and c.name != "variable RELEASE_CHANNELS"] == missing
+
+
+def test_the_next_plain_number_counts_burned_ones_and_waits_for_the_last_rc_series():
+    assert rc.next_plain(["v0.9.99", "v0.9.99rc33"]) == "0.9.100" and rc.next_plain(["v0.9.99"], ["v0.9.100", "v0.9.99rc3", "vtopic"]) == "0.9.101"
+    assert rc.next_plain(["v0.9.98", "v0.9.99rc33"]) == "" and rc.next_plain([]) == "0.0.1" and rc.next_plain(["v0.9.99", "v0.9.200.dev4"]) == "0.9.100"

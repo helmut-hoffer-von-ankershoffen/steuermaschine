@@ -50,6 +50,13 @@ RULESETS = (  # (the settings' names, the pattern, the rules it must have)
 )
 """The rulesets of research release-branch-settings, section 2. Exact patterns, never a wider one: `v*` on the signing
 environment would let any hand-pushed tag reach it. Core's `release_cut.py ready` also reads their bypass actors."""
+ALL_RULES, BUILD_TAGS = {"creation", "update", "deletion", "non_fast_forward"}, "refs/tags/v*.dev*"
+PLAIN_BRANCHES = "refs/heads/release/v*"
+PLAIN_RULESETS = (
+    ("B1, B2", PLAIN_BRANCHES, ("creation", "update", "deletion", "non_fast_forward")),
+    ("B3', B4a, B4b", TAGS, ("creation", "update", "deletion")),
+)
+"""The same rules when candidates carry plain numbers: on every `v*` tag and every `release/v*` branch."""
 PACKAGE = "heinzel"
 G1_TARGET, G1_STRETCH = 30.0, 20.0
 REQUEST_KIND, REQUEST_KEY = "release.rc", "requests"
@@ -90,6 +97,17 @@ def next_rc(tags: list[str]) -> str:
     return f"{latest[0]}.{latest[1]}.{latest[2] + 1}rc1"
 
 
+def next_plain(tags: list[str], branches: Collection[str] = ()) -> str:
+    """The next candidate with a plain number, as Core's `release_version.next_number` counts: the patch above every number a
+    tag or a release branch used up, for a failed candidate burns its number. "" while the newest rc series has no final:
+    Core refuses a cut until that one is released."""
+    finals = [key(t)[:3] for t in tags if FINAL.fullmatch(t)]
+    if max((key(t)[:3] for t in tags if RC.fullmatch(t)), default=(0, 0, 0)) > max(finals, default=(0, 0, 0)):
+        return ""
+    x, y, z = max(finals + [key(b)[:3] for b in branches if FINAL.fullmatch(b)], default=(0, 0, 0))
+    return f"{x}.{y}.{z + 1}"
+
+
 # ----------------------------------------------------------------------------- readiness (reads only)
 class Check(Model):
     name: str
@@ -119,7 +137,7 @@ def _variable(gh: Any, repo: str, name: str) -> tuple[str | None, str]:
 
 
 def _rulesets(gh: Any, repo: str) -> tuple[set[tuple[str, str]], str]:
-    """(ref pattern, rule) of the active rulesets without an exclude, or (nothing, why)."""
+    """(ref pattern, rule) of the active rulesets without an exclude, or (nothing, why). The rules `ALL_RULES` only."""
     listed, why = gh.try_json(["api", f"repos/{repo}/rulesets"])
     if not isinstance(listed, list):
         return set(), why or "no answer"
@@ -131,9 +149,21 @@ def _rulesets(gh: Any, repo: str) -> tuple[set[tuple[str, str]], str]:
         if not isinstance(one, dict):
             return set(), why or "no answer"
         refs = (one.get("conditions") or {}).get("ref_name") or {}
-        if not refs.get("exclude"):
-            found |= {(str(p), str(r.get("type"))) for p in refs.get("include") or [] for r in one.get("rules") or []}
+        # old Dev builds are deleted by Core, and nobody but the key makes one: only the deletion rule may leave them out
+        kinds = {str(r.get("type")) for r in one.get("rules") or []} & ({"deletion"} if refs.get("exclude") == [BUILD_TAGS] else set() if refs.get("exclude") else ALL_RULES)
+        found |= {(str(p), kind) for p in refs.get("include") or [] for kind in kinds}
     return found, ""
+
+
+def plain_numbers(gh: Any, repo: str) -> tuple[bool, str]:
+    """(whether Core cuts candidates as plain X.Y.Z now, why that cannot be read)."""
+    value, why = _variable(gh, repo, CHANNELS)
+    return channels.plain_numbers(value), why
+
+
+def given(patterns: set[tuple[str, str]], pattern: str, rule: str) -> bool:
+    """An active ruleset gives the refs of PATTERN this RULE: its own, or the one of every `v*` tag or release branch."""
+    return any((have, rule) in patterns for have in (pattern, pattern.replace("v*rc*", "v*")))
 
 
 def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
@@ -156,6 +186,7 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
                 except ValueError:
                     workflow = ""
     value, why = _variable(gh, repo, CHANNELS)
+    plain = channels.plain_numbers(value)
     channel_needs = f"owner setting, last: repository variable {CHANNELS} names {channels.CANDIDATES} (only after the cut job is on main)"
     if why:
         checks.append(Check(name=f"variable {CHANNELS}", state=UNKNOWN, detail=why, needs=channel_needs))
@@ -174,25 +205,29 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
     else:
         checks.append(Check(name=f"secret {DEPLOY_KEY}", state=MISSING if absent else UNKNOWN,
                             detail=f"no environment {DEPLOY_ENVIRONMENT}" if absent else f"not readable with this token ({why})", needs=key_needs))
-    patterns, why = _rulesets(gh, repo)
-    for label, pattern, rules in RULESETS:
+    patterns, unread = _rulesets(gh, repo)
+    for label, pattern, rules in PLAIN_RULESETS if plain else RULESETS:
         needs = f"owner settings {label}: the reviewed ruleset text for {pattern}"
-        absent_rules = [r for r in rules if (pattern, r) not in patterns]
-        if why:
-            checks.append(Check(name=f"ruleset {pattern}", state=UNKNOWN, detail=why, needs=needs))
+        absent_rules = [r for r in rules if not given(patterns, pattern, r)]
+        if unread:
+            checks.append(Check(name=f"ruleset {pattern}", state=UNKNOWN, detail=unread, needs=needs))
         else:
             checks.append(Check(name=f"ruleset {pattern}", state=MISSING if absent_rules else OK,
                                 detail=f"no active ruleset gives it: {', '.join(absent_rules)}" if absent_rules else "active", needs=needs))
     for env in SIGNING_ENVIRONMENTS:
         data, why, absent = _api(gh, f"repos/{repo}/environments/{env}/deployment-branch-policies")
-        needs = f"owner setting B5': tag v*rc* on environment {env}"
+        wanted = (TAGS if plain else RC_TAGS).removeprefix("refs/tags/")
+        needs = f"owner setting B5': tag {wanted} on environment {env}"
         rows = (data or {}).get("branch_policies") if isinstance(data, dict) else None
         if isinstance(rows, list):
             admitted = sorted(str(r.get("name")) for r in rows if isinstance(r, dict) and r.get("type") == "tag")
-            tagged = admitted == [RC_TAGS.removeprefix("refs/tags/")]
-            checks.append(Check(name=f"environment {env} admits tag v*rc*", state=OK if tagged else MISSING, detail="yes" if tagged else f"admits {', '.join(admitted) or 'no tag'}", needs=needs))
+            # a pattern may be wider than needed only when nobody but the key can make such a tag: else a hand-pushed one is signed
+            open_to_all = [name for name in admitted if not unread and not given(patterns, f"refs/tags/{name}", "creation")]
+            tagged = bool({wanted, "v*"} & set(admitted)) and not open_to_all
+            said = f"admits {', '.join(admitted) or 'no tag'}" + (f"; anybody may make {', '.join(open_to_all)}" if open_to_all else "")
+            checks.append(Check(name=f"environment {env} admits tag {wanted}", state=OK if tagged else MISSING, detail="yes" if tagged else said, needs=needs))
         else:
-            checks.append(Check(name=f"environment {env} admits tag v*rc*", state=UNKNOWN, detail=why or "no answer", needs=needs))
+            checks.append(Check(name=f"environment {env} admits tag {wanted}", state=UNKNOWN, detail=why or "no answer", needs=needs))
     return checks, workflow
 
 
@@ -236,6 +271,7 @@ class RcPlan(Model):
     requested: str = ""  # the COMMIT argument as given; "" = main's head
     on_main: bool = False
     version: str = ""  # the next RC by the tags
+    plain: bool = False  # Core cuts X.Y.Z: the same files become the release
     base_rule: str = ("Core's cut job takes the newest merged main commit at or before this commit whose tree passed CI "
                       "(the PR's tested-tree receipt chain, else main's push run); it refuses while main is red there")
     publishes: list[str] = ["GitHub pre-release (never Latest)", "wheel, attested", "Mac app, Developer ID signed and notarized",
@@ -251,7 +287,8 @@ class RcPlan(Model):
         out = ["BUILD PLAN",
                f"  commit     {self.commit or '?'}" + (" (main's head)" if not self.requested else f" (requested {self.requested})")
                + ("" if self.on_main else "  NOT ON MAIN"),
-               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the build)",
+               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the build)"
+               + ("; a candidate with a plain number: its promotion makes these files the release" if self.plain else ""),
                f"  base       {self.base_rule}",
                f"  publishes  {'; '.join(self.publishes)}",
                "READINESS (read only; no setting is changed here)",
@@ -277,10 +314,30 @@ def resolve(gh: Any, repo: str, ref: str) -> tuple[str, bool, str]:
 
 def tags(gh: Any, repo: str) -> tuple[list[str], str]:
     """Every tag `v*` of the repository (all pages)."""
-    done = gh.run(["api", "--paginate", f"repos/{repo}/git/matching-refs/tags/v", "--jq", ".[].ref"])
+    return _refs(gh, repo, "tags/")
+
+
+def branches(gh: Any, repo: str) -> tuple[list[str], str]:
+    """The TAG of every release branch `release/TAG`: a cut that stopped after its branch used up that number too."""
+    return _refs(gh, repo, "heads/release/")
+
+
+def _refs(gh: Any, repo: str, under: str) -> tuple[list[str], str]:
+    done = gh.run(["api", "--paginate", f"repos/{repo}/git/matching-refs/{under}v", "--jq", ".[].ref"])
     if done.rc:
         return [], gh.why(done)
-    return [line.strip().removeprefix("refs/tags/") for line in done.out.splitlines() if line.strip()], ""
+    return [line.strip().removeprefix(f"refs/{under}") for line in done.out.splitlines() if line.strip()], ""
+
+
+def next_version(gh: Any, repo: str, found: list[str], plain: bool) -> tuple[str, str]:
+    """(the next candidate by the tags FOUND and, for a plain number, the release branches; why there is none)."""
+    if not plain:
+        return next_rc(found), ""
+    names, why = branches(gh, repo)
+    if why:
+        return "", f"the release branches could not be read ({why})"
+    version = next_plain(found, names)
+    return version, "" if version else "the newest candidate rcN has no final release yet: that one is released before a plain number is cut"
 
 
 def _children(lines: list[str], start: int, end: int) -> list[tuple[int, str]]:

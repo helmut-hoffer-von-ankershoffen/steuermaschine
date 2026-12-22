@@ -13,7 +13,7 @@ from test_native_rc_timer import NOW, facts_for, lane, run
 from test_native_release_ci import make
 from test_native_release_rc import SHA, ready
 
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.native import using
@@ -606,7 +606,7 @@ def test_a_follower_that_cannot_start_is_said_and_left_to_the_tick(rt, gh, monke
     (1, {"rules": [{"type": "creation"}]}, "ruleset refs/heads/release/v*rc*"),
     (2, {"rules": [{"type": "creation"}]}, "ruleset refs/tags/v*rc*"),
     (3, {"rules": []}, "ruleset refs/tags/v*"),
-    (2, {"conditions": {"ref_name": {"include": [rc.RC_TAGS], "exclude": ["refs/tags/v0*"]}}}, "ruleset refs/tags/v*rc*"),
+    (2, {"conditions": {"ref_name": {"include": [rc.RC_TAGS], "exclude": ["refs/tags/v0*"]}}}, "ruleset refs/tags/v*rc*, environment macos-developer-id admits tag v*rc*"),
 ])
 def test_a_ruleset_without_every_rule_or_with_an_exclude_is_missing(rt, gh, ruleset, change, missing):
     ready(gh)
@@ -614,7 +614,7 @@ def test_a_ruleset_without_every_rule_or_with_an_exclude_is_missing(rt, gh, rule
     pattern, rules = full[ruleset]
     gh.on(f"repos/{REPO}/rulesets/{ruleset}", {"conditions": {"ref_name": {"include": [pattern], "exclude": []}}, "rules": [{"type": r} for r in rules], **change})
     out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
-    assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == [missing]
+    assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == missing.split(", ")
 
 
 @pytest.mark.parametrize("names", [["v*"], ["v*", "v*rc*"], []])
@@ -632,9 +632,10 @@ def branch(monkeypatch):
     monkeypatch.setenv("SM_HEINZEL__RC_TIMER", "live")
 
 
-def facts(gh, store, runs, path="branch", **more):
+def facts(gh, store, runs, path="branch", channels="rc", **more):
     facts_for(gh, runs, **more)
     gh.on(f"repos/{REPO}/commits/main", {"sha": SHA})
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": channels})
     return rc_timer.gather(Gh(gh, repo=REPO), store, REPO, "ci.yml", {}, 1.0, path)
 
 
@@ -648,6 +649,27 @@ def test_the_branch_path_cuts_mains_tip_while_its_lanes_still_run(rt, gh, monkey
     assert "is green in the push run" in rc_timer.decide("live", facts(gh, rt.providers.store, [run(5, SHA, None, status="in_progress"), lane(6, SHA, None, "in_progress")], "main"))[1]
     gh.on(f"repos/{REPO}/commits/main", 500)
     assert "fails closed" in rc_timer.decide("live", rc_timer.gather(Gh(gh, repo=REPO), rt.providers.store, REPO, "ci.yml", {}, 1.0, "branch"))[1]
+
+
+def test_with_beta_the_timer_would_cut_the_next_plain_number_and_never_on_the_older_path(rt, gh, monkeypatch):
+    monkeypatch.setattr(rc_timer, "local_state", lambda store: ("", "", ""))
+    runs, tags = [run(5, SHA), lane(6, SHA)], ("v0.9.99rc33", "v0.9.99", "v0.9.100", "v0.9.103.dev7")
+    gh.on("git/matching-refs/heads/release/v", "refs/heads/release/v0.9.100\nrefs/heads/release/v0.9.101\n")  # 0.9.101: a cut that stopped after its branch
+    assert rc_timer.decide("live", facts(gh, None, runs, channels="beta", tags=tags))[::2] == ("would-cut", "0.9.102")
+    assert rc_timer.decide("live", facts(gh, None, runs, "main", channels="beta", tags=tags))[2] == "0.9.101rc1"  # that path knows no plain candidates
+    assert "no final release yet" in rc_timer.decide("live", facts(gh, None, runs, channels="beta", tags=("v0.9.98", "v0.9.99rc33")))[1]
+    gh.on("git/matching-refs/heads/release/v", 502)
+    assert "release branches could not be read" in rc_timer.decide("live", facts(gh, None, runs, channels="beta", tags=tags))[1]
+    facts(gh, None, runs, tags=tags)
+    gh.on("actions/variables/RELEASE_CHANNELS", 502)
+    assert "how Core numbers a candidate" in rc_timer.decide("live", rc_timer.gather(Gh(gh, repo=REPO), None, REPO, "ci.yml", {}, 1.0, "branch"))[1]
+
+
+def test_the_timer_starts_no_drive_of_a_release():
+    assert rc_timer.drive_argv("0.9.101", "", "branch")[-1] == "rc" and rc_timer.cuttable("0.9.99rc1", "main")
+    for version, path in (("0.9.101", "main"), ("0.9.101.dev1", "branch"), ("patch", "branch")):
+        with pytest.raises(ValueError, match="never cuts a release"):
+            rc_timer.drive_argv(version, "", path)
 
 
 def test_a_cut_without_a_tag_and_a_failed_one_hold_the_timer_a_tagged_one_does_not(rt, gh, monkeypatch, tmp_path):
@@ -690,6 +712,22 @@ def test_the_live_timer_starts_the_cut_instead_of_the_drive_and_wakes_a_stopped_
         assert "rc follow did not start" in logs[-1]
         again = rc_timer.rerun(rt, {"version": "0.9.99rc4", "count": 1}, NOW, load=1.0)
         assert again.path == "branch"
+
+
+@pytest.mark.parametrize(("version", "value", "refused"), [("0.9.100", "beta", True), ("patch", "beta", True), ("0.9.100", "rc", False), ("0.9.99", "beta", False)])
+def test_with_beta_a_new_version_is_no_longer_cut_from_main(branch, tmp_path, monkeypatch, gh, version, value, refused):
+    rt = make(tmp_path, monkeypatch, gh)
+    monkeypatch.setattr(release_drive.statedir, "path", lambda name: tmp_path / name)
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": value})
+    (tmp_path / "release").mkdir()
+    (tmp_path / "release" / "v0.9.99.json").write_text("{}")  # under way on the older path: it goes on
+    w = SimpleNamespace(gh=Gh(gh, repo=REPO), repo=REPO)
+    with using(rt):
+        assert bool(release_drive.candidates_only(version, "", w)) is refused
+        assert release_drive.candidates_only(version, version if version != "patch" else "0.9.99", w) == "" and release_drive.candidates_only("0.9.99rc1", "", w) == ""
+        gh.on("actions/variables/RELEASE_CHANNELS", 502)
+        with pytest.raises(Wait, match="may be cut from main"):
+            release_drive.candidates_only("0.9.100", "", w)
 
 
 def test_the_old_drive_refuses_a_new_candidate_on_the_branch_path_and_resumes_one_it_started(branch, tmp_path, monkeypatch, gh):

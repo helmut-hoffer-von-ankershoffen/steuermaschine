@@ -122,6 +122,8 @@ class Facts(Model):
     subjects: list[str] = []  # the commit subjects on that commit since the last tag
     since: str = ""  # the last tag
     unreadable: str = ""  # the first thing that could not be read
+    version: str = ""  # the next candidate; "" with `no_number`: why there is none
+    no_number: str = ""
     cutoff: bool = False  # the compare listed fewer commits than it counts: no basis for an intro
 
     def busy(self) -> str:
@@ -199,9 +201,9 @@ def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     if not wanted:
         return "skipped", f"only ci/docs/test/chore since {f.since} ({len(f.subjects)} commits)", "", f.sha
     shown = "; ".join(s.split(" (#")[0][:70] for s in wanted[:3]) + (f"; +{len(wanted) - 3} more" if len(wanted) > 3 else "")
-    version = rc.next_rc(f.tags)
-    if not rc.is_rc(version):  # never finals
-        return "skipped", f"{version} is not a build", "", f.sha
+    if f.no_number:
+        return "skipped", f.no_number, "", f.sha
+    version = f.version or rc.next_rc(f.tags)
     return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}: {shown}", version, f.sha
 
 
@@ -349,9 +351,26 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
         f.no_green = "" if f.sha else f"{NO_RUNS}its tip gave no answer)"
     if not f.red and f.sha:
         since_last_tag(f, gh, repo)
+        if path == "branch" and f.tags and not f.unreadable:
+            number(f, gh, repo)
     elif f.no_green.startswith(NO_RUNS):
         f.unreadable = f.no_green
     return f
+
+
+def number(f: Facts, gh: Any, repo: str) -> None:
+    """The next candidate as Core would number it: X.Y.ZrcN, or a plain X.Y.Z when RELEASE_CHANNELS names beta. Only on the
+    branch path: a plain number on the older path would be a release cut from main, and the timer never makes one."""
+    plain, why = rc.plain_numbers(gh, repo)
+    if why:
+        f.unreadable = f"how Core numbers a candidate ({why})"
+        return
+    f.version, f.no_number = rc.next_version(gh, repo, f.tags, plain)
+
+
+def cuttable(version: Any, path: str) -> bool:
+    """Whether the timer may start a drive of VERSION on PATH: a candidate, never a release."""
+    return isinstance(version, str) and (rc.is_rc(version) or (path == "branch" and rc.FINAL.fullmatch(version) is not None))
 
 
 def held_here(f: Facts, store: Any, path: str) -> None:
@@ -476,7 +495,7 @@ def read_lock(now: float) -> dict[str, Any] | None:
     pid, at, version = data.get("pid"), data.get("at"), data.get("version")
     if type(pid) is not int or pid < 0 or not isinstance(at, int | float) or isinstance(at, bool) or at > now + 60:
         return {}
-    if not isinstance(version, str) or not rc.is_rc(version):
+    if not cuttable(version, str(data.get("path") or "main")):
         return {}
     if not isinstance(data.get("started", ""), str) or type(data.get("retries", 0)) is not int:
         return {}
@@ -677,6 +696,8 @@ def safe_intro(text: str) -> str:
 def drive_argv(version: str, text: str, path: str = "main") -> list[str]:
     """`sm release drive VERSION [--intro TEXT]`, or `sm release build` on the branch path (Core numbers it), by this program's own interpreter, wrapped so that the wrapper first
     writes its pid to the pid file and at the end the exit code to the exit file. No intro: the drive drafts its own."""
+    if not cuttable(version, path):
+        raise ValueError(f"the build timer never cuts a release: {version} on the path {path}")
     command = ["rc"] if path == "branch" else ["drive", version, *(["--intro", text] if text else [])]
     argv = [sys.executable, "-m", "steuermaschine.app", "release", *command]
     return ["/bin/sh", "-c", 'p=$0; e=$1; shift; echo $$ > "$p"; "$@"; echo $? > "$e"', str(statedir.path(DRIVE_PID)),
@@ -712,7 +733,7 @@ def cut(store: Any, decision: Decision, now: float, retries: int = 0) -> Decisio
     from .queue_lib import overrides
 
     base = decision.model_dump()
-    lock = {"pid": 0, "version": decision.version, "sha": decision.sha, "at": int(now), "intro": decision.intro, "retries": retries}
+    lock = {"pid": 0, "version": decision.version, "sha": decision.sha, "at": int(now), "intro": decision.intro, "retries": retries, "path": decision.path}
     if not take_lock(lock):
         return Decision(**{**base, "action": "skipped", "reason": f"the build timer's drive lock {DRIVE_LOCK} is held"})
     for name in (DRIVE_EXIT, DRIVE_PID):
@@ -780,7 +801,7 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
         return None
     mode = str(rt.settings.get("rc_timer") or "shadow")
     retry = (read_json(statedir.path(DRIVE_STATE)) or {}).get("retry") if mode == "live" else None
-    if isinstance(retry, dict) and rc.is_rc(str(retry.get("version") or "")):
+    if isinstance(retry, dict) and cuttable(retry.get("version"), path_of(rt)):
         decision = rerun(rt, retry, now)
     else:
         decision = evaluate(rt, now, pinned, workflow)
