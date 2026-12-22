@@ -7,11 +7,13 @@ whoever holds the key they are his own: a green job there proves nothing. This a
 only GitHub's records and Core main's scripts, run from a checkout of main on a checkout of the tag (review of the
 release-branch settings, 22 Dec 2026, section 2):
 
-1. the run is Core's Publish on the push of exactly this candidate tag, at most its third attempt;
+1. the run is Core's Publish on the push of exactly this candidate tag, at most its third attempt; a candidate with a plain
+   number X.Y.Z is not public yet, for its files are signed once and may become the release;
 2. only the signing environment waits, and this account may approve it;
 3. exactly one deploy key exists, and `RELEASE_HOLD` is empty;
 4. the tag is annotated, and the tag, the head of `release/TAG` and the run head are one commit;
-5. main's release source rule accepts that commit (`release_cut.py verify`: one parent on main, only the stamp's bytes);
+5. main's release source rule accepts that commit (`release_cut.py verify`: one parent on main, only the stamp's bytes; a
+   plain number only while RELEASE_CHANNELS names beta);
 6. main's base rule accepts the parent (`release_signing_policy.tested_base`: tested tree, main not known red at it). While
    a flaky run on main has its retry, the rule waits as long as Core's own BASE_WAIT; the wait is said, and only a refusal
    or the end of the wait refuses;
@@ -32,12 +34,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import rc
+from . import rc, stage
 
 PUBLISH = ".github/workflows/publish.yml"
 CUT = f".github/workflows/{rc.CUT_WORKFLOW}"
 STAMP_ARTIFACT, STAMP_FILE = "candidate-stamp", "stamp.bundle"
-TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*")
+TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")
+"""A candidate's tag. A plain vX.Y.Z may also be a release's: everything below proves that this one was cut as a candidate."""
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_ATTEMPTS = 3
 PYTHON = ["uv", "run", "--no-project", "--no-config", "--no-build", "--python", "3.15", "python", "-I"]
@@ -121,6 +124,15 @@ def check_run(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], repo
     require(pending[0].get("current_user_can_approve"), "this account may not approve the signing environment")
 
 
+def check_unpublished(tag: str, get: Read) -> None:
+    """A candidate with a plain number is signed before it is public, never after: its files may be the release."""
+    if not stage.plain(tag):
+        return
+    listed = get("releases?per_page=30")
+    require(isinstance(listed, list), f"whether {tag} is public already cannot be read")
+    require(not any(isinstance(r, dict) and r.get("tag_name") == tag and r.get("draft") is not True for r in listed or []), f"{tag} is public already: its files are signed once")
+
+
 def check_settings(get: Read) -> str:
     """Condition 3; the value of RELEASE_CHANNELS, which main's `ready` judges."""
     keys = get("keys?per_page=100")
@@ -188,7 +200,8 @@ def check_stamp(tree: Checkouts, head: str, channels: str) -> None:
     """Conditions 5 to 7 with main's scripts, for the tagged commit HEAD."""
     base, cut = tree.git("rev-parse", f"{head}^1"), str(tree.main / "scripts" / "release_cut.py")
     named = ["--root", str(tree.stamp)]
-    require(tree.core_script("main's release source rule refuses the tag", cut, *named, "verify", "--tag", tree.tag, "--base", base) == head,
+    numbers = ["--channels", channels] if stage.plain(tree.tag) else []  # an older Core knows no plain candidates and no such option
+    require(tree.core_script("main's release source rule refuses the tag", cut, *named, "verify", "--tag", tree.tag, "--base", base, *numbers) == head,
             "main's release source rule names another commit")
     tree.base_rule(base)
     # `ready` loads the stamp's signing policy: only now, when the rules above proved it byte-equal to reviewed main
@@ -295,6 +308,7 @@ def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], repo:
     """Why this waiting run is outside the authorization; None when every condition holds."""
     try:
         check_run(tag, run, pending, repo, environment, get)
+        check_unpublished(tag, get)
         require(proof(tag, repo, get, commands, core, say) == run.get("head_sha"), "the run is not at the tagged commit")
     except Refused as refusal:
         return refusal

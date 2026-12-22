@@ -37,7 +37,7 @@ from steuermaschine.protocols import Busy
 from .. import state as statedir
 from . import release_ios
 from .release_ci import client
-from .release_lib import rc, rc_branch, signing
+from .release_lib import rc, rc_branch, signing, stage
 from .release_lib.binding import core_repo
 
 POLL_SECONDS = 30
@@ -114,9 +114,10 @@ def nothing_new(gh: Gh, repo: str, run: int) -> bool:
 
 
 def numbered(gh: Gh, repo: str, version: str) -> str:
-    """The first candidate tag above VERSION ('' when none): Core numbers the candidate itself."""
+    """The first candidate tag above VERSION, of its own kind of number ('' when none): Core numbers the candidate itself."""
     tags, _ = rc.tags(gh, repo)
-    return min((t.removeprefix("v") for t in tags if rc.is_rc(t) and rc.key(t) > rc.key(version)), key=rc.key, default="")
+    kind = stage.plain if stage.plain(version) else rc.is_rc
+    return min((t.removeprefix("v") for t in tags if kind(t) and rc.key(t) > rc.key(version)), key=rc.key, default="")
 
 
 def deadline(request: dict[str, Any], now: float) -> float:
@@ -245,12 +246,16 @@ def unasked_tags(rt: Any) -> list[str]:
     tags, why = rc.tags(gh, repo)
     if why:
         return [f"rc follow: the candidate tags could not be read ({why})"]
-    found = {t for t in tags if rc.is_rc(t)}
-    seen = (store.load(SEEN_KIND, rc.REQUEST_KEY) or {}).get("tags")
+    plain = {t for t in tags if stage.plain(t)}  # a release's tag, or a candidate's with a plain number: where it was cut tells
+    found = {t for t in tags if rc.is_rc(t)} | plain
+    kept = store.load(SEEN_KIND, rc.REQUEST_KEY) or {}
+    seen = kept.get("tags")
     data = store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}
     if not isinstance(seen, list):
-        store.save(SEEN_KIND, rc.REQUEST_KEY, {"tags": sorted(found)})
+        store.save(SEEN_KIND, rc.REQUEST_KEY, {"tags": sorted(found), "plain": True})
         return []
+    if not kept.get("plain"):  # the record of an older sm: it never looked at plain numbers, so this look only learns them
+        seen = [*seen, *plain]
     if any(r["state"] == rc.CUTTING for r in rc.open_requests(data)):
         return []  # its follower may not know its number yet
     # a request that ended before its tag (nothing new, a failed cut) asked for no tag: its number may be used by anyone
@@ -267,7 +272,7 @@ def unasked_tags(rt: Any) -> list[str]:
             wire.raise_alarm(f"{UNASKED}:{tag}", "ALERT", f"BUILD TAG NOBODY ASKED FOR: {tag} at {commit[:9]} is off main and no `sm release build` here requested it: a cut "
                              f"dispatched by hand, or the deploy key was used elsewhere. Its signing is not approved here; sm why {tag.removeprefix('v')}")
             lines.append(f"rc follow: {tag} was requested by nobody here: ALERT {UNASKED}:{tag}")
-    store.save(SEEN_KIND, rc.REQUEST_KEY, {"tags": sorted(found | set(seen))})
+    store.save(SEEN_KIND, rc.REQUEST_KEY, {"tags": sorted(found | set(seen)), "plain": True})
     return lines
 
 

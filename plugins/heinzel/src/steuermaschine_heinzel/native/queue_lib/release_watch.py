@@ -12,7 +12,7 @@ limit, and the kept rows are used). For every release workflow (setting release_
 - cancelled: skipped over (a newer push replaced it);
 - skipped: skipped over, but it proves the workflow file started, so an older `startup_failure` behind it no longer
   holds (an older `failure` does: a skipped push run after a failed tag says nothing about that tag).
-Runs whose head branch is an RC tag (`v*rc*`, release-branch RCs publish this way) count like runs on main: they are
+Runs whose head branch is a candidate's tag (`vX.Y.ZrcN`, or a plain `vX.Y.Z`: candidates publish this way) count like runs on main: they are
 read in a second conditional list read (`event=push`, kept as tag_etag/tag_runs), and an unreadable one changes nothing.
 promote.yml also ends as failed when it refuses a candidate and names the missing proof, its normal answer, always in its
 first job and also in a dry run. Such a run is no verdict and is passed over (`refusals`): only a promotion that failed
@@ -48,7 +48,7 @@ WORKFLOWS = ("release-tag.yml", "publish.yml", "release-tail.yml", "release-chai
 BAD = ("failure", "startup_failure", "timed_out")
 PASSED_OVER = ("cancelled",)
 PER_PAGE = 50
-RC_TAG = re.compile(r"^v\d[^/]*rc[^/]*$")
+RC_TAG = re.compile(r"^v\d[^/]*rc[^/]*$|^v\d+\.\d+\.\d+$")
 STATE = "release-watch.json"
 PREFIX = "release-workflow:"
 SM_STATE = "sm-main-watch.json"

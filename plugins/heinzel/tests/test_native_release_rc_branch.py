@@ -48,6 +48,7 @@ class Github:
         self.commands.on(["uv"], self.script)
         self.commands.on(["gh", "run", "download"], Result(0))
         self.posts, self.lines, self.told, self.alarms = [], [], {}, []
+        self.releases = []
 
     def answer(self, key):
         value = self.said[key]
@@ -67,7 +68,7 @@ class Github:
         path = args[1].removeprefix(f"repos/{REPO}/")
         table = {"actions/runs?status=waiting&event=push&per_page=20": {"workflow_runs": [self.run]}, "actions/runs/7/pending_deployments": self.pending,
                  "keys?per_page=100": self.keys, "actions/variables?per_page=100": {"total_count": len(self.variables or []), "variables": self.variables},
-                 "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut}
+                 "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut, "releases?per_page=30": self.releases}
         found = table.get(path)
         return default if found is None else found
 
@@ -231,6 +232,47 @@ def test_a_refused_run_is_approved_once_its_evidence_is_there():
     assert len(hub.approve(now=1030.0)) == 1
 
 
+PLAIN = "v0.9.100"
+
+
+def as_plain(hub):
+    """The same candidate under a plain number."""
+    hub.run.update(head_branch=PLAIN)
+    hub.variables[0].update(value="beta")
+    hub.said = {key.replace(TAG, PLAIN): value for key, value in hub.said.items()}
+    hub.bundle = hub.bundle.replace(TAG, PLAIN)
+    return hub
+
+
+def approve_plain(hub):
+    signing.approve_candidate(PLAIN, REPO, lambda *a: (hub.posts.append(a), (0, ""))[1], hub.ghj, hub.lines.append, hub.told, hub.commands, Path("/core"), 1000.0, hub.alarms.append)
+    return hub.posts
+
+
+def test_a_candidate_with_a_plain_number_is_proven_like_any_other_and_core_judges_the_number():
+    hub = as_plain(Github())
+    hub.releases = [{"tag_name": "v0.9.99", "draft": False}, {"tag_name": PLAIN, "draft": True}]
+    assert len(approve_plain(hub)) == 1 and hub.alarms == []
+    verify = next(c for c in hub.commands.calls if "verify" in c)
+    assert verify[-4:] == ["--base", BASE, "--channels", "beta"]  # without beta Core refuses a plain tag
+    hub = Github()
+    hub.approve()
+    assert "--channels" not in next(c for c in hub.commands.calls if "verify" in c)  # an older Core has no such option
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    (lambda h: h.releases.append({"tag_name": PLAIN, "draft": False, "prerelease": True}), "is public already"),
+    (lambda h: setattr(h, "releases", None), "cannot be read"),
+    (lambda h: h.said.update(verify=Result(1, "", "refused: 'v0.9.100' is not a release candidate tag")), "is not a release candidate tag"),
+    (lambda h: h.said.update({f"refs/remotes/origin/release/{PLAIN}": OTHER}), "the tag and its release branch differ"),  # a release's tag on main has no such branch
+    (lambda h: setattr(h, "bundle", ""), "no green cut run"),
+])
+def test_a_plain_tag_that_is_no_unpublished_candidate_is_never_signed(change, why):
+    hub = as_plain(Github())
+    change(hub)
+    assert approve_plain(hub) == [] and len(hub.alarms) == 1 and why in hub.alarms[0], hub.alarms
+
+
 def test_the_channel_variable_is_what_mains_readiness_judges():
     hub = Github()
     hub.approve()
@@ -292,7 +334,7 @@ def test_no_core_repository_another_tag_or_nothing_pending_approves_nothing():
     hub = Github()
     hub.pending = []
     assert hub.approve() == [] and hub.lines == []
-    assert str(rc_branch.mismatch("v0.9.99", {}, [], REPO, signing.ENVIRONMENT, dict().get, None, None)) == "the tag is no build"
+    assert str(rc_branch.mismatch("v0.9.99.dev1", {}, [], REPO, signing.ENVIRONMENT, dict().get, None, None)) == "the tag is no build"
 
 
 # ----------------------------------------------------------------------------- the follower
@@ -498,6 +540,17 @@ def test_a_candidate_tag_nobody_asked_for_is_alarmed_once(rt, gh):
         assert "could not be read" in rc_follow.unasked_tags(rt)[0]
 
 
+def test_a_plain_tag_off_main_that_nobody_asked_for_is_alarmed_and_the_old_releases_are_not(rt, gh):
+    old = ["v0.9.98", "v0.9.99rc16", "v0.9.99"]
+    rt.providers.store.save(rc_follow.SEEN_KIND, rc.REQUEST_KEY, {"tags": ["v0.9.99rc16"]})  # what an older sm kept: it never looked at plain numbers
+    assert unasked(rt, gh, old) == [] and rt.alarms == {} and not [c for c in gh.lines() if "compare/" in c]
+    assert "v0.9.100 was requested by nobody here" in unasked(rt, gh, [*old, "v0.9.100"])[0] and f"{rc_follow.UNASKED}:v0.9.100" in rt.alarms
+    rt.alarms.clear()
+    assert unasked(rt, gh, [*old, "v0.9.100", "v0.9.101"], status="ahead") == [] and rt.alarms == {}  # released from main
+    request(rt, rc.TAGGED, version="0.9.102", tagged=True)
+    assert unasked(rt, gh, [*old, "v0.9.100", "v0.9.101", "v0.9.102", "v0.9.103.dev1"]) == [] and rt.alarms == {}
+
+
 @pytest.mark.parametrize(("steps", "why"), [
     ([{"cut": RED}], "Core's cut run 1 ended failure"),
     ([{"cut": GREEN}], "pushed no tag"),
@@ -513,6 +566,19 @@ def test_a_candidate_that_does_not_get_out_fails_with_an_alert(rt, gh, monkeypat
         done, code = followed(rt)
     assert code == 1 and done.state == rc.FAILED and why in done.lines[-1] and why in rt.alarms[rc_follow.ALARM]
     assert stored(rt)["state"] == rc.FAILED and why in stored(rt)["why"]
+
+
+def test_a_plain_candidate_is_followed_to_its_publication_also_under_the_number_core_gave_it(rt, gh, monkeypatch):
+    request(rt, version="0.9.100")
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.99\nrefs/tags/v0.9.99rc33\nrefs/tags/v0.9.101\nrefs/tags/v0.9.101.dev3\n")
+    with using(rt):
+        on_github(gh, monkeypatch, [{"cut": GREEN}, {"tag": "v0.9.101", "tagged": True, "release": PUBLIC}])
+        gh.on("git/ref/tags/v0.9.101", {"ref": "x"})
+        gh.on("releases/tags/", PUBLIC)
+        done, code = followed(rt)
+        assert rc_follow.numbered(Gh(gh, repo=REPO), REPO, "0.9.99rc3") == "0.9.99rc33"  # never a plain number for a request of an rc
+    assert code == 0 and done.version == "0.9.101" and stored(rt)["state"] == rc.PUBLISHED
+    assert TestflightStep.made[0].calls == [("start", "0.9.101", STAMP), ("published", "0.9.101")]
 
 
 def test_the_number_core_gave_the_candidate_is_followed(rt, gh, monkeypatch):

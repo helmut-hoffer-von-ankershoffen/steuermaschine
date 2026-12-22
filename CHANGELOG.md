@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A candidate with a plain number is followed like any other: the origin of its tag is proven before anything of it is built or
+  signed, its signing is approved only while it is not public, and a plain tag off main that nobody here asked for raises
+  `rc-tag-unasked`. The release watch reads the runs of such tags too.
 - `sm release build` and the build timer can cut a candidate with a plain number: the next X.Y.Z above every number a tag or a
   release branch used up, never while the last rcN has no final release. The readiness then asks the rules of every `v*` tag. A
   signing environment that admits a wider tag pattern counts only when nobody but the deploy key can make such a tag. With
