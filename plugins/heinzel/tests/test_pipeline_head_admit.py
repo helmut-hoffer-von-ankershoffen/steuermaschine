@@ -258,7 +258,7 @@ def test_ship_prints_what_a_check_deferred_to_ci(tmp_path):
 
 
 # ----------------------------------------------------------------------------- the full local suite
-def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it(tmp_path):
+def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it(tmp_path, monkeypatch):
     from steuermaschine_heinzel.native import suite as native_suite
     from steuermaschine_heinzel.native.check_lib import suite as evidence
 
@@ -282,6 +282,18 @@ def test_the_suite_step_stops_the_push_and_a_receipt_of_the_same_tree_answers_it
     with native(rt):
         assert "left to CI: hotfix, users wait" in head_admit.suite(context(rt, tmp_path / "wt", {"suite_ci": "hotfix, users wait"}))
     assert head_admit.suite_probe(ctx) is None and native_suite.left_to_ci(rt.providers.store, HEAD) == "hotfix, users wait"
+    monkeypatch.setattr(native_suite, "full_ci_run", lambda rt, wt: (True, "uv.lock: selects the full set"))
+    with native(rt):  # the pull request's own run tests everything: nothing runs here, and that is no exception to record
+        assert head_admit.suite(ctx) == "the pull request's own full CI run is the proof (uv.lock: selects the full set)"
+        assert native_suite.left_to_ci(rt.providers.store, HEAD) == "hotfix, users wait"
+    here = lambda **kw: native_suite.SuiteCheck(worktree="wt", tree=tree, passed=9)  # noqa: E731
+    common.OVERRIDE["check"] = here
+    with native(rt):  # by choice
+        assert head_admit.suite(context(rt, tmp_path / "wt", {"suite_local": "yes"})).startswith("9 unit and integration tests passed")
+    rt.providers.store.save(evidence.FAILED, evidence.key(tree, native_suite.SuiteSettings().suite_command), {"failures": [{"test": "tests/unit/a_test.py::test_a"}]})
+    with native(rt):  # it was red here: never left to CI in silence
+        assert head_admit.suite(ctx).startswith("9 unit and integration tests passed")
+    rt.providers.store.delete(evidence.FAILED, evidence.key(tree, native_suite.SuiteSettings().suite_command))
     rt.providers.store.put_receipt(evidence.RECEIPT, evidence.key(tree, native_suite.SuiteSettings().suite_command), {"tree": tree, "head": OTHER, "passed": 9})
     assert "9 unit and integration tests passed" in head_admit.suite_probe(ctx) and "(receipt reused)" in head_admit.suite_probe(ctx)
 

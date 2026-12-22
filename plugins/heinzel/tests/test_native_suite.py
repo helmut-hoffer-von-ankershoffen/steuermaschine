@@ -443,12 +443,70 @@ def test_a_suite_of_eleven_minutes_lets_the_live_sm_be_switched_and_a_queue_add_
 def test_a_ship_whose_suite_ran_across_a_switch_keeps_the_receipt_and_goes_on_with_the_new_version(monkeypatch):
     from steuermaschine_heinzel.pipelines import head_admit
 
-    ctx = SimpleNamespace(inputs={}, subject=SimpleNamespace(facts={"worktree": "/w"}))
+    ctx = SimpleNamespace(inputs={"suite_local": "yes"}, subject=SimpleNamespace(facts={"worktree": "/w"}))
     monkeypatch.setattr(head_admit, "ok", lambda *a, **k: SimpleNamespace(render=lambda: ["3 tests passed on tree 777777777777"]))
     assert head_admit.suite(ctx) == "3 tests passed on tree 777777777777"
     monkeypatch.setattr(head_admit, "live_changed", lambda: True)
     with pytest.raises(suite.Wait, match=r"another sm is live since the tests started \(3 tests passed on tree 777777777777\); the receipt is kept"):
         head_admit.suite(ctx)
+
+
+@pytest.mark.parametrize(("answer", "full", "why"), [
+    (Result(0, 'note\n{"full": true, "why": "uv.lock: selects the full set"}\n', ""), True, "uv.lock: selects the full set"),
+    (Result(0, '{"full": false, "why": "its CI runs only the 74 test files the change can affect"}\n', ""), False, "only the 74 test files"),
+    (Result(0, '{"full": "yes", "why": "x"}\n', ""), False, "x"),  # only a plain true counts
+    (Result(1, "", "ModuleNotFoundError: No module named 'ci_focus'"), False, "does not say what its CI runs: ModuleNotFoundError"),
+    (Result(0, "", ""), False, "no answer"), (Result(0, "[1]", ""), False, "does not say what its CI runs"),
+])
+def test_whether_the_pull_request_runs_everything_is_cores_own_answer(world, answer, full, why):
+    w = world()
+    w.machine.on("merge-base origin/main HEAD", "b" * 40 + "\n").on("--no-project --no-build", answer)
+    with native_runtime(w.rt):
+        found = suite.full_ci_run(w.rt, w.core)
+    assert found[0] is full and why in found[1]
+    (call,) = w.machine.ran("--no-project --no-build")
+    assert call[1] == str(w.core) and call[0][-1] == "b" * 40 and call[0][-2] == evidence.ASK_CI
+
+
+def test_without_the_start_of_the_change_nobody_is_asked(world):
+    w = world()
+    w.machine.on("merge-base origin/main HEAD", Result(128, "", "fatal"))
+    with native_runtime(w.rt):
+        assert suite.full_ci_run(w.rt, w.core) == (False, "the commit its change starts at cannot be read") and not w.machine.ran("--no-project --no-build")
+
+
+def core_with_a_selector(tmp_path, selection, *changed):
+    """A git repository with stand-ins for Core's two scripts; the change is every CHANGED path."""
+    def git(*args):
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "-C", str(tmp_path), *who, *args], check=True, capture_output=True)
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "ci_focus.py").write_text(f"def selection(root, base):\n    {selection}\n")
+    (tmp_path / "scripts" / "contexts.py").write_text("import sys\nassert sys.argv[1:] == ['ci', '--checks', 'python']\n"
+                                                      "print('python=' + str(any(not p.startswith('apple/') for p in sys.stdin.read().split())).lower(), 'upgrade=true')\n")
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    for path in changed:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("new")
+    git("add", "-A")
+    git("commit", "-qm", "change")
+    done = subprocess.run([sys.executable, "-c", evidence.ASK_CI, "HEAD^"], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize(("selection", "changed", "full", "why"), [
+    ("raise LookupError('uv.lock: shared path,\\n selects the full set')", ("src/a.py",), True, "uv.lock: shared path, selects the full set"),
+    ("raise KeyError()", ("src/a.py",), True, "KeyError"),  # as in CI: every doubt is the full run
+    ("return ['tests/unit/a_test.py'] * 3, ['cli'], '1 changed file(s)'", ("src/a.py",), False, "its CI runs only the 3 test files the change can affect"),
+    ("raise LookupError('full set')", ("apple/App/A.swift",), False, "its CI runs no Python tests for this change"),
+    ("raise LookupError('full set')", ("docs/a.md", "tests/unit/site_pages_test.py"), False, "only documents and the site changed"),
+])
+def test_the_question_put_to_cores_selector(tmp_path, selection, changed, full, why):
+    assert core_with_a_selector(tmp_path, selection, *changed) == {"full": full, "why": why}
 
 
 def test_a_suite_left_to_ci_is_recorded_for_the_commit_and_is_no_receipt(world):

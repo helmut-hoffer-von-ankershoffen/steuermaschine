@@ -1,7 +1,10 @@
-"""The full local unit and integration suite of one Core tree, and its receipt: `sm check --suite`, a step of `sm ship`.
+"""The full local unit and integration suite of one Core tree, and its receipt: `sm check --suite`, and in `sm ship` only
+where it is needed or asked for.
 
-Hosted CI repeated what this machine could have said: a unit or integration test that fails here too. So a code change is
-pushed only with a receipt that the whole suite passed on exactly its tree. One suite runs at a time on a machine (a lock
+A pull request that gets Core's full CI run needs no suite here before: that run is the proof, on every merge. On 21 and 22
+Dec 2026 a suite before each of 58 pushes would have found 7 of 23 red runs early, for 10 minutes each, one at a time. CI
+narrows a small change to the tests it can affect, though; for such a head the suite runs here before the push
+(`full_ci_run` asks Core's own selector). `sm ship --suite local` runs it by choice. One suite runs at a time on a machine (a lock
 of its own, which names its holder), in the heavy lane of the run lock, and none starts while a release needs this
 machine's cores (`release_at_work`). What the evidence is: `check_lib/suite.py`.
 
@@ -21,6 +24,7 @@ command, which the new version reads too; with another suite command there it fi
 
 from __future__ import annotations
 
+import json
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
@@ -180,6 +184,30 @@ def yield_to_release(rt: Any, wait: float) -> None:
             told = busy
         with writers_paused():
             clock.sleep(POLL_SECONDS)
+
+
+def full_ci_run(rt: Any, wt: Path) -> tuple[bool, str]:
+    """(whether the pull request of the head in WT gets Core's full CI run, why): the answer of Core's own selector in this very
+    worktree, as its CI asks it. What does not answer is no full run: the suite then runs here, as it always did."""
+    done = rt.providers.commands.run(["git", "-C", str(wt), "merge-base", "origin/main", "HEAD"], timeout=60)
+    base = str(done.out).strip()
+    if done.rc or not base:
+        return False, "the commit its change starts at cannot be read"
+    asked = rt.providers.commands.run(["uv", "run", "--no-project", "--no-build", "--python", "3.15", "python", "-c", suite.ASK_CI, base],
+                                      cwd=str(wt), timeout=300, env=environment())
+    try:
+        found = json.loads(str(asked.out).strip().splitlines()[-1]) if asked.rc == 0 else {}
+        full, why = found["full"], str(found["why"])
+    except (ValueError, IndexError, KeyError, TypeError):
+        return False, f"Core's selector (scripts/ci_focus.py) does not say what its CI runs: {(asked.err or asked.out).strip()[-160:] or 'no answer'}"
+    return full is True, why
+
+
+def failed_here(rt: Any, wt: Path) -> bool:
+    """The suite of exactly this tree ran here and was red."""
+    _head, tree, _dirty = state_of(rt.providers.commands, wt)
+    row = rt.providers.store.load(suite.FAILED, suite.key(tree, [str(word) for word in setting(rt, "suite_command")]))
+    return bool((row or {}).get("failures"))
 
 
 def leave_to_ci(rt: Any, wt: Path, reason: str) -> str:

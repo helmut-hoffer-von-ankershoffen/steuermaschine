@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm ship` no longer runs the full local suite before every push: the pull request's own full CI run is the proof. When Core's
+  selector narrows that run to the tests a small change can affect, or the suite of this tree was red here, it still runs here
+  first. `--suite local` runs it by choice; `--suite ci --suite-reason REASON` leaves it to CI in every case, as before.
 - A pull request whose diff guard findings the operator read (`sm queue add N --expected-head SHA --authorize-guard REASON`) joins a
   batch: one CI run for up to five of them. The batch is queued only when every finding of the combined diff is one of those, in
   a file that is byte for byte the one that was read; the findings are read again right before the merge.
