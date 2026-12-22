@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A GitHub run that has been queued for more than a day and has no job is left out wherever `sm` lists runs, and named once on
+  stderr. GitHub never starts such a run and refuses to cancel it; `sm self runners apply` waited two weeks for one of 7 Dec 2026.
 - `sm ship` no longer runs the full local suite before every push: the pull request's own full CI run is the proof. When Core's
   selector narrows that run to the tests a small change can affect, or the suite of this tree was red here, it still runs here
   first. `--suite local` runs it by choice; `--suite ci --suite-reason REASON` leaves it to CI in every case, as before.

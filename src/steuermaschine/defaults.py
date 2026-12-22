@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .deadruns import DeadRuns
 from .protocols import Busy, Prepared, Providers, Result
 
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -245,6 +246,16 @@ class Subprocess:
             return 127
 
 
+class Processes(Subprocess):
+    """The process runner of a command: a listing of GitHub runs comes without the runs GitHub never starts (deadruns.py)."""
+
+    def __init__(self) -> None:
+        self._runs = DeadRuns(super().run, time.time)
+
+    def run(self, argv: list[str], cwd: str | None = None, timeout: float | None = None, env: dict[str, Any] | None = None) -> Result:
+        return self._runs.run(argv, cwd=cwd, timeout=timeout, env=env)
+
+
 class GitVcs:
     def __init__(self, commands: Any, base_ref: str = "origin/main") -> None:
         self.c, self.base_ref = commands, base_ref
@@ -298,7 +309,7 @@ class NoAdmission:
 
 
 def core_providers(home: Path, base_ref: str = "origin/main") -> Providers:
-    commands = Subprocess()
+    commands = Processes()
     from .subjects import JournalStore  # pipeline runs live in their subject journals
 
     return Providers(clock=SystemClock(), store=JournalStore(home), notifier=StderrNotifier(), agents=BriefFiles(home / "briefs"),
