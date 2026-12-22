@@ -67,7 +67,7 @@ class QueueSettings(BaseModel):
                                                                 "project's state directory (the loops share it).",
                                           json_schema_extra=old_variable("HZ_ALARM_STATE"))
     alarm_notify: str | None = Field(None, description="The command that pushes an alarm to the owner (it gets the text as its argument); off: none. "
-                                                       "Default: release_train_notify, else the Telegram bridge's send script when it is installed.", json_schema_extra=old_variable("HZ_ALARM_NOTIFY"))
+                                                       "Default: release_train_notify, else a notification on this Mac.", json_schema_extra=old_variable("HZ_ALARM_NOTIFY"))
     alarm_renotify_minutes: float = Field(120.0, gt=0, description="Minutes before an alarm that is still on is pushed again.", json_schema_extra=old_variable("HZ_ALARM_RENOTIFY_MIN"))
     queue_records_dir: Path | None = Field(None, description="The checkout with the queue's records: research/ (known failures, queue order), the notes document, the bead database. Data only; nothing in it is executed. Unset: the queue, train and release commands that read it refuse, naming this key.")
     queue_core_repo: Path | None = Field(None, description=(

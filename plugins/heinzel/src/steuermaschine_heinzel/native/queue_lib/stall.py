@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fcntl
-import glob
 import json
 import os
 import re
@@ -167,16 +166,15 @@ def quiet_hours(now: float) -> bool:
 
 
 def notifier() -> str:
-    """The owner push command, the same route as hz-train; '' when none is configured."""
+    """The owner push command, the same route as the release train; '' when none is configured: a notification on this Mac."""
     chosen = wire.setting("alarm_notify")
     if chosen == "off":
         return ""
-    return chosen or wire.setting("release_train_notify") or next(iter(sorted(glob.glob(str(
-        Path.home() / ".claude/plugins/synced/*/telegram-bridge/skills/telegram-notify/scripts/send.sh")))), "")
+    return str(chosen or wire.setting("release_train_notify") or "")
 
 
 DELIVERY = "alarm-delivery"  # the alarm that says alarms reach nobody; it is recorded and shown, never pushed
-OSASCRIPT = "/usr/bin/osascript"  # the local fallback: a notification on this Mac; absent (or '' in tests): none
+OSASCRIPT = "/usr/bin/osascript"  # the route without a command, and the fallback: a notification on this Mac; absent (or '' in tests): none
 SHOWN, LOG_LINES = 200, 200
 SECRET = re.compile(r"https?://\S+|\b(?:bot)?\d{6,}:[\w-]{20,}|\b[A-Za-z0-9_-]{32,}\b")
 _outcome: list[str] = []  # why the last push() did not reach the owner ('' when it did); process() records it
@@ -225,15 +223,17 @@ def log_failure(reason: str) -> None:
 
 
 def push(text: str) -> bool:
-    """Push TEXT to the owner; when that fails, log why and show it on this Mac instead. True when either showed it."""
+    """Push TEXT to the owner: with the configured command, else as a notification on this Mac. When a configured command
+    fails, that is logged and the notification stands in. True when either showed it."""
     _outcome.clear()
     if wire.setting("alarm_notify") == "off":
         return False
-    reason = send(notifier(), text)
-    if not reason:
+    command = notifier()
+    reason = send(command, text)
+    shown = bool(reason) and local_notification(text)
+    if not reason or (shown and not command):
         _outcome.append("")
         return True
-    shown = local_notification(text)
     reason += " (shown only as a notification on this Mac)" if shown else ""
     log_failure(reason)
     _outcome.append(reason)

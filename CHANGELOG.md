@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A release candidate is no longer refused while main's flaky run has its retry: sm gives Core's base rule as long as Core's own
+  `BASE_WAIT` allows (at most 40 minutes), says in the log what it waits for, and raises `rc-branch-refused` only for a refusal
+  or the end of that wait. An approval that follows clears the alarm.
+- Without `alarm_notify` or `release_train_notify` an alarm is a notification on this Mac, without a delivery error. The
+  Telegram bridge's send script is no longer picked up by itself.
 - The old name of the Dev channel is gone from the code, the files' names, the texts and the test data; a test fails when it
   comes back. sm reads hz's old stored value (`edge`, up to 0.9.99rc32) in one place and shows `dev`. The readiness of
   release candidates accepts `beta`, `rc` or, for now, `edge` in Core's variable `RELEASE_CHANNELS`. The release watch and the

@@ -191,7 +191,7 @@ class Follower:
         if self.proven or self.clock.now() < self.prove_at:
             return
         try:
-            self.proven = rc_branch.proof(self.tag, self.repo, self.get, self.commands, self.core)
+            self.proven = rc_branch.proof(self.tag, self.repo, self.get, self.commands, self.core, self.say)
         except rc_branch.NotYet:
             return
         except rc_branch.Refused as refusal:
@@ -205,14 +205,17 @@ class Follower:
 
     def publish(self) -> tuple[str, str] | None:
         """From the tag: (state, why) once the pre-release is public or its Publish run failed."""
+        from .queue_lib import wire
+
         self.prove()
         release = self.get(f"releases/tags/{self.tag}")
         if isinstance(release, dict) and release.get("published_at") and not release.get("draft"):
             if self.proven:
                 self.testflight.at_published(self.version)
             return rc.PUBLISHED, ""
-        if self.proven:  # the approval asks for the whole proof again, with the run that waits
-            signing.approve_candidate(self.tag, self.repo, self.write, self.ghj, self.say, self.told, self.commands, self.core, self.clock.now(), self.refused)
+        # the approval asks for the whole proof again, with the run that waits; once GitHub took it, an earlier refusal is over
+        if self.proven and signing.approve_candidate(self.tag, self.repo, self.write, self.ghj, self.say, self.told, self.commands, self.core, self.clock.now(), self.refused):
+            wire.clear_alarm(REFUSED)
         why = failed(self.gh, f"repos/{self.repo}/actions/workflows/publish.yml/runs?branch={self.tag}&event=push&per_page=5", f"the Publish run of {self.tag}:")
         return (rc.FAILED, f"{why}; {self.tag} is spent, the next cut takes the next number") if why else None
 

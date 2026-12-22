@@ -144,15 +144,10 @@ def test_quiet_hours_without_tz_database(monkeypatch):
     assert stall.quiet_hours(NOW) is False
 
 
-def test_notifier_choices(monkeypatch, tmp_path):
-    monkeypatch.setattr(stall.Path, "home", classmethod(lambda cls: tmp_path))
+def test_notifier_choices(monkeypatch):
     monkeypatch.delenv("HZ_ALARM_NOTIFY", raising=False)
     monkeypatch.delenv("HZ_TRAIN_NOTIFY", raising=False)
     assert stall.notifier() == ""
-    script = tmp_path / ".claude/plugins/synced/x/telegram-bridge/skills/telegram-notify/scripts/send.sh"
-    script.parent.mkdir(parents=True)
-    script.write_text("#!/bin/sh\n")
-    assert stall.notifier() == str(script)
     monkeypatch.setenv("HZ_TRAIN_NOTIFY", "/train")
     assert stall.notifier() == "/train"
     monkeypatch.setenv("HZ_ALARM_NOTIFY", "/alarm")
@@ -203,6 +198,21 @@ def test_a_failed_push_is_logged_shown_locally_and_recorded_until_one_arrives(st
     remote[0] = 0
     stall.process([{"cls": "ALERT", "key": "b", "text": "again"}], "queue", NOW + 1, complete=False)
     assert stall.undelivered() == ""
+
+
+def test_without_a_command_the_notification_on_this_mac_is_the_delivery_and_no_error(state, monkeypatch, capsys):
+    monkeypatch.setattr(stall, "quiet_hours", lambda now: False)
+    monkeypatch.setattr(stall, "OSASCRIPT", "/bin/sh")  # exists; the runner below is fake
+    monkeypatch.delenv("HZ_ALARM_NOTIFY", raising=False)
+    calls, shown = [], [0]
+    monkeypatch.setattr(stall.wire, "run", lambda argv, **kw: calls.append(argv) or SimpleNamespace(returncode=shown[0]))
+    stall.save({"alarm-delivery": {"cls": "ALERT", "text": "alarms are not delivered: send.sh exited 3", "sources": ["delivery"], "first": 1, "last": 1}})
+    out = stall.process([{"cls": "ALERT", "key": "a", "text": "boom"}], "queue", NOW)
+    assert out[0]["pushed"] and [c[0] for c in calls] == ["/bin/sh"] and calls[0][-1] == "ALERT boom"
+    assert stall.undelivered() == "" and not state.with_name("alarm-delivery.log").exists() and capsys.readouterr().err == ""
+    shown[0] = 1  # no notification either: that is an error
+    stall.process([{"cls": "ALERT", "key": "b", "text": "again"}], "queue", NOW + 1, complete=False)
+    assert stall.undelivered().startswith("alarms are not delivered: no notifier is configured")
 
 
 def test_without_a_notifier_and_without_a_local_route_the_alarm_stays_due(state, monkeypatch):

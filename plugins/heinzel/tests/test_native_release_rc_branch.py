@@ -2,6 +2,8 @@
 follower from the dispatch to the published pre-release, and the RC timer on that path. GitHub is a table of paths."""
 
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -97,7 +99,7 @@ def test_every_check_runs_mains_scripts_from_mains_checkout_and_the_stamps_polic
     scripts = [c for c in hub.commands.calls if c[0] == "uv"]
     assert [next(w for w in ("verify", "-c", "ready") if w in c) for c in scripts] == ["verify", "-c", "ready"]
     assert all("/main/scripts/" in next(w for w in c if w.endswith(".py")) and "/stamp/scripts/" not in " ".join(c) for c in scripts)
-    assert scripts[0][-1] == BASE and scripts[1][-1] == BASE and scripts[1][-2].endswith("/main/scripts/release_signing_policy.py")
+    assert scripts[0][-1] == BASE and scripts[1][-2:] == [BASE, "ask"] and scripts[1][-3].endswith("/main/scripts/release_signing_policy.py")
 
 
 @pytest.mark.parametrize(("change", "why"), [
@@ -141,6 +143,84 @@ def test_anything_else_waits_for_a_person_and_says_why_once(change, why):
     assert hub.approve(now=1100.0) == [] and len(hub.commands.calls) == calls  # not checked again at every look
     assert hub.approve(now=1000.0 + signing.CHECK_AGAIN) == [] and len(hub.lines) == 1
     assert not [c for c in hub.commands.calls if c[3:5] == ["worktree", "add"]] or "stamp" in hub.removed()
+
+
+POLICY = '''import json, sys
+BASE_WAIT, BASE_POLL = 1200, 60
+NEEDS, STATE = {needs}, {state!r}
+class Wait(Exception): pass
+class PolicyError(Exception): pass
+def tested_base(parent):
+    began = now = json.load(open(STATE))  # the simulated clock, in seconds
+    while now < NEEDS or {red}:
+        why = PolicyError(f"main is red at {{parent[:9]}}") if {red} else Wait("the push run on " + parent[:9] + " failed its first attempt; waiting for its retry")
+        if {red} or now + BASE_POLL > began + BASE_WAIT:
+            raise PolicyError(f"the base rule does not admit {{parent[:9]}}: Wait: {{why}}") from why
+        now += BASE_POLL
+        json.dump(now, open(STATE, "w"))
+'''
+
+
+class WaitingCore(Github):
+    """Core main's base rule as a real script, started with sm's own snippet; it waits on a simulated clock."""
+
+    def __init__(self, tmp_path, needs, red=False, policy=POLICY):
+        super().__init__()
+        self.clock, self.timeouts = tmp_path / "clock", []
+        self.clock.write_text("0")
+        self.policy = policy.format(needs=needs, state=str(self.clock), red=red)
+        plain = self.commands.run
+
+        def run(argv, cwd=None, timeout=None, env=None):
+            if argv[3:5] == ["worktree", "add"] and argv[-2].endswith("/main"):
+                (Path(argv[-2]) / "scripts").mkdir(parents=True)
+                (Path(argv[-2]) / "scripts" / "release_signing_policy.py").write_text(self.policy)
+            if "-c" not in argv:
+                return plain(argv, cwd=cwd, timeout=timeout, env=env)
+            before = json.loads(self.clock.read_text())
+            done = subprocess.run([sys.executable, *argv[argv.index("-c"):]], capture_output=True, text=True, check=False)
+            self.timeouts.append(timeout)
+            if json.loads(self.clock.read_text()) - before > timeout:  # what the real runner does
+                return Result(124, "", f"timed out after {timeout}s: uv")
+            return Result(done.returncode, done.stdout, done.stderr)
+
+        self.commands.run = run
+
+
+def test_a_base_whose_retry_takes_six_minutes_is_waited_for_said_and_approved_without_an_alarm(tmp_path):
+    hub = WaitingCore(tmp_path, needs=360)
+    assert len(hub.approve()) == 1 and hub.alarms == []
+    assert hub.lines[0] == "wait main's base rule on bbbbbbbbb, at most 20 min: the push run on bbbbbbbbb failed its first attempt; waiting for its retry"
+    assert len(hub.lines) == 2 and hub.lines[1].startswith("ok   signing approved for run 7")
+    assert json.loads(hub.clock.read_text()) == 360 and hub.timeouts == [300, 1500]  # Core's own 1200 and the time of its reads
+
+
+def test_only_the_end_of_the_wait_or_a_refusal_alarms(tmp_path):
+    hub = WaitingCore(tmp_path, needs=99999)
+    assert hub.approve() == [] and len(hub.alarms) == 1 and "main's base rule refuses bbbbbbbbb" in hub.alarms[0] and "waiting for its retry" in hub.alarms[0]
+    assert json.loads(hub.clock.read_text()) == 1200 and hub.lines[0].startswith("wait ")
+    hub = WaitingCore(tmp_path, needs=0, red=True)
+    assert hub.approve() == [] and len(hub.alarms) == 1 and "main is red at bbbbbbbbb" in hub.alarms[0]
+    assert hub.timeouts == [300] and len(hub.lines) == 1  # refused at once: nothing is waited for
+    hub = WaitingCore(tmp_path, needs=360, policy=POLICY.replace("BASE_WAIT, BASE_POLL = 1200, 60", "BASE_WAIT = 600 * 2; BASE_POLL = 60"))
+    assert hub.approve() == [] and "Core names no BASE_WAIT" in hub.alarms[0]
+
+
+def test_a_hold_set_while_the_base_rule_waits_stops_the_approval(tmp_path):
+    hub = WaitingCore(tmp_path, needs=360)
+    say = hub.lines.append
+    hub.lines = SimpleNamespace(append=lambda line: (say(line), hub.variables[1].update(value="tag")))
+    assert hub.approve() == [] and hub.alarms == ["RELEASE_HOLD is set"]
+
+
+@pytest.mark.parametrize(("text", "seconds"), [
+    ("BASE_WAIT, BASE_POLL = 1200, 60", 1200), ("BASE_WAIT = 900", 900), ("X = 1\nA = BASE_WAIT = 60", 60), ("BASE_WAIT = 86400", rc_branch.BASE_WAIT_CAP),
+    ("BASE_WAIT = -5", 0), ("BASE_WAIT = '1200'", 0), ("OTHER = 1", 0), ("def broken(", 0), (None, 0)])
+def test_the_length_of_the_wait_is_cores_own_number_with_a_cap(tmp_path, text, seconds):
+    policy = tmp_path / "release_signing_policy.py"
+    if text is not None:
+        policy.write_text(text)
+    assert rc_branch.base_wait(policy) == seconds
 
 
 def test_a_refused_run_is_approved_once_its_evidence_is_there():
@@ -250,7 +330,7 @@ def rt(tmp_path, monkeypatch, gh):
     monkeypatch.setattr(rc_follow, "start", lambda: rt.started.append(1))
     rt.proofs = [STAMP]  # what the origin proof answers, one after another; the last one stays
 
-    def proof(tag, repo, get, commands, core):
+    def proof(tag, repo, get, commands, core, say):
         answer = rt.proofs.pop(0) if len(rt.proofs) > 1 else rt.proofs[0]
         if isinstance(answer, Exception):
             raise answer
@@ -329,6 +409,17 @@ def test_nothing_of_the_tag_is_built_before_its_origin_is_proven_and_a_refusal_a
     assert "no green cut run of main made this tag" in seen[1][0][rc_follow.REFUSED] and seen[1][1] == []
     assert all(calls == [] for _, calls in seen[1:10])  # five minutes until the next look
     assert code == 0 and TestflightStep.made[0].calls == [("start", VERSION, STAMP), ("published", VERSION)] and rc_follow.REFUSED not in rt.alarms
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_an_approval_that_github_took_ends_an_earlier_refusal(rt, gh, monkeypatch, taken):
+    request(rt, rc.TAGGED)
+    looks = [lambda refused: bool(refused("main's base rule refuses bbbbbbbbb")), lambda refused: taken]
+    monkeypatch.setattr(signing, "approve_candidate", lambda *a: (looks.pop(0) if len(looks) > 1 else looks[0])(a[-1]))
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True, "publish": RUNNING}, {"tagged": True, "publish": RUNNING}, {"tagged": True, "release": PUBLIC}])
+        assert followed(rt)[1] == 0
+    assert (rc_follow.REFUSED in rt.alarms) is not taken
 
 
 def test_an_unproven_tag_that_is_published_anyway_never_reaches_testflight(rt, gh, monkeypatch):
