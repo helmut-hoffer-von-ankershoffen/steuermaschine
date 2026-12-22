@@ -75,6 +75,7 @@ def test_an_unchanged_list_is_one_conditional_read_answered_304(world):
 @pytest.mark.parametrize("conclusion", ["failure", "startup_failure", "timed_out"])
 def test_each_release_workflow_alerts_on_a_failing_newest_run(world, workflow, conclusion):
     world.answers.append((0, answer([run(9, workflow, conclusion), run(8, workflow, "success"), run(10, "ci.yml", "failure")])))
+    world.answers.append(failed("Make v0.9.101 Stable"))  # read for promote.yml alone: which job failed
     assert list(world.tick()) == [f"release-workflow:{workflow}"]
     assert f"ended {conclusion}:" in world.raised[f"release-workflow:{workflow}"]
     assert "https://example.invalid/runs/9" in world.raised[f"release-workflow:{workflow}"]
