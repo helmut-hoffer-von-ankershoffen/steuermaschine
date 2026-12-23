@@ -8,7 +8,8 @@ that runs them (`daemon queue`, `daemon train`, `queue add|drop|hold|unhold`, `h
     pr/<N>            queue    the queue entry of the PR (status, detail, added, wait reason)
     version/<X.Y.Z>   train    the train of that version; tail: its release tail; receipt: the receipt in flight
     branch/main       queue    the queue as a whole (which PRs, blocked, last batch, main's failure and reruns)
-                      freeze, holds, releases (accepted, dropped), trains, tails, receipt, alarms
+                      freeze, holds, releases (accepted, dropped), trains, tails, receipt
+                      alarm:<KEY>   one alarm, when it changed ({}: it is gone)
 
 `go` reads only these journals and GitHub (`view(...)` gives the old readers' shapes back), so a NEXT never comes from a
 file no command keeps current.
@@ -16,7 +17,9 @@ file no command keeps current.
 
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +29,9 @@ from .go_lib import legacy
 
 MAIN = ("branch", "main")
 FOLDERS = ("", "release", "train", "release-holds")  # of the state directory: where the files are that `mirror` reads
-MOVING = ("last", "notified")  # of an alarm: when it was seen and told again; a copy of 129 alarms for each such move made 95 MB in 12 days
+MOVING = ("last", "notified")  # of an alarm: when it was seen and told again, no change of the alarm
+ALARM = "alarm:"  # + the key: the event of one alarm
+ALARMS = "alarms"  # the event before: a copy of all alarms whenever one of them moved, 3026 copies and 95 MB in 12 days
 _mirrored: dict[Path, Any] = {}  # state directory -> `stamp` of the files as this process mirrored them last
 ITEMS = "items"
 
@@ -47,6 +52,54 @@ def stamp(state_dir: Path) -> tuple[Any, ...] | None:
         except OSError:
             return None
     return tuple(sorted(found))
+
+
+def alarm_changes(before: dict[str, Any], alarms: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """(key, alarm) of each alarm that is not in BEFORE as it is in ALARMS now; {}: it is gone."""
+    for key, row in alarms.items():
+        alarm = {name: value for name, value in row.items() if name not in MOVING} if isinstance(row, dict) else {"value": row}
+        if before.get(key) != alarm:
+            yield key, alarm
+    for key, alarm in before.items():
+        if alarm and key not in alarms:
+            yield key, {}
+
+
+def journaled_alarms(journals: Journals) -> dict[str, Any]:
+    """key -> the newest state of every alarm that has its own event ({}: gone)."""
+    return {name.removeprefix(ALARM): journals.latest(*MAIN, name) or {} for name in journals.names(*MAIN) if name.startswith(ALARM)}
+
+
+def compact(journals: Journals | None) -> list[str]:
+    """Turn the copies of all alarms in the journal of main into the changes between them, each alarm by itself with its time.
+    The newest copy stays: a release before this one reads it. Only while no other command writes."""
+    if journals is None:
+        return []
+    copies = [n for n, (event, _) in enumerate(journals.lines(*MAIN)) if event == ALARMS]
+    if len(copies) < 2:
+        return []
+
+    def lines() -> Iterator[bytes]:
+        known: dict[str, Any] = {}
+        for n, (event, line) in enumerate(journals.lines(*MAIN)):
+            try:
+                row = json.loads(line) if event == ALARMS or event.startswith(ALARM) else {}
+            except ValueError:  # what cannot be read stays as it is
+                row = {}
+            if event == ALARMS and isinstance(row.get("data"), dict):
+                for key, alarm in list(alarm_changes(known, row["data"])):
+                    known[key] = alarm
+                    yield json.dumps({"at": row.get("at"), "data": alarm, "event": f"{ALARM}{key}"}, sort_keys=True).encode() + b"\n"
+                if n != copies[-1]:
+                    continue
+            elif event.startswith(ALARM) and row:
+                known[event.removeprefix(ALARM)] = row.get("data") or {}
+            yield line
+
+    path = journals.path(*MAIN)
+    size = path.stat().st_size
+    journals.rewrite(*MAIN, lines(), keep="main.with-alarm-copies.jsonl.gz")
+    return [f"{MAIN[0]}/{MAIN[1]}: {len(copies)} copies of the alarm list became the changes between them, {size / 1e6:.0f} MB -> {path.stat().st_size / 1e6:.0f} MB"]
 
 
 def mirror(journals: Journals | None, state_dir: Path, now: float) -> list[str]:
@@ -70,7 +123,7 @@ def mirror(journals: Journals | None, state_dir: Path, now: float) -> list[str]:
     put(*MAIN, "freeze", {"on": legacy.merge_frozen(state_dir)})
     put(*MAIN, "holds", {"files": legacy.hold_files(state_dir), "release": legacy.release_holds(state_dir)})
     for name, read in (("trains", lambda: legacy.active_trains(state_dir)), ("tails", lambda: legacy.release_tails(state_dir)),
-                       ("receipt", lambda: legacy.release_receipt(state_dir)), ("alarms", lambda: legacy.alarm_state(state_dir))):
+                       ("receipt", lambda: legacy.release_receipt(state_dir)), (ALARMS, lambda: legacy.alarm_state(state_dir))):
         try:
             value = read()
         except (OSError, ValueError):
@@ -88,7 +141,8 @@ def mirror(journals: Journals | None, state_dir: Path, now: float) -> list[str]:
                 put("version", str(value["version"]), "receipt", value)
             put(*MAIN, "receipt", {"version": str(value.get("version")) if isinstance(value, dict) and value.get("version") else ""})
         else:
-            put(*MAIN, "alarms", {key: {k: v for k, v in row.items() if k not in MOVING} if isinstance(row, dict) else row for key, row in value.items()})
+            for key, alarm in list(alarm_changes(journaled_alarms(journals), value)):
+                put(*MAIN, f"{ALARM}{key}", alarm)
     put(*MAIN, "releases", {"accepted": legacy.accepted_versions(state_dir), "dropped": legacy.dropped_candidates(state_dir)})
     return changed
 
@@ -137,7 +191,9 @@ class View:
         return list(self.main("releases", {}).get("dropped", []))
 
     def alarm_state(self) -> dict[str, Any]:
-        found = self.main("alarms", {})
+        if any(name.startswith(ALARM) for name in self.j.names(*MAIN)):
+            return {key: alarm for key, alarm in journaled_alarms(self.j).items() if alarm}
+        found = self.main(ALARMS, {})  # no command of this release has mirrored yet
         return found if isinstance(found, dict) else {}
 
 

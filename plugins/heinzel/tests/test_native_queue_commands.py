@@ -432,16 +432,72 @@ def test_an_idle_minute_of_the_loop_reads_no_journal(rt, gh, bytes_read):
     assert passes[-1] == passes[0]  # the 59 idle passes read nothing
 
 
-def test_an_alarm_that_is_only_seen_again_writes_no_new_copy_of_all_alarms(tmp_path):
+def alarm(text="stall", at=1.0, **more):
+    return {"cls": "WARN", "text": text, "first": 1.0, "last": at, "notified": at, **more}
+
+
+def test_an_alarm_is_written_when_it_changed_and_only_that_one(tmp_path):
     from steuermaschine.subjects import Journals
     from steuermaschine_heinzel.native import journal_view
 
-    j, alarm = Journals(tmp_path / "journals"), {"cls": "WARN", "text": "stall", "first": 1.0, "last": 1.0, "notified": 1.0}
-    for last, text in ((1.0, "stall"), (2.0, "stall"), (3.0, "stall for an hour")):
-        (tmp_path / "alarm.json").write_text(json.dumps({"stall:801": {**alarm, "last": last, "notified": last, "text": text}}))
-        journal_view.mirror(j, tmp_path, last)
-    assert [row["at"] for row in j.events("branch", "main", "alarms")] == [1.0, 3.0]
-    assert journal_view.View(j).alarm_state() == {"stall:801": {"cls": "WARN", "text": "stall for an hour", "first": 1.0}}
+    j, kept = Journals(tmp_path / "journals"), {"cls": "WARN", "text": "stall", "first": 1.0}
+    states = [{"stall:801": alarm(), "lint:a": alarm("a")}, {"stall:801": alarm(at=2.0), "lint:a": alarm("a", 2.0)},
+              {"stall:801": alarm("stall for an hour", 3.0), "lint:a": alarm("a", 3.0)}, {"lint:a": alarm("a", 4.0)}, {"lint:a": alarm("a"), "stall:801": alarm(at=5.0)}]
+    seen = []
+    for at, state in enumerate(states, 1):
+        (tmp_path / "alarm.json").write_text(json.dumps(state))
+        journal_view.mirror(j, tmp_path, float(at))
+        seen.append(journal_view.View(Journals(tmp_path / "journals")).alarm_state())
+    assert [(row["at"], row["data"].get("text")) for row in j.events("branch", "main", "alarm:stall:801")] == [(1.0, "stall"), (3.0, "stall for an hour"), (4.0, None), (5.0, "stall")]
+    assert len(j.events("branch", "main", "alarm:lint:a")) == 1 and not j.events("branch", "main", "alarms")
+    assert seen[1] == seen[0] == {"stall:801": kept, "lint:a": {**kept, "text": "a"}} and list(seen[3]) == ["lint:a"] and seen[4]["stall:801"] == kept
+
+
+def test_the_copies_of_all_alarms_become_their_changes_and_none_is_lost(tmp_path):
+    """The journal of main held 3026 copies of the alarm list, 95 of its 98 MB. Every state an alarm had, and when, must stay."""
+    import gzip
+    import random
+
+    from steuermaschine.subjects import Journals
+    from steuermaschine_heinzel.native import journal_view
+
+    j, dice, state, copies = Journals(tmp_path), random.Random(7), {}, []
+    for at in range(200):
+        for key in dice.sample(["queue-green:1", "lint:a", "asks:open", 'odd "key"'], 2):
+            state = {**state, key: alarm(dice.choice(["x", "y"]), float(at))} if dice.random() < 0.8 else {k: v for k, v in state.items() if k != key}
+        copies.append((float(at), {k: {a: b for a, b in v.items() if a not in ("last", "notified")} for k, v in state.items()}))
+        j.append("branch", "main", "alarms", state, float(at), repeat=True)
+        j.append("branch", "main", "queue", {"n": at}, float(at))
+    path = j.path("branch", "main")
+    with path.open("a") as handle:
+        handle.write("a line nobody can read\n")
+    before, others = path.read_bytes(), j.events("branch", "main", "queue")
+    (said,) = journal_view.compact(j)
+    assert "200 copies of the alarm list became the changes between them" in said and path.stat().st_size < len(before) / 2
+    known, rows = {}, [row for row in j.events("branch", "main") if row["event"].startswith("alarm:")]
+    for at, copy in copies:
+        while rows and rows[0]["at"] <= at:
+            row = rows.pop(0)
+            known[row["event"].removeprefix("alarm:")] = row["data"]
+        assert {key: data for key, data in known.items() if data} == copy, at
+    assert not rows and j.events("branch", "main", "queue") == others and b"a line nobody can read\n" in path.read_bytes()
+    assert gzip.decompress((path.parent / "main.with-alarm-copies.jsonl.gz").read_bytes()) == before and j.keys("branch") == ["main"]
+    assert journal_view.View(j).alarm_state() == copies[-1][1] and j.latest("branch", "main", "alarms") == state  # a release before this one still reads the newest copy
+    assert journal_view.compact(j) == [] and journal_view.compact(None) == [] and journal_view.compact(Journals(tmp_path / "none")) == []
+    j.append("branch", "main", "alarms", {"lint:b": alarm("b", 300.0)}, 300.0)  # an older release was live again for a while
+    assert journal_view.compact(j) and list(journal_view.View(j).alarm_state()) == ["lint:b"]
+    assert gzip.decompress((path.parent / "main.with-alarm-copies.jsonl.gz").read_bytes()) == before  # the first original stays
+
+
+def test_a_switch_compacts_the_journal(rt, tmp_path):
+    from steuermaschine.subjects import JournalStore
+
+    rt.providers.store = JournalStore(tmp_path / "home")
+    for at in range(3):
+        rt.providers.store.journals.append("branch", "main", "alarms", {"lint:a": alarm(at=float(at))}, float(at))
+    said = plugin.sm_journal_migrate(rt.providers, rt.settings)
+    rows = rt.providers.store.journals.events("branch", "main", "alarm:lint:a")
+    assert "3 copies of the alarm list" in said[0] and [row["data"].get("text") for row in rows] == ["stall", None]  # then `mirror`: there is no alarm now
 
 
 def test_a_freeze_that_starts_while_the_tick_arms_is_undone_at_once(rt, gh):
