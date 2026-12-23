@@ -210,6 +210,28 @@ def test_a_merge_refused_for_its_address_names_the_setting(monkeypatch, immediat
     assert mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)[0] and "merge-author" not in stall.load()
 
 
+@pytest.mark.parametrize("immediate", [True, False])
+def test_a_merge_refused_in_other_words_shows_no_address(monkeypatch, capsys, immediate):
+    said = "GraphQL: someone@example.com may not author this (mergePullRequest)"
+    refusal = (1, json.dumps({"data": None, "errors": [{"message": said}]})) if immediate else (1, said + "\n")
+    Script(monkeypatch, [open_pr()], merge=refusal, api=refusal)
+    merged, detail = mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)
+    printed = capsys.readouterr()
+    assert not merged and "GraphQL: [address] may not author this (mergePullRequest)" in detail
+    assert "@" not in detail + printed.out + printed.err
+
+
+def test_an_update_that_fails_once_is_tried_again(monkeypatch):
+    behind, answers = open_pr(mergeStateStatus="BEHIND"), ["it has all of that already", "HTTP 502", ""]
+    Script(monkeypatch, [open_pr(), {"statusCheckRollup": [OK]}, behind, {"statusCheckRollup": [OK]}, behind, {"statusCheckRollup": [OK]}, open_pr()])
+    monkeypatch.setattr(mt, "update", lambda repo, pr: answers.pop(0))
+    assert mt.train("o/r", "1") == (True, HEAD[:8]) and not answers
+    Script(monkeypatch, [open_pr(), {"statusCheckRollup": [OK]}, behind, {"statusCheckRollup": [OK]}, behind, {"statusCheckRollup": [OK]}, behind])
+    monkeypatch.setattr(mt, "update", lambda repo, pr: "HTTP 502")
+    merged, detail = mt.train("o/r", "1")
+    assert not merged and detail == "state BEHIND; the branch was not updated: HTTP 502"
+
+
 @pytest.mark.parametrize("address", ["", "someone@example.com"])
 def test_without_a_noreply_address_the_train_reads_updates_and_merges_nothing(monkeypatch, capsys, address):
     s = Script(monkeypatch, [open_pr()])

@@ -201,6 +201,14 @@ def test_a_refused_address_is_an_alert_in_the_same_tick_and_stays_one(rt, gh, mo
     assert items(rt)[-1]["detail"] == "auto-merge armed" and "merge-author" not in alarms()
 
 
+def test_every_tick_asks_again_after_a_no(rt, gh, real_author):  # noqa: F811
+    queue_one(rt)
+    gh.on("pr list", []).on("viewerPossibleCommitEmails", "false\n")
+    for ticks in (1, 2):
+        assert tick(rt).exit_code == 0 and not merges(gh)
+        assert len([line for line in gh.lines() if "viewerPossibleCommitEmails" in line]) == ticks
+
+
 def test_release_candidate_stays_queued_while_merging_checks_are_pending(rt, gh, monkeypatch):  # noqa: F811
     from steuermaschine_heinzel.native.release_lib import exact_queue
 

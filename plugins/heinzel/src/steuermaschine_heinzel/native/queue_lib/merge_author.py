@@ -84,7 +84,7 @@ def asks(repo: str, email: str) -> bool | None:
     """Whether the account may author a commit of REPO with EMAIL; None when GitHub cannot be read."""
     owner, _, name = repo.partition("/")
     code, out = hzlib.gh("api", "graphql", "-f", f"query={ASK}", "-f", f"owner={owner}", "-f", f"name={name}", "--jq",
-                         f'.data.repository.viewerPossibleCommitEmails | if type == "array" then any(. == {json.dumps(email)}) else "unknown" end')
+                         f'.data.repository.viewerPossibleCommitEmails | if (. // []) == [] then "unknown" else any(ascii_downcase == {json.dumps(email.lower())}) end')
     return {"true": True, "false": False}.get(out.strip()) if code == 0 else None
 
 
@@ -122,12 +122,13 @@ def refusal(repo: str, out: str) -> str:
 
 
 def taken() -> None:
-    """GitHub took a merge with the address: that ends the ALERT of a refusal, in every repository, for the setting is the account's."""
+    """GitHub took a merge with the address: that ends the ALERT, also one of a no that cannot be asked again, and the marks of
+    a refusal in every repository, for the setting is the account's."""
     kept = _kept()
     left = {name: row for name, row in kept.items() if not (isinstance(row, dict) and "refused" in row)}
-    if left != kept:
-        with contextlib.suppress(Exception):
-            wire.clear_alarm(ALARM)
+    with contextlib.suppress(Exception):
+        wire.clear_alarm(ALARM)
+        if left != kept:
             stall_wake.write_json(statedir.root() / KEPT, left)
 
 

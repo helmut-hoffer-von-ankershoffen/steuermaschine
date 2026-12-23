@@ -1,6 +1,8 @@
 """queue_lib.merge_author: what GitHub merges for sm carries the owner's noreply address, or is not merged."""
 
 import json
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -113,7 +115,17 @@ def test_the_question_brings_back_no_address(github):
     assert merge_author.read("o/r") == (hzlib.OWNER_EMAIL, "")
     [ask] = github.asked
     assert ask[:2] == ("api", "graphql") and "viewerPossibleCommitEmails" in ask[3] and ask[4:8] == ("-f", "owner=o", "-f", "name=r")
-    assert ask[8] == "--jq" and f'any(. == "{hzlib.OWNER_EMAIL}")' in ask[9]  # `gh` itself makes true or false of the list
+    assert ask[8] == "--jq" and f'any(ascii_downcase == "{hzlib.OWNER_EMAIL.lower()}")' in ask[9]  # `gh` itself makes true or false of the list
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="jq is not installed")
+@pytest.mark.parametrize(("listed", "answer"), [
+    ([hzlib.OWNER_EMAIL], "true"), (["someone@example.com", hzlib.OWNER_EMAIL.upper()], "true"), (["someone@example.com"], "false"), ([], "unknown"), (None, "unknown")])
+def test_the_question_reads_the_list(github, listed, answer):
+    """An empty list is no answer: it must not stop every merge."""
+    merge_author.asks("o/r", hzlib.OWNER_EMAIL)
+    data = json.dumps({"data": {"repository": {"viewerPossibleCommitEmails": listed}}})
+    assert subprocess.run(["jq", "-r", github.asked[0][9]], input=data, capture_output=True, text=True, check=True).stdout.strip() == answer
 
 
 def test_a_yes_is_kept_for_a_day_and_for_this_address_alone(github, monkeypatch):
@@ -208,9 +220,15 @@ def test_another_yes_does_not_end_the_alert_of_a_refusal_but_a_merge_does(github
             assert merge_author.read("o/r") == (hzlib.OWNER_EMAIL, "") and not github.alarms  # it goes on trying
         merge()
         assert ("clear", "merge-author") in github.alarms and "refused" not in (statedir.root() / merge_author.KEPT).read_text()
-        github.alarms.clear()
-        merge()
-        assert ("clear", "merge-author") not in github.alarms
+
+
+def test_a_merge_ends_the_alert_of_a_no_that_can_no_longer_be_asked(github):
+    github.answers = ["false"]
+    assert merge_author.read("o/r")[1] == merge_author.CLOSED and github.alarms.pop()[1] == "ALERT"
+    github.answers = ["unknown"]
+    merge_author.begin()
+    assert merge_author.read("o/r")[1] == "" and not github.alarms  # an unreadable answer holds nothing back and proves nothing
+    assert merge_author.merge_now(Gh(), "o/r", "7", HEAD)[0] == 0 and github.alarms == [("clear", "merge-author")]
 
 
 def test_a_merge_that_made_no_commit_and_another_refusal_prove_nothing(github):

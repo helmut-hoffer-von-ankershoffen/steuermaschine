@@ -233,10 +233,11 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
         if immutable_recovery and status == "BEHIND":
             return False, "recovery head is behind protected main; preserve original evidence"
         if status == "BEHIND" and not queue_core:
-            if (why := update(repo, pr)) not in ("", merge_author.UP_TO_DATE):
+            if merge_author.SETTING in (why := update(repo, pr)):
                 detail = f"behind main, and the branch was not updated: {why}"
                 print(f"#{pr} NOT merged, {detail}", flush=True)
                 return False, detail
+            merge_failure = "" if why in ("", merge_author.UP_TO_DATE) else f"the branch was not updated: {why}"  # tried again
             continue
         if status == "BEHIND" and not bad:  # a Core head behind main was not tested as the tree that merges: update it, CI runs again, requeue
             if queue_core and expected_head:
@@ -314,8 +315,7 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
             if not merged:
                 merge_failure = f"gh pr merge exited {code}"
                 if reason := merge_diagnostic(output):
-                    refused = merge_author.refusal(repo, reason)
-                    merge_failure += f": {refused if merge_author.SETTING in refused else reason}"
+                    merge_failure += f": {merge_author.refusal(repo, reason)}"
                 outcome = read_back(repo, pr)  # a failed call may still have merged: never assume either way
                 if outcome == "merged":
                     print(f"#{pr} merged at {head[:8]} (read back after {merge_failure})", flush=True)
