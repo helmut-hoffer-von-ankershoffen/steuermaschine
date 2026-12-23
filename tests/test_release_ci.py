@@ -1041,6 +1041,12 @@ def test_the_driver_check_reads_the_real_process_list(monkeypatch):
         child.communicate(b"")
 
 
+def test_the_driver_check_lists_every_driver_not_only_the_first_three(monkeypatch):
+    lines = "\n".join(f"{n} steuermaschine release drive 9.9.{n}" for n in range(1, 6))
+    monkeypatch.setattr(rc, "PS", ("printf", "%s\n", lines))
+    assert len(rc.driver_processes() or []) == 5
+
+
 def test_processes_that_cannot_be_listed_hold_the_swap(follower, monkeypatch):
     stable, clone, home, _cand = follower
     api_get = to_canary(follower, [])

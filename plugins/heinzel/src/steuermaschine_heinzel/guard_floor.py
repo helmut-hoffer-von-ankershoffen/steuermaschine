@@ -205,15 +205,76 @@ def commands_only(command: str) -> str:
     return rest if all(word in ONLY_TEXT for word in started) and not RUNS_TEXT.search(rest) and not PRINTED.search(rest) else command
 
 
-def segments(command: str) -> list[list[str]]:
+def segments(command: str, started_only: bool = False) -> list[list[str]]:
     """The simple commands of a command line, each as words (leading VAR=value dropped), without the text it only writes
-    (`commands_only`); a shell's -c string and eval's arguments are split again."""
-    return _split(commands_only(command))
+    (`commands_only`); a shell's -c string and eval's arguments are split again. STARTED_ONLY: text inside quotes is not split
+    (it starts nothing) unless a shell runs it (`_line_parts`); the other rules split everywhere and fail closed."""
+    return _split(commands_only(command), started_only)
 
 
-def _split(command: str) -> list[list[str]]:
+def _quotes_close(line: str) -> bool:
+    """Whether every quote of LINE is closed at its end (a backslash escapes the next character outside single quotes)."""
+    inside, at = "", 0
+    while at < len(line):
+        char = line[at]
+        if char == "\\" and inside != "'":
+            at += 1
+        elif inside:
+            inside = "" if char == inside else inside
+        elif char in "'\"":
+            inside = char
+        at += 1
+    return not inside
+
+
+def _substitution(line: str, at: int) -> tuple[str, int]:
+    """The text of the `$(...)` or backtick substitution that starts at LINE[AT] inside double quotes, and where it ends."""
+    if line[at] == "`":
+        end = at + 1
+        while end < len(line) and line[end] != "`":
+            end += 2 if line[end] == "\\" else 1
+        return line[at + 1:end], end + 1
+    depth, end = 1, at + 2
+    while end < len(line) and depth:
+        depth += {"(": 1, ")": -1}.get(line[end], 0)
+        end += 1
+    return line[at + 2:end - 1 if depth == 0 else end], end
+
+
+def _line_parts(line: str) -> list[str]:
+    """The pieces of one LINE at the places SEGMENT names, but not inside quotes: text in a quoted argument starts nothing. What a
+    shell runs inside double quotes after all (`$(...)`, backticks) is a piece of its own. A line that ends inside a quote is cut
+    everywhere, as before (a here-document body with an apostrophe, a command that is not whole)."""
+    if not _quotes_close(line):
+        return SEGMENT.split(line)
+    parts, current, inside, at = list[str](), "", "", 0
+    while at < len(line):
+        char = line[at]
+        if char == "\\" and inside != "'":
+            current, at = current + line[at:at + 2], at + 2
+        elif inside == "'":
+            current, at, inside = current + char, at + 1, "" if char == "'" else inside
+        elif inside == '"' and (char == "`" or line.startswith("$(", at)):
+            text, at = _substitution(line, at)
+            parts.extend(_parts(text))
+        elif inside == '"':
+            current, at, inside = current + char, at + 1, "" if char == '"' else inside
+        elif char in "'\"":
+            current, at, inside = current + char, at + 1, char
+        elif match := SEGMENT.match(line, at):
+            parts, current, at = [*parts, current], "", match.end()
+        else:
+            current, at = current + char, at + 1
+    return [*parts, current]
+
+
+def _parts(command: str) -> list[str]:
+    return [piece for line in command.split("\n") for piece in _line_parts(line)]
+
+
+def _split(command: str, started_only: bool = False) -> list[list[str]]:
     out: list[list[str]] = []
-    for part in SEGMENT.split(command):
+    for part in _parts(command) if started_only else SEGMENT.split(command):
         words = words_of(part)
         if not words:
             continue
@@ -221,7 +282,7 @@ def _split(command: str) -> list[list[str]]:
         if base(words[0]) in SHELLS:
             inner = words[words.index("-c") + 1] if "-c" in words[:-1] else " ".join(words[1:]) if base(words[0]) == "eval" else ""
             if inner:
-                out.extend(segments(inner))
+                out.extend(segments(inner, started_only))
     return out
 
 
@@ -411,7 +472,7 @@ def sm_step(words: list[str], start: int) -> tuple[str, ...] | None:
 
 
 def switch_refusal(command: str) -> str | None:
-    steps = [step for words in segments(command) for i in programs(words) if base(words[i]) in SM_PROGRAMS
+    steps = [step for words in segments(command, started_only=True) for i in programs(words) if base(words[i]) in SM_PROGRAMS
              for step in [sm_step(words, i)] if step in WRITE_STEPS]
     if not steps:
         return None

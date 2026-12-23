@@ -10,6 +10,8 @@ that commit.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -22,7 +24,7 @@ from typing import Any, Literal
 import typer
 from pydantic import BaseModel, Field
 
-from steuermaschine import INTERNAL, USAGE, verdicts
+from steuermaschine import INTERNAL, USAGE, background, verdicts
 from steuermaschine.config import child_environment, environment, user_config
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
@@ -142,16 +144,38 @@ def paused(gate: _preflight.Shell) -> _preflight.Shell:
     return run
 
 
+SPAWN = background.spawn_detached  # a test replaces it
+
+
+def discard(root: str) -> None:
+    """Delete ROOT without making the caller wait: six workers' test homes took minutes. ROOT is renamed at once (it is gone for
+    everybody, and a next check never meets it), a detached `rm` at low priority removes the files; when that cannot start, they go here."""
+    gone = f"{root}.gone"
+    try:
+        os.rename(root, gone)
+    except OSError:
+        gone = root
+    try:
+        SPAWN(["nice", "-n", "19", "rm", "-rf", "--", gone], child_environment(), "", Path(os.devnull))
+    except OSError:
+        shutil.rmtree(gone, ignore_errors=True)
+
+
 @contextmanager
 def isolated_gate(gate: _preflight.Shell) -> Iterator[_preflight.Shell]:
     """Give this check and all its gated children a private pytest cleanup namespace, and a hosted runner's git
-    configuration: none global (cheap.HOSTED_GIT), so a test that needs an identity fails here as in CI."""
+    configuration: none global (cheap.HOSTED_GIT), so a test that needs an identity fails here as in CI. The namespace is
+    deleted in the background afterwards: the receipt does not wait for it."""
     parent = child_environment().get("PYTEST_DEBUG_TEMPROOT") or None
-    with tempfile.TemporaryDirectory(prefix="sm-check-", dir=parent, ignore_cleanup_errors=True) as root:
-        def run(cmd: Sequence[object], cwd: object = None, env: dict[str, str] | None = None) -> tuple[int, str]:
-            return gate(cmd, cwd=cwd, env={**(env or {}), **cheap.HOSTED_GIT, "PYTEST_DEBUG_TEMPROOT": root})
+    root = tempfile.mkdtemp(prefix="sm-check-", dir=parent)
 
+    def run(cmd: Sequence[object], cwd: object = None, env: dict[str, str] | None = None) -> tuple[int, str]:
+        return gate(cmd, cwd=cwd, env={**(env or {}), **cheap.HOSTED_GIT, "PYTEST_DEBUG_TEMPROOT": root})
+
+    try:
         yield run
+    finally:
+        discard(root)
 
 
 def extra_tests(sel: Path | None) -> tuple[list[str], list[str]]:

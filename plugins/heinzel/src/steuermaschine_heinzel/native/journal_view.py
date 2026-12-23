@@ -192,10 +192,15 @@ class View:
         return list(self.main("releases", {}).get("dropped", []))
 
     def alarm_state(self) -> dict[str, Any]:
-        if any(name.startswith(ALARM) for name in self.j.names(*MAIN)):
-            return {key: alarm for key, alarm in journaled_alarms(self.j).items() if alarm}
-        found = self.main(ALARMS, {})  # no command of this release has mirrored yet
-        return found if isinstance(found, dict) else {}
+        names = [name for name in self.j.names(*MAIN) if name.startswith(ALARM)]
+        copy = self.main(ALARMS, {})  # the copy of all alarms: what a release before this one writes
+        if names:
+            copied, moved = self.j.latest_at(*MAIN, ALARMS), max((self.j.latest_at(*MAIN, name) or 0.0 for name in names), default=0.0)
+            kept = journaled_alarms(self.j)
+            # a copy younger than every alarm event that says something else was written by an older sm beside this one: it is the newer word
+            if not isinstance(copy, dict) or copied is None or copied <= moved or not any(True for _ in alarm_changes(kept, copy)):
+                return {key: alarm for key, alarm in kept.items() if alarm}
+        return copy if isinstance(copy, dict) else {}  # no command of this release has mirrored yet, or an older one wrote after it
 
 
 def mirror_now() -> list[str]:

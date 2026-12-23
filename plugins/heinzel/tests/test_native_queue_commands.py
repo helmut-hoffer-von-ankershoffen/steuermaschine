@@ -496,6 +496,21 @@ def test_an_alarm_is_written_when_it_changed_and_only_that_one(tmp_path):
     assert seen[1] == seen[0] == {"stall:801": kept, "lint:a": {**kept, "text": "a"}} and list(seen[3]) == ["lint:a"] and seen[4]["stall:801"] == kept
 
 
+def test_an_alarm_only_an_older_live_sm_wrote_is_shown_beside_the_canary(tmp_path):
+    from steuermaschine.subjects import Journals
+    from steuermaschine_heinzel.native import journal_view
+
+    j = Journals(tmp_path / "journals")
+    (tmp_path / "alarm.json").write_text(json.dumps({"lint:a": alarm("a")}))
+    journal_view.mirror(j, tmp_path, 1.0)  # the canary mirrored: one event per alarm
+    assert list(journal_view.View(j).alarm_state()) == ["lint:a"]
+    j.append("branch", "main", "alarms", {"lint:a": alarm("a"), "stall:801": alarm()}, 2.0, repeat=True)  # the older live sm raises one: a copy of all
+    assert list(journal_view.View(j).alarm_state()) == ["lint:a", "stall:801"]
+    (tmp_path / "alarm.json").write_text(json.dumps({"lint:a": alarm("a"), "stall:801": alarm()}))
+    journal_view.mirror(j, tmp_path, 3.0)  # the canary mirrors again: its events are the younger
+    assert list(journal_view.View(j).alarm_state()) == ["lint:a", "stall:801"]
+
+
 def test_the_copies_of_all_alarms_become_their_changes_and_none_is_lost(tmp_path):
     """The journal of main held 3026 copies of the alarm list, 95 of its 98 MB. Every state an alarm had, and when, must stay."""
     import gzip

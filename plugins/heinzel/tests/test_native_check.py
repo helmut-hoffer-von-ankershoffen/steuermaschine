@@ -1161,6 +1161,29 @@ def test_concurrent_checks_keep_pytest_cleanup_private(tmp_path, monkeypatch):
     assert sentinel.exists()
 
 
+def test_the_test_homes_of_a_check_are_deleted_after_it_not_before_it_returns(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path))
+    spawned = []
+    monkeypatch.setattr(check, "SPAWN", lambda argv, env, cwd, log: spawned.append(argv) or 1)
+    with check.isolated_gate(lambda cmd, cwd=None, env=None: (0, "")):
+        (root := next(tmp_path.glob("sm-check-*"))).joinpath("pytest-of-x").mkdir()
+    (gone,) = tmp_path.glob("sm-check-*")
+    assert not root.exists() and gone.name.endswith(".gone") and (gone / "pytest-of-x").is_dir()  # still there: the caller did not wait for it
+    assert spawned == [["nice", "-n", "19", "rm", "-rf", "--", str(gone)]]
+
+
+def test_a_delete_that_cannot_start_in_the_background_is_done_at_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path))
+
+    def refuse(*_):
+        raise OSError("no process")
+
+    monkeypatch.setattr(check, "SPAWN", refuse)
+    with check.isolated_gate(lambda cmd, cwd=None, env=None: (0, "")):
+        pass
+    assert list(tmp_path.glob("sm-check-*")) == []
+
+
 def pytest_report(worktree, cases):
     def write(argv):
         assert "junit_family=xunit1" in argv

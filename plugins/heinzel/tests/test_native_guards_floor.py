@@ -288,6 +288,33 @@ def test_reads_and_other_commands_run_during_a_switch(command):
     assert guard_floor.refusal(command) is None
 
 
+STILL_STARTED = ['bash -c "sm head apply x"', "sh -c 'echo hi; sm head apply x'", 'eval "sm release admit 0.9.41"', "eval 'a; sm release resume 0.9.41'",
+                 'echo "$(sm head apply x)"', 'echo "`sm head apply x`"', 'echo "${HOME:-$(sm release admit 0.9.41)}"', 'echo "x" && sm head apply x',
+                 'echo "it $(echo "a"; sm head apply x) done"', "echo 'a' ; sm release admit 0.9.41", 'cat "$(sm release drive 0.9.92 --live)"',
+                 "echo 'don't' && sm head apply x", 'echo "a" "b; sm head apply x']
+
+
+@pytest.mark.parametrize("command", STILL_STARTED)
+def test_what_a_shell_still_runs_inside_quotes_stays_refused_during_a_switch(command):
+    pending = Path.home() / ".cache" / "sm-promote-switch-pending"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(f"{os.getpid()}\n")
+    assert guard_floor.refusal(command), command
+
+
+QUOTED_ONLY = ["sed -i 's/a/sm release admit 0.9.41; sm head apply x/' f.py", 'grep -rn "sm head apply | sm release admit" .', 'echo "a; sm head prepare wt"',
+               "python3 -c \"print('sm release resume 0.9.41'); x = 1\"", "git commit -m 'fix: sm head apply x && sm release admit 0.9.41'",
+               "echo 'sm head apply x' | cat", "echo 'it''s' \"sm head apply (x)\""]
+
+
+@pytest.mark.parametrize("command", QUOTED_ONLY)
+def test_words_inside_a_quoted_argument_start_nothing_during_a_switch(command):
+    pending = Path.home() / ".cache" / "sm-promote-switch-pending"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(f"{os.getpid()}\n")
+    assert guard_floor.refusal(command) is None, command
+
+
 @pytest.mark.parametrize(("command", "blocked"), [
     ("gh pr update-branch 12", True),
     ("gh api -X PUT repos/o/r/pulls/12/update-branch", True),

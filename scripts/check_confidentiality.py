@@ -63,6 +63,10 @@ API_WAITS = (2, 10)
 """Seconds before the second and the third try of one GitHub read: one lost answer of hundreds made main red."""
 
 
+class GithubUnavailable(Exception):
+    """GitHub did not answer three times: no proof either way. Not a finding, and never caught as one."""
+
+
 def _git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True, timeout=60).stdout
 
@@ -73,7 +77,10 @@ def _github_api(path: str):
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             return _ask_github(path)
         time.sleep(wait)
-    return _ask_github(path)
+    try:
+        return _ask_github(path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise GithubUnavailable from None
 
 
 def _ask_github(path: str):
@@ -110,24 +117,29 @@ class OwnerSquashProof:
     def eligible(self, sha: str, author_email: str) -> bool:
         """Fail closed on failed lookups or malformed proof without leaking API data."""
         try:
-            if self.approved_email is None:
-                baseline_email = _git("show", "-s", "--format=%ae", APPROVED_EMAIL_BASELINE).strip()
-                if author_email != baseline_email or not self._eligible(APPROVED_EMAIL_BASELINE, baseline_email):
-                    return False
-                self.approved_email = baseline_email
-            if author_email != self.approved_email:
-                return False
-            if sha in self.proven:
-                return True
-            if not self._eligible(sha, author_email):
-                return False
-            self.proven.add(sha)
-            if self.kept is not None:
-                with self.kept.open("a", encoding="ascii") as file:
-                    file.write(f"{sha}\n")
-            return True
+            return self._proof(sha, author_email)
+        except GithubUnavailable:
+            raise GithubUnavailable(sha[:8]) from None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             return False
+
+    def _proof(self, sha: str, author_email: str) -> bool:
+        if self.approved_email is None:
+            baseline_email = _git("show", "-s", "--format=%ae", APPROVED_EMAIL_BASELINE).strip()
+            if author_email != baseline_email or not self._eligible(APPROVED_EMAIL_BASELINE, baseline_email):
+                return False
+            self.approved_email = baseline_email
+        if author_email != self.approved_email:
+            return False
+        if sha in self.proven:
+            return True
+        if not self._eligible(sha, author_email):
+            return False
+        self.proven.add(sha)
+        if self.kept is not None:
+            with self.kept.open("a", encoding="ascii") as file:
+                file.write(f"{sha}\n")
+        return True
 
     def _eligible(self, sha: str, author_email: str) -> bool:
         if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "push"
@@ -291,8 +303,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if problems else 0
     compiled = patterns(terms)
     findings: list[Finding] = []
-    for where, text in sources(args, compiled):
-        findings += scan(where, text, compiled)
+    try:
+        for where, text in sources(args, compiled):
+            findings += scan(where, text, compiled)
+    except GithubUnavailable as exc:
+        for finding in findings:
+            print(finding, file=sys.stderr)
+        print(f"GitHub could not confirm the merge of {exc}; run the check again.", file=sys.stderr)
+        return 1
     for finding in findings:
         print(finding, file=sys.stderr)
     if findings:
