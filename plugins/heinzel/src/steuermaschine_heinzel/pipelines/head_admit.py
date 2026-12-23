@@ -70,7 +70,7 @@ def identify(providers: Any, settings: dict[str, Any], worktree: str) -> Subject
 # ----------------------------------------------------------------------------- local check
 def check_probe(ctx: Ctx) -> str | None:
     receipt, _why = verdicts.check_receipt(ctx.providers.store, ctx.subject.key)
-    note = verdicts.deferred_note(receipt)
+    note = "; ".join(filter(None, (verdicts.deferred_note(receipt), verdicts.taken_over_note(receipt))))
     if receipt is None:
         return None
     return f"`sm check` is green for {ctx.subject.key[:12]}" + (f"; {note}" if note else "")

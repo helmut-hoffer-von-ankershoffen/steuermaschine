@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from shlex import split
 
@@ -795,7 +796,7 @@ def test_a_budget_spent_between_steps_exits_75_and_is_never_ready(core, rt):  # 
     assert split(done.stderr.splitlines()[-1]) == ["sm", "check", str(core), "--extended"]
     assert "the same focused checks more time" in done.stderr
     assert "rerun your original sm head admit command to adopt that receipt" in done.stderr
-    assert "goes on from here: what passed for this commit does not run again within the hour" in done.stderr
+    assert "goes on from here: what passed for this commit does not run again for 35 minutes" in done.stderr
     assert not machine.ran("mypy") and runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
 
 
@@ -820,9 +821,54 @@ def test_a_check_that_ran_out_of_time_goes_on_where_it_stopped(core, rt):  # noq
     assert second.exit_code == 0 and "passed 10 min ago for this very commit; not run again" in second.stderr, second
     assert len(machine.ran("uv run mypy")) == 1 and machine.ran("uv run pyright")  # with mypy again it would have ended the same way
     assert runtime.providers.store.load(check.RAN_KIND, HEAD)["at"] == began  # a push counts its hour from the oldest part
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)  # and whoever approves it can read what it stands on
+    assert receipt["since"] == began and any(name.startswith("uv run mypy") for name in receipt["taken_over"])
+    assert f"{len(receipt['taken_over'])} command(s) taken over from an earlier check of this commit, the oldest from 2027-01-15 08:00 UTC: " in second.stdout
 
 
-@pytest.mark.parametrize("more", [["--rerun-flaky", "the disk was full"], ["--skip", "tree"], ["--skip", "bound"]])
+@pytest.mark.parametrize(("change", "runs"), [("nothing", 1), ("a variable", 2), ("an install", 2), ("a file put back between", 2), ("a file put back during", 2)])
+def test_what_no_commit_says_is_looked_at_too(core, rt, monkeypatch, change, runs):  # noqa: F811
+    """The first run ends in one state, the second would take its passes over in another: the one way in which a broken head could
+    get a receipt that it could not get before (review of 9beaf644)."""
+    machine, file = src_change(core).on("git ls-files -z", "src/heinzel/x.py\0"), core / "src/heinzel/x.py"
+    installed = core / ".venv/lib/python3.15/site-packages"
+    installed.mkdir(parents=True)
+
+    def put_back():
+        text = file.read_text()
+        time.sleep(0.01)
+        file.write_text("X = 2\n")
+        file.write_text(text)
+
+    machine.on("uv run mypy", lambda argv: (put_back() if change == "a file put back during" else None, Result(0, "", ""))[1])
+    runtime = rt(machine)
+    assert invoke(runtime, ["check", str(core)]).exit_code == 0
+    if change == "a variable":
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--maxfail=1")
+    elif change == "an install":
+        (installed / "new_package").mkdir()
+    elif change == "a file put back between":
+        put_back()
+    assert invoke(runtime, ["check", str(core)]).exit_code == 0 and len(machine.ran("uv run mypy")) == runs
+
+
+def test_a_check_that_took_nothing_over_says_nothing_of_it(core, rt):  # noqa: F811
+    runtime = rt(src_change(core))
+    done = invoke(runtime, ["check", str(core)])
+    assert done.exit_code == 0 and "taken over" not in done.stdout and "taken_over" not in runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+
+
+def test_what_a_suite_receipt_answered_is_asked_again_and_not_remembered(core, rt, monkeypatch):  # noqa: F811
+    machine = src_change(core)
+    runtime = rt(machine)
+    monkeypatch.setattr(check.suite, "receipt", lambda *a: {"tree": "t" * 40})
+    monkeypatch.setattr(check.patient, "ran", lambda receipt, file, worktree: True)
+    assert invoke(runtime, ["check", str(core)]).exit_code == 0
+    kept = " ".join((runtime.providers.store.load(check.parts.KIND, HEAD) or {}).get("green", {}))
+    assert "mypy" in kept and "x_test.py" not in kept
+
+
+@pytest.mark.parametrize("more", [["--rerun-flaky", "the disk was full"], ["--skip", "tree"], ["--skip", "bound"], ["--fresh"]])
 def test_a_check_asked_for_again_or_not_bound_to_its_commit_takes_nothing_over(core, rt, more):  # noqa: F811
     machine = src_change(core)
     runtime = rt(machine)

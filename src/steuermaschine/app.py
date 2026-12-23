@@ -466,7 +466,9 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
             except FileExistsError:
                 fail(f"a verdict for {digest[:12]} is already recorded and cannot be changed: {verdicts.digest_verdict(store, digest)}")
             later = verdicts.deferred_for_digest(store, digest) if approve else ""
-            emit(as_json, data, [f"recorded: {data['verdict']} {digest} by {reviewer}", *([f"{later} (the check of the bound head was not a full local run)"] if later else [])], models.Verdict)
+            taken = verdicts.taken_over_for_digest(store, digest) if approve else ""
+            emit(as_json, data, [f"recorded: {data['verdict']} {digest} by {reviewer}", *([f"{later} (the check of the bound head was not a full local run)"] if later else []),
+                                 *([f"check of the bound head: {taken}"] if taken else [])], models.Verdict)
 
     def _supersede(digest: str, other_flags: bool, reviewer: str, reason: str, head: str, as_json: bool) -> None:
         if other_flags:

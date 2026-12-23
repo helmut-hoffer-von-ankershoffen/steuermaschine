@@ -98,7 +98,8 @@ class HeadCheck(PreflightReport):
     host_workers: int = 0  # the cap of pytest-xdist's workers there
     ran: list[list[str]] = []  # the hook's commands that passed, word for word
     test_files: list[str] = []  # the Python test files that ran whole and passed
-    since: float = 0.0  # when the oldest of them ran, taken over from a check of the same commit that did not get to its end
+    taken_over: list[str] = []  # the commands that did not run again: they passed in an earlier check of the same commit
+    since: float = 0.0  # when the oldest of them passed
 
     def render(self) -> list[str]:
         out = [*super().render()]
@@ -549,6 +550,9 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "same once by itself when every failed test went over its time limit or lost its worker, at a load over one per core: it waits\n"
     "for three quarters of that load and runs those tests again; they are named, in the receipt and in the ledger of flaky tests. One\n"
     "failure for another reason, and nothing runs again. With a suite receipt for this tree no test the suite ran runs again.\n"
+    "A check that ran out of its budget goes on where it stopped: test and type commands that passed for this commit do not run\n"
+    "again for 35 minutes, unless the base, the tools, what is installed, a variable the tests read or a file changed. The\n"
+    "receipt names them and since when. --fresh runs everything.\n"
     "Checks of Core worktrees run one after another on a machine (a check waits up to 30 minutes for its turn).\n"
     "Validation host (the setting validate_host, an ssh alias with key login): the run happens there. The worktree as it is\n"
     "(HEAD plus uncommitted files) goes there as a git pack, its tree hash is checked there before anything runs, the same sm\n"
@@ -582,6 +586,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
           rerun_flaky: str = typer.Option("", "--rerun-flaky", metavar="REASON", help="Run once more, on the same tree, the test commands whose last run there failed "
                                           "only because the machine was loaded; the reason goes to the gate history and the receipt."),
           no_wait: bool = typer.Option(False, "--no-wait", help="Do not wait for a check slot, the load or the run lock: exit 75 at once."),
+          fresh: bool = typer.Option(False, "--fresh", help="Run everything, also what passed in a check of this commit less than 35 minutes ago."),
           local: bool = typer.Option(False, "--local", help="Run on this machine, not on the validation host (the setting validate_host)."),
           push_hook: bool = typer.Option(False, "--push-hook", help="Run Core's pre-push check (scripts/scoped_checks.py push) of the current worktree, "
                                                                      "on the validation host when there is one; what Core's pre-push hook calls."),
@@ -597,11 +602,11 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     reason = lock.force_reason(rerun_flaky, usage, "--rerun-flaky")
     wt = _preflight.core_worktree(worktree or Path.cwd(), usage)
     if push_hook:
-        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
+        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky or fresh:
             raise Refuse("--push-hook takes only --base and --local: the hook's own script decides what runs", usage, code=USAGE)
         return push_check(rt, wt, base or str(_preflight.setting(rt, "preflight_base")), local)
     if suite_ is True:  # a direct call leaves the option unset
-        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or no_wait:
+        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or no_wait or fresh:
             raise Refuse("--suite takes only --base and --rerun-flaky: the setting suite_command decides what runs", usage, code=USAGE)
         return suite.run(rt, wt, own_suites_only(bound(rt, wt, base or str(_preflight.setting(rt, "preflight_base")))), reason)
     skipped = list(skip or [])
@@ -616,9 +621,11 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             raise Refuse("--vitest-exact applies to Core checks", usage, code=USAGE)
         if pytest_exact:
             raise Refuse("--pytest-exact applies to Core checks", usage, code=USAGE)
+        if fresh:
+            raise Refuse("--fresh applies to Core checks", usage, code=USAGE)
         return plugins_check(rt, target)
     if (target / ".git").exists() and sm_repo.is_sm(gallery_sync.origin_repo(providers.commands, target)):
-        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
+        if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky or fresh:
             raise Refuse("a steuermaschine worktree takes only --base: its own static gate and the touched tests run", usage, code=USAGE)
         return sm_check(rt, target, base or str(_preflight.setting(rt, "preflight_base")))
     # The one start of every process a Core check runs here: lint, types, web, installs and git below the runner VMs, pytest
@@ -640,7 +647,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     if host is not None:
         forwarded = [*(["--base", base] if base else []), *(["--vitest-exact"] if vitest_exact else []), *(["--pytest-exact"] if pytest_exact else []),
                      *(arg for name in skipped for arg in ("--skip", name)), *(["--extended"] if extended else []), *(["--allow-full"] if allow_full else []),
-                     *(["--full"] if full else []), *(["--no-wait"] if no_wait else []), *(["--rerun-flaky", rerun_flaky] if rerun_flaky else [])]
+                     *(["--full"] if full else []), *(["--no-wait"] if no_wait else []), *(["--fresh"] if fresh else []), *(["--rerun-flaky", rerun_flaky] if rerun_flaky else [])]
         done = remote_check(rt, wt, host, ref, forwarded, sel)
         if done is not None:
             return settle(rt, done, ref, default, reason)
@@ -651,6 +658,12 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     def nap(seconds: float) -> None:
         with writers_paused():  # a check may wait half an hour: the live sm can be switched meanwhile
             clock.sleep(seconds)
+
+    answered: list[str] = []  # what a suite receipt answered instead of a run
+
+    def by_receipt(text: str) -> None:
+        answered.append(text)
+        rt.say(text)
 
     repeated: list[tuple[Any, ...]] = []  # written down after the steps: the writers' lock is given back while a command runs
 
@@ -680,7 +693,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                     statedir.path("check-reports"), clock.now, nap, rt.say,
                     spent.credit, lambda *row: repeated.append(row), hint))
             if (found := suite.receipt(providers.store, providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])) is not None:
-                c.gate = patient.covered(c.gate, found, wt, rt.say)
+                c.gate = patient.covered(c.gate, found, wt, by_receipt)
             try:
                 selection = affected.selection(select.Repo(wt), c.changed())
             except select.RepoError as why:
@@ -689,8 +702,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             if "guards" not in skipped and "docs" not in skipped:
                 cheap.share_docs_guards(c.plan)
             whole = full or allow_full or bool(reason) or bool({"tree", "bound"} & set(skipped))  # asked for again, or nobody looks whether it is about the commit
-            again = parts.Parts(providers.store, clock.now, rt.say, c.sha, {"base": c.base_sha, "worktree": str(wt), "tools": tools(rt)}, RAN_SECONDS,
-                                on=lambda: not whole and not c.dirty, repeats=lambda: len(repeated))
+            again = parts.Parts(providers.store, clock.now, rt.say, c.sha, {"base": c.base_sha, "worktree": str(wt), "tools": tools(rt)},
+                                lambda: parts.around(wt, child_environment(), c.git("ls-files", "-z")[1].split("\0")),
+                                on=lambda: not whole and not c.dirty, repeats=lambda: len(repeated) + len(answered), fresh=fresh)
             with isolated_gate(c.gate) as inner:
                 c.gate = cheap.noting(c, again.kept(paused(inner)))
                 c.heavy = cheap.noting(c, again.kept(paused(c.heavy))) if c.heavy is not None else None
@@ -712,9 +726,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                       *(["--pytest-exact"] if pytest_exact else []),
                       *(arg for name in skipped for arg in ("--skip", name))])
         recovery = (
-            "Run the same command again, the extended budget is already in use: it goes on from here: what passed for this commit does not run again within the hour."
+            "Run the same command again, the extended budget is already in use: it goes on from here: what passed for this commit does not run again for 35 minutes."
             if extended
-            else "The suggested command gives the same focused checks more time and goes on from here: what passed for this commit does not run again within the hour."
+            else "The suggested command gives the same focused checks more time and goes on from here: what passed for this commit does not run again for 35 minutes."
         )
         if not skipped and ref == default:
             recovery += (" Once READY with a receipt, rerun your original sm head admit command "
@@ -729,7 +743,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Wait(f"sm check ran no test: {c.unrun}", "run the owning tests by name (sm check --sel FILE), or sm check --full when the coordinator allows it")
     report = HeadCheck.of(f"sm check {c.sha[:9]} ({c.branch or 'detached'}) vs {ref} {c.base_sha[:9]}", steps, left_out, not_run, worktree=str(wt), head=c.sha,
                           branch=c.branch, base=c.base_sha, selector=c.plan.selector, changed=len(c.plan.changed), deferred=c.deferred, ci_must_run=c.ci,
-                          requires_full_pr=c.plan.web_deferred or c.plan.python_deferred, ran=c.ran, test_files=sorted(c.test_files), since=again.oldest,
+                          requires_full_pr=c.plan.web_deferred or c.plan.python_deferred, ran=c.ran, test_files=sorted(c.test_files), since=again.oldest, taken_over=sorted(again.used),
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
     return settle(rt, report, ref, default, "; ".join([*([reason] if reason else []), *repeats]))
 
@@ -760,6 +774,7 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
                                                                      "command": report.command, "deferred": bool(report.ci_must_run), "ci_must_run": list(report.ci_must_run),
                                                                      **({"rerun_flaky": reason} if reason else {}), "requires_full_pr": report.requires_full_pr,
                                                                      **(hosted(report) if report.host else {}), **tests_counts(report.steps),
+                                                                     **({"taken_over": report.taken_over, "since": report.since} if report.taken_over else {}),
                                                                      "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
         if report.receipt:  # beside the receipt, which is written once per commit: the newest check counts, for an hour
@@ -771,6 +786,7 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
                                "an approval of this exact commit on that base can be recorded. Steps run: " + ", ".join(s.name for s in report.steps if s.status != SKIP)
                                + "; coverage and whole-project types did not run here: PR CI enforces them"
                                + (f"; checked on {report.host}" if report.host else "")
+                               + (f"; {verdicts.taken_over_note(report.model_dump())}" if report.taken_over else "")
                                + (f"; deferred to CI: {', '.join(report.ci_must_run)}" if report.ci_must_run else "") if report.receipt else f"none that counts: {state}")
     providers.store.save(SUMMARY_KIND, report.head, report.model_dump(mode="json"))
     return report

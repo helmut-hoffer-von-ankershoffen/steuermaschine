@@ -33,6 +33,8 @@ from .engine import (
     record_check,
     record_head_verdict,
     superseded,
+    taken_over_for_digest,
+    taken_over_note,
     verdict_sha256,
 )
 
@@ -41,7 +43,8 @@ CI_CHANGE = "ci_change"  # a verdict on a commit whose CI paths changed since th
 KINDS = ("", CI_CHANGE)  # "": a verdict on prepared bytes (the 04ro gate)
 __all__ = ["CHECKS", "CI_CHANGE", "KIND", "KINDS", "RENEWED", "SUPERSEDED", "authors_of", "check_receipt", "current_agent",
            "deferred_for_digest", "deferred_note", "digest_verdict", "head_verdict", "missing_check", "need_check", "record_check",
-           "record_head_verdict", "register", "require_independent", "supersede", "superseded", "verdict_sha256"]
+           "record_head_verdict", "register", "require_independent", "supersede", "superseded", "taken_over_for_digest",
+           "taken_over_note", "verdict_sha256"]
 
 
 def current_agent() -> str:

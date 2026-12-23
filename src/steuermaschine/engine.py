@@ -19,6 +19,7 @@ import shlex
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from . import INTERNAL, OK, PROG, REFUSED, STATE_SCHEMA, USAGE, WAITING
@@ -160,10 +161,28 @@ def deferred_note(receipt: dict[str, Any] | None) -> str:
     return f"deferred to CI: {', '.join(str(x) for x in receipt.get('ci_must_run') or []) or 'part of the checks'}"
 
 
+def taken_over_note(receipt: dict[str, Any] | None) -> str:
+    """Which commands the check of the receipt did not run itself, and since when that stands, else ""."""
+    names, since = (receipt or {}).get("taken_over"), (receipt or {}).get("since")
+    if not isinstance(names, list) or not names or not isinstance(since, (int, float)):
+        return ""
+    return (f"{len(names)} command(s) taken over from an earlier check of this commit, the oldest from "
+            f"{datetime.fromtimestamp(since, UTC).isoformat(timespec='minutes')}: {', '.join(str(name) for name in names)}")
+
+
 def deferred_for_digest(store: Any, digest: str) -> str:
     """The deferred note of the check receipt of the commit `digest` binds ("" when it binds none or nothing was deferred)."""
+    return deferred_note(_receipt_for(store, digest))
+
+
+def taken_over_for_digest(store: Any, digest: str) -> str:
+    """The same for what that check took over."""
+    return taken_over_note(_receipt_for(store, digest))
+
+
+def _receipt_for(store: Any, digest: str) -> dict[str, Any] | None:
     head = str(((store.load(DIGEST_KIND, digest) or {}).get("check") or {}).get("head") or "")
-    return deferred_note(check_receipt(store, head)[0]) if head else ""
+    return check_receipt(store, head)[0] if head else None
 
 
 def record_check(store: Any, head: str, data: dict[str, Any]) -> str:
