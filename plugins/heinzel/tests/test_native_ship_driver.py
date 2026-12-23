@@ -57,20 +57,61 @@ def drive(tmp_path, monkeypatch, set_=None, fake=None, **options):
         return fake, ship_driver.ship(options.pop("target", None) or worktree(tmp_path), live=options.pop("live", False), approved="", author="", set_=set_,
                                       wait=options.pop("wait", None), no_queue=options.pop("no_queue", False), hold=options.pop("hold", False),
                                       authorize_guard=options.pop("authorize_guard", None), suite=options.pop("suite", ""),
-                                      suite_reason=options.pop("suite_reason", ""))
+                                      suite_reason=options.pop("suite_reason", ""), fixes_main=options.pop("fixes_main", False), plan_only=options.pop("plan_only", False))
 
 
 def test_the_driver_hands_the_given_inputs_to_the_pipeline_unchanged(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
     (pl, arg, opts), = fake.calls
     assert pl.id == "head.admit" and arg == worktree(tmp_path) and opts.live
-    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "suite_ci": "", "suite_local": "", "authorize_guard": ""} and result.exit_code == 0 and not result.merged
+    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "suite_ci": "", "suite_local": "", "authorize_guard": "", "fixes_main": ""} and result.exit_code == 0 and not result.merged
 
 
 def test_authorize_guard_is_handed_to_the_pipeline_for_this_run_only(tmp_path, monkeypatch):
     fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True, authorize_guard=" weakened check triaged ")
     (_, _, opts), = fake.calls
     assert opts.inputs["authorize_guard"] == "weakened check triaged"
+
+
+class Looking(FakeEngine):
+    """An engine that notes which repair goes first while the pipeline runs."""
+
+    def advance(self, pl: Any, arg: str, opts: Options) -> Report:
+        self.first = ship_driver.lock.lock_of().repairing()
+        return super().advance(pl, arg, opts)
+
+
+def test_the_repair_of_main_goes_first_while_it_is_checked_and_pushed_and_not_a_moment_longer(tmp_path, monkeypatch):
+    waited: list[str] = []
+    monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
+    monkeypatch.setattr(ship_driver, "wait_for_merge", lambda number, minutes: waited.append(ship_driver.lock.lock_of().repairing()))
+    fake, _ = drive(tmp_path, monkeypatch, fake=Looking(), live=True, fixes_main=True, wait=5)
+    assert fake.first == str(Path(worktree(tmp_path)).resolve()) and waited == [""] and fake.calls[0][2].inputs["fixes_main"] == "yes"
+    fake, _ = drive(tmp_path, monkeypatch, fake=Looking(), live=True)
+    assert fake.first == "" and fake.calls[0][2].inputs["fixes_main"] == ""
+
+
+def test_a_repair_that_stops_gives_the_machine_free(tmp_path, monkeypatch):
+    class Stops(Looking):
+        def advance(self, pl: Any, arg: str, opts: Options) -> Report:
+            super().advance(pl, arg, opts)
+            raise Refuse("NOT READY", "fix it")
+
+    fake = Stops()
+    with pytest.raises(Refuse, match="NOT READY"):
+        drive(tmp_path, monkeypatch, fake=fake, fixes_main=True)
+    assert fake.first
+    with native(runtime(tmp_path)):
+        assert ship_driver.lock.lock_of().repairing() == ""
+
+
+@pytest.mark.parametrize("options", [{"target": "812"}, {"plan_only": True}, {"origin": "sm"}])
+def test_fixes_main_is_for_a_worktree_of_core(tmp_path, monkeypatch, options):
+    if origin := options.pop("origin", None):
+        monkeypatch.setattr(ship_driver, "other_repo", lambda rt, wt: origin)
+    with pytest.raises(Refuse, match="--fixes-main ships the repair of Core's main from its worktree") as no:
+        drive(tmp_path, monkeypatch, fixes_main=True, **options)
+    assert no.value.code == 2
 
 
 @pytest.mark.parametrize(("options", "set_"), [

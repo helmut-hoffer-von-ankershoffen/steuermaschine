@@ -44,6 +44,7 @@ INPUTS = {
     "no_queue": "non-empty: open the PR and stop before the queue (`sm ship --no-queue`); empty again queues it",
     "suite_ci": "the reason to leave the full suite to the pull request's CI (`sm ship --suite ci --suite-reason`), for this run only",
     "suite_local": "non-empty: run the full suite here before the push, for this run only (`sm ship --suite local`)",
+    "fixes_main": "non-empty: this head makes a red main green, and is queued so (`sm ship --fixes-main`), for this run only",
     "authorize_guard": "the operator's reason for `sm queue add --authorize-guard`, pinned to the pushed head (`sm ship --authorize-guard`)",
 }
 TRAPS = {
@@ -263,10 +264,12 @@ def queue(ctx: Ctx) -> str:
     expected_pin = not reviewed and not repository_review_required(ctx)
     authorize = None if reviewed else ctx.inputs.get("authorize_guard") or None
     expected_pin = expected_pin or authorize is not None
+    repair = bool(ctx.inputs.get("fixes_main"))
     if ctx.data.get("guard") == "needs_review" and not reviewed and not expected_pin:
         raise Refuse(f"the diff guard flagged PR #{number}: an independent review first, then --set reviewed=\"review: FILE\"", f"sm head guard {number}")
     ok("queue add", pr=[str(number)], bead=ctx.inputs.get("bead") or None, reviewed=reviewed or None, reviewed_head=ctx.subject.key if reviewed else None,
-       **({"expected_head": ctx.subject.key} if expected_pin else {}), **({"authorize_guard": authorize} if authorize else {}))
+       **({"expected_head": ctx.subject.key} if expected_pin and (authorize or not repair) else {}),  # the queue takes a repair without this pin, as `sm pr update` does
+       **({"authorize_guard": authorize} if authorize else {}), **({"fixes_main": True} if repair else {}))
     return f"PR #{number} queued at {ctx.subject.key[:12]}"
 
 

@@ -7,7 +7,10 @@ diff guard flags waits for its review.
 
 from __future__ import annotations
 
+import contextlib
 import re
+from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +25,7 @@ from steuermaschine.native import live_changed, native, runtime, switch_pending,
 
 from ..pipelines.common import run
 from ..pipelines.head_admit import identify, pipeline, protected_changes, repository_review_required
+from . import lock
 from .release_lib.binding import core_repo
 from .ship_lib import early, pr, prepare, route
 
@@ -221,6 +225,15 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
                       lines=[*gallery, *done.lines, *done.errors, *([f"DERIVED  {', '.join(plan.derived)}"] if plan.derived else [])])
 
 
+@contextlib.contextmanager
+def goes_first(rt: Any, worktree: str) -> Iterator[None]:
+    """The repair of main in WORKTREE goes first on this machine while the block runs (steuermaschine.runlock, `hold_others`)."""
+    with lock.lock_of().hold_others(Path(worktree)) as other:
+        rt.say(f"sm ship: the repair in {Path(other).name} goes first already; this one waits like the others" if other else
+               "sm ship: this repair goes first: no other gate, check or suite starts on this machine until it is pushed; what runs already goes on")
+        yield
+
+
 @native("ship", writes=True, help=H(
     "Take one change from its worktree to a merged PR: check, push, open the PR, arm auto-merge (via the merge queue); optionally wait.",
     "Use when a change is committed in its own worktree and should go out; type it again after every stop.",
@@ -266,6 +279,9 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
     "affect (its scripts/ci_focus.py says so); then, and for a tree whose suite was red here, the suite runs here before the push,\n"
     "once per git tree, only when no release step runs or waits on this host. --suite local runs it here by choice. --suite ci\n"
     "with --suite-reason REASON leaves it to CI also for a narrowed change: recorded, counted, and the push hook runs in full.\n"
+    "--fixes-main, for the change that makes a red main green: while this command checks and pushes, no other gate, check or suite\n"
+    "starts on this machine (at most 30 minutes; what runs already goes on, and so do commands of a few seconds), and the PR is\n"
+    "queued with --fixes-main. The hold ends with the command, before --wait.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"
     "exit 75 when the ceiling is reached (run it again to keep waiting)."))
 def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean worktree of the head, on its own work branch; or an open PR number."),
@@ -280,6 +296,7 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
                                                     help="The operator's guard authorization: the queue step gets it with the pushed head; never waives CI."),
          suite: str = typer.Option("", "--suite", metavar="local|ci", help="`local`: run the full suite here before the push; `ci`: leave it to CI whatever CI runs, needs --suite-reason."),
          suite_reason: str = typer.Option("", "--suite-reason", metavar="REASON", help="With --suite ci: why; recorded for the commit and counted in `sm status --metrics`."),
+         fixes_main: bool = typer.Option(False, "--fixes-main", help="The change that makes a red main green: it goes first on this machine and in the queue."),
          plan_only: bool = typer.Option(False, "--plan", help="Print the checked route of this head and run no step.")) -> ShipResult:
     rt = runtime()
     given = {pair.partition("=")[0]: pair.partition("=")[2] for pair in set_ or []}
@@ -304,6 +321,10 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
         raise Refuse("--authorize-guard needs a written reason and a worktree whose head this command pushes; not with a PR number, --no-queue, "
                      "--set reviewed or --set authorize_guard (an open PR: sm queue add [REPO] N --expected-head SHA --authorize-guard \"REASON\")",
                      fix, code=2)
+    fixes_main = fixes_main is True  # a direct call leaves the option unset
+    if fixes_main and (worktree.isdigit() or plan_only is True or other_repo(rt, worktree) is not None):
+        raise Refuse("--fixes-main ships the repair of Core's main from its worktree: not with a PR number (sm queue add N --fixes-main), --plan or "
+                     "another repository", f"sm ship {worktree} --live", code=2)
     if plan_only is True:  # a direct call leaves the option unset
         if live or wait is not None or worktree.isdigit():
             raise Refuse("--plan reads one worktree and runs no step: not with --live, --wait or a PR number", "sm ship WORKTREE --plan", code=2)
@@ -319,11 +340,13 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     store = rt.providers.store
     kept = _given(store, pl, subject.key, set_)
     inputs = {**plan.inputs, **kept, "no_queue": "yes" if no_queue else "",  # --set wins, then what this head remembers, then what was derived
-              "suite_ci": suite_reason, "suite_local": "yes" if suite == "local" else "", "authorize_guard": authorize or ""}  # --no-queue, --suite and --authorize-guard hold for this run only
+              "suite_ci": suite_reason, "suite_local": "yes" if suite == "local" else "", "authorize_guard": authorize or "",
+              "fixes_main": "yes" if fixes_main else ""}  # --no-queue, --suite and --authorize-guard hold for this run only
     early.report(rt, worktree, meta=True, reviewed=bool(inputs.get("reviewed")))  # before the check: what the push or queue step would stop on
     for line in mark_bead(rt, str(inputs.get("bead", "none")), worktree, live, plan):
         rt.say(line)
-    report = engine().advance(pl, worktree, Options(live=live, approved=approved, author=author or config.environment().steuermaschine_agent or "coordinator", inputs=inputs))
+    with goes_first(rt, worktree) if fixes_main else contextlib.nullcontext():
+        report = engine().advance(pl, worktree, Options(live=live, approved=approved, author=author or config.environment().steuermaschine_agent or "coordinator", inputs=inputs))
     number = _pr(store, pl, subject.key)
     if no_queue and report.status == "refused" and not report.exit_code and number is not None:  # the planned stop before the queue
         result = _summary(worktree, report, plan.derived, number, False)

@@ -13,6 +13,9 @@ Mechanics (all of it is `flock` on files in `policy.directory`, so it holds acro
   an exclusive request is a full request. Without `fast_slots` every request is heavy, as before
 - heavy slots: slot 0 always; further slots only while the 1-minute load is below `extra_slot_load`
 - no admission at or above `max_load`, at any priority
+- a repair goes first (`RunLock.hold_others`): while it holds `<prefix>.repair.lock`, nothing starts that does not run in its
+  worktree, but light commands. What runs already ends as it is, no process is signalled, and the hold is gone with the
+  process that set it
 - start bar (`start_load`, when set): no heavy command starts at or above it. The load a running gate makes is part of
   it, so a second heavy run starts only beside a quiet first one
 - reserved slots (`reserved_slots`): the last heavy slots are kept for a focus head, the head the coordinator named
@@ -69,7 +72,7 @@ import os
 import re
 import shlex
 import statistics
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -247,6 +250,7 @@ class Policy:
     tree_state: Callable[[str], str | None] | None = None  # none: no rerun refusal
     caller_env: str = "SM_CALLER"
     hold_seconds: float = 900.0
+    repair_seconds: float = 1800.0  # a repair holds the others back for so long at most, also when its command hangs
     held_env: str = "SM_GATE_HELD"
     history: Path | None = None
     refusals: Sequence[Refuser] = ()
@@ -309,6 +313,11 @@ class Policy:
     @property
     def hold(self) -> Path:
         return self.directory / f"{self.prefix}.hold"
+
+    @property
+    def repair(self) -> Path:
+        """Locked, and naming its worktree, while a repair goes first (`RunLock.hold_others`)."""
+        return self.directory / f"{self.prefix}.repair.lock"
 
     @property
     def exclusive(self) -> Path:
@@ -389,6 +398,7 @@ class Status(Model):
     max_load: float
     load: float
     hold: bool = False
+    repair: str = ""  # the worktree whose repair goes first
     holders: list[str] = []
     waiting_priority: int = 0
     waiting_urgent: int = 0
@@ -438,6 +448,8 @@ class Status(Model):
         lines += [f"  light: {holder}" for holder in self.light_holders]
         if self.hold:
             lines.append("  a hold is set: only hold-exempt commands start")
+        if self.repair:
+            lines.append(f"  a repair goes first: only what runs in {self.repair} starts")
         if self.exclusive:
             lines.append("  an exclusive run (--full) holds the machine: no other heavy or fast command starts")
         if self.waiting_priority or self.waiting_urgent:
@@ -501,12 +513,61 @@ class RunLock:
                 probe.close()
         return used
 
-    def on_hold(self, exempt: bool = False) -> bool:
+    def on_hold(self, request: Request | None = None) -> bool:
+        return bool(self._why_held(request))
+
+    def _why_held(self, request: Request | None = None) -> str:
+        """Why REQUEST does not start whatever is free, or "": a hold is set, or a repair goes first that is not its own."""
+        if request is not None and request.hold_exempt:
+            return ""
+        if self._hold_file():
+            return f"a hold is set ({self.p.hold})"
+        if (place := self.repairing()) and not (request is not None and self._within(request, place)):
+            return f"the repair in {Path(place).name} goes first; this starts when it has ended"
+        return ""
+
+    def _hold_file(self) -> bool:
         try:
-            fresh = self.clock.now() - self.p.hold.stat().st_mtime < self.p.hold_seconds
+            return self.clock.now() - self.p.hold.stat().st_mtime < self.p.hold_seconds
         except OSError:
             return False
-        return fresh and not exempt
+
+    # ------------------------------------------------------------------ a repair goes first
+    def repairing(self) -> str:
+        """The worktree whose repair goes first now, "" when none does. The lock says so and not the file, which stays behind."""
+        try:
+            with self.p.repair.open() as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: two that look at once do not take each other for a repair
+                except OSError:
+                    since, _, place = probe.read().strip().partition(" ")
+                    return place if self.clock.now() - float(since) < self.p.repair_seconds else ""
+        except (OSError, ValueError):  # no such file, or it is being written this moment
+            return ""
+        return ""
+
+    @staticmethod
+    def _within(request: Request, place: str) -> bool:
+        return bool(request.cwd) and Path(request.cwd).resolve().is_relative_to(place)
+
+    @contextlib.contextmanager
+    def hold_others(self, worktree: Path) -> Iterator[str]:
+        """While this block runs, nothing starts that does not run in WORKTREE. Yields "", or the worktree of the repair that goes
+        first already: then this one holds nobody and waits like the others."""
+        self._prepare()
+        handle: IO[str] | None = None
+        for _ in range(20):  # who looks holds the lock for a moment
+            if (handle := _try_lock(self.p.repair)) is not None:
+                break
+            self.clock.sleep(0.1)
+        if handle is None:
+            yield self.repairing() or "another worktree"
+            return
+        with handle:
+            handle.truncate(0)
+            handle.write(f"{self.clock.now():.0f} {worktree.resolve()}")
+            handle.flush()
+            yield ""
 
     def _holders(self) -> list[str]:
         out = []
@@ -524,7 +585,7 @@ class RunLock:
         self._prepare()
         used = self.slots_in_use()
         return Status(slots_in_use=used, heavy_slots=self.p.heavy_slots, workers_per_gate=self.p.cpu_budget // max(1, used), cpu_budget=self.p.cpu_budget,
-                      extra_slot_load=self.p.extra_slot_load, max_load=self.p.max_load, load=self.load(), hold=self.on_hold(),
+                      extra_slot_load=self.p.extra_slot_load, max_load=self.p.max_load, load=self.load(), hold=self._hold_file(), repair=self.repairing(),
                       holders=self._holders(), waiting_priority=self._count_waiting(self.p.waiting), waiting_urgent=self._count_waiting(self.p.urgent),
                       exclusive=self.exclusive_held(), light_slots_in_use=sum(1 for n in range(self.p.light_slots) if self._locked(self.p.light_slot_file(n))),
                       light_slots=self.p.light_slots, light_holders=self._light_holders(), start_load=self.p.start_load,
@@ -726,8 +787,8 @@ class RunLock:
 
     def _why_waiting(self, request: Request) -> str:
         """One line on what this run waits for: the hold, the load bar or the current holder (from the lock file)."""
-        if self.on_hold(request.hold_exempt):
-            return f"a hold is set ({self.p.hold})"
+        if held := self._why_held(request):
+            return held
         load = self.load()
         full = " (a full local run, --full, goes by the load bar; the fast lane has none)" if self.p.fast_slots else ""
         if load >= self.p.max_load:
@@ -810,8 +871,8 @@ class RunLock:
         return any(re.fullmatch(pattern, text) for pattern in self.p.long_commands) or self.learned_long(request.argv, request.cwd, request.environ)
 
     def _why_long_waits(self, request: Request) -> str:
-        if self.on_hold(request.hold_exempt):
-            return f"a hold is set ({self.p.hold})"
+        if held := self._why_held(request):
+            return held
         if self.exclusive_held():
             return "a full run (--full, exclusive) holds the machine for its timed session"
         if self._ahead(self.p.long_waiting, request.priority):
@@ -834,7 +895,7 @@ class RunLock:
                 if limit and waited >= limit:
                     return None, (f"gave up after {waited:.0f}s (max wait {limit}s): {self._why_long_waits(request)}. Nothing ran; run it "
                                   f"again later (`{self.p.status_hint}` shows who holds the slot).")
-                if (not self.on_hold(request.hold_exempt) and not self.exclusive_held() and not self._ahead(self.p.long_waiting, request.priority)
+                if (not self.on_hold(request) and not self.exclusive_held() and not self._ahead(self.p.long_waiting, request.priority)
                         and (request.priority or not self._exclusive_waits()) and self.load() < self.p.max_load):
                     handle = _try_lock(self.p.long_file)
                     if handle is not None:
@@ -854,8 +915,8 @@ class RunLock:
             marker.unlink(missing_ok=True)
 
     def _why_fast_waits(self, request: Request) -> str:
-        if self.on_hold(request.hold_exempt):
-            return f"a hold is set ({self.p.hold})"
+        if held := self._why_held(request):
+            return held
         if self.exclusive_held():
             return "a full run (--full, exclusive) holds the machine for its timed session"
         if self._ahead(self.p.fast_waiting, request.priority):
@@ -935,7 +996,7 @@ class RunLock:
             if limit and waited >= limit:
                 return None, (f"gave up after {waited:.0f}s (max wait {limit}s): {self._why_fast_waits(request)}. Nothing ran; run it "
                               f"again later (`{self.p.status_hint}` shows who holds the slots).")
-            if (not self.on_hold(request.hold_exempt) and not self.exclusive_held() and not self._ahead(self.p.fast_waiting, request.priority)
+            if (not self.on_hold(request) and not self.exclusive_held() and not self._ahead(self.p.fast_waiting, request.priority)
                     and (request.priority or not self._exclusive_waits())):
                 for number in range(self.fast_cap()):
                     handle = _try_lock(self.p.fast_slot_file(number))
@@ -1002,17 +1063,17 @@ class RunLock:
                 load = self.load()
                 turn = turn and load < self.p.max_load and not (bar and load >= bar)
                 if request.exclusive:  # the markers hold new runs back; one is set before the other goes, so there is no gap
-                    wanted = None if self.on_hold(request.hold_exempt) else draining if turn else on_load
+                    wanted = None if self.on_hold(request) else draining if turn else on_load
                     if wanted is not None:
                         wanted.touch()
                     for marker_file in (draining, on_load):
                         if marker_file != wanted:
                             marker_file.unlink(missing_ok=True)
-                if turn and request.exclusive and not self.on_hold(request.hold_exempt):
+                if turn and request.exclusive and not self.on_hold(request):
                     found = self._exclusive_slot()
                     if found is not None:
                         return found, ""
-                elif turn and not request.exclusive and not self.on_hold(request.hold_exempt) and not self.exclusive_held():
+                elif turn and not request.exclusive and not self.on_hold(request) and not self.exclusive_held():
                     for number in range(slots):
                         if number and self.load() >= self.p.extra_slot_load:
                             break
@@ -1213,6 +1274,8 @@ class RunLock:
             return Outcome("reused", 0, "reused", reason=f"green evidence {evidence[:12]} of {green.get('at')} reused (same tree, command, "
                                                          f"scope, gate recipe, interpreter and lockfile)")
         ancestor = self.holder_lane(request.environ)
+        if (place := self.repairing()) and self._within(request, place):  # what it holds back still stands in line, some of it with a priority
+            request = replace(request, priority=max(request.priority, 2))
         if request.exclusive and not request.full:
             request = replace(request, full=True)  # an exclusive run is a full run
         light = not request.exclusive and (request.light or bool(self.p.is_light and self.p.is_light(argv)) or self.is_light_command(argv, request.cwd, request.environ))
