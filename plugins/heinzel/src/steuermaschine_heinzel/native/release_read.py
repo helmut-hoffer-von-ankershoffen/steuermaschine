@@ -531,8 +531,9 @@ SURFACES = ("pypi", "release", "app")
 
 def on_beta(version: str) -> bool:
     """Whether VERSION is a candidate with a plain number on Beta, for sure."""
-    from .release_ci import client, core_repo
+    from .release_ci import client
     from .release_lib import stage
+    from .release_lib.binding import core_repo
 
     about = stage.about(stage.reader(client(), core_repo()), version) if stage.plain(version) else None
     return about is not None and about.stage == stage.CANDIDATE and bool(about.published_at)
