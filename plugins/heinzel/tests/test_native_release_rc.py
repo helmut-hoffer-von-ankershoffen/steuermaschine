@@ -405,7 +405,7 @@ def test_rc_marker_must_prove_acceptance_for_this_release(marker, expected):
     assert view.newest and view.newest.accepted is not True
     assert view.headline().endswith(expected)
     assert view.published_1h == 1
-    assert "last hour: 1 (target 4)" in "\n".join(view.render())
+    assert "last hour: 1 (target 2)" in "\n".join(view.render())
 
 
 @pytest.mark.parametrize("history", ["complete", "unread", "capped", "missing-tag", "malformed"])
@@ -585,7 +585,7 @@ def test_a_fresh_old_metrics_cache_cannot_hide_hourly_rc_counts(tmp_path, old_ma
     fake.on(f"repos/{REPO}/releases?per_page=100", [{"tag_name": "v0.9.98rc1", "published_at": iso(60)}])
     fake.on("releases/tags/v0.9.98rc1", 502)
     out = run_metrics(tmp_path, fake)
-    assert out.exit_code == 0 and "GitHub builds published in the last hour: 1 (target 4)" in out.stdout
+    assert out.exit_code == 0 and "GitHub builds published in the last hour: 1 (target 2)" in out.stdout
 
 
 @pytest.mark.parametrize(("cached", "cutoff", "driver", "expected"), [

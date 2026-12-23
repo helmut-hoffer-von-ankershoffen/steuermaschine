@@ -31,6 +31,7 @@ from steuermaschine.models import Model
 
 from ..flakes_lib.first_try import FirstTryDay, headline
 from ..flakes_lib.ledger import FlakyTest
+from ..measure_lib.model import BUILDS_PER_HOUR
 from ..release_lib import stage
 from ..release_lib.rc import RcView
 from . import activity, goals, prstats
@@ -42,8 +43,9 @@ CI_WORKFLOW = "CI"
 FLAT = 0.05  # a change below 5 % is "flat"
 OUTSIDE_STABLE_CLOCK = ["request (ticket creation) to the release PR", "PyPI upload", "TestFlight upload"]
 
-# targets (the owner's, 13 Dec 2026; RC rate per working hour 21 Dec 2026): minutes, minutes, minutes, runs, per day, per working hour
-TARGETS = {"rc_g1": goals.G1_TARGET, "lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0, "rcs_per_hour": 4.0, "first_try": 90.0}
+# targets (the owner's, 13 Dec 2026; RC rate per working hour 23 Dec 2026): minutes, minutes, minutes, runs, per day, per working hour
+TARGETS = {"rc_g1": goals.G1_TARGET, "lead": 20.0, "open_to_merge": 15.0, "green_to_merged": 2.0, "ci_runs": 1.3, "release_lead": 60.0, "merged_per_day": 30.0,
+           "rcs_per_hour": BUILDS_PER_HOUR, "first_try": 90.0}
 
 CONTEXTS = """commits(last: 1) { nodes { commit { oid checkSuites(first: 30) { nodes { workflowRun { workflow { name } } } }
   statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion completedAt } } } } } } }"""

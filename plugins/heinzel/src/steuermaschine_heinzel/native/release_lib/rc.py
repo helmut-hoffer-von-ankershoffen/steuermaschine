@@ -27,6 +27,7 @@ from steuermaschine import statsreport, usagelog
 from steuermaschine.models import Model
 
 from .. import channels
+from ..measure_lib.model import BUILDS_PER_HOUR
 from . import stage
 
 RC = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)rc([0-9]+)")
@@ -502,7 +503,7 @@ class RcView(Model):
             count = str(self.published_7d) if self.published_7d is not None else f"unknown ({self.history_error or 'release history not read'})"
             out.append(f"     GitHub builds published in the last 7 days: {count}")
         if self.published_1h is not None:
-            out.append(f"     GitHub builds published in the last hour: {self.published_1h} (target 4)")
+            out.append(f"     GitHub builds published in the last hour: {self.published_1h} (target {BUILDS_PER_HOUR:g})")
         out += [f"     {c.line()}" for c in self.checks]
         out += [f"     {m.line()}" for m in self.macs]
         return out + [f"UNKNOWN  {u}" for u in self.unknown]

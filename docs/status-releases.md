@@ -32,7 +32,7 @@ oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `unit` when it is
 | Result (`key`) | Definition | Target |
 | --- | --- | --- |
 | `lead_time_dev` | minutes from a merge to the publication of the first build that contains it (its base on main is not older; a Dev build is tagged on the change itself), by day of publication | <= 15 |
-| `builds_per_hour` | builds published in working time per working hour of the day | >= 4 |
+| `builds_per_hour` | builds published in working time per working hour of the day | >= 2 |
 | `lead_time_stable` | hours from a merge to the first release that contains it, for a promoted candidate until its promotion (`promotion.json` on the release); a withdrawn release counts as none; also not met while a merged change waits longer than 48 h | <= 48 |
 | `candidates_released` | of the decided candidates, the percent that became a release (undecided: newer than the last release) | none; under half says the builds are too weak |
 | `bugs_on_stable` | P0 and P1 bugs of the product (repo core, apple, desktop or plugin; not ci, queue or flaky) that a person met on a release, last 7 days; what was met on a candidate before its promotion does not count | 0 |
