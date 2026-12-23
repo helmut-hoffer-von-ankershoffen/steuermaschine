@@ -31,12 +31,11 @@ def held(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def running() -> bool | None:
     """Whether a run of the CI workflow on main, or any run of a release/* branch, is unfinished; None when that cannot be read."""
-    for words, counts in ((["--workflow", core_facts.ci_file(), "--branch", "main", "-L", "10"], lambda branch: branch == "main"),
-                          (["-L", "60"], lambda branch: branch.startswith("release/"))):
+    for words, under in ((["--workflow", core_facts.ci_file(), "--branch", "main", "-L", "10"], "main"), (["-L", "60"], "release/")):
         rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, *words, "--json", "headBranch,status", default=None)
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             return None
-        if any(row.get("status") != "completed" and counts(str(row.get("headBranch"))) for row in rows):
+        if any(row.get("status") != "completed" and str(row.get("headBranch")).startswith(under) for row in rows):
             return True
     return False
 

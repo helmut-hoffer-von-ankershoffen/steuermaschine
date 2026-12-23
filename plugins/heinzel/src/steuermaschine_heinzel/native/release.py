@@ -163,7 +163,7 @@ def publish_again(module: Any, version: str, reason: str) -> ReleaseRun | None:
         lines = rc_follow.republish(version, reason.strip(), unpublished)
     except Busy:
         raise Refuse(f"the follower of v{version} is at work: nothing was changed", f"sm why {version}", code=WAITING) from None
-    return ReleaseRun(action="republish", version=version, exit=0, lines=lines)
+    return ReleaseRun.model_validate({"action": "republish", "version": version, "exit": 0, "lines": lines})
 
 
 class ReleaseRun(Model):
