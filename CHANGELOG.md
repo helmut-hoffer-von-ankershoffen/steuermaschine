@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- No test can end a process that it did not start. On macOS every test run locks itself in before it imports anything, and the kernel
+  refuses each signal to a process outside; a run that cannot lock itself stops. A faulty test had ended the whole desktop of an
+  account.
 - A candidate that is public is never signed a second time, however many drafts Core has. GitHub shows a token that may write all
   drafts before the first published release, so from 30 on `sm` saw no published one. It now asks for the one tag, drafts included,
   and signs nothing without a clear answer. A draft that was public before (Core hides superseded candidates) counts as public: it

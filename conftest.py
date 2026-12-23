@@ -9,9 +9,16 @@
 5. The machine's load never decides a test: `os.getloadavg` answers a quiet machine. The run lock starts no heavy
    command above its start bar, so a test that reaches it would wait or pass by the hour of the day. A test of the
    load itself sets its own (`RunLock(load=...)`, or its own patch of `os.getloadavg`).
+6. No test can signal a process it did not start: the whole run is locked in before anything else happens
+   (`tests/only_own_signals.py`).
 """
 
 from __future__ import annotations
+
+import runpy
+from pathlib import Path
+
+runpy.run_path(str(Path(__file__).resolve().parent / "tests" / "only_own_signals.py"))  # before anything else is imported
 
 import builtins
 import hashlib
@@ -20,7 +27,6 @@ import os
 import pwd
 import tempfile
 import time
-from pathlib import Path
 from typing import Any
 
 import pytest

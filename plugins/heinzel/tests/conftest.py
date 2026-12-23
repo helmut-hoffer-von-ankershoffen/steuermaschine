@@ -7,8 +7,13 @@ Main's state is judged from main's tip first (`queue_lib/main_tip`); the queue t
 run history, so they read `history_state`, the layer below the tip. Tests of the tip rule request `real_main_tip`.
 """
 
-import tempfile
+# ruff: noqa: E402 - the lock comes before every other import
+import runpy
 from pathlib import Path
+
+runpy.run_path(str(Path(__file__).resolve().parents[3] / "tests" / "only_own_signals.py"))  # before anything else is imported
+
+import tempfile
 
 import pytest
 
