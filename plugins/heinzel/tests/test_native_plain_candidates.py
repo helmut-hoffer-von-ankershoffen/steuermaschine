@@ -215,7 +215,7 @@ def test_a_new_issue_is_met_on_the_newest_release_not_on_the_candidate(tmp_path)
         plain = c.run
         c.run = lambda argv, **k: Result(0, "v0.9.99 1700000000\nv0.9.100 1700001000\nv0.9.101 1700002000\n") if "--format=%(refname:short) %(creatordate:unix)" in argv else plain(argv, **k)
         out = tracker(tmp_path, c, ["work", "add", "Calendar pane shows yesterday after midnight", "-k", "feature", "-p", "2", "--size", "s", "--repo", "core", "--area", "calendar",
-                                    "--via", "work", "--source", "owner 2026-12-22", "--accept", "It shows today.", "--dry-run",
+                                    "--via", "work", "--source", "owner 2026-12-22", "--accept", "It shows today.", "--dry-run", "--by", "claude",
                                     "-d", "The calendar pane keeps the day before until the next reload, so the first meeting is missing."])
         return out.stdout + out.stderr
 
