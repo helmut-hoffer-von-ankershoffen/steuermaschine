@@ -803,7 +803,7 @@ def test_a_plain_candidate_is_followed_to_its_publication_also_under_the_number_
         gh.on("git/ref/tags/v0.9.101", {"ref": "x"})
         gh.on("releases/tags/", PUBLIC)
         done, code = followed(rt)
-        assert rc_follow.numbered(Gh(gh, repo=REPO), REPO, "0.9.99rc3") == "0.9.99rc33"  # never a plain number for a request of an rc
+        assert rc_follow.numbered(rc.tags(Gh(gh, repo=REPO), REPO)[0], "0.9.99rc3") == "0.9.99rc33"  # never a plain number for a request of an rc
     assert code == 0 and done.version == "0.9.101" and stored(rt)["state"] == rc.PUBLISHED
     assert TestflightStep.made[0].calls == [("start", "0.9.101", STAMP), ("published", "0.9.101")]
 

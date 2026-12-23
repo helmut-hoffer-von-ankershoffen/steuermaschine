@@ -25,7 +25,9 @@ Setting `rc_path`: "main" (default; the drive above) or "branch": the timer star
 candidate on its own release branch (Core ADR 0114). Main is not frozen and gets no commit, so the rules are fewer: the
 commit is main's tip (Core's cut takes the newest tested base), a red main still holds the cut, main's running lanes and
 an RC still being published do not. A cut without a tag yet holds the next one, and so does a failed one until
-`sm alarm ack rc-branch-failed`. No load holds this cut: what it runs here is GitHub calls, git and short scripts, and the
+`sm alarm ack rc-branch-failed`, unless GitHub was the cause: then the timer asks for the cut once more (`rc.asked_again`), and
+the ALERT `rc-not-asked-again` says when it did not within ASK_SECONDS. That drive only asks Core for the cut, so its exit 0 is no
+candidate: `tell` writes to the queue log how each cut ended and why. No load holds this cut: what it runs here is GitHub calls, git and short scripts, and the
 iOS archive some minutes later, which the load at the slot says nothing about. Every tick starts a stopped follower of an open request again (`rc_follow.resume`).
 
 Load: the drive of the path "main" runs full local gates here, so it starts below the run lock's own start bar only (setting
@@ -58,6 +60,7 @@ from pydantic import BaseModel, Field, field_validator
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
+from steuermaschine.protocols import Busy
 
 from .. import state as statedir
 from . import lock, rc_follow
@@ -75,6 +78,8 @@ STATE_FILE = "rc-timer.json"
 DRIVE_LOCK, DRIVE_EXIT, DRIVE_LOG = "rc-timer-drive.lock", "rc-timer-drive.exit", "rc-timer-drive.log"
 DRIVE_PID, DRIVE_STATE = "rc-timer-drive.pid", "rc-timer-drive.json"  # the wrapper's own pid; the re-run and the backoff
 FAILED_ALARM, STUCK_ALARM = "rc-timer-drive-failed", "rc-timer-drive-stuck"
+NOT_ASKED_ALARM = "rc-not-asked-again"
+ASK_SECONDS = 3600  # a cut that GitHub ended is asked for again at the next slot; a red main or closed hours may take longer
 STARTING_SECONDS = 300  # a lock without a pid this young is a drive being started
 DRIVE_MAX_SECONDS = 12 * 3600  # a drive older than this is stuck (it includes the iOS stage: generous)
 RETRIES = 4  # exit 75 ("a fact is not true yet"): the same drive runs again at the next slot, at most this often
@@ -329,8 +334,11 @@ def cutting(store: Any) -> str:
 
 
 def branch_failed(store: Any) -> str:
-    """The newest cut on a release branch that failed and was not acknowledged since ('' when none)."""
-    rows = ((store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}) if store is not None else {}).get("requests") or []
+    """The newest cut on a release branch that failed and was not acknowledged since ('' when none, and when it is asked for once more)."""
+    data = (store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}) if store is not None else {}
+    if rc.asked_again(data):
+        return ""
+    rows = data.get("requests") or []
     newest: dict[str, Any] = next((r for r in rows if r.get("state")), {})
     if newest.get("state") != rc.FAILED:
         return ""
@@ -681,7 +689,9 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
     hours = int((now - lock["at"]) / 3600)
     outcome = f"stopped after {hours} h (over the {DRIVE_MAX_SECONDS // 3600} h limit)" if stopped else ("" if text == "0" else f"exit {text}")
     remove_lock()
-    line = f"rc timer (live): the drive of {version} (pid {pid}) " + (f"failed: {outcome}" if outcome else "ended with exit 0")
+    asked = lock.get("path") == "branch"  # that drive only asks Core for the cut; `tell` says how the cut ended
+    line = (f"rc timer (live): Core was asked for the cut of {version} (pid {pid}); how it ends follows here" if asked and not outcome else
+            f"rc timer (live): the drive of {version} (pid {pid}) " + (f"failed: {outcome}" if outcome else "ended with exit 0"))
     overrides.auto_audit("rc-timer-drive-end", version=version, pid=pid, outcome=outcome or "exit 0")
     ds = read_json(statedir.path(DRIVE_STATE))
     ds = ds if isinstance(ds, dict) else {}
@@ -701,6 +711,35 @@ def settle(store: Any, now: float, log: Any, note: Any) -> str:
     log(line)
     note(line)
     return ""
+
+
+def tell(store: Any, now: float, log: Any, note: Any) -> None:
+    """Every tick: how each cut on a release branch ended, once, with the reason of a failed one (its follower runs on its own and
+    writes only its own log); and the ALERT rc-not-asked-again while a cut that GitHub ended waits longer than ASK_SECONDS."""
+    from .queue_lib import wire
+
+    data = (store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}) if store is not None else {}
+    rows = [r for r in data.get("requests") or [] if isinstance(r, dict) and r.get("ended") and r.get("told") is False]
+    if rows:
+        with store.lock(rc.REQUEST_KIND):  # marked first: a line is written once, also when this tick dies
+            fresh = store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}
+            for row in fresh.get("requests") or []:
+                if any((row.get("at"), row.get("version"), row.get("ended")) == (r.get("at"), r.get("version"), r["ended"]) for r in rows):
+                    row["told"] = True
+            store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, fresh)
+    for row in reversed(rows):
+        version, why = row.get("version"), row.get("why")
+        line = "rc timer: " + {rc.FAILED: f"the cut of {version} FAILED: {why}", rc.NOTHING: f"{version} was not cut: {why}"}.get(str(row.get("state")), f"{version} is published")
+        log(line)
+        if row.get("state") == rc.FAILED:
+            note(line)
+    waiting = rc.asked_again(data)
+    if waiting and now - float(waiting["ended"]) > ASK_SECONDS:
+        last = (read_json(statedir.path(STATE_FILE)) or {}).get("line")
+        wire.raise_alarm(NOT_ASKED_ALARM, "ALERT", f"BUILD NOT ASKED FOR AGAIN: v{waiting.get('version')}: {waiting.get('why')}, but not within {ASK_SECONDS // 60} min "
+                         f"(its last slot: {last or 'none'}); sm release rc-timer, then sm release build")
+    else:
+        wire.clear_alarm(NOT_ASKED_ALARM)
 
 
 def safe_intro(text: str) -> str:
@@ -799,6 +838,10 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     and notes a change."""
     store = rt.providers.store
     settle(store, now, log, note)
+    try:
+        tell(store, now, log, note)
+    except (OSError, Busy) as error:
+        log(f"rc timer: how the last cut ended could not be written down ({error!r}); the next tick looks again")
     try:
         if rc_follow.resume(store):
             log("rc follow: started again for an open build")
