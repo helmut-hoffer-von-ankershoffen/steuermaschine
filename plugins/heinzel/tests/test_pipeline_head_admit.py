@@ -107,6 +107,15 @@ def test_a_head_pr_that_did_not_open_the_pr_waits_or_refuses(tmp_path, exit_code
     assert "pr" not in ctx.data
 
 
+def test_a_head_pr_that_github_never_answered_waits_for_github(tmp_path):
+    rt = runtime(tmp_path)
+    said = "head pr: cannot fetch origin/main: GitHub did not answer, asked 3 times (timed out after 120s: git); this run pushed nothing"
+    common.OVERRIDE["head pr"] = lambda **kw: HeadResult(action="pr", target=kw["bead"], verdict="wait", errors=[said], exit=75)
+    with native(rt), pytest.raises(Wait, match="this run pushed nothing") as wait:
+        head_admit.pr(context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all"}))
+    assert wait.value.waiting_on == "GitHub"
+
+
 def test_head_pr_flagged_by_the_diff_guard_is_open_but_not_queued(tmp_path):
     gh = FakeGh().on(f"--head {BRANCH}", [{"number": 812, "headRefOid": HEAD}])
     rt = runtime(tmp_path, gh)

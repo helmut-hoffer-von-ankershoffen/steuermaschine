@@ -166,6 +166,35 @@ def test_a_failed_update_takes_the_row_out_naming_the_conflict(rt, gh, spawned):
     assert len(spawned) == 1 and key not in state(rt).get("branch_update_lanes", {})
 
 
+def test_an_update_that_github_never_answered_starts_again_at_the_same_main_a_few_times(rt, gh, spawned):  # noqa: F811
+    """Nothing is wrong with the PR: it keeps its place, and only an hour of silence takes it out."""
+    gh.on("pr list", [])
+    main_at(gh, SM, TIP)
+    key = lane_pr(rt, gh)
+    said = "cannot fetch origin: GitHub did not answer, asked 3 times (timed out after 300s: git); nothing was merged or pushed"
+    for started in range(1, branch_update.MAX_STARTS + 1):
+        assert tick(rt).exit_code == 0
+        assert len(spawned) == started and row(rt, key)["status"] == "queued"
+        with open(state(rt)["branch_update_lanes"][key]["log"], "a") as out:
+            out.write(f"sm: {said}\n  waiting on GitHub; run the same command again\n")
+        spawned.running.clear()
+    assert tick(rt).exit_code == 0
+    assert len(spawned) == branch_update.MAX_STARTS and row(rt, key)["status"] == "needs work" and said in row(rt, key)["detail"]
+
+
+def test_an_update_that_dies_after_one_that_did_not_begin_is_not_started_a_third_time(rt, gh, spawned):  # noqa: F811
+    gh.on("pr list", [])
+    main_at(gh, SM, TIP)
+    key = lane_pr(rt, gh)
+    assert tick(rt).exit_code == 0
+    with open(state(rt)["branch_update_lanes"][key]["log"], "a") as out:
+        out.write("sm: cannot fetch origin: GitHub did not answer, asked 3 times (x); nothing was merged or pushed\n")
+    for _ in range(2):
+        spawned.running.clear()
+        assert tick(rt).exit_code == 0
+    assert len(spawned) == 2 and row(rt, key)["status"] == "needs work" and "failed: no output" in row(rt, key)["detail"]
+
+
 def test_an_armed_behind_pr_is_disarmed_before_its_update(rt, gh, spawned):  # noqa: F811
     gh.on("pr list", []).on("pr merge", "")
     main_at(gh, SM, TIP)

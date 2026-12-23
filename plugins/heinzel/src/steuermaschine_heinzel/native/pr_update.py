@@ -19,9 +19,9 @@ from typing import Any
 import typer
 from pydantic import Field
 
-from steuermaschine import pushing
+from steuermaschine import fetching, pushing
 from steuermaschine.config import child_environment
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
@@ -98,6 +98,15 @@ def verify_origin(rt: Any, worktree: Path, repo: str) -> None:
             raise Refuse("The worktree origin does not uniquely identify the selected GitHub repository for fetch and push.")
 
 
+def fetch(run: Any, where: Path, what: str, *branches: str) -> Any:
+    """BRANCHES of origin in WHERE. GitHub is asked again when it does not answer; when it never does, nothing has begun, and the
+    same command later is the whole repair (the queue reads this: `branch_update.FETCH_WAIT`)."""
+    done = fetching.fetch(["git", "-C", str(where), "fetch", "--quiet", "origin", *branches], run=run, timeout=300)
+    if done.lost:
+        raise Wait(f"cannot fetch {what}: {done.lost}; nothing was merged or pushed", "GitHub")
+    return done
+
+
 def find_worktree(rt: Any, clone: Path, branch: str, number: int, repo: str) -> Path:
     """The worktree of CLONE with BRANCH checked out; one is added beside the clone when there is none."""
     run = rt.providers.commands.run
@@ -112,7 +121,7 @@ def find_worktree(rt: Any, clone: Path, branch: str, number: int, repo: str) -> 
             return Path(path)
     target = clone.parent / f"{clone.name}-update-{number}"
     verify_origin(rt, clone, repo)
-    fetched = run(["git", "-C", str(clone), "fetch", "--quiet", "origin", branch], timeout=300)
+    fetched = fetch(run, clone, f"origin/{branch}", branch)
     if fetched.rc:
         raise Refuse(f"cannot fetch origin/{branch}: {(fetched.err or fetched.out).strip()[:200]}", "pass --worktree PATH", code=1)
     has_local = not run(["git", "-C", str(clone), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], timeout=30).rc
@@ -158,7 +167,7 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     from .queue_lib.branch_update import main_tip_of
 
     verify_origin(rt, where, repo)
-    need(git("fetch", "--quiet", "origin", "main", branch, timeout=300), "cannot fetch origin")
+    need(fetch(run, where, "origin", "main", branch), "cannot fetch origin")
     main = need(git("rev-parse", "--verify", "FETCH_HEAD^{commit}"), "cannot identify fetched main")
     if not SHA.fullmatch(main) or main != main_tip_of(repo):
         raise Refuse("The fetched main commit could not be verified.")

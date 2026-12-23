@@ -215,7 +215,12 @@ def test_an_update_still_running_after_its_window_keeps_the_slot_and_alerts(rt, 
     assert any(a[0] == "queue-update:801" and "still runs" in a[2] for a in alarms)
 
 
-def test_promote_before_admission_allows_a_bounded_retry_but_not_for_stale_log_output(rt, gh, monkeypatch, spawned, green_main):  # noqa: F811
+NOT_BEGUN = ["a promote (pid 23) is switching the live sm: `sm gate run` writes and waits until it is done",
+             "cannot fetch origin: GitHub did not answer, asked 3 times (timed out after 300s: git); nothing was merged or pushed"]
+
+
+@pytest.mark.parametrize("why", NOT_BEGUN, ids=["promote", "fetch"])
+def test_an_update_that_did_not_begin_allows_a_bounded_retry_but_not_for_stale_log_output(rt, gh, monkeypatch, spawned, green_main, why):  # noqa: F811
     from pathlib import Path
 
     queue_one(rt)
@@ -223,7 +228,7 @@ def test_promote_before_admission_allows_a_bounded_retry_but_not_for_stale_log_o
     monkeypatch.setattr(main_plan, "gap", lambda pr, head="": diverged(pr, head))
     assert tick(rt).exit_code == 0
     log = Path(state(rt)["branch_update"]["log"])
-    log.write_text("sm: a promote (pid 23) is switching the live sm: `sm gate run` writes and waits until it is done\n  try again\n")
+    log.write_text(f"sm: {why}\n  try again\n")
     monkeypatch.setattr(branch_update, "alive", lambda pid: False)
     assert tick(rt).exit_code == 0
     assert len(spawned) == 2 and state(rt)["branch_update"]["log_offset"] == log.stat().st_size

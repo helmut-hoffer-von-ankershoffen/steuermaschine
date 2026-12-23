@@ -13,7 +13,7 @@ Every update is a CI-bearing push, so it is rationed:
 - one attempt per PR per head: an update that ended without queuing a new head (a conflict, a refused push) is never
   started again at that head; the row stays queued and ALERT `queue-update:KEY` names the refusal and the
   command to run by hand;
-- a promote that prevented the push from starting can retry under the normal admission rules and start cap;
+- an update that a promote or a fetch without an answer kept from beginning can start again, under the same rules and start cap;
 - at most MAX_STARTS per PR in STARTS_WINDOW, then the same ALERT. A step of the queue takes about 25 minutes since PRs take in
   main right after a merge, so a PR that is passed twice needs its third update within the hour: no fault of anybody.
 A row whose operator decision is bound to its head (an independent review, a main-failure lane, an operator override, or
@@ -33,7 +33,8 @@ new head with the flags), rationed differently from Core's single slot:
 - one update per PR per tip of that repository's main (an unreadable tip waits);
 - at most LANE_SLOTS updates in flight (LANES_KEY) across the lanes: one counts until its new head's checks are green,
   its row left the queue, or UPDATE_SECONDS passed;
-- an update that ended without queuing a new head takes the row out: needs work, naming the conflict (fail closed).
+- an update that ended without queuing a new head takes the row out: needs work, naming the conflict (fail closed). One that
+  did not begin (as above) starts again, at most MAX_STARTS times in STARTS_WINDOW.
 The same bound rows as above are never updated; the detail says so and names the command.
 """
 
@@ -45,6 +46,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from steuermaschine.fetching import NOT_ANSWERED
 
 DIVERGED = re.compile(r" is (diverged|behind) against main ")
 KEY = "branch_update"  # the state key of the one update in flight
@@ -97,8 +100,15 @@ def command(item: dict[str, Any]) -> str:
     return f"sm pr update {item['pr']}" + (f" --repo {found}" if found else "")
 
 
-# Only this pre-admission refusal proves that Git never started. A hook or remote failure is terminal.
+# Only this pre-admission refusal proves that Git never started. A hook or a refused push is terminal.
 PROMOTE_WAIT = re.compile(r"a promote \(pid [0-9]+\) is switching the live sm: `sm (?:gate run|pr update)` writes and waits until it is done")
+# And only this one proves that GitHub never answered the fetch before the merge (`pr_update.fetch`).
+FETCH_WAIT = re.compile(rf"cannot fetch origin\S*: {NOT_ANSWERED}, .*; nothing was merged or pushed")
+
+
+def not_begun(why: str) -> bool:
+    """WHY, an update's refusal, proves that nothing was merged or pushed and that the PR is not the reason: it may start again."""
+    return bool(PROMOTE_WAIT.fullmatch(why) or FETCH_WAIT.fullmatch(why))
 
 
 def log_offset(path: str) -> int | None:
@@ -155,8 +165,8 @@ def current(q: Any, now: float) -> dict[str, Any]:
         # Only the current attempt can prove the switch refused it before the push.
         offset = record.get("log_offset")
         why = refusal(record.get("log"), offset or 0)
-        if offset is not None and PROMOTE_WAIT.fullmatch(why):
-            q.log(f"{record['key']}: update deferred by promote before the push; the next eligible tick may retry")
+        if offset is not None and not_begun(why):
+            q.log(f"{record['key']}: the update did not begin ({why}); the next eligible tick may start it again")
             q.update(**{KEY: {}})
             return {}
         history = dict(data.get(HISTORY) or {})
@@ -206,6 +216,7 @@ def lanes(q: Any, now: float) -> dict[str, dict[str, Any]]:
     if not records:
         return {}
     rows = {i["key"]: i for i in data["items"]}
+    history = dict(data.get(HISTORY) or {})
     kept: dict[str, dict[str, Any]] = {}
     for key, record in records.items():
         row = rows.get(key)
@@ -222,7 +233,13 @@ def lanes(q: Any, now: float) -> dict[str, dict[str, Any]]:
             continue
         pinned = row.get("reviewed_head") or row.get("guarded_head")
         if not alive(record.get("pid")) and pinned == record.get("from"):
-            why = refusal(record.get("log"))
+            why = refusal(record.get("log"), record.get("log_offset") or 0)
+            starts = [t for t in (history.get(key) or {}).get("starts") or [] if now - float(t) < STARTS_WINDOW]
+            if not_begun(why) and len(starts) < MAX_STARTS:
+                q.log(f"{key}: the update did not begin ({why}); the next tick may start it again")
+                history[key] = {"starts": starts}  # without the tip: it may start again at the same one
+                q.update(**{HISTORY: history})
+                continue
             if NOTHING_TO_DO in why:
                 q.log(f"{key}: the queue's `{command(row)}` found main already merged; it stays queued")
                 continue
@@ -275,6 +292,7 @@ def keep_lane(q: Any, item: dict[str, Any], info: dict[str, Any], *, green: bool
         detail = f"not armed: behind main; the queue updates it once one of {LANE_SLOTS} updates in flight ends ({', '.join(sorted(flying))})"
     else:
         log = str(statedir.root() / f"branch-update-{re.sub(r'[^A-Za-z0-9_.-]+', '-', key)}.log")
+        offset = log_offset(log)
         argv = [*release_wire.sm(), "pr", "update", str(item["pr"]), *(["--repo", word(item["repo"])] if word(item["repo"]) else []),
                 "--expected-head", pinned]
         try:
@@ -285,7 +303,7 @@ def keep_lane(q: Any, item: dict[str, Any], info: dict[str, Any], *, green: bool
             history = dict(q.load().get(HISTORY) or {})
             starts = [t for t in past.get("starts") or [] if now - float(t) < STARTS_WINDOW]
             history[key] = {"starts": [*starts, int(now)], "tip": tip}
-            record = {"pr": str(item["pr"]), "pid": pid, "at": int(now), "from": pinned, "log": log, "tip": tip, "command": by_hand}
+            record = {"pr": str(item["pr"]), "pid": pid, "at": int(now), "from": pinned, "log_offset": offset, "log": log, "tip": tip, "command": by_hand}
             q.update(**{LANES_KEY: {**flying, key: record}, HISTORY: history})
             q.log(f"{key}: behind main {tip[:8]} with green checks; started `{by_hand}` (pid {pid})")
             q.wire.clear_alarm(f"queue-update:{key}")

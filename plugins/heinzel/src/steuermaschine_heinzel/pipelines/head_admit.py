@@ -24,6 +24,7 @@ from typing import Any
 
 from steuermaschine import USAGE, verdicts
 from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subject, Wait, identify_head, need_check
+from steuermaschine.fetching import NOT_ANSWERED
 from steuermaschine.github import Gh
 from steuermaschine.native import live_changed, switch_later, unit
 
@@ -227,7 +228,8 @@ def pr(ctx: Ctx) -> str:
 
             text = "; ".join(done.errors + done.lines)[:500]
             pending = pr_owned.pending_pr(ctx.providers.store, _repo(ctx), ctx.subject.facts["branch"], ctx.subject.key)
-            waiting_on = "the push lock or GitHub PR head readback" if pending else "the push check (main CI or the run lock)"
+            waiting_on = ("GitHub" if NOT_ANSWERED in text else "the push lock or GitHub PR head readback" if pending
+                          else "the push check (main CI or the run lock)")
             raise Wait(f"sm head pr: {text}", waiting_on)
         text = "; ".join(done.errors + done.lines)[:2000]  # the errors come first: a failed push names its hook and tests there
         raise Refuse(f"sm head pr refused: {text}")

@@ -6,9 +6,11 @@ import json
 import pytest
 from test_native_queue_commands import gh, nothing_real, rt  # noqa: F401 - fixtures
 
+from steuermaschine import fetching
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import pr_update
+from steuermaschine_heinzel.native.queue_lib import branch_update
 
 SM = "helmut-hoffer-von-ankershoffen/steuermaschine"
 HEAD = "a" * 40
@@ -157,6 +159,29 @@ def test_worktree_discovery_failures_refuse(rt, git, needle, answer, message):  
     git.on(f"-C {CLONE} worktree add", "").on(needle, answer)
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm"])
     assert out.exit_code == 1 and message in out.stderr, out
+
+
+HUNG = Result(124, "", "timed out after 40s: git")
+
+
+def test_a_fetch_that_hangs_is_asked_again(rt, git, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    git.on("fetch --quiet origin main fix/x", HUNG, HUNG, "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0 and "pushed" in out.stdout and len([c for c in git.calls if "push" in c]) == 1, out
+
+
+@pytest.mark.parametrize("words", [["--worktree", WT], []], ids=["its worktree", "a new worktree"])
+def test_an_update_that_github_never_answered_waits_and_the_queue_knows_that_it_did_not_begin(rt, git, monkeypatch, tmp_path, words):  # noqa: F811
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    rt.settings.of("heinzel")["brief_code_dir"] = "/code"
+    git.on(f"-C {CLONE} worktree list --porcelain", f"worktree {CLONE}\nbranch refs/heads/main\n").on("fetch --quiet origin", HUNG).on("fetch --quiet origin main fix/x", HUNG)
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", *words])
+    assert out.exit_code == 75 and "waiting on GitHub; run the same command again" in out.stderr, out
+    assert not [c for c in git.calls if "push" in c or "--no-ff" in c or "add" in c]
+    (tmp_path / "log").write_text(out.stderr)
+    assert branch_update.not_begun(branch_update.refusal(tmp_path / "log"))
+    assert not branch_update.not_begun("the push of bbbbbbbb to origin/fix/x was refused or timed out (exit 124): GitHub did not answer")
 
 
 def test_the_clone_is_found_under_any_word_of_the_repository(rt, git):  # noqa: F811

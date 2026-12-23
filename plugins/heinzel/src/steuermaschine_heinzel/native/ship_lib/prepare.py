@@ -26,6 +26,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from steuermaschine import fetching
 from steuermaschine.engine import Refuse
 
 from ... import dropped_release
@@ -64,7 +65,7 @@ def merge_main(commands: Any, worktree: str, branch: str = "", live: bool = True
     """(merged, problem): bring origin/main into a branch that is behind it. Only a definite answer acts; a clean tree is needed.
     A release/* or bump/* branch is never merged (its head must stay on the candidate base): behind means refused. Without
     `live` nothing is written: a dry run only says that it would merge."""
-    if git(commands, worktree, "fetch", "--quiet", "origin", "main")[0]:
+    if fetching.fetch(["git", "-C", worktree, "fetch", "--quiet", "origin", "main"], run=commands.run).rc:
         return False, ""  # offline or scripted: the push step fetches again and says so
     if git(commands, worktree, "merge-base", "--is-ancestor", "origin/main", "HEAD")[0] != 1:
         return False, ""  # contained already (0), or not answerable

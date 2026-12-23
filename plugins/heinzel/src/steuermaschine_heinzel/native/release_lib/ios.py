@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from steuermaschine import fetching
 from steuermaschine.config import child_environment
 
 from . import ios_inventory
@@ -1230,7 +1231,7 @@ def commit_of(w: Any, core_repo: Path, version: str) -> str:
     verify = ["git", "-C", str(core_repo), "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"]
     res = w.commands.run(verify, timeout=30)
     if res.rc:  # the release tagged on GitHub: this checkout has not fetched it yet
-        w.commands.run(["git", "-C", str(core_repo), "fetch", "--no-tags", "origin", f"refs/tags/v{version}:refs/tags/v{version}"], timeout=300)
+        fetching.fetch(["git", "-C", str(core_repo), "fetch", "--no-tags", "origin", f"refs/tags/v{version}:refs/tags/v{version}"], run=w.commands.run, timeout=300)
         res = w.commands.run(verify, timeout=30)
     sha = (res.out or "").strip()
     if res.rc or not re.fullmatch(r"[0-9a-f]{40}", sha):
@@ -1247,7 +1248,7 @@ def remote_tag_commit(w: Any, core_repo: Path, version: str) -> str:
     """The commit origin's vX peels to, read before anything is archived: a local tag that a replacement left behind
     (git never moves an existing tag on a plain fetch) would put another source on TestFlight (0.9.83, build 58)."""
     ref = f"refs/tags/v{version}"
-    res = w.commands.run(["git", "-C", str(core_repo), "ls-remote", "origin", ref, f"{ref}^{{}}"], timeout=60)
+    res = fetching.fetch(["git", "-C", str(core_repo), "ls-remote", "origin", ref, f"{ref}^{{}}"], run=w.commands.run, timeout=60)
     rows = {name: sha for sha, _, name in (line.partition("\t") for line in (res.out or "").splitlines())}
     sha = rows.get(f"{ref}^{{}}") or rows.get(ref) or ""
     if res.rc or not re.fullmatch(r"[0-9a-f]{40}", sha):

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from steuermaschine import leaks
+from steuermaschine import fetching, leaks
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
 from steuermaschine.engine import Refuse
@@ -401,6 +401,40 @@ def test_pr_live_pushes_the_checked_sha_once_under_the_run_lock_opens_the_pr_and
     assert keys(rt) == ["801"]
 
 
+HUNG = Result(124, "", "timed out after 40s: git")
+GITHUB_READS = ["fetch --quiet origin main", "ls-remote --heads origin refs/heads/fix/x"]
+
+
+@pytest.mark.parametrize("read", GITHUB_READS)
+def test_pr_asks_github_again_when_a_read_hangs(rt, gh, worktree, monkeypatch, read):
+    """On 23 December one fetch hung after seven minutes of checks and ended the ship; the same fetch took 3.5 s a moment later."""
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    live_pr(gh)
+    gh.on(read, HUNG, HUNG, "")
+    out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
+    assert out.exit_code == 0 and keys(rt) == ["801"], out
+    assert len([line for line in gh.lines() if read in line]) == 3 and len([line for line in gh.lines() if "git push" in line]) == 1
+
+
+@pytest.mark.parametrize("read", GITHUB_READS)
+def test_pr_waits_when_github_never_answers_and_has_pushed_nothing(rt, gh, worktree, monkeypatch, read):
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    live_pr(gh)
+    gh.on(read, HUNG)
+    out = invoke(rt, ["--format", "json", "head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
+    assert out.exit_code == 75 and doc(out).verdict == "wait", out
+    assert "GitHub did not answer, asked 3 times (timed out after 40s: git); this run pushed nothing. Run the same command again later" in out.stderr
+    assert not published(gh) and keys(rt) == []
+
+
+def test_pr_refuses_a_remote_branch_that_cannot_be_compared_for_another_reason(rt, gh, worktree):
+    live_pr(gh)
+    gh.on("fetch --quiet origin main", Result(128, "", "fatal: couldn't find remote ref main"))
+    out = invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"])
+    assert out.exit_code == 2 and "cannot fetch origin/main: fatal: couldn't find remote ref main" in out.stderr and not published(gh), out
+    assert len([line for line in gh.lines() if "fetch --quiet origin main" in line]) == 1
+
+
 def test_pr_no_queue_pushes_opens_and_guards_the_pr_but_queues_nothing(rt, gh, worktree):
     """Builders need "open the PR, do not merge" without relying on the review stop: `--no-queue` stops after the guard."""
     live_pr(gh)
@@ -603,6 +637,14 @@ def test_pr_rechecks_one_stale_read_and_ships_only_the_pushed_head(rt, gh, workt
     assert sum("git push" in line for line in gh.lines()) == 1
     assert sum("--json number,state,title,body" in line for line in gh.lines()) == 2
     assert not any("pr create" in line for line in gh.lines())
+
+
+def test_pr_asks_again_for_the_remote_branch_that_its_head_contains(rt, gh, worktree, monkeypatch):
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    older = stale_pr_after_push(gh)
+    gh.on("pr view 801 -R " + CORE + " --json number", older, OPENED).on("fetch --quiet origin fix/x", HUNG, "")
+    out = invoke(rt, PR_HEAD_ARGS)
+    assert out.exit_code == 0 and keys(rt) == ["801"] and len([line for line in gh.lines() if "fetch --quiet origin fix/x" in line]) == 2, out
 
 
 def test_pr_waits_on_an_old_view_then_resumes_by_number_without_a_duplicate_or_push(rt, gh, worktree):

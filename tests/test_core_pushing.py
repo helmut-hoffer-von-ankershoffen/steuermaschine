@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from steuermaschine import defaults
+from steuermaschine import defaults, fetching
 from steuermaschine.config import child_environment
 from steuermaschine.protocols import Result
 from steuermaschine.pushing import KEEP_ALIVE, push, ssh_command
@@ -147,6 +147,33 @@ def test_an_unknown_or_moved_remote_head_is_never_pushed_over(remote, why):
     calls, run = scripted(remote)
     done = push(["git", "push", "origin", "HEAD:refs/heads/x"], run=run, where="/w", sha="a" * 40, ref=REF, before="b" * 40, env={})
     assert done.rc == 243 and why in done.lost and calls.count(["git", "push", "origin", "HEAD:refs/heads/x"]) == 1
+
+
+@pytest.mark.parametrize(("heads", "pushes", "said"), [
+    (["", ""], 2, "nothing arrived, also not on the second try"), ([f"{'a' * 40}\t{REF}\n"], 1, ""), ([Result(124), Result(124), Result(124)], 1, "could not be read")])
+def test_only_the_read_of_the_remote_head_is_asked_again_never_the_push(monkeypatch, heads, pushes, said):
+    """A read that hangs proves nothing: it is asked again, and what it answers decides about the push."""
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    calls, left = [], []
+    for head in heads:
+        left += [head] if isinstance(head, Result) else [Result(124, "", "timed out after 40s: git"), Result(0, head)]
+
+    def run(argv, **_):
+        calls.append(argv)
+        if "push" in argv:
+            return Result(243, "", "Connection to github.com closed by remote host.\n")
+        return left.pop(0) if "ls-remote" in argv else Result(0, "a" * 40) if "rev-parse" in argv else Result(1)
+
+    done = push(["git", "push", "origin", "HEAD:refs/heads/x"], run=run, where="/w", sha="a" * 40, ref=REF, before="", env={})
+    assert len([c for c in calls if "push" in c]) == pushes and not left
+    assert said in done.lost and (done.rc == 0) is (not said)
+
+
+def test_a_push_that_its_limit_stopped_is_not_repeated():
+    calls = []
+    done = push(["git", "push", "origin", "HEAD:refs/heads/x"], run=lambda argv, **_: calls.append(argv) or Result(124 if "push" in argv else 1), where="/w",
+                sha="a" * 40, ref=REF, before="", env={})
+    assert done.rc == 124 and len([c for c in calls if "push" in c]) == 1
 
 
 @pytest.mark.parametrize(("env", "configured", "want"), [

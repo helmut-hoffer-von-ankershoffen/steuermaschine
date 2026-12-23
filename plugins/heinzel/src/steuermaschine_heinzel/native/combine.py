@@ -17,6 +17,7 @@ from typing import Any
 import typer
 from pydantic import BaseModel, Field
 
+from steuermaschine import fetching
 from steuermaschine.engine import Refuse
 from steuermaschine.github.client import Gh
 from steuermaschine.helpdoc import H
@@ -287,7 +288,7 @@ def build(rt: Any, c: Ctx, word: str, area: str, members: list[moved.Member], sk
             raise Refuse(f"{what}: {(done.err or done.out).strip()[:300]}", f"git -C {clone} worktree list", code=1)
         return str(done.out).strip()
 
-    need(run(["git", "-C", str(clone), "fetch", "--quiet", "origin", "main"], timeout=300), "cannot fetch origin/main")
+    need(fetching.fetch(["git", "-C", str(clone), "fetch", "--quiet", "origin", "main"], run=run, timeout=300), "cannot fetch origin/main")
     base = need(run(["git", "-C", str(clone), "rev-parse", "origin/main"], timeout=30), "cannot read origin/main")
     need(run(["git", "-C", str(clone), "worktree", "add", "-b", branch, str(where), "origin/main"], timeout=300),
          f"cannot add the worktree {where} on the new branch {branch}")
@@ -315,7 +316,7 @@ def build(rt: Any, c: Ctx, word: str, area: str, members: list[moved.Member], sk
 
 def _squash(git: Any, m: moved.Member) -> str:
     """One member as one commit on the combine branch; the reason when it does not go in (the caller resets)."""
-    fetched = git("fetch", "--quiet", "origin", f"refs/pull/{m.number}/head")
+    fetched = fetching.fetch(["fetch", "--quiet", "origin", f"refs/pull/{m.number}/head"], run=lambda argv, timeout: git(*argv, timeout=timeout), timeout=300)
     if fetched.rc:
         return f"its head cannot be fetched: {(fetched.err or fetched.out).strip()[:160]}"
     got = git("rev-parse", "FETCH_HEAD", timeout=30)

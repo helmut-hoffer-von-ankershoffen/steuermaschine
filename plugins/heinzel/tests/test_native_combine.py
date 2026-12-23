@@ -231,6 +231,14 @@ def test_build_skips_a_member_that_conflicts_moved_adds_nothing_or_fails_its_hoo
     assert sum(c[3:] == ["reset", "--hard", "--quiet", "HEAD"] for c in commands.calls) == 5
 
 
+def test_build_asks_again_for_main_when_the_fetch_hangs(monkeypatch):
+    monkeypatch.setattr(combine_mod.fetching, "PAUSE", 0)
+    commands = building([pr(1, ["web/a.ts"])], fetch=Result(124, "", "timed out after 40s: git"))
+    out = invoke(build_rt(commands), ["head", "combine", "build"])
+    assert out.exit_code == 1 and "cannot fetch origin/main: timed out" in out.stderr, out
+    assert len([c for c in commands.calls if c[3:] == ["fetch", "--quiet", "origin", "main"]]) == 3
+
+
 def test_build_refuses_without_a_member_a_worktree_or_a_known_area():
     out = invoke(build_rt(building([pr(3, ["web/c.ts"], mergeable="CONFLICTING")])), ["head", "combine", "build"])
     assert out.exit_code == 1 and "no member to build" in out.stdout + out.stderr

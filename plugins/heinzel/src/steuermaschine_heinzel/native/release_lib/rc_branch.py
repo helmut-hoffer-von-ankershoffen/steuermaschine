@@ -35,6 +35,7 @@ from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
+from steuermaschine import fetching
 from steuermaschine.engine import Wait
 from steuermaschine.github import Gh
 
@@ -176,8 +177,10 @@ class Checkouts:
 
     def __enter__(self) -> Checkouts:
         branch = f"release/{self.tag}"
-        self.git("fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
-                 f"+refs/heads/{branch}:refs/remotes/origin/{branch}", f"+refs/tags/{self.tag}:refs/tags/{self.tag}")
+        done = fetching.fetch(["git", "-C", str(self.core), "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
+                               f"+refs/heads/{branch}:refs/remotes/origin/{branch}", f"+refs/tags/{self.tag}:refs/tags/{self.tag}"],
+                              run=self.commands.run, cwd=str(self.core), timeout=SCRIPT_SECONDS)
+        require(not done.rc, f"git fetch: {done.lost or last_line(done)}")
         try:
             self.git("worktree", "add", "--quiet", "--detach", str(self.main), "refs/remotes/origin/main")
             self.git("worktree", "add", "--quiet", "--detach", str(self.stamp), f"refs/tags/{self.tag}^{{commit}}")

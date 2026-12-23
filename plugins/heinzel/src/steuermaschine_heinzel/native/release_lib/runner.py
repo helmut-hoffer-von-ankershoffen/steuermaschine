@@ -79,7 +79,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from steuermaschine import pushing
+from steuermaschine import fetching, pushing
 from steuermaschine.config import child_environment
 
 from ... import state as statedir  # the plugin's state paths
@@ -3198,8 +3198,12 @@ def candidate_first_attempt_failed(head: str) -> int:
 
 
 def git_run(work: str, *args: str) -> subprocess.CompletedProcess[str]:
-    """One git command in the canonical release clone."""
-    done: subprocess.CompletedProcess[str] = wire.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+    """One git command in the canonical release clone. One that only reads from GitHub is asked again when it gives no answer."""
+    argv = ["git", "-C", work, *args]
+    if args[0] in ("fetch", "ls-remote"):
+        read = fetching.fetch(argv, run=pushing.completed(wire.run), timeout=300)
+        return subprocess.CompletedProcess(argv, read.rc, read.out, read.lost or read.err)
+    done: subprocess.CompletedProcess[str] = wire.run(argv, capture_output=True, text=True, check=False)
     return done
 
 
