@@ -245,16 +245,125 @@ def test_a_main_failure_lane_that_ends_is_said(world, capsys):
             f'sm queue add 812 --diagnostics-main "PURPOSE" --diagnostic-head {HEAD} --reviewed "REVIEW"') in capsys.readouterr().err
 
 
+def updated(world, head=NEXT):
+    """What `sm pr update` does after its push: the new head adds nothing but main to the one before."""
+    old, world["head"] = world["head"], head
+    words, why = pr_update.requeue_argv(row(), "core", 812, head, True, old)
+    assert not why
+    return qd.main(["add", *words])
+
+
+def test_an_update_takes_the_repair_over_with_the_run_it_was_given_for(world, capsys):
+    """The queue updates by itself on a red main: then nobody says that the PR repairs what is red now."""
+    world["found"] = []
+    qd.update(main_failure=RED)
+    assert add("--fixes-main", "--after", "811", "--bead", "abc") == 0
+    qd.update(main_failure={**RED, "databaseId": 99})
+    assert updated(world) == 0
+    item = row()
+    assert (item["fixes_main"], item["fixes_run"], item["guarded_head"], item["after"], item["bead"]) == (True, "run 7", NEXT, ["811"], "abc")
+    assert "812 keeps what it was queued with: --fixes-main\n" in capsys.readouterr().out
+    world["head"] = "e" * 40  # a change of the PR's own, queued without the flag
+    assert add("--expected-head", "e" * 40) == 0
+    assert not row()["fixes_main"] and "the mark was given for run 7, but main is red by run 99" in capsys.readouterr().err
+
+
+def test_an_update_of_another_head_than_the_queued_one_takes_nothing_over(world):
+    """A commit was pushed before the update: the entry stands at a head that this one adds more to than main."""
+    world["found"] = []
+    qd.update(main_failure=RED)
+    assert add("--fixes-main") == 0
+    qd.update(main_failure={**RED, "databaseId": 99})
+    world["head"] = "e" * 40
+    assert updated(world) == 0
+    assert not row()["fixes_main"] and row()["guarded_head"] == NEXT
+
+
+@pytest.mark.parametrize(("head", "revert"), [(HEAD, True), ("e" * 40, False)], ids=["its own", "another"])
+def test_an_update_takes_an_automatic_revert_over_with_its_source_run(world, head, revert):
+    world["found"] = []
+    record = {"pr": "812", "head": head, "queued": True, "sha": "d" * 40, "attempt": 1}
+    qd.save({**qd.load(), "items": [REVERT], "main_failure": {**RED, "databaseId": 99}, "auto_reverts": {"7": record}})
+    assert updated(world) == 0
+    assert row()["fixes_main"] and row()["revert_run"] == "7"
+    assert qd.load()["auto_reverts"]["7"]["head"] == (NEXT if revert else head)
+    assert revert_recovery._same_queue(qd.load(), "7", qd.load()["auto_reverts"]["7"]) is revert  # still sm's own, and still watched
+
+
+@pytest.mark.parametrize(("run", "status", "detail", "why"), [
+    (7, "queued", "", ""), (7, "needs work", f"head moved from {HEAD[:8]} after the diff guard read it; ship it again", ""),
+    (99, "queued", "", "it was given for run 7, and main is red by run 99"), (7, "needs work", "2 checks failed", "the PR had left the queue")],
+    ids=["same run", "seen by the loop", "another run", "out"])
+def test_an_update_never_gives_an_override_for_another_run(world, monkeypatch, capsys, run, status, detail, why):
+    world["found"], written = [], []
+    monkeypatch.setattr(main_red, "publication_problem", lambda repo, number: "")
+    monkeypatch.setattr(qd, "main_red_jobs", lambda: {"run": 7, "sha": "d" * 40, "jobs": ["unit"]})
+    monkeypatch.setattr(qd.overrides, "audit", written.append)
+    qd.update(main_failure=RED)
+    assert add(*OVERRIDE, "main-red", "--reason", "another part of the code") == 0
+    given = row()["override"]
+    qd.save({**qd.load(), "items": [{**row(), "status": status, "detail": detail}], "main_failure": {**RED, "databaseId": run}})
+    monkeypatch.setattr(qd, "main_red_jobs", lambda: pytest.fail("an update gives nothing anew"))
+    assert updated(world) == 0
+    if why:
+        assert "override" not in row() and f"the override of main-red is dropped: {why}" in capsys.readouterr().err and written == [given]
+        return
+    record = row()["override"]
+    assert (record["identities"], record["reason"]) == ({**given["identities"], "head": NEXT}, given["reason"])
+    assert (record["carried_from"], record["given_at"], row()["expected_head"]) == (HEAD, given["at"], NEXT)
+    assert main_red.record_applies(row()) and written == [given, record]
+    assert add("--expected-head", NEXT, "--bead", "abc") == 0
+    assert row()["override"] == record and len(written) == 2  # queued again at the same head: not carried a second time
+
+
+def test_an_override_whose_audit_line_cannot_be_written_is_not_carried(world, monkeypatch, capsys):
+    world["found"] = []
+    assert add(*OVERRIDE, "merge-freeze", "--reason", "the fix of the freeze") == 0
+    monkeypatch.setattr(qd.overrides, "audit", lambda record: (_ for _ in ()).throw(OSError("full")))
+    assert updated(world) == 1
+    said = capsys.readouterr()
+    assert row()["guarded_head"] == HEAD and "refused 812: the audit log cannot be written" in said.err and "queued 812" not in said.out.splitlines()[1:]
+
+
 def test_the_repair_with_an_override_is_queued_again_after_a_merge_of_main(world):
     """`sm pr update` pushes first: were its own `sm queue add` refused, the PR would drop out of the queue."""
     world["found"] = []
     qd.update(main_failure=RED)
-    assert add(*OVERRIDE, "merge-freeze", "--reason", "the fix of the freeze") == 0
-    assert add("--fixes-main") == 0
-    world["head"] = NEXT
-    words, why = pr_update.requeue_argv(row(), "core", 812, NEXT, True)
-    assert not why and qd.main(["add", *words]) == 0
+    assert add("--fixes-main", *OVERRIDE, "merge-freeze", "--reason", "the fix of the freeze") == 0
+    assert updated(world) == 0
     assert row()["fixes_main"] and row()["override"]["identities"]["head"] == NEXT == row()["expected_head"]
+
+
+def test_a_repair_whose_new_findings_are_refused_after_an_update_names_the_whole_command(world, capsys):
+    world["found"] = []
+    assert add("--fixes-main") == 0
+    world["found"] = FINDING
+    assert updated(world) == 1
+    assert f'sm queue add 812 --fixes-main --expected-head {NEXT} --authorize-guard "REASON"' in capsys.readouterr().err
+
+
+def test_only_an_update_says_which_head_it_started_from(world, capsys):
+    world["found"] = []
+    for words, why in ((["--updated-from", HEAD], "--updated-from is not for a person"), (["--expected-head", HEAD, "--updated-from", "abc"], "--updated-from is not for a person"),
+                       (["--expected-head", HEAD, "--updated-from", HEAD, "813"], "takes exactly one PR")):
+        assert add(*words) == 1
+        assert why in capsys.readouterr().err and not qd.load()["items"]
+    with pytest.raises(SystemExit):
+        qd.main(["add", "--help"])
+    assert "updated-from" not in capsys.readouterr().out
+
+
+def test_an_override_is_not_pinned_by_the_head_of_a_main_failure_lane(world, capsys):
+    assert add("--diagnostics-main", "log more", "--reviewed", "review: R", "--diagnostic-head", HEAD, *OVERRIDE, "merge-freeze", "--reason", "the fix of the freeze") == 1
+    assert "is only the pin of --authorize-guard" in capsys.readouterr().err and not qd.load()["items"]
+
+
+def test_a_review_without_a_head_does_not_replace_an_authorization_that_went_away(world, monkeypatch, capsys):
+    """In Core only a review of the exact head lets findings pass, so this one passed by the entry too."""
+    assert add(*AUTHORIZED) == 0
+    monkeypatch.setattr(main_plan, "queue_gap", lambda pr, head: qd.save({**qd.load(), "items": []}) or "")
+    assert add("--reviewed", "looked at it") == 1
+    assert not qd.load()["items"] and "went away while the diff was read" in capsys.readouterr().err
 
 
 def test_a_dropped_pr_and_a_merged_one_give_nothing_on(world):

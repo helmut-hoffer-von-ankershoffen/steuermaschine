@@ -446,6 +446,7 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
     "command does not name them; an --override only while the PR is still queued, and one of main-red only while the same run\n"
     "makes main red. A new head ends the authorization and the override, and --fixes-main unless main is red by the run it\n"
     "was given for. --reviewed and a main-failure lane are never kept. What ends is said, with the command to give it again.\n"
+    "The head that `sm pr update` makes adds only main: --fixes-main and --override go over to it, each with its red run.\n"
     "To take one back: sm queue drop N, then add it again."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_add(

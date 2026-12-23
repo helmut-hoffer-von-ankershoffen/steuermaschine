@@ -11,16 +11,21 @@ the repair only while main is red by the very run the mark was given for (`fixes
 nobody said that it repairs another failure. An automatic revert keeps its mark only together with its source run
 (`revert_run`), which `revert_recovery` watches: at its own head, and without a decision of a person beside it.
 
+`sm pr update` makes a new head that adds nothing but main, also without a person, when the queue starts it. That is the
+same change of the PR, so the marks go over as they stand, each with the run it was given for: nothing is given again.
+
 An independent review and the main-failure lanes are not kept: they are given again with their review. Everything that is
 dropped is said, with the command that gives it again. `sm queue drop` ends all.
 """
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from . import main_red
 from .auto_arm import LANES, authorize_command, queue_command
+from .rebind import MOVED
 
 DECISIONS = ("guard_authorization", "override", "after", "reviewed_head", "expected_head")
 """What takes an automatic revert out of sm's own hands (`revert_recovery`)."""
@@ -38,11 +43,11 @@ def lane(item: dict[str, Any]) -> str:
     return next((flag for field, flag, _ in LANES if item.get(field)), "--fix-forward" if item.get("fix_forward") else "")
 
 
-def repair_ends(item: dict[str, Any], before: dict[str, Any], red: str) -> str:
-    """Why ITEM is not the repair of main any more, which BEFORE was; '' when it still is. RED: the run that makes main red now."""
+def repair_ends(item: dict[str, Any], before: dict[str, Any], red: str, same: bool) -> str:
+    """Why ITEM is not the repair of main any more, which BEFORE was; '' when it still is. RED: the run that makes main red
+    now. SAME: both are the same change of the PR."""
     if other := lane(item):
         return f"it is queued with {other} now"
-    same = before.get("guarded_head") == item["guarded_head"]
     if "revert_run" in before:
         if not same:
             return "it was an automatic revert at another head"
@@ -55,11 +60,12 @@ def repair_ends(item: dict[str, Any], before: dict[str, Any], red: str) -> str:
     return "" if given == red else f"its head is new, and the mark was given for {given or 'no recorded run'}, but main is red by {red}"
 
 
-def override_ends(item: dict[str, Any], before: dict[str, Any], red: str) -> str:
-    """Why the operator's override in BEFORE does not go over to ITEM; '' when it does."""
-    if before.get("guarded_head") != item["guarded_head"]:
+def override_ends(before: dict[str, Any], red: str, same: bool, updated: bool) -> str:
+    """Why the operator's override in BEFORE does not go over to its new entry; '' when it does. UPDATED: sm merged main into
+    the PR, and the loop may have seen the new head before the entry did."""
+    if not same:
         return "it was given for another head"
-    if before.get("status") != "queued":
+    if before.get("status") != "queued" and not (updated and str(before.get("detail") or "").startswith(MOVED)):
         return "the PR had left the queue"
     run = (before["override"].get("identities") or {}).get("main_run")
     if before["override"].get("gate") == main_red.GATE and f"run {run}" != red:
@@ -67,16 +73,24 @@ def override_ends(item: dict[str, Any], before: dict[str, Any], red: str) -> str
     return ""
 
 
-def keep(item: dict[str, Any], before: dict[str, Any], red: str) -> tuple[list[str], list[str]]:
+def carried(override: dict[str, Any], old: str, new: str) -> dict[str, Any]:
+    """The operator's OVERRIDE at the head NEW, which adds only main to OLD: his reason and the red run he saw, not today's."""
+    return {**override, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "given_at": override.get("given_at") or override.get("at"),
+            "identities": {**(override.get("identities") or {}), "head": new}, "carried_from": old}
+
+
+def keep(item: dict[str, Any], before: dict[str, Any], red: str, updated_from: str = "") -> tuple[list[str], list[str]]:
     """Give ITEM, the new entry, what BEFORE has and the command did not name: (what was kept, a line for each mark that was not).
-    RED is the run that makes main red now, or ''."""
+    RED is the run that makes main red now, or ''. UPDATED_FROM is the head that `sm pr update` merged main into, if it did."""
     kept: list[str] = []
     lost: list[str] = []
     head = item["guarded_head"]
+    updated = bool(updated_from) and before.get("guarded_head") == updated_from != head
+    same = updated or before.get("guarded_head") == head
     if item.get("fixes_main"):
         item["fixes_run"] = red
     elif before.get("fixes_main"):
-        if why := repair_ends(item, before, red):
+        if why := repair_ends(item, before, red, same):
             lost.append(f"no longer queued as the repair of main: {why}; if it is the repair: {queue_command({'key': item['key'], 'fixes_main': True})}")
         else:
             item.update(fixes_main=True, **{field: before[field] for field in ("fixes_run", "revert_run") if field in before})
@@ -97,12 +111,12 @@ def keep(item: dict[str, Any], before: dict[str, Any], red: str) -> tuple[list[s
             lost.append(f"the guard authorization is dropped, {why}; read the diff, then: {authorize_command(item)}")
     if before.get("override") and not item.get("override"):
         gate = before["override"].get("gate")
-        if why := override_ends(item, before, red):
+        if why := override_ends(before, red, same, updated):
             lost.append(f"the override of {gate} is dropped: {why}")
         else:
-            item.update(override=before["override"], expected_head=head)
+            item.update(override=carried(before["override"], updated_from, head) if updated else before["override"], expected_head=head)
             kept.append(f"--override {gate}")
-    if before.get("guarded_head") == head:
+    if same:
         if before.get("after") and not item.get("after"):
             item["after"] = before["after"]
             kept.append(f"--after {', '.join(before['after'])}")

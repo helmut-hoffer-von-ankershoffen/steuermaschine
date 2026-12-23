@@ -240,9 +240,11 @@ def repair_flag(entry: dict[str, Any]) -> str:
     return " --fixes-main" if entry.get("fixes_main") else ""
 
 
-def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool) -> tuple[list[str], str]:
+def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool, old: str) -> tuple[list[str], str]:
     """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). HEAD is this command's own
-    merge of origin/main: it adds no change of the PR's own, so the operator's guard authorization moves along when the
+    merge of origin/main into OLD: it adds no change of the PR's own. So the marks of the entry are not given again: the queue
+    takes them over as they stand, --fixes-main and an override with the red run each was given for (`queue_lib/marks.py`),
+    and says which of them ended. The operator's guard authorization moves along when the
     guard reads the same findings and the PR's own diff is unchanged (AUTHORIZATION_HOLDS; `requeue` reads both). An independent review or a main-failure lane is bound to its
     reviewed head and never moves."""
     words = [*([word] if word and word != "core" else []), str(number)]
@@ -252,14 +254,9 @@ def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, autho
     if auth and not authorization_holds:
         return [], ("the diff guard reads other findings at the new head than the operator authorized; read them, then: "
                     f'sm queue add {" ".join(words)}{repair_flag(entry)} --expected-head {head} --authorize-guard "REASON"')
-    override = entry.get("override") or {}
-    argv = ["--expected-head", head] if auth or override or not entry.get("fixes_main") else []
-    if entry.get("fixes_main"):
-        argv.append("--fixes-main")
+    argv = ["--expected-head", head, "--updated-from", old]
     if auth:
         argv += ["--authorize-guard", str(auth.get("reason") or "")]
-    if override:
-        argv += ["--override", str(override.get("gate") or ""), "--reason", str(override.get("reason") or "")]
     if entry.get("bead"):
         argv += ["--bead", str(entry["bead"])]
     for after in entry.get("after") or []:
@@ -287,11 +284,11 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
             return
         found, _ = module.guard_findings(out.repo, str(out.number))
         holds = found is not None and module.findings_digest(found) == auth.get("digest")
-    argv, why = requeue_argv(entry, word, out.number, out.after, holds)
+    argv, why = requeue_argv(entry, word, out.number, out.after, holds, out.before)
     if why:
         out.requeue_refused = why
         return
-    flags = [w for w in argv if w.startswith("--")]
+    flags = [w for w in argv if w.startswith("--") and w != "--updated-from"]
     if auth:  # the audit line first, as the queue's own carry (rebind.carry): no carried authorization goes unaudited
         from .queue_lib import overrides
 
@@ -335,9 +332,10 @@ def own_merges(git: Any, head: str, local: str, main: str) -> bool:
     "--repo: a short word (core, plugins, acme, sf, sm) or OWNER/NAME; default Core. Never forces, rebases or skips a hook;\n"
     "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone. Stopped after\n"
     "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds.\n"
-    "A queued PR is queued again at the pushed head with its flags (--fixes-main, --bead, --after, an --override, and the\n"
-    "operator's --authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged;\n"
-    "an authorization without that digest is dropped); the\n"
+    "A queued PR is queued again at the pushed head with its flags (--fixes-main and an --override with the red run each was\n"
+    "given for, --bead, --after; an --override of a red main ends when another run makes main red now; the operator's\n"
+    "--authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged; an\n"
+    "authorization without that digest is dropped); the\n"
     "queue's gates run again. An independent review or a main-failure lane is bound to its head: it is not carried, and\n"
     "the output says what to run. --no-requeue leaves the entry at the old head."))
 def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pull request number."),

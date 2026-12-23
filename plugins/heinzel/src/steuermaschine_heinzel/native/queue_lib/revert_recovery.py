@@ -55,6 +55,14 @@ def hold(q: Any, item: dict[str, Any]) -> str:
     return f"auto-revert source main run {rid} is no longer proven red at the cited attempt"
 
 
+def follow(data: dict[str, Any], item: dict[str, Any], old: str) -> None:
+    """sm merged main into its own revert, which stood at the head OLD: its record in DATA goes along to the head of ITEM. Else
+    the revert would be nobody's: `hold` holds it for good, and `reconcile` never withdraws it."""
+    record = data.get("auto_reverts", {}).get(str(item.get("revert_run")))
+    if isinstance(record, dict) and record.get("pr") == item["pr"] and record.get("head") == old:
+        record["head"] = item["guarded_head"]
+
+
 def _pull(record: dict[str, Any]) -> dict[str, Any]:
     fields = "number,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,author,title,body,autoMergeRequest"
     pr = hzlib.ghj("pr", "view", record["pr"], "-R", hzlib.CORE, "--json", fields)

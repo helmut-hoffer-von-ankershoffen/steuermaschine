@@ -119,6 +119,13 @@ def test_queue_add_takes_a_steuermaschine_pr(rt, gh, words):  # noqa: F811
     assert (row["key"], row["repo"], row["pr"]) == ("sm #109", SM, "109")
 
 
+def test_queue_add_does_not_know_the_word_of_an_update(rt, gh):  # noqa: F811
+    """`sm pr update` says from which head it merged main; a person who could say it would carry marks over to any change."""
+    out = invoke(rt, ["queue", "add", "801", "--expected-head", HEAD, "--updated-from", "b" * 40])
+    assert out.exit_code == 2 and "No such option" in out.stderr and "--updated-from" in out.stderr, out
+    assert "801" not in [row["key"] for row in items(rt)]
+
+
 def test_a_repository_of_the_setting_status_pr_repos_is_known(rt):  # noqa: F811
     rt.settings.of("heinzel")["status_pr_repos"] = ["heinzel", "heinzel-extra"]
     out = invoke(rt, ["queue", "drop", "extra", "5"])

@@ -237,7 +237,7 @@ def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypat
                                                       own_diff_digest=lambda repo, head: "o"))
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 0, out
-    assert sent[-1] == ["add", "--expected-head", MERGE, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
+    assert sent[-1] == ["add", "--expected-head", MERGE, "--updated-from", HEAD, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
     assert "queue: queued steuermaschine #109 at bbbbbbbb, kept: --expected-head, --authorize-guard, --bead" in out.stdout
 
 
@@ -248,17 +248,16 @@ def _with(module, **fields):
 
 
 @pytest.mark.parametrize(("entry", "holds", "argv", "why"), [
-    ({"fixes_main": True}, True, ["--fixes-main", "109"], ""),
-    ({"fixes_main": True, "override": {"gate": "main-red", "reason": "unrelated red main"}}, True,
-     ["--expected-head", MERGE, "--fixes-main", "--override", "main-red", "--reason", "unrelated red main", "109"], ""),
-    ({"after": ["107"]}, True, ["--expected-head", MERGE, "--after", "107", "109"], ""),
+    ({"fixes_main": True}, True, ["--expected-head", MERGE, "--updated-from", HEAD, "109"], ""),  # the queue takes the marks over itself
+    ({"fixes_main": True, "override": {"gate": "main-red", "reason": "unrelated red main"}}, True, ["--expected-head", MERGE, "--updated-from", HEAD, "109"], ""),
+    ({"after": ["107"]}, True, ["--expected-head", MERGE, "--updated-from", HEAD, "--after", "107", "109"], ""),
     ({"reviewed_head": HEAD}, True, [], "independent review"),
     ({"mitigation_main": "x"}, True, [], "main-failure lane"),
     ({"guard_authorization": {"reason": "r", "digest": "d"}}, False, [], f"sm queue add 109 --expected-head {MERGE} --authorize-guard"),
     ({"guard_authorization": {"reason": "r", "digest": "d"}, "fixes_main": True}, False, [], f"sm queue add 109 --fixes-main --expected-head {MERGE} --authorize-guard"),
 ])
 def test_what_is_carried_and_what_is_not(entry, holds, argv, why):
-    got, said = pr_update.requeue_argv({"after": [], **entry}, "core", 109, MERGE, holds)
+    got, said = pr_update.requeue_argv({"after": [], **entry}, "core", 109, MERGE, holds, HEAD)
     assert got == argv and why in said
 
 

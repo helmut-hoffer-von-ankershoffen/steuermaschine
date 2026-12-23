@@ -71,7 +71,7 @@ def test_a_clean_merge_of_main_keeps_the_authorization(rt, git, monkeypatch):  #
     out, sent, read = update_with(rt, monkeypatch, "d" * 64)
     assert out.exit_code == 0, out
     assert read == [MERGE]  # the own diff is read at exactly the pushed merge
-    assert sent[-1] == ["add", "--expected-head", MERGE, "--authorize-guard", "operator read the diff", "sm", "109"]
+    assert sent[-1] == ["add", "--expected-head", MERGE, "--updated-from", PR_HEAD, "--authorize-guard", "operator read the diff", "sm", "109"]
 
 
 @pytest.mark.parametrize("own_diff_after", ["e" * 64, ""])  # changed (a conflict resolution, a new commit), or unreadable
