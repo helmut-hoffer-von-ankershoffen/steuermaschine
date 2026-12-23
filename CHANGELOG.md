@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A main run that ended because GitHub cut a job off (the job's own time limit, or a fault of GitHub's machines) and in which no
+  test failed is rerun once by the queue itself, also during a release. Cut off again, it is the alert `main-cut-off:RUN` with
+  the job, its time and the command. A run that a person cancelled or a newer commit replaced stays as it is.
+- `queue-standstill` is a new alert: queued Core pull requests wait for more than 15 minutes because of main's state or a merge
+  freeze, and no unfinished run of main or of a release will change that. Both alerts wake the coordinator.
 - The queue loop no longer uses a whole processor core while it is idle. It compared every queue item with its journal after each
   pass of a second, and read and parsed the journal of main (98 MB) nine times for it. A process now reads each part of a
   journal once, and an idle pass only looks at the times of the files. `sm status` and every other command that reads the
