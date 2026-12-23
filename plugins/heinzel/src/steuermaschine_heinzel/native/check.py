@@ -556,7 +556,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         with writers_paused():  # a check may wait half an hour: the live sm can be switched meanwhile
             clock.sleep(seconds)
 
-    def passed(cmd: Any, cwd: Any, env: Any, why: str, failures: Any, load: float) -> None:
+    repeated: list[tuple[Any, ...]] = []  # written down after the steps: the writers' lock is given back while a command runs
+
+    def note(cmd: Any, cwd: Any, env: Any, why: str, failures: Any, load: float) -> None:
         repeats.append(why)
         if cmd is not None:
             _preflight.passed_on_repeat(cmd, cwd, {**(env or {}), **cheap.HOSTED_GIT}, why)
@@ -579,7 +581,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                 c.heavy = through(reason, heavy=True)
                 c.gate = patient.repeated(through(reason), patient.Repeat(
                     through, lambda: start_load(rt.settings, providers.commands), machine().cores, statedir.path("check-reports"), clock.now, nap, rt.say,
-                    spent.credit, passed, hint))
+                    spent.credit, lambda *row: repeated.append(row), hint))
             if (found := suite.receipt(providers.store, providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])) is not None:
                 c.gate = patient.covered(c.gate, found, wt, rt.say)
             try:
@@ -592,7 +594,11 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             with isolated_gate(c.gate) as inner:
                 c.gate = paused(inner)
                 c.heavy = paused(c.heavy) if c.heavy is not None else None
-                steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
+                try:
+                    steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
+                finally:
+                    for row in repeated:
+                        note(*row)
         else:  # no slot, or a loaded machine: nothing ran, so nothing is READY: exit 75, the same command again later
             raise Wait(f"sm check ran nothing: {grant.deferred}", "a free check slot and a quieter machine; run the same command again")
     if grant.lease and grant.lease.gave_up and not [s for s in steps if s.failures]:
