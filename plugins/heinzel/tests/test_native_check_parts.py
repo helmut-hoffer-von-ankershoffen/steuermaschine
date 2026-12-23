@@ -1,6 +1,7 @@
 """What passed for a commit is not run again, and only for exactly that state (check_lib/parts.py)."""
 
 import os
+import subprocess
 import time
 
 import pytest
@@ -184,17 +185,30 @@ def test_a_record_that_cannot_be_read_is_none():
         assert len(world.ran) == 1
 
 
+def git(worktree):
+    def run(*args):
+        done = subprocess.run(["git", "-C", str(worktree), "-c", "user.name=x", "-c", "user.email=x@localhost", *args], capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout
+
+    return run
+
+
 @pytest.fixture
 def worktree(tmp_path):
-    for name in ("src/a.py", ".venv/lib/python3.15/site-packages/x.py", "web/node_modules/.modules.yaml", "src/heinzel/heads/web/static/index.html",
-                 "src/heinzel/heads/web/static/assets/app.js", "docs/notes.txt"):
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text("1")
-    return tmp_path
+    """A real repository with real packages beside it, and a file name that only `-z` prints as it is."""
+    at = tmp_path / "wt"
+    for name in ("src/a.py", "docs/Heinzelmännchen \"1\".md", ".venv/lib/python3.15/site-packages/x.py", "web/node_modules/.modules.yaml",
+                 "src/heinzel/heads/web/static/index.html", "src/heinzel/heads/web/static/assets/app.js", "notes.txt"):
+        (at / name).parent.mkdir(parents=True, exist_ok=True)
+        (at / name).write_text("1")
+    for words in (("init", "-q"), ("add", "src/a.py", "docs"), ("commit", "-q", "-m", "x")):
+        assert git(at)(*words)[0] == 0, words
+    time.sleep(0.01)
+    return at
 
 
-def seen(worktree, tracked=("src/a.py", "gone.py", ""), **environ):
-    return parts.around(worktree, {"PATH": "/a:/b", "HOME": "/h", **environ}, tracked)
+def seen(worktree, **environ):
+    return parts.around(worktree, {"PATH": "/a:/b", "HOME": "/h", **environ}, git(worktree))
 
 
 def test_a_variable_the_tests_read_counts_and_the_rest_of_the_shell_does_not(worktree):
@@ -214,14 +228,37 @@ def test_an_install_and_a_build_of_the_web_app_count(worktree, change):
     assert after[0] != before[0] and after[1] == before[1]
 
 
-def test_a_tracked_file_that_was_edited_and_put_back_is_seen_and_an_untracked_one_is_not(worktree):
-    file, before = worktree / "src/a.py", seen(worktree)
-    (worktree / "docs/notes.txt").write_text("2")
-    assert seen(worktree) == before
+def put_back(file):
+    """Edit FILE and put it back, its old time too."""
     was = file.stat()
-    time.sleep(0.01)
     file.write_text("2")
     file.write_text("1")
-    os.utime(file, ns=(was.st_atime_ns, was.st_mtime_ns))  # even with its old time
+    os.utime(file, ns=(was.st_atime_ns, was.st_mtime_ns))
+    assert file.stat().st_mtime_ns == was.st_mtime_ns
+
+
+@pytest.mark.parametrize("name", ["src/a.py", "docs/Heinzelmännchen \"1\".md"])
+def test_a_tracked_file_that_was_edited_and_put_back_is_seen(worktree, name):
+    before = seen(worktree)
+    put_back(worktree / name)
     after = seen(worktree)
-    assert file.stat().st_mtime_ns == was.st_mtime_ns and after[1] > before[1] and after[0] != before[0]
+    assert after[1] > before[1] and after[0] != before[0] and git(worktree)("status", "--porcelain", "-uno") == (0, "")  # git itself sees nothing
+
+
+def test_what_the_commands_of_a_check_leave_behind_is_no_change(worktree):
+    """The first real check kept nothing: git ends its list with an empty name, that is the worktree itself, and its time changes
+    with each cache folder."""
+    before = seen(worktree)
+    (worktree / "notes.txt").write_text("2")
+    for name in (".mypy_cache", ".pytest_cache", "src/__pycache__", "docs/build"):
+        (worktree / name).mkdir()
+    git(worktree)("status")
+    assert seen(worktree) == before
+
+
+def test_when_git_cannot_say_what_is_tracked_nothing_is_like_before(worktree):
+    def fails(*args):
+        return 128, ""
+
+    first, second = (parts.around(worktree, {}, fails) for _ in range(2))
+    assert first[0] != second[0]

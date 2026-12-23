@@ -826,7 +826,7 @@ def test_a_check_that_ran_out_of_time_goes_on_where_it_stopped(core, rt):  # noq
     assert f"{len(receipt['taken_over'])} command(s) taken over from an earlier check of this commit, the oldest from 2027-01-15 08:00 UTC: " in second.stdout
 
 
-@pytest.mark.parametrize(("change", "runs"), [("nothing", 1), ("a variable", 2), ("an install", 2), ("a file put back between", 2), ("a file put back during", 2)])
+@pytest.mark.parametrize(("change", "runs"), [("nothing", 1), ("a cache folder", 1), ("a variable", 2), ("an install", 2), ("a file put back between", 2), ("a file put back during", 2)])
 def test_what_no_commit_says_is_looked_at_too(core, rt, monkeypatch, change, runs):  # noqa: F811
     """The first run ends in one state, the second would take its passes over in another: the one way in which a broken head could
     get a receipt that it could not get before (review of 9beaf644)."""
@@ -840,7 +840,15 @@ def test_what_no_commit_says_is_looked_at_too(core, rt, monkeypatch, change, run
         file.write_text("X = 2\n")
         file.write_text(text)
 
-    machine.on("uv run mypy", lambda argv: (put_back() if change == "a file put back during" else None, Result(0, "", ""))[1])
+    def mypy(argv):
+        time.sleep(0.01)
+        if change == "a file put back during":
+            put_back()
+        elif change == "a cache folder":
+            (core / ".mypy_cache").mkdir(exist_ok=True)
+        return Result(0, "", "")
+
+    machine.on("uv run mypy", mypy)
     runtime = rt(machine)
     assert invoke(runtime, ["check", str(core)]).exit_code == 0
     if change == "a variable":

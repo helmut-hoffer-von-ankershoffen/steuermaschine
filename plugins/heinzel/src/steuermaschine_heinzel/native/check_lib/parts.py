@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import uuid
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,9 +34,13 @@ INSTALLED = (".venv/lib/python*/site-packages", "*/node_modules/.modules.yaml", 
 Gate = Callable[..., tuple[int, str]]
 
 
-def around(worktree: Path, environ: Mapping[str, str], tracked: Iterable[str]) -> tuple[str, int]:
-    """(a digest of what the tests of WORKTREE depend on beside the commit, the newest change of a TRACKED file). A file that was
-    edited and put back has its old content and a new time of change (`st_ctime`, which a program cannot choose)."""
+def around(worktree: Path, environ: Mapping[str, str], git: Callable[..., tuple[int, str]]) -> tuple[str, int]:
+    """(a digest of what the tests of WORKTREE depend on beside the commit, the newest change of a tracked file). A file that was
+    edited and put back has its old content and a new time of change (`st_ctime`, which a program cannot choose). No step of a
+    check writes a tracked file, not even with the same content: seen in the receipts of 22 and 23 December 2026."""
+    code, listed = git("ls-files", "-z")
+    if code:  # nobody knows what changed: this state is like no other
+        return f"unknown {uuid.uuid4().hex}", 0
     said = {name: value for name, value in environ.items() if name.startswith(VARIABLES)}
     if "PATH" in said:  # the same places in the same order: a second mention changes nothing
         said["PATH"] = ":".join(dict.fromkeys(said["PATH"].split(":")))
@@ -46,7 +51,7 @@ def around(worktree: Path, environ: Mapping[str, str], tracked: Iterable[str]) -
         except OSError:
             continue
         found.append([str(path), stat.st_mtime_ns, stat.st_size])
-    for name in tracked:
+    for name in filter(None, listed.split("\0")):  # the last name is empty: WORKTREE itself, which each new cache folder changes
         try:
             newest = max(newest, (worktree / name).lstat().st_ctime_ns)
         except OSError:

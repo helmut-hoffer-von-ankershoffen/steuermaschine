@@ -703,7 +703,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                 cheap.share_docs_guards(c.plan)
             whole = full or allow_full or bool(reason) or bool({"tree", "bound"} & set(skipped))  # asked for again, or nobody looks whether it is about the commit
             again = parts.Parts(providers.store, clock.now, rt.say, c.sha, {"base": c.base_sha, "worktree": str(wt), "tools": tools(rt)},
-                                lambda: parts.around(wt, child_environment(), c.git("ls-files", "-z")[1].split("\0")),
+                                lambda: parts.around(wt, child_environment(), c.git),
                                 on=lambda: not whole and not c.dirty, repeats=lambda: len(repeated) + len(answered), fresh=fresh)
             with isolated_gate(c.gate) as inner:
                 c.gate = cheap.noting(c, again.kept(paused(inner)))
