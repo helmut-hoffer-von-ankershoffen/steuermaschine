@@ -17,7 +17,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - The queue looks when the last check of a waiting PR ends. While its loop waits and a queued PR waits for nothing but its checks,
   one small question every 15 seconds asks GitHub for their state, and the next tick starts at once when they have ended.
 - No push of sm carries a credential, in any repository. Before anything leaves, gitleaks scans exactly the commits the remote does
-  not have, with the repository's own configuration: every kind of merge, the messages and the binary files too. A finding, a
+  not have, with the repository's own configuration: every kind of merge, the messages, binary files, text in UTF-16, a symlink
+  that becomes a file, and files that an attribute calls binary. A finding, a
   missing gitleaks or a scan that did not happen stops the push; sm names the commit, file, line and rule, never the value, and
   a false alarm's fingerprint for `.gitleaksignore`. Before a gitleaks and a git are trusted for the first time they have to
   find an invented credential in every kind of commit.

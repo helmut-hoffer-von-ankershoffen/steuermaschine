@@ -50,7 +50,8 @@ def test_a_finding_is_named_by_commit_place_and_rule_with_the_way_out_of_a_false
     Result(124, "", "timed out")])
 def test_a_scan_that_did_not_happen_is_a_refusal_and_repeats_nothing_of_what_was_said(answer):
     text = ask(answer)
-    assert text.startswith("the commits could not be scanned for credentials (") and text.endswith("nothing was pushed") and "THE-VALUE" not in text
+    assert text.startswith("the commits could not be scanned for credentials (") and "; nothing was pushed. " in text and "THE-VALUE" not in text
+    assert text.endswith(f"in /w: gitleaks git --redact --log-opts='{leaks.VIEWS[0]} {SHA[:12]} --not --remotes=origin' .")  # how to see what is wrong
 
 
 # ---- what gitleaks says -----------------------------------------------------------------------------------------------
@@ -79,10 +80,26 @@ def test_an_error_below_gitleaks_or_a_report_that_does_not_fit_is_a_scan_that_di
     assert ("brew install gitleaks" in str(why.value)) == (code == 127) and "fatal" not in str(why.value)
 
 
+def test_git_that_could_not_tell_moved_files_from_new_ones_showed_them_all_the_same(numbers="1\t0\ta.py\n"):
+    """A commit that moved and changed 1,300 files was refused: two warnings of git were taken for a scan that broke."""
+    words = ("4:18AM WRN warning: exhaustive rename detection was skipped due to too many files.\n"
+             "4:18AM WRN warning: you may want to set your diff.renameLimit variable to at least 1300 and retry the command.\n")
+    assert list(leaks.Scan(Tools(*[Result(0, "[]", words + CLEAN.format(2))] * 2, count=numbers), Path("/w"), {}).commits([SHA])) == []
+    with pytest.raises(leaks.Failed):
+        list(leaks.Scan(Tools(*[Result(0, "[]", words.replace("too many files.", "too many files; and more") + CLEAN.format(2))] * 2, count=numbers), Path("/w"), {}).commits([SHA]))
+
+
 @pytest.mark.parametrize("numbers", ["", "-\t-\ta.png\n", "0\t3\ta.py\n"])  # an empty commit, a binary file, only lines taken out
 def test_a_push_that_adds_no_text_reads_no_commit_and_is_clean(numbers):
     clean = Result(0, "[]", CLEAN.format(0))
     assert list(leaks.Scan(Tools(clean, clean, count=numbers), Path("/w"), {}).commits([SHA])) == []
+
+
+@pytest.mark.parametrize(("data", "is_wide"), [
+    ("plain words\n".encode("utf-16"), True), ("plain words\n".encode("utf-16-le"), True), ("plain words\n".encode("utf-16-be"), True), (b"\0\1\2\3 plain words and more", False),
+    (b"\0" * 60 + bytes(range(1, 200)) * 9, False), (b"", False), (b"a\0", True)])
+def test_text_with_two_bytes_for_a_letter_is_told_from_binary_data(data, is_wide):
+    assert leaks.wide(data) is is_wide
 
 
 # ---- with the real tools ----------------------------------------------------------------------------------------------
@@ -115,7 +132,8 @@ def test_the_tools_prove_themselves_once_per_version_in_every_kind_of_commit(tmp
 
 @real
 @pytest.mark.parametrize(("views", "unseen"), [
-    (("--full-history --diff-filter=tuxdb",), ["amended:2", "conflict:2", "merge:2", "octopus:2"]),  # as gitleaks asks git by itself
+    (("--full-history --diff-filter=tuxdb",), ["amended:2", "attribute:2", "clone:2", "conflict:2", "link:2", "merge:2", "octopus:2"]),  # as gitleaks asks git by itself
+    (("--full-history --diff-filter=tuxdb --diff-merges=remerge", leaks.VIEWS[1]), ["attribute:2", "clone:2", "link:2"]),
     (leaks.VIEWS[:1], ["octopus:2"]), ((leaks.VIEWS[0], leaks.VIEWS[0]), None), (("--diff-merges=unheard-of",), None)])
 def test_a_scan_that_misses_a_kind_or_sees_one_twice_is_never_trusted(tmp_path, quiet, monkeypatch, views, unseen):
     monkeypatch.setattr(leaks, "VIEWS", views)

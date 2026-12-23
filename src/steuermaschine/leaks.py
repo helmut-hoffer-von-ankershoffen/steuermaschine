@@ -6,7 +6,9 @@ configuration, over exactly the commits the remote does not have. gitleaks reads
 
 - a merge commit shows nothing: what somebody wrote while resolving a conflict, or amended into a merge, is in no other commit.
   So merges are read as git's `remerge` view, and a merge of three branches or more, which has none, against its first parent;
-- the messages, and the files git calls binary: their text and their printable strings are read from the objects themselves.
+- a symlink that becomes a file, and a text file that an attribute calls binary, in the repository or in this clone: git shows
+  them only when it is told to;
+- the messages, files with zero bytes (their printable strings) and text in UTF-16: these are read from the objects themselves.
 
 gitleaks says "no leaks" and exits 0 when git could not show it the commits (an unknown option, a git before 2.35). So a word of
 trouble on its error output, a report that does not fit its exit code, and no commit read where one changes a file are a scan
@@ -37,11 +39,13 @@ SECONDS = 600
 FOUND = 9  # gitleaks' exit code when it found something: its own default, 1, is also what an error ends with
 SHOWN = 5
 OVERRIDES = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")  # another configuration than the repository's
-VIEWS = ("--full-history --diff-filter=tuxdb --diff-merges=remerge", "--min-parents=3 --diff-filter=tuxdb --diff-merges=first-parent")
+VIEWS = ("--full-history --text --diff-filter=d --diff-merges=remerge", "--min-parents=3 --text --diff-filter=d --diff-merges=first-parent")
 INVENTED = "AKIA" + "Q3ZXK7PLMN4VTB2C"  # looks like a key and is none; in two parts, so that no scan of this file takes it for one
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 READ = re.compile(r"\bINF (\d+) commits scanned")
-CALM = re.compile(r"\bINF\b|\bWRN leaks found: \d+$")
+# What is no trouble: gitleaks' own report, and git without the time to tell moved files from new ones; it then shows them in full.
+CALM = re.compile(r"\bINF\b|\bWRN leaks found: \d+$|\bWRN warning: (?:exhaustive rename detection was skipped due to too many files\.$|you may want to set your "
+                  r"diff\.(?:renameLimit|merge\.renameLimit) variable to at least \d+ and retry the command\.$)")
 STRINGS = re.compile(rb"[\x20-\x7e]{8,}")
 Row = dict[str, Any]
 
@@ -61,7 +65,8 @@ def refusal(run: Callable[..., Any], where: Path | str, sha: str, remote: str, e
     except (ValueError, KeyError, TypeError):
         lines, failed = [], "its answer cannot be read"
     if failed:  # what the tools said is not repeated: it may hold a line of the commits
-        return f"the commits could not be scanned for credentials ({failed}); nothing was pushed"
+        return (f"the commits could not be scanned for credentials ({failed}); nothing was pushed. What is wrong shows, in {where}: "
+                f"gitleaks git --redact --log-opts='{VIEWS[0]} {sha[:12]} --not --remotes={remote}' .")
     if not lines:
         return ""
     more = f" and {len(lines) - SHOWN} more" if len(lines) > SHOWN else ""
@@ -131,8 +136,8 @@ class Scan:
             data, at = raw[start:start + size], start + size + 1
             if words[1] == b"commit":
                 yield oid, "message", data.partition(b"\n\n")[2]
-            elif words[1] == b"blob" and b"\0" in data[:8000]:
-                yield oid, path, b"\n".join(STRINGS.findall(data))
+            elif words[1] == b"blob" and b"\0" in data:
+                yield oid, path, b"\n".join([*STRINGS.findall(data), *(STRINGS.findall(data.replace(b"\0", b"")) if wide(data) else [])])
 
     def texts(self, revisions: list[str]) -> Iterator[Row]:
         """The credentials in messages and binary files, which `git log -p` does not show."""
@@ -159,8 +164,15 @@ class Scan:
     def everything(self, revisions: list[str]) -> list[Row]:
         if not int(self.git("rev-list", "--count", *revisions) or 0):
             return []
-        ignored = self.ignored()
-        return [*self.commits(revisions), *(row for row in self.texts(revisions) if row["fingerprint"] not in ignored)]
+        ignored, shown = self.ignored(), list(self.commits(revisions))
+        seen = {(row["place"].rpartition(":")[0], row["rule"]) for row in shown}
+        return [*shown, *(row for row in self.texts(revisions) if row["fingerprint"] not in ignored and (row["place"].removesuffix(" (binary)"), row["rule"]) not in seen)]
+
+
+def wide(data: bytes) -> bool:
+    """Whether DATA is text with two bytes for a letter: a byte order mark, or a zero in most of every other place."""
+    head = data[:4000]
+    return head[:2] in (b"\xff\xfe", b"\xfe\xff") or max(head[0::2].count(0), head[1::2].count(0)) * 10 > len(head[1::2]) * 7
 
 
 def example(scan: Scan) -> list[str]:
@@ -202,9 +214,20 @@ def example(scan: Scan) -> list[str]:
     write("main", "again\n")
     scan.git("merge", "--quiet", "--no-commit", "four", "five")
     hide("octopus")
+    write(".gitattributes", "attribute -diff\n")
+    hide("attribute")
+    (scan.where / ".git/info").mkdir(exist_ok=True)
+    (scan.where / ".git/info/attributes").write_text("clone binary\n", encoding="utf-8")
+    hide("clone")
+    (scan.where / "link").symlink_to("nowhere")
+    write("other", "text\n")
+    (scan.where / "link").unlink()
+    hide("link")
     write("said", "text\n", "--message", "said", "--message", f'key = "{INVENTED}"')
     write("bytes", b"\0\1" * 9 + f'key = "{INVENTED}"'.encode() + b"\0\1")
-    return [*places, "message", "bytes (binary)"]
+    write("picture.png", b"\0\2" * 9 + f'key = "{INVENTED}"'.encode() + b"\0\1")
+    write("wide", f'text\nkey = "{INVENTED}"\n'.encode("utf-16"))
+    return [*places, "message", "bytes:1", "picture.png (binary)", "wide (binary)"]
 
 
 def prove(commands: Any, env: Mapping[str, str], proofs: Path) -> None:

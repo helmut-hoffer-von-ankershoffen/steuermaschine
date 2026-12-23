@@ -67,6 +67,7 @@ def test_push_refuses_private_metadata_before_ci_or_network_mutation(prepared, m
 
 @pytest.mark.parametrize(("name", "content", "said"), [
     (f".coverage.{TERM}s-Mac.pid7", b"clean", "commit 2, the name of a file, rule 1"), ("a.bin", b"\0\1SQLite\0/Users/" + TERM.encode() + b"/x\0", "a.bin (binary), rule 1"),
+    ("wide.txt", f"one\ntwo {TERM}\n".encode("utf-16"), "wide.txt (binary), rule 1"), ("bare.txt", f"one\ntwo {TERM}\n".encode("utf-16-le"), "bare.txt (binary), rule 1"),
     ("src/a.txt", f"one\ntwo {TERM}\n".encode(), "src/a.txt:2, rule 1"), (f"{TERM}.txt", TERM.encode(), "a file whose name holds one too:1, rule 1")])
 def test_push_refuses_a_term_in_the_name_or_the_content_of_a_file_even_when_a_later_commit_removes_it(prepared, monkeypatch, name, content, said):
     """23 Dec 2026: the owner's name stood in the names of two binary files, and only messages were read."""

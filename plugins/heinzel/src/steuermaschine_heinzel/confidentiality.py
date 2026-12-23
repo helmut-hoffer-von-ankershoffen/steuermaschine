@@ -112,10 +112,14 @@ def hostname_email(ident: str) -> str | None:
 
 
 def text_bytes(data: bytes) -> str:
-    """Read UTF-8 text or take the policy's printable strings from binary data."""
+    """Read UTF-8 or UTF-16 text or take the policy's printable strings from binary data."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
     if b"\0" not in data:
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:
             pass
+    if max(data[0:4000:2].count(0), data[1:4000:2].count(0)) * 10 > len(data[1:4000:2]) * 7:  # UTF-16 without its mark
+        data += b"\n" + data.replace(b"\0", b"")
     return "\n".join(run.decode("ascii") for run in PRINTABLE.findall(data))
