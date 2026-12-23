@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The queue looks when the last check of a waiting PR ends. While its loop waits and a queued PR waits for nothing but its checks,
+  one small question every 15 seconds asks GitHub for their state, and the next tick starts at once when they have ended.
 - A push of sm itself (`sm ship`) no longer repeats what is proven. With the receipt of a check of exactly this commit and base the
   pre-push check leaves out the commands and test files that check ran green, compared word for word, and the steps that the PR's
   CI runs in a job without which it can never be green: whole-repository types, format, contracts. Both are read from the head
