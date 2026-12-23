@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from ... import environment  # moved: the process context is a typed model
-from . import direct, hzlib, main_plan  # noqa: E402
+from . import direct, hzlib, main_plan, merge_author  # noqa: E402
 from steuermaschine.config import child_environment
 from ... import state as statedir  # the plugin's state paths
 
@@ -173,13 +173,20 @@ def release_acceptance_waiver(repo: str, pr: str, branch: str, head: str, rollup
 
 
 def update(repo: str, pr: str) -> None:
-    gh("pr", "update-branch", pr, "-R", repo)
+    """Main merged into the PR's branch. Not by GitHub's update-branch: it takes no author address and shows the account's own."""
+    info = view(repo, pr, "headRefName,baseRefName,isCrossRepository")
+    if info.get("headRefName") and info.get("baseRefName") and info.get("isCrossRepository") is False:  # a fork's branch is not in REPO
+        merge_author.merge_branch(gh, repo, info["headRefName"], info["baseRefName"], merge_author.SUBJECT)
     time.sleep(30)
 
 
 def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = False, expected_head: str = "", pre_merge_guard: Callable[[], bool] | None = None,
           immediate_merge: bool = False, immutable_recovery: bool = False) -> tuple[bool, str]:
     """Returns (merged, detail): what happened, in the words printed."""
+    author, why = merge_author.read()
+    if why:
+        print(f"#{pr} NOT merged, {why}", flush=True)
+        return False, why
     info = view(repo, pr, "state,isDraft,headRefOid,headRefName")
     branch = info.get("headRefName", "")
     if expected_head and info.get("headRefOid") != expected_head:
@@ -286,11 +293,10 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
                 print(f"#{pr} NOT merged, {why}", flush=True)
                 return False, why
             if obligation or immediate_merge:
-                # REST merges now or refuses; gh pr merge may silently enqueue for later.
-                code, output = gh("api", "--method", "PUT", f"repos/{repo}/pulls/{pr}/merge",
-                                  "-f", "merge_method=squash", "-f", f"sha={head}")
+                # The API merges now or refuses; gh pr merge may silently enqueue for later.
+                code, output = merge_author.merge_now(gh, repo, pr, head)
             else:
-                code, output = gh("pr", "merge", pr, "-R", repo, "--squash", "--match-head-commit", head)
+                code, output = gh("pr", "merge", pr, "-R", repo, "--squash", "--match-head-commit", head, "--author-email", author)
             merged = code == 0
             if not merged:
                 merge_failure = f"gh pr merge exited {code}"

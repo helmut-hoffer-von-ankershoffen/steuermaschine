@@ -5,6 +5,7 @@ queue_daemon's functions (no `assess`: the batch queue reads a member's checks i
 from __future__ import annotations
 
 import contextlib
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -95,11 +96,21 @@ def checks(pr: str, conclusion: str = "SUCCESS") -> dict[str, Any]:
     return {"headRefOid": HEADS[pr], "statusCheckRollup": [{"name": "CI OK", "conclusion": conclusion, "status": "COMPLETED"}]}
 
 
+def into_branch(commit: str | None) -> dict[str, Any]:
+    """GitHub's answer to a merge into the batch branch; no commit when the branch has it all already."""
+    return {"data": {"mergeBranch": {"mergeCommit": commit and {"oid": commit}}}}
+
+
+def refused(message: str) -> Result:
+    """`gh api graphql` prints the answer with its errors, and ends with 1."""
+    return Result(1, json.dumps({"data": {"mergeBranch": None}, "errors": [{"message": message}]}), f"gh: {message}")
+
+
 @pytest.fixture
 def gh(monkeypatch):
-    fake = FakeGh().on("pr list", [])
+    fake = FakeGh().on("pr list", []).on(f"api repos/{CORE} --jq .node_id", "R_node\n")
     for pr in HEADS:
-        fake.on(f"repos/{CORE}/pulls/{pr}", pull(pr)).on(f"head={HEADS[pr]}", {"sha": BATCH_HEAD})
+        fake.on(f"repos/{CORE}/pulls/{pr}", pull(pr)).on(f"head={HEADS[pr]}", into_branch(BATCH_HEAD))
         fake.on(f"pr view {pr} -R {CORE} --json state,headRefOid", {"state": "OPEN", "headRefOid": HEADS[pr]})
         fake.on(f"pr view {pr} -R {CORE} --json headRefOid,statusCheckRollup", checks(pr))
     for pr in ("950", "951", "952"):
@@ -133,7 +144,9 @@ def test_two_ready_prs_form_one_batch_pr_with_a_changelog_line_per_member(gh):
     assert batch_queue.form_batch(q, 0) == "950"
     branch = f"batch/{MAIN[:8]}-901-902"
     assert writes(gh)[0] == f"api -X POST repos/{CORE}/git/refs -f ref=refs/heads/{branch} -f sha={MAIN}"
-    assert [w.split(" -f ")[2] for w in writes(gh) if "/merges" in w] == [f"head={HEADS['901']}", f"head={HEADS['902']}"]
+    into = [w.split(" -f ")[2:] for w in gh.lines() if "mergeBranch(" in w]
+    assert into == [["repository=R_node", f"base={branch}", f"head={HEADS[pr]}", f"message=Merge #{pr} into {branch}: fix(web): change {pr}",
+                     f"email={hzlib.OWNER_EMAIL}"] for pr in ("901", "902")]
     create = next(c for c in gh.calls if c[1:3] == ["pr", "create"])
     title, body = create[create.index("--title") + 1], create[create.index("--body") + 1]
     assert title == "fix: combine of 2 queued changes: #901, #902"
@@ -222,12 +235,32 @@ def test_one_batch_at_a_time(gh):
 
 
 def test_a_conflicting_member_stays_alone_and_a_batch_of_one_is_not_opened(gh):
-    gh.on(f"head={HEADS['902']}", 409)
+    gh.on(f"head={HEADS['902']}", refused("Failed to merge: \"Merge conflict\""))
     q = Queue([entry("901"), entry("902")])
     assert batch_queue.form_batch(q, 0) == ""
     assert q.row("902")["batch_solo"] == HEADS["902"] and not any("pr create" in w for w in writes(gh))
     assert writes(gh)[-1] == f"api -X DELETE repos/{CORE}/git/refs/heads/batch/{MAIN[:8]}-901-902"
     assert batch_queue.plain(q.row("902")) == "goes alone after a batch" and batch_queue.plain(q.row("901")) == ""
+
+
+@pytest.mark.parametrize(("answer", "alone"), [
+    (into_branch(None), True),  # nothing to merge, said in either way
+    (refused("Failed to merge: \"Already merged\""), True),
+    (refused("Something went wrong"), False),  # nobody knows: no batch this tick, and the member keeps its turn
+    ({"data": {}}, False),
+])
+def test_only_a_member_that_adds_nothing_is_sent_alone(gh, answer, alone):
+    gh.on(f"head={HEADS['902']}", answer)
+    q = Queue([entry("901"), entry("902")])
+    assert batch_queue.form_batch(q, 0) == "" and not any("pr create" in w for w in writes(gh))
+    assert q.row("902").get("batch_solo") == (HEADS["902"] if alone else None)
+
+
+def test_without_a_noreply_address_no_batch_is_merged(gh, monkeypatch):
+    monkeypatch.setattr(hzlib, "OWNER_EMAIL", "someone@example.com")
+    q = Queue([entry("901"), entry("902")])
+    assert batch_queue.form_batch(q, 0) == "" and not any("mutation" in w for w in gh.lines())
+    assert all("batch_solo" not in row for row in q.items)
 
 
 @pytest.mark.parametrize("findings", [None, [("x", 1, "continue-on-error")]])
@@ -552,7 +585,7 @@ def test_a_merge_api_failure_forms_no_batch_and_pins_nobody(gh, answer):
 
 def test_a_member_behind_main_joins_and_one_that_diverged_goes_alone_to_the_queues_update(gh):
     gh.on(f"repos/{CORE}/pulls/902", pull("902", base="2" * 40))  # behind main: the batch is built on main's tip anyway
-    gh.on(f"head={HEADS['903']}", 409)  # conflicts with main: the single path (and its branch update) takes it
+    gh.on(f"head={HEADS['903']}", refused("Failed to merge: \"Merge conflict\""))  # conflicts with main: the single path (and its branch update) takes it
     q = Queue([entry("901"), entry("902"), entry("903")])
     assert batch_queue.form_batch(q, 0) == "950"
     assert [m["pr"] for m in q.row("950")["batch_members"]] == ["901", "902"] and q.row("903")["batch_solo"] == HEADS["903"]

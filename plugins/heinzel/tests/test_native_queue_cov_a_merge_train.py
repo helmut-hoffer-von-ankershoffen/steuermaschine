@@ -15,7 +15,8 @@ OK = {"name": "CI OK", "status": "COMPLETED", "conclusion": "SUCCESS"}
 class Script:
     """A fake gh: `views` is a list of answers per view call (the last repeats), merges records the merge call."""
 
-    def __init__(self, monkeypatch, views, merge=(0, "")):
+    def __init__(self, monkeypatch, views, merge=(0, ""), fork=False):
+        self.fork = fork
         self.views, self.merge, self.calls, self.sleeps, self.merged = list(views), merge, [], [], []
         monkeypatch.setattr(mt, "gh", self.gh)
         monkeypatch.setattr(mt.time, "sleep", self.sleeps.append)
@@ -25,6 +26,10 @@ class Script:
 
     def gh(self, *args):
         self.calls.append(args)
+        if args[-1:] == (".node_id",):
+            return 0, "R_node"
+        if args[:2] == ("pr", "view") and args[-1].startswith("headRefName,baseRefName,"):
+            return 0, json.dumps({"headRefName": "feat/x", "baseRefName": "main", "isCrossRepository": self.fork})
         if args[:2] == ("pr", "view"):
             data = self.views.pop(0) if len(self.views) > 1 else self.views[0]
             return 0, json.dumps(data)
@@ -136,10 +141,32 @@ def test_waiver_grants_once_logs_and_withdraws_when_log_unwritable(tmp_path, mon
     assert "waiver withdrawn" in capsys.readouterr().out
 
 
-def test_update_sleeps(monkeypatch):
+def updated(s):
+    """The variables of each merge of main into a PR's branch."""
+    return [dict(word.split("=", 1) for word in c[5::2]) for c in s.calls if c[:2] == ("api", "graphql") and "mergeBranch(" in c[3]]
+
+
+def test_update_merges_main_into_the_branch_with_our_subject_and_author_and_sleeps(monkeypatch):
     s = Script(monkeypatch, [{}])
     mt.update("o/r", "3")
-    assert s.calls == [("pr", "update-branch", "3", "-R", "o/r")] and s.sleeps == [30]
+    assert updated(s) == [{"repository": "R_node", "base": "feat/x", "head": "main", "message": "chore: merge origin/main", "email": hzlib.OWNER_EMAIL}]
+    assert s.sleeps == [30]
+
+
+@pytest.mark.parametrize("fork", [True, None])
+def test_a_forks_branch_is_never_taken_for_one_of_this_repository(monkeypatch, fork):
+    s = Script(monkeypatch, [{}], fork=fork)
+    mt.update("o/r", "3")
+    assert not updated(s)
+
+
+@pytest.mark.parametrize("address", ["", "someone@example.com"])
+def test_without_a_noreply_address_the_train_reads_updates_and_merges_nothing(monkeypatch, capsys, address):
+    s = Script(monkeypatch, [open_pr()])
+    monkeypatch.setattr(hzlib, "OWNER_EMAIL", address)
+    merged, detail = mt.train("o/r", "1")
+    assert not merged and detail.startswith("OWNER_EMAIL of queue_lib/hzlib.py is n") and not s.calls
+    assert capsys.readouterr().out == f"#1 NOT merged, {detail}\n" and "example.com" not in detail
 
 
 def open_pr(**more):
@@ -157,7 +184,7 @@ def test_train_merges_a_clean_pr_after_waiting_and_updating(monkeypatch):
     s = Script(monkeypatch, [open_pr(), {"statusCheckRollup": [{"status": "IN_PROGRESS"}]}, {"statusCheckRollup": [OK]}, open_pr(mergeStateStatus="BEHIND"),
                              {"statusCheckRollup": [OK]}, open_pr(mergeStateStatus="UNKNOWN"), {"statusCheckRollup": [OK]}, open_pr()])
     assert mt.train("o/r", "1") == (True, HEAD[:8])
-    assert s.merged == [("pr", "merge", "1", "-R", "o/r", "--squash", "--match-head-commit", HEAD)]
+    assert s.merged == [("pr", "merge", "1", "-R", "o/r", "--squash", "--match-head-commit", HEAD, "--author-email", hzlib.OWNER_EMAIL)]
     assert 45 in s.sleeps and 60 in s.sleeps
 
 
@@ -165,7 +192,7 @@ def test_train_queue_core_updates_a_behind_head_and_never_merges_it(monkeypatch)
     s = Script(monkeypatch, [open_pr(), {"statusCheckRollup": [OK]}, open_pr(mergeStateStatus="BEHIND")])
     merged, detail = mt.train(mt.CORE, "1", queue_core=True)
     assert merged is False and detail.startswith("behind main: the branch was updated") and not s.merged
-    assert any(c[:2] == ("pr", "update-branch") for c in s.calls)
+    assert len(updated(s)) == 1
 
 
 def test_train_queue_core_retries_when_checks_unsettled_then_gives_up(monkeypatch):

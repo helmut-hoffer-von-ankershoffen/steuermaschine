@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
-from . import auto_arm, bead_stamp, beside_lane, combine_notes, core_facts, hzlib, main_plan, main_tip, wire
+from . import auto_arm, bead_stamp, beside_lane, combine_notes, core_facts, hzlib, main_plan, main_tip, merge_author, wire
 
 BRANCH = "batch/"
 MIN_MEMBERS, MAX_MEMBERS = 2, 5
@@ -397,19 +397,14 @@ def assemble_batch(q: Any, members: list[dict[str, Any]], base: str) -> tuple[st
         return branch, "", []
     head, went = base, []
     for member in members:
-        code, out = hzlib.gh("api", "-X", "POST", f"repos/{hzlib.CORE}/merges", "-f", f"base={branch}", "-f", f"head={member['head']}",
-                             "-f", f"commit_message=Merge #{member['pr']} into {branch}: {member['title']}")
-        try:
-            merged = json.loads(out) if code == 0 and out.strip() else {}
-        except ValueError:
-            merged = {}
-        sha = merged.get("sha") if isinstance(merged, dict) else None
-        if code == 0 and isinstance(sha, str) and SHA.fullmatch(sha):
+        code, out, sha = merge_author.merge_branch(hzlib.gh, hzlib.CORE, branch, member["head"], f"Merge #{member['pr']} into {branch}: {member['title']}")
+        if SHA.fullmatch(sha):
             head = sha
             went.append(member)
             continue
-        if code == 0 and not out.strip() or code and re.search(r"\b409\b|Merge conflict", out or ""):
-            why = "adds nothing" if code == 0 else "conflicts with main or an earlier member"
+        nothing = '"mergeCommit":null' in out.replace(" ", "") if code == 0 else bool(re.search(r"already merged", out, re.IGNORECASE))
+        if nothing or code and re.search(r"merge conflict", out, re.IGNORECASE):
+            why = "adds nothing" if nothing else "conflicts with main or an earlier member"
             q.log(f"batch: #{member['pr']} {why}; it stays queued alone")
             q.update(member["key"], batch_solo=member["head"])
             continue

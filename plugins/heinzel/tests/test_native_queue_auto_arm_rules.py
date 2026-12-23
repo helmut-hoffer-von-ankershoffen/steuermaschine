@@ -55,6 +55,7 @@ def test_owned_reviewed_release_freeze_only_arms_exact_candidate(rt, gh, monkeyp
     queue_one(rt, key="802", pr="802")
     queue_one(rt, key="plugins #803", pr="803", repo=PLUGINS)
     gh.on("pr list", []).on("pr merge", "").on("pr view 802", PR).on("pr view 803", PR)
+    gh.on("--json id --jq .id", "PR_node\n").on("mergePullRequest(", {})
     gh.on(f"repos/{CORE}/git/matching-refs/tags/v0.9.55", [])
     hold_dir = exact_queue.hzlib.release_holds()
     hold_dir.mkdir()
@@ -66,9 +67,8 @@ def test_owned_reviewed_release_freeze_only_arms_exact_candidate(rt, gh, monkeyp
     verified = []
     monkeypatch.setattr(exact_queue, "verify_open", verified.append)
     assert tick(rt).exit_code == 0
-    route = f"repos/{CORE}/pulls/801/merge"
-    direct = [line for line in gh.lines() if route in line]
-    assert direct == [f"api --method PUT {route} -f merge_method=squash -f sha={HEAD} -f commit_title=chore(release): v0.9.55"]
+    direct = [line for line in gh.lines() if "mergePullRequest(" in line]
+    assert len(direct) == 1 and direct[0].endswith(f" -f pr=PR_node -f head={HEAD} -f email={exact_queue.hzlib.OWNER_EMAIL} -f subject=chore(release): v0.9.55")
     assert not merges(gh) and verified == [candidate]
     assert not any(line.startswith("pr update-branch") for line in gh.lines())
 
@@ -78,7 +78,7 @@ def test_owned_reviewed_release_freeze_only_arms_exact_candidate(rt, gh, monkeyp
 
     gh.on("pr view 801", PR).on(f"repos/{CORE}/git/matching-refs/tags/v0.9.55", [{"ref": "refs/tags/v0.9.55"}])
     assert tick(rt).exit_code == 0
-    assert [line for line in gh.lines() if route in line] == direct
+    assert [line for line in gh.lines() if "mergePullRequest(" in line] == direct
     assert "tag exists" in next(row["detail"] for row in items(rt) if row["key"] == "801")
 
 
@@ -139,8 +139,8 @@ def test_release_merge_conflict_is_resolved_by_readback_before_another_write(rt,
 
     candidate = exact_queue.Candidate("0.9.55", "1" * 32, 801, HEAD, MAIN, "3" * 40, 42)
     queue_one(rt, reviewed_head=HEAD)
-    route = f"repos/{CORE}/pulls/801/merge"
-    gh.on("pr list", []).on(f"repos/{CORE}/git/matching-refs/tags/v0.9.55", []).on(route, 409)
+    gh.on("--json id --jq .id", "PR_node\n").on("mergePullRequest(", 409)
+    gh.on("pr list", []).on(f"repos/{CORE}/git/matching-refs/tags/v0.9.55", [])
     monkeypatch.setattr(exact_queue, "queue_candidate", lambda _: candidate)
     monkeypatch.setattr(exact_queue, "verify_open", lambda _: None)
     assert tick(rt).exit_code == 0
@@ -148,7 +148,7 @@ def test_release_merge_conflict_is_resolved_by_readback_before_another_write(rt,
     gh.on("pr view 801", {**PR, "state": "MERGED", "mergeCommit": {"oid": "4" * 40}})
     assert tick(rt).exit_code == 0
     assert items(rt)[-1]["status"] == "merged"
-    assert len([line for line in gh.lines() if line.startswith("api --method PUT ")]) == 1
+    assert len([line for line in gh.lines() if "mergePullRequest(" in line]) == 1
 
 
 def test_release_candidate_stays_queued_while_merging_checks_are_pending(rt, gh, monkeypatch):  # noqa: F811
@@ -162,7 +162,7 @@ def test_release_candidate_stays_queued_while_merging_checks_are_pending(rt, gh,
     monkeypatch.setattr(exact_queue, "verify_open", lambda _: pytest.fail("merge-time proof ran before checks settled"))
     assert tick(rt).exit_code == 0
     assert items(rt)[-1]["detail"] == "not armed: checks not settled"
-    assert not merges(gh) and not any(line.startswith("api --method PUT ") for line in gh.lines())
+    assert not merges(gh) and not any("mergePullRequest(" in line for line in gh.lines())
 
 
 @pytest.mark.parametrize(("blocked_by", "expected"), [

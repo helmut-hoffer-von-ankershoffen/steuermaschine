@@ -7,7 +7,7 @@ missing verdict stops the PR with its reason. Nothing weakens a rule: the queue 
 merge freeze and the queue hold, and the repository's ruleset still decides at the merge.
 
 A repository the queue knows (Core, plugins, acme) gets a queue entry; another one (this tool's own) is squash-merged by
-`gh pr merge --match-head-commit`, unless a queue hold is on (a Core merge freeze does not hold the tools' own
+`gh pr merge --match-head-commit --author-email`, unless a queue hold is on (a Core merge freeze does not hold the tools' own
 repositories, owner 2026-12-08). The direct request pins the head only. Branch rules,
 base, optional checks and holds are observed locally and can change before the request. GitHub enforces its rules
 when merging. For queued PRs, GitHub can merge after a later auto-merge arm under its own required checks.
@@ -28,11 +28,11 @@ from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
-from steuermaschine.protocols import Busy
+from steuermaschine.protocols import Busy, Result
 
 from . import auto_review, merge_ready, queue, queue_hold
 from .go import world
-from .queue_lib import auto_arm, direct, hzlib
+from .queue_lib import auto_arm, direct, hzlib, merge_author
 from .status_lib import prtable
 
 READY_STATES = ("CLEAN", "BEHIND")
@@ -357,4 +357,8 @@ def handle(rt: Any, w: Any, module: Any, owner: str, pr: prtable.PrRow, mode: tu
 
 
 def merge_now(rt: Any, full: str, number: int, head: str) -> Any:
-    return rt.providers.commands.run(["gh", "pr", "merge", str(number), "-R", full, "--squash", "--match-head-commit", head], timeout=120)
+    author, why = merge_author.read()
+    if why:
+        return Result(1, "", why)
+    return rt.providers.commands.run(
+        ["gh", "pr", "merge", str(number), "-R", full, "--squash", "--match-head-commit", head, "--author-email", author], timeout=120)

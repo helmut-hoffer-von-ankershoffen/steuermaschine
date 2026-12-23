@@ -25,15 +25,25 @@ class Github(World):
 
     def __call__(self, *args):
         self.calls.append(args)
+        if args[:2] == ("pr", "view") and args[-1] == ".id":
+            return 0, "PR_node"
+        if args[-1:] == (".node_id",):
+            return 0, "R_node"
+        if args[:2] == ("api", "graphql") and "query=mutation" in args[3]:
+            return 0, "{}"
         if args[:2] == ("pr", "view"):
-            return 0, json.dumps({"state": "OPEN", "isDraft": False, "headRefName": "fix/x", "headRefOid": self.head,
+            return 0, json.dumps({"state": "OPEN", "isDraft": False, "headRefName": "fix/x", "headRefOid": self.head, "baseRefName": "main", "isCrossRepository": False,
                                   "mergeStateStatus": self.merge_state, "statusCheckRollup": self.rollup})
-        if args[:2] in (("pr", "merge"), ("pr", "update-branch")):
+        if args[:2] == ("pr", "merge"):
             return 0, ""
         return super().__call__(*args)
 
     def merges(self):
         return [c for c in self.calls if c[:2] == ("pr", "merge")]
+
+    def sent(self, mutation):
+        """The variables of each call of one GraphQL mutation."""
+        return [dict(word.split("=", 1) for word in c[5::2]) for c in self.calls if c[:2] == ("api", "graphql") and f"{mutation}(" in c[3]]
 
 
 @pytest.fixture
@@ -64,7 +74,7 @@ def test_a_fresh_green_pr_is_queued_and_merges_at_its_pinned_head(merge):
     github = Github()
     merged, detail, refusal = merge(github)
     assert merged and not refusal and detail == HEAD[:8]
-    assert github.merges() == [("pr", "merge", "803", "-R", hzlib.CORE, "--squash", "--match-head-commit", HEAD)]
+    assert github.merges() == [("pr", "merge", "803", "-R", hzlib.CORE, "--squash", "--match-head-commit", HEAD, "--author-email", hzlib.OWNER_EMAIL)]
 
 
 def test_deferred_vitest_refuses_a_merge_without_protected_full_pr_proof(merge, monkeypatch):
@@ -87,17 +97,10 @@ def test_deferred_vitest_with_proof_merges_immediately_at_pinned_head(merge, mon
     monkeypatch.setattr(full_pr, "verify", lambda pr, head, _receipt: seen.append((pr, head)) or {"base": "b" * 40})
     monkeypatch.setattr(full_pr, "base_unchanged", lambda _proof: True)
 
-    class ImmediateGithub(Github):
-        def __call__(self, *args):
-            if args[:3] == ("api", "--method", "PUT"):
-                self.calls.append(args)
-                return 0, ""
-            return super().__call__(*args)
-
-    github = ImmediateGithub()
+    github = Github()
     merged, _, _ = merge(github)
     assert merged and seen == [("803", HEAD)] and not github.merges()
-    assert ("api", "--method", "PUT", f"repos/{hzlib.CORE}/pulls/803/merge", "-f", "merge_method=squash", "-f", f"sha={HEAD}") in github.calls
+    assert github.sent("mergePullRequest") == [{"pr": "PR_node", "head": HEAD, "email": hzlib.OWNER_EMAIL}]
 
 
 @pytest.mark.parametrize("changed", ["freeze", "base"])
@@ -114,7 +117,7 @@ def test_deferred_vitest_refuses_when_proof_outlives_freeze_or_base(merge, monke
     monkeypatch.setattr(hzlib, "merge_frozen", lambda *_: after["proof"] and changed == "freeze")
     github = Github()
     merged, detail, _ = merge(github)
-    assert not merged and not any(call[:3] == ("api", "--method", "PUT") for call in github.calls)
+    assert not merged and not github.sent("mergePullRequest")
     assert "freeze" in detail if changed == "freeze" else "main changed" in detail
 
 
@@ -148,7 +151,7 @@ def test_a_core_head_behind_main_is_updated_by_the_train_and_never_merged(merge)
     merged, detail, refusal = merge(github)
     assert not merged and not github.merges()
     assert "behind main: the branch was updated" in detail
-    assert any(c[:2] == ("pr", "update-branch") for c in github.calls)
+    assert github.sent("mergeBranch") == [{"repository": "R_node", "base": "fix/x", "head": "main", "message": "chore: merge origin/main", "email": hzlib.OWNER_EMAIL}]
 
 
 def test_deferred_head_behind_main_is_not_updated_or_merged(merge, monkeypatch):
@@ -158,7 +161,7 @@ def test_deferred_head_behind_main_is_not_updated_or_merged(merge, monkeypatch):
     github = Github(merge_state="BEHIND")
     merged, detail, _ = merge(github)
     assert not merged and "pinned head is unchanged" in detail
-    assert not any(c[:2] in (("pr", "merge"), ("pr", "update-branch")) for c in github.calls)
+    assert not github.merges() and not github.sent("mergeBranch")
 
 
 def test_the_checks_the_rule_needs_are_the_rulesets_not_the_legacy_ones(merge):

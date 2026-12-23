@@ -11,6 +11,7 @@ from steuermaschine.plugins import stack_of
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeClock, FakeCommands, fake_providers, invoke
 from steuermaschine_heinzel.native.admission_lib.identity import OWNER
+from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.plugin import plugin
 
 REPO = f"{OWNER}/heinzel-acme"
@@ -63,12 +64,20 @@ def test_without_live_nothing_is_dispatched():
     assert "DRY RUN acme: would dispatch release.yml on " + REPO in out.stdout and dispatches(w.c) == []
 
 
+def test_without_a_noreply_address_no_merge_is_printed(monkeypatch):
+    monkeypatch.setattr(hzlib, "OWNER_EMAIL", "someone@example.com")
+    out = invoke(runtime(World().c), ["release", "plugin", "acme", "--live"])
+    said = out.stdout + out.stderr
+    assert out.exit_code == 1 and "release PR #41 is ready, and nothing may merge it: OWNER_EMAIL" in said
+    assert "gh pr merge" not in said and "example.com" not in said
+
+
 def test_happy_path_dispatch_check_then_after_the_merge_verify():
     w = World()
     rt = runtime(w.c)
     out = invoke(rt, ["release", "plugin", "acme", "--live"])
     assert out.exit_code == 0, out.stderr
-    assert "READY acme v0.4.0: release PR #41" in out.stdout and f"--match-head-commit {HEAD}" in out.stdout
+    assert "READY acme v0.4.0: release PR #41" in out.stdout and f"--match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}" in out.stdout
     assert dispatches(w.c) == [["gh", "workflow", "run", "release.yml", "-R", REPO, "--ref", "main", "-f", "bump=auto"]]
     assert not any(call[:3] == ["gh", "pr", "merge"] for call in w.c.calls)  # this slice never merges
     w.state = "MERGED"

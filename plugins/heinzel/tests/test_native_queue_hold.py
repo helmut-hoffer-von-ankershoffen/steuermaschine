@@ -10,6 +10,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import queue as area
 from steuermaschine_heinzel.native import queue_hold
+from steuermaschine_heinzel.native.queue_lib import hzlib
 
 REASON = "release 0.9.42 blocker: fix/clock first"
 
@@ -45,7 +46,7 @@ def test_a_held_queue_runs_no_tick_and_merges_nothing_until_unhold(rt, gh):  # n
     area.reset()
     merged = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
     assert merged.ran and merged.held == "" and [line for line in gh.lines() if line.startswith("pr merge")] == [
-        f"pr merge 801 -R helmut-hoffer-von-ankershoffen/heinzel --squash --auto --match-head-commit {HEAD}"]
+        f"pr merge 801 -R helmut-hoffer-von-ankershoffen/heinzel --squash --auto --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"]
 
 
 def test_a_hold_switches_auto_merge_off_on_armed_prs(rt, gh):  # noqa: F811
@@ -110,4 +111,4 @@ def test_an_excepted_pr_ships_and_merges_alone_while_the_rest_stays_held(rt, gh)
     ran = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
     assert ran.ran and any("only excepted PRs are queued" in line for line in ran.lines)
     assert [line for line in gh.lines() if line.startswith("pr merge")] == [
-        f"pr merge 801 -R helmut-hoffer-von-ankershoffen/heinzel --squash --auto --match-head-commit {HEAD}"]
+        f"pr merge 801 -R helmut-hoffer-von-ankershoffen/heinzel --squash --auto --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"]
