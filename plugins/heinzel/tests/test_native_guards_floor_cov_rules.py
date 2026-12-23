@@ -51,6 +51,7 @@ def runs_the_step(command):
     f"cat <<'A' <<'B'\n{STEP}\nA\n{STEP}\nB",
     f"git commit -m \"$(cat <<'M'\nfix: x\n\n{STEP}\nM\n)\"",
     f"echo it\\'s; cat > a <<'A'  # it's a note\n{STEP}\nA",
+    f"# a note first\nset -e; cat > a.sh.txt <<'A'\n{STEP}\nA\ngh pr create --body-file a.sh.txt | tail -1",
 ])
 def test_text_that_a_command_only_writes_is_no_command(command):
     assert not runs_the_step(command) and floor.refusal(command.replace(STEP, "git stash")) is None
@@ -61,6 +62,12 @@ def test_text_that_a_command_only_writes_is_no_command(command):
     f"bash <<'M'\n{STEP}\nM", f"cat <<'M' | sh\n{STEP}\nM", f"env -i zsh -s <<'M'\n{STEP}\nM", f"ssh mini <<'M'\n{STEP}\nM",  # it is run
     f"cat > x.sh <<'M'\n{STEP}\nM\nbash x.sh", f"cat > x <<'M'\n{STEP}\nM\n. ./x", f"cat > x <<'M'\n{STEP}\nM\nchmod +x x && ./x",
     f"cat > x <<'M'\n{STEP}\nM\n/tmp/x", f"cat > x <<'M'\n{STEP}\nM\nsm gate run -- bash x", f"cat > x <<'M'\n{STEP}\nM\nbash -c 'date'",
+    # review of 2cdeff9, B1: a shell that does not stand where a program is looked for
+    f"for h in mini air; do ssh $h <<'M'\n{STEP}\nM\ndone", f"for h in mini air; do ssh $h bash -s <<'M'\n{STEP}\nM\ndone", f"if true; then bash <<'M'\n{STEP}\nM\nfi",
+    f"{{ bash <<'M'\n{STEP}\nM\n}}", f"! bash <<'M'\n{STEP}\nM", f"while read -r l; do eval \"$l\"; done <<'M'\n{STEP}\nM", f"env -u X bash <<'M'\n{STEP}\nM",
+    f"sudo -u me bash <<'M'\n{STEP}\nM", f"sudo -s <<'M'\n{STEP}\nM", f"timeout -s KILL 9 bash <<'M'\n{STEP}\nM", f"$SHELL <<'M'\n{STEP}\nM", f"ksh <<'M'\n{STEP}\nM",
+    f"xargs -L1 env <<'M'\n{STEP}\nM", f"make -f - <<'M'\nall:\n\t{STEP}\nM", f"cat > ~/bin/tidy <<'M'\n{STEP}\nM\ntidy", f"awk '{{system($0)}}' <<'M'\n{STEP}\nM",
+    f"cat > cat <<'M'\n{STEP}\nM\n./cat", f"git status; \"$RUN\" <<'M'\n{STEP}\nM", f"nohup zsh <<'M'\n{STEP}\nM",
     f"cat > notes.md <<M\n$({STEP})\nM", f"cat > notes.md <<\\M\n{STEP}\nM",  # the shell runs $(...) in such a body; `\\M` is read as strictly
     f"cat > notes.md <<'M'\n{STEP}", f"cat > notes.md <<'M'\n{STEP}\n M",  # it does not end
     f"echo \"<<'M'\"\n{STEP}\nM", f"echo '<<\"M\"'\n{STEP}\nM", f"cat <<<'M'\n{STEP}\nM", f"ls # <<'M'\n{STEP}\nM", f"echo \"a\nb <<'M'\"\n{STEP}\nM",  # no here-document

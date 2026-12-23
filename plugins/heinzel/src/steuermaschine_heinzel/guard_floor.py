@@ -107,8 +107,12 @@ READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep",
 WRAPPERS = {"env", "exec", "nohup", "time", "nice", "command", "builtin", "sudo", "xargs", "caffeinate", "timeout", "gtimeout"}
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-RUNS = SHELLS | {"source", ".", "ssh"}  # they run what they are given: a file written before, or their input
-SCRIPT = "a program named by its path"
+ONLY_TEXT = {"cat", "tee", "head", "tail", "sed", "grep", "egrep", "rg", "wc", "diff", "cmp", "ls", "file", "stat", "echo", "printf", "cd", "pushd", "readlink", "realpath",
+             "which", "type", "cp", "mv", "rm", "ln", "chmod", "touch", "mkdir", "rmdir", "shasum", "sha256sum", "md5", "jq", "sort", "uniq", "tr", "cut", "basename", "dirname",
+             "test", "[", "true", "false", "pwd", "date", "sleep", "export", "set", "exit", "git", "gh", "sm", "bd", "python3"}
+"""The programs beside which a here-document is only text: none of them runs its input, or a file, as shell commands."""
+RUNS_TEXT = re.compile(r"(?:^|[^\w.-])(?:(?:ba|z|da|k|fi|tc|c|a|s|mo|pw)?sh|eval|source)(?![\w.-])")
+"""A word of a command line that may hand text to a shell, wherever it stands."""
 HEREDOC = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?[\w.-]+))""")
 SEGMENT = re.compile(r"&&|\|\||[;|&\n()`]|\$\(")
 
@@ -176,8 +180,10 @@ def _heredocs(line: str, open_: list[str]) -> list[tuple[bool, str, bool]]:
 
 def commands_only(command: str) -> str:
     """COMMAND without the text it only writes into a file: the body of a here-document whose end word is quoted, for the shell
-    runs nothing in such a body. Everything stays when that text could be run after all: when the command line starts a shell,
-    a script or ssh anywhere, or when a here-document does not end."""
+    runs nothing in such a body. Everything stays when that text could be run after all, and that is so unless it is sure: every
+    program of the command line is one of ONLY_TEXT, by its bare name, no word anywhere is a shell or the like, and every
+    here-document ends. (Asked the other way round, "does a shell stand where a program stands?", a loop, an `if`, `sudo -u me
+    bash` and `$SHELL` slipped through.)"""
     lines, kept, open_, at = command.split("\n"), list[str](), list[str](), 0
     while at < len(lines):
         opened = _heredocs(lines[at], open_)
@@ -193,8 +199,8 @@ def commands_only(command: str) -> str:
     rest = "\n".join(kept)
     if len(rest) == len(command):
         return command
-    run = [base(words[i]) if "/" not in words[i] or base(words[i]) in RUNS else SCRIPT for words in _split(rest) for i in programs(words)]
-    return command if any(name in RUNS or name == SCRIPT or name.endswith(".sh") for name in run) else rest
+    started = [words[i] for words in _split(rest) if not words[0].startswith("#") and set(words[0]) - set("\"')") for i in programs(words)]
+    return rest if all(word in ONLY_TEXT for word in started) and not RUNS_TEXT.search(rest) else command
 
 
 def segments(command: str) -> list[list[str]]:
