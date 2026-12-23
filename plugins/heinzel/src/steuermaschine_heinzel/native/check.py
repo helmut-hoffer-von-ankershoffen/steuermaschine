@@ -591,7 +591,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
             raise Refuse("a steuermaschine worktree takes only --base: its own static gate and the touched tests run", usage, code=USAGE)
         return sm_check(rt, target, base or str(_preflight.setting(rt, "preflight_base")))
-    # The one start of every process a Core check runs here (tests, lint, types, installs, git): below the runner VMs.
+    # The one start of every process a Core check runs here: lint, types, web, installs and git below the runner VMs, pytest
+    # beside them with fewer workers while they work (slots.Clamped).
     # Only here, where the budget turns the clamp's slowdown into exit 75: the push hook (Core's hard 120 s / 300 s
     # limits) and the plugins check (no budget) stay unclamped. Replaced for the rest of this command only.
     mode = str(rt.settings.get("check_low_priority") or "auto")
