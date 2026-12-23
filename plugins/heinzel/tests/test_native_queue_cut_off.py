@@ -12,6 +12,7 @@ import pytest
 from steuermaschine_heinzel.native.queue_lib import core_facts, cut_off, hzlib, stall, stall_wake, standstill, unacquired
 from steuermaschine_heinzel.native.queue_lib import queue_daemon as qd
 
+LOG = (Path(__file__).parent / "fixtures" / "queue" / "main-run-51186032485.log").read_text()  # the last 45 lines before the end, as GitHub gave them
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "queue" / "main-run-51186032485.json").read_text())
 RUN, SHA, JOB, CELL = 51186032485, "c1dec4b1da22e170473d5545e037386f6363a3a3", 158093183692, "Test (ubuntu-24.04, Python 3.15, integration)"
 RERUN = ("run", "rerun", str(RUN), "--failed", "-R", hzlib.CORE)
@@ -23,12 +24,12 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(qd, "state_path", lambda: tmp_path / "queue.json")
     monkeypatch.setattr(qd, "release_active", lambda: "sm release resume 0.9.99rc34 unfinished")  # as that night: main waits for nobody's release
     monkeypatch.setattr(core_facts, "aggregate", lambda: "CI OK")
-    w = SimpleNamespace(**copy.deepcopy(RECORDED), sent=[], notes=[], log="978 passed, 23 skipped in 217.86s", code=0, newer=[], unfinished=[])
+    w = SimpleNamespace(**copy.deepcopy(RECORDED), sent=[], notes=[], log=LOG, code=0, newer=[], unfinished=[], others=[])
 
     def ghj(*args, default=None):
         if args[:2] == ("run", "list"):
             if "headBranch,status" in args:
-                return w.unfinished
+                return w.unfinished if "--workflow" in args else w.others
             row = {"status": w.run["status"], "conclusion": w.run["conclusion"], "databaseId": RUN, "headSha": SHA, "attempt": w.run["run_attempt"],
                    "displayTitle": w.run["display_title"], "event": "push", "workflowName": "CI"}
             return [*w.newer, row]
@@ -39,7 +40,7 @@ def world(tmp_path, monkeypatch):
 
     def gh(*args):
         if args[0] == "api" and args[-1].endswith("/logs"):
-            return 0, w.log
+            return (0, w.log) if w.log else (1, "")
         w.sent.append(args)
         return w.code, ""
 
@@ -96,10 +97,6 @@ def only_cancelled(world):
     del world.annotations[str(JOB)][0]
 
 
-def a_failed_test_in_the_log(world):
-    world.log = "2026-12-22T22:35:00.0Z FAILED tests/unit/a_test.py::test_a - assert 1 == 2"
-
-
 def another_job_failed(world):
     next(job for job in world.jobs if job["conclusion"] == "success").update(conclusion="failure", steps=[{"name": "x", "conclusion": "failure"}])
 
@@ -135,12 +132,38 @@ def behind_a_newer_run(world):
                     "event": "push", "workflowName": "CI"}]
 
 
-@pytest.mark.parametrize("change", [by_a_person, for_a_newer_commit, only_cancelled, a_failed_test_in_the_log, another_job_failed, another_job_cancelled_by_a_person,
+@pytest.mark.parametrize("change", [by_a_person, for_a_newer_commit, only_cancelled, another_job_failed, another_job_cancelled_by_a_person,
                                     it_did_not_run_that_long, a_row_the_workflow_printed, unreadable_annotations, a_failed_step, of_a_fork, behind_a_newer_run])
 def test_every_other_end_of_a_run_stays_as_it_is(world, change):
     change(world)
     unacquired.main_runs(q())
     assert world.sent == [] and not alarms() and not world.notes
+
+
+def progress(old, new):
+    assert old in LOG
+    return LOG.replace(old, new)
+
+
+THIRD = "22:40:50.9561154Z ........................................................................ [ 41%]"
+SILENCE = "\n".join(line.replace("T22:39:", "T22:36:") for line in LOG.splitlines() if line[11:16] == "22:39" or "##[" in line)  # a test that never returns: five quiet minutes
+
+
+@pytest.mark.parametrize(("log", "why"), [
+    (progress(THIRD, THIRD.replace("....... [", "...F... [")), "shows a failure at 22:40:50"),  # Core runs `-q`: the name comes in a summary that is never printed
+    (progress(THIRD, THIRD.replace("....... [", "...E... [")), "shows a failure at 22:40:50"),
+    (progress(THIRD, "22:40:50.9561154Z ERROR tests/integration/a_test.py::test_a - fixture"), "ERROR tests/integration/a_test.py"),
+    (progress(THIRD, "22:40:50.9561154Z \x1b[31m FAIL \x1b[39m src/web/a.test.ts > b"), "FAIL  src/web/a.test.ts"),
+    (progress(THIRD, "22:40:50.9561154Z FAILED tests/unit/a_test.py::test_a - assert 1 == 2"), "FAILED tests/unit/a_test.py"),
+    (SILENCE, "it printed nothing in its last 5 min, as when something hangs"), ("", "its log cannot be read"), (LOG[:LOG.index("##[error]")], "does not show the end")])
+def test_a_failure_a_hang_or_no_log_is_never_repeated_away_but_an_alert_at_once(world, log, why):
+    """Review of fd035b2, B1: green on the second attempt would make main green, and nobody would hear of the race or the hang."""
+    world.log = log
+    for _ in range(2):
+        unacquired.main_runs(q())
+    (alarm,) = alarms().values()
+    assert world.sent == [] and len(world.notes) == 1 and alarm["cls"] == "ALERT" and why in alarm["text"] and f"not rerun: {CELL}" in alarm["text"], alarm
+    assert "cut off at attempt 1" in world.notes[0] and "cut off at attempt 1, not rerun" in unacquired.why_lines(q())[0]
 
 
 def test_a_rerun_that_cores_focused_jobs_would_refuse_is_an_alert_at_once(world):
@@ -193,7 +216,8 @@ def test_a_queue_that_nothing_will_free_is_an_alert_after_15_minutes(world):
     assert look(2500, pr("1476", "not armed: main's latest run is not green; only a PR that fixes it is armed"))  # another reason, the same standstill
     world.unfinished = [{"headBranch": "main", "status": "in_progress"}]
     assert not look(2600, pr("1476"))  # a run of main goes: that may change it
-    world.unfinished = [{"headBranch": "main", "status": "completed"}, {"headBranch": "fix/x", "status": "queued"}]
+    world.unfinished = [{"headBranch": "main", "status": "completed"}]
+    world.others = [{"headBranch": "main", "status": "in_progress"}, {"headBranch": "fix/x", "status": "queued"}]  # Docs or the release tail on main: they change nothing here
     assert not look(2700, pr("1476")) and not look(3600, pr("1476")) and look(3601, pr("1476"))  # and the time begins again after it
 
 
@@ -209,7 +233,7 @@ def test_a_freeze_without_a_running_release_counts_and_an_unread_list_decides_no
     assert "look: sm queue why" in look(2000, freeze)
     world.unfinished = None
     assert look(2100, freeze)  # unread: the alarm stays
-    world.unfinished = [{"headBranch": "release/v0.9.99", "status": "queued"}]
+    world.unfinished, world.others = [], [{"headBranch": "release/v0.9.99", "status": "queued"}]
     assert not look(2200, freeze)
 
 
