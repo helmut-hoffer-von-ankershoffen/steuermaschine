@@ -195,7 +195,7 @@ def test_a_document_change_runs_the_docs_style_test_the_selector_names_and_the_h
     assert len(pytest_roots) == 1
     assert machine.ran("tests/integration/guides_test.py")  # the hook's early guard, as the hook prints it
     (selected,) = [call[0] for call in machine.ran("tests/unit/prose_rules_test.py")]  # the selector's test: no name of it exists in sm
-    assert selected[:5] == ["uv", "run", "python", "-m", "pytest"] and selected[-1] == "tests/unit/prose_rules_test.py"
+    assert selected[:5] == ["uv", "run", "python", "-m", "pytest"] and selected[-4] == "tests/unit/prose_rules_test.py" and selected[-1].startswith("--junit-xml=")
     assert step(found, "tests").data == {"tests": ["tests/unit/prose_rules_test.py"], "guards": 1, "selector": "core", "unit_suite": False}
     assert not machine.ran("biome") and not machine.ran("coverage run") and not machine.ran("ruff")
 
@@ -1224,7 +1224,7 @@ def test_shared_docs_guard_runs_once_as_a_guard_and_env_wrappers_stay_separate(c
     hook = {**DOCS, "docs": [f"tooling-x_test={' '.join(command)}"], "guards": [command, ["env", "MODE=extra", *command]]}
     machine = checkout(core, hook).on(" ".join(command), lambda argv: Result(1, "", "wrapped guard failed") if argv[0] == "env" else "")
     result = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
-    assert [call[0] for call in machine.ran(" ".join(command))] == hook["guards"]  # each guard once; the docs copy is not run again
+    assert [call[0][:-3] for call in machine.ran(" ".join(command))] == hook["guards"]  # without the report `check` asks for; each guard once; the docs copy is not run again
     assert step(result, "guards").status == "FAIL" and "tooling-x_test ran as early guards" in step(result, "docs").detail and not result.receipt
 
 

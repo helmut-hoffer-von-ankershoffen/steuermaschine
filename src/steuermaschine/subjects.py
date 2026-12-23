@@ -17,12 +17,15 @@ one place per subject and a run that is history is visibly history (its last eve
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
+import gzip
 import json
 import os
 import re
+import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -111,13 +114,51 @@ class Journals:
         path = self.path(kind, key)
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps({"at": now, "event": event, "data": data}, sort_keys=True, default=str) + "\n"
-        with path.open("a+b") as handle:
+        while True:
+            with path.open("a+b") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                if not path.exists() or not os.path.samestat(os.fstat(handle.fileno()), path.stat()):
+                    continue  # `rewrite` put another file here while this one waited for the lock
+                if not repeat and self._newest(path, handle, event) == json.loads(line)["data"]:
+                    return False
+                handle.seek(0, os.SEEK_END)
+                handle.write(line.encode())
+                return True
+
+    def names(self, kind: str, key: str) -> list[str]:
+        """Every event the journal of this subject has."""
+        path = self.path(kind, key)
+        try:
+            with path.open("rb") as handle:
+                return sorted(self._look(path, handle).newest)
+        except FileNotFoundError:
+            return []
+
+    def lines(self, kind: str, key: str) -> Iterator[tuple[str, bytes]]:
+        """(event, line as it is in the file) of a whole journal, for `rewrite`."""
+        with contextlib.suppress(FileNotFoundError), self.path(kind, key).open("rb") as handle:
+            for line in handle:
+                yield _event(line), line
+
+    def rewrite(self, kind: str, key: str, lines: Iterable[bytes], keep: str) -> None:
+        """Replace one journal by LINES, only while nobody else writes (`sm self migrate-state`). The file as it was stays
+        beside it, compressed, under the name KEEP; one that is there already is not written again."""
+        path = self.path(kind, key)
+        fresh = path.with_name(f".{path.name}.{os.getpid()}")
+        with path.open("rb") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
-            if not repeat and self._newest(path, handle, event) == json.loads(line)["data"]:
-                return False
-            handle.seek(0, os.SEEK_END)
-            handle.write(line.encode())
-        return True
+            try:
+                if not (kept := path.with_name(keep)).exists():
+                    with gzip.open(fresh, "wb", compresslevel=1) as copy:
+                        shutil.copyfileobj(handle, copy, 1 << 20)
+                    fresh.replace(kept)
+                with fresh.open("wb") as out:
+                    out.writelines(lines)
+                    out.flush()
+                    os.fsync(out.fileno())
+                fresh.replace(path)
+            finally:
+                fresh.unlink(missing_ok=True)
 
     def events(self, kind: str, key: str, event: str = "") -> list[dict[str, Any]]:
         """Every event of one subject, oldest first; with EVENT only those (the lines of the others are not parsed)."""

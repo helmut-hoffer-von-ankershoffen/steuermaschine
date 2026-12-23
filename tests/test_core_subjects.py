@@ -293,3 +293,34 @@ def test_threads_that_look_at_once_miss_nothing(tmp_path):
         fresh = subjects.Journals(tmp_path)
         with ThreadPoolExecutor(8) as pool:
             assert set(map(str, pool.map(lambda _n, fresh=fresh: fresh.latest("branch", "main", "queue"), range(16)))) == {"{'n': 1}"}
+
+
+def test_a_writer_that_waited_through_a_rewrite_writes_into_the_new_file(tmp_path):
+    import threading
+
+    j, path = grown(tmp_path, rows=3)
+    other, wrote = subjects.Journals(tmp_path), threading.Event()
+
+    def lines():
+        writer = threading.Thread(target=lambda: (other.append("branch", "main", "queue", {"n": 2}, 9.0), wrote.set()))
+        writer.start()
+        assert not wrote.wait(0.3)  # it waits for the lock of the old file
+        yield from (line for event, line in j.lines("branch", "main") if event == "queue")
+
+    j.rewrite("branch", "main", lines(), keep="main.before.gz")
+    assert wrote.wait(5) and [row["data"]["n"] for row in j.events("branch", "main")] == [1, 2] and j.names("branch", "main") == ["queue"]
+    assert sorted(p.name for p in path.parent.iterdir()) == ["main.before.gz", "main.jsonl"]
+
+
+def test_a_rewrite_that_fails_leaves_the_journal_as_it_was(tmp_path):
+    j, path = grown(tmp_path, rows=3)
+    before = path.read_bytes()
+
+    def lines():
+        yield b"{}\n"
+        raise ValueError("no")
+
+    with pytest.raises(ValueError, match="no"):
+        j.rewrite("branch", "main", lines(), keep="main.before.gz")
+    assert path.read_bytes() == before and not [p for p in path.parent.iterdir() if p.name.startswith(".")]
+    assert j.names("pr", "none") == [] == list(j.lines("pr", "none"))

@@ -167,7 +167,8 @@ class Heinzel:
         from . import state
         from .native import journal_view
 
-        return journal_view.mirror(getattr(providers.store, "journals", None), state.dashboard_dir(settings), providers.clock.now())
+        journals = getattr(providers.store, "journals", None)
+        return [*journal_view.compact(journals), *journal_view.mirror(journals, state.dashboard_dir(settings), providers.clock.now())]
 
     @hookimpl
     def sm_state_moves(self, settings: Any, home: Any) -> Any:
