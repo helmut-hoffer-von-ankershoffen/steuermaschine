@@ -177,6 +177,7 @@ def test_a_green_unarmed_pr_alerts_after_10_minutes_with_reason_and_command(rt, 
     gh.on("pr list", [])
     monkeypatch.setattr(main_plan, "gap", lambda pr, head="": "merge rule: #801 (e9c94381): no verdict is recorded: changed protected paths x")
     data = state(rt)
+    monkeypatch.setattr(time, "time", lambda now=time.time(): now)  # it stands still: the minutes are exact
     data["items"][-1]["green_waiting_since"] = int(time.time()) - 11 * 60
     rt.state_file.write_text(json.dumps(data))
     monkeypatch.setattr(main_plan, "gap", lambda pr, head="": diverged(pr, head))
