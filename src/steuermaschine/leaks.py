@@ -40,12 +40,14 @@ FOUND = 9  # gitleaks' exit code when it found something: its own default, 1, is
 SHOWN = 5
 OVERRIDES = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")  # another configuration than the repository's
 VIEWS = ("--full-history --text --diff-filter=d --diff-merges=remerge", "--min-parents=3 --text --diff-filter=d --diff-merges=first-parent")
-INVENTED = "AKIA" + "Q3ZXK7PLMN4VTB2C"  # looks like a key and is none; in two parts, so that no scan of this file takes it for one
+# Looks like a key and is none. Joined when the module runs: with a plus, Python writes the whole word into the .pyc file,
+# and the scan of the folder in CI finds that.
+INVENTED = "".join(("AKIA", "Q3ZXK7PLMN4VTB2C"))
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 READ = re.compile(r"\bINF (\d+) commits scanned")
 # What is no trouble: gitleaks' own report, and git without the time to tell moved files from new ones; it then shows them in full.
-CALM = re.compile(r"\bINF\b|\bWRN leaks found: \d+$|\bWRN warning: (?:exhaustive rename detection was skipped due to too many files\.$|you may want to set your "
-                  r"diff\.(?:renameLimit|merge\.renameLimit) variable to at least \d+ and retry the command\.$)")
+CALM = re.compile(r"\b(?:INF\b|WRN leaks found: \d+$|WRN warning: exhaustive rename detection was skipped due to too many files\.$"
+                  r"|WRN warning: you may want to set your (?:diff|merge)\.renameLimit variable to at least \d+ and retry the command\.$)")
 STRINGS = re.compile(rb"[\x20-\x7e]{8,}")
 Row = dict[str, Any]
 

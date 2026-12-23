@@ -1,6 +1,8 @@
 """No push of sm carries a credential: the commits are scanned first, and what cannot be scanned is not pushed."""
 
 import json
+import marshal
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,7 +16,16 @@ from steuermaschine.pushing import push
 
 SHA, KEY = "a" * 40, leaks.INVENTED
 ROW = {"commit": "b" * 40, "place": "src/a.py:7", "rule": "aws-access-token", "fingerprint": "PRINT"}
-real = pytest.mark.skipif(shutil.which("gitleaks") is None, reason="gitleaks is not installed here")
+# On CI a missing gitleaks is a failure of these tests, never a reason to skip the proof of the scan (#306)
+real = pytest.mark.skipif(shutil.which("gitleaks") is None and not os.environ.get("CI"), reason="gitleaks is not installed here")
+
+
+def test_the_invented_key_is_whole_in_no_file_not_even_in_the_compiled_one():
+    """CI scans the folder with the .pyc files in it: two parts added with a plus are one word there (#306's first run)."""
+    source = Path(leaks.__file__).read_text()
+    assert KEY not in source
+    assert KEY.encode() not in marshal.dumps(compile(source, "leaks.py", "exec"))
+    assert KEY.encode() in marshal.dumps(compile(f"KEY = {KEY[:4]!r} + {KEY[4:]!r}", "plus.py", "exec")), "the plus is what joins them"
 
 
 # ---- what a push hears ------------------------------------------------------------------------------------------------
@@ -128,6 +139,33 @@ def test_the_tools_prove_themselves_once_per_version_in_every_kind_of_commit(tmp
     proofs.write_text('["8.0.0 git version 2.30"]')  # another gitleaks, or another git
     leaks.prove(Watched(), quiet, proofs)
     assert ["gitleaks", "git"] in ran
+
+
+@real
+def test_the_program_says_what_it_found_or_why_it_could_not_look(tmp_path, quiet, monkeypatch):
+    monkeypatch.setenv("STEUERMASCHINE_HOME", str(tmp_path / "state"))
+    folder = tmp_path / "r"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    people = {f"GIT_{role}_{what}": "e@example.org" for role in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+    places = leaks.example(leaks.Scan(defaults.Subprocess(), folder, {**quiet, **people}))
+    said = leaks.main("HEAD", "origin")
+    assert said["failed"] == "" and len(said["found"]) == len(places) and KEY not in json.dumps(said)
+    assert (tmp_path / "state/leaks-proof.json").is_file()
+    (folder / ".gitleaksignore").write_text("".join(f"{row['fingerprint']}\n" for row in said["found"]) + "# all of them\n")
+    assert leaks.main("HEAD", "origin") == {"found": [], "failed": ""}
+    assert leaks.main("no-such-commit", "origin") == {"found": [], "failed": "git rev-list failed"}
+    monkeypatch.setattr(leaks.Scan, "everything", lambda self, revisions: 1 / 0)
+    assert leaks.main("HEAD", "origin") == {"found": [], "failed": "ZeroDivisionError"}  # its kind alone: a text may hold a line of the commits
+
+
+def test_without_gitleaks_nothing_is_ever_called_clean(tmp_path):
+    class Bare(defaults.Subprocess):
+        def run(self, argv, *args, **more):
+            return Result(127, "", "") if argv[0] == "gitleaks" else super().run(argv, *args, **more)
+
+    with pytest.raises(leaks.Failed, match="brew install gitleaks"):
+        leaks.prove(Bare(), child_environment(), tmp_path / "proof.json")
 
 
 @real

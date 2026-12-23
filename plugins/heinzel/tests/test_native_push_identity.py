@@ -10,6 +10,7 @@ from steuermaschine.defaults import Subprocess
 from steuermaschine.engine import Refuse
 from steuermaschine.native import NativeRuntime, using
 from steuermaschine.testing import fake_providers
+from steuermaschine_heinzel import confidentiality
 from steuermaschine_heinzel.native import preflight
 from steuermaschine_heinzel.native.ship_lib import deps, public_identity, push_gate, ship
 from steuermaschine_heinzel.native.ship_lib.public_identity import check
@@ -83,6 +84,26 @@ def test_push_refuses_a_term_in_the_name_or_the_content_of_a_file_even_when_a_la
         problems, count = check(rt, repo, "fix/proposed")
     assert count == 3 and any(said.replace("commit 2", "commit") in problem.replace("commit 2", "commit") for problem in problems), problems
     assert TERM not in "".join(problems) and all(problem.startswith("confidential: ") for problem in problems)
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("Fictional\u200bMarker", 1), ("ﬁctionalmarker", 1), ("f\u0131ctionalmarker", 1), ("F\u0130CTIONALMARKER", 1), ("grün fictional marker", 0), ("the first line\nfictionalmarker, ü", 1),
+    ("fictional", 0), ("", 0)])
+def test_a_term_is_found_behind_invisible_and_other_letters(text, found):
+    """The look for the longest word first must not lose what the pattern itself takes for the same letter."""
+    hits = list(confidentiality.scan("x", text, confidentiality.patterns([TERM])))
+    assert len(hits) == found and (not found or hits[0].line == text.count("\n") + 1)
+
+
+@pytest.mark.parametrize("data", [
+    "ein fictionalmarker, ü".encode("utf-16"), "a fictionalmarker".encode("utf-16-le"), "a fictionalmarker".encode("utf-16-be"), "a fictionalmarker".encode("utf-32"),
+    b"\xff\xfe\0\1\2fictionalmarker\0", b"\xfe\xfffictionalmarker", b"\0\1fictionalmarker\0"])  # the last three are binary: they only begin like UTF-16, or not even that
+def test_a_term_is_found_in_wide_text_and_in_what_only_begins_like_it(data):
+    assert [finding.term for finding in confidentiality.scan("x", confidentiality.text_bytes(data), confidentiality.patterns([TERM]))][:1] == [1]
+
+
+def test_other_binary_data_is_its_printable_strings():
+    assert confidentiality.text_bytes(b"\0\1\2abcdef\0") == "abcdef" and confidentiality.text_bytes(b"caf\xe9 words") == " words"
 
 
 def test_what_the_public_main_holds_already_and_a_private_repository_are_no_finding(prepared, monkeypatch):

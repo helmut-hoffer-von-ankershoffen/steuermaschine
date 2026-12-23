@@ -132,33 +132,41 @@ class GitObjects:
         return out
 
 
-def file_findings(git: GitObjects, head: str, base: str, terms: list[re.Pattern[str]]) -> list[str]:
-    """Where a term stands in the NAME or the content of a file that a commit up to HEAD and not in BASE brings, one line each.
-    A binary file is read as its printable strings. A name that holds a term is not repeated, and nothing is said that the
-    file of the same name in BASE holds as often: that is public already."""
-    out = []
-    commits = git.ids(head, f"^{base}", "--")
+def _names(git: GitObjects, commits: list[str], terms: list[re.Pattern[str]]) -> list[str]:
+    """Where the NAME of a file that one of COMMITS brings holds a term; of a merge (-c) only the files that differ from every parent."""
+    out, current = [], 0
     place = {sha: number for number, sha in enumerate(commits, 1)}
-    current = 0  # -c: of a merge only the files that differ from every parent
-    for token in git.read("diff-tree", "--stdin", "-r", "-c", "-z", "--root", "--no-renames", "--name-only", "--diff-filter=d",
-                          input="".join(f"{sha}\n" for sha in commits).encode()).split(b"\0"):
+    listed = git.read("diff-tree", "--stdin", "-r", "-c", "-z", "--root", "--no-renames", "--name-only", "--diff-filter=d", input="".join(f"{sha}\n" for sha in commits).encode())
+    for token in listed.split(b"\0"):
         text = token.decode("utf-8", errors="surrogateescape").strip("\n")
         if text in place:
             current = place[text]
         elif rules := sorted({finding.term for finding in scan("", text, terms)}):
             out.append(f"commit {current}, the name of a file, rule {', '.join(map(str, rules))}")
+    return out
+
+
+def _more_than_public(path: str, data: bytes, before: bytes, terms: list[re.Pattern[str]]) -> list[str]:
+    """What DATA, a new version of PATH, holds more often than BEFORE, the public one."""
+    found = list(scan("", text_bytes(data), terms))
+    public = Counter(finding.term for finding in scan("", text_bytes(before), terms))
+    shown = "a file whose name holds one too" if any(scan("", path, terms)) else path
+    lines = {finding.term: finding.line for finding in reversed(found)}
+    return [f"{shown}{' (binary)' if b'\0' in data else f':{lines[term]}'}, rule {term}"
+            for term, count in sorted(Counter(finding.term for finding in found).items()) if count > public[term]]
+
+
+def file_findings(git: GitObjects, head: str, base: str, terms: list[re.Pattern[str]]) -> list[str]:
+    """Where a term stands in the NAME or the content of a file that a commit up to HEAD and not in BASE brings, one line each.
+    A binary file is read as its printable strings. A name that holds a term is not repeated, and nothing is said that the
+    file of the same name in BASE holds as often: that is public already."""
+    out = _names(git, git.ids(head, f"^{base}", "--"), terms)
     listed = [line.partition(" ") for line in git.read("rev-list", "--objects", head, f"^{base}", "--").decode("utf-8", errors="surrogateescape").splitlines()]
-    named = [(oid, path) for oid, _, path in listed if path and "\n" not in path]
+    named = [(oid, path) for oid, _, path in listed if path]
     news = [(path, data) for (_, path), (kind, data) in zip(named, git.contents([oid for oid, _ in named]), strict=True) if kind == b"blob"]
-    hits = [(path, list(scan("", text_bytes(data), terms)), b"\0" in data) for path, data in news]
-    hits = [hit for hit in hits if hit[1]]
-    for (path, found, binary), (_, before) in zip(hits, git.contents([f"{base}:{path}" for path, _, _ in hits]), strict=True):
-        public = Counter(finding.term for finding in scan("", text_bytes(before), terms))
-        for term, count in sorted(Counter(finding.term for finding in found).items()):
-            if count > public[term]:
-                shown = "a file whose name holds one too" if any(scan("", path, terms)) else path
-                line = next(finding.line for finding in found if finding.term == term)
-                out.append(f"{shown}{' (binary)' if binary else f':{line}'}, rule {term}")
+    hits = [(path, data) for path, data in news if any(scan("", text_bytes(data), terms))]
+    for (path, data), (_, before) in zip(hits, git.contents([f"{base}:{path}" for path, _ in hits]), strict=True):
+        out += _more_than_public(path, data, before, terms)
     return list(dict.fromkeys(out))
 
 

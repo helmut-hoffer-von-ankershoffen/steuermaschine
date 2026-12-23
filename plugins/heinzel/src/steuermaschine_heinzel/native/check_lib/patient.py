@@ -34,9 +34,9 @@ BY_THE_LOAD = re.compile(r"""(?:failed\ on\ (?:setup|teardown)\ with\ ")?  # how
     (?:Failed:\ Timeout\ |subprocess\.TimeoutExpired:|(?:\w+\.)*TimeoutError\b|worker\ '?gw\d+'?\ crashed)""", re.VERBOSE)
 # Core's time guard (heinzel.testing) judges a test that passed, after its teardown, by a run and a repeat of its own: "Waits too
 # long" when only the wall time went over the limit, "Too slow" when the CPU time did. The second is the test's own fault.
-WAITED = re.compile(r'''(?:failed on teardown with ")?(?:Waits too long|Over the limit of [\d.]+ s): ''')
-CLOCK = re.compile(r"[\d.]+ s of wall time with ([\d.]+) s of CPU time")
-LIMIT = re.compile(r"limit (?:is|of) ([\d.]+) s\b")
+WAITED = re.compile(r'''(?:failed on teardown with ")?(?:Waits too long|Over the limit of \d+(?:\.\d+)? s): ''')
+CLOCK = re.compile(r" s of wall time with (\d+\.\d+) s of CPU time")
+LIMIT = re.compile(r"limit (?:is|of) (\d+(?:\.\d+)?) s\b")
 LITTLE = 0.5  # of the limit: a test that used more CPU time than this may be slow itself
 REFUSED = "sm gate: refusing"
 LOWER = 0.75  # of the load of the failure: a second run at the same load says nothing
@@ -78,10 +78,10 @@ def covered(gate: Gate, receipt: Mapping[str, Any], worktree: Path, say: Callabl
     return run
 
 
-def usual(cores: int, beside_vms: bool) -> float:
-    """The load up to which nothing is blamed on it: one per core, and half of that beside runner VMs: a check has nice 10, they
-    take the processor first, so it starves at a load that is usual for the machine."""
-    return cores / 2 if beside_vms else cores
+def usual(cores: int, clamped: bool) -> float:
+    """The load up to which nothing is blamed on it: one per core, and half of that for a check that runs below the runner VMs
+    (check_low_priority): they take the processor first, so it starves at a load that is usual for the machine."""
+    return cores / 2 if clamped else cores
 
 
 def by_load(message: str) -> bool:

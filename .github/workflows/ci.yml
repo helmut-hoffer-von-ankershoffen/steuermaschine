@@ -28,11 +28,7 @@ jobs:
       - name: Public history guard (every pushed or proposed commit descends from the public root)
         # The private history before the public root must never reach this repository (scripts/public-root).
         run: python3 scripts/check_public_root.py --head "${{ github.event.pull_request.head.sha || github.sha }}"
-      - name: Install gitleaks
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSfL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
-          tar -xzf gitleaks.tgz -C /usr/local/bin gitleaks && rm gitleaks.tgz
+      - uses: ./.github/actions/gitleaks
       - run: make install
       - name: No proofs from the checkout (only main's cache may bring them)
         run: |
@@ -125,6 +121,7 @@ jobs:
           enable-cache: true
       # PyYAML (a commitizen dependency, unused by the tests) has no wheel for 3.15 yet: skip it instead of building.
       - run: uv sync --all-packages --locked --no-build --no-install-package pyyaml
+      - uses: ./.github/actions/gitleaks # the tests of the scan before a push run with the real one
       - name: Require native Apple Silicon Python 3.15
         run: |
           uv run --no-sync python -c 'import platform,sys; sys.exit(0 if int(platform.mac_ver()[0].split(".")[0]) >= 15 and platform.machine() == "arm64" and sys.version_info[:2] == (3, 15) else "Expected macOS 15 or newer, arm64 and Python 3.15")'
@@ -156,6 +153,7 @@ jobs:
           enable-cache: true
       # PyYAML (a commitizen dependency, unused by the tests) has no wheel for 3.15 yet: skip it instead of building.
       - run: uv sync --all-packages --locked --no-build --no-install-package pyyaml
+      - uses: ./.github/actions/gitleaks # the tests of the scan before a push run with the real one
       - name: Tests (this shard, measured)
         # Whole files, balanced by test count (largest first), the same split on every shard.
         env:
@@ -184,9 +182,9 @@ jobs:
           print("\n".join(mine))
           PY
           test -s shard-files.txt
-          # bin/ and scripts/ too: Sonar counts the new lines of their scripts, which only tests load.
+          # bin/, scripts/ and conftest.py too: Sonar counts their new lines, which only tests load.
           xargs env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run --no-sync pytest -q -p no:cacheprovider -n auto \
-            --cov=steuermaschine --cov=steuermaschine_heinzel --cov=bin --cov=scripts --cov-report= --cov-fail-under=0 < shard-files.txt
+            --cov=steuermaschine --cov=steuermaschine_heinzel --cov=bin --cov=scripts --cov=conftest --cov-report= --cov-fail-under=0 < shard-files.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.shard }}

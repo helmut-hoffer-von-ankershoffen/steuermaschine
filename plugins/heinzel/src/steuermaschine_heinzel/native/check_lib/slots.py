@@ -16,12 +16,19 @@ whose `deferred` holds the reason, and `sm check` ends with exit 75 (the same co
 the run queues in the run lock the run gives its slot back (`Lease.release`) and takes a free one when it starts
 (`Lease.retake`); the queue time counts against the same wait. Only a selection of more than
 40 test files is left to CI, and that receipt says so. There is no simulator slot: sm check starts none.
-A granted run lowers its own priority with `nice` (10): the live services of the machine and the runner VMs come first, and
-every child process inherits it. Never `taskpolicy`, neither `-b` nor `-c utility`: both move a run to the efficiency cores,
-where a test needs half as much CPU time again, so Core's rules on time and CPU time then fail on tests that are fine. With
-`-b` a one-file head ran out of the 90 s budget 3 times of 3 (ckj3b). With `-c utility`, which a check had here until 23 Dec
-2026 when runner VMs were up, 79 tests that pass at 38 % of their CPU limit failed the 40 % rule on two Macs, and took 12 s
-instead of 5. The verdict must not depend on the core a test lands on.
+A granted run lowers its own priority with `nice` (10): the checks of builders never starve the live services of the machine,
+and every child process inherits it. macOS `taskpolicy -b` is not used: it confines a run to the efficiency cores, so
+Core's timed guards (120 s sessions, 5 s tests) then fail on time with nothing broken (measured again for ckj3b: a
+one-file Core head ran out of the 90 s budget 3 times of 3, exit 75, against 38-61 s READY without it).
+On a host that runs runner VMs (`tart` in a known place or on PATH, or the gh-vm-runner folder) every command the check
+starts (pytest, ruff, pyright, uv sync, playwright, git, ...) runs under `taskpolicy -c utility` (`Clamped`, installed once
+by `sm check` on its process runner): a lower scheduler bucket (pri 20; the VMs run at 31 on the Mini, 46 on the Pro), on
+all cores. It is not strict priority: under saturation a default-priority process got about 3.5 times the CPU of a clamped
+one (review of sm PR 216), so a clamped check on a busy host runs about 3 times slower. The local budget then says so
+("slow under the clamp") and exits 75 as for any loaded machine, never a failure of the tree. A command that cannot start
+(missing or not executable) is started as is, so its 127/126 stays a usage error (`runlock.failure_class`).
+Setting `check_low_priority`: auto, on or off; `sm check` prints one line with the state. Not clamped: `sm check
+--push-hook` (Core's hard 120 s / 300 s limits, no exit-75 budget) and the plugins check (no budget).
 """
 
 from __future__ import annotations
@@ -38,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from steuermaschine.config import environment
+from steuermaschine.config import child_environment, environment
 
 from ..lock_lib.machine import Machine, check_slots, machine
 from .budget import NoSlot
@@ -117,15 +124,74 @@ def lower_priority(commands: Any) -> None:
 
 
 TART_PLACES = ("/opt/homebrew/bin/tart", "/usr/local/bin/tart", "~/Library/Application Support/gh-vm-runner")
+SLOW = "slow under the clamp: taskpolicy -c utility gives busy runner VMs the CPU first (check_low_priority)"
+
+
 def runs_vms(which: Callable[[str], str | None], exists: Callable[[str], bool]) -> bool:
     """Does this host run runner VMs? `tart` on PATH or in its fixed places, or the runner folder: a check started over
-    ssh or launchd has no login PATH. Such a check starves at a lower load (`patient.usual`)."""
+    ssh or launchd has no login PATH, and must not lose the clamp silently."""
     return bool(which("tart")) or any(exists(place) for place in TART_PLACES)
 
 
-def beside_vms() -> bool:
-    """Whether the check that asks runs beside runner VMs; never in a test, which must not see this machine's tools."""
-    return not environment().pytest_current_test and runs_vms(shutil.which, lambda place: Path(place).expanduser().exists())
+def clamp(mode: str = "auto", which: Callable[[str], str | None] | None = None, exists: Callable[[str], bool] | None = None) -> list[str]:
+    """The prefix that starts a check's command below the runner VMs, or none. auto: only where VMs run (`runs_vms`):
+    never on a hosted runner, in a VM guest or off macOS. Fails open: without taskpolicy the command runs as is."""
+    if which is None:
+        if environment().pytest_current_test:  # a test's fake runner never sees the real host's tools
+            return []
+        which = shutil.which
+    exists = exists or (lambda place: Path(place).expanduser().exists())
+    if mode == "off" or (mode != "on" and not runs_vms(which, exists)):
+        return []
+    found = which("taskpolicy")
+    return [found, "-c", "utility"] if found else []
+
+
+def state(prefix: list[str], mode: str) -> str:
+    """The one line `sm check` prints about its priority."""
+    if prefix:
+        return f"sm check: its commands start under taskpolicy -c utility, below the runner VMs (check_low_priority={mode})"
+    return f"sm check: its commands start at normal priority (check_low_priority={mode}{': no runner VMs or no taskpolicy here' if mode != 'off' else ''})"
+
+
+def startable(argv: list[str], cwd: str | None = None, env: dict[str, Any] | None = None) -> bool:
+    """Would the command start? Only then is it clamped: taskpolicy answers a missing or non-executable command with 66,
+    which the run lock would count as a failure of the tree instead of 127/126 (a usage error)."""
+    if not argv:
+        return False
+    name = str(argv[0])
+    if "/" in name:
+        path = Path(name) if Path(name).is_absolute() else Path(cwd or ".") / name
+        return path.is_file() and os.access(path, os.X_OK)
+    return shutil.which(name, path=(env if env is not None else child_environment()).get("PATH")) is not None
+
+
+class Clamped:
+    """A process runner that starts every startable command behind `prefix` (`clamp`); everything else is the wrapped
+    runner's. taskpolicy execs the command in its own process: its exit code, signals and kills reach it unchanged.
+    Note: anything that reads argv[0] below this wrapper (a read memo, the test-only push refusal) sees taskpolicy."""
+
+    def __init__(self, commands: Any, prefix: list[str]) -> None:
+        self.commands, self.prefix = commands, list(prefix)
+
+    @classmethod
+    def of(cls, commands: Any, prefix: list[str]) -> Any:
+        return cls(commands, prefix) if prefix and not isinstance(commands, cls) else commands
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.commands, name)
+
+    def _argv(self, argv: list[str], cwd: str | None, env: dict[str, Any] | None) -> list[str]:
+        return [*self.prefix, *argv] if startable(argv, cwd, env) else list(argv)
+
+    def run(self, argv: list[str], cwd: str | None = None, timeout: float | None = None, env: dict[str, Any] | None = None) -> Any:
+        return self.commands.run(self._argv(argv, cwd, env), cwd=cwd, timeout=timeout, env=env)
+
+    def run_bytes(self, argv: list[str], cwd: str, timeout: float, env: dict[str, str], *, input: bytes | None = None) -> Any:
+        return self.commands.run_bytes(self._argv(argv, cwd, env), cwd, timeout, env, input=input)
+
+    def passthrough(self, argv: list[str], cwd: str | None = None, env: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
+        return self.commands.passthrough(self._argv(argv, cwd, env), cwd=cwd, env=env, timeout=timeout)
 
 
 def over(load: float, limit: float) -> str:

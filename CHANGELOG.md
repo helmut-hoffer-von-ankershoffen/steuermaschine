@@ -9,9 +9,6 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
-- `sm check` runs with `nice` 10 only, also beside runner VMs. `taskpolicy -c utility` had moved it to the efficiency cores: a test
-  needs half as much CPU time again there, so good tests failed Core's rule on CPU time, and the run took more than twice as long.
-  The setting `check_low_priority` has no effect any more and goes with the next version.
 - The log of a CI job is read in one way everywhere. gh 2.107 prints nothing for a log with colour codes unless it is told that
   they are wanted; two of nine places did not say so, and a good release candidate was refused ("candidate job log unavailable").
 - The queue does not sleep on what it waits for. While its loop waits, it looks every 20 seconds at exactly that: CI OK of a queued
