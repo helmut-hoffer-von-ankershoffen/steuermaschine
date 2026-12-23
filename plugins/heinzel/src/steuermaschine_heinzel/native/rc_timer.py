@@ -64,7 +64,7 @@ from steuermaschine.protocols import Busy
 
 from .. import state as statedir
 from . import lock, rc_follow
-from .release_lib import rc
+from .release_lib import rc, rc_branch
 from .startload import start_load
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -413,7 +413,7 @@ def held_here(f: Facts, store: Any, path: str) -> None:
 def since_last_tag(f: Facts, gh: Any, repo: str, requests: Any = None) -> None:
     """The tags and what was merged since the last version that is out, or what of it could not be read. A tag whose Publish
     failed is no such version (v0.9.99rc35, 23 Dec 2026: "nothing new since" a build nobody ever got); one that a request of
-    REQUESTS brought out is, also after a person withdrew it, and so is one still on its way."""
+    REQUESTS brought out is, also after a person withdrew it, and so is one still on its way, whoever cut it: its Publish runs."""
     f.tags, why = rc.tags(gh, repo)
     if why or not f.tags:
         f.unreadable = f"the tags ({why or 'none'})"
@@ -424,6 +424,15 @@ def since_last_tag(f: Facts, gh: Any, repo: str, requests: Any = None) -> None:
         return
     versions = sorted((t for t in f.tags if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)), key=lambda t: rc.key(t.removeprefix("v")), reverse=True)
     f.since = next((t for t in versions if t in out), "")
+    for tag in versions[:versions.index(f.since)] if f.since else []:  # one that somebody cut in Core's own workflow has no request here
+        runs, why = gh.api(f"actions/workflows/{rc_branch.PUBLISH.rpartition('/')[2]}/runs", {"branch": tag, "event": "push", "per_page": 5})
+        rows = runs.get("workflow_runs") if isinstance(runs, dict) else None
+        if not isinstance(rows, list):
+            f.unreadable = f"the Publish run of {tag} ({why or 'no answer'})"
+            return
+        if any(isinstance(r, dict) and r.get("status") != "completed" for r in rows):
+            f.since = tag  # on its way out
+            break
     f.never_out = versions[:versions.index(f.since)] if f.since else []
     if not f.since:
         f.unreadable = "the last tag"

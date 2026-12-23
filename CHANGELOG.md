@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- An alarm ends with its cause: one about a pull request goes when that leaves the queue, one about a failed build when a newer build is out.
+  Incomplete beads are one line, not one alarm each.
+- The build timer cuts no second candidate while the Publish of one still runs that somebody cut by hand in Core's own workflow.
 - `sm ship WORKTREE --fixes-main`, for the change that makes a red main green. While it is checked and pushed, no other gate, check or
   suite starts on this machine; what runs already goes on, and no process is stopped. The hold ends with the command, also when that
   is killed, and after 30 minutes at the latest. The PR is queued as the one that fixes main. Refused while main is not red.

@@ -103,6 +103,7 @@ def test_a_version_that_never_came_out_is_not_the_last_one(gh, tmp_path):
     facts_for(gh, [run(3, A), lane(4, A)], tags=tags)
     gh.on("release list", [{"tagName": "v0.9.99rc35", "isDraft": True}, {"tagName": "v0.9.99rc34", "isDraft": False}, {"tagName": "v0.9.98", "isDraft": False}])
     gh.on("compare/v0.9.99rc35", {"commits": []}).on("compare/v0.9.99rc34", {"commits": [{"commit": {"message": "fix: a"}}]})
+    gh.on("publish.yml/runs?branch=v0.9.99rc35", {"workflow_runs": [{"status": "completed", "conclusion": "failure"}]})
     g, store = Gh(gh, repo=REPO), t.runtime().providers.store
     f = t.gather(g, store, REPO, "ci.yml", {}, 1.0)
     action, reason, version, _sha = t.decide("shadow", f)
@@ -113,6 +114,10 @@ def test_a_version_that_never_came_out_is_not_the_last_one(gh, tmp_path):
     assert "nothing new" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]  # out, and withdrawn by a person: GitHub shows a draft too
     store.save(t.rc.REQUEST_KIND, t.rc.REQUEST_KEY, {"requests": [{"version": "0.9.99rc35", "state": t.rc.FAILED}]})
     assert t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[0] == "would-cut"
+    gh.on("publish.yml/runs?branch=v0.9.99rc35", {"workflow_runs": [{"status": "in_progress"}, {"status": "completed"}]})  # cut by hand in Core's own workflow
+    assert "nothing new" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]
+    gh.on("publish.yml/runs?branch=v0.9.99rc35", 502)
+    assert "the Publish run of v0.9.99rc35" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]
     gh.on("release list", 502)
     assert "the published versions" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]
 
