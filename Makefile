@@ -44,7 +44,10 @@ print-cov-floor:
 test:
 	env -u GITHUB_ACTIONS -u FORCE_COLOR -u PY_COLORS uv run pytest --cov --cov-report=term --cov-report=xml --cov-fail-under=$(COV_FLOOR)
 
+# The folder is scanned with its compiled files: Python joins "a" + "b" when it compiles, and a machine that writes no .pyc files
+# (PYTHONDONTWRITEBYTECODE) would not see what CI sees. bin/check runs this same target.
 secrets:
+	@uv run --quiet python -m compileall -q src plugins/heinzel/src plugins/heinzel/tests tests bin scripts
 	gitleaks git --redact --no-banner .
 	gitleaks dir --redact --no-banner .
 
