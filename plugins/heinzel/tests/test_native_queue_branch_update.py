@@ -128,12 +128,19 @@ def test_the_update_cap_per_pr_stops_with_an_alert(rt, gh, monkeypatch, spawned,
     now = int(time.time())
     queue_one(rt)
     data = state(rt)
-    data["branch_update_history"] = {"801": {"starts": [now - 600, now - 300]}}
+    data["branch_update_history"] = {"801": {"starts": [now - 900, now - 600, now - 300]}}  # passed twice and once more: no fault, it goes on
+    rt.state_file.write_text(json.dumps(data))
+    gh.on("pr list", [])
+    monkeypatch.setattr(main_plan, "gap", lambda pr, head="": diverged(pr, head))
+    assert tick(rt).exit_code == 0 and spawned == [["pr", "update", "801"]] and not alarms
+    spawned.clear()
+    data["branch_update_history"]["801"]["starts"].append(now - 200)
+    data.pop("branch_update", None)
     rt.state_file.write_text(json.dumps(data))
     gh.on("pr list", [])
     monkeypatch.setattr(main_plan, "gap", lambda pr, head="": diverged(pr, head))
     assert tick(rt).exit_code == 0
-    assert not spawned and "updated it 2 times in 60 min" in items(rt)[-1]["detail"]
+    assert not spawned and "updated it 4 times in 60 min" in items(rt)[-1]["detail"]
     assert any(a[0] == "queue-update:801" and a[1] == "ALERT" for a in alarms)
 
 
