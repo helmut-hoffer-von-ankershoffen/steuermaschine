@@ -14,8 +14,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   The setting `check_low_priority` has no effect any more and goes with the next version.
 - The log of a CI job is read in one way everywhere. gh 2.107 prints nothing for a log with colour codes unless it is told that
   they are wanted; two of nine places did not say so, and a good release candidate was refused ("candidate job log unavailable").
-- The queue looks when the last check of a waiting PR ends. While its loop waits and a queued PR waits for nothing but its checks,
-  one small question every 15 seconds asks GitHub for their state, and the next tick starts at once when they have ended.
+- The queue does not sleep on what it waits for. While its loop waits, it looks every 20 seconds at exactly that: CI OK of a queued
+  PR that waits for its checks alone, then its other checks, and CI OK of main when the build timer waits for main alone. When it
+  has happened the next tick starts at once, and the log says `woke: CI OK of #1480 is green after 60 s`. An unchanged answer
+  costs nothing of GitHub's limit; an error brings the normal beat back. The build timer decides again within its slot of 15
+  minutes when only main had held it.
+- A PR whose required check comes last is no longer sent to the RCA trap: "CI OK has not run yet (macOS tests still running)".
 - No push of sm carries a credential, in any repository. Before anything leaves, gitleaks scans exactly the commits the remote does
   not have, with the repository's own configuration: every kind of merge, the messages, binary files, text in UTF-16, a symlink
   that becomes a file, and files that an attribute calls binary. A finding, a

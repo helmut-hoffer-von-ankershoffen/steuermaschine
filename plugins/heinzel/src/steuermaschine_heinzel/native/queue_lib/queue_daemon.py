@@ -2434,16 +2434,28 @@ def queue_stamp() -> tuple | None:
 LOOK = settled.Look()
 
 
+def awaited() -> list[settled.Head]:
+    """What the loop looks at while it waits; nothing when that cannot be told."""
+    try:
+        timer = json.loads(statedir.path("rc-timer.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        timer = None
+    try:
+        return settled.waiting(load()["items"], timer, hzlib.CORE, core_facts.aggregate())
+    except rc.CandidateError:
+        return settled.waiting(load()["items"], None, hzlib.CORE, "")
+
+
 def wait_for_tick(interval: float, started: float) -> str:
-    """Wake an idle runner on local events, and when the last check of a waiting PR ends (settled.py); unchanged state
-    keeps the normal remote polling interval.
+    """Wake an idle runner on local events, and when the one thing a queued PR or the build timer waits for has happened
+    (settled.py); unchanged state keeps the normal remote polling interval.
 
     Events during an active tick are still handled by the normal next tick. This wait never changes remote checks,
     holds, the queue file or lock ownership, and every awakened tick runs all existing gates.
     """
     deadline = time.monotonic() + interval
     stamp, frozen = queue_stamp(), hzlib.merge_frozen()
-    rows, look_at = settled.waiting(load()["items"]), time.monotonic() + settled.LOOK_SECONDS
+    begun, heads, look_at = time.monotonic(), awaited(), time.monotonic() + settled.LOOK_SECONDS
     while (remaining := deadline - time.monotonic()) > 0:
         hzlib.sleep(min(1.0, remaining))
         if tools_changed_at() != started:
@@ -2456,9 +2468,14 @@ def wait_for_tick(interval: float, started: float) -> str:
         if now_frozen and not frozen:
             return "merge freeze started"
         frozen = now_frozen
-        if rows and time.monotonic() >= look_at:
-            if ended := LOOK.ended(rows):
-                return f"the checks of {ended} ended"
+        if heads and time.monotonic() >= look_at:
+            try:
+                happened = LOOK.ended(heads)
+            except Exception as error:  # noqa: BLE001 - a look is a convenience: the normal beat goes on
+                log(f"no more looks before the next tick: {error}")
+                heads, happened = [], ""
+            if happened:
+                return f"{happened} after {time.monotonic() - begun:.0f} s"
             look_at = time.monotonic() + settled.LOOK_SECONDS
     return ""
 
@@ -3128,6 +3145,6 @@ def _main(argv: list[str]) -> int:
             if args.once:
                 return 0
             if reason := wait_for_tick(args.interval, started):
-                log(f"idle wake: {reason}")
+                log(f"woke: {reason}")
     return 0
 

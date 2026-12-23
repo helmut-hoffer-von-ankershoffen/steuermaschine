@@ -489,6 +489,17 @@ def test_a_drive_that_cannot_start_raises_the_alert_frees_the_lock_and_backs_off
     assert drive.tick(NOW + 900).action == "skipped" and drive.spawned == []
 
 
+def test_a_cut_that_waited_for_main_alone_is_decided_again_at_the_next_tick_of_its_slot(drive, gh, tmp_path):
+    """A main that turned green a minute after the slot's decision waited up to a quarter of an hour for the next slot."""
+    facts_for(gh, [run(5, B, "failure"), run(3, A), lane(4, A)])
+    assert drive.tick(NOW).reason.startswith("main is red") and json.loads((tmp_path / t.STATE_FILE).read_text())["waits_main"] is True
+    said = len(drive.logs)
+    assert drive.tick(NOW + 60).action == "skipped" and len(drive.logs) == said  # looked again, and nothing new to say
+    facts_for(gh, [run(6, B), lane(7, B)])
+    assert drive.tick(NOW + 120).action == "cut" and json.loads((tmp_path / t.STATE_FILE).read_text())["waits_main"] is False
+    assert drive.tick(NOW + 180) is None  # decided: once per slot, as ever
+
+
 def test_a_cut_off_compare_gives_no_intro_and_a_dash_intro_is_kept_a_value(drive, gh):
     facts_for(gh, [run(3, A), lane(4, A)])
     gh.on("/compare/", {"commits": [{"commit": {"message": "fix: a"}}], "total_commits": 300})
