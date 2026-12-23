@@ -11,9 +11,10 @@ configuration, over exactly the commits the remote does not have. gitleaks reads
 - the messages, files with zero bytes (their printable strings) and text in UTF-16: these are read from the objects themselves.
 
 gitleaks says "no leaks" and exits 0 when git could not show it the commits (an unknown option, a git before 2.35). So a word of
-trouble on its error output, a report that does not fit its exit code, and no commit read where one changes a file are a scan
-that did not happen. And before a gitleaks and a git are trusted for the first time, they have to find an invented credential in
-every kind of commit, each once (`prove`; remembered per version of both).
+trouble on its error output and a report that does not fit its exit code are a scan that did not happen. git may also end early
+without a word: so each scan has a commit of its own that git shows last, and gitleaks must have found it (`Scan.last`). And
+before a gitleaks and a git are trusted for the first time, they have to find an invented credential in every kind of commit,
+each once (`prove`; remembered per version of both).
 
 A finding stops the push, and so does a scan that did not happen. The value is never shown: gitleaks redacts it, and only the
 commit, the file, the line and the rule are said.
@@ -43,8 +44,8 @@ VIEWS = ("--full-history --text --diff-filter=d --diff-merges=remerge", "--min-p
 # Looks like a key and is none. Joined when the module runs: with a plus, Python writes the whole word into the .pyc file,
 # and the scan of the folder in CI finds that.
 INVENTED = "".join(("AKIA", "Q3ZXK7PLMN4VTB2C"))
+LAST = "sm-last-commit"
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
-READ = re.compile(r"\bINF (\d+) commits scanned")
 # What is no trouble: gitleaks' own report, and git without the time to tell moved files from new ones; it then shows them in full.
 CALM = re.compile(r"\b(?:INF\b|WRN leaks found: \d+$|WRN warning: exhaustive rename detection was skipped due to too many files\.$"
                   r"|WRN warning: you may want to set your (?:diff|merge)\.renameLimit variable to at least \d+ and retry the command\.$)")
@@ -92,8 +93,7 @@ class Scan:
             raise Failed(f"git {words[0]} failed")
         return str(done.out)
 
-    def gitleaks(self, *words: str) -> tuple[list[Row], int]:
-        """(its report, how many commits it says it read)."""
+    def gitleaks(self, *words: str) -> list[Row]:
         done = self.commands.run(["gitleaks", words[0], "--redact", "--no-banner", "--no-color", "--exit-code", str(FOUND), "--report-format", "json",
                                   "--report-path", "-", *words[1:]], cwd=str(self.where), timeout=SECONDS, env=self.env)
         if done.rc == 127:
@@ -105,24 +105,46 @@ class Scan:
             rows = None
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows) or (done.rc == FOUND) != bool(rows) or not all(map(CALM.search, said)):
             raise Failed(f"gitleaks, or git below it, ended with {done.rc} and an error; it needs git 2.35 or later")
-        return rows, sum(int(count) for line in said for count in READ.findall(line))
+        return rows
+
+    def last(self, folder: Path) -> tuple[list[str], dict[str, str]]:
+        """(two commits with the invented credential that git shows after every other one, the environment that knows them).
+
+        They are from 1970, and `git log` shows the newest first: when gitleaks has found the one of a view, git had shown it
+        everything before. The second has three parents, for the view of the big merges. They are written into FOLDER, not into
+        the repository."""
+        own = self.git("rev-parse", "--path-format=absolute", "--git-path", "objects").strip()
+        env = {**self.env, "GIT_OBJECT_DIRECTORY": str(folder), "GIT_ALTERNATE_OBJECT_DIRECTORIES": own}
+        who = {**env, **{f"GIT_{role}_{what}": "sm@localhost" for role in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")},
+               "GIT_AUTHOR_DATE": "@1 +0000", "GIT_COMMITTER_DATE": "@1 +0000"}
+
+        def made(*words: str, text: str = "") -> str:
+            rc, raw = self.commands.run_bytes(["git", *words], str(self.where), SECONDS, who, input=text.encode())
+            if rc or not re.fullmatch(rb"[0-9a-f]{40,64}\n", raw):
+                raise Failed(f"git {words[0]} failed")
+            return str(raw.decode().strip())
+
+        blob = made("hash-object", "-w", "--stdin", text=f'key = "{INVENTED}"\n')
+        empty, full = made("mktree"), made("mktree", text=f"100644 blob {blob}\t{LAST}\n")
+        parents = [word for name in ("a", "b", "c") for word in ("-p", made("commit-tree", empty, "-m", name))]
+        return [made("commit-tree", full, "-m", LAST), made("commit-tree", full, *parents, "-m", LAST)], env
 
     def commits(self, revisions: list[str]) -> Iterator[Row]:
         """The credentials in the files of the commits REVISIONS names, as the options of `git log`."""
-        for number, view in enumerate(VIEWS):
-            rows, read = self.gitleaks("git", f"--log-opts={' '.join([view, *revisions])}", ".")
-            if number == 0 and not read and self.added(revisions):
-                raise Failed("gitleaks read none of the commits")
-            for row in rows:
-                commit, file = str(row["Commit"]), str(row["File"])
-                if file.startswith("b/") and not self.git("ls-tree", "--name-only", commit, "--", file):
-                    file = file[2:]  # below git's note about a conflict gitleaks takes the path with git's prefix
-                yield {"commit": commit, "place": f"{file}:{row['StartLine']}", "rule": str(row["RuleID"]), "fingerprint": str(row["Fingerprint"])}
+        with TemporaryDirectory(prefix="sm-leaks-") as folder:
+            last, env = self.last(Path(folder))
+            told = Scan(self.commands, self.where, env)
+            for view, end in zip(VIEWS, last, strict=False):
+                rows = told.gitleaks("git", f"--log-opts={' '.join([view, *last, *revisions])}", ".")
+                if end not in {row["Commit"] for row in rows}:
+                    raise Failed("gitleaks did not get to the last commit")
+                yield from (self.row(row) for row in rows if row["Commit"] not in last)
 
-    def added(self, revisions: list[str]) -> bool:
-        """Whether a commit that is no merge adds a line of text, so that gitleaks must have read one."""
-        rows = self.git("log", "--no-merges", "--numstat", "--format=", "--full-history", "--diff-filter=tuxdb", *revisions).splitlines()
-        return any(row.split("\t")[0] not in ("-", "0") for row in rows if "\t" in row)
+    def row(self, found: Row) -> Row:
+        commit, file = str(found["Commit"]), str(found["File"])
+        if file.startswith("b/") and not self.git("ls-tree", "--name-only", commit, "--", file):
+            file = file[2:]  # below git's note about a conflict gitleaks takes the path with git's prefix
+        return {"commit": commit, "place": f"{file}:{found['StartLine']}", "rule": str(found["RuleID"]), "fingerprint": str(found["Fingerprint"])}
 
     def objects(self, revisions: list[str]) -> Iterator[tuple[str, str, bytes]]:
         """(object, its path or 'message', its text) of each message and each file git calls binary."""
@@ -151,7 +173,7 @@ class Scan:
             if not names:
                 return
             own = self.where / ".gitleaks.toml"
-            rows, _ = self.gitleaks("dir", *(["--config", str(own)] if own.is_file() else []), folder)
+            rows = self.gitleaks("dir", *(["--config", str(own)] if own.is_file() else []), folder)
             for row in rows:
                 oid, path = names[Path(str(row["File"])).name]
                 commit = oid if path == "message" else self.git("log", "-s", "--format=%H", "--diff-merges=separate", f"--find-object={oid}", *revisions).split("\n")[-2]

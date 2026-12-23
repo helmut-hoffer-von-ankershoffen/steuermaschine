@@ -68,42 +68,66 @@ def test_a_scan_that_did_not_happen_is_a_refusal_and_repeats_nothing_of_what_was
 # ---- what gitleaks says -----------------------------------------------------------------------------------------------
 
 class Tools:
-    """Git says how many lines the commits add; gitleaks answers as told."""
+    """gitleaks answers as told; git makes the two last commits, 1... and 2..., out of nothing."""
 
-    def __init__(self, *answers, count="1\t0\ta.py\n"):
-        self.answers, self.count = list(answers), count
+    def __init__(self, *answers):
+        self.answers, self.made = list(answers), 0
 
     def run(self, argv, cwd=None, timeout=None, env=None):
-        return self.answers.pop(0) if argv[0] == "gitleaks" else Result(0, self.count, "")
+        return self.answers.pop(0) if argv[0] == "gitleaks" else Result(0, "/w/.git/objects\n" if "--git-path" in argv else "", "")
+
+    def run_bytes(self, argv, cwd, timeout, env, *, input=None):
+        assert env["GIT_OBJECT_DIRECTORY"] != env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] == "/w/.git/objects"
+        self.made += leaks.LAST in argv
+        return 0, (str(self.made) * 40 if leaks.LAST in argv else "e" * 40).encode() + b"\n"
 
 
-CLEAN = "\x1b[90m3:22AM\x1b[0m \x1b[32mINF\x1b[0m \x1b[1m{} commits scanned.\x1b[0m\n3:22AM INF scanned ~70 bytes (70 bytes) in 41.1ms\n3:22AM INF no leaks found"
+def clean(end, said="4:18AM INF 2 commits scanned.\n4:18AM INF scanned ~70 bytes (70 bytes) in 41.1ms\n4:18AM WRN leaks found: 1", more=()):
+    row = {"Commit": str(end) * 40, "File": leaks.LAST, "StartLine": 1, "RuleID": "aws-access-token", "Fingerprint": "x"}
+    return Result(9, json.dumps([row, *more]), said)
 
 
-@pytest.mark.parametrize(("code", "out", "err"), [
-    (0, "[]", CLEAN.format(0)),  # git showed nothing, and gitleaks calls it clean
-    (0, "[]", "3:22AM ERR [git] fatal: unrecognized argument: --diff-merges=remerge\n" + CLEAN.format(1)), (0, "[]", "fatal: bad revision\n" + CLEAN.format(1)),
-    (0, "", CLEAN.format(1)), (0, "{}", CLEAN.format(1)), (0, "[1]", CLEAN.format(1)), (0, '[{"Commit": "a"}]', CLEAN.format(1)), (9, "[]", CLEAN.format(1)), (1, "[]", ""), (124, "[]", ""),
-    (127, "", "")])
-def test_an_error_below_gitleaks_or_a_report_that_does_not_fit_is_a_scan_that_did_not_happen(code, out, err):
+def scanned(*answers):
+    return list(leaks.Scan(Tools(*answers), Path("/w"), {}).commits([SHA]))
+
+
+@pytest.mark.parametrize("answer", [
+    Result(0, "[]", "4:18AM INF 0 commits scanned."), Result(0, "[]", "4:18AM INF 812 commits scanned.\n4:18AM INF no leaks found"), clean(2),  # git ended early, and nobody said so
+    clean(1, "4:18AM ERR [git] fatal: unrecognized argument: --diff-merges=remerge\n4:18AM WRN leaks found: 1"), clean(1, "fatal: bad revision"), clean(1, "x INF, and then trouble\nERR"),
+    Result(0, clean(1).out, ""), Result(9, "[]", ""), Result(9, "", ""), Result(9, "{}", ""), Result(9, "[1]", ""), Result(1, clean(1).out, ""), Result(124, clean(1).out, ""), Result(127, "", "")])
+def test_an_error_below_gitleaks_a_report_that_does_not_fit_or_a_log_that_ended_early_is_no_scan(answer):
     with pytest.raises(leaks.Failed) as why:
-        list(leaks.Scan(Tools(Result(code, out, err), Result(0, "[]", CLEAN.format(0))), Path("/w"), {}).commits([SHA]))
-    assert ("brew install gitleaks" in str(why.value)) == (code == 127) and "fatal" not in str(why.value)
+        scanned(answer, clean(2))
+    assert ("brew install gitleaks" in str(why.value)) == (answer.rc == 127) and "fatal" not in str(why.value)
+    if answer.rc != 127:
+        with pytest.raises(leaks.Failed):
+            scanned(clean(1), answer if answer != clean(2) else clean(1))  # each view has a last commit of its own
 
 
-def test_git_that_could_not_tell_moved_files_from_new_ones_showed_them_all_the_same(numbers="1\t0\ta.py\n"):
+def test_the_last_commits_prove_the_log_and_are_no_finding():
+    assert scanned(clean(1), clean(2)) == []
+    other = {"Commit": "c" * 40, "File": "a.py", "StartLine": 7, "RuleID": "rule", "Fingerprint": "print"}
+    assert scanned(clean(1, more=[other]), clean(2)) == [{"commit": "c" * 40, "place": "a.py:7", "rule": "rule", "fingerprint": "print"}]
+
+
+def test_git_that_could_not_tell_moved_files_from_new_ones_showed_them_all_the_same():
     """A commit that moved and changed 1,300 files was refused: two warnings of git were taken for a scan that broke."""
     words = ("4:18AM WRN warning: exhaustive rename detection was skipped due to too many files.\n"
-             "4:18AM WRN warning: you may want to set your diff.renameLimit variable to at least 1300 and retry the command.\n")
-    assert list(leaks.Scan(Tools(*[Result(0, "[]", words + CLEAN.format(2))] * 2, count=numbers), Path("/w"), {}).commits([SHA])) == []
+             "4:18AM WRN warning: you may want to set your diff.renameLimit variable to at least 1300 and retry the command.\n4:18AM WRN leaks found: 1")
+    assert scanned(clean(1, words), clean(2)) == []
     with pytest.raises(leaks.Failed):
-        list(leaks.Scan(Tools(*[Result(0, "[]", words.replace("too many files.", "too many files; and more") + CLEAN.format(2))] * 2, count=numbers), Path("/w"), {}).commits([SHA]))
+        scanned(clean(1, words.replace("too many files.", "too many files; and more")), clean(2))
 
 
-@pytest.mark.parametrize("numbers", ["", "-\t-\ta.png\n", "0\t3\ta.py\n"])  # an empty commit, a binary file, only lines taken out
-def test_a_push_that_adds_no_text_reads_no_commit_and_is_clean(numbers):
-    clean = Result(0, "[]", CLEAN.format(0))
-    assert list(leaks.Scan(Tools(clean, clean, count=numbers), Path("/w"), {}).commits([SHA])) == []
+@pytest.mark.parametrize(("words", "scanned"), [
+    (["git", "push", "origin", "a:refs/heads/a"], 1), (["gate", "--", "git", "-C", "/w", "push", "-q", "--no-follow-tags", "origin", "a:refs/heads/a"], 1),
+    (["git", "push", "origin", "clean:refs/heads/a", "leaking:refs/heads/b"], 0), (["git", "push", "origin"], 0)])
+def test_a_push_carries_the_one_ref_that_was_scanned(monkeypatch, words, scanned):
+    """`git push origin clean leaking` sends two, and the scan reads one commit."""
+    asked, ran = [], []
+    monkeypatch.setattr(leaks, "refusal", lambda run, where, sha, *more: asked.append(sha) or "")
+    done = push(words, run=lambda argv, **more: ran.append(argv) or Result(0, "", ""), where="/w", sha=SHA, ref="refs/heads/a", before="")
+    assert len(asked) == scanned and (words in ran) == bool(scanned) and bool(done.refused) != bool(scanned)
 
 
 @pytest.mark.parametrize(("data", "is_wide"), [
@@ -157,6 +181,28 @@ def test_the_program_says_what_it_found_or_why_it_could_not_look(tmp_path, quiet
     assert leaks.main("no-such-commit", "origin") == {"found": [], "failed": "git rev-list failed"}
     monkeypatch.setattr(leaks.Scan, "everything", lambda self, revisions: 1 / 0)
     assert leaks.main("HEAD", "origin") == {"found": [], "failed": "ZeroDivisionError"}  # its kind alone: a text may hold a line of the commits
+
+
+@real
+def test_a_git_that_is_cut_off_without_a_word_never_makes_a_clean_scan(tmp_path, quiet):
+    """gitleaks calls the few commits it got clean, exit 0 and nothing on its error output (security review of Core's scan)."""
+    folder, tools, git = tmp_path / "r", tmp_path / "bin", shutil.which("git")
+    folder.mkdir()
+    tools.mkdir()
+    for argv in (["init", "-q", "-b", "main"], *(["commit", "-q", "--allow-empty", "-m", str(n)] for n in range(3))):
+        subprocess.run([git, "-c", "user.name=E", "-c", "user.email=e@example.org", *argv], cwd=folder, env=quiet, check=True)
+    for n in range(40):
+        (folder / f"f{n}").write_text("line\n" * 50)
+        subprocess.run([git, "add", "-A"], cwd=folder, env=quiet, check=True)
+        subprocess.run([git, "-c", "user.name=E", "-c", "user.email=e@example.org", "commit", "-q", "-m", f"c{n}"], cwd=folder, env=quiet, check=True)
+    assert leaks.Scan(defaults.Subprocess(), folder, quiet).everything(["HEAD"]) == []
+    (tools / "git").write_text(f'#!/bin/sh\ncase " $* " in *" log -p "*) {git} "$@" | head -c 9000; exit 0;; *) exec {git} "$@";; esac\n')
+    (tools / "git").chmod(0o755)
+    cut = {**quiet, "PATH": f"{tools}:{quiet['PATH']}"}
+    with pytest.raises(leaks.Failed, match="did not get to the last commit"):
+        leaks.Scan(defaults.Subprocess(), folder, cut).everything(["HEAD"])
+    assert not [path for path in (folder / ".git/objects").rglob("*") if path.name == leaks.LAST] and leaks.LAST not in subprocess.run(
+        [git, "log", "--all", "--format=%s"], cwd=folder, env=quiet, check=True, capture_output=True, text=True).stdout
 
 
 def test_without_gitleaks_nothing_is_ever_called_clean(tmp_path):

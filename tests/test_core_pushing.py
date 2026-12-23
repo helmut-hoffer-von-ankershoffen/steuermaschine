@@ -145,8 +145,8 @@ def scripted(remote):
 ])
 def test_an_unknown_or_moved_remote_head_is_never_pushed_over(remote, why):
     calls, run = scripted(remote)
-    done = push(["git", "push"], run=run, where="/w", sha="a" * 40, ref=REF, before="b" * 40, env={})
-    assert done.rc == 243 and why in done.lost and calls.count(["git", "push"]) == 1
+    done = push(["git", "push", "origin", "HEAD:refs/heads/x"], run=run, where="/w", sha="a" * 40, ref=REF, before="b" * 40, env={})
+    assert done.rc == 243 and why in done.lost and calls.count(["git", "push", "origin", "HEAD:refs/heads/x"]) == 1
 
 
 @pytest.mark.parametrize(("env", "configured", "want"), [
