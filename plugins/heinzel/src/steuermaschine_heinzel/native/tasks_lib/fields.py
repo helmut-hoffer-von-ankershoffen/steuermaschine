@@ -219,8 +219,8 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
     meta = schema.metadata_of(new, v)
     if named:
         meta["named_in"] = new.found_in
-    elif new.via in ("owner", "hz-issues"):
-        meta["inferred"] = "found_in"  # a person reported it, and nobody asked on which version
+    elif new.via in v.meta("person_via"):
+        meta["inferred"] = "found_in"  # nobody asked that person on which version
     confirm = new.kind == "bug" and new.via == "owner"
     if confirm:
         labels.append("confirmed")

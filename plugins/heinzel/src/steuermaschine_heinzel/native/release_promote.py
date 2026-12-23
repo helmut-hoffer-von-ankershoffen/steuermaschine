@@ -77,15 +77,14 @@ def vkey(text: str) -> tuple[int, ...] | None:
 
 
 MERGED = re.compile(r"\bPR #(\d+) merged\s*$|\bmerged_in: PR #(\d+)\b", re.MULTILINE)
-PEOPLE = ("owner", "hz-issues")
 
 
-def placed(said: dict[str, str]) -> bool:
+def placed(said: dict[str, str], people: list[str]) -> bool:
     """Whether somebody named the version a bug was found in. sm fills in the newest release when nobody does, and that says
     nothing about Stable: `sm work add --found-in` and `sm work set ID found_in=V` keep what was named in `named_in`; the report
-    of a person counts as well, unless its version is marked as filled in."""
+    of a person (`via` one of PEOPLE) counts as well, unless its version is marked as filled in."""
     found = said.get("found_in", "")
-    return bool(found) and (said.get("named_in") == found or (said.get("via") in PEOPLE and "found_in" not in said.get("inferred", "").split(",")))
+    return bool(found) and (said.get("named_in") == found or (said.get("via") in people and "found_in" not in said.get("inferred", "").split(",")))
 
 
 def has_fix(gh: Gh, version: str, row: dict[str, Any], repos: frozenset[str]) -> bool:
@@ -140,13 +139,13 @@ def open_bugs(rt: Any, gh: Gh, version: str, stable: str) -> Bugs:
         rows = None
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise Wait("the open bugs cannot be read from the tracker, so nobody can say that no P0 or P1 is open", "the issue tracker")
-    bugs, last = Bugs(stable=stable), vkey(stable) or ()
+    bugs, last, people = Bugs(stable=stable), vkey(stable) or (), schema.load().meta("person_via")
     for row in sorted(rows, key=lambda row: str(row.get("id"))):
         repos = PRODUCT_LABELS & set(schema.labels(row))
         if row.get("priority") not in (0, 1) or (repos and not repos & PRODUCT):
             continue
         said, name = schema.metadata(row), str(row["id"]).rpartition("-")[2]
-        found = vkey(said.get("found_in", "")) if placed(said) else None
+        found = vkey(said.get("found_in", "")) if placed(said, people) else None
         (bugs.fixed if has_fix(gh, version, row, repos) else bugs.new if not found or found > last else bugs.urgent if row["priority"] == 0 else bugs.known).append(name)
     return bugs
 

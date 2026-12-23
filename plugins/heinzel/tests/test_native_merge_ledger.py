@@ -115,7 +115,8 @@ def test_harvest_files_one_flaky_bead_per_job_once(tmp_path):
     labels = create[create.index("--labels") + 1].split(",")
     assert {"bug", "phase:idea", "size:s", "sev:minor", "core", "ci", "flaky"} <= set(labels) and create[create.index("--priority") + 1] == "2"
     meta = json.loads(create[create.index("--metadata") + 1])
-    assert meta == {"schema": "1", "by": "script", "via": "ci", "source": f"https://github.com/{REPO}/actions/runs/11", "found_in": "main@aaaaaaa"}
+    assert meta == {"schema": "1", "by": "script", "via": "ci", "source": f"https://github.com/{REPO}/actions/runs/11", "found_in": "main@aaaaaaa",
+                    "named_in": "main@aaaaaaa"}
     assert create[-2:] == ["--actor", "script/merge-ledger"]
     again = invoke(runtime, ["ci", "flake-ledger"])
     assert again.exit_code == 0 and "0 new, 0 flaky bead(s)" in again.stdout
