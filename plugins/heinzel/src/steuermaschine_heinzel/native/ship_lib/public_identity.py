@@ -1,16 +1,19 @@
-"""Refuse private committed identities or messages before a push or PR mutation."""
+"""Refuse private terms in what a push publishes before a push or PR mutation: committed identities, messages, the names of the
+files and their contents, binary ones too. The commit hook looks at the same, but only where it is installed (23 Dec 2026: two
+coverage files with a person's name in their names were committed in a clone without hooks)."""
 
 import re
 from pathlib import Path
 
 from steuermaschine.config import child_environment
 from steuermaschine.engine import Refuse
+from steuermaschine.github import Gh
 from steuermaschine.native import NativeRuntime
 from steuermaschine.protocols import BinaryCommands
 
 from ...confidentiality import load_terms, patterns
 from ..queue_lib import hzlib
-from ..raw_transfer import OID, GitObjects, commit_findings
+from ..raw_transfer import OID, GitObjects, commit_findings, file_findings
 
 
 def _reader(rt: NativeRuntime, worktree: Path) -> tuple[GitObjects, list[re.Pattern[str]]]:
@@ -34,6 +37,21 @@ def _reader(rt: NativeRuntime, worktree: Path) -> tuple[GitObjects, list[re.Patt
     return git, compiled
 
 
+def public(rt: NativeRuntime, git: GitObjects) -> bool:
+    """Whether the files may be seen by anybody: always, unless GitHub says that the repository is not public."""
+    try:
+        url = git.read("remote", "get-url", "origin").decode().strip()
+    except Refuse:
+        return True
+    slug = re.sub(r"^.*github\.com[:/]", "", url).removesuffix(".git")
+    info, _ = Gh(rt.providers.commands).try_json(["api", "--hostname", "github.com", f"repos/{slug}"]) if re.fullmatch(r"[\w.-]+/[\w.-]+", slug) else (None, "")
+    return not (isinstance(info, dict) and info.get("visibility") in ("private", "internal"))
+
+
+def files(rt: NativeRuntime, git: GitObjects, head: str, base: str, terms: list[re.Pattern[str]]) -> list[str]:
+    return [f"confidential: {where}; correct the commit itself before pushing" for where in (file_findings(git, head, base, terms) if public(rt, git) else [])]
+
+
 def check_update(rt: NativeRuntime, worktree: Path, head: str, published: str, main: str) -> None:
     """Check every commit the update introduces beyond the already published PR and fetched main."""
     if not all(OID.fullmatch(sha.encode()) for sha in (head, published, main)):
@@ -47,6 +65,8 @@ def check_update(rt: NativeRuntime, worktree: Path, head: str, published: str, m
             raise Refuse("An outgoing PR update commit lacks the project's public author or committer; nothing was pushed.")
     if commit_findings(git, commits, terms):
         raise Refuse("An outgoing PR update commit contains restricted metadata or message text; nothing was pushed.")
+    if found := files(rt, git, head, main, terms):
+        raise Refuse(f"{'; '.join(found[:5])}; nothing was pushed.")
 
 
 def check(rt: NativeRuntime, worktree: Path, ref: str) -> tuple[list[str], int]:
@@ -68,7 +88,8 @@ def check(rt: NativeRuntime, worktree: Path, ref: str) -> tuple[list[str], int]:
     head, base = resolve(ref), resolve("refs/remotes/origin/main")
     commits = git.ids(head, f"^{base}", "--")
     findings = commit_findings(git, commits, compiled)
+    in_files = files(rt, git, head, base, compiled)
     if (resolve(ref), resolve("refs/remotes/origin/main")) != (head, base):
         raise Refuse("The proposed push range changed during metadata checks; retry.")
     return ([f"confidential: commit {f.index} {f.kind}, line {f.line}, rule {f.rule}; correct before pushing"
-             for f in findings], len(commits))
+             for f in findings] + in_files, len(commits))

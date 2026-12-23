@@ -1,6 +1,8 @@
 """The shared confidentiality rule used by the CLI and the repository checks."""
 
+import functools
 import re
+import sys
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -49,6 +51,15 @@ def parse(text: str) -> list[str]:
     return [term for line in text.splitlines() if (term := line.split("#", 1)[0].strip())]
 
 
+_LONGEST: dict[str, str] = {}
+"""The longest word of a pattern, when it is ASCII: a text without it holds no match, and looking for a word is much faster."""
+
+
+@functools.cache
+def _invisible() -> frozenset[str]:
+    return frozenset(char for char in map(chr, range(sys.maxunicode + 1)) if unicodedata.category(char) == "Cf")
+
+
 def patterns(terms: Iterable[str]) -> list[re.Pattern[str]]:
     """Case-insensitive patterns, as described in the module docstring."""
     compiled: list[re.Pattern[str]] = []
@@ -58,12 +69,19 @@ def patterns(terms: Iterable[str]) -> list[re.Pattern[str]]:
         if len(words) > 1 or len(words[0]) < ANYWHERE:
             body = NOT_A_LETTER_BEFORE + body + NOT_A_LETTER_AFTER
         compiled.append(re.compile(body, re.IGNORECASE))
+        if (longest := max(words, key=len)).isascii():
+            _LONGEST[body] = longest.lower()
     return compiled
 
 
 def normalize(text: str) -> str:
     """Fold compatibility characters and drop invisible ones (zero-width spaces, joiners, soft hyphens)."""
-    return "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    if text.isascii():  # nothing to fold or to drop
+        return text
+    text = unicodedata.normalize("NFKC", text)
+    for char in _invisible().intersection(text):
+        text = text.replace(char, "")
+    return text
 
 
 def scan(where: str, text: str, compiled: list[re.Pattern[str]]) -> Iterator[Finding]:
@@ -74,7 +92,10 @@ def scan(where: str, text: str, compiled: list[re.Pattern[str]]) -> Iterator[Fin
     """
     text = normalize(text)
     seen: set[tuple[int, int]] = set()
+    plain = text.replace("\u0130", "i").replace("\u0131", "i").lower()  # the two other letters that IGNORECASE takes for an i
     for index, pattern in enumerate(compiled, start=1):
+        if _LONGEST.get(pattern.pattern, "") not in plain:
+            continue
         for match in pattern.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
             if (line, index) not in seen:

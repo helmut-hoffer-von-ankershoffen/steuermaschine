@@ -12,8 +12,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - The queue looks when the last check of a waiting PR ends. While its loop waits and a queued PR waits for nothing but its checks,
   one small question every 15 seconds asks GitHub for their state, and the next tick starts at once when they have ended.
 - No push of sm carries a credential, in any repository. Before anything leaves, gitleaks scans exactly the commits the remote does
-  not have, with the repository's own configuration, and also what was written while a merge conflict was resolved. A finding,
-  a missing gitleaks or a scan that broke stops the push; sm names the commit, file, line and rule, never the value.
+  not have, with the repository's own configuration: every kind of merge, the messages and the binary files too. A finding, a
+  missing gitleaks or a scan that did not happen stops the push; sm names the commit, file, line and rule, never the value, and
+  a false alarm's fingerprint for `.gitleaksignore`. Before a gitleaks and a git are trusted for the first time they have to
+  find an invented credential in every kind of commit.
+- `sm ship` looks for confidential terms also in the names and the contents of the files a push brings, binary ones too, and in
+  every commit, also when a later one removes them. Until now it read the authors and the messages.
 - `sm check` repeats a test that only waited. Core's time guard says "Waits too long" when a test was over its limit in wall time
   with little CPU time; such an error counts as failed by the load. Too much CPU time never does. Below the runner VMs half a
   load per core is enough for a repeat.

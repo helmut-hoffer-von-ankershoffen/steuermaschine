@@ -11,7 +11,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.native import NativeRuntime, using
 from steuermaschine.testing import fake_providers
 from steuermaschine_heinzel.native import preflight
-from steuermaschine_heinzel.native.ship_lib import deps, push_gate, ship
+from steuermaschine_heinzel.native.ship_lib import deps, public_identity, push_gate, ship
 from steuermaschine_heinzel.native.ship_lib.public_identity import check
 
 TERM = "fictionalmarker"
@@ -63,6 +63,47 @@ def test_push_refuses_private_metadata_before_ci_or_network_mutation(prepared, m
     assert result.returncode == 1
     assert "commit 1" in result.stdout and ("message" if field == "message" else "metadata") in result.stdout
     assert TERM not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("name", "content", "said"), [
+    (f".coverage.{TERM}s-Mac.pid7", b"clean", "commit 2, the name of a file, rule 1"), ("a.bin", b"\0\1SQLite\0/Users/" + TERM.encode() + b"/x\0", "a.bin (binary), rule 1"),
+    ("src/a.txt", f"one\ntwo {TERM}\n".encode(), "src/a.txt:2, rule 1"), (f"{TERM}.txt", TERM.encode(), "a file whose name holds one too:1, rule 1")])
+def test_push_refuses_a_term_in_the_name_or_the_content_of_a_file_even_when_a_later_commit_removes_it(prepared, monkeypatch, name, content, said):
+    """23 Dec 2026: the owner's name stood in the names of two binary files, and only messages were read."""
+    repo, rt = prepared
+    commit(repo)
+    (repo / name).parent.mkdir(exist_ok=True)
+    (repo / name).write_bytes(content)
+    git(repo, "add", "-A")
+    commit(repo)
+    git(repo, "rm", "-q", name)
+    commit(repo)
+    with using(rt):
+        problems, count = check(rt, repo, "fix/proposed")
+    assert count == 3 and any(said.replace("commit 2", "commit") in problem.replace("commit 2", "commit") for problem in problems), problems
+    assert TERM not in "".join(problems) and all(problem.startswith("confidential: ") for problem in problems)
+
+
+def test_what_the_public_main_holds_already_and_a_private_repository_are_no_finding(prepared, monkeypatch):
+    repo, rt = prepared
+    git(repo, "switch", "-q", "main")
+    (repo / "a.txt").write_text(f"{TERM}\n")
+    git(repo, "add", "-A")
+    git(repo, "update-ref", "refs/remotes/origin/main", commit(repo))
+    git(repo, "switch", "-qc", "fix/next")
+    (repo / "a.txt").write_text(f"{TERM}\nmore\n")
+    git(repo, "add", "-A")
+    commit(repo)
+    with using(rt):
+        assert check(rt, repo, "fix/next") == ([], 1)
+        (repo / "a.txt").write_text(f"{TERM}\n{TERM}\n")
+        git(repo, "add", "-A")
+        commit(repo)
+        assert len(check(rt, repo, "fix/next")[0]) == 1
+        git(repo, "remote", "add", "origin", "https://github.com/example/private.git")
+        for visibility, found in (("public", 1), ("private", 0), (None, 1)):
+            monkeypatch.setattr(public_identity.Gh, "try_json", lambda self, argv, visibility=visibility: ({"visibility": visibility} if visibility else None, ""))
+            assert len(check(rt, repo, "fix/next")[0]) == found
 
 
 def test_local_proposed_range_includes_merge_sides_and_ignores_replacements(prepared, monkeypatch):
