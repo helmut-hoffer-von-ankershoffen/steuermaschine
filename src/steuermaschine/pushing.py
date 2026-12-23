@@ -78,6 +78,9 @@ def push(argv: list[str], *, run: Callable[..., Any], where: Path | str, sha: st
     base["LANGUAGE"] = "en"  # git's messages are read below
     base[PUSH_OF] = sha  # a pre-push check may ask whether sm pushes this very commit, or a person by hand
     pushing = {**base, "GIT_SSH_COMMAND": ssh} if ssh else base
+    refs = [word for word in argv[argv.index("push") + 1:] if not word.startswith("-")][1:]
+    if len(refs) != 1:  # the scan reads one commit and what it brings
+        return Pushed(1, "", why := f"a push of {len(refs)} refs at once is not scanned for credentials; nothing was pushed: push each by itself", refused=why)
     if why := leaks.refusal(run, where, sha, remote, base):
         return Pushed(1, "", why, refused=why)
     notes: list[str] = []
