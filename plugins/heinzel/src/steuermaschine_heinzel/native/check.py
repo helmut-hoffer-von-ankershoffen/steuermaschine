@@ -631,7 +631,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
 
                 c.heavy = through(reason, heavy=True)
                 c.gate = patient.repeated(through(reason), patient.Repeat(
-                    through, lambda: start_load(rt.settings, providers.commands), machine().cores, statedir.path("check-reports"), clock.now, nap, rt.say,
+                    through, lambda: start_load(rt.settings, providers.commands), patient.usual(machine().cores, bool(prefix)),
+                    statedir.path("check-reports"), clock.now, nap, rt.say,
                     spent.credit, lambda *row: repeated.append(row), hint))
             if (found := suite.receipt(providers.store, providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])) is not None:
                 c.gate = patient.covered(c.gate, found, wt, rt.say)

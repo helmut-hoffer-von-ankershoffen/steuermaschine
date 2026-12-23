@@ -25,6 +25,9 @@ from steuermaschine_heinzel.native.flakes_lib import ledger
 COMMAND = native_suite.SuiteSettings().suite_command
 RECEIPT = {"tree": "7" * 40, "command": COMMAND, "left_to_ci": ["tests/unit/heads/desktop_installation_test.py"]}
 TIMED = "Failed: Timeout (>5.0s) from pytest-timeout."
+# Core's time guard, 23 Dec 2026, load 25 to 60: the JUnit reason of an ERROR at the teardown, as pytest wrote it
+STARVED = ('failed on teardown with "Waits too long: 8.0 s of wall time with 0.4 s of CPU time, and 5.2 s of wall time with 0.4 s of CPU time when repeated; '
+           'the limit is 5 s"')
 PYTEST = ("uv", "run", "pytest", "tests/unit/ci_test.py", "tests/unit/web_test.py", "-n", "auto", "-q")
 SLOW, RACE = "tests/unit/ci_test.py::test_slow", "tests/unit/web_test.py::TestBoth::test_two_workers_keep_both_items"
 CUT = "!!!!!!!!!!!! xdist.dsession.Interrupted: stopping after 1 failures !!!!!!!!!!!!!"
@@ -104,6 +107,32 @@ def test_a_session_that_was_cut_short_runs_again_as_a_whole(tmp_path, out, failu
     assert m.go() == (0, "41 passed") and m.ran[1] == m.ran[0] and m.kept[0][0] is None and len(m.kept[0][4]) == len(failures)
     m = Machine(tmp_path, (2, {**failures, RACE: "assert 1 == 2"}, out))
     assert m.go()[0] == 2 and len(m.ran) == 1
+
+
+def test_a_test_that_only_waited_was_starved_by_the_load(tmp_path):
+    """Three pushes stopped by it in one night: every CPU second went to the runner VMs."""
+    m = Machine(tmp_path, (1, {SLOW: STARVED}, "1465 passed, 1 error"), (0, {}, "1 passed"))
+    assert m.go()[0] == 0 and len(m.ran) == 2 and m.ran[1][-1] == SLOW and [f.test for f in m.kept[0][4]] == [SLOW]
+
+
+@pytest.mark.parametrize(("reason", "load"), [
+    (STARVED, True), ("Waits too long: 6.1 s of wall time with 0.2 s of CPU time, and 5.4 s of wall time with 2.5 s of CPU time when repeated; the limit is 5 s", True),
+    ("Over the limit of 5 s: 9.0 s of wall time with 0.3 s of CPU time; this kind of test can't be repeated to tell a stall", True),
+    ("Over the limit of 5 s: 9.0 s of wall time with 6.3 s of CPU time; this kind of test can't be repeated to tell a stall", False),
+    ("Waits too long: 6.1 s of wall time with 4.8 s of CPU time, and 5.4 s of wall time with 0.4 s of CPU time when repeated; the limit is 5 s", False),  # nearly all of its limit
+    ("Too slow: 8.0 s of wall time with 5.4 s of CPU time; the limit is 5 s of CPU time", False),
+    ("Too slow: 8.0 s of wall time with 0.4 s of CPU time, and 9.2 s of wall time with 5.1 s of CPU time when repeated; the limit is 5 s", False),
+    ("AssertionError: Waits too long: 8.0 s of wall time with 0.4 s of CPU time; the limit is 5 s", False), ("Waits too long", False)])
+def test_little_cpu_time_is_the_load_and_much_of_it_never(reason, load):
+    assert patient.by_load(reason) is load
+
+
+def test_below_the_runner_vms_one_per_core_is_load_enough(tmp_path):
+    assert patient.usual(18, False) == 18 and patient.usual(18, True) == 9
+    for cores, runs in ((patient.usual(18, False), 1), (patient.usual(18, True), 2)):
+        m = Machine(tmp_path, (1, {SLOW: STARVED}, "x"), (0, {}, "y"), load=18.0)
+        patient.repeated(m.gate, patient.Repeat(m.again, lambda m=m: m.load, cores, m.reports, lambda m=m: m.at, m.sleep, m.said.append, m.credit, m.passed, "h"))(PYTEST)
+        assert len(m.ran) == runs
 
 
 def test_a_second_failure_is_the_result_whatever_its_reason(tmp_path):

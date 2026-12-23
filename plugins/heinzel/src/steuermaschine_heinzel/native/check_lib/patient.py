@@ -2,8 +2,9 @@
 
   covered    a pytest file that the full suite of this very tree already ran is not run again: a suite with 29,556 green
              tests was followed, two minutes later, by a check that failed on one of the same tests at its 4 s limit
-  repeated   when every test that failed was failed by the machine's load (it went over its time limit, or its worker
-             crashed), those tests run once more by themselves when the load is lower
+  repeated   when every test that failed was failed by the machine's load (it went over its time limit, its worker
+             crashed, or Core's time guard says that it only waited), those tests run once more by themselves when the load
+             is lower
 
 Neither hides a fault. `covered` needs the receipt of exactly this tree. `repeated` judges each failed test by the reason
 in the JUnit report, never by the output: one failure for another reason, and nothing runs again. A session that was cut
@@ -31,6 +32,12 @@ TEST_FILE = re.compile(r"tests/[\w/]+_test\.py")
 LEFT_OUT = ("--deselect", "--ignore")
 BY_THE_LOAD = re.compile(r"""(?:failed\ on\ (?:setup|teardown)\ with\ ")?  # how pytest reports an error around the test
     (?:Failed:\ Timeout\ |subprocess\.TimeoutExpired:|(?:\w+\.)*TimeoutError\b|worker\ '?gw\d+'?\ crashed)""", re.VERBOSE)
+# Core's time guard (heinzel.testing) judges a test that passed, after its teardown, by a run and a repeat of its own: "Waits too
+# long" when only the wall time went over the limit, "Too slow" when the CPU time did. The second is the test's own fault.
+WAITED = re.compile(r'''(?:failed on teardown with ")?(?:Waits too long|Over the limit of [\d.]+ s): ''')
+CLOCK = re.compile(r"[\d.]+ s of wall time with ([\d.]+) s of CPU time")
+LIMIT = re.compile(r"limit (?:is|of) ([\d.]+) s\b")
+LITTLE = 0.5  # of the limit: a test that used more CPU time than this may be slow itself
 REFUSED = "sm gate: refusing"
 LOWER = 0.75  # of the load of the failure: a second run at the same load says nothing
 WAIT_SECONDS = 600.0
@@ -71,9 +78,24 @@ def covered(gate: Gate, receipt: Mapping[str, Any], worktree: Path, say: Callabl
     return run
 
 
+def usual(cores: int, clamped: bool) -> float:
+    """The load up to which nothing is blamed on it: one per core, and half of that for a check that runs below the runner VMs
+    (check_low_priority): they take the processor first, so it starves at a load that is usual for the machine."""
+    return cores / 2 if clamped else cores
+
+
+def by_load(message: str) -> bool:
+    """Whether the reason of a failure is the machine's load alone."""
+    if BY_THE_LOAD.match(message):
+        return True
+    limit = LIMIT.search(message) if WAITED.match(message) else None
+    used = [float(cpu) for cpu in CLOCK.findall(message)]
+    return limit is not None and bool(used) and max(used) <= float(limit[1]) * LITTLE
+
+
 def judged(failures: Sequence[suite.Failure]) -> tuple[list[suite.Failure], list[suite.Failure]]:
     """(the failures by the load, the others): by how the reason of each begins, not by what it mentions."""
-    load = [failure for failure in failures if BY_THE_LOAD.match(failure.message)]
+    load = [failure for failure in failures if by_load(failure.message)]
     return load, [failure for failure in failures if failure not in load]
 
 
