@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- No test can end a process that it did not start. On macOS every test run locks itself in before it imports anything, and the kernel
+  refuses each signal to a process outside; a run that cannot lock itself stops. A faulty test had ended the whole desktop of an
+  account.
 - The queue no longer stands still while main's Mac lane runs. As soon as a PR has merged, the next green one takes in main's new
   tip, or a batch forms on it (at most two before the tip is proven), and a PR is armed beside the lane when all of this holds:
   main's own push run on the tip is green, the lane is on its first attempt and at most an hour old, the commit below is fully
