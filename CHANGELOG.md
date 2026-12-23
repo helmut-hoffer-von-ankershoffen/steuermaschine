@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm release promote X.Y.Z` runs Core's workflow "Promote" for a candidate on Beta: without `--live` its dry run, which judges
+  every proof and writes nothing, with `--live` the promotion with the very same files. It reads the open P0 and P1 bugs of the
+  product from the tracker, follows the run, and names each missing proof with what brings it. The same command resumes a
+  promotion that stopped. `sm release verify X.Y.Z` expects a candidate on Beta nowhere on PyPI.
 - `sm release after X.Y.Z` prints no checklist while nobody can say what the version is: GitHub does not answer, or the facts
   contradict each other (exit 75). `--live` stops then too, the owner update names candidates as candidates, and with `beta` in
   RELEASE_CHANNELS the local train cuts nothing from main, not even with `--now`.

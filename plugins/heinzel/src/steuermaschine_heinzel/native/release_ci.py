@@ -103,23 +103,27 @@ def chain_model(data: dict[str, Any], lines: list[str], exit_code: int, version:
 
 
 def dispatch(gh: Gh, version: str, intro: str, dry: bool) -> int:
-    """Dispatch the workflow on main and return the id of the run it created (the newest dispatch run created since)."""
+    return start(gh, WORKFLOW, {"version": version, "intro": intro, "dry_run": str(dry).lower()})
+
+
+def start(gh: Gh, workflow: str, inputs: dict[str, str], title: str = "") -> int:
+    """Dispatch WORKFLOW on main and return the id of the run it created: the newest dispatch run since, with TITLE if given."""
     rt = runtime()
-    before, _ = gh.try_json(["run", "list", "-R", core_repo(), "--workflow", WORKFLOW, "--event", "workflow_dispatch", "-L", "20", "--json", "databaseId"])
+    before, _ = gh.try_json(["run", "list", "-R", core_repo(), "--workflow", workflow, "--event", "workflow_dispatch", "-L", "20", "--json", "databaseId"])
     seen = {r.get("databaseId") for r in before or [] if isinstance(r, dict)}
-    args = ["workflow", "run", WORKFLOW, "-R", core_repo(), "--ref", "main", "-f", f"version={version}", "-f", f"intro={intro}", "-f", f"dry_run={str(dry).lower()}"]
-    done = gh.run(args)
+    args = ["workflow", "run", workflow, "-R", core_repo(), "--ref", "main", *(word for name, value in inputs.items() for word in ("-f", f"{name}={value}"))]
+    done = gh.run(args, retry=False)
     if done.rc:
-        raise Refuse(f"dispatching {WORKFLOW} failed: {gh.why(done)}", "sm release status", code=1)
+        raise Refuse(f"dispatching {workflow} failed: {gh.why(done)}", "sm release status", code=1)
     waited = 0
     while waited <= FIND:
-        rows, _ = gh.try_json(["run", "list", "-R", core_repo(), "--workflow", WORKFLOW, "--event", "workflow_dispatch", "-L", "20", "--json", "databaseId,displayTitle"])
-        fresh = [r for r in rows or [] if isinstance(r, dict) and r.get("databaseId") not in seen]
+        rows, _ = gh.try_json(["run", "list", "-R", core_repo(), "--workflow", workflow, "--event", "workflow_dispatch", "-L", "20", "--json", "databaseId,displayTitle"])
+        fresh = [r for r in rows or [] if isinstance(r, dict) and r.get("databaseId") not in seen and title in ("", r.get("displayTitle"))]
         if fresh:
             return int(max(r["databaseId"] for r in fresh))
         rt.providers.clock.sleep(5)
         waited += 5
-    raise Refuse(f"{WORKFLOW} was dispatched, but no new run appeared within {FIND} s; nothing is guessed", "sm release status", code=1)
+    raise Refuse(f"{workflow} was dispatched, but no new run appeared within {FIND} s; nothing is guessed", "sm release status", code=1)
 
 
 def watch(gh: Gh, run_id: int, minutes: int) -> tuple[dict[str, Any], list[str]]:
