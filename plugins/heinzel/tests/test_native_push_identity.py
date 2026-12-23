@@ -96,7 +96,7 @@ def test_a_term_is_found_behind_invisible_and_other_letters(text, found):
 
 
 @pytest.mark.parametrize("data", [
-    "ein fictionalmarker, ü".encode("utf-16"), "a fictionalmarker".encode("utf-16-le"), "a fictionalmarker".encode("utf-16-be"), "a fictionalmarker".encode("utf-32"),
+    "a fictionalmarker, ü".encode("utf-16"), "a fictionalmarker".encode("utf-16-le"), "a fictionalmarker".encode("utf-16-be"), "a fictionalmarker".encode("utf-32"),
     b"\xff\xfe\0\1\2fictionalmarker\0", b"\xfe\xfffictionalmarker", b"\0\1fictionalmarker\0"])  # the last three are binary: they only begin like UTF-16, or not even that
 def test_a_term_is_found_in_wide_text_and_in_what_only_begins_like_it(data):
     assert [finding.term for finding in confidentiality.scan("x", confidentiality.text_bytes(data), confidentiality.patterns([TERM]))][:1] == [1]
