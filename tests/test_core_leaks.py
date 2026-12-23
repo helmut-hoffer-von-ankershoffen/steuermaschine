@@ -1,6 +1,7 @@
 """No push of sm carries a credential: the commits are scanned first, and what cannot be scanned is not pushed."""
 
 import json
+import marshal
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,14 @@ from steuermaschine.pushing import push
 SHA, KEY = "a" * 40, leaks.INVENTED
 ROW = {"commit": "b" * 40, "place": "src/a.py:7", "rule": "aws-access-token", "fingerprint": "PRINT"}
 real = pytest.mark.skipif(shutil.which("gitleaks") is None, reason="gitleaks is not installed here")
+
+
+def test_the_invented_key_is_whole_in_no_file_not_even_in_the_compiled_one():
+    """CI scans the folder with the .pyc files in it: two parts added with a plus are one word there (#306's first run)."""
+    source = Path(leaks.__file__).read_text()
+    assert KEY not in source
+    assert KEY.encode() not in marshal.dumps(compile(source, "leaks.py", "exec"))
+    assert KEY.encode() in marshal.dumps(compile(f"KEY = {KEY[:4]!r} + {KEY[4:]!r}", "plus.py", "exec")), "the plus is what joins them"
 
 
 # ---- what a push hears ------------------------------------------------------------------------------------------------

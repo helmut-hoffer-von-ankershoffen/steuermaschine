@@ -38,7 +38,9 @@ FOUND = 9  # gitleaks' exit code when it found something: its own default, 1, is
 SHOWN = 5
 OVERRIDES = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")  # another configuration than the repository's
 VIEWS = ("--full-history --diff-filter=tuxdb --diff-merges=remerge", "--min-parents=3 --diff-filter=tuxdb --diff-merges=first-parent")
-INVENTED = "AKIA" + "Q3ZXK7PLMN4VTB2C"  # looks like a key and is none; in two parts, so that no scan of this file takes it for one
+# Looks like a key and is none. Joined when the module runs: with a plus, Python writes the whole word into the .pyc file,
+# and the scan of the folder in CI finds that.
+INVENTED = "".join(("AKIA", "Q3ZXK7PLMN4VTB2C"))
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 READ = re.compile(r"\bINF (\d+) commits scanned")
 CALM = re.compile(r"\bINF\b|\bWRN leaks found: \d+$")
