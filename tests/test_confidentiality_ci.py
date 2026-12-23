@@ -355,5 +355,14 @@ def test_one_lost_answer_is_asked_again(monkeypatch):
     monkeypatch.setattr(module.time, "sleep", waits.append)
     assert module._github_api("x") == {"id": 1} and waits == [2]
     answers[:] = [subprocess.TimeoutExpired("gh", 30)] * 3
-    with pytest.raises(subprocess.TimeoutExpired):
+    with pytest.raises(module.GithubUnavailable):
         module._github_api("x")
+
+
+def test_a_github_that_stays_silent_is_not_a_confidential_word(checker, monkeypatch, capsys):
+    module, _, _, _ = checker
+    monkeypatch.setattr(module, "_github_api", lambda _path: (_ for _ in ()).throw(module.GithubUnavailable()))
+    assert scan_ci(module) == 1
+    err = capsys.readouterr().err
+    assert f"GitHub could not confirm the merge of {SHA[:8]}" in err
+    assert "confidential term" not in err

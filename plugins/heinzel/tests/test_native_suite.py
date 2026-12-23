@@ -92,6 +92,20 @@ def test_a_green_suite_writes_a_receipt_for_the_tree_and_is_not_run_again(world,
     assert w.go().exit_code == 0 and len(w.ran()) == 2  # another tree: another run
 
 
+def test_the_bead_of_a_flaky_test_is_one_the_tracker_accepts(world):
+    from steuermaschine_heinzel.native import tasks
+    from steuermaschine_heinzel.native.tasks_lib import schema
+
+    w = world(A)
+    assert w.go().exit_code == 0
+    (path, given), *_ = w.beads
+    assert path == "beads tasks add"
+    new = schema.NewBead(title=given["title"], kind=given["kind"], priority=given["priority"], size=given["size"], repo=tasks.split(given["repo"]), area=tasks.split(given["area"]),
+                         tags=tasks.split(given["tag"]), description=given["description"], severity=given["sev"], repro=given["repro"], expected=given["expected"],
+                         actual=given["actual"], by=given["by"], via=given.get("via", ""), source=given.get("source", ""), found_in="0.9.98")
+    assert schema.problems(new, schema.load()) == []
+
+
 def test_a_test_that_passes_alone_is_flaky_recorded_and_does_not_stop(world):
     w = world(A, B)
     done = w.go()
@@ -786,3 +800,8 @@ def test_the_ledger_skips_what_it_cannot_read_and_counts_only_recent_sightings(t
 def test_a_long_refusal_is_cut_and_says_so():
     text = evidence.shown([evidence.Failure(f"t::{n}", "m") for n in range(25)])
     assert "t::19" in text and "t::20" not in text and text.endswith("and 5 more")
+
+
+def test_the_suite_keeps_the_test_folders_of_failed_tests_only(tmp_path):
+    words = evidence.argv(["uv", "run", "pytest", "tests/unit"], tmp_path, tmp_path / "r.xml")
+    assert "tmp_path_retention_policy=failed" in words and words[words.index("tmp_path_retention_policy=failed") - 1] == "-o"

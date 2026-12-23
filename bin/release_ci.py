@@ -696,14 +696,14 @@ def release_state(stable: Path) -> Path | str:
 
 
 def driver_processes() -> list[str] | None:
-    """The running release driver and tail commands (`ps` lines, at most 3); None when the processes cannot be listed."""
+    """The running release driver and tail commands (all `ps` lines); None when the processes cannot be listed."""
     try:
         done = subprocess.run(PS, capture_output=True, text=True, check=False, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode != 0:
         return None
-    return [line.strip() for line in done.stdout.splitlines() if DRIVER.search(line)][:3]
+    return [line.strip() for line in done.stdout.splitlines() if DRIVER.search(line)]
 
 
 PROC_LOCKS = Path("/proc/locks")  # Linux: the kernel's table of file locks
@@ -771,7 +771,7 @@ def release_step(stable: Path) -> tuple[str, bool]:
     if drivers is None:
         return "the running processes cannot be listed (cannot tell whether a release driver runs)", True
     if drivers:
-        return f"a release driver or its Mini/iOS tail runs: {'; '.join(drivers)}", False
+        return f"a release driver or its Mini/iOS tail runs: {'; '.join(drivers[:3])}", False
     return "", False
 
 

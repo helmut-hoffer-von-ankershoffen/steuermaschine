@@ -72,7 +72,8 @@ def left_out(command: Sequence[str], worktree: Path) -> list[str]:
 
 
 def reported(report: Path) -> list[str]:
-    return ["-o", "junit_family=xunit1", f"--junitxml={report}"]
+    """The JUnit report, and no kept test folder of a passed test: pytest deletes those as each test ends, not a check at its end."""
+    return ["-o", "junit_family=xunit1", "-o", "tmp_path_retention_policy=failed", f"--junitxml={report}"]
 
 
 def argv(command: Sequence[str], worktree: Path, report: Path) -> list[str]:

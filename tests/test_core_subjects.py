@@ -324,3 +324,11 @@ def test_a_rewrite_that_fails_leaves_the_journal_as_it_was(tmp_path):
         j.rewrite("branch", "main", lines(), keep="main.before.gz")
     assert path.read_bytes() == before and not [p for p in path.parent.iterdir() if p.name.startswith(".")]
     assert j.names("pr", "none") == [] == list(j.lines("pr", "none"))
+
+
+def test_latest_at_says_when_the_newest_event_was_written(tmp_path):
+    journals = subjects.Journals(tmp_path)
+    assert journals.latest_at("branch", "main", "alarms") is None
+    journals.append("branch", "main", "alarms", {"a": 1}, 5.0)
+    journals.append("branch", "main", "alarms", {"a": 2}, 7.0)
+    assert journals.latest_at("branch", "main", "alarms") == 7.0 and journals.latest_at("branch", "main", "other") is None

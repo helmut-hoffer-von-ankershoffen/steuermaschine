@@ -176,6 +176,16 @@ class Journals:
         except FileNotFoundError:
             return None
 
+    def latest_at(self, kind: str, key: str, event: str) -> float | None:
+        """When the newest EVENT was written (its `at`); None when there is none or its line cannot be read."""
+        path = self.path(kind, key)
+        try:
+            with path.open("rb") as handle:
+                line = self._look(path, handle).newest.get(event)
+            return float(json.loads(line)["at"]) if line is not None else None
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            return None
+
     def keys(self, kind: str) -> list[str]:
         folder = self.root / kind
         return sorted(unsafe(p.stem) for p in folder.glob("*.jsonl")) if folder.is_dir() else []
