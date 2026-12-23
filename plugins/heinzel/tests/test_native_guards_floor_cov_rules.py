@@ -67,6 +67,7 @@ def test_text_that_a_command_only_writes_is_no_command(command):
     f"{{ bash <<'M'\n{STEP}\nM\n}}", f"! bash <<'M'\n{STEP}\nM", f"while read -r l; do eval \"$l\"; done <<'M'\n{STEP}\nM", f"env -u X bash <<'M'\n{STEP}\nM",
     f"sudo -u me bash <<'M'\n{STEP}\nM", f"sudo -s <<'M'\n{STEP}\nM", f"timeout -s KILL 9 bash <<'M'\n{STEP}\nM", f"$SHELL <<'M'\n{STEP}\nM", f"ksh <<'M'\n{STEP}\nM",
     f"xargs -L1 env <<'M'\n{STEP}\nM", f"make -f - <<'M'\nall:\n\t{STEP}\nM", f"cat > ~/bin/tidy <<'M'\n{STEP}\nM\ntidy", f"awk '{{system($0)}}' <<'M'\n{STEP}\nM",
+    f"$(cat <<'M'\n{STEP}\nM\n)", f"`cat <<'M'\n{STEP}\nM\n`", f"sm gate run -- $(cat <<'M'\n{STEP}\nM\n)", f"ls; \"$(cat <<'M'\n{STEP}\nM\n)\"",  # what it prints is run
     f"cat > cat <<'M'\n{STEP}\nM\n./cat", f"git status; \"$RUN\" <<'M'\n{STEP}\nM", f"nohup zsh <<'M'\n{STEP}\nM",
     f"cat > notes.md <<M\n$({STEP})\nM", f"cat > notes.md <<\\M\n{STEP}\nM",  # the shell runs $(...) in such a body; `\\M` is read as strictly
     f"cat > notes.md <<'M'\n{STEP}", f"cat > notes.md <<'M'\n{STEP}\n M",  # it does not end

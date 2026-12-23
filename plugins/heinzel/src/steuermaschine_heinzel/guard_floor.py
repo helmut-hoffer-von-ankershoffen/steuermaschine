@@ -113,6 +113,8 @@ ONLY_TEXT = {"cat", "tee", "head", "tail", "sed", "grep", "egrep", "rg", "wc", "
 """The programs beside which a here-document is only text: none of them runs its input, or a file, as shell commands."""
 RUNS_TEXT = re.compile(r"(?:^|[^\w.-])(?:(?:ba|z|da|k|fi|tc|c|a|s|mo|pw)?sh|eval|source)(?![\w.-])")
 """A word of a command line that may hand text to a shell, wherever it stands."""
+PRINTED = re.compile(r"""(?:^|[;&|(\n]|\ --)[ \t]*["']?(?:\$\(|`)""", re.VERBOSE)
+"""A substitution where a command begins: what it prints is run."""
 HEREDOC = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?[\w.-]+))""")
 SEGMENT = re.compile(r"&&|\|\||[;|&\n()`]|\$\(")
 
@@ -200,7 +202,7 @@ def commands_only(command: str) -> str:
     if len(rest) == len(command):
         return command
     started = [words[i] for words in _split(rest) if not words[0].startswith("#") and set(words[0]) - set("\"')") for i in programs(words)]
-    return rest if all(word in ONLY_TEXT for word in started) and not RUNS_TEXT.search(rest) else command
+    return rest if all(word in ONLY_TEXT for word in started) and not RUNS_TEXT.search(rest) and not PRINTED.search(rest) else command
 
 
 def segments(command: str) -> list[list[str]]:
