@@ -78,12 +78,6 @@ def covered(gate: Gate, receipt: Mapping[str, Any], worktree: Path, say: Callabl
     return run
 
 
-def usual(cores: int, clamped: bool) -> float:
-    """The load up to which nothing is blamed on it: one per core, and half of that for a check that runs below the runner VMs
-    (check_low_priority): they take the processor first, so it starves at a load that is usual for the machine."""
-    return cores / 2 if clamped else cores
-
-
 def by_load(message: str) -> bool:
     """Whether the reason of a failure is the machine's load alone."""
     if BY_THE_LOAD.match(message):
