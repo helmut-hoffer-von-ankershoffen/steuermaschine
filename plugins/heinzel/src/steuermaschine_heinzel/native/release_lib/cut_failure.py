@@ -2,9 +2,10 @@
 
 On 23 Dec 2026 one unanswered GitHub read ended the cut of v0.9.99rc42; the queue log said "ended with exit 0" and an ALERT
 asked for a fix on main. `read` takes the failed step and the last words before its error from the run's own log. GitHub was the
-cause only when every failed job says so: its last words are a read of GitHub without an answer, a server error, a rate limit
-or a broken connection, or GitHub never gave the job a runner or lost it. A clear no (HTTP 4xx), a refusal of Core's scripts,
-anything that looks like a test, and words nobody knows are never GitHub's fault.
+cause only when every failed job says so: the one line that ended its step is a read of GitHub without an answer, a server
+error, a rate limit or a broken connection, or GitHub never gave the job a runner or lost it. A hiccup before that line, which
+Core's scripts got over by asking again, counts for nothing. A clear no (HTTP 4xx), a refusal of Core's scripts, a command
+that is not GitHub's, anything that looks like a test, and words nobody knows are never GitHub's fault.
 
 Review unit: this file.
 """
@@ -22,16 +23,21 @@ NEAR = 6  # lines up to the error that ends the step: where a script or an actio
 LONGEST = 300  # characters of the words
 ERROR = "##[error]"
 EXIT = re.compile(r"Process completed with exit code \d+\.|The process '.*' failed with exit code \d+")
-SAYS = re.compile(r"(?:tool error|refused|wait|error|fatal|gh): ", re.IGNORECASE)
-"""How a line starts that says why: Core's release scripts, git and gh."""
+NOT_READY = "Not ready: "
+SAYS = re.compile(r"(?:tool error|refused|wait|error|fatal|gh|not ready|\w+(?:Error|Exception)): ", re.IGNORECASE)
+"""How a line starts that says why: Core's release scripts, git, gh and an exception of Python."""
 REFUSED = re.compile(r"(?:refused|wait): ")
 CLEAR_NO = re.compile(r"(?:\bHTTP|returned error:) 4(?!08|29)\d\d\b", re.IGNORECASE)
 RATE_LIMIT = re.compile(r"rate limit|abuse detection", re.IGNORECASE)
 NO_ANSWER = re.compile(
     r"(?:\bHTTP|returned error:) (?:408|429|5\d\d)\b|\(50[0234]\)|Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error"
-    r"|timed? ?out|connection (?:was )?(?:reset|refused|closed)|\bE(?:CONNRESET|CONNREFUSED|TIMEDOUT|NOTFOUND|AI_AGAIN)\b|\bEOF\b"
-    r"|error connecting to|could not resolve host|hung up|unexpected disconnect|GitHub gave no usable answer, asked again", re.IGNORECASE)
-"""The last one is Core's own line before it asks GitHub once more (`scripts/release_candidate.py`)."""
+    r"|timed? ?out|connection (?:was )?(?:reset|refused|closed)|\bE(?:CONNRESET|CONNREFUSED|TIMEDOUT|NOTFOUND|AI_AGAIN)\b|: (?:unexpected )?EOF$"
+    r"|error connecting to|could not resolve host|hung up|unexpected disconnect", re.IGNORECASE)
+ASKED_AGAIN = "GitHub gave no usable answer, asked again"
+"""Core's own line before it asks GitHub once more (`scripts/release_candidate.py`)."""
+COMMAND = re.compile(r"Command '?\[(.*)\]'? (?:returned|timed out)")
+OF_GITHUB = re.compile(r"'(?:[^']*/)?(?:gh', 'api'|git', (?:'-C', '[^']*', )?'fetch')")
+"""The commands Core's scripts repeat, as Python writes them: a read of GitHub and `git fetch`."""
 GITHUB_READ = re.compile(r"tool error: .*(?:/gh'|'gh'), 'api', .* returned non-zero exit status 1\.(?: It said nothing\.)?$")
 """Core's scripts, about a read of GitHub that failed without a word of why."""
 
@@ -58,18 +64,30 @@ def near(lines: list[str]) -> list[str]:
     return [line for line in said if line and not EXIT.fullmatch(line) and not line.startswith("##[")]
 
 
-def words(said: list[str]) -> str:
+def reason(said: list[str]) -> str:
     """The line that says why: the last one that starts like a message, else the last one at all."""
-    return next((line for line in reversed(said) if SAYS.match(line)), said[-1] if said else "")[:LONGEST]
+    return next((line for line in reversed(said) if SAYS.match(line)), said[-1] if said else "")
+
+
+def no_answer(line: str, asked_again: bool) -> bool:
+    """Whether LINE, which ended a step, says that GitHub did not answer. A read that Core ASKED_AGAIN to the end counts with any words."""
+    if command := COMMAND.search(line):
+        if not OF_GITHUB.match(command[1]):
+            return False
+        if asked_again:
+            return True
+    return bool(NO_ANSWER.search(line) or RATE_LIMIT.search(line) or GITHUB_READ.match(line))
 
 
 def by_github(lines: list[str], said: list[str]) -> bool:
-    """Whether the last words SAID of the step's LINES name a GitHub that did not answer."""
+    """Whether the step with LINES, and SAID as its last words, ended because GitHub did not answer."""
     if any(setup_failure.TESTS.search(line) for line in lines) or any(REFUSED.match(line) for line in said):
         return False
     if any(CLEAR_NO.search(line) and not RATE_LIMIT.search(line) for line in said):
         return False
-    return any(NO_ANSWER.search(line) or RATE_LIMIT.search(line) or GITHUB_READ.match(line) for line in said)
+    why, asked_again = reason(said), any(ASKED_AGAIN in line for line in said)
+    whys = [line for line in lines if line.startswith(NOT_READY)] if why.startswith(NOT_READY) else [why]  # one line for each setting
+    return all(no_answer(line, asked_again) for line in whys)
 
 
 def no_runner(messages: list[str]) -> str:
@@ -97,7 +115,7 @@ def read(gh: Any, repo: str, run: int) -> CutFailure | None:
             if name not in said:
                 return None  # GitHub writes the log some seconds after the end
             last = near(said[name])
-            told.append(f"{broken[0]}: {words(last)}")
+            told.append(f"{broken[0]}: {reason(last)[:LONGEST]}")
             github = github and by_github(said[name], last)
             continue
         rows, _ = gh.try_json(["api", f"repos/{repo}/check-runs/{job.get('id')}/annotations?per_page=100"])

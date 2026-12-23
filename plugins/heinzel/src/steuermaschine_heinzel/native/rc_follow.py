@@ -15,7 +15,7 @@ newer tested commit (no alarm, the timer asks again). While one is `cutting` the
 not hold the next cut. A failure, a crash of this command and two hours without a publication raise the ALERT
 `rc-branch-failed`, and the timer waits until it is acknowledged. A failed cut run is told with its step and its last words
 (`release_lib/cut_failure.py`); when GitHub was the cause, the live timer asks for the cut once more and there is no ALERT,
-unless the request before it ended the same way. `sm release resume VERSION --republish --reason R` publishes the
+unless the request before it ended the same way or GitHub does not show whether the tag is there. `sm release resume VERSION --republish --reason R` publishes the
 same tag of a failed one again (`republish`): the failed jobs of its Publish run, then this command with every check as before. A tag whose origin is refused raises `rc-branch-refused`
 at once, one nobody asked for `rc-tag-unasked`.
 
@@ -52,7 +52,7 @@ POLL_SECONDS = 30
 LOCK_SECONDS = 120
 LIMIT_SECONDS = 2 * 3600  # Core's cut waits up to 20 min for a tested base, Publish takes about 10
 GREEN_WITHOUT_TAG = 3  # looks after a green cut run before "no tag" counts: GitHub may show the run first
-UNREAD = 5  # looks after a failed cut run before it is told without its words: GitHub may write the log later
+UNREAD = 5  # looks after a failed cut run before it is told without its words or the tags: GitHub may write the log later
 ALARM, REFUSED, UNASKED = "rc-branch-failed", "rc-branch-refused", "rc-tag-unasked"
 SEEN_KIND = "release.rc-tags"
 LOG = "rc-follow.log"
@@ -122,9 +122,8 @@ def nothing_new(gh: Gh, repo: str, run: int) -> bool:
     return not done.rc and '"nothing":' in done.out
 
 
-def numbered(gh: Gh, repo: str, version: str) -> str:
-    """The first candidate tag above VERSION, of its own kind of number ('' when none): Core numbers the candidate itself."""
-    tags, _ = rc.tags(gh, repo)
+def numbered(tags: list[str], version: str) -> str:
+    """The first of the candidate TAGS above VERSION, of its own kind of number ('' when none): Core numbers the candidate itself."""
     kind = stage.plain if stage.plain(version) else rc.is_rc
     return min((t.removeprefix("v") for t in tags if kind(t) and rc.key(t) > rc.key(version)), key=rc.key, default="")
 
@@ -197,7 +196,7 @@ class Follower:
             return self.cut_failed(run, conclusion)
         if nothing_new(self.gh, self.repo, run):
             return rc.NOTHING, "the newest tested commit of main is in the newest release already"
-        if other := numbered(self.gh, self.repo, self.version):  # a leftover release branch: Core took a later number
+        if other := numbered(rc.tags(self.gh, self.repo)[0], self.version):  # a leftover release branch: Core took a later number
             self.say(f"Core's cut numbered it {other}, not {self.version}")
             self.tagged(other)
             return None
@@ -205,13 +204,21 @@ class Follower:
         return (rc.FAILED, f"Core's cut run {run} ended green and pushed no tag for {self.version}: a dry run") if self.green >= GREEN_WITHOUT_TAG else None
 
     def cut_failed(self, run: int, conclusion: str) -> tuple[str, str] | None:
-        """(failed, why) with the words of the failed step; None while GitHub does not show them yet."""
+        """(failed, why) with the words of the failed step; None while GitHub does not show them or the tags, and when the tag is
+        there: a push can arrive though its answer is lost. Only a GitHub that shows no such tag lets the timer ask again."""
+        tags, unread = rc.tags(self.gh, self.repo)
+        if pushed := self.version if self.tag in tags else numbered(tags, self.version):
+            self.say(f"Core's cut run {run} ended {conclusion}, but its tag is there")
+            self.tagged(pushed)
+            return None
         found = cut_failure.read(self.gh, self.repo, run)
-        if found is None and self.unread < UNREAD:
+        if (unread or found is None) and self.unread < UNREAD:
             self.unread += 1
             return None
-        self.github = run if found and found.github else 0
+        self.github = run if found and found.github and not unread else 0
         words = "its log cannot be read" if found is None else found.why
+        if unread:
+            words += f"; whether {self.tag} was pushed cannot be read: {unread}"
         return rc.FAILED, f"Core's cut run {run} ended {conclusion}" + (f" ({words})" if words else "")
 
     def tagged(self, version: str) -> None:

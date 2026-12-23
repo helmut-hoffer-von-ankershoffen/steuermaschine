@@ -7,6 +7,7 @@ from test_native_queue_release_watch import run as listed
 from test_native_rc_timer import NOW, lane, run
 from test_native_release_rc import SHA
 from test_native_release_rc_branch import (  # noqa: F401 - the follower's fixtures
+    PUBLIC,
     RED,
     VERSION,
     branch,
@@ -111,6 +112,41 @@ def test_a_read_that_core_repeated_to_the_end_is_githubs_unless_the_last_answer_
     assert ended(FakeGh(), log(*AGAIN, last + "gh: Not Found (HTTP 404)")) == (f"{STEP}: {last}gh: Not Found (HTTP 404)", False)
 
 
+@pytest.mark.parametrize("line", [
+    "Not ready: environment release does not admit branch main only",
+    "error: v0.9.99rc42 or release/v0.9.99rc42 already exists on origin; the next request takes the next number",
+    "tool error: KeyError: 'sha'",
+    "TypeError: 'NoneType' object is not subscriptable",
+    "tool error: CalledProcessError: Command '['/usr/bin/git', 'rev-parse', 'x']' returned non-zero exit status 128.",
+    "tool error: CommandFailedError: Command '['/usr/bin/git', '-C', 'x', 'show', 'fetch']' returned non-zero exit status 128. It said: fatal: x",
+    "tool error: TimeoutExpired: Command '['uv', 'pip', 'install']' timed out after 300 seconds",
+    "/tmp/x.sh: line 9: unexpected EOF while looking for matching `\"'",
+    "jq: error (at <stdin>:0): Unfinished JSON term at EOF",
+])
+def test_a_hiccup_that_was_over_does_not_make_our_own_failure_githubs(line):
+    shell = line.startswith(("/tmp", "jq"))  # these stand behind the `gh` that ended their pipe
+    for before in ([], AGAIN[:1], [] if shell else ["gh: Server Error (HTTP 502)"]):
+        assert ended(FakeGh(), log(*before, line, code=1)) == (f"{STEP}: {line}", False)
+
+
+def test_a_read_and_a_fetch_that_never_got_an_answer_are_githubs_as_python_writes_them():
+    for command in ("['/usr/bin/gh', 'api', 'repos/o/r/pulls']", "['/usr/bin/git', '-C', '/w/x', 'fetch', '--quiet', 'origin']", "['git', 'fetch', 'origin']"):
+        for end in ("returned non-zero exit status 1. It said: new words", "timed out after 30 seconds"):
+            assert ended(FakeGh(), log(*AGAIN, f"tool error: CommandFailedError: Command '{command}' {end}")).github
+    assert ended(FakeGh(), log("tool error: x: Command '['/usr/bin/gh', 'api', 'x']' returned non-zero exit status 1. It said: Get \"https://x\": EOF")).github
+
+
+UNREADABLE = "Not ready: the rulesets cannot be read (CommandFailedError: gh: Server Error (HTTP 502))"
+
+
+@pytest.mark.parametrize(("lines", "github"), [
+    ([UNREADABLE], True), ([UNREADABLE, UNREADABLE], True),
+    (["Not ready: environment release does not admit branch main only", UNREADABLE], False),
+    (["Not ready: environment release does not admit branch main only", *["more"] * 9, UNREADABLE], False)])
+def test_every_setting_that_is_not_ready_has_to_be_githubs(lines, github):
+    assert ended(FakeGh(), log(*lines, code=1)) == (f"{STEP}: {UNREADABLE}", github)
+
+
 def test_every_failed_job_has_to_be_githubs():
     both = log(RC42) + log("refused: no", job="Push")
     assert ended(FakeGh(), both, jobs=jobs(JOB, "Push")) == (f"{STEP}: {RC42}; {STEP}: refused: no", False)
@@ -135,8 +171,9 @@ def test_what_cannot_be_read_is_no_cause():
 
 
 # ----------------------------------------------------------------------------- the follower
-def follow(rt, gh, monkeypatch, line, steps=None, **request_):  # noqa: F811
+def follow(rt, gh, monkeypatch, line, steps=None, tags="refs/tags/v0.9.99rc16\n", **request_):  # noqa: F811
     request(rt, **request_)
+    gh.on("git/matching-refs/tags/v", tags)
     gh.on("actions/runs/1/jobs", jobs())
     with using(rt):
         on_github(gh, monkeypatch, steps or [{"cut": RED, "log": log(line)}])
@@ -197,6 +234,34 @@ def test_the_words_are_waited_for_and_a_log_that_never_comes_is_said(branch, rt,
     assert RC42 in stored(rt)["why"] and rt.alarms == {}
     follow(rt, gh, monkeypatch, RC42, [{"cut": RED, "log": ""}])
     assert "(its log cannot be read)" in rt.alarms[rc_follow.ALARM] and stored(rt)["again"] is False
+
+
+@pytest.mark.parametrize("tag", [f"v{VERSION}", "v0.9.99rc18"])
+def test_a_push_that_arrived_though_its_answer_was_lost_is_followed_and_not_asked_for_again(branch, rt, gh, monkeypatch, tag):  # noqa: F811
+    """Also under a later number that Core gave it. The first look saw no tag yet."""
+    follow(rt, gh, monkeypatch, "fatal: the remote end hung up unexpectedly", tags=f"refs/tags/{tag}\n",
+           steps=[{"cut": RED, "log": log("fatal: the remote end hung up unexpectedly")}, {"tag": tag, "tagged": True, "release": PUBLIC}])
+    row = stored(rt)
+    assert (row["version"], row["state"], row["tagged"]) == (tag.removeprefix("v"), rc.PUBLISHED, True) and not row["again"] and rt.alarms == {}
+
+
+def test_tags_that_cannot_be_read_are_no_missing_tag(branch, rt, gh, monkeypatch):  # noqa: F811
+    looks = []
+    slept = rt.providers.clock.sleep
+    monkeypatch.setattr(rt.providers.clock, "sleep", lambda seconds: (looks.append(seconds), slept(seconds)))
+    done, code = follow(rt, gh, monkeypatch, RC42, tags=502)
+    row = stored(rt)
+    assert (code, done.state, row["again"], row["github"]) == (1, rc.FAILED, False, 0)
+    assert f"whether v{VERSION} was pushed cannot be read" in rt.alarms[rc_follow.ALARM] and RC42 in rt.alarms[rc_follow.ALARM]
+    assert len([s for s in looks if s == rc_follow.POLL_SECONDS]) == rc_follow.UNREAD
+    assert rc_timer.branch_failed(rt.providers.store)
+
+
+def test_tags_that_can_be_read_a_little_later_decide(branch, rt, gh, monkeypatch):  # noqa: F811
+    slept = rt.providers.clock.sleep
+    monkeypatch.setattr(rt.providers.clock, "sleep", lambda seconds: (gh.on("git/matching-refs/tags/v", ""), slept(seconds)))
+    follow(rt, gh, monkeypatch, RC42, tags=502)
+    assert stored(rt)["again"] is True and rt.alarms == {}
 
 
 # ----------------------------------------------------------------------------- the queue log
