@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The log of a CI job is read in one way everywhere. gh 2.107 prints nothing for a log with colour codes unless it is told that
+  they are wanted; two of nine places did not say so, and a good release candidate was refused ("candidate job log unavailable").
 - The queue looks when the last check of a waiting PR ends. While its loop waits and a queued PR waits for nothing but its checks,
   one small question every 15 seconds asks GitHub for their state, and the next tick starts at once when they have ended.
 - No push of sm carries a credential, in any repository. Before anything leaves, gitleaks scans exactly the commits the remote does

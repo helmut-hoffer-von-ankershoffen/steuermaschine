@@ -39,6 +39,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from steuermaschine.github.logs import job_log
+
 from ..release_lib import candidate_capacity
 from . import core_facts, cut_off, hzlib, main_lanes, overrides, runner_lost, setup_failure, wire
 
@@ -107,7 +109,7 @@ def _not_acquired(job: dict[str, Any], repo: str = hzlib.CORE) -> bool:
 def _log(job: dict[str, Any], repo: str = hzlib.CORE) -> str:
     if type(job.get("id")) is not int:
         return ""
-    code, log = hzlib.gh("api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{job['id']}/logs")
+    code, log = hzlib.gh(*job_log(repo, job["id"]))
     return log if code == 0 else ""
 
 

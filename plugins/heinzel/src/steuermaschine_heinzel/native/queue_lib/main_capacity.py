@@ -6,6 +6,8 @@ import json
 import re
 from dataclasses import dataclass
 
+from steuermaschine.github.logs import job_log_path
+
 from . import main_checkpoint
 from .release_candidate import require, source_bytes, unique_object
 
@@ -173,4 +175,4 @@ def logged_dependencies(raw_lines: list[str], check: DependencyCheck) -> dict[st
 
 
 def read_aggregate_log(job: int) -> bytes:
-    return main_checkpoint.download(f"actions/jobs/{job}/logs", MAX_LOG_BYTES, allow_escape_sequences=True)
+    return main_checkpoint.download(job_log_path(job), MAX_LOG_BYTES)

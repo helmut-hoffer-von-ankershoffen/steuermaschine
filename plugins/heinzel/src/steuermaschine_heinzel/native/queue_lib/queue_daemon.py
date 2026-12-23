@@ -72,6 +72,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from steuermaschine.github.logs import job_log
+
 from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from . import combine_notes as hz_combine_notes  # noqa: E402
 from . import gh_budget  # noqa: E402
@@ -1077,7 +1079,7 @@ def failed_tests(job: dict) -> list[str]:
     """Pytest ids a failed job's log reports as FAILED; [] when the log cannot be read or names none."""
     if type(job.get("id")) is not int:
         return []
-    code, log = hzlib.gh("api", "--allow-escape-sequences", f"repos/{hzlib.CORE}/actions/jobs/{job['id']}/logs")
+    code, log = hzlib.gh(*job_log(hzlib.CORE, job["id"]))
     return sorted(set(FAILED_TEST.findall(log))) if code == 0 else []
 
 

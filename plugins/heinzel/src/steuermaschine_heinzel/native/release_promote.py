@@ -21,6 +21,7 @@ import typer
 from steuermaschine import WAITING
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import Gh
+from steuermaschine.github.logs import job_log
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
@@ -191,7 +192,7 @@ def judged(gh: Gh, data: dict[str, Any]) -> list[tuple[str, str]]:
     found = []
     for job in data.get("jobs") or []:
         if job.get("conclusion") in ("success", "failure") and job.get("databaseId"):
-            done = gh.run(["api", "--allow-escape-sequences", f"repos/{core_repo()}/actions/jobs/{job['databaseId']}/logs"], timeout=60)
+            done = gh.run(job_log(core_repo(), job["databaseId"]), timeout=60)
             found += [(word.strip(" :"), text.strip()) for word, text in JUDGED.findall(done.out if done.rc == 0 else "")]
     return list(dict.fromkeys(found))
 

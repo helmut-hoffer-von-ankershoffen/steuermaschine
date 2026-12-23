@@ -263,7 +263,7 @@ def remote(pending, monkeypatch):
                                  'verifiedTimestamps': [{'type': 'transparency-log'}],
                                  'statement': {'predicateType': 'https://slsa.dev/provenance/v1',
                                                'subject': [{'digest': {'sha256': mod.WHEEL_SHA}}]}}}])
-        assert argv == ('api', f'repos/{mod.hzlib.PLUGINS}/actions/jobs/12/logs', '--allow-escape-sequences')
+        assert argv == ('api', '--allow-escape-sequences', f'repos/{mod.hzlib.PLUGINS}/actions/jobs/12/logs')
         return 0, log
     pypi_url = 'https://files.pythonhosted.org/packages/exact/' + mod.WHEEL
     pypi_metadata = {'info': {'name': 'heinzel', 'version': mod.VERSION}, 'urls': [

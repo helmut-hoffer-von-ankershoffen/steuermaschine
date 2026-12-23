@@ -195,8 +195,8 @@ def test_log_tail_through_the_jobs_api_strips_stamps_and_colour():
     fake = FakeGh().on("actions/jobs/1/logs", log)
     t = GitHub(fake, R).log_tail("1", lines=2)
     assert (t.state, t.total_lines, t.lines) == ("ok", 52, ["line 49", "FAILED test_x"])
-    assert fake.lines() == ["api repos/o/r/actions/jobs/1/logs --allow-escape-sequences"]
-    old = FakeGh().on("actions/jobs/1/logs", "a\nb\n").on("--allow-escape-sequences", Result(1, "", "unknown flag: --allow-escape-sequences"))
+    assert fake.lines() == ["api --allow-escape-sequences repos/o/r/actions/jobs/1/logs"]
+    old = FakeGh().on("actions/jobs/1/logs", "a\nb\n").on("--allow-escape-sequences repos/o/r/actions", Result(1, "", "unknown flag: --allow-escape-sequences"))
     assert GitHub(old, R).log_tail("1").lines == ["a", "b"]
     assert GitHub(FakeGh().on("logs", 404), R).log_tail("1").state == "unknown: Not Found (HTTP 404)"
 

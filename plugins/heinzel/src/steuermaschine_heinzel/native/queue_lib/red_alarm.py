@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from steuermaschine.github.logs import job_log
+
 from . import core_facts, hzlib, setup_failure, unacquired
 
 RED = ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR")
@@ -36,7 +38,7 @@ def _job(q: Any, repo: str, check: dict[str, Any]) -> tuple[str, list[str], bool
     match = JOB.search(str(check.get("detailsUrl") or ""))
     if not match:
         return name, [], True, False
-    code, log = hzlib.gh("api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{match.group(1)}/logs")
+    code, log = hzlib.gh(*job_log(repo, match.group(1)))
     if code != 0:
         return name, [], False, False
     tests = list(dict.fromkeys(q.FAILED_TEST.findall("\n".join(setup_failure.lines_of(log)))))
