@@ -14,5 +14,6 @@ def test_triage_only_merged():
 
 def test_help_and_post(capsys, monkeypatch):
     monkeypatch.setattr(c, "read", lambda path: None)
+    monkeypatch.setattr(c.stage, "exact", lambda read, version: c.stage.RELEASE)
     c.main(["post-publish", "0.9.31"])
     assert "sm release verify --mini" in capsys.readouterr().out

@@ -581,16 +581,19 @@ def clear_stale_marker(u: Updater, s: dict[str, Any]) -> str:
     return ""
 
 
-def held_back(gh: Any, version: str) -> str:
+def held_back(gh: Any, version: str, repair: bool = False) -> str:
     """Why the live Mini is not brought to `version` ('' when it may be): it is a release candidate, by its name or, with a
-    plain number, by its stage on GitHub. A stage that cannot be read holds nothing back: `hz system update --channel
-    stable` itself never takes a pre-release, and the proof reads the release again."""
+    plain number, by its stage on GitHub. A stage nobody can say holds it back too: GitHub does not answer, or the facts contradict
+    each other, and then the stable channel may offer just what nobody released. REPAIR: the Mini mends itself while GitHub is
+    silent; `hz system update --channel stable` never takes a pre-release, and the proof reads the release again."""
     from .release_lib import stage
 
     try:
         candidate = by_name(version) or stage.exact(stage.reader(gh, release_stages.CORE), version) == stage.CANDIDATE
-    except stage.Unclear:
-        candidate = False
+    except stage.Unclear as why:
+        if repair and isinstance(why, stage.Unread):
+            return ""
+        return f"it cannot be said whether v{version} is a release or a candidate ({why}), so it is not made live on the Mini"
     return candidate_reason(version) if candidate else ""
 
 
@@ -616,7 +619,7 @@ def update(w: probes.World, minimum: str | None = None) -> MiniVerify:
         return on_host(w, "update", minimum)
     if why := mini_host.local_refusal(w.settings or {}):
         return MiniVerify(target=minimum or "", target_kind="minimum" if minimum else "latest", reason=why)
-    if minimum and (why := held_back(w.gh, minimum)):
+    if minimum and (why := held_back(w.gh, minimum, repair=True)):
         return MiniVerify(target=minimum, target_kind="minimum", reason=why)
     before = verify(w, minimum)
     if before.live:

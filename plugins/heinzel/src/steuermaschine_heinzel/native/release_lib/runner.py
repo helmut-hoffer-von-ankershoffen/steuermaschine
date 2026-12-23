@@ -4221,7 +4221,7 @@ def cut_from(tag: str) -> str:
             return data
         if isinstance(data, dict) and str(data.get("status")) == "404":
             return None
-        raise release_stage.Unclear(f"{path} cannot be read (gh exit {code})")
+        raise release_stage.Unread(f"{path} cannot be read (gh exit {code})")
 
     try:
         return release_stage.origin(read, tag) or "no such tag"

@@ -536,7 +536,7 @@ def test_the_steps_exposed_for_a_pipeline_are_the_runners_steps_in_its_order(tmp
 def test_live_runs_the_mini_update_only_after_accepted_and_exits_on_its_proof(tmp_path, monkeypatch):
     from steuermaschine_heinzel.native import mini
 
-    rt = make(tmp_path, monkeypatch, FakeGh())
+    rt = make(tmp_path, monkeypatch, FakeGh().on("api repos/", 404))
     asked = []
 
     def proof(w, minimum=None):
@@ -598,7 +598,7 @@ def test_the_ios_stage_starts_at_publish_beside_the_tail_and_neither_waits_for_t
 
     from steuermaschine_heinzel.native import mini, release_ios
 
-    rt = make(tmp_path, monkeypatch, FakeGh())
+    rt = make(tmp_path, monkeypatch, FakeGh().on("api repos/", 404))
     order: list[str] = []
     began, go = threading.Event(), threading.Event()
 
@@ -781,7 +781,7 @@ def test_the_ios_stage_starts_at_the_tag_and_a_release_not_published_stops_it_no
 
     from steuermaschine_heinzel.native import release_ios
 
-    rt = make(tmp_path, monkeypatch, FakeGh())
+    rt = make(tmp_path, monkeypatch, FakeGh().on("api repos/", 404))
     gates: list[str] = []
     began = threading.Event()
 
@@ -828,7 +828,7 @@ def test_a_release_call_that_raises_after_the_tag_stops_the_waiting_ios_step_at_
 
     from steuermaschine_heinzel.native import release_ios
 
-    rt = make(tmp_path, monkeypatch, FakeGh())
+    rt = make(tmp_path, monkeypatch, FakeGh().on("api repos/", 404))
     began, stopped, reasons = threading.Event(), threading.Event(), []
 
     def testflight(w, version, gate, proven):

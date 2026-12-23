@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm release after X.Y.Z` prints no checklist while nobody can say what the version is: GitHub does not answer, or the facts
+  contradict each other (exit 75). `--live` stops then too, the owner update names candidates as candidates, and with `beta` in
+  RELEASE_CHANNELS the local train cuts nothing from main, not even with `--now`.
 - The Bash hook no longer reads the text a command writes into a file (a here-document with a quoted end word) as commands. When
   the same command line starts a shell, a script or ssh, everything is still read; the rule against `--no-verify` and force
   pushes reads the whole text as before.

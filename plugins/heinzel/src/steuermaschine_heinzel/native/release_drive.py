@@ -149,8 +149,7 @@ def candidates_only(version: str, in_flight: str, w: Any) -> str:
     plain, why = rc.plain_numbers(w.gh, w.repo)
     if why:
         raise Wait(f"how Core numbers a candidate could not be read ({why}), so it is not known whether {version} may be cut from main", "GitHub")
-    return (f"Core's variable RELEASE_CHANNELS names beta: a new version is cut as a candidate with a plain number, and Core's promotion makes the same "
-            f"files the release; {version} is not cut from main") if plain else ""
+    return f"{rc.NOT_FROM_MAIN}; {version} is not cut from main" if plain else ""
 
 
 def release_drive(**options: Any) -> ReleaseRun:

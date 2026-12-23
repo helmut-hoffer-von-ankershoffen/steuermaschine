@@ -156,6 +156,10 @@ def _rulesets(gh: Any, repo: str) -> tuple[set[tuple[str, str]], str]:
     return found, ""
 
 
+NOT_FROM_MAIN = ("Core's variable RELEASE_CHANNELS names beta: a new version is cut as a candidate with a plain number, and Core's promotion makes the same "
+                 "files the release")
+
+
 def plain_numbers(gh: Any, repo: str) -> tuple[bool, str]:
     """(whether Core cuts candidates as plain X.Y.Z now, why that cannot be read)."""
     value, why = _variable(gh, repo, CHANNELS)

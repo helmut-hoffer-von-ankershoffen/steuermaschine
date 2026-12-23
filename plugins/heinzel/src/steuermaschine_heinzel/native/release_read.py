@@ -18,7 +18,8 @@ from typing import TYPE_CHECKING
 import typer
 from pydantic import Field
 
-from steuermaschine.engine import Refuse
+from steuermaschine import WAITING
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import GitHub
 from steuermaschine.github.models import is_unknown
 from steuermaschine.helpdoc import H
@@ -600,8 +601,12 @@ def release_after(version: str = typer.Argument(..., metavar="VERSION", help="Th
     if not VERSION.fullmatch(version):
         raise Refuse(f"{version!r} is not a version X.Y.Z or X.Y.ZrcN", "sm release after --help", code=2)
     chores = moved("release_read_lib.chores")
-    _, out, _ = captured(chores.cmd_post, SimpleNamespace(version=version))
+    code, out, _ = captured(chores.cmd_post, SimpleNamespace(version=version))
     lines = translated(out)
+    if code == WAITING:
+        raise Wait(lines[0], "facts about this version that can be read and agree", next_cmd=f"sm why {version}")
+    if code:
+        raise Refuse(lines[0], f"sm why {version}")
     return ReleaseAfter(version=version, steps=[text.strip() for text in lines[1:]], lines=lines)
 
 

@@ -23,6 +23,7 @@ class OwnerRelease(Model):
     repo: str
     tag: str
     published: str  # ISO UTC; rendered local
+    candidate: bool = False  # on Beta only: a plain number does not say so
 
 
 class OwnerRepo(Model):
@@ -52,8 +53,10 @@ class OwnerUpdate(Model):
     def render(self) -> list[str]:
         now = datetime.fromisoformat(self.now)
         out = [f"Owner update {local(now)}; since {local(datetime.fromisoformat(self.since))} ({duration((now - datetime.fromisoformat(self.since)).total_seconds())} ago)", ""]
-        out.append(f"Releases since then ({len(self.releases)})")
-        out += [f"  {r.repo} {r.tag}  {r.published}" for r in self.releases] or ["  none"]
+        out.append(f"Releases since then ({sum(not r.candidate for r in self.releases)})")
+        out += [f"  {r.repo} {r.tag}  {r.published}" for r in self.releases if not r.candidate] or ["  none"]
+        if candidates := [r for r in self.releases if r.candidate]:
+            out += [f"Candidates since then, on Beta only ({len(candidates)})", *(f"  {r.repo} {r.tag}  {r.published}" for r in candidates)]
         out += ["", "Pull requests"]
         out += [f"  {r.repo}: {r.open} open, {r.ready} ready, {r.red} red CI, {r.threads} with unresolved threads, {r.draft} draft" for r in self.repos] or ["  unread"]
         out += ["", "Beads: " + (", ".join(f"{k} {v}" for k, v in self.beads.items()) or "unread")]
@@ -111,11 +114,11 @@ def merged_counts(gh: Any, owner: str, repos: list[str], now: float) -> tuple[in
 def releases_since(gh: Any, owner: str, repos: list[str], since: float) -> tuple[list[OwnerRelease], list[str]]:
     out, unknown = [], []
     for repo in repos:
-        rows, why = gh.try_json(["release", "list", "-R", f"{owner}/{repo}", "--json", "tagName,publishedAt", "-L", "30"], timeout=30)
+        rows, why = gh.try_json(["release", "list", "-R", f"{owner}/{repo}", "--json", "tagName,publishedAt,isPrerelease", "-L", "30"], timeout=30)
         if why or not isinstance(rows, list):
             unknown.append(f"releases of {repo}: {why or 'no list'}")
             continue
-        out += [OwnerRelease(repo=repo, tag=str(r["tagName"]), published=str(r["publishedAt"])) for r in rows
+        out += [OwnerRelease(repo=repo, tag=str(r["tagName"]), published=str(r["publishedAt"]), candidate=r.get("isPrerelease") is True) for r in rows
                 if r.get("publishedAt") and datetime.fromisoformat(str(r["publishedAt"]).replace("Z", "+00:00")).timestamp() >= since]
     return sorted(out, key=lambda r: r.published), unknown
 

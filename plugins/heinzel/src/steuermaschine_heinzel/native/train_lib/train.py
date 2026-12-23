@@ -390,6 +390,15 @@ class Real:
         stamp = datetime.fromisoformat(rel["published_at"].replace("Z", "+00:00")).timestamp()
         return rel["tag_name"], stamp
 
+    def plain_numbers(self) -> tuple[bool, str]:
+        """(whether candidates carry plain numbers now, why that cannot be read)."""
+        from steuermaschine.github import Gh
+        from steuermaschine.native import runtime
+
+        from ..release_lib import rc
+
+        return rc.plain_numbers(Gh(runtime().providers.commands, timeout=30), CORE)
+
     def unreleased(self, tag: str) -> tuple[str, list[str]]:
         cmp = self._gh("api", f"repos/{CORE}/compare/{tag}...main")
         subjects = [s for c in cmp.get("commits", []) for s in commit_subjects(c["commit"]["message"])]
@@ -755,6 +764,12 @@ def cut(w, dry: bool, now_flag: bool) -> int:
     if not AUTO_CUT and not now_flag:
         w.say(f"skip: auto-cut is off ({len(releasable)} releasable commits since {tag}); cut with `sm daemon train --now`")
         return 0
+    plain, why = w.plain_numbers()  # with --now too: a release is no longer cut from main then
+    if plain or why:
+        from ..release_lib import rc
+
+        w.say(f"wait: how Core numbers a candidate cannot be read ({why})" if why else f"skip: {rc.NOT_FROM_MAIN}; v{version} is not cut from main")
+        return 0
     since = max(tag_time, st.get("last_start", 0))
     wait_min = EVERY - (w.now() - since) / 60
     if wait_min > 0 and not now_flag:
@@ -980,6 +995,7 @@ class Fake:
         return run_version(self, version)
     def release_pr_open(self): return self.active
     def latest_tag(self): return self.tag, self.tag_time
+    def plain_numbers(self): return False, ""
     def unreleased(self, tag): return "abc123def456", self.subjects
     def main_gate(self, tip): return self.gate
     def base_lanes(self, tip: str) -> object:  # `lanes`: None (green), what is still running, or the Red refusal to raise

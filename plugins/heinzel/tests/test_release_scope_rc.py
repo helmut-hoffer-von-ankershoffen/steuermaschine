@@ -132,7 +132,8 @@ def test_sm_release_after_words_an_rc_as_a_pre_release(capsys, monkeypatch):
 
     from steuermaschine_heinzel.native.release_read_lib import chores
 
-    monkeypatch.setattr(chores, "read", lambda path: None)  # GitHub does not answer: a plain number is never taken for a candidate then
+    monkeypatch.setattr(chores.stage, "exact", lambda read, version: chores.stage.RELEASE)
+    monkeypatch.setattr(chores, "read", lambda path: None)
     chores.cmd_post(SimpleNamespace(version="0.9.99rc1"))
     rc = capsys.readouterr().out
     assert "release candidate v0.9.99rc1" in rc and "pre-release" in rc

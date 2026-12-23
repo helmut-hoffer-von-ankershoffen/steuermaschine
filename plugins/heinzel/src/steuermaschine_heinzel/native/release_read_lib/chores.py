@@ -40,26 +40,36 @@ RC = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*")  # NOSONAR
 
 
 def read(path):
-    """One REST path of Core for `stage`; None for what is not there or cannot be read: the stage is then unknown or none, never a candidate."""
-    try:
-        return json.loads(sh("gh", "api", f"repos/{CORE}/{path}"))
-    except ValueError:
+    """One REST path of Core for `stage`; None for what is not there. Raises stage.Unread for what cannot be read."""
+    done = wire.run(("gh", "api", f"repos/{CORE}/{path}"), capture_output=True, text=True)
+    if done.returncode and ("404" in done.stderr or "Not Found" in done.stderr):
         return None
+    try:
+        if not done.returncode:  # gh prints the body of an error too
+            return json.loads(done.stdout)
+    except ValueError:
+        pass
+    raise stage.Unread(f"{path} cannot be read ({' '.join(done.stderr.split())[:120] or 'no answer'})")
 
 
 def cmd_post(a):
     v = a.version
-    if RC.fullmatch(v) or stage.about(read, v).stage == stage.CANDIDATE:  # a release candidate is a pre-release: never Latest, never stable, never live on the Mini
+    about = stage.About(version=v, stage=stage.CANDIDATE) if RC.fullmatch(v) else stage.about(read, v)
+    if about.stage not in (stage.CANDIDATE, stage.RELEASE):  # never the steps of a release on a guess: they close beads and tell the owner it is live
+        print(f"No checklist for v{v}: {about.line(0.0).partition(': ')[2] or 'nothing is tagged or published under this number'}")
+        return 75 if about.stage else 1
+    if about.stage == stage.CANDIDATE:  # a release candidate is a pre-release: never Latest, never stable, never live on the Mini
         print(f"Post-publish checklist for release candidate v{v} (a pre-release: not Latest, not stable; run in order):\n"
               f"  1. sm release train resume-ci --dry-run ; then without --dry-run\n  2. when main CI runs: sm ci rerun\n"
               f"  3. sm why {v}   (the pre-release, PyPI and iOS state of the candidate)\n"
               f"  4. beads stay open: a candidate releases nothing (no stamp-released); the Mini's stable hz does not take it\n"
               f"  5. sm note 'v{v} release candidate published (pre-release, for Beta and Dev only)'")
-        return
+        return 0
     print(f"Post-publish checklist for v{v} (run in order):\n  1. sm release train resume-ci --dry-run ; then without --dry-run\n"
           f"  2. when main CI runs: sm ci rerun\n  3. sm release verify --mini   (expect latest={v} cli=daemon=web={v})\n"
           f"  4. close beads: sm work stamp-released --version {v} ; then the evidence table: sm work sweep\n"
           f"  5. PushNotification: 'Heinzelmaennchen {v} is live on the Mini (cli/web/daemon {v})' after step 3 shows mismatch=false")
+    return 0
 
 
 def main(argv=None):

@@ -30,6 +30,7 @@ def test_the_triage_and_post_publish_commands_print_what_they_found(monkeypatch,
     assert chores.main(["overdue-triage"]) == 0
     out = capsys.readouterr().out
     assert "1 overdue, 1 reference a merged PR" in out and "bd close a --reason 'merged #801'" in out
+    monkeypatch.setattr(chores.stage, "about", lambda read, version: chores.stage.About(version=version, stage=chores.stage.RELEASE))
     assert chores.main(["post-publish", "1.2.3"]) == 0
     assert "Post-publish checklist for v1.2.3" in capsys.readouterr().out
 

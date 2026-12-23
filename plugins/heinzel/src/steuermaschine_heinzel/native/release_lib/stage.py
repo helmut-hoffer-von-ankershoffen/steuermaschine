@@ -41,6 +41,10 @@ class Unclear(Exception):
     """The stage cannot be said: the facts cannot be read, or they contradict each other."""
 
 
+class Unread(Unclear):
+    """The facts cannot be read: GitHub does not answer. Asked again later, they may be clear."""
+
+
 def plain(version: str) -> bool:
     return PLAIN.fullmatch(version) is not None
 
@@ -64,7 +68,7 @@ def reader(gh: Any, repo: str) -> Read:
     def read(path: str) -> Any:
         data, why = gh.try_json(["api", f"repos/{repo}/{path}"])
         if why and not ("404" in why or "Not Found" in why):
-            raise Unclear(f"{path} cannot be read ({why})")
+            raise Unread(f"{path} cannot be read ({why})")
         return None if why else data
     return read
 
@@ -77,9 +81,13 @@ def off_stable(commands: Any, core_dir: str, repo: str, env: dict[str, str] | No
     cut_off = {tag for tag in done.out.split() if plain(tag)} if done.rc == 0 else set()
     if not cut_off:
         return frozenset()
-    rows, _ = Gh(commands, repo, timeout=30).try_json(["release", "list", "-R", repo, "-L", "200", "--json", "tagName,isPrerelease,isDraft"])
-    public = {str(r.get("tagName")) for r in rows if isinstance(r, dict) and r.get("isPrerelease") is False and r.get("isDraft") is False} if isinstance(rows, list) else set()
-    return frozenset(cut_off - public)
+    gh = Gh(commands, repo, timeout=30)
+    rows, _ = gh.try_json(["release", "list", "-R", repo, "-L", "200", "--json", "tagName,isPrerelease,isDraft"])
+    flags = {str(r.get("tagName")): r.get("isPrerelease") is False and r.get("isDraft") is False for r in rows if isinstance(r, dict)} if isinstance(rows, list) else {}
+    for tag in cut_off - set(flags) if flags else ():  # older than the newest 200, or tagged and never published
+        row, _ = gh.try_json(["api", f"repos/{repo}/releases/tags/{tag}"])
+        flags[tag] = isinstance(row, dict) and row.get("prerelease") is False and row.get("draft") is False
+    return frozenset(tag for tag in cut_off if not flags.get(tag))
 
 
 def commit_of(read: Read, tag: str) -> str:
@@ -93,7 +101,7 @@ def commit_of(read: Read, tag: str) -> str:
         named = (read(f"git/tags/{named.get('sha')}") or {}).get("object") or {}
     sha = str(named.get("sha") or "")
     if named.get("type") != "commit" or not SHA.fullmatch(sha):
-        raise Unclear(f"the commit of {tag} cannot be read")
+        raise Unread(f"the commit of {tag} cannot be read")
     return sha
 
 
@@ -105,7 +113,7 @@ def origin(read: Read, tag: str) -> str:
     tip = str(((read("git/ref/heads/main") or {}).get("object") or {}).get("sha") or "")
     status = (read(f"compare/{sha}...{tip}") or {}).get("status") if SHA.fullmatch(tip) else None
     if status is None:
-        raise Unclear(f"whether main contains {tag} cannot be read")
+        raise Unread(f"whether main contains {tag} cannot be read")
     if status in ("ahead", "identical"):
         return MAIN
     branch = read(f"git/ref/heads/release/{tag}") or {}
@@ -128,7 +136,7 @@ def exact(read: Read, version: str) -> str:
     public = isinstance(release, dict) and release.get("draft") is False
     flag = release.get("prerelease") if public else None
     if public and type(flag) is not bool:
-        raise Unclear(f"the GitHub release of {tag} cannot be read")
+        raise Unread(f"the GitHub release of {tag} cannot be read")
     if not plain(tag):
         if flag is False:
             raise Unclear(f"{tag} is a release candidate published without the pre-release flag")
@@ -183,9 +191,9 @@ def about(read: Read, version: str) -> About:
 
     try:
         found = exact(once, version)
+        release = once(f"releases/tags/v{version}") if found else None
     except (Unclear, RuntimeError) as error:
         return About(version=version, stage="unknown", why=str(error))
-    release = once(f"releases/tags/v{version}") if found else None
     if not isinstance(release, dict) or release.get("draft") is not False:
         return About(version=version, stage=found)
     promoted = promoted_at(release.get("assets") or []) if found == RELEASE else ""

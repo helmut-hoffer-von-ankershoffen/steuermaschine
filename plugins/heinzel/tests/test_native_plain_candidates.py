@@ -26,7 +26,7 @@ from steuermaschine_heinzel.native.queue_lib import bead_stamp
 from steuermaschine_heinzel.native.release_lib import stage
 from steuermaschine_heinzel.native.release_read import ReleaseStatus
 from steuermaschine_heinzel.native.release_read_lib import chores
-from steuermaschine_heinzel.native.status_lib import goals
+from steuermaschine_heinzel.native.status_lib import goals, owner
 from steuermaschine_heinzel.native.sweep_lib import evidence as sweep
 
 TAGS = {"v0.9.100", "v0.9.101"}
@@ -200,6 +200,10 @@ def off_main(commands, tags="v0.9.99rc33\nv0.9.100\nv0.9.101\n", listed=LISTED):
 def test_only_a_plain_tag_off_main_is_looked_up_and_only_a_public_one_is_a_release():
     commands = off_main(FakeCommands())
     assert stage.off_stable(commands, "/core", "o/core") == {"v0.9.101"}
+    older = off_main(FakeCommands(), listed=[{"tagName": f"v0.8.{n}", "isPrerelease": False, "isDraft": False} for n in range(200)])  # review of 2cdeff9, S3
+    older.on(["gh", "api", "repos/o/core/releases/tags/v0.9.100"], Result(0, json.dumps({"draft": False, "prerelease": False})))
+    older.on(["gh", "api", "repos/o/core/releases/tags/v0.9.101"], Result(1, "", "HTTP 404"))
+    assert stage.off_stable(older, "/core", "o/core") == {"v0.9.101"}
     assert stage.off_stable(off_main(FakeCommands(), listed=None), "/core", "o/core") == {"v0.9.100", "v0.9.101"}  # unread: neither is called a release
     before = off_main(FakeCommands(), tags="v0.9.99rc33\n")
     assert stage.off_stable(before, "/core", "o/core") == frozenset() and not [c for c in before.calls if c[0] == "gh"]  # today: GitHub is not asked
@@ -244,9 +248,50 @@ def test_a_candidate_stamps_no_issue_as_released(monkeypatch, release, at):
 def test_the_checklist_after_a_publication_knows_a_plain_candidate(monkeypatch, capsys, prerelease, cut, candidate):
     gh = FakeGh()
     github(gh, "v0.9.100", stable=None if prerelease else D, cut=cut, prerelease=prerelease)
-    monkeypatch.setattr(chores, "sh", lambda *a: gh.run(list(a)).out)
-    chores.main(["post-publish", "0.9.100"])
+    answers_from(monkeypatch, gh)
+    if not candidate and cut == "diverged":
+        gh.on("releases/tags/v0.9.100", {"draft": False, "prerelease": False, "tag_name": "v0.9.100", "assets": RECORD})
+    assert chores.main(["post-publish", "0.9.100"]) == 0
     assert ("checklist for release candidate v0.9.100" in capsys.readouterr().out) is candidate  # a release held on main is none
+
+
+def answers_from(monkeypatch, gh):
+    def run(argv, **_kw):
+        done = gh.run(list(argv))
+        return SimpleNamespace(returncode=done.rc, stdout=done.out, stderr=done.err)
+
+    monkeypatch.setattr(chores.wire, "run", run)
+
+
+@pytest.mark.parametrize(("change", "said", "code"), [
+    ({"api repos/": 502}, "cannot be read", 75), ({"git/ref/heads/main": 502}, "cannot be read", 75), ({"api repos/": 404}, "nothing is tagged or published", 1),
+    ({"releases/tags/v0.9.100": {"tag_name": "v0.9.100", "draft": False, "prerelease": False, "assets": []}}, "stage unknown", 75)])  # the flag cleared by hand
+def test_an_unknown_stage_gets_no_checklist(monkeypatch, capsys, change, said, code):
+    """Review of 2cdeff9, B2: GitHub did not answer, and the steps of a release were printed: close the beads, tell the owner it is live."""
+    gh = FakeGh()
+    if "api repos/" not in change:
+        github(gh, "v0.9.100")
+    for path, now in change.items():
+        gh.on(path, now)
+    answers_from(monkeypatch, gh)
+    assert chores.main(["post-publish", "0.9.100"]) == code
+    out = capsys.readouterr().out
+    assert said in out and "stamp-released" not in out and "live on the Mini" not in out and "checklist for" not in out.lower().replace("no checklist for", "")
+
+
+def test_sm_release_after_waits_when_nobody_can_say_what_the_version_is(tmp_path, monkeypatch):
+    gh = FakeGh().on("api repos/", 502)
+    done = invoke(make(tmp_path, monkeypatch, gh), ["release", "after", "0.9.100"])
+    assert done.exit_code == 75 and "No checklist for v0.9.100: stage unknown" in done.stderr and "sm why 0.9.100" in done.stderr and not done.stdout
+
+
+def test_the_owner_update_names_a_candidate_as_one(monkeypatch):
+    rows = [{"tagName": "v0.9.100", "publishedAt": iso(H), "isPrerelease": True}, {"tagName": "v0.9.99", "publishedAt": iso(2 * H), "isPrerelease": False}]
+    found, unknown = owner.releases_since(client(FakeGh().on("release list", rows)), "o", ["core"], NOW - D)
+    assert not unknown and [(r.tag, r.candidate) for r in found] == [("v0.9.99", False), ("v0.9.100", True)]
+    said = owner.OwnerUpdate(now=iso(0), since=iso(D), releases=found).render()
+    at = said.index("Releases since then (1)")
+    assert "v0.9.99" in said[at + 1] and said[at + 2] == "Candidates since then, on Beta only (1)" and "v0.9.100" in said[at + 3]
 
 
 def test_the_story_uses_the_record_name_core_writes():

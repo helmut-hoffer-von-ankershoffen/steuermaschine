@@ -84,7 +84,10 @@ def test_a_number_with_a_suffix_says_its_stage_and_reads_no_origin():
 
 
 def test_the_mini_never_goes_to_a_candidate_whatever_its_number():
-    assert mini.held_back(Gh(FakeGh(), repo=REPO), "0.9.100") == ""  # unreadable: hz itself takes no pre-release on Stable
+    assert "cannot be said whether v0.9.100 is a release or a candidate" in mini.held_back(Gh(FakeGh().on("api", 502), repo=REPO), "0.9.100")
+    cleared = github(release={"prerelease": False})  # review of 2cdeff9, S2: the flag cleared by hand, no record of a promotion
+    assert "cannot be said" in mini.held_back(Gh(cleared, repo=REPO), "0.9.100") and "cannot be said" in mini.held_back(Gh(cleared, repo=REPO), "0.9.100", repair=True)
+    assert mini.held_back(Gh(FakeGh().on("api", 502), repo=REPO), "0.9.100", repair=True) == ""  # the Mini mends itself while GitHub is silent
     gh = github(release={"prerelease": True})
     assert "0.9.100 is a release candidate" in mini.held_back(Gh(gh, repo=REPO), "0.9.100")
     gh.on(f"releases/tags/{TAG}", {"draft": False, "prerelease": False, "assets": RECORD})

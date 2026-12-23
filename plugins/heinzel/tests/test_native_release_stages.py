@@ -116,6 +116,7 @@ def test_the_driver_holds_the_window_from_an_unfinished_resume_to_live_ok(monkey
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: before_actions() or (0, [], []))
     monkeypatch.setattr(release, "world", lambda: type("W", (), {"now": lambda self: 1.0, "state_dir": tmp_path, "commands": FakeCommands()})())
     monkeypatch.setattr(release.release_ios, "stage", lambda w, v: [])
+    monkeypatch.setattr(release.mini, "held_back", lambda gh, version: "")  # a release, not a candidate
     monkeypatch.setattr(release.mini, "update", lambda w, v: type("P", (), {"render": lambda self: ["LIVE-OK " + v], "exit_code": 0, "live": True})())
     receipts = {"finished": False}
     monkeypatch.setattr(release, "receipt_of", lambda module, v: ("candidate", dict(receipts)))
