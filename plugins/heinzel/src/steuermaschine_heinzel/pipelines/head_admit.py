@@ -248,7 +248,8 @@ def queue_probe(ctx: Ctx) -> str | None:
     repo, head = _repo(ctx).lower(), ctx.subject.key
     hit = next((entry for entry in listed.entries if (entry.repo.lower() == repo and str(entry.pr) == str(number)
                 and entry.status in ("queued", "merging") and entry.guarded_head == head
-                and (entry.reviewed_head == head if guard == "needs_review" else entry.reviewed_head in ("", head)))), None)
+                and (entry.reviewed_head == head if guard == "needs_review" else entry.reviewed_head in ("", head))
+                and (entry.fixes_main or entry.status == "merging" or not ctx.inputs.get("fixes_main")))), None)  # queued, but not yet as the repair: once more
     return f"PR #{number} is in the queue ({hit.status})" if hit else None
 
 

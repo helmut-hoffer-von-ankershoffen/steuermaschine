@@ -522,9 +522,13 @@ class RunLock:
             return ""
         if self._hold_file():
             return f"a hold is set ({self.p.hold})"
-        if (place := self.repairing()) and not (request is not None and self._within(request, place)):
+        if place := self._behind(request):
             return f"the repair in {Path(place).name} goes first; this starts when it has ended"
         return ""
+
+    def _behind(self, request: Request | None) -> str:
+        """The worktree whose repair goes before REQUEST, "" when none does."""
+        return "" if request is not None and self.goes_first(request.cwd) else self.repairing()
 
     def _hold_file(self) -> bool:
         try:
@@ -534,21 +538,27 @@ class RunLock:
 
     # ------------------------------------------------------------------ a repair goes first
     def repairing(self) -> str:
-        """The worktree whose repair goes first now, "" when none does. The lock says so and not the file, which stays behind."""
+        """The worktree whose repair goes first now, "" when none does."""
+        seconds, place = self._repair()
+        return place if seconds < self.p.repair_seconds else ""
+
+    def goes_first(self, cwd: str) -> bool:
+        """Whether what runs in CWD belongs to the repair that goes first."""
+        return bool(cwd and (place := self.repairing())) and Path(cwd).resolve().is_relative_to(place)
+
+    def _repair(self) -> tuple[float, str]:
+        """(for how long a repair has held the others back, its worktree); (0, "") when none holds the lock. The lock says so and not
+        the file, which stays behind."""
         try:
             with self.p.repair.open() as probe:
                 try:
                     fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: two that look at once do not take each other for a repair
                 except OSError:
                     since, _, place = probe.read().strip().partition(" ")
-                    return place if self.clock.now() - float(since) < self.p.repair_seconds else ""
+                    return self.clock.now() - float(since), place
         except (OSError, ValueError):  # no such file, or it is being written this moment
-            return ""
-        return ""
-
-    @staticmethod
-    def _within(request: Request, place: str) -> bool:
-        return bool(request.cwd) and Path(request.cwd).resolve().is_relative_to(place)
+            pass
+        return 0.0, ""
 
     @contextlib.contextmanager
     def hold_others(self, worktree: Path) -> Iterator[str]:
@@ -559,7 +569,10 @@ class RunLock:
         for _ in range(20):  # who looks holds the lock for a moment
             if (handle := _try_lock(self.p.repair)) is not None:
                 break
-            self.clock.sleep(0.1)
+            if self._repair()[0] >= self.p.repair_seconds:  # that one hangs and holds nobody any more: its lock stays with its own file
+                self.p.repair.unlink(missing_ok=True)
+            else:
+                self.clock.sleep(0.1)
         if handle is None:
             yield self.repairing() or "another worktree"
             return
@@ -1046,7 +1059,7 @@ class RunLock:
         try:
             while True:
                 now = self.clock.now()
-                if drain and self.busy_slots():  # real work still holds a slot and no new run starts beside it: it drains
+                if drain and (self.busy_slots() or self._behind(request)):  # real work still holds a slot and no new run starts beside it: it drains; or a repair goes first
                     excused += now - looked
                 looked = now
                 waited = now - start - excused
@@ -1274,7 +1287,7 @@ class RunLock:
             return Outcome("reused", 0, "reused", reason=f"green evidence {evidence[:12]} of {green.get('at')} reused (same tree, command, "
                                                          f"scope, gate recipe, interpreter and lockfile)")
         ancestor = self.holder_lane(request.environ)
-        if (place := self.repairing()) and self._within(request, place):  # what it holds back still stands in line, some of it with a priority
+        if self.goes_first(request.cwd):  # what it holds back still stands in line, some of it with a priority
             request = replace(request, priority=max(request.priority, 2))
         if request.exclusive and not request.full:
             request = replace(request, full=True)  # an exclusive run is a full run

@@ -225,6 +225,29 @@ def open_elsewhere(rt: Any, worktree: str, repo: str, live: bool, given: dict[st
                       lines=[*gallery, *done.lines, *done.errors, *([f"DERIVED  {', '.join(plan.derived)}"] if plan.derived else [])])
 
 
+def red_main(rt: Any) -> tuple[bool, str]:
+    """(whether a repair of main may go first, why). What the queue recorded counts before GitHub is asked: main's failure, or red
+    ratings of Sonar. Then the newest push run and the newest Mac lane that ended. No answer is no refusal: a repair must not hang on that."""
+    from .queue import _queue  # the queue module bound to the configured records and state, as `sm queue` builds it
+    from .queue_lib import core_facts, sonar_main
+    from .rc_timer import NO_RUNS, read_main
+
+    queue = _queue()
+    pinned = queue.load().get("main_failure") or {}
+    if pinned.get("databaseId"):
+        return True, f"main is red: run {pinned['databaseId']} at {str(pinned.get('headSha'))[:8]} failed"
+    if ratings := sonar_main.red(queue):
+        return True, f"main is red: {ratings}"
+    policy = core_facts.safe()
+    red, _sha, why = read_main(Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock), core_repo(), policy.workflow_file, None) if policy else (
+        "", "", f"{NO_RUNS}Core's release policy cannot be read)")
+    if red:
+        return True, f"main is red: {red}"
+    if why.startswith(NO_RUNS):
+        return True, f"GitHub does not say whether main is red ({why}); going on as if it were"
+    return False, "main is not red: no failure is recorded, and its newest push run and its newest Mac lane ended green"
+
+
 @contextlib.contextmanager
 def goes_first(rt: Any, worktree: str) -> Iterator[None]:
     """The repair of main in WORKTREE goes first on this machine while the block runs (steuermaschine.runlock, `hold_others`)."""
@@ -279,7 +302,7 @@ def goes_first(rt: Any, worktree: str) -> Iterator[None]:
     "affect (its scripts/ci_focus.py says so); then, and for a tree whose suite was red here, the suite runs here before the push,\n"
     "once per git tree, only when no release step runs or waits on this host. --suite local runs it here by choice. --suite ci\n"
     "with --suite-reason REASON leaves it to CI also for a narrowed change: recorded, counted, and the push hook runs in full.\n"
-    "--fixes-main, for the change that makes a red main green: while this command checks and pushes, no other gate, check or suite\n"
+    "--fixes-main, for the change that makes a red main green (refused while main is not red): while this command checks and pushes, no other gate, check or suite\n"
     "starts on this machine (at most 30 minutes; what runs already goes on, and so do commands of a few seconds), and the PR is\n"
     "queued with --fixes-main. The hold ends with the command, before --wait.\n"
     "--wait MINUTES, after the queue step: exit 0 when the PR merged, exit 1 with the reason when it was closed or the queue dropped it,\n"
@@ -325,6 +348,11 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     if fixes_main and (worktree.isdigit() or plan_only is True or other_repo(rt, worktree) is not None):
         raise Refuse("--fixes-main ships the repair of Core's main from its worktree: not with a PR number (sm queue add N --fixes-main), --plan or "
                      "another repository", f"sm ship {worktree} --live", code=2)
+    if fixes_main:
+        red, why = red_main(rt)
+        if not red:
+            raise Refuse(f"--fixes-main holds every other check of this machine back and lets the PR go before others: {why}", f"sm ship {worktree} --live")
+        rt.say(f"sm ship: {why}")
     if plan_only is True:  # a direct call leaves the option unset
         if live or wait is not None or worktree.isdigit():
             raise Refuse("--plan reads one worktree and runs no step: not with --live, --wait or a PR number", "sm ship WORKTREE --plan", code=2)

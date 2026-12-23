@@ -1135,3 +1135,35 @@ def test_who_looks_is_no_repair_and_does_not_keep_one_from_starting(tmp_path):
     rl.clock.sleep = lambda seconds: looks.close()  # it looks for a moment only
     with rl.hold_others(fix) as already:
         assert already == "" and rl.repairing() == str(fix.resolve())
+
+
+def test_a_repair_that_hangs_does_not_keep_the_next_one_from_going_first(tmp_path):
+    rl, fix, other, _said = repairs(tmp_path)
+    with rl.hold_others(fix):
+        rl.clock.t += 1801
+        with rl.hold_others(other) as already:
+            assert already == "" and rl.repairing() == str(other.resolve())
+            assert rl.run(Request(argv=["true"], cwd=str(fix), max_wait_seconds=3)).exit_code == 75
+            with rl.hold_others(fix) as again:
+                assert again == str(other.resolve())
+        assert rl.repairing() == ""
+
+
+def test_the_time_behind_a_repair_does_not_count_for_an_exclusive_run_that_waits(tmp_path):
+    """The push of a release step gives up after 30 minutes of its own waiting; with 25 of them gone, a repair must not end it."""
+    rl, fix, other, _said = repairs(tmp_path, fast_slots=2)
+    rl.load = lambda: 99.0  # too loaded to start, and nobody holds a slot: this time counts
+    hold, seconds = rl.hold_others(fix), [0.0]
+
+    def sleep(duration):
+        rl.clock.t += duration
+        before, seconds[0] = seconds[0], seconds[0] + duration
+        if before < 1500 <= seconds[0]:
+            hold.__enter__()
+        elif before < 3000 <= seconds[0]:
+            hold.__exit__(None, None, None)
+            rl.load = lambda: 1.0
+
+    rl.clock.sleep = sleep
+    done = rl.run(Request(argv=["true"], cwd=str(other), exclusive=True))
+    assert done.status == "ran" and seconds[0] >= 3000, done.reason

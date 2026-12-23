@@ -6,6 +6,7 @@ import contextlib
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -73,6 +74,55 @@ def test_authorize_guard_is_handed_to_the_pipeline_for_this_run_only(tmp_path, m
     assert opts.inputs["authorize_guard"] == "weakened check triaged"
 
 
+GREEN = {"status": "completed", "conclusion": "success", "headSha": "a" * 40, "displayTitle": "CI", "event": "push"}
+
+
+@pytest.mark.parametrize(("recorded", "rows", "red", "said"), [
+    ({}, [GREEN | {"databaseId": 2}], False, "main is not red"),
+    ({"main_failure": {"databaseId": 7, "headSha": "b" * 40}}, None, True, "main is red: run 7 at bbbbbbbb failed"),  # GitHub is not even asked
+    ({"sonar_main": {"alarm": True, "sha": "b" * 40, "run": 9}}, None, True, "main is red: the Sonar ratings of main"),
+    ({"main_failure": {}}, [GREEN | {"databaseId": 3, "conclusion": "failure"}, GREEN | {"databaseId": 2}], True, "main is red: run 3 at aaaaaaaa failure"),
+    ({}, [GREEN | {"databaseId": 3, "status": "in_progress", "conclusion": ""}, GREEN | {"databaseId": 2}], False, "main is not red"),
+    ({}, [], True, "GitHub does not say whether main is red")])
+def test_only_a_red_main_has_a_repair_and_no_answer_is_no_refusal(tmp_path, monkeypatch, recorded, rows, red, said):
+    from steuermaschine_heinzel.native import queue
+    from steuermaschine_heinzel.native.queue_lib import core_facts, sonar_main
+
+    data = {sonar_main.STATE if key == "sonar_main" else key: value for key, value in recorded.items()}
+    monkeypatch.setattr(queue, "_queue", lambda: SimpleNamespace(load=lambda: data))
+    monkeypatch.setattr(core_facts, "safe", lambda: SimpleNamespace(workflow_file="x.yml"))
+    gh = FakeGh() if rows is None else FakeGh().on("run list", rows)
+    rt = runtime(tmp_path, gh)
+    with native(rt):
+        found, why = ship_driver.red_main(rt)
+    assert (found, why.startswith(said)) == (red, True), why
+    assert bool(gh.calls) == (rows is not None)
+
+
+def test_a_policy_that_cannot_be_read_is_no_answer_either(tmp_path, monkeypatch):
+    from steuermaschine_heinzel.native import queue
+    from steuermaschine_heinzel.native.queue_lib import core_facts
+
+    monkeypatch.setattr(queue, "_queue", lambda: SimpleNamespace(load=dict))
+    monkeypatch.setattr(core_facts, "safe", lambda: None)
+    rt = runtime(tmp_path)
+    with native(rt):
+        assert ship_driver.red_main(rt)[0] and "cannot be read" in ship_driver.red_main(rt)[1]
+
+
+def test_without_a_red_main_nothing_is_held_and_nothing_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(ship_driver, "red_main", lambda rt: (False, "main is not red: x"))
+    fake = Looking()
+    with pytest.raises(Refuse, match="main is not red: x") as no:
+        drive(tmp_path, monkeypatch, fake=fake, live=True, fixes_main=True)
+    assert not fake.calls and no.value.next_cmd == f"sm ship {worktree(tmp_path)} --live"
+
+
+@pytest.fixture
+def red(monkeypatch):
+    monkeypatch.setattr(ship_driver, "red_main", lambda rt: (True, "main is red: x"))
+
+
 class Looking(FakeEngine):
     """An engine that notes which repair goes first while the pipeline runs."""
 
@@ -81,7 +131,7 @@ class Looking(FakeEngine):
         return super().advance(pl, arg, opts)
 
 
-def test_the_repair_of_main_goes_first_while_it_is_checked_and_pushed_and_not_a_moment_longer(tmp_path, monkeypatch):
+def test_the_repair_of_main_goes_first_while_it_is_checked_and_pushed_and_not_a_moment_longer(tmp_path, monkeypatch, red):
     waited: list[str] = []
     monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
     monkeypatch.setattr(ship_driver, "wait_for_merge", lambda number, minutes: waited.append(ship_driver.lock.lock_of().repairing()))
@@ -91,7 +141,7 @@ def test_the_repair_of_main_goes_first_while_it_is_checked_and_pushed_and_not_a_
     assert fake.first == "" and fake.calls[0][2].inputs["fixes_main"] == ""
 
 
-def test_a_repair_that_stops_gives_the_machine_free(tmp_path, monkeypatch):
+def test_a_repair_that_stops_gives_the_machine_free(tmp_path, monkeypatch, red):
     class Stops(Looking):
         def advance(self, pl: Any, arg: str, opts: Options) -> Report:
             super().advance(pl, arg, opts)

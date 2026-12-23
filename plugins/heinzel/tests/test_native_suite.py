@@ -18,7 +18,7 @@ from test_native_preflight import HEAD, core, native_runtime, rt  # noqa: F401  
 from steuermaschine.protocols import Busy, Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel import state as statedir
-from steuermaschine_heinzel.native import check, suite
+from steuermaschine_heinzel.native import check, lock, suite
 from steuermaschine_heinzel.native.check_lib import cheap
 from steuermaschine_heinzel.native.check_lib import suite as evidence
 from steuermaschine_heinzel.native.flakes_lib import ledger
@@ -328,6 +328,28 @@ def test_one_suite_at_a_time_and_the_wait_names_the_other(world, monkeypatch):
     w.machine.on("rev-parse HEAD^{tree}", "8" * 40)
     done = w.go()
     assert done.exit_code == 75 and "pid 77" in done.stderr
+
+
+def test_the_suite_of_a_repair_does_not_wait_for_one_that_it_holds_back(world, monkeypatch):
+    """Review of 4087212f, B1: a builder's suite stands before the heavy lane with the suite slot in its hand, kept back by the repair,
+    and the repair's own suite waited for that slot: nothing ran on the machine for half an hour."""
+    w = world(suite_wait_seconds=30)
+    store, real = w.rt.providers.store, w.rt.providers.store.lock
+
+    def taken(name):
+        if name == suite.LOCK:
+            raise Busy(name, "pid 77 (sm check) in ~/builder")
+        return real(name)
+
+    monkeypatch.setattr(store, "lock", taken)
+    with native_runtime(w.rt):
+        first = lock.lock_of()
+    assert w.go().exit_code == 75 and not w.ran()
+    with first.hold_others(w.core / "web"):  # the repair of another worktree: this one waits for the slot as before
+        assert "the full suite of pid 77 (sm check) in ~/builder is still running" in w.go().stderr and not w.ran()
+    with first.hold_others(w.core):
+        done = w.go()
+    assert done.exit_code == 0 and len(w.ran()) == 1 and "waits for the full suite" not in done.stderr, done
 
 
 def test_no_suite_starts_while_a_release_step_runs_or_waits_here(world, monkeypatch):

@@ -207,6 +207,18 @@ def test_a_repair_is_queued_as_the_one_that_fixes_main(tmp_path, monkeypatch, in
     assert (said == "") == ("expected_head" in pins)  # the queue's own rule, not a copy of it
 
 
+@pytest.mark.parametrize(("row", "repair", "adopted"), [
+    ({}, "", True), ({}, "yes", False), ({"fixes_main": True}, "yes", True), ({"status": "merging"}, "yes", True)])
+def test_a_pr_that_is_queued_already_is_queued_again_as_the_repair(tmp_path, row, repair, adopted):
+    """Else a second `sm ship --fixes-main` changed nothing in the queue, and the red main held its own repair."""
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    entry = QueueEntry(**{"key": "812", "repo": "o/core", "pr": "812", "status": "queued", "guarded_head": HEAD, **row})
+    common.OVERRIDE["queue list"] = lambda **kw: QueueList(entries=[entry])
+    ctx = context(rt, tmp_path / "wt", {"fixes_main": repair}, {"pr": 812, "guard": "done"})
+    with native(rt):
+        assert bool(head_admit.queue_probe(ctx)) is adopted
+
+
 def test_the_queue_probe_adopts_a_pr_already_in_the_queue(tmp_path):
     rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
     entry = QueueEntry(key="812", repo="o/core", pr="812", status="merging", guarded_head=HEAD)
