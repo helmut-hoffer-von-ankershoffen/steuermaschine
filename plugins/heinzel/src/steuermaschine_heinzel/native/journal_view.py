@@ -17,6 +17,7 @@ file no command keeps current.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from collections.abc import Iterator
@@ -199,18 +200,25 @@ class View:
 
 def mirror_now() -> list[str]:
     """`mirror` inside a native command: the runtime's journals and the plugin's state directory. A loop that passes every
-    second mirrors only when one of the files changed since it last did."""
+    second mirrors only when one of the files changed since it last did.
+
+    One mirror at a time on a machine, from the look at the files to the last write: a command that had read before a change
+    and wrote after the loop left the older state in the journal, and no later pass saw a changed file to repair it."""
     from steuermaschine.native import runtime
 
     from .. import state as statedir
 
     rt = runtime()
-    folder = statedir.dashboard_dir(rt.settings)
-    now = stamp(folder)  # before the files are read: a change meanwhile is seen by the next pass
-    if now is not None and _mirrored.get(folder) == now:
+    folder, journals = statedir.dashboard_dir(rt.settings), getattr(rt.providers.store, "journals", None)
+    if journals is None or ((now := stamp(folder)) is not None and _mirrored.get(folder) == now):  # an idle pass takes no lock
         return []
-    changed = mirror(getattr(rt.providers.store, "journals", None), folder, rt.providers.clock.now())
-    _mirrored[folder] = now
+    lock = journals.root.with_name(f"{journals.root.name}.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        now = stamp(folder)  # before the files are read: a change meanwhile is seen by the next pass
+        changed = mirror(journals, folder, rt.providers.clock.now())
+        _mirrored[folder] = now
     return changed
 
 
