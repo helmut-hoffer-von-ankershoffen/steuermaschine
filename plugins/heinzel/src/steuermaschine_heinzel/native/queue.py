@@ -443,7 +443,9 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
     "During a release freeze a Core merge moves main under the candidate: its release PR then needs a\n"
     "recut. It never skips CI, the merge rule or publication integrity.\n"
     "Queued again at the same head, a PR keeps --fixes-main, --authorize-guard, --override, --after and --bead when the\n"
-    "command does not name them. A new head ends the authorization and the override, and --fixes-main unless main is red.\n"
+    "command does not name them; an --override only while the PR is still queued, and one of main-red only while the same run\n"
+    "makes main red. A new head ends the authorization and the override, and --fixes-main unless main is red by the run it\n"
+    "was given for. --reviewed and a main-failure lane are never kept. What ends is said, with the command to give it again.\n"
     "To take one back: sm queue drop N, then add it again."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_add(

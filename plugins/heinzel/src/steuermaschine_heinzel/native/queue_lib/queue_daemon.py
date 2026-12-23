@@ -2568,10 +2568,11 @@ def pr_head(repo: str, number: str) -> str:
 
 
 def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_head: str | None, other_lane: bool,
-                          lane_head: str = "", authorized: bool = False) -> str:
+                          lane_head: str = "", authorized: bool = False, overridden: bool = False) -> str:
     """Why `--expected-head` cannot be used here, one cause per answer ("" when it can). With --reviewed it needs
     --reviewed-head naming the same SHA: the review and the operator pin then bind one head. With --fixes-main or a
-    main-failure lane it is only the pin of an operator guard authorization, and names the lane's own head (LANE_HEAD)."""
+    main-failure lane it is only the pin of an operator decision, and names the lane's own head (LANE_HEAD): a guard
+    authorization or, for --fixes-main, an override."""
     if not re.fullmatch(r"[0-9a-f]{40}", checked_head):
         return "needs the head SHA: the full 40 characters, or at least 7 of one PR's head"
     if len(args.pr) != 1:
@@ -2579,8 +2580,8 @@ def expected_head_problem(args: Any, checked_head: str, reviewed: str, normal_he
     if other_lane or getattr(args, "fixes_main", False):
         if getattr(args, "fix_forward", False) or getattr(args, "fix_for", None) or getattr(args, "dry_run", False):
             return "is for a normal PR, not with --fix-forward"
-        if not authorized:
-            return ("with --fixes-main or a main-failure lane is only the pin of --authorize-guard REASON: add it, or drop "
+        if not authorized and (other_lane or not overridden):
+            return ("with --fixes-main or a main-failure lane is only the pin of --authorize-guard REASON (or of --override with --fixes-main): add it, or drop "
                     "--expected-head (the lane's own head option pins the PR)")
         if lane_head and lane_head != checked_head:
             return "with a main-failure lane or --reviewed-head must name the same full SHA as the lane's head"
@@ -2646,9 +2647,14 @@ def entry_of(data: dict[str, Any], key: str) -> dict[str, Any]:
     return next((i for i in data["items"] if i["key"] == key and i.get("status") != "merged"), {})
 
 
-def main_recorded_red() -> bool:
-    """A failure of main or red ratings of Sonar stand in the queue's state, as its tick wrote them; GitHub is not asked."""
-    return bool(load().get("main_failure") or sonar_main.red(SimpleNamespace(load=load)))
+def main_recorded_red() -> str:
+    """The run that makes main red in the queue's state, as its tick wrote it ('' when none does): the failed one, else the one
+    with red ratings of Sonar. GitHub is not asked."""
+    data = load()
+    if run := (data.get("main_failure") or {}).get("databaseId"):
+        return f"run {run}"
+    ratings = data.get(sonar_main.STATE) or {}
+    return f"the Sonar ratings of run {ratings.get('run')}" if ratings.get("alarm") else ""
 
 
 def add(args) -> int:
@@ -2712,7 +2718,7 @@ def add(args) -> int:
             print(f"refused: {why}", file=sys.stderr)
             return 1
     if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes),
-                                                                  lane_pin, authorization is not None)):
+                                                                  lane_pin, authorization is not None, gate_override is not None)):
         print(f"refused: --expected-head {why}", file=sys.stderr)
         return 1
     if normal_head is not None and (
@@ -2739,6 +2745,8 @@ def add(args) -> int:
         return 1
     refused, queued = 0, []
     held_keys: set[str] = set()
+    by_entry: set[str] = set()  # past the diff guard only by the authorization in the entry they have
+    done: dict[str, str] = {}  # what to print once the entry is saved
     for words in args.pr:
         repo, number, key = hzlib.split_key(words)
         if (state := pr_open_state(repo, number)) and state != "OPEN":  # a bare number names a Core PR: an old one is never queued again
@@ -2777,6 +2785,8 @@ def add(args) -> int:
                 print(f"refused {key}: fix the change, or review it and add --reviewed \"reason\"", file=sys.stderr)
                 refused += 1
                 continue
+            if not (authorization or (reviewed if hzlib.requires_independent_review(repo) else reviewed_recovery)):
+                by_entry.add(key)
         if repo == hzlib.CORE and (why := main_plan.queue_gap(number, guarded_head)):
             print(f"refused {key}: {why}; nothing queued", file=sys.stderr)
             refused += 1
@@ -2853,16 +2863,30 @@ def add(args) -> int:
             hzlib.note(f"sm queue: {key} at {checked_head}; operator override of {gate_override}: {args.reason.strip()}")
             if advice is not None and not advice.fits:
                 print(f"warning {key}: --override {gate_override} against the advice: {advice.line()}", file=sys.stderr)
-        print(f"queued {key}" + (f" after {', '.join(after)}" if after else "")
-              + (f"; OVERRIDE {gate_override} by the operator at {checked_head}" if gate_override else ""))
+        done[key] = (f"queued {key}" + (f" after {', '.join(after)}" if after else "")
+                     + (f"; OVERRIDE {gate_override} by the operator at {checked_head}" if gate_override else ""))
     if queued:
         with state_lock():
             data = load()  # a remote diff/head read may overlap a tick that pins a main failure
-            keys = {i["key"] for i in queued}
-            marked = [(i["key"], *marks.keep(i, entry_of(data, i["key"]), main_recorded_red)) for i in queued]
-            data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
-            save(data)
-        for key, kept, lost in marked:
+            red_by = main_recorded_red()
+            marked = [(i, *marks.keep(i, entry_of(data, i["key"]), red_by)) for i in queued]
+            # the entry was read before the lock: when it went away since (`sm queue drop` takes an authorization back) or changed,
+            # nothing lets the findings pass any more
+            gone = [i for i in queued if i["key"] in by_entry and not i.get("guard_authorization")]
+            queued = [i for i in queued if i not in gone]
+            if queued:
+                keys = {i["key"] for i in queued}
+                data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
+                save(data)
+        for item in gone:
+            print(f"refused {item['key']}: the authorization in its queue entry went away while the diff was read; nothing queued. The operator authorizes the findings again: "
+                  f"{auto_arm.authorize_command(item)}", file=sys.stderr)
+            refused += 1
+        for item, kept, lost in marked:
+            if item in gone:
+                continue
+            key = item["key"]
+            print(done[key])
             if kept:
                 print(f"{key} keeps what it was queued with: {', '.join(kept)}")
             for line in lost:

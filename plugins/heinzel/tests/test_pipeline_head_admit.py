@@ -222,6 +222,7 @@ def test_a_pr_that_is_queued_already_is_queued_again_as_the_repair(tmp_path, row
 @pytest.mark.parametrize(("row", "inputs", "adopted"), [
     ({}, {"authorize_guard": "read"}, False),
     ({"authorized_head": HEAD}, {"authorize_guard": "read"}, True),
+    ({"authorized_head": "b" * 40}, {"authorize_guard": "read"}, False),  # given for another head
     ({"authorized_head": HEAD}, {"authorize_guard": "read", "fixes_main": "yes"}, False),
     ({"authorized_head": HEAD, "fixes_main": True}, {"authorize_guard": "read", "fixes_main": "yes"}, True),
     ({"authorized_head": HEAD, "fixes_main": True}, {}, True),
