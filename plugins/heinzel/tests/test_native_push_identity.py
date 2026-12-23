@@ -95,9 +95,15 @@ def test_a_term_is_found_behind_invisible_and_other_letters(text, found):
     assert len(hits) == found and (not found or hits[0].line == text.count("\n") + 1)
 
 
-def test_text_in_utf_16_is_read_as_text():
-    assert confidentiality.text_bytes("Wort\n".encode("utf-16")) == "Wort\n" and "fictional" in confidentiality.text_bytes("a fictional word".encode("utf-16-le"))
-    assert confidentiality.text_bytes(b"\xff\xfehalf") and confidentiality.text_bytes(b"\0\1\2abcdef\0") == "abcdef" and confidentiality.text_bytes(b"caf\xe9 words") == " words"
+@pytest.mark.parametrize("data", [
+    "ein fictionalmarker, ü".encode("utf-16"), "a fictionalmarker".encode("utf-16-le"), "a fictionalmarker".encode("utf-16-be"), "a fictionalmarker".encode("utf-32"),
+    b"\xff\xfe\0\1\2fictionalmarker\0", b"\xfe\xfffictionalmarker", b"\0\1fictionalmarker\0"])  # the last three are binary: they only begin like UTF-16, or not even that
+def test_a_term_is_found_in_wide_text_and_in_what_only_begins_like_it(data):
+    assert [finding.term for finding in confidentiality.scan("x", confidentiality.text_bytes(data), confidentiality.patterns([TERM]))][:1] == [1]
+
+
+def test_other_binary_data_is_its_printable_strings():
+    assert confidentiality.text_bytes(b"\0\1\2abcdef\0") == "abcdef" and confidentiality.text_bytes(b"caf\xe9 words") == " words"
 
 
 def test_what_the_public_main_holds_already_and_a_private_repository_are_no_finding(prepared, monkeypatch):
