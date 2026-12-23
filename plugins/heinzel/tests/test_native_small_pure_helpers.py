@@ -25,11 +25,12 @@ def test_triage_lists_only_the_overdue_beads_that_reference_a_merged_pr():
 
 
 def test_the_triage_and_post_publish_commands_print_what_they_found(monkeypatch, capsys):
-    answers = {("bd", "list"): '[{"id": "a", "title": "old"}]', ("bd", "show"): "merged in #801", ("gh", "pr"): "MERGED\n"}
+    answers = {("bd", "list"): '[{"id": "a", "title": "old"}]', ("bd", "show"): "merged in #801", ("gh", "pr"): "MERGED\n", ("gh", "api"): ""}
     monkeypatch.setattr(chores, "sh", lambda *a: answers[a[:2]])
     assert chores.main(["overdue-triage"]) == 0
     out = capsys.readouterr().out
     assert "1 overdue, 1 reference a merged PR" in out and "bd close a --reason 'merged #801'" in out
+    monkeypatch.setattr(chores.stage, "about", lambda read, version: chores.stage.About(version=version, stage=chores.stage.RELEASE))
     assert chores.main(["post-publish", "1.2.3"]) == 0
     assert "Post-publish checklist for v1.2.3" in capsys.readouterr().out
 

@@ -12,6 +12,7 @@ import importlib.resources
 import json
 import re
 import tomllib
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -193,12 +194,12 @@ class Releases:
         return dict(self.tags).get(version.partition("+")[0])
 
     @classmethod
-    def parse(cls, text: str) -> Releases:
-        """`git tag --list 'v*' --format='%(refname:short) %(creatordate:unix)'` output."""
+    def parse(cls, text: str, candidates: Collection[str] = ()) -> Releases:
+        """`git tag --list 'v*' --format='%(refname:short) %(creatordate:unix)'` output, without the tags CANDIDATES."""
         found = []
         for line in text.splitlines():
             parts = line.split()
-            if len(parts) == 2 and parts[0].startswith("v") and VERSION.fullmatch(parts[0][1:]) and parts[1].isdigit():
+            if len(parts) == 2 and parts[0] not in candidates and parts[0].startswith("v") and VERSION.fullmatch(parts[0][1:]) and parts[1].isdigit():
                 found.append((parts[0][1:], float(parts[1])))
         return cls(tuple(sorted(found, key=lambda t: t[1])))
 

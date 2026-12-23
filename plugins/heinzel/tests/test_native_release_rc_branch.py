@@ -16,7 +16,7 @@ from test_native_release_ci import make
 from test_native_release_rc import SHA, ready
 
 from steuermaschine import native as native_mod
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.native import using
@@ -24,7 +24,7 @@ from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import rc_follow, rc_timer, release_drive, release_rc
 from steuermaschine_heinzel.native.queue_lib import wire
-from steuermaschine_heinzel.native.release_lib import rc, rc_branch, signing
+from steuermaschine_heinzel.native.release_lib import rc, rc_branch, republish, signing
 
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
 VERSION, TAG = "0.9.99rc17", "v0.9.99rc17"
@@ -51,6 +51,7 @@ class Github:
         self.commands.on(["uv"], self.script)
         self.commands.on(["gh", "run", "download"], Result(0))
         self.posts, self.lines, self.told, self.alarms = [], [], {}, []
+        self.releases = []
 
     def answer(self, key):
         value = self.said[key]
@@ -70,7 +71,7 @@ class Github:
         path = args[1].removeprefix(f"repos/{REPO}/")
         table = {"actions/runs?status=waiting&event=push&per_page=20": {"workflow_runs": [self.run]}, "actions/runs/7/pending_deployments": self.pending,
                  "keys?per_page=100": self.keys, "actions/variables?per_page=100": {"total_count": len(self.variables or []), "variables": self.variables},
-                 "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut}
+                 "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut, "releases?per_page=30": self.releases}
         found = table.get(path)
         return default if found is None else found
 
@@ -234,6 +235,47 @@ def test_a_refused_run_is_approved_once_its_evidence_is_there():
     assert len(hub.approve(now=1030.0)) == 1
 
 
+PLAIN = "v0.9.100"
+
+
+def as_plain(hub):
+    """The same candidate under a plain number."""
+    hub.run.update(head_branch=PLAIN)
+    hub.variables[0].update(value="beta")
+    hub.said = {key.replace(TAG, PLAIN): value for key, value in hub.said.items()}
+    hub.bundle = hub.bundle.replace(TAG, PLAIN)
+    return hub
+
+
+def approve_plain(hub):
+    signing.approve_candidate(PLAIN, REPO, lambda *a: (hub.posts.append(a), (0, ""))[1], hub.ghj, hub.lines.append, hub.told, hub.commands, Path("/core"), 1000.0, hub.alarms.append)
+    return hub.posts
+
+
+def test_a_candidate_with_a_plain_number_is_proven_like_any_other_and_core_judges_the_number():
+    hub = as_plain(Github())
+    hub.releases = [{"tag_name": "v0.9.99", "draft": False}, {"tag_name": PLAIN, "draft": True}]
+    assert len(approve_plain(hub)) == 1 and hub.alarms == []
+    verify = next(c for c in hub.commands.calls if "verify" in c)
+    assert verify[-4:] == ["--base", BASE, "--channels", "beta"]  # without beta Core refuses a plain tag
+    hub = Github()
+    hub.approve()
+    assert "--channels" not in next(c for c in hub.commands.calls if "verify" in c)  # an older Core has no such option
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    (lambda h: h.releases.append({"tag_name": PLAIN, "draft": False, "prerelease": True}), "is public already"),
+    (lambda h: setattr(h, "releases", None), "cannot be read"),
+    (lambda h: h.said.update(verify=Result(1, "", "refused: 'v0.9.100' is not a release candidate tag")), "is not a release candidate tag"),
+    (lambda h: h.said.update({f"refs/remotes/origin/release/{PLAIN}": OTHER}), "the tag and its release branch differ"),  # a release's tag on main has no such branch
+    (lambda h: setattr(h, "bundle", ""), "no green cut run"),
+])
+def test_a_plain_tag_that_is_no_unpublished_candidate_is_never_signed(change, why):
+    hub = as_plain(Github())
+    change(hub)
+    assert approve_plain(hub) == [] and len(hub.alarms) == 1 and why in hub.alarms[0], hub.alarms
+
+
 def test_the_channel_variable_is_what_mains_readiness_judges():
     hub = Github()
     hub.approve()
@@ -295,7 +337,7 @@ def test_no_core_repository_another_tag_or_nothing_pending_approves_nothing():
     hub = Github()
     hub.pending = []
     assert hub.approve() == [] and hub.lines == []
-    assert str(rc_branch.mismatch("v0.9.99", {}, [], REPO, signing.ENVIRONMENT, dict().get, None, None)) == "the tag is no build"
+    assert str(rc_branch.mismatch("v0.9.99.dev1", {}, [], REPO, signing.ENVIRONMENT, dict().get, None, None)) == "the tag is no build"
 
 
 # ----------------------------------------------------------------------------- the follower
@@ -538,6 +580,116 @@ def test_the_two_hours_count_from_the_request_not_from_each_start(rt, gh, monkey
         assert followed(rt)[1] == 0  # one look always comes first: it is out already
 
 
+# ----------------------------------------------------------------------------- the same tag again
+FAILED_RUN = {"id": 51, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+
+
+@pytest.fixture
+def again(rt, gh, monkeypatch):
+    """rc35, 23 Dec 2026: its tag stood, main was green again, and --republish knew only the releases with a receipt."""
+    from steuermaschine_heinzel.native import release
+
+    class Stop(Exception):
+        pass
+
+    w = SimpleNamespace(runs=[dict(FAILED_RUN)], public="", posted=[], answer="", after={"run_attempt": 2, "status": "in_progress", "conclusion": None})
+    monkeypatch.setattr(release, "runner", lambda: SimpleNamespace(state=lambda: {"version": "0.9.98"}, Stop=Stop))
+
+    def refuse(module, version):
+        if w.public:
+            raise Stop(w.public)
+
+    monkeypatch.setattr(republish, "refuse_published", refuse)
+
+    def post(argv):
+        w.posted.append(argv)
+        if w.after:
+            w.runs[0].update(w.after)
+        return w.answer
+
+    gh.on("rerun-failed-jobs", post).on("actions/workflows/publish.yml/runs", lambda argv: {"workflow_runs": [dict(run) for run in w.runs]})
+    w.out = [{"tagName": "v0.9.99rc16", "isDraft": False}, {"tagName": "v0.9.99rc18", "isDraft": True}, {"tagName": "app-v0.9.99", "isDraft": False}]
+    gh.on("release list", lambda argv: w.out)
+    request(rt, rc.FAILED, tagged=True, ended=1.0, why="its Publish run ended failure")
+    rt.alarms[rc_follow.ALARM] = "BUILD NOT PUBLISHED"
+    w.ask = lambda *args: invoke(rt, ["release", "resume", VERSION, "--republish", "--reason", "main's Sonar rating is A again", *args])
+    return w
+
+
+def test_a_failed_build_of_the_timer_is_published_again_under_the_same_tag(rt, again):
+    done = again.ask()
+    assert done.exit_code == 0 and f"Publish run 51 of {TAG} runs again, only its failed jobs (attempt 2 of 3); the tag is untouched" in done.stdout, done
+    (sent,) = again.posted
+    row = stored(rt)
+    assert "actions/runs/51/rerun-failed-jobs" in " ".join(sent) and (row["state"], row["ended"], row["why"]) == (rc.TAGGED, None, "")
+    assert row["republished"]["reason"] == "main's Sonar rating is A again" and not rt.alarms and rt.started == [1]
+    assert rc_follow.deadline(row, 0.0) == pytest.approx(rt.providers.clock.now() + rc_follow.LIMIT_SECONDS, abs=2)  # two hours from now, not from the first request
+    assert rc_timer.branch_failed(rt.providers.store) == ""  # the timer goes on
+
+
+def test_the_follower_then_checks_and_approves_as_the_first_time(rt, gh, again, monkeypatch):
+    assert again.ask().exit_code == 0
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True, "publish": RUNNING}, {"tagged": True, "publish": GREEN, "release": PUBLIC}])
+        out, code = followed(rt)
+    assert (out.version, out.state, code) == (VERSION, rc.PUBLISHED, 0) and any("is Core's own cut" in line for line in out.lines)
+
+
+def test_a_rerun_somebody_else_started_is_only_followed(rt, again):
+    again.runs[0].update(run_attempt=2, status="in_progress", conclusion=None)
+    assert "runs already (attempt 2 of 3)" in again.ask().stdout and not again.posted and stored(rt)["state"] == rc.TAGGED
+
+
+@pytest.mark.parametrize(("change", "code", "said"), [
+    ({"public": "v0.9.99rc17 is a public GitHub release already"}, 1, "public GitHub release already"), ({"run": {"run_attempt": 3}}, 1, "used its 3 attempts"),
+    ({"run": {"conclusion": "success"}}, 1, "succeeded, yet"), ({"runs": []}, 1, "0 Publish runs"), ({"after": {}, "answer": 403}, 1, "nothing was started"),
+    ({"after": {}}, 75, "not visible yet"), ({"runs": None}, 75, "cannot be read"),
+    ({"out": None}, 75, "whether a newer build is out cannot be read")])
+def test_what_cannot_be_published_again_changes_nothing_and_names_the_next_step(rt, gh, again, change, code, said):
+    again.runs[0].update(change.pop("run", {}))
+    for name, value in change.items():
+        setattr(again, name, value)
+    if again.runs is None:
+        gh.on("actions/workflows/publish.yml/runs", 502)
+    if again.out is None:
+        gh.on("release list", 502)
+    done = again.ask()
+    assert done.exit_code == code and said in done.stderr and stored(rt)["state"] == rc.FAILED and rt.alarms and not rt.started
+    assert "sm release build" in done.stderr or "sm why" in done.stderr or code == 75
+
+
+@pytest.mark.parametrize("newer", ["public", "final", "asked", "withdrawn"])
+def test_an_older_build_never_comes_out_after_a_newer_one(rt, again, newer):
+    """TestFlight would offer its older content as the newest build."""
+    version = "0.9.99" if newer == "final" else "0.9.99rc18"
+    if newer in ("public", "final"):
+        again.out = [{"tagName": f"v{version}", "isDraft": False}]
+    else:
+        data = rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)
+        data["requests"].insert(0, {"version": version, "state": rc.TAGGED if newer == "asked" else rc.PUBLISHED})
+        rt.providers.store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, data)
+    done = again.ask()
+    assert done.exit_code == 1 and f"v{version} is out or on its way" in done.stderr and not again.posted and not rt.started and rt.alarms
+
+
+def test_a_build_nobody_here_asked_for_is_refused_with_the_way_that_works(rt, again, monkeypatch):
+    from steuermaschine_heinzel.native import release
+
+    rt.providers.store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"requests": []})
+    ran = []
+    monkeypatch.setattr(release, "run", lambda module, argv, **kw: ran.append(argv) or (1, [], ["STOPPED: x"]))
+    monkeypatch.setattr(release.wire, "require_records", lambda: None)
+    monkeypatch.setattr(release, "receipt_of", lambda module, version: ("none", {}))
+    again.ask()
+    assert ran and "--republish" in ran[0] and not again.posted  # the older path answers; its refusal names `sm release build`
+
+
+def test_a_reason_is_asked_for_and_a_follower_at_work_is_left_alone(rt, again):
+    assert invoke(rt, ["release", "resume", VERSION, "--republish", "--reason", "short"]).exit_code == 2
+    with rt.providers.store.lock(rc_follow.lock_name(VERSION)):
+        assert again.ask().exit_code == 75 and not again.posted
+
+
 def unasked(rt, gh, tags, status="diverged"):
     gh.on("git/matching-refs/tags/v", "".join(f"refs/tags/{t}\n" for t in tags))
     for name in tags:
@@ -568,11 +720,22 @@ def test_a_candidate_tag_nobody_asked_for_is_alarmed_once(rt, gh):
         assert "could not be read" in rc_follow.unasked_tags(rt)[0]
 
 
+def test_a_plain_tag_off_main_that_nobody_asked_for_is_alarmed_and_the_old_releases_are_not(rt, gh):
+    old = ["v0.9.98", "v0.9.99rc16", "v0.9.99"]
+    rt.providers.store.save(rc_follow.SEEN_KIND, rc.REQUEST_KEY, {"tags": ["v0.9.99rc16"]})  # what an older sm kept: it never looked at plain numbers
+    assert unasked(rt, gh, old) == [] and rt.alarms == {} and not [c for c in gh.lines() if "compare/" in c]
+    assert "v0.9.100 was requested by nobody here" in unasked(rt, gh, [*old, "v0.9.100"])[0] and f"{rc_follow.UNASKED}:v0.9.100" in rt.alarms
+    rt.alarms.clear()
+    assert unasked(rt, gh, [*old, "v0.9.100", "v0.9.101"], status="ahead") == [] and rt.alarms == {}  # released from main
+    request(rt, rc.TAGGED, version="0.9.102", tagged=True)
+    assert unasked(rt, gh, [*old, "v0.9.100", "v0.9.101", "v0.9.102", "v0.9.103.dev1"]) == [] and rt.alarms == {}
+
+
 @pytest.mark.parametrize(("steps", "why"), [
     ([{"cut": RED}], "Core's cut run 1 ended failure"),
     ([{"cut": GREEN}], "pushed no tag"),
     ([{"cut": RUNNING}], "not published within 2 h of the request (no tag yet)"),
-    ([{"tagged": True, "publish": RED}], "Publish run of v0.9.99rc17: run 1 ended failure; v0.9.99rc17 is spent"),
+    ([{"tagged": True, "publish": RED}], "Publish run of v0.9.99rc17: run 1 ended failure; once its cause is gone: sm release resume 0.9.99rc17 --republish"),
     ([{"tagged": True, "publish": RUNNING}], "not published within 2 h of the request (tagged)"),
 ])
 def test_a_candidate_that_does_not_get_out_fails_with_an_alert(rt, gh, monkeypatch, steps, why):
@@ -583,6 +746,19 @@ def test_a_candidate_that_does_not_get_out_fails_with_an_alert(rt, gh, monkeypat
         done, code = followed(rt)
     assert code == 1 and done.state == rc.FAILED and why in done.lines[-1] and why in rt.alarms[rc_follow.ALARM]
     assert stored(rt)["state"] == rc.FAILED and why in stored(rt)["why"]
+
+
+def test_a_plain_candidate_is_followed_to_its_publication_also_under_the_number_core_gave_it(rt, gh, monkeypatch):
+    request(rt, version="0.9.100")
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.99\nrefs/tags/v0.9.99rc33\nrefs/tags/v0.9.101\nrefs/tags/v0.9.101.dev3\n")
+    with using(rt):
+        on_github(gh, monkeypatch, [{"cut": GREEN}, {"tag": "v0.9.101", "tagged": True, "release": PUBLIC}])
+        gh.on("git/ref/tags/v0.9.101", {"ref": "x"})
+        gh.on("releases/tags/", PUBLIC)
+        done, code = followed(rt)
+        assert rc_follow.numbered(Gh(gh, repo=REPO), REPO, "0.9.99rc3") == "0.9.99rc33"  # never a plain number for a request of an rc
+    assert code == 0 and done.version == "0.9.101" and stored(rt)["state"] == rc.PUBLISHED
+    assert TestflightStep.made[0].calls == [("start", "0.9.101", STAMP), ("published", "0.9.101")]
 
 
 def test_the_number_core_gave_the_candidate_is_followed(rt, gh, monkeypatch):
@@ -676,7 +852,7 @@ def test_a_follower_that_cannot_start_is_said_and_left_to_the_tick(rt, gh, monke
     (1, {"rules": [{"type": "creation"}]}, "ruleset refs/heads/release/v*rc*"),
     (2, {"rules": [{"type": "creation"}]}, "ruleset refs/tags/v*rc*"),
     (3, {"rules": []}, "ruleset refs/tags/v*"),
-    (2, {"conditions": {"ref_name": {"include": [rc.RC_TAGS], "exclude": ["refs/tags/v0*"]}}}, "ruleset refs/tags/v*rc*"),
+    (2, {"conditions": {"ref_name": {"include": [rc.RC_TAGS], "exclude": ["refs/tags/v0*"]}}}, "ruleset refs/tags/v*rc*, environment macos-developer-id admits tag v*rc*"),
 ])
 def test_a_ruleset_without_every_rule_or_with_an_exclude_is_missing(rt, gh, ruleset, change, missing):
     ready(gh)
@@ -684,7 +860,7 @@ def test_a_ruleset_without_every_rule_or_with_an_exclude_is_missing(rt, gh, rule
     pattern, rules = full[ruleset]
     gh.on(f"repos/{REPO}/rulesets/{ruleset}", {"conditions": {"ref_name": {"include": [pattern], "exclude": []}}, "rules": [{"type": r} for r in rules], **change})
     out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
-    assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == [missing]
+    assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == missing.split(", ")
 
 
 @pytest.mark.parametrize("names", [["v*"], ["v*", "v*rc*"], []])
@@ -702,9 +878,10 @@ def branch(monkeypatch):
     monkeypatch.setenv("SM_HEINZEL__RC_TIMER", "live")
 
 
-def facts(gh, store, runs, path="branch", **more):
+def facts(gh, store, runs, path="branch", channels="rc", **more):
     facts_for(gh, runs, **more)
     gh.on(f"repos/{REPO}/commits/main", {"sha": SHA})
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": channels})
     return rc_timer.gather(Gh(gh, repo=REPO), store, REPO, "ci.yml", {}, 1.0, path)
 
 
@@ -718,6 +895,27 @@ def test_the_branch_path_cuts_mains_tip_while_its_lanes_still_run(rt, gh, monkey
     assert "is green in the push run" in rc_timer.decide("live", facts(gh, rt.providers.store, [run(5, SHA, None, status="in_progress"), lane(6, SHA, None, "in_progress")], "main"))[1]
     gh.on(f"repos/{REPO}/commits/main", 500)
     assert "fails closed" in rc_timer.decide("live", rc_timer.gather(Gh(gh, repo=REPO), rt.providers.store, REPO, "ci.yml", {}, 1.0, "branch"))[1]
+
+
+def test_with_beta_the_timer_would_cut_the_next_plain_number_and_never_on_the_older_path(rt, gh, monkeypatch):
+    monkeypatch.setattr(rc_timer, "local_state", lambda store: ("", "", ""))
+    runs, tags = [run(5, SHA), lane(6, SHA)], ("v0.9.99rc33", "v0.9.99", "v0.9.100", "v0.9.103.dev7")
+    gh.on("git/matching-refs/heads/release/v", "refs/heads/release/v0.9.100\nrefs/heads/release/v0.9.101\n")  # 0.9.101: a cut that stopped after its branch
+    assert rc_timer.decide("live", facts(gh, None, runs, channels="beta", tags=tags))[::2] == ("would-cut", "0.9.102")
+    assert rc_timer.decide("live", facts(gh, None, runs, "main", channels="beta", tags=tags))[2] == "0.9.101rc1"  # that path knows no plain candidates
+    assert "no final release yet" in rc_timer.decide("live", facts(gh, None, runs, channels="beta", tags=("v0.9.98", "v0.9.99rc33")))[1]
+    gh.on("git/matching-refs/heads/release/v", 502)
+    assert "release branches could not be read" in rc_timer.decide("live", facts(gh, None, runs, channels="beta", tags=tags))[1]
+    facts(gh, None, runs, tags=tags)
+    gh.on("actions/variables/RELEASE_CHANNELS", 502)
+    assert "how Core numbers a candidate" in rc_timer.decide("live", rc_timer.gather(Gh(gh, repo=REPO), None, REPO, "ci.yml", {}, 1.0, "branch"))[1]
+
+
+def test_the_timer_starts_no_drive_of_a_release():
+    assert rc_timer.drive_argv("0.9.101", "", "branch")[-1] == "rc" and rc_timer.cuttable("0.9.99rc1", "main")
+    for version, path in (("0.9.101", "main"), ("0.9.101.dev1", "branch"), ("patch", "branch")):
+        with pytest.raises(ValueError, match="never cuts a release"):
+            rc_timer.drive_argv(version, "", path)
 
 
 def test_a_cut_without_a_tag_and_a_failed_one_hold_the_timer_a_tagged_one_does_not(rt, gh, monkeypatch, tmp_path):
@@ -760,6 +958,22 @@ def test_the_live_timer_starts_the_cut_instead_of_the_drive_and_wakes_a_stopped_
         assert "rc follow did not start" in logs[-1]
         again = rc_timer.rerun(rt, {"version": "0.9.99rc4", "count": 1}, NOW, load=1.0)
         assert again.path == "branch"
+
+
+@pytest.mark.parametrize(("version", "value", "refused"), [("0.9.100", "beta", True), ("patch", "beta", True), ("0.9.100", "rc", False), ("0.9.99", "beta", False)])
+def test_with_beta_a_new_version_is_no_longer_cut_from_main(branch, tmp_path, monkeypatch, gh, version, value, refused):
+    rt = make(tmp_path, monkeypatch, gh)
+    monkeypatch.setattr(release_drive.statedir, "path", lambda name: tmp_path / name)
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": value})
+    (tmp_path / "release").mkdir()
+    (tmp_path / "release" / "v0.9.99.json").write_text("{}")  # under way on the older path: it goes on
+    w = SimpleNamespace(gh=Gh(gh, repo=REPO), repo=REPO)
+    with using(rt):
+        assert bool(release_drive.candidates_only(version, "", w)) is refused
+        assert release_drive.candidates_only(version, version if version != "patch" else "0.9.99", w) == "" and release_drive.candidates_only("0.9.99rc1", "", w) == ""
+        gh.on("actions/variables/RELEASE_CHANNELS", 502)
+        with pytest.raises(Wait, match="may be cut from main"):
+            release_drive.candidates_only("0.9.100", "", w)
 
 
 def test_the_old_drive_refuses_a_new_candidate_on_the_branch_path_and_resumes_one_it_started(branch, tmp_path, monkeypatch, gh):

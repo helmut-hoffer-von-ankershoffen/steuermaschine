@@ -1,5 +1,7 @@
 """hz-release promotes only an ACCEPTED release out of its pre-release hold (core ADR 0114, bead cgdn)."""
 
+import json
+
 import pytest
 from steuermaschine_heinzel import state as statedir
 
@@ -20,7 +22,16 @@ def release(*, draft=False, prerelease=True, wheel="a" * 64, tag="v1.2.4"):
         {"name": WHEEL, "digest": f"sha256:{wheel}"}, {"name": "artifact-manifest.json", "digest": "sha256:" + "e" * 64}]}
 
 
-def fake_gh(rel, monkeypatch, states, *, edit_code=0, finals="v1.2.3\n", receipt=None, latest=("v1.2.4",)):
+def cut_on(status, branch=None):
+    """GitHub's answers about the tag's origin: its commit against main, and the head of its release branch."""
+    known = {"git/ref/tags/v1.2.4": {"ref": "refs/tags/v1.2.4", "object": {"type": "commit", "sha": "c" * 40}}, "git/ref/heads/main": {"object": {"sha": "f" * 40}},
+             f"compare/{'c' * 40}...{'f' * 40}": {"status": status}}
+    if branch:
+        known["git/ref/heads/release/v1.2.4"] = {"ref": "refs/heads/release/v1.2.4", "object": {"sha": branch}}
+    return lambda path: (0, json.dumps(known[path])) if path in known else (1, '{"message": "Not Found", "status": "404"}')
+
+
+def fake_gh(rel, monkeypatch, states, *, edit_code=0, finals="v1.2.3\n", receipt=None, latest=("v1.2.4",), where=cut_on("ahead")):  # noqa: B008
     """`states`: the release objects GitHub gives, in order; `finals`: the published final tags it lists; `latest`: the
     tags releases/latest names, in order (the last one repeats)."""
     named = list(latest)
@@ -29,6 +40,8 @@ def fake_gh(rel, monkeypatch, states, *, edit_code=0, finals="v1.2.3\n", receipt
     answers = iter(states)
 
     def gh(*args):
+        if args[0] == "api" and "/git/" in args[1] or "/compare/" in args[1]:
+            return where(args[1].split("/", 3)[3])
         if args[0] == "api" and args[1].endswith("/releases/latest"):
             return 0, (named.pop(0) if len(named) > 1 else named[0]) + "\n"
         if args[0] == "api":
@@ -62,6 +75,18 @@ def test_a_held_accepted_release_becomes_final_and_latest(rel, monkeypatch):
     rel.real_promote_release("1.2.4")
     assert calls == edits(rel)
     assert rel.state()["promoted_at"]
+
+
+@pytest.mark.parametrize(("where", "why"), [
+    (cut_on("diverged", branch="c" * 40), "was not cut on main .branch."), (cut_on("diverged"), "was not cut on main .elsewhere."),
+    (cut_on("diverged", branch="d" * 40), "elsewhere"), (lambda path: (1, ""), "cannot be read"), (lambda path: (1, '{"status": "404"}'), "no such tag"),
+    (cut_on(None), "whether main contains v1.2.4 cannot be read")])
+def test_a_candidate_with_a_plain_number_is_never_made_stable_here(rel, monkeypatch, where, why):
+    """Its files are the later release, but only Core's promote.yml judges the proofs and writes the record."""
+    calls = fake_gh(rel, monkeypatch, [HELD, FINAL], where=where)
+    with pytest.raises(rel.Stop, match=why):
+        rel.real_promote_release("1.2.4")
+    assert calls == [] and not rel.state().get("promoted_at")
 
 
 def test_the_identity_snapshot_pins_the_promoted_bytes(rel, monkeypatch):

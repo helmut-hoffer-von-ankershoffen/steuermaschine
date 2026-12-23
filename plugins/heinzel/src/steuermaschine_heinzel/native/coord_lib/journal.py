@@ -114,6 +114,7 @@ class Stamper:
         s = rt.settings
         self.commands, self.clock, self.env = rt.providers.commands, rt.providers.clock, child_env(s)
         self.root, self.prefix = str(tracker_dir(s)), str(setting(s, "coord_bead_prefix"))
+        self.on_stable: dict[str, bool] = {}  # asked once per tag
         self.core, self.core_dir = str((s or {}).get("repo") or ""), os.path.expanduser(str((s or {}).get("core_repo_dir") or "~/Code/heinzel"))
 
     def bid(self, x: str) -> str:
@@ -133,11 +134,21 @@ class Stamper:
         return d["mergeCommit"]["oid"], d.get("mergedAt", "")
 
     def release_facts(self, tag: str) -> str | None:
-        """publishedAt of a non-draft release, else None."""
-        d, _why = Gh(self.commands, self.core, clock=self.clock).try_json(["release", "view", tag, "-R", self.core, "--json", "isDraft,publishedAt"])
+        """publishedAt of a release on Stable, else None: a draft is none, nor a candidate, whatever its number."""
+        d, _why = Gh(self.commands, self.core, clock=self.clock).try_json(["release", "view", tag, "-R", self.core, "--json", "isDraft,isPrerelease,publishedAt"])
         if not isinstance(d, dict):
             return None
-        return None if d.get("isDraft") or not d.get("publishedAt") else str(d["publishedAt"])
+        return None if d.get("isDraft") or d.get("isPrerelease") or not d.get("publishedAt") else str(d["publishedAt"])
+
+    def first_release(self, tags: list[str]) -> str:
+        """The lowest of TAGS that is on Stable: a candidate that was never promoted released nothing."""
+        while tag := earliest_tag(tags):
+            if tag not in self.on_stable:
+                self.on_stable[tag] = bool(self.release_facts(tag))
+            if self.on_stable[tag]:
+                return tag
+            tags = [t for t in tags if t != tag]
+        return ""
 
     def has_label(self, bead: str, label: str) -> bool:
         _code, out = self.bd("show", self.bid(bead), "--json")
@@ -191,7 +202,7 @@ class Stamper:
             if not facts:
                 continue
             tags = self.commands.run(["git", "tag", "--contains", facts[0]], cwd=self.core_dir, env=self.env, timeout=60).out
-            tag = earliest_tag(tags.split())
+            tag = self.first_release(tags.split())
             if not tag or (version and tag.lstrip("v") != version.lstrip("v")):
                 continue
             done.append(self.stamp(b["id"], released=tag, dry=dry))

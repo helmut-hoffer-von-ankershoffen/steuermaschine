@@ -108,8 +108,14 @@ class Schema:
                 done = self.t.commands.run(["git", "-C", str(Path(str(core)).expanduser()), "tag", "--list", "v*", "--format=%(refname:short) %(creatordate:unix)"],
                                            cwd=self.t.root, env=self.t.env, timeout=60)
                 text = done.out if done.rc == 0 else ""
-            self._releases = schema.Releases.parse(text)
+            self._releases = schema.Releases.parse(text, self._candidates(str(Path(str(core)).expanduser())) if text else frozenset())
         return self._releases
+
+    def _candidates(self, core: str) -> frozenset[str]:
+        """Plain numbers that are candidates: a bug met on Beta was not met on the newest release."""
+        from ..release_lib import stage
+
+        return stage.off_stable(self.t.commands, core, str((self.rt.settings or {}).get("repo") or ""), self.t.env)
 
     def main_sha(self) -> str:
         core = (self.rt.settings or {}).get("core_repo_dir")
@@ -200,7 +206,7 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
     if from_bead:
         new.via = new.via or "work"
         new.source = new.source or t.bid(from_bead)
-    new.found_in = s.found_in(new.found_in)
+    named, new.found_in = new.found_in, s.found_in(new.found_in)
     wrong = schema.problems(new, v)
     if wrong:
         raise Refuse("the bead is incomplete, nothing was created:\n  " + "\n  ".join(wrong), template(new), code=USAGE)
@@ -211,6 +217,10 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
                      "sm work show ID   (or add --new if it is really another one)", code=USAGE)
     labels = schema.labels_of(new)
     meta = schema.metadata_of(new, v)
+    if named:
+        meta["named_in"] = new.found_in
+    elif new.via in v.meta("person_via"):
+        meta["inferred"] = "found_in"  # nobody asked that person on which version
     confirm = new.kind == "bug" and new.via == "owner"
     if confirm:
         labels.append("confirmed")
@@ -350,6 +360,8 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
         else:
             unset.append(key)
         changes.append(f"{key}={value}")
+    if patch.meta.get("found_in"):
+        patch.meta["named_in"] = patch.meta["found_in"]
     if "worktree" in patch.meta:
         patch.meta.update(handoffs.record(meta, patch.meta["worktree"], t.clock.now()))
     if "phase" in e.keys and "worktree" not in e.keys and unset_worktree(row, v, e.keys["phase"]):

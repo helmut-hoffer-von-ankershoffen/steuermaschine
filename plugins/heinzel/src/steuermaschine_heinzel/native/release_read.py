@@ -18,7 +18,8 @@ from typing import TYPE_CHECKING
 import typer
 from pydantic import Field
 
-from steuermaschine.engine import Refuse
+from steuermaschine import WAITING
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import GitHub
 from steuermaschine.github.models import is_unknown
 from steuermaschine.helpdoc import H
@@ -528,13 +529,24 @@ class ReleaseVerify(Model):
 SURFACES = ("pypi", "release", "app")
 
 
+def on_beta(version: str) -> bool:
+    """Whether VERSION is a candidate with a plain number on Beta, for sure."""
+    from .release_ci import client
+    from .release_lib import stage
+    from .release_lib.binding import core_repo
+
+    about = stage.about(stage.reader(client(), core_repo()), version) if stage.plain(version) else None
+    return about is not None and about.stage == stage.CANDIDATE and bool(about.published_at)
+
+
 @native("release verify", replaces=("hz-verify",), help=H(
     "Check what is live: the version on PyPI, the core release, the app release, a site page; with --mini the Mini.",
     "Use before saying a version is published or released, and after a release finished.",
     "nothing (read-only); it reads PyPI, GitHub and, with --site, one page.",
     "sm release verify 0.9.40 --homepage heinzel.team --latest", "sm release after VERSION",
     "Prints PASS or FAIL per line; exit 1 on any FAIL. Without --surface the checks are pypi, release (vX.Y.Z in the core\n"
-    "repository) and app (app-vX.Y.Z in the plugins repository). --mini adds the read-only check of the live service."))
+    "repository) and app (app-vX.Y.Z in the plugins repository). A candidate X.Y.Z on Beta is not expected on PyPI: it comes there\n"
+    "with its promotion. --mini adds the read-only check of the live service."))
 def release_verify(version: str | None = typer.Argument(None, metavar="[VERSION]", help="X.Y.Z; not needed for --site or --mini alone."),
                    surface: list[str] = typer.Option([], "--surface", metavar="pypi|release|app[,...]", help="Check only these surfaces (repeatable)."),
                    package: str = typer.Option("heinzel", "--package", help="The PyPI project."),
@@ -555,6 +567,10 @@ def release_verify(version: str | None = typer.Argument(None, metavar="[VERSION]
     if not wanted and not site and not mini:
         raise Refuse("nothing to verify: give a version, --site or --mini", "sm release verify --help", code=2)
     verify = moved("release_read_lib.verify")
+    note = ""
+    if "pypi" in wanted and not surface and version and on_beta(version):  # only when it is sure: an unread stage expects everything
+        wanted.remove("pypi")
+        note = f"SKIP pypi {package} {version}: a candidate on Beta comes to PyPI with its promotion"
     calls = []
     for name in wanted:
         if name == "pypi":
@@ -566,7 +582,7 @@ def release_verify(version: str | None = typer.Argument(None, metavar="[VERSION]
     lines: list[str] = []
     for call, args in calls:
         lines += captured(lambda call=call, args=args: 0 if call(args) else 1)[1]
-    result = ReleaseVerify(version=version or "", checks=[SurfaceCheck(passed=text.startswith("PASS "), text=text[5:]) for text in lines], lines=list(lines))
+    result = ReleaseVerify(version=version or "", checks=[SurfaceCheck(passed=text.startswith("PASS "), text=text[5:]) for text in lines], lines=[*lines, *([note] if note else [])])
     if mini:
         try:
             from .go import world
@@ -600,8 +616,12 @@ def release_after(version: str = typer.Argument(..., metavar="VERSION", help="Th
     if not VERSION.fullmatch(version):
         raise Refuse(f"{version!r} is not a version X.Y.Z or X.Y.ZrcN", "sm release after --help", code=2)
     chores = moved("release_read_lib.chores")
-    _, out, _ = captured(chores.cmd_post, SimpleNamespace(version=version))
+    code, out, _ = captured(chores.cmd_post, SimpleNamespace(version=version))
     lines = translated(out)
+    if code == WAITING:
+        raise Wait(lines[0], "facts about this version that can be read and agree", next_cmd=f"sm why {version}")
+    if code:
+        raise Refuse(lines[0], f"sm why {version}")
     return ReleaseAfter(version=version, steps=[text.strip() for text in lines[1:]], lines=lines)
 
 

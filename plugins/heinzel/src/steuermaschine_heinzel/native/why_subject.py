@@ -32,7 +32,7 @@ from .ci_read import CiWhy
 from .go import world
 from .queue import QueueWhy
 from .queue_lib import core_facts
-from .release_lib import rc
+from .release_lib import rc, stage
 from .release_read import ReleaseStatus
 from .tasks_lib import beads
 from .tasks_lib.beads import TaskShown
@@ -62,12 +62,18 @@ class WhyRelease(Model):
     version: str
     status: ReleaseStatus
     stages: list[release_stages.Stage] = []
+    about: stage.About | None = None  # what the number is now: candidate or release, and since when
+    about_line: str = ""
+    newest: rc.Rc | None = None  # of a promoted candidate: the same proofs and clock `sm why` gave while it was on Beta
 
     def render(self) -> list[str]:
+        return [*filter(None, [self.about_line]), *self.flight_lines()]
+
+    def flight_lines(self) -> list[str]:
         if self.status.active and self.status.version and self.status.version != self.version:
             return [f"v{self.version} is not in flight; the release in flight is v{self.status.version}:", *self.status.render()]
         lines = [*(self.status.render() or [f"v{self.version}: no release in flight"]), *self.stage_lines()]
-        released = any(row.name == "tag and release" and row.end for row in self.stages)
+        released = any(row.name == "tag and release" and row.end for row in self.stages) or bool(self.about and self.about.stage)  # on Beta, public, or unread
         return lines if released or self.status.active else [*lines, f"NEXT     sm release drive {self.version}   (cuts it, or goes on where it stopped)"]
 
     def stage_lines(self) -> list[str]:
@@ -97,8 +103,19 @@ def checkout_repo() -> str | None:
     return found if found and found.lower() != world().repo.lower() else None
 
 
+def about(version: str) -> stage.About:
+    """What the plain number X.Y.Z is now. A stage that cannot be read is said, never guessed: the release view follows."""
+    from .release_ci import client
+    from .release_lib.binding import core_repo
+
+    try:
+        return stage.about(stage.reader(client(), core_repo()), version)
+    except RuntimeError as error:
+        return stage.About(version=version, stage="unknown", why=str(error))
+
+
 def release_candidate(version: str) -> rc.RcView:
-    """`sm why X.Y.ZrcN`: that RC's stages and G1 (read only); not published: Core's readiness for it."""
+    """`sm why VERSION` of a candidate: its stages and G1 (read only); not published: Core's readiness for it."""
     from . import driver
     from .release_ci import client
     from .release_lib import ios
@@ -122,7 +139,7 @@ def release_candidate(version: str) -> rc.RcView:
     tags = [(row.tag, row.published_at) for row in releases]
     if found.published_at and not any(tag == found.tag and rc.epoch(at) == rc.epoch(found.published_at) for tag, at in tags):
         history_error = history_error or "the release list does not match the requested publication"
-    hour, week = (None, None) if history_error else rc.publication_counts(tags, now)
+    hour, week = (None, None) if history_error else rc.publication_counts(tags, now, {row.tag for row in releases if row.candidate})
     return rc.RcView(newest=found, named=True, macs=macs, published_1h=hour, published_7d=week, history_error=history_error, unknown=unknown)
 
 
@@ -201,8 +218,9 @@ def now() -> WhyNow:
     "sm why 795        (sm why 0.9.54, sm why 44934734258, sm why main, sm why fix/topic, sm why lb7p, sm why)",
     "the command on the WHY or NEXT line it prints",
     "SUBJECT: a number under 100000 is a pull request of the repository of the current checkout (plugins, acme, sf), else of\n"
-    "the core repository; `plugins 141` (or `sm 139`) names that repository's PR from anywhere; a larger number is a run id; X.Y.Z a version;\n"
-    "X.Y.ZrcN a build (its stages to published and its G1 clock);\n"
+    "the core repository; `plugins 141` (or `sm 139`) names that repository's PR from anywhere; a larger number is a run id;\n"
+    "X.Y.Z a version: first whether it is a release candidate on Beta or the release, and since when (read from GitHub, for the\n"
+    "number does not say it), then its stages; X.Y.ZrcN a build (its stages to published and its G1 clock);\n"
     "`main` the main branch; a full GitHub PR URL that pull request in the repository it names; a word with a slash a branch\n"
     "(its pull request); any other word an issue. Without SUBJECT: why the merge queue does not merge, and the release in\n"
     "flight. A pull request with a red required check also shows the CI cause; a red merge gate of a core PR also shows\n"
@@ -240,12 +258,19 @@ def answer(subject: str | None, number: str | None) -> PullRequestWhy | CiWhy | 
         version = found.group(1) if found else str(subject)
         if rc.is_rc(version):
             return release_candidate(version)
+        known = about(version)
+        said = known.line(runtime().providers.clock.now())
+        if known.stage == stage.CANDIDATE:
+            return release_candidate(version).model_copy(update={"about": said})
         status = release_read.release_status(line=False)
         if status.version == version and status.phase == release_read.REVIEWED_PHASE:
             return WhyRelease(version=version, status=status)
         if not status.version and (reviewed := release_read.reviewed_resume_status(version, status)):
             return WhyRelease(version=version, status=reviewed)
-        return WhyRelease(version=version, status=status, stages=stage_table(version))
+        if not known.stage and status.version != version:
+            return WhyRelease(version=version, status=status, about=known, about_line=f"v{version}: nothing is tagged or published under this number")
+        proofs = release_candidate(version).newest if known.promoted_at else None
+        return WhyRelease(version=version, status=status, stages=stage_table(version), about=known, about_line=said, newest=proofs)
     if what == "main":
         return ci_evidence.ci_main()
     if what == "url":

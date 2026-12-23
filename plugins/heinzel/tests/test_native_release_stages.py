@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from steuermaschine.testing import FakeCommands
 from steuermaschine_heinzel.native import release_stages as st
 
 
@@ -113,8 +114,9 @@ def test_the_driver_holds_the_window_from_an_unfinished_resume_to_live_ok(monkey
     monkeypatch.setattr(release, "runner", lambda: type("Runner", (), {})())
     monkeypatch.setattr(release.wire, "require_records", lambda: None)  # a records checkout is set elsewhere; alone this test has none
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: before_actions() or (0, [], []))
-    monkeypatch.setattr(release, "world", lambda: type("W", (), {"now": lambda self: 1.0, "state_dir": tmp_path})())
+    monkeypatch.setattr(release, "world", lambda: type("W", (), {"now": lambda self: 1.0, "state_dir": tmp_path, "commands": FakeCommands()})())
     monkeypatch.setattr(release.release_ios, "stage", lambda w, v: [])
+    monkeypatch.setattr(release.mini, "held_back", lambda gh, version: "")  # a release, not a candidate
     monkeypatch.setattr(release.mini, "update", lambda w, v: type("P", (), {"render": lambda self: ["LIVE-OK " + v], "exit_code": 0, "live": True})())
     receipts = {"finished": False}
     monkeypatch.setattr(release, "receipt_of", lambda module, v: ("candidate", dict(receipts)))
@@ -191,8 +193,8 @@ def test_pull_request_facts_pick_the_ci_runs_of_the_release_pr_head(tmp_path):
 
 
 def test_released_at_reads_the_publish_time_or_nothing(tmp_path):
-    assert st.released_at(FakeWorld(tmp_path, {"release": {"publishedAt": "2026-11-22T04:13:00Z"}}), "0.9.54") == "2026-11-22T04:13:00Z"
-    assert st.released_at(FakeWorld(tmp_path, {"release": RuntimeError("none")}), "0.9.54") == ""
+    assert st.released_at(FakeWorld(tmp_path, {"release": {"publishedAt": "2026-11-22T04:13:00Z"}}), "0.9.54") == ("2026-11-22T04:13:00Z", "")
+    assert st.released_at(FakeWorld(tmp_path, {"release": RuntimeError("none")}), "0.9.54") == ("", "")
 
 
 def test_gather_keeps_the_recorded_row_of_an_expired_run(tmp_path):

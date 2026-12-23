@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ from steuermaschine import statsreport, usagelog
 from steuermaschine.models import Model
 
 from .. import channels
+from . import stage
 
 RC = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)rc([0-9]+)")
 FINAL = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
@@ -50,6 +51,13 @@ RULESETS = (  # (the settings' names, the pattern, the rules it must have)
 )
 """The rulesets of research release-branch-settings, section 2. Exact patterns, never a wider one: `v*` on the signing
 environment would let any hand-pushed tag reach it. Core's `release_cut.py ready` also reads their bypass actors."""
+ALL_RULES, BUILD_TAGS = {"creation", "update", "deletion", "non_fast_forward"}, "refs/tags/v*.dev*"
+PLAIN_BRANCHES = "refs/heads/release/v*"
+PLAIN_RULESETS = (
+    ("B1, B2", PLAIN_BRANCHES, ("creation", "update", "deletion", "non_fast_forward")),
+    ("B3', B4a, B4b", TAGS, ("creation", "update", "deletion")),
+)
+"""The same rules when candidates carry plain numbers: on every `v*` tag and every `release/v*` branch."""
 PACKAGE = "heinzel"
 G1_TARGET, G1_STRETCH = 30.0, 20.0
 REQUEST_KIND, REQUEST_KEY = "release.rc", "requests"
@@ -74,6 +82,11 @@ def is_rc(text: str) -> bool:
     return RC.fullmatch(text) is not None
 
 
+def is_candidate(tag: str, plain: Collection[str]) -> bool:
+    """A candidate by its number, or one of PLAIN: the tags X.Y.Z that were cut as candidates."""
+    return is_rc(tag) or tag in plain
+
+
 def next_rc(tags: list[str]) -> str:
     """The next RC from the tags: N+1 of the highest RC above the latest final version, else rc1 of the next patch."""
     finals = [key(t)[:3] for t in tags if FINAL.fullmatch(t)]
@@ -83,6 +96,17 @@ def next_rc(tags: list[str]) -> str:
         x, y, z, n = rcs[0]
         return f"{x}.{y}.{z}rc{int(n) + 1}"
     return f"{latest[0]}.{latest[1]}.{latest[2] + 1}rc1"
+
+
+def next_plain(tags: list[str], branches: Collection[str] = ()) -> str:
+    """The next candidate with a plain number, as Core's `release_version.next_number` counts: the patch above every number a
+    tag or a release branch used up, for a failed candidate burns its number. "" while the newest rc series has no final:
+    Core refuses a cut until that one is released."""
+    finals = [key(t)[:3] for t in tags if FINAL.fullmatch(t)]
+    if max((key(t)[:3] for t in tags if RC.fullmatch(t)), default=(0, 0, 0)) > max(finals, default=(0, 0, 0)):
+        return ""
+    x, y, z = max(finals + [key(b)[:3] for b in branches if FINAL.fullmatch(b)], default=(0, 0, 0))
+    return f"{x}.{y}.{z + 1}"
 
 
 # ----------------------------------------------------------------------------- readiness (reads only)
@@ -114,7 +138,7 @@ def _variable(gh: Any, repo: str, name: str) -> tuple[str | None, str]:
 
 
 def _rulesets(gh: Any, repo: str) -> tuple[set[tuple[str, str]], str]:
-    """(ref pattern, rule) of the active rulesets without an exclude, or (nothing, why)."""
+    """(ref pattern, rule) of the active rulesets without an exclude, or (nothing, why). The rules `ALL_RULES` only."""
     listed, why = gh.try_json(["api", f"repos/{repo}/rulesets"])
     if not isinstance(listed, list):
         return set(), why or "no answer"
@@ -126,9 +150,25 @@ def _rulesets(gh: Any, repo: str) -> tuple[set[tuple[str, str]], str]:
         if not isinstance(one, dict):
             return set(), why or "no answer"
         refs = (one.get("conditions") or {}).get("ref_name") or {}
-        if not refs.get("exclude"):
-            found |= {(str(p), str(r.get("type"))) for p in refs.get("include") or [] for r in one.get("rules") or []}
+        # old Dev builds are deleted by Core, and nobody but the key makes one: only the deletion rule may leave them out
+        kinds = {str(r.get("type")) for r in one.get("rules") or []} & ({"deletion"} if refs.get("exclude") == [BUILD_TAGS] else set() if refs.get("exclude") else ALL_RULES)
+        found |= {(str(p), kind) for p in refs.get("include") or [] for kind in kinds}
     return found, ""
+
+
+NOT_FROM_MAIN = ("Core's variable RELEASE_CHANNELS names beta: a new version is cut as a candidate with a plain number, and Core's promotion makes the same "
+                 "files the release")
+
+
+def plain_numbers(gh: Any, repo: str) -> tuple[bool, str]:
+    """(whether Core cuts candidates as plain X.Y.Z now, why that cannot be read)."""
+    value, why = _variable(gh, repo, CHANNELS)
+    return channels.plain_numbers(value), why
+
+
+def given(patterns: set[tuple[str, str]], pattern: str, rule: str) -> bool:
+    """An active ruleset gives the refs of PATTERN this RULE: its own, or the one of every `v*` tag or release branch."""
+    return any((have, rule) in patterns for have in (pattern, pattern.replace("v*rc*", "v*")))
 
 
 def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
@@ -151,13 +191,12 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
                 except ValueError:
                     workflow = ""
     value, why = _variable(gh, repo, CHANNELS)
-    channel_needs = f"owner setting, last: repository variable {CHANNELS} names {channels.CANDIDATES} (only after the cut job is on main)"
+    plain = channels.plain_numbers(value)
+    channel_needs = f"owner setting, last: repository variable {CHANNELS} names {channels.CANDIDATES}, or {channels.PLAIN_NUMBERS} for plain numbers (only after the cut job is on main)"
     if why:
         checks.append(Check(name=f"variable {CHANNELS}", state=UNKNOWN, detail=why, needs=channel_needs))
-    elif value is None:
-        checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail="unset", needs=channel_needs))
-    elif not (cuts := channels.cuts_candidates(value))[0]:
-        checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail=f"is {value!r}" + (f": {cuts[1]}" if cuts[1] else ""), needs=channel_needs))
+    elif value is None or not channels.cuts_candidates(value):
+        checks.append(Check(name=f"variable {CHANNELS}", state=MISSING, detail="unset" if value is None else f"is {value!r}", needs=channel_needs))
     else:
         checks.append(Check(name=f"variable {CHANNELS}", state=OK, detail=value))
     data, why, absent = _api(gh, f"repos/{repo}/environments/{DEPLOY_ENVIRONMENT}/secrets")
@@ -169,25 +208,29 @@ def readiness(gh: Any, repo: str) -> tuple[list[Check], str]:
     else:
         checks.append(Check(name=f"secret {DEPLOY_KEY}", state=MISSING if absent else UNKNOWN,
                             detail=f"no environment {DEPLOY_ENVIRONMENT}" if absent else f"not readable with this token ({why})", needs=key_needs))
-    patterns, why = _rulesets(gh, repo)
-    for label, pattern, rules in RULESETS:
+    patterns, unread = _rulesets(gh, repo)
+    for label, pattern, rules in PLAIN_RULESETS if plain else RULESETS:
         needs = f"owner settings {label}: the reviewed ruleset text for {pattern}"
-        absent_rules = [r for r in rules if (pattern, r) not in patterns]
-        if why:
-            checks.append(Check(name=f"ruleset {pattern}", state=UNKNOWN, detail=why, needs=needs))
+        absent_rules = [r for r in rules if not given(patterns, pattern, r)]
+        if unread:
+            checks.append(Check(name=f"ruleset {pattern}", state=UNKNOWN, detail=unread, needs=needs))
         else:
             checks.append(Check(name=f"ruleset {pattern}", state=MISSING if absent_rules else OK,
                                 detail=f"no active ruleset gives it: {', '.join(absent_rules)}" if absent_rules else "active", needs=needs))
     for env in SIGNING_ENVIRONMENTS:
         data, why, absent = _api(gh, f"repos/{repo}/environments/{env}/deployment-branch-policies")
-        needs = f"owner setting B5': tag v*rc* on environment {env}"
+        wanted = (TAGS if plain else RC_TAGS).removeprefix("refs/tags/")
+        needs = f"owner setting B5': tag {wanted} on environment {env}"
         rows = (data or {}).get("branch_policies") if isinstance(data, dict) else None
         if isinstance(rows, list):
             admitted = sorted(str(r.get("name")) for r in rows if isinstance(r, dict) and r.get("type") == "tag")
-            tagged = admitted == [RC_TAGS.removeprefix("refs/tags/")]
-            checks.append(Check(name=f"environment {env} admits tag v*rc*", state=OK if tagged else MISSING, detail="yes" if tagged else f"admits {', '.join(admitted) or 'no tag'}", needs=needs))
+            # a pattern may be wider than needed only when nobody but the key can make such a tag: else a hand-pushed one is signed
+            open_to_all = [name for name in admitted if not unread and not given(patterns, f"refs/tags/{name}", "creation")]
+            tagged = bool({wanted, "v*"} & set(admitted)) and not open_to_all
+            said = f"admits {', '.join(admitted) or 'no tag'}" + (f"; anybody may make {', '.join(open_to_all)}" if open_to_all else "")
+            checks.append(Check(name=f"environment {env} admits tag {wanted}", state=OK if tagged else MISSING, detail="yes" if tagged else said, needs=needs))
         else:
-            checks.append(Check(name=f"environment {env} admits tag v*rc*", state=UNKNOWN, detail=why or "no answer", needs=needs))
+            checks.append(Check(name=f"environment {env} admits tag {wanted}", state=UNKNOWN, detail=why or "no answer", needs=needs))
     return checks, workflow
 
 
@@ -225,12 +268,28 @@ def open_requests(data: Any) -> list[dict[str, Any]]:
     return [r for r in rows or [] if isinstance(r, dict) and r.get("state") in (CUTTING, TAGGED)]
 
 
+def brought_out(data: Any) -> set[str]:
+    """The tags of the requests that were published, also when a person withdrew them later (GitHub shows such a release as a
+    draft, like one that never came out), and of those still on their way."""
+    rows = data.get("requests") if isinstance(data, dict) else None
+    return {f"v{r.get('version')}" for r in rows or [] if isinstance(r, dict) and r.get("state") in (CUTTING, TAGGED, PUBLISHED)}
+
+
+def out_now(gh: Any, repo: str, data: Any) -> tuple[set[str], str]:
+    """(every version tag that is public on GitHub or that the requests DATA brought out or still bring out, why it cannot be read)."""
+    rows, why = gh.try_json(["release", "list", "-R", repo, "-L", "60", "--json", "tagName,isDraft"])
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return set(), why or "no list"
+    return {str(r.get("tagName")) for r in rows if r.get("isDraft") is False} | brought_out(data), ""
+
+
 # ----------------------------------------------------------------------------- the plan of `sm release build`
 class RcPlan(Model):
     commit: str = ""
     requested: str = ""  # the COMMIT argument as given; "" = main's head
     on_main: bool = False
     version: str = ""  # the next RC by the tags
+    plain: bool = False  # Core cuts X.Y.Z: the same files become the release
     base_rule: str = ("Core's cut job takes the newest merged main commit at or before this commit whose tree passed CI "
                       "(the PR's tested-tree receipt chain, else main's push run); it refuses while main is red there")
     publishes: list[str] = ["GitHub pre-release (never Latest)", "wheel, attested", "Mac app, Developer ID signed and notarized",
@@ -246,7 +305,8 @@ class RcPlan(Model):
         out = ["BUILD PLAN",
                f"  commit     {self.commit or '?'}" + (" (main's head)" if not self.requested else f" (requested {self.requested})")
                + ("" if self.on_main else "  NOT ON MAIN"),
-               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the build)",
+               f"  version    {self.version or '?'} (by the tags; Core's cut job numbers the build)"
+               + ("; a candidate with a plain number: its promotion makes these files the release" if self.plain else ""),
                f"  base       {self.base_rule}",
                f"  publishes  {'; '.join(self.publishes)}",
                "READINESS (read only; no setting is changed here)",
@@ -272,10 +332,30 @@ def resolve(gh: Any, repo: str, ref: str) -> tuple[str, bool, str]:
 
 def tags(gh: Any, repo: str) -> tuple[list[str], str]:
     """Every tag `v*` of the repository (all pages)."""
-    done = gh.run(["api", "--paginate", f"repos/{repo}/git/matching-refs/tags/v", "--jq", ".[].ref"])
+    return _refs(gh, repo, "tags/")
+
+
+def branches(gh: Any, repo: str) -> tuple[list[str], str]:
+    """The TAG of every release branch `release/TAG`: a cut that stopped after its branch used up that number too."""
+    return _refs(gh, repo, "heads/release/")
+
+
+def _refs(gh: Any, repo: str, under: str) -> tuple[list[str], str]:
+    done = gh.run(["api", "--paginate", f"repos/{repo}/git/matching-refs/{under}v", "--jq", ".[].ref"])
     if done.rc:
         return [], gh.why(done)
-    return [line.strip().removeprefix("refs/tags/") for line in done.out.splitlines() if line.strip()], ""
+    return [line.strip().removeprefix(f"refs/{under}") for line in done.out.splitlines() if line.strip()], ""
+
+
+def next_version(gh: Any, repo: str, found: list[str], plain: bool) -> tuple[str, str]:
+    """(the next candidate by the tags FOUND and, for a plain number, the release branches; why there is none)."""
+    if not plain:
+        return next_rc(found), ""
+    names, why = branches(gh, repo)
+    if why:
+        return "", f"the release branches could not be read ({why})"
+    version = next_plain(found, names)
+    return version, "" if version else "the newest candidate rcN has no final release yet: that one is released before a plain number is cut"
 
 
 def _children(lines: list[str], start: int, end: int) -> list[tuple[int, str]]:
@@ -331,6 +411,7 @@ class Rc(Model):
     url: str = ""
     created_at: str = ""
     published_at: str = ""
+    promoted_at: str = ""  # a candidate with a plain number that became the release
     start: str = ""
     start_kind: str = ""  # request | created
     end: str = ""
@@ -372,6 +453,7 @@ class RcView(Model):
     named: bool = False  # an explicitly requested tag need not be the newest
     checks: list[Check] = []  # only when no RC is published yet, or for `sm release build`
     macs: list[Mac] = []
+    about: str = ""  # `sm why X.Y.Z` of a candidate with a plain number: what the number is now
     target: float = G1_TARGET
     stretch: float = G1_STRETCH
     unknown: list[str] = []
@@ -389,12 +471,14 @@ class RcView(Model):
         state = "published" if rc.published else "not published yet: " + ", ".join(s.name for s in rc.stages if not s.done)
         mark = "" if rc.met is None else ("  G1 MET" if rc.met else "  G1 NOT MET")
         accepted = {True: "accepted", False: "not yet judged", None: "acceptance unread"}[rc.accepted]
+        if rc.promoted_at:
+            accepted = f"promoted to Stable {rc.promoted_at[:16]}"
         if rc.rejected:
             accepted = "NOT ACCEPTED"
         return f"{label}{rc.tag}: {state}; G1 {took} (from the {rc.start_kind or 'start'}){mark}; {accepted}"
 
     def render(self) -> list[str]:
-        out = [f"BUILDS  {self.headline()}"]
+        out = [self.about, f"PROOFS  {self.headline()}"] if self.about else [f"BUILDS  {self.headline()}"]
         if self.newest is not None:
             out += [f"     {s.line()}" for s in self.newest.stages]
             if self.newest.upload_accepted:
@@ -426,13 +510,14 @@ def _asset(assets: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
 
 def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
            ios_build: Callable[[str], str] | None = None) -> list[Stage]:
-    """The five conditions of PUBLISHED for one RC release (the REST release object). IOS_BUILD: what TestFlight calls
+    """The conditions of PUBLISHED for one candidate's release (the REST release object). IOS_BUILD: what TestFlight calls
     the candidate's build (`0.9.99rc1 = TestFlight 0.9.99 (61)`), shown with the stage."""
     assets = [a for a in release.get("assets") or [] if isinstance(a, dict)]
     public = bool(release.get("published_at")) and not release.get("draft")
     pre = bool(release.get("prerelease"))
-    out = [Stage(name="GitHub pre-release public", done=public and pre, at=str(release.get("published_at") or "") if public else "",
-                 detail="" if pre or not public else "published, but not marked a pre-release")]
+    promoted = stage.promoted_at(assets) if stage.plain(version) and not pre else ""  # the same files, on Stable now
+    out = [Stage(name="GitHub pre-release public", done=public and (pre or bool(promoted)), at=str(release.get("published_at") or "") if public else "",
+                 detail="" if pre or not public else f"promoted to Stable {promoted[:16]}" if promoted else "published, but not marked a pre-release")]
     wheel = _asset(assets, f"{PACKAGE}-{version}-py3-none-any.whl")
     digest = str((wheel or {}).get("digest") or "")
     if wheel is None or not digest.startswith("sha256:"):
@@ -445,8 +530,9 @@ def stages(gh: Any, repo: str, release: dict[str, Any], version: str, pypi: Call
     app = _asset(assets, f"{PACKAGE}-desktop-swift-{version}-darwin-arm64.tar.gz")
     out.append(Stage(name="Mac app signed and notarized", done=app is not None, at=str((app or {}).get("updated_at") or ""),
                      detail="Publish uploads only the signed, notarized build" if app else "no desktop app on the release"))
-    at = pypi(PACKAGE, version)
-    out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
+    if is_rc(version):  # a candidate with a plain number reaches PyPI only with its promotion: PyPI would take it for a release
+        at = pypi(PACKAGE, version)
+        out.append(Stage(name="PyPI", done=bool(at), at=at, detail="" if at else "not on PyPI"))
     at = testflight(version)
     name = ios_build(version) if ios_build else ""
     out.append(Stage(name="TestFlight build in internal group", done=bool(at), at=at,
@@ -586,24 +672,25 @@ def one(gh: Any, repo: str, tag: str, pypi: Callable[[str, str], str], testfligh
     marked = any(isinstance(x, dict) and x.get("name") == "acceptance.json" for x in release.get("assets") or [])
     accepted = _verdict(gh, repo, tag) if marked else False
     return Rc(tag=tag, version=version, url=str(release.get("html_url") or ""), created_at=created, published_at=published,
+              promoted_at=stage.promoted_at(release.get("assets") or []) if stage.plain(version) and release.get("prerelease") is False else "",
               upload_accepted=upload(version) if upload else "",
               start=start, start_kind="request" if asked else "release's creation (no request recorded here)", end=end, minutes=minutes, published=done,
               accepted=accepted, rejected=marked and accepted is False, met=None if minutes is None else minutes <= G1_TARGET, stretch_met=None if minutes is None else minutes <= G1_STRETCH,
               stages=found), ""
 
 
-def publication_counts(tags: list[tuple[str, str]], now: float) -> tuple[int, int]:
-    """Distinct public GitHub RC tags in the trailing hour and week, using publication time."""
-    stamped = [(tag, at) for tag, published in tags if is_rc(tag) and (at := epoch(published)) is not None and at <= now]
+def publication_counts(tags: list[tuple[str, str]], now: float, plain: Collection[str] = ()) -> tuple[int, int]:
+    """Distinct public GitHub candidates in the trailing hour and week, using publication time. PLAIN: see `is_candidate`."""
+    stamped = [(tag, at) for tag, published in tags if is_candidate(tag, plain) and (at := epoch(published)) is not None and at <= now]
     return len({tag for tag, at in stamped if at > now - 3600}), len({tag for tag, at in stamped if at > now - 7 * 86400})
 
 
 def view(gh: Any, repo: str, release_tags: list[tuple[str, str]], now: float, pypi: Callable[[str, str], str], testflight: Callable[[str], str],
          requests: list[dict[str, Any]], macs: list[Mac], ios_build: Callable[[str], str] | None = None,
-         upload: Callable[[str], str] | None = None, history_error: str = "") -> RcView:
-    """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order)."""
-    rcs = sorted(((t, p) for t, p in release_tags if is_rc(t)), key=lambda tp: epoch(tp[1]) or 0.0, reverse=True)
-    hour, week = (None, None) if history_error else publication_counts(rcs, now)
+         upload: Callable[[str], str] | None = None, history_error: str = "", plain: Collection[str] = ()) -> RcView:
+    """The RC view over RELEASE_TAGS ((tag, published_at) of Core's published releases, any order). PLAIN: see `is_candidate`."""
+    rcs = sorted(((t, p) for t, p in release_tags if is_candidate(t, plain)), key=lambda tp: epoch(tp[1]) or 0.0, reverse=True)
+    hour, week = (None, None) if history_error else publication_counts(rcs, now, plain)
     if not rcs:
         checks, _ = readiness(gh, repo) if not history_error else ([], "")
         return RcView(checks=checks, macs=macs, published_1h=hour, published_7d=week, history_error=history_error)

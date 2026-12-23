@@ -32,3 +32,9 @@ Match a [worktree assignment](bead-schema.md#worktree-assignment-times) only whe
 and one PR have the same nonempty `branch_key`, the known bead links agree and the PR opened at or after
 the assignment. A branch may have been reused. Omit ambiguous matches and missing clocks. Never treat a queue
 entry, a PR update, or a later merge as the opening of a PR.
+
+## Releases
+
+Each row of `releases[]` has `repo`, `tag`, `published_at` and `url`. For Core's version tags `stage` is `build`, `candidate` or
+`release`, by the release's pre-release flag; it is empty for any other tag. `promoted_at` is the time a candidate with a plain
+number X.Y.Z became the release, empty otherwise: `published_at` stays the time of the candidate.

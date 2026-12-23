@@ -226,7 +226,7 @@ def test_mini_update_never_takes_an_rc_and_runs_nothing():
     w = SimpleNamespace(settings=None, commands=None)  # any use of the world would fail
     proof = mini.update(w, "0.9.99rc1")  # type: ignore[arg-type]
     assert not proof.live and proof.exit_code == 1 and "release candidate" in proof.reason and proof.target == "0.9.99rc1"
-    assert mini.CHANNEL == "stable" and not mini.follows("0.9.99rc1") and mini.follows("0.9.99")
+    assert mini.CHANNEL == "stable" and mini.by_name("0.9.99rc1") and not mini.by_name("0.9.99")
 
 
 def test_mini_commands_still_take_only_a_final_minimum(tmp_path):

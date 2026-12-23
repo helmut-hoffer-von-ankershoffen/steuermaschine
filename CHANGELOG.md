@@ -9,6 +9,51 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `main-sonar` is a new alert: Core's job "Sonar ratings" is red on main. It comes while the rest of the run still goes, names the
+  rule, the file, the line and whether the line is new, and the two ways out: a fix, or a written closure of a false alarm and
+  then the scan of that run again. The build timer cuts nothing while the ratings are red.
+- `sm release resume X.Y.ZrcN --republish --reason R` also publishes a build again that `sm release build` or the timer cut on its
+  release branch: the same tag, only the failed jobs of its Publish run, then the follower with every check of origin and
+  signing as the first time. The alarm of a failed build names this way and `sm release build`.
+- The build timer counts what was merged since the last version that came out: a tag whose Publish failed is no longer the last one,
+  a build that a person withdrew still is. The second start of a cut that had to wait respects red Sonar ratings too.
+- `sm release promote X.Y.Z` runs Core's workflow "Promote" for a candidate on Beta: without `--live` its dry run, which judges
+  every proof and writes nothing, with `--live` the promotion with the very same files. It reads the open P0 and P1 bugs of the
+  product from the tracker: one that Stable does not have holds the candidate back, the others are named in the output and in
+  Core's record (a P0 needs `--despite-p0 REASON`). A fix counts when its merged pull requests are in the candidate's commit,
+  and a version only when somebody named it: `sm work add --found-in` and `sm work set ID found_in=V` now keep that as `named_in`,
+  apart from the newest release that sm fills in. It follows the run and names each missing proof with what brings it. The same command resumes a
+  promotion that stopped. `sm release verify X.Y.Z` expects a candidate on Beta nowhere on PyPI.
+- `sm release after X.Y.Z` prints no checklist while nobody can say what the version is: GitHub does not answer, or the facts
+  contradict each other (exit 75). `--live` stops then too, the owner update names candidates as candidates, and with `beta` in
+  RELEASE_CHANNELS the local train cuts nothing from main, not even with `--now`.
+- The Bash hook no longer reads the text a command writes into a file (a here-document with a quoted end word) as commands. When
+  the same command line starts a shell, a script or ssh, everything is still read; the rule against `--no-verify` and force
+  pushes reads the whole text as before.
+- `sm why X.Y.Z` says first what the number is: a release candidate and since when it is on Beta, the release and when it was
+  promoted, or a release cut from main. A stage that GitHub does not tell is said to be unknown. `sm status --releases` counts
+  both ways of numbering side by side: a promoted candidate is a release from its promotion on (channels, tokens per release),
+  Beta keeps it until the next one comes, and a bug met on a candidate did not reach Stable. A new issue, the sweep, the released
+  stamps and the checklist after a publication take no candidate for a release.
+- A candidate with a plain number goes to the internal TestFlight group like any other, and `beta` in `RELEASE_CHANNELS` counts as
+  ready. After its promotion the same build stays: the follower uploads no second one.
+- A candidate with a plain number is followed like any other: the origin of its tag is proven before anything of it is built or
+  signed, its signing is approved only while it is not public, and a plain tag off main that nobody here asked for raises
+  `rc-tag-unasked`. The release watch reads the runs of such tags too.
+- `sm release build` and the build timer can cut a candidate with a plain number: the next X.Y.Z above every number a tag or a
+  release branch used up, never while the last rcN has no final release. The readiness then asks the rules of every `v*` tag. A
+  signing environment that admits a wider tag pattern counts only when nobody but the deploy key can make such a tag. With
+  `beta` in `RELEASE_CHANNELS`, `sm release X.Y.Z` no longer cuts a new version from main.
+- Whether a Core version is a build, a candidate or a release is read from GitHub, no longer from its number: where its tag was
+  cut, the pre-release flag, the promotion record. So a candidate with a plain number X.Y.Z counts as a candidate, is stable only
+  from its promotion on, never goes live on the Mini, is made Stable by Core's `promote.yml` only, and stamps no issue as
+  released. `sm status --activity` names the `stage` of each release and, for a promoted one, `promoted_at`.
+- A main run that ended because GitHub cut a job off (the job's own time limit, or a fault of GitHub's machines) is rerun once by
+  the queue itself, also during a release, when the job's log shows no failure before the end and did not go silent long before
+  it. Otherwise, and when it is cut off again, it is at once the alert `main-cut-off:RUN` with the job, its time, the reason
+  and the command. A run that a person cancelled or a newer commit replaced stays as it is.
+- `queue-standstill` is a new alert: queued Core pull requests wait for more than 15 minutes because of main's state or a merge
+  freeze, and no unfinished run of main or of a release will change that. Both alerts wake the coordinator.
 - The queue loop no longer uses a whole processor core while it is idle. It compared every queue item with its journal after each
   pass of a second, and read and parsed the journal of main (98 MB) nine times for it. A process now reads each part of a
   journal once, and an idle pass only looks at the times of the files. `sm status` and every other command that reads the
@@ -53,8 +98,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   Telegram bridge's send script is no longer picked up by itself.
 - The old name of the Dev channel is gone from the code, the files' names, the texts and the test data; a test fails when it
   comes back. sm reads hz's old stored value (`edge`, up to 0.9.99rc32) in one place and shows `dev`. The readiness of
-  release candidates accepts `rc` or, for now, `edge` in Core's variable `RELEASE_CHANNELS`; `beta` is not ready, with the
-  reason, until sm can follow candidates with a plain number. The release watch and the
+  release candidates accepts `rc`, `beta` or, for now, `edge` in Core's variable `RELEASE_CHANNELS`. The release watch and the
   rejection check no longer know Core's switched-off workflow `edge.yml`; the agent report activities are now `dev` and `beta`.
 - `sm status --releases` says what the work costs in tokens, approximately: per closed issue, pull request, build, release
   candidate and release, coordination per build, by model and role, per review round, from cache, and the ten most expensive

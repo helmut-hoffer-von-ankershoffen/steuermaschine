@@ -175,10 +175,13 @@ def test_rc_tag_run_that_passes_clears_and_an_unreadable_tag_list_changes_nothin
     assert "release-workflow:publish.yml" not in world.raised and world.cleared == ["release-workflow:publish.yml"]
 
 
-def test_only_rc_tags_count_not_final_tags_or_branches(world):
+def test_only_the_tags_of_candidates_count_not_builds_or_branches(world):
     world.answers.append((0, answer([])))
-    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch="v1.0.0"), run(8, "publish.yml", "failure", branch="rc-fix")])))
+    world.tag_answers.append((0, answer([run(9, "publish.yml", "failure", branch="v1.0.0.dev3"), run(8, "publish.yml", "failure", branch="rc-fix")])))
     assert world.tick() == {}
+    world.answers.append((0, answer([], etag='W/"n"')))
+    world.tag_answers.append((0, answer([run(10, "publish.yml", "failure", branch="v1.0.0")], etag='W/"t2"')))  # a candidate with a plain number
+    assert "tag v1.0.0 ended failure" in world.tick()["release-workflow:publish.yml"]
 
 
 # ----------------------------------------------------------------------------- steuermaschine's own main

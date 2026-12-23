@@ -27,6 +27,7 @@ from pydantic import Field
 
 from steuermaschine import WAITING
 from steuermaschine.engine import Refuse
+from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
@@ -138,6 +139,33 @@ class ReleaseStep(Model):
     already: bool = Field(False, description="The step was found done before this call.")
 
 
+def publish_again(module: Any, version: str, reason: str) -> ReleaseRun | None:
+    """--republish of a candidate cut on its release branch: it has no release receipt, but the request it was cut for; None
+    when nobody here asked for such a cut."""
+    import importlib
+
+    # by name, as the queue does with the timer: an import would put the follower into the review digest of every release writer
+    rc_follow = importlib.import_module("steuermaschine_heinzel.native.rc_follow")
+    from .release_lib import republish as republish_lib
+
+    if not rc_follow.tagged_request(runtime().providers.store, version):
+        return None
+    if len(reason.strip()) < 10:
+        raise Refuse("--republish needs --reason with at least 10 characters", "sm release resume --help", code=2)
+
+    def unpublished() -> None:
+        try:
+            republish_lib.refuse_published(module, version)
+        except module.Stop as stop:
+            raise Refuse(str(stop), f"sm why {version}") from None
+
+    try:
+        lines = rc_follow.republish(version, reason.strip(), unpublished)
+    except Busy:
+        raise Refuse(f"the follower of v{version} is at work: nothing was changed", f"sm why {version}", code=WAITING) from None
+    return ReleaseRun.model_validate({"action": "republish", "version": version, "exit": 0, "lines": lines})
+
+
 class ReleaseRun(Model):
     """What one call of the step runner did."""
 
@@ -222,7 +250,8 @@ def tell_ios_runs(testflight: release_ios.Stage) -> None:
     "the old tag must still be the recorded object. Core's Release tag run on the merge replaces the tag; it verifies the\n"
     "new tag, its record of the old object and the publisher run, then continues the tail (with --live too). A failed\n"
     "candidate is closed and the freeze lifted: fix main, run the same command again. A published version is refused.\n"
-    "--republish --reason R: a tagged build X.Y.ZrcN whose Publish failed and that no surface has: reruns the failed\n"
+    "--republish --reason R: a tagged build X.Y.ZrcN whose Publish failed and that no surface has, also one that `sm release build`\n"
+    "or the timer cut on its release branch (its follower then checks origin and signing as the first time): reruns the failed\n"
     "jobs of the Release tag run that made the tag (same tag, same finished artifacts, at most 3 attempts), checks that the\n"
     "published manifest names that commit and a passed run, then continues the tail. A public release, a draft or a version on\n"
     "PyPI is refused with its next step; an unreadable answer refuses.\n"
@@ -304,9 +333,12 @@ def release_resume(
     publishing = action in ("resume", "replace-tag", "republish")  # all end in the normal tail of an exact release
     if live and (not publishing or not EXACT.fullmatch(version)):
         raise Refuse("--live goes with resuming an exact X.Y.Z only", "sm release resume 0.9.53 --live", code=2)
-    if live and not mini.follows(version):  # before anything runs: an rc is never handed to the live Mini
-        raise Refuse(mini.rc_reason(version), f"sm release resume {version}", code=2)
+    commands: Any = world().commands if live else None
+    if live and (why := mini.held_back(Gh(commands, timeout=20.0), version)):  # before anything runs: a candidate is never handed to the live Mini
+        raise Refuse(why, f"sm release resume {version}", code=2)
     module = runner()
+    if republish and not live and module.state().get("version") != version and (again := publish_again(module, version, reason or "")):
+        return again
     if publishing:  # its candidate gate reads the known failures and beads of the records checkout
         wire.require_records()
     exact = publishing and bool(EXACT.fullmatch(version))

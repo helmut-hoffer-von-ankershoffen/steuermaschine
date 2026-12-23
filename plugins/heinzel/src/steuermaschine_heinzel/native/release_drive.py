@@ -139,6 +139,19 @@ def rc_on_branch(version: str) -> bool:
     return path == "branch" and not statedir.path("release").joinpath(f"v{version}.json").exists()
 
 
+def candidates_only(version: str, in_flight: str, w: Any) -> str:
+    """Why VERSION is not cut as a release from main ('' when it may be): candidates carry plain numbers now, so X.Y.Z is
+    first a candidate and becomes the release with its own files. What is already under way on the older path goes on."""
+    from .release_lib import rc
+
+    if RC.fullmatch(version) or version == in_flight or (version in WORDS and in_flight) or not rc_on_branch(version):
+        return ""
+    plain, why = rc.plain_numbers(w.gh, w.repo)
+    if why:
+        raise Wait(f"how Core numbers a candidate could not be read ({why}), so it is not known whether {version} may be cut from main", "GitHub")
+    return f"{rc.NOT_FROM_MAIN}; {version} is not cut from main" if plain else ""
+
+
 def release_drive(**options: Any) -> ReleaseRun:
     from . import driver
 
@@ -163,6 +176,8 @@ def release_drive(**options: Any) -> ReleaseRun:
         except Refuse:
             in_flight = ""
         guard(version, rows, in_flight, rc_tags(w.repo, w.gh_json))
+        if why := candidates_only(version, in_flight, w):
+            raise Refuse(why, "sm release build", code=2)
         if journals is not None and RC.fullmatch(version):
             journals.append("version", version, "requested", {"version": version}, requested)
     at_publish = IOS_AT_PUBLISH.set(True)  # the iOS build starts when the release is published, beside the tail

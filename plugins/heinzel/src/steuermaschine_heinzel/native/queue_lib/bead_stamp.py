@@ -38,13 +38,13 @@ def pr_facts(pr, repo):
 
 
 def release_facts(tag, repo=CORE):
-    """publishedAt of a non-draft release, else None."""
-    code, out = run("gh", "release", "view", tag, "-R", repo, "--json", "isDraft,publishedAt")
+    """publishedAt of a release on Stable, else None: a draft is none, nor a candidate, whatever its number."""
+    code, out = run("gh", "release", "view", tag, "-R", repo, "--json", "isDraft,isPrerelease,publishedAt")
     try:
         d = json.loads(out) if code == 0 else {}
     except ValueError:
         return None
-    return None if d.get("isDraft") or not d.get("publishedAt") else d["publishedAt"]
+    return None if d.get("isDraft") or d.get("isPrerelease") or not d.get("publishedAt") else d["publishedAt"]
 
 
 def stamp(bead, line, label, dry=False):

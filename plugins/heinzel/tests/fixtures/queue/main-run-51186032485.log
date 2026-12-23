@@ -1,0 +1,49 @@
+2026-12-22T22:39:42.5502131Z 6.35s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_a_release_candidate_installed_from_its_own_wheel_stays
+2026-12-22T22:39:42.5504098Z 6.29s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_a_newer_plugin_stays_while_the_core_moves_up
+2026-12-22T22:39:42.5505879Z 6.29s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_a_newer_core_from_the_index_stays
+2026-12-22T22:39:42.5508055Z 6.10s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_a_newer_core_from_git_stays_at_its_commit_even_when_its_ref_moved[True-v3.0.0]
+2026-12-22T22:39:42.5510391Z 6.01s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_a_newer_core_from_git_stays_at_its_commit_even_when_its_ref_moved[True-main]
+2026-12-22T22:39:42.5512677Z 6.00s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_a_newer_core_from_git_stays_at_its_commit_even_when_its_ref_moved[False-main]
+2026-12-22T22:39:42.5515009Z 5.98s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_a_newer_core_from_git_stays_at_its_commit_even_when_its_ref_moved[False-v3.0.0]
+2026-12-22T22:39:42.5517384Z 5.91s call     tests/integration/durable_daemon_test.py::test_check_in_dispatch_replays_intended_slot_after_interrupted_receipt[True]
+2026-12-22T22:39:42.5519331Z 5.69s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_the_kept_versions_are_not_written_as_a_downgrade_record
+2026-12-22T22:39:42.5521356Z 5.29s call     tests/integration/standard_reinstall_keeps_newer_real_uv_test.py::test_an_installation_ahead_of_the_whole_profile_stays_as_it_is
+2026-12-22T22:39:42.5523212Z 4.94s call     tests/integration/save_on_click_test.py::test_the_web_head_says_how_to_ask_and_records_the_person_s_choice
+2026-12-22T22:39:42.5524626Z 4.57s call     tests/integration/draft_workflow_test.py::test_registered_cli_one_prompt_daemon_edit_and_trusted_share_with_restart
+2026-12-22T22:39:42.5525480Z 4.22s call     tests/integration/apple_prompt_dispatch_test.py::test_a_reply_completes_after_the_client_goes_away
+2026-12-22T22:39:42.5526642Z 4.14s call     tests/integration/draft_workflow_test.py::test_release_draft_activity_and_chat_confirmation[confirm]
+2026-12-22T22:39:42.5527584Z 3.93s call     tests/integration/installation_test.py::test_hz_runs_a_fresh_interpreter
+2026-12-22T22:39:42.5528225Z =========================== short test summary info ============================
+2026-12-22T22:39:42.5528894Z SKIPPED [1] tests/integration/apple_chrome_cookie_import_test.py:27: The probe is compiled with the macOS Swift toolchain
+2026-12-22T22:39:42.5529746Z SKIPPED [1] tests/integration/apple_cookie_handoff_test.py:21: The probe is compiled with the macOS Swift toolchain
+2026-12-22T22:39:42.5530484Z SKIPPED [1] tests/integration/apple_default_browser_test.py:18: Requires AppKit's NSWorkspace
+2026-12-22T22:39:42.5531132Z SKIPPED [1] tests/integration/apple_meeting_cards_test.py:27: Requires Swift on macOS
+2026-12-22T22:39:42.5531780Z SKIPPED [1] tests/integration/apple_menu_bar_panel_frame_test.py:18: Requires SwiftUI on macOS
+2026-12-22T22:39:42.5532467Z SKIPPED [1] tests/integration/apple_prompt_lifecycle_test.py:22: The Swift app requires macOS
+2026-12-22T22:39:42.5533201Z SKIPPED [1] tests/integration/apple_workspace_information_authority_test.py:15: Requires WebKit
+2026-12-22T22:39:42.5534053Z SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:84: Requires native SwiftUI and WebKit
+2026-12-22T22:39:42.5534952Z SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:99: Requires native SwiftUI and WebKit
+2026-12-22T22:39:42.5536040Z SKIPPED [2] tests/integration/apple_workspace_switch_pages_test.py:118: Requires native SwiftUI and WebKit
+2026-12-22T22:39:42.5537108Z SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:140: Requires native SwiftUI and WebKit
+2026-12-22T22:39:42.5538010Z SKIPPED [3] tests/integration/apple_workspace_switch_pages_test.py:144: Requires native SwiftUI and WebKit
+2026-12-22T22:39:42.5538948Z SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:162: Requires native SwiftUI and WebKit
+2026-12-22T22:39:42.5539833Z SKIPPED [1] tests/integration/apple_workspace_switch_pages_test.py:199: Requires native SwiftUI and WebKit
+2026-12-22T22:39:42.5540503Z 723 passed, 17 skipped in 247.03s (0:04:07)
+2026-12-22T22:39:42.7857248Z ✓ integration-3 248.1s
+2026-12-22T22:39:42.8359515Z --- integration-4: uv run pytest -m '(integration) and not perf' --integration-half=4 --integration-shards=4 -n 4 --maxfail=25 -q --session-timeout=420 --durations=20
+2026-12-22T22:39:47.6647950Z bringing up nodes...
+2026-12-22T22:39:47.6667510Z INTEGRATION collected worker=gw0 tests=518 controller_seconds=4.063
+2026-12-22T22:39:47.7020795Z INTEGRATION collected worker=gw1 tests=518 controller_seconds=4.100
+2026-12-22T22:39:47.7356283Z INTEGRATION collected worker=gw2 tests=518 controller_seconds=4.134
+2026-12-22T22:39:47.8102530Z INTEGRATION collected worker=gw3 tests=518 controller_seconds=4.208
+2026-12-22T22:39:47.8134651Z bringing up nodes...
+2026-12-22T22:39:47.8157452Z 
+2026-12-22T22:39:53.8439522Z sss..........................ssssss.sssssssssssssssssss................. [ 13%]
+2026-12-22T22:40:11.0804717Z ........................................................................ [ 27%]
+2026-12-22T22:40:50.9561154Z ........................................................................ [ 41%]
+2026-12-22T22:41:08.3815372Z ........................................................................ [ 55%]
+2026-12-22T22:41:27.8181706Z ........................................................................ [ 69%]
+2026-12-22T22:41:46.1906043Z ##[error]The operation was canceled.
+2026-12-22T22:41:46.2180216Z Post job cleanup.
+2026-12-22T22:41:46.2185922Z ##[start-action display=Run astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e;id=__f479433e-4333-4412-8850-4e924c3e335a.__astral-sh_setup-uv]
+2026-12-22T22:41:46.2191864Z ##[end-action id=__f479433e-4333-4412-8850-4e924c3e335a.__astral-sh_setup-uv;outcome=skipped;conclusion=skipped;duration_ms=0]

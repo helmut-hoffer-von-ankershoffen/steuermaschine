@@ -11,12 +11,12 @@ sm --format json status --releases
 
 Words: a **build** is every version cut from main (until the first candidate under a plain number exists, a release was
 itself cut from main and counts as a build too). A **release candidate** has a plain number and may become the release
-unchanged. A **release** is a promoted candidate. Channels: Dev, Beta, Stable. Days are Europe/Berlin.
+unchanged. A **release** is a promoted candidate: the same files, from its promotion on (`promotion.json` on the GitHub release). Channels: Dev, Beta, Stable. Days are Europe/Berlin.
 
 | Field | Meaning |
 | --- | --- |
 | `builds_last_hour`, `builds_target` | builds of the last 60 minutes of working time (07:00 to 23:00), null when GitHub did not list the releases |
-| `channels[]` | `name`, `version` ("" for none yet), `published_at`, `age_hours`, `url`, `note` |
+| `channels[]` | `name`, `version` ("" for none yet), `published_at`, `age_hours`, `url`, `note`. Beta keeps a promoted candidate until the next one comes (`note` says so) |
 | `results[]`, `levers[]` | the measures below |
 | `time_parts[]`, `longest_part` | where the time of a build goes, in order: `name`, `minutes` (median of the last 7 days, null when no build says it), `n`. `cut` and `focused checks` need sm's receipt of the release pull request's CI: a build cut on its own release branch has none, so these two rest on the builds that do |
 | `tokens` | what the work costs in tokens, below |
@@ -35,7 +35,7 @@ oldest first), `cases[]` (`id`, `title`, `url`, `at`, `value`, `unit` when it is
 | `builds_per_hour` | builds published in working time per working hour of the day | >= 4 |
 | `lead_time_stable` | hours from a merge to the first release that contains it, for a promoted candidate until its promotion (`promotion.json` on the release); a withdrawn release counts as none; also not met while a merged change waits longer than 48 h | <= 48 |
 | `candidates_released` | of the decided candidates, the percent that became a release (undecided: newer than the last release) | none; under half says the builds are too weak |
-| `bugs_on_stable` | P0 and P1 bugs of the product (repo core, apple, desktop or plugin; not ci, queue or flaky) that a person met on a release, last 7 days | 0 |
+| `bugs_on_stable` | P0 and P1 bugs of the product (repo core, apple, desktop or plugin; not ci, queue or flaky) that a person met on a release, last 7 days; what was met on a candidate before its promotion does not count | 0 |
 | `stable_fix_hours` | hours from such a report to the release published after its fix; not met while one has no release with the fix | <= 4 |
 | `open_bugs` | open bugs at the end of each day (`n`: new ones); the cases are the open P0 and P1, oldest first | none |
 | `hz_performance` | the start time of the newest measured build; `cases[]` per version and host with every figure, `worse` names those more than 10 % above the last release **on the same host** (times only from samples without high load) | none; not met when one is worse |
@@ -69,7 +69,7 @@ unless `window` says otherwise.
 | `gap` | why there is nothing |
 
 `tokens_bead_median` (issues whose agents name them, by size), `tokens_per_pr`, `tokens_per_build`, `tokens_per_candidate`, `tokens_per_release`
-(all work since the one before), `tokens_dear_models` (share of Opus and Fable; the cases say who used which model), `tokens_review_round` (with
+(all work since the one before; a promoted candidate counts from its promotion on), `tokens_dear_models` (share of Opus and Fable; the cases say who used which model), `tokens_review_round` (with
 the rounds per reviewed pull request), `tokens_lost` (agents without an end, earlier runs of the same title), `tokens_cached` (plain tokens).
 
 Left out, because the records cannot say it honestly: rework after the first ready (reviewers name their pull request, builders mostly do not, so

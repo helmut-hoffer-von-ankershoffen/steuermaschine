@@ -295,7 +295,7 @@ def test_standalone_update_reconciles_only_after_public_exact_acceptance(tmp_pat
     assert update_run(m, "--minimum", "0.9.39").exit_code == 0
     assert release_stages.read_record(m.state, "0.9.39") == record
     assert {call[0] for call in m.commands.calls} == {"hz", "curl", "ps", "lsof", "gh"}
-    assert len([call for call in m.commands.calls if call[0] == "gh" and call[2] != "list"]) == 2
+    assert len([call for call in m.commands.calls if call[0] == "gh" and call[2] != "list" and "/releases/tags/" not in call[2]]) == 2
     assert not [call for call in m.commands.calls if call[:3] == ["hz", "system", "update"]]
 
 

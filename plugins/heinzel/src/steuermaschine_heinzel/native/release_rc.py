@@ -71,7 +71,8 @@ def dispatch(gh: Gh, repo: str, args: list[str], plan: rc.RcPlan, at: float, tag
     "request time in the state store; its follower approves the verified signing and starts TestFlight. Otherwise nothing (GitHub reads only); it never changes a setting.",
     "sm release build", "sm status --metrics (the build view: stages and G1); sm why X.Y.ZrcN",
     "COMMIT: a commit on main (default: main's head); Core's cut job takes the newest tested base at or before it.\n"
-    "The version is X.Y.ZrcN: X.Y.Z the next stable, N from the tags. READINESS lists, read only, Core's cut job on main\n"
+    "The version is X.Y.ZrcN: X.Y.Z the next stable, N from the tags; or the next plain X.Y.Z when Core's variable\n"
+    "RELEASE_CHANNELS names beta, whose files a promotion later makes the release. READINESS lists, read only, Core's cut job on main\n"
     "and each owner setting (the deploy key secret, the release/v*rc* and v* rulesets, the Mac signing environment's tag rule,\n"
     "the channel variable); no iOS setting: the controller's follower uploads its iOS app. `MISSING` names the Core pull request or the owner setting, `UNKNOWN` one that cannot be read.\n"
     "Exit 75 NOT-READY: something is missing or unreadable (fail closed), nothing was dispatched; 0: dispatched (or --dry-run with everything ready); 2: COMMIT is not on main."))
@@ -86,12 +87,21 @@ def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A comm
         raise Refuse(f"{sha[:12]} is not on main{f' ({why})' if why else ''}: a build is cut from a merged commit only", "sm release build", code=2)
     found, why = rc.tags(gh, repo)
     checks, workflow = rc.readiness(gh, repo)
-    plan = rc.RcPlan(commit=sha, requested=commit, on_main=True, version=rc.next_rc(found) if not why else "", checks=checks)
+    plain, unread = rc.plain_numbers(gh, repo)
+    version, no_number = rc.next_version(gh, repo, found, plain) if not why else ("", "")
+    plan = rc.RcPlan(commit=sha, requested=commit, on_main=True, version=version, checks=checks, plain=plain)
+    if plain:
+        plan.publishes = [p for p in plan.publishes if not p.startswith("PyPI")]  # only a release goes there: with its promotion
     if why:
         plan.lines.append(f"UNKNOWN  the tags could not be read ({why}); Core's cut job numbers the build itself")
+    why = why or no_number or unread
     if rc.blocking(checks):  # missing or unreadable: fail closed
         plan.exit = WAITING
         plan.lines.append(f"NOT-READY: {rc.summary(checks)}; nothing dispatched")
+        return plan
+    if no_number:
+        plan.exit = WAITING
+        plan.lines.append(f"NOT-READY: {no_number}; nothing dispatched")
         return plan
     plan.ready = True
     if dry_run:
@@ -103,7 +113,7 @@ def release_rc(commit: str = typer.Argument("", metavar="[COMMIT]", help="A comm
             raise Refuse(f"Core's {rc.CUT_WORKFLOW} takes no input `commit`; it cuts from main's newest tested base", "sm release build", code=2)
         args += ["-f", f"commit={sha}"]
     if not plan.version:  # a request is followed by its version
-        raise Refuse(f"the tags could not be read ({why}); nothing dispatched", "sm release build", code=WAITING)
+        raise Refuse(f"the next number is not known ({why}); nothing dispatched", "sm release build", code=WAITING)
     if cutting := [r for r in rc.open_requests(runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)) if r["state"] == rc.CUTTING]:
         raise Refuse(f"the cut of {cutting[0]['version']} requested at {cutting[0]['at']} has no tag yet; the next one starts when it is tagged or failed",
                      "sm release rc-follow", code=WAITING)

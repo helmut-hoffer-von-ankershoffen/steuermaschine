@@ -37,6 +37,7 @@ def reads(monkeypatch):
     monkeypatch.setattr(why_subject, "explain", lambda w, n: pr(n, red={7: ("CI OK", "merge-gate"), 8: ()}.get(n, ())))
     monkeypatch.setattr(ci_read, "explain_ci", lambda w, n: CiWhy(target=n, kind="run" if n > 99999 else "pr", cause=f"cause {n}"))
     monkeypatch.setattr(why_subject.rejudge, "sonar_head", lambda n, repo="": (_ for _ in ()).throw(RuntimeError("sonar down")))
+    monkeypatch.setattr(why_subject, "about", lambda version: why_subject.stage.About(version=version))
     monkeypatch.setattr(why_subject.queue, "queue_why", lambda: QueueWhy(queued=[], merge_freeze=False, lines=["queue: empty"]))
     monkeypatch.setattr(why_subject.release_read, "release_status", lambda line=False: ReleaseStatus(active=True, version="0.9.55", lines=["release 0.9.55: tag"]))
     return calls
@@ -56,7 +57,7 @@ def test_a_pr_with_red_checks_adds_the_ci_cause_and_sonar(tmp_path, reads):
 def test_a_run_a_version_a_branch_and_nothing_named(tmp_path, reads):
     assert why(tmp_path, "44934734258").stdout.startswith("CAUSE    cause 44934734258")
     assert why(tmp_path, "v0.9.55").stdout == "release 0.9.55: tag\n"
-    assert why(tmp_path, "0.9.54").stdout.startswith("v0.9.54 is not in flight; the release in flight is v0.9.55:")
+    assert why(tmp_path, "0.9.54").stdout.splitlines()[:2] == ["v0.9.54: nothing is tagged or published under this number", "v0.9.54 is not in flight; the release in flight is v0.9.55:"]
     assert why(tmp_path, "fix/topic").stdout.startswith("PR 9 ") and reads[-1][:6] == ["pr", "list", "-R", "o/r", "--head", "fix/topic"]
     assert why(tmp_path).stdout == "QUEUE\n  queue: empty\nRELEASE\n  release 0.9.55: tag\n"
 

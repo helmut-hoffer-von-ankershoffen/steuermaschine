@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 
-from .compute import FLAT, SIDE, Merge, Version, _utc, finish
+from .compute import FLAT, SIDE, Merge, Version, _utc, became, finish
 from .model import BeadCost, Case, DayValue, Measure, TokenUse, VersionCost
 from .sources import DAY, day_of
 from .token_records import Call, Run
@@ -311,15 +311,16 @@ def cache(works: Sequence[Work], days: Sequence[str], thin: set[str], now: float
 
 
 def release_cost(found: Sequence[Version], works: Sequence[Work], days: Sequence[str], first: float, kind: str, key: str, name: str, gap: str) -> Measure:
-    """All work between two versions of one kind; only spans the records cover completely."""
-    own = sorted((v for v in found if v.kind == kind), key=lambda v: v.published)
-    spans = [(v, total(works, a.published, v.published)) for a, v in pairwise(own) if a.published >= first and recorded(works, a.published, v.published)]
+    """All work between two versions of one kind; only spans the records cover completely. A promoted candidate is a release
+    from its promotion on; one whose promotion is not dated ends no span and begins none."""
+    own = sorted(((at, v) for v in found if v.kind == kind and (at := became(v)) is not None), key=lambda pair: pair[0])
+    spans = [(at, v, total(works, since, at)) for (since, _), (at, v) in pairwise(own) if since >= first and recorded(works, since, at)]
     values = []
     for day in days:
-        there = [w for v, w in spans if day_of(v.published) == day]
+        there = [w for at, _, w in spans if day_of(at) == day]
         values.append(DayValue(date=day, value=_millions(statistics.fmean(there)) if there else None, n=len(there)))
-    return _measure(key, name, values, _millions(statistics.median([w for _, w in spans])) if spans else None, n=len(spans), window="since the records begin", gap=gap,
-                    note="median of all work since the one before, coordination included", cases=[Case(id=v.version, url=v.url, at=_utc(v.published), value=_millions(w)) for v, w in reversed(spans)])
+    return _measure(key, name, values, _millions(statistics.median([w for *_, w in spans])) if spans else None, n=len(spans), window="since the records begin", gap=gap,
+                    note="median of all work since the one before, coordination included", cases=[Case(id=v.version, url=v.url, at=_utc(at), value=_millions(w)) for at, v, w in reversed(spans)])
 
 
 def collect(runs: Sequence[Run] | None, links: Links | None, found: Sequence[Version] | None, changes: Sequence[Merge], merged: Mapping[str, int | None], days: Sequence[str], now: float,

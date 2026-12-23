@@ -120,8 +120,11 @@ class Facts(Model):
     no_green: str = ""  # why there is none
     tags: list[str] = []
     subjects: list[str] = []  # the commit subjects on that commit since the last tag
-    since: str = ""  # the last tag
+    since: str = ""  # the last version that is out, or on its way out
+    never_out: list[str] = []  # the tags above it whose Publish failed: their content is still new
     unreadable: str = ""  # the first thing that could not be read
+    version: str = ""  # the next candidate; "" with `no_number`: why there is none
+    no_number: str = ""
     cutoff: bool = False  # the compare listed fewer commits than it counts: no basis for an intro
 
     def busy(self) -> str:
@@ -198,11 +201,12 @@ def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     wanted = user_facing(f.subjects)
     if not wanted:
         return "skipped", f"only ci/docs/test/chore since {f.since} ({len(f.subjects)} commits)", "", f.sha
+    spent = f" ({', '.join(f.never_out)} never came out)" if f.never_out else ""
     shown = "; ".join(s.split(" (#")[0][:70] for s in wanted[:3]) + (f"; +{len(wanted) - 3} more" if len(wanted) > 3 else "")
-    version = rc.next_rc(f.tags)
-    if not rc.is_rc(version):  # never finals
-        return "skipped", f"{version} is not a build", "", f.sha
-    return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}: {shown}", version, f.sha
+    if f.no_number:
+        return "skipped", f.no_number, "", f.sha
+    version = f.version or rc.next_rc(f.tags)
+    return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}{spent}: {shown}", version, f.sha
 
 
 # ----------------------------------------------------------------------------- the facts (reads only)
@@ -344,14 +348,33 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
     if f.busy() or f.frozen or f.drive or f.previous:
         return f  # a rule that needs no GitHub already decides
     f.red, f.sha, f.no_green = read_main(gh, repo, workflow, pinned)
+    if isinstance(pinned, dict) and pinned.get("sonar"):  # Core signs nothing on such a base, and the job tells it long before the run ends
+        f.red = f.red or str(pinned["sonar"])
     if path == "branch" and not f.red and not f.no_green.startswith(NO_RUNS):
         f.sha = main_tip(gh, repo)  # Core's cut finds the tested base at or before it; main's running lanes hold nothing
         f.no_green = "" if f.sha else f"{NO_RUNS}its tip gave no answer)"
     if not f.red and f.sha:
-        since_last_tag(f, gh, repo)
+        since_last_tag(f, gh, repo, store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) if store is not None else None)
+        if path == "branch" and f.tags and not f.unreadable:
+            number(f, gh, repo)
     elif f.no_green.startswith(NO_RUNS):
         f.unreadable = f.no_green
     return f
+
+
+def number(f: Facts, gh: Any, repo: str) -> None:
+    """The next candidate as Core would number it: X.Y.ZrcN, or a plain X.Y.Z when RELEASE_CHANNELS names beta. Only on the
+    branch path: a plain number on the older path would be a release cut from main, and the timer never makes one."""
+    plain, why = rc.plain_numbers(gh, repo)
+    if why:
+        f.unreadable = f"how Core numbers a candidate ({why})"
+        return
+    f.version, f.no_number = rc.next_version(gh, repo, f.tags, plain)
+
+
+def cuttable(version: Any, path: str) -> bool:
+    """Whether the timer may start a drive of VERSION on PATH: a candidate, never a release."""
+    return isinstance(version, str) and (rc.is_rc(version) or (path == "branch" and rc.FINAL.fullmatch(version) is not None))
 
 
 def held_here(f: Facts, store: Any, path: str) -> None:
@@ -363,13 +386,21 @@ def held_here(f: Facts, store: Any, path: str) -> None:
         f.previous = previous_open(f.previous)
 
 
-def since_last_tag(f: Facts, gh: Any, repo: str) -> None:
-    """The tags and what was merged since the last one, or what of it could not be read."""
+def since_last_tag(f: Facts, gh: Any, repo: str, requests: Any = None) -> None:
+    """The tags and what was merged since the last version that is out, or what of it could not be read. A tag whose Publish
+    failed is no such version (v0.9.99rc35, 23 Dec 2026: "nothing new since" a build nobody ever got); one that a request of
+    REQUESTS brought out is, also after a person withdrew it, and so is one still on its way."""
     f.tags, why = rc.tags(gh, repo)
     if why or not f.tags:
         f.unreadable = f"the tags ({why or 'none'})"
         return
-    f.since = max((t for t in f.tags if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)), key=lambda t: rc.key(t.removeprefix("v")), default="")
+    out, why = rc.out_now(gh, repo, requests)
+    if why:
+        f.unreadable = f"the published versions ({why})"
+        return
+    versions = sorted((t for t in f.tags if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)), key=lambda t: rc.key(t.removeprefix("v")), reverse=True)
+    f.since = next((t for t in versions if t in out), "")
+    f.never_out = versions[:versions.index(f.since)] if f.since else []
     if not f.since:
         f.unreadable = "the last tag"
         return
@@ -476,7 +507,7 @@ def read_lock(now: float) -> dict[str, Any] | None:
     pid, at, version = data.get("pid"), data.get("at"), data.get("version")
     if type(pid) is not int or pid < 0 or not isinstance(at, int | float) or isinstance(at, bool) or at > now + 60:
         return {}
-    if not isinstance(version, str) or not rc.is_rc(version):
+    if not cuttable(version, str(data.get("path") or "main")):
         return {}
     if not isinstance(data.get("started", ""), str) or type(data.get("retries", 0)) is not int:
         return {}
@@ -677,6 +708,8 @@ def safe_intro(text: str) -> str:
 def drive_argv(version: str, text: str, path: str = "main") -> list[str]:
     """`sm release drive VERSION [--intro TEXT]`, or `sm release build` on the branch path (Core numbers it), by this program's own interpreter, wrapped so that the wrapper first
     writes its pid to the pid file and at the end the exit code to the exit file. No intro: the drive drafts its own."""
+    if not cuttable(version, path):
+        raise ValueError(f"the build timer never cuts a release: {version} on the path {path}")
     command = ["rc"] if path == "branch" else ["drive", version, *(["--intro", text] if text else [])]
     argv = [sys.executable, "-m", "steuermaschine.app", "release", *command]
     return ["/bin/sh", "-c", 'p=$0; e=$1; shift; echo $$ > "$p"; "$@"; echo $? > "$e"', str(statedir.path(DRIVE_PID)),
@@ -712,7 +745,7 @@ def cut(store: Any, decision: Decision, now: float, retries: int = 0) -> Decisio
     from .queue_lib import overrides
 
     base = decision.model_dump()
-    lock = {"pid": 0, "version": decision.version, "sha": decision.sha, "at": int(now), "intro": decision.intro, "retries": retries}
+    lock = {"pid": 0, "version": decision.version, "sha": decision.sha, "at": int(now), "intro": decision.intro, "retries": retries, "path": decision.path}
     if not take_lock(lock):
         return Decision(**{**base, "action": "skipped", "reason": f"the build timer's drive lock {DRIVE_LOCK} is held"})
     for name in (DRIVE_EXIT, DRIVE_PID):
@@ -734,9 +767,9 @@ def cut(store: Any, decision: Decision, now: float, retries: int = 0) -> Decisio
     return Decision(**{**base, "action": "cut", "pid": pid})
 
 
-def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None) -> Decision:
-    """Live, after exit 75: the same drive again, unless the load, a freeze, a release running or another failed RC
-    stops it (its own unfinished receipt does not: that is what the re-run resumes)."""
+def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None, pinned: Any = None) -> Decision:
+    """Live, after exit 75: the same drive again, unless the load, a freeze, a release running, red Sonar ratings of main
+    (PINNED; Core signs nothing on such a base) or another failed RC stops it (its own unfinished receipt does not: that is what the re-run resumes)."""
     version, count = str(retry.get("version") or ""), int(retry.get("count") or 0)
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
     decision = Decision(mode="live", action="skipped", reason="", version=version, sha=str(retry.get("sha") or ""), at=stamp,
@@ -747,6 +780,8 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
     if decision.path == "branch":
         drive, previous = drive or cutting(rt.providers.store), branch_failed(rt.providers.store)
     held = busy or (frozen and f"merge freeze or a cut between freeze and tag: {frozen}") or drive or drive_running(now)
+    if not held and isinstance(pinned, dict) and pinned.get("sonar"):
+        held = f"main is red: {pinned['sonar']}"
     if not held and previous and not (version in previous and "unfinished" in previous):
         held = previous_open(previous)
     if held:
@@ -780,8 +815,8 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
         return None
     mode = str(rt.settings.get("rc_timer") or "shadow")
     retry = (read_json(statedir.path(DRIVE_STATE)) or {}).get("retry") if mode == "live" else None
-    if isinstance(retry, dict) and rc.is_rc(str(retry.get("version") or "")):
-        decision = rerun(rt, retry, now)
+    if isinstance(retry, dict) and cuttable(retry.get("version"), path_of(rt)):
+        decision = rerun(rt, retry, now, pinned=pinned)
     else:
         decision = evaluate(rt, now, pinned, workflow)
         if decision.mode == "live" and decision.action == "would-cut":
@@ -867,6 +902,8 @@ def rc_timer_cmd() -> Decision:
 
     rt = runtime()
     module = _queue()
-    pinned = module.load().get("main_failure") or {}
+    from .queue_lib import sonar_main
+
+    pinned = {**(module.load().get("main_failure") or {}), "sonar": sonar_main.red(module)}
     workflow = module.ci_workflow()
     return evaluate(rt, time.time(), pinned, workflow)

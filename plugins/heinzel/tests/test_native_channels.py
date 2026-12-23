@@ -16,10 +16,9 @@ def test_a_stored_channel_is_named_as_today(stored, shown):
 
 
 @pytest.mark.parametrize(("value", "cuts"), [("edge", True), ("rc", True), ("edge,rc", True), ("dev rc", True),
-                                             ("dev", False), ("stable", False), ("", False), ("beta", False), ("rc,beta", False)])
-def test_the_variable_switches_candidates_to_their_branch_but_dev_alone_and_plain_numbers_do_not(value, cuts):
-    ready, why = channels.cuts_candidates(value)
-    assert ready is cuts and bool(why) is ("beta" in value)
+                                             ("beta", True), ("rc,beta", True), ("dev", False), ("stable", False), ("", False)])
+def test_the_variable_switches_candidates_to_their_branch_but_dev_alone_does_not(value, cuts):
+    assert channels.cuts_candidates(value) is cuts and channels.plain_numbers(value) is ("beta" in value)
 
 
 def test_new_and_kept_samples_say_dev_for_every_version_of_hz(tmp_path):

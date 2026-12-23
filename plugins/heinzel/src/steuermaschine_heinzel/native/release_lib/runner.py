@@ -107,6 +107,7 @@ from . import pr_body as release_pr_body  # noqa: E402
 from . import rejection as release_rejection
 from . import signing as release_signing
 from . import snapshot as release_snapshot  # noqa: E402
+from . import stage as release_stage
 
 CORE, PLUGINS = hzlib.CORE, hzlib.PLUGINS
 POLL = 10  # one hand-off costs at most this much; four of them made 1.5 min per release at 30 s
@@ -4208,6 +4209,26 @@ def newest_final_tag() -> str | None:
     return max(tags, key=lambda t: vkey(t[1:])) if tags else None
 
 
+def cut_from(tag: str) -> str:
+    """Where TAG was cut (`stage.origin`), or why that cannot be read."""
+    def read(path: str) -> Any:
+        code, out = hzlib.gh("api", f"repos/{CORE}/{path}")
+        try:
+            data = json.loads(out)
+        except ValueError:
+            data = None
+        if code == 0 and data is not None:
+            return data
+        if isinstance(data, dict) and str(data.get("status")) == "404":
+            return None
+        raise release_stage.Unread(f"{path} cannot be read (gh exit {code})")
+
+    try:
+        return release_stage.origin(read, tag) or "no such tag"
+    except release_stage.Unclear as error:
+        return str(error)
+
+
 def promote_release(version: str) -> None:
     """Make an ACCEPTED vX.Y.Z final and latest (core ADR 0114: Publish holds it as a pre-release); idempotent.
 
@@ -4264,6 +4285,8 @@ def promote_release(version: str) -> None:
     newest = newest_final_tag()
     if newest is not None and vkey(newest[1:]) >= vkey(version):
         raise Stop(f"promote: {newest} is already final; {tag} stays held so latest never moves backwards")
+    if (cut := cut_from(tag)) != release_stage.MAIN:  # its files are signed as a candidate's: only Core's promotion makes it Stable
+        raise Stop(f"promote: {tag} was not cut on main ({cut}): it stays a pre-release, and only Core's promote.yml may make it Stable")
     hzlib.say(f"run  promote {tag}: gh release edit --prerelease=false --latest")
     code, _ = hzlib.gh("release", "edit", tag, "--prerelease=false", "--latest", "-R", CORE)
     after = hold()

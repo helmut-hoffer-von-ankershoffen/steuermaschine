@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -200,6 +201,22 @@ def test_the_check_of_a_tree_with_a_suite_receipt_runs_no_covered_test(core, rt)
 
 
 # ----------------------------------------------------------------------------- the whole command
+def watched_pause(monkeypatch):
+    """A list that is not empty while `check` has given the writers' lock back."""
+    paused = []
+
+    @contextmanager
+    def pause():
+        paused.append(True)
+        try:
+            yield
+        finally:
+            paused.pop()
+
+    monkeypatch.setattr("steuermaschine_heinzel.native.check.writers_paused", pause)
+    return paused
+
+
 def test_sm_check_repeats_a_failure_of_the_load_itself_and_says_so_in_the_receipt(core, rt, monkeypatch):  # noqa: F811
     monkeypatch.setattr("steuermaschine_heinzel.native.check.machine", lambda: SimpleNamespace(cores=18))
     test, ran = "tests/unit/x_test.py::test_x", []
@@ -211,12 +228,16 @@ def test_sm_check_repeats_a_failure_of_the_load_itself_and_says_so_in_the_receip
 
     machine = src_change(core, **{"tests/unit/x_test.py": pytest_run})
     runtime = rt(machine)
+    paused, written = watched_pause(monkeypatch), []
+    record = native_suite.record_flaky
+    monkeypatch.setattr(native_suite, "record_flaky", lambda *a, **k: (written.append(bool(paused)), record(*a, **k))[1])
     # 20 when the check starts, 44 while its tests run, 20 again once it waited for that
     monkeypatch.setattr("steuermaschine_heinzel.native.check.start_load", lambda *_a: 44.0 if ran and not runtime.providers.clock.slept else 20.0)
     done = invoke(runtime, ["--format", "json", "check", str(core)])
     assert report(done).ready and report(done).receipt, done
     assert ran[1][-1] == test and f"passed on the repeat at load 20: {test}" in done.stderr
     assert verdicts.check_receipt(runtime.providers.store, HEAD)[0]["rerun_flaky"].startswith(f"{BY_LOAD}{test} at 44, again at 20")
+    assert written == [False]  # review of c407707, S5: with the writers' lock held
     (seen,) = ledger.rows(statedir.path(ledger.FILE))
     assert (seen["test"], seen["load"], seen["head"], seen["message"]) == (test, 44.0, HEAD, TIMED)
     assert report(invoke(runtime, ["--format", "json", "check", str(core)])).ready and len(ran) == 3  # the run lock does not refuse the tree as a failed one
@@ -224,17 +245,7 @@ def test_sm_check_repeats_a_failure_of_the_load_itself_and_says_so_in_the_receip
 
 def test_a_check_that_waits_for_its_turn_does_not_hold_the_writers_lock(core, rt, monkeypatch):  # noqa: F811
     """Review of fe73fda, S1: checks that wait for each other, now up to 30 minutes, kept the live sm from being switched."""
-    from contextlib import contextmanager
-
-    paused, seen = [], []
-
-    @contextmanager
-    def pause():
-        paused.append(True)
-        yield
-        paused.pop()
-
-    monkeypatch.setattr("steuermaschine_heinzel.native.check.writers_paused", pause)
+    paused, seen = watched_pause(monkeypatch), []
     machine = src_change(core, **{"tests/unit/x_test.py": lambda argv: seen.append(("tests", bool(paused))) or "1 passed"})
     runtime = rt(machine)
     clock, loads = runtime.providers.clock, iter([99.0, 99.0])

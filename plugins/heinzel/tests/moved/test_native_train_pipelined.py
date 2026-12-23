@@ -518,6 +518,15 @@ def test_auto_cut_off_drives_only_and_now_cuts(train, monkeypatch):
     assert train.tick(w, now_flag=True) == 0 and ("release", "0.9.28", "Thin scrollbars; Clear button.") in w.calls
 
 
+def test_nothing_is_cut_from_main_once_candidates_carry_plain_numbers(train, monkeypatch):
+    """Review of 2cdeff9, S4: `--now`, which passes auto-cut, would have started X.Y.Z from main although Core names `beta`."""
+    w = train.Fake()
+    w.plain_numbers = lambda: (True, "")
+    assert train.tick(w, now_flag=True) == 0 and not w.calls and "names beta" in w.out[-1] and "v0.9.28 is not cut from main" in w.out[-1]
+    w.plain_numbers = lambda: (False, "HTTP 502")
+    assert train.tick(w, now_flag=True) == 0 and not w.calls and "cannot be read (HTTP 502)" in w.out[-1]
+
+
 def test_accepted_but_not_live_waits_in_the_mini_phase_without_an_attempt(train):
     # `sm release resume X --live` exits 1 when the Mini is not live yet; the verdict in the tail receipt decides.
     w = train.Fake(release_result=(1, "ACCEPTED 0.9.28 (run 42)\nNOT-LIVE: the version served on port 8737 is 0.9.27, the installed one 0.9.28"),

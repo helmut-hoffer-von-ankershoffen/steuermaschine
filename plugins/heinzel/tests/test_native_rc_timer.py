@@ -50,6 +50,7 @@ def rt(tmp_path, monkeypatch, gh):
 def facts_for(gh, runs, subjects=("fix: a bug (#1)",), tags=("v0.9.98", "v0.9.99rc3"), pinned=None, load=1.0, bar=12.0):
     gh.on("run list", runs)
     gh.on("git/matching-refs/tags/v", "".join(f"refs/tags/{x}\n" for x in tags))
+    gh.on("release list", [{"tagName": x, "isDraft": False} for x in tags])
     gh.on("/compare/", {"commits": [{"commit": {"message": s + "\n\nbody"}} for s in subjects]})
     g = Gh(gh, repo=REPO)
     return t.gather(g, None, REPO, "ci.yml", pinned or {}, load, bar=bar)
@@ -92,6 +93,26 @@ def test_only_non_user_facing_or_nothing_new_skips(gh):
     assert t.decide("shadow", f)[:2] == ("skipped", "only ci/docs/test/chore since v0.9.99rc3 (4 commits)")
     f = facts_for(gh, [run(3, A), lane(4, A)], [])
     assert "nothing new" in t.decide("shadow", f)[1]
+
+
+def test_a_version_that_never_came_out_is_not_the_last_one(gh, tmp_path):
+    """v0.9.99rc35 was tagged, its Publish was refused, and the timer said "nothing new since v0.9.99rc35"."""
+    tags = ("v0.9.98", "v0.9.99rc34", "v0.9.99rc35")
+    facts_for(gh, [run(3, A), lane(4, A)], tags=tags)
+    gh.on("release list", [{"tagName": "v0.9.99rc35", "isDraft": True}, {"tagName": "v0.9.99rc34", "isDraft": False}, {"tagName": "v0.9.98", "isDraft": False}])
+    gh.on("compare/v0.9.99rc35", {"commits": []}).on("compare/v0.9.99rc34", {"commits": [{"commit": {"message": "fix: a"}}]})
+    g, store = Gh(gh, repo=REPO), t.runtime().providers.store
+    f = t.gather(g, store, REPO, "ci.yml", {}, 1.0)
+    action, reason, version, _sha = t.decide("shadow", f)
+    assert (action, version, f.since) == ("would-cut", "0.9.99rc36", "v0.9.99rc34") and "since v0.9.99rc34 (v0.9.99rc35 never came out): fix: a" in reason
+    store.save(t.rc.REQUEST_KIND, t.rc.REQUEST_KEY, {"requests": [{"version": "0.9.99rc35", "state": t.rc.TAGGED}]})
+    assert "nothing new" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]  # it is on its way out
+    store.save(t.rc.REQUEST_KIND, t.rc.REQUEST_KEY, {"requests": [{"version": "0.9.99rc35", "state": t.rc.PUBLISHED}]})
+    assert "nothing new" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]  # out, and withdrawn by a person: GitHub shows a draft too
+    store.save(t.rc.REQUEST_KIND, t.rc.REQUEST_KEY, {"requests": [{"version": "0.9.99rc35", "state": t.rc.FAILED}]})
+    assert t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[0] == "would-cut"
+    gh.on("release list", 502)
+    assert "the published versions" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]
 
 
 def test_perf_and_breaking_feat_count_as_user_facing():
@@ -339,6 +360,9 @@ def test_a_re_run_waits_for_the_load_a_freeze_or_another_failed_rc(drive, gh, tm
         monkeypatch.setattr(t, "local_state", lambda store, local=local: local)
         got = t.rerun(drive.rt, {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}, NOW, load=load)
         assert got.action == "skipped" and needle in got.reason and "re-run of 0.9.99rc4 after exit 75 waits" in got.reason
+    monkeypatch.setattr(t, "local_state", lambda store: ("", "", ""))
+    t.slot(drive.rt, NOW, {"sonar": "the Sonar ratings of main at d813900e are red (run 5): sm alarm list"}, "ci.yml", drive.logs.append, drive.notes.append)
+    assert "waits: main is red: the Sonar ratings of main at d813900e are red" in json.loads((tmp_path / t.STATE_FILE).read_text())["line"]
     assert drive.spawned == []
 
 
@@ -405,6 +429,7 @@ def test_no_load_holds_a_cut_on_a_release_branch_but_a_red_main_does(drive, gh, 
     monkeypatch.setattr(t.rc_follow, "resume", lambda store: False)
     monkeypatch.setattr(t.rc_follow, "unasked_tags", lambda rt: [])
     monkeypatch.setattr(t, "main_tip", lambda gh, repo: A)
+    gh.on("actions/variables/RELEASE_CHANNELS", {"value": "rc"})
     loaded(monkeypatch, 500.0)
     facts_for(gh, [run(5, B, "failure"), run(3, A), lane(4, A)])
     red = drive.tick(at(15, 15))
@@ -659,7 +684,7 @@ def test_unreadable_tags_last_tag_and_compare_fail_closed(gh):
     gh.on("git/matching-refs/tags/v", "")
     f = t.gather(g, None, REPO, "ci.yml", {}, 1.0)
     assert f.unreadable.startswith("the tags (") and t.decide("shadow", f)[0] == "skipped"
-    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.98\n")
+    gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.98\n").on("release list", [{"tagName": "v0.9.98", "isDraft": False}])
     gh.on("/compare/", {"nope": 1})
     assert t.gather(g, None, REPO, "ci.yml", {}, 1.0).unreadable.startswith("the commits since v0.9.98")
 

@@ -316,7 +316,11 @@ def test_the_pins_command_is_gone(rt):
 
 
 # ----------------------------------------------------------------------------- after, notes-audit, assets
-def test_after_prints_the_checklist_in_sm_commands(rt):
+def test_after_prints_the_checklist_in_sm_commands(rt, gh, monkeypatch):
+    from steuermaschine_heinzel.native.release_lib import stage
+
+    monkeypatch.setattr(stage, "exact", lambda read, version: stage.RELEASE)
+    gh.on("releases/tags/v0.9.40", {"tag_name": "v0.9.40", "draft": False, "prerelease": False})
     out, found = doc(rt, area.ReleaseAfter, "release", "after", "0.9.40")
     assert out.exit_code == 0 and len(found.steps) == 5 and found.lines[0] == "Post-publish checklist for v0.9.40 (run in order):"
     assert found.steps[0].startswith("1. sm release train resume-ci --dry-run") and "sm release verify --mini" in found.steps[2]

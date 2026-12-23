@@ -86,6 +86,8 @@ from . import core_policy  # noqa: E402
 from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
+from . import standstill  # noqa: E402
+from . import sonar_main  # noqa: E402
 from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
 from . import direct  # noqa: E402
@@ -183,6 +185,8 @@ def load() -> dict:
             **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
             **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
             **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {}),
+            **({standstill.STATE: data[standstill.STATE]} if data.get(standstill.STATE) else {}),
+            **({sonar_main.STATE: data[sonar_main.STATE]} if data.get(sonar_main.STATE) else {}),
             **({branch_update.KEY: data[branch_update.KEY]} if data.get(branch_update.KEY) else {}),  # the one update in flight
             **({branch_update.HISTORY: data[branch_update.HISTORY]} if data.get(branch_update.HISTORY) else {}),
             **({branch_update.LANES_KEY: data[branch_update.LANES_KEY]} if data.get(branch_update.LANES_KEY) else {})}  # the lanes' updates in flight
@@ -1939,7 +1943,8 @@ def record_rc_timer(now: float) -> None:
 
         # by name, as the ask alarm: an import statement would put the timer code into the review digest of every queue writer
         timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
-        timer.slot(runtime(), now, load().get("main_failure") or {}, core_facts.at_main().workflow_file, log, hzlib.note)
+        ratings = sonar_main.red(SimpleNamespace(load=load))
+        timer.slot(runtime(), now, {**(load().get("main_failure") or {}), **({"sonar": ratings} if ratings else {})}, core_facts.at_main().workflow_file, log, hzlib.note)
     except Exception as error:  # noqa: BLE001 - the timer must never stop merges
         log(f"rc timer failed: {error!r}")
     try:  # a changed rc_timer setting the running daemon does not see: ALERT rc-timer-mode-mismatch until it restarts
@@ -2100,6 +2105,10 @@ def tick(now: float | None = None) -> None:
         held_main.tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - a rerun is extra; it never stops merges
         log(f"held-main-rerun failed: {error!r}")
+    try:  # after the reruns: what still holds every PR and no running job will change
+        standstill.tick(SimpleNamespace(**globals()), now)
+    except Exception as error:  # noqa: BLE001 - an alarm never stops merges
+        log(f"standstill alarm failed: {error!r}")
     try:
         closed_rows.tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - housekeeping must not stop merges
@@ -2110,6 +2119,10 @@ def tick(now: float | None = None) -> None:
     record_stale(now)  # after the merges: a slow GitHub read never delays them
     record_release_workflows()  # one conditional read: a broken Release tag, Publish, tail, chain, candidate or Dev build run
     record_sm_main()  # one conditional read: a red main of steuermaschine itself blocks every sm release
+    try:  # before the timer: it cuts nothing while main's ratings are red
+        sonar_main.tick(SimpleNamespace(**globals()))
+    except Exception as error:  # noqa: BLE001 - an alarm never stops merges
+        log(f"main-sonar alarm failed: {error!r}")
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
