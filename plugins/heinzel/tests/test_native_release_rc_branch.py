@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import release_rows
 from test_native_rc_timer import NOW, facts_for, lane, run
 from test_native_release_ci import make
 from test_native_release_rc import SHA, ready
@@ -24,7 +25,7 @@ from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import rc_follow, rc_timer, release_drive, release_rc
 from steuermaschine_heinzel.native.queue_lib import wire
-from steuermaschine_heinzel.native.release_lib import listing, rc, rc_branch, republish, signing
+from steuermaschine_heinzel.native.release_lib import one_release, rc, rc_branch, republish, signing
 
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
 VERSION, TAG = "0.9.99rc17", "v0.9.99rc17"
@@ -51,7 +52,8 @@ class Github:
         self.commands.on(["uv"], self.script)
         self.commands.on(["gh", "run", "download"], Result(0))
         self.posts, self.lines, self.told, self.alarms = [], [], {}, []
-        self.releases, self.no_tags, self.silent = [], False, 0
+        self.releases, self.silent = [], ""
+        self.commands.on(["gh", "api"], self.asked)
 
     def answer(self, key):
         value = self.said[key]
@@ -72,18 +74,15 @@ class Github:
         table = {"actions/runs?status=waiting&event=push&per_page=20": {"workflow_runs": [self.run]}, "actions/runs/7/pending_deployments": self.pending,
                  "keys?per_page=100": self.keys, "actions/variables?per_page=100": {"total_count": len(self.variables or []), "variables": self.variables},
                  "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut}
-        found = self.listed(path) if path.startswith("releases") else table.get(path)
+        found = table.get(path)
         return default if found is None else found
 
-    def listed(self, path):
-        """The releases as GitHub lists them for a token that may write: every draft first. A draft has no address of its own."""
-        if self.releases is None:
-            return None
-        if path.startswith("releases/tags/"):
-            return next((r for r in self.releases if f"releases/tags/{r['tag_name']}" == path and not r["draft"] and not self.no_tags), None)
-        query = dict(part.split("=") for part in path.partition("?")[2].split("&"))
-        size, page = int(query["per_page"]), int(query.get("page", 1))
-        return None if page == self.silent else sorted(self.releases, key=lambda r: not r["draft"])[(page - 1) * size:page * size]
+    def asked(self, argv):
+        """`gh api` for the release of one tag; no answer to a question that names `silent`."""
+        if self.releases is None or (self.silent and self.silent in " ".join(argv)):
+            return Result(1, "", "gh: Server Error (HTTP 502)")
+        found = release_rows.answer(self.releases, argv[2:])
+        return Result(0, json.dumps(found)) if found is not None else Result(1, '{"message": "Not Found"}', "gh: Not Found (HTTP 404)")
 
     def get(self, path):
         return self.ghj("api", f"repos/{REPO}/{path}")
@@ -264,7 +263,7 @@ def approve_plain(hub):
 
 def test_a_candidate_with_a_plain_number_is_proven_like_any_other_and_core_judges_the_number():
     hub = as_plain(Github())
-    hub.releases = [{"tag_name": "v0.9.99", "draft": False}, {"tag_name": PLAIN, "draft": True}]
+    hub.releases = [row("v0.9.99"), row(PLAIN, draft=True)]
     assert len(approve_plain(hub)) == 1 and hub.alarms == []
     verify = next(c for c in hub.commands.calls if "verify" in c)
     assert verify[-4:] == ["--base", BASE, "--channels", "beta"]  # without beta Core refuses a plain tag
@@ -274,7 +273,7 @@ def test_a_candidate_with_a_plain_number_is_proven_like_any_other_and_core_judge
 
 
 @pytest.mark.parametrize(("change", "why"), [
-    (lambda h: h.releases.append({"tag_name": PLAIN, "draft": False, "prerelease": True}), "is public already"),
+    (lambda h: h.releases.append({"id": 7, "tag_name": PLAIN, "draft": False, "prerelease": True}), "is public already"),
     (lambda h: setattr(h, "releases", None), "cannot be read"),
     (lambda h: h.said.update(verify=Result(1, "", "refused: 'v0.9.100' is not a release candidate tag")), "is not a release candidate tag"),
     (lambda h: h.said.update({f"refs/remotes/origin/release/{PLAIN}": OTHER}), "the tag and its release branch differ"),  # a release's tag on main has no such branch
@@ -286,25 +285,42 @@ def test_a_plain_tag_that_is_no_unpublished_candidate_is_never_signed(change, wh
     assert approve_plain(hub) == [] and len(hub.alarms) == 1 and why in hub.alarms[0], hub.alarms
 
 
-@pytest.mark.parametrize("drafts", [0, 40, 250])
-@pytest.mark.parametrize("no_tags", [False, True])
-def test_a_public_candidate_is_never_signed_again_however_many_drafts_stand_before_it(drafts, no_tags):
+def row(tag, *, draft=False, **more):
+    return {"id": abs(hash(tag)) % 10**8 + 1, "tag_name": tag, "draft": draft, "prerelease": True, "published_at": None if draft else "2026-12-23T05:24:37Z", "assets": [], **more}
+
+
+@pytest.mark.parametrize("drafts", [0, 40, 3500])
+def test_a_public_candidate_is_never_signed_again_and_a_new_one_always_is_however_many_drafts_there_are(drafts):
     """GitHub shows a token that may write all drafts first: with 30 of them the one page that was read held no published
-    release at all (bead fzr3n; 24 on 23 December 2026). NO_TAGS: GitHub gives no answer to the question for the one tag."""
+    release at all (bead fzr3n; 24 on 23 December 2026). And a list that is read whole ends somewhere."""
+    others = [row(f"v0.9.99rc{n}", draft=True) for n in range(drafts)]
     hub = as_plain(Github())
-    hub.releases = [{"tag_name": f"v0.9.9{n % 9}rc{n}", "draft": True} for n in range(drafts)] + [{"tag_name": PLAIN, "draft": False, "prerelease": True}]
-    hub.no_tags = no_tags
-    assert approve_plain(hub) == [] and len(hub.alarms) == 1 and "is public already" in hub.alarms[0]
-    hub = as_plain(Github())  # and its own draft among them is no publication
-    hub.releases = [{"tag_name": f"v0.9.9{n % 9}rc{n}", "draft": True} for n in range(drafts)] + [{"tag_name": PLAIN, "draft": True}]
+    hub.releases = [*others, row(PLAIN)]
+    assert approve_plain(hub) == [] and len(hub.alarms) == 1 and "is public already: its files are signed once" in hub.alarms[0]
+    hub = as_plain(Github())
+    hub.releases = others
     assert len(approve_plain(hub)) == 1 and hub.alarms == []
 
 
-def test_a_page_that_gives_no_answer_or_a_list_without_an_end_signs_nothing():
+@pytest.mark.parametrize(("more", "signed"), [
+    ({}, True), ({"assets": [{"name": "heinzel.whl"}]}, True),  # what a Publish leaves that failed
+    ({"published_at": "2026-12-22T07:21:58Z"}, False), ({"assets": [{"name": "acceptance.json"}]}, False)])  # v0.9.99rc24 has both
+def test_a_candidate_that_was_public_and_is_hidden_now_is_never_signed_again(more, signed):
+    """Core hides superseded candidates as drafts, plain numbers too; people have the files (review of 3519e1f5, B1)."""
     hub = as_plain(Github())
-    hub.releases, hub.silent = [{"tag_name": f"v0.9.9rc{n}", "draft": True} for n in range(140)], 2
-    assert approve_plain(hub) == [] and "cannot be read" in hub.alarms[0]
-    assert listing.every(lambda path: [{"tag_name": "x"}] * 100) is None and listing.every(lambda path: ["x"]) is None and listing.every(lambda path: {}) is None
+    hub.releases = [row(PLAIN, draft=True, **more)]
+    assert len(approve_plain(hub)) == signed
+    assert signed or "was public already and hidden now: its files are signed once" in hub.alarms[0]
+
+
+@pytest.mark.parametrize("silent", ["graphql", "releases/7"])
+def test_no_clear_answer_signs_nothing(silent):
+    hub = as_plain(Github())
+    hub.releases, hub.silent = [row(PLAIN, draft=True, id=7)], silent
+    assert approve_plain(hub) == [] and "is public already cannot be read" in hub.alarms[0]
+    for wrong in ({"data": {"repository": None}}, {"data": {"repository": {"release": None}}, "errors": [{}]}, {"data": {"repository": {"release": {"databaseId": "x"}}}}, []):
+        with pytest.raises(one_release.Unread):
+            one_release.named(lambda args, wrong=wrong: wrong if args[0] == "graphql" else None, "o/r", "v1.2.3")
 
 
 def test_the_channel_variable_is_what_mains_readiness_judges():

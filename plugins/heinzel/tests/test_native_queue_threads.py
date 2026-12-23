@@ -57,3 +57,32 @@ def test_a_resolved_thread_lets_the_pr_go_in_the_next_tick_and_more_threads_are_
     assert tick(rt).exit_code == 0 and "2 unresolved review threads hold the merge" in items(rt)[-1]["detail"] and "and 1 more" in items(rt)[-1]["detail"]
     gh.on("pr view 801", PR)
     assert tick(rt).exit_code == 0 and merges(gh) == [ARM] and json.loads(rt.state_file.read_text())["items"][-1]["wait_reason"] == ""
+
+
+def test_the_moment_after_a_merge_neither_ends_the_alert_nor_begins_it_anew(rt, gh, monkeypatch):  # noqa: F811
+    """GitHub says UNKNOWN for a while after each merge: one thread sent three pushes (review of 3519e1f5, S2)."""
+    from steuermaschine_heinzel.native.queue_lib import stall
+
+    heard = []
+    monkeypatch.setattr(stall, "process", lambda found, *a, **k: heard.extend(("raised", a["key"]) for a in found))
+    monkeypatch.setattr(stall, "clear", lambda key, source=None: heard.append(("cleared", key)))
+    queue_one(rt)
+    for state in ("BLOCKED", "UNKNOWN", "BLOCKED", "UNKNOWN"):
+        held(gh, thread(), mergeStateStatus=state)
+        assert tick(rt).exit_code == 0 and "1 unresolved review thread holds" in items(rt)[-1]["detail"], state
+    assert [row for row in heard if row[1] == "stall:801"] == [("raised", "stall:801")] * 2  # the same one, still open: `process` says it once
+    held(gh)
+    gh.on("pr view 801", PR)
+    assert tick(rt).exit_code == 0 and ("cleared", "stall:801") in heard
+
+
+def test_a_row_that_is_dropped_takes_its_alarms_with_it(rt, gh):  # noqa: F811
+    from steuermaschine.testing import invoke
+    from steuermaschine_heinzel.native.queue_lib import stall
+
+    held(gh, thread())
+    queue_one(rt)
+    assert tick(rt).exit_code == 0 and "stall:801" in stall.load()
+    stall.process([stall.alarm("ALERT", "queue-green:801", "x"), stall.alarm("ALERT", "stall:802", "y")], "queue", 1000.0, complete=False)
+    assert invoke(rt, ["queue", "drop", "801"]).exit_code == 0
+    assert not {"stall:801", "queue-green:801"} & set(stall.load()) and "stall:802" in stall.load()

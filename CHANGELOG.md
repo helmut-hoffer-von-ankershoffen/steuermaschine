@@ -10,8 +10,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 ### Added
 
 - A candidate that is public is never signed a second time, however many drafts Core has. GitHub shows a token that may write all
-  drafts before the first published release, so from 30 on `sm` saw no published one. It now asks for the one tag, then reads every
-  page, and signs nothing without a clear answer. The same reading is corrected where a tag is replaced or a Publish repeated, where
+  drafts before the first published release, so from 30 on `sm` saw no published one. It now asks for the one tag, drafts included,
+  and signs nothing without a clear answer. A draft that was public before (Core hides superseded candidates) counts as public: it
+  is never signed again, and `--republish` never proposes to delete it. The same reading is corrected where a tag is replaced or a Publish repeated, where
   the newest version is looked up, in the release counts, in `sm release verify` and in the live check of the Mini.
 - The queue names an unresolved review thread that holds a PR ("1 unresolved review thread holds the merge, every check is green:
   CodeQL src/a.py:12 ...") and raises an ALERT at once, not after 15 minutes. `sm why` says it in its first line, also while checks run.

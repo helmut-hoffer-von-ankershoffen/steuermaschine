@@ -453,11 +453,14 @@ def record_wait(item: dict, verdict: str, info: dict, rollup: list, advisory: ob
             else:
                 reason = hz_alarm.wait_reason(state, rollup, required, green_at, now, everything)
                 stalled = hz_alarm.stall_alarm(key, state, rollup, required, green_at, now, everything=everything) if reason else None
+            unsaid = state == "UNKNOWN"  # after each merge GitHub computes this anew for a while: what was said before still stands
+            if unsaid and review_threads.HOLD in str(item.get("wait_reason") or ""):
+                reason = str(item["wait_reason"])
             reason = reason or hz_alarm.pending_reason(state, rollup)
             fields = {"waiting_since": since, "ready_since": None, "wait_reason": reason}
             if stalled:
                 hz_alarm.process([stalled], "queue", now, complete=False)
-            else:
+            elif not unsaid:
                 hz_alarm.clear(f"stall:{key}", "queue")
             if reason != item.get("wait_reason") or reason.startswith("BLOCKED"):
                 log(f"{key}: not ready: {reason}")
@@ -3139,6 +3142,10 @@ def _main(argv: list[str]) -> int:
             data = load()
             data["items"] = [i for i in data["items"] if i["key"] not in keys]
             save(data)
+        from . import stall as hz_alarm
+        for key in keys:  # nobody waits for them any more, so no alarm speaks of them
+            hz_alarm.clear(f"stall:{key}", "queue")
+            hz_alarm.clear(f"queue-green:{key}", "queue")
     else:
         if (held := acquire_lock(block=False)) is None:
             log(f"another sm daemon queue holds {lock_path()}; waiting for it to exit")

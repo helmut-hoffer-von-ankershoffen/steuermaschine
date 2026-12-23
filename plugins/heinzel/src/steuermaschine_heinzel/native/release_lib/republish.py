@@ -23,7 +23,7 @@ from typing import Any
 
 from steuermaschine.engine import Refuse
 
-from . import listing, recovery_preflight, rejection, versions
+from . import one_release, recovery_preflight, rejection, versions
 from .replace_tag import ACTIVE, SHA, TAG_WORKFLOW, read_tag
 
 FIELD = "republish"
@@ -59,14 +59,22 @@ def rerun(r: Any, version: str, run_id: Any) -> str:
     return f"fix the cause, then gh run rerun {run_id} --failed -R {r.CORE}, and once it runs: sm release resume {version}"
 
 
+def hidden(tag: str) -> str:
+    return f"{tag} was public and is hidden now (a draft with a date of publication or an accepted verdict): people have its files, so delete nothing of it"
+
+
 def next_step(r: Any, version: str, failed: list[dict[str, Any]]) -> str:
     """The next step after a Publish that ended without a release, by what each route accepts; `failed`: the ended runs of the
     tag's commit, oldest first. --republish and --replace-tag are named only when their own first checks would pass."""
     run, tag = failed[-1], f"v{version}"
     attempt = run.get("run_attempt")
-    releases = listing.every(lambda path: r.hzlib.ghj("api", f"repos/{r.CORE}/{path}", default=None))
-    drafts = [row for row in releases or [] if row.get("tag_name") == tag and row.get("draft") is True]
-    first = "".join(f"delete the draft the failed Publish left (never the tag): gh api -X DELETE repos/{r.CORE}/releases/{row.get('id')}; " for row in drafts)
+    try:
+        row = one_release.named(lambda args: r.hzlib.ghj("api", *args, default=None), r.CORE, tag)
+    except one_release.Unread:
+        row = None
+    if row is not None and row.get("draft") is True and one_release.was_public(row):
+        return f"{hidden(tag)}; read what happened to it first: sm why {version}"
+    first = f"delete the draft the failed Publish left (never the tag): gh api -X DELETE repos/{r.CORE}/releases/{row.get('id')}; " if row is not None and row.get("draft") is True else ""
     if type(attempt) is int and attempt >= recovery_preflight.MAX_ATTEMPTS:
         if versions.is_rc(version):
             return f"its {attempt} attempts are used up: {give_up(version)}"
@@ -104,11 +112,13 @@ def tagged(r: Any, version: str, record: Any) -> tuple[str, str]:
 def refuse_published(r: Any, version: str) -> None:
     """Every surface that already has the version, with its true next step; fails closed on an unreadable one."""
     tag = f"v{version}"
-    releases = listing.every(lambda path: r.hzlib.ghj("api", f"repos/{r.CORE}/{path}", default=None))
-    if releases is None:
-        raise r.Stop("republish: cannot read the Core releases")
-    mine = [row for row in releases if row.get("tag_name") == tag]
-    if any(row.get("draft") is not True for row in mine):
+    try:
+        mine = one_release.named(lambda args: r.hzlib.ghj("api", *args, default=None), r.CORE, tag)
+    except one_release.Unread:
+        raise r.Stop("republish: cannot read the Core releases") from None
+    if mine is not None and mine.get("draft") is True and one_release.was_public(mine):
+        raise r.Stop(f"republish refused: {hidden(tag)}; nothing is published twice")
+    if mine is not None and mine.get("draft") is not True:
         raise r.Stop(f"republish refused: {tag} is a public GitHub release already; nothing is published twice. Continue its tail with "
                      f"sm release resume {version}; when no release tail ever started: {r.tail_again(version)}")
     try:
@@ -118,10 +128,9 @@ def refuse_published(r: Any, version: str) -> None:
             raise r.Stop(f"republish: cannot prove heinzel {version} is absent from PyPI") from None
         raise r.Stop(f"republish refused: heinzel {version} is on PyPI without a public GitHub release; files there can never "
                      "be replaced, so a person compares them with the tag first (an owner decision)") from None
-    if mine:
-        drafts = ", ".join(str(row.get("id")) for row in mine)
-        raise r.Stop(f"republish refused: the failed Publish left a draft GitHub release of {tag} (id {drafts}); a second one would be ambiguous. "
-                     f"Delete only the draft, never the tag: gh api -X DELETE repos/{r.CORE}/releases/{mine[0].get('id')}, then run the same command again")
+    if mine is not None:
+        raise r.Stop(f"republish refused: the failed Publish left a draft GitHub release of {tag} (id {mine.get('id')}); a second one would be ambiguous. "
+                     f"Delete only the draft, never the tag: gh api -X DELETE repos/{r.CORE}/releases/{mine.get('id')}, then run the same command again")
     tails = r.hzlib.ghj("run", "list", "-R", r.CORE, "--workflow", r.HOSTED_TAIL, "-L", r.TAIL_RUN_WINDOW, "--json", "databaseId,displayTitle", default=None)
     if not isinstance(tails, list) or not all(isinstance(row, dict) for row in tails):
         raise r.Stop("republish: cannot read the release tail runs")
