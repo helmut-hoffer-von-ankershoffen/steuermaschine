@@ -9,6 +9,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A push no longer repeats its check when another version of sm went live in between: what counts is the commit, its base, uv and
+  the way the record is written, not the release. And a switch of the live sm waits for a check of `sm ship`, at most 10 minutes.
 - No test can end a process that it did not start. On macOS every test run locks itself in before it imports anything, and the kernel
   refuses each signal to a process outside; a run that cannot lock itself stops. A faulty test had ended the whole desktop of an
   account.

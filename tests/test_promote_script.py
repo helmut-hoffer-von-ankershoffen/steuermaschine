@@ -110,6 +110,31 @@ def test_the_switch_pending_file_names_this_promote_and_only_it_removes_it(tmp_p
         assert text.index("wait_idle ") < text.index("wait_quiet ") < text.index("mark_switch_pending ||") < text.index("migrate_state_to ")
 
 
+def test_a_switch_waits_for_a_check_of_sm_ship_by_its_lock_and_not_forever(tmp_path):
+    """#1481's successor, 23 December 2026: 0.69.0 went live seven minutes into its check, and the push then repeated the check."""
+    import sys
+    import time
+
+    lock = tmp_path / "switch-later.lock"
+    assert bash(f'wait_checks "{sys.executable}" "{tmp_path}"; echo rc=$?', tmp_path).stdout.strip() == "rc=0"  # nobody ever checked
+    holder = subprocess.Popen([sys.executable, "-c", HOLD_SHARED, str(lock), "3"])
+    try:
+        for _ in range(100):
+            if Path(str(lock) + ".held").exists():
+                break
+            time.sleep(0.05)
+        given_up = bash(f'SM_SWITCH_LATER=0; wait_checks "{sys.executable}" "{tmp_path}"; echo rc=$?', tmp_path)
+        assert given_up.stdout.strip() == "rc=0" and "has run for 0s; switching beside it" in given_up.stderr
+        waited = bash(f'wait_checks "{sys.executable}" "{tmp_path}"; echo rc=$?', tmp_path)
+        assert waited.stdout.strip() == "rc=0" and waited.stderr == "" and holder.wait(timeout=1) == 0  # it had let go
+    finally:
+        holder.wait(timeout=30)
+    assert bash('echo "$SM_SWITCH_LATER"', tmp_path).stdout.strip() == "600"
+    for path in (PROMOTE, PROMOTE.with_name("release_ci.py")):  # before it announces itself; a rollback is in a hurry and does not wait
+        text = path.read_text()
+        assert text.index("wait_checks ") < text.index("wait_quiet ") < text.index("mark_switch_pending ||")
+
+
 def test_a_red_gate_let_through_records_its_reason_next_to_the_receipts(tmp_path):
     stable = tmp_path / "stable"
     done = bash(f'record_red_gate "{stable}" abc "plugin coverage is a known item" "coverage plugin >= 90"; red_gate_log "{stable}";'

@@ -25,7 +25,7 @@ from typing import Any
 from steuermaschine import USAGE, verdicts
 from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subject, Wait, identify_head, need_check
 from steuermaschine.github import Gh
-from steuermaschine.native import live_changed, unit
+from steuermaschine.native import live_changed, switch_later, unit
 
 from .. import dropped_release
 from .. import state as statedir
@@ -89,7 +89,8 @@ def not_ready(lines: list[str]) -> str:
 
 def check(ctx: Ctx) -> str:
     wt = ctx.subject.facts["worktree"]
-    report = run("check", worktree=Path(wt), extended=True)  # nobody waits at the keyboard for the 90 s answer; it only ran everything twice
+    with switch_later():  # a new version would have to adopt the receipt, and this command would end without its push
+        report = run("check", worktree=Path(wt), extended=True)  # nobody waits at the keyboard for the 90 s answer; it only ran everything twice
     if getattr(report, "exit_code", 0):
         why = not_ready(report.render())
         load = f'   (only the machine\'s load failed it: sm check {wt} --rerun-flaky "REASON", then this command again)' if "--rerun-flaky" in why else ""

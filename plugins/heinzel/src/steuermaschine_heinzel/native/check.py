@@ -384,10 +384,15 @@ RAN_KIND = "heinzel.check.ran"  # state: what the newest green check of a commit
 RAN_SECONDS = 3600.0  # an ignored file, a tool or the machine changes without a trace in the commit
 
 
+RAN_RULES = 1  # raised when a record of RAN_KIND means something else than before
+
+
 def tools(rt: Any) -> list[str]:
-    """The sm release and the uv that a check runs with here: another one may answer otherwise."""
+    """What a record of commands depends on beside the commit: how it was written, and the uv that ran them. Not the release of
+    sm: the record names Core's own commands word for word, and `sm ship` takes the receipt written beside it from any release.
+    With the release in it, a switch between a check and its push made the hook repeat all of it (23 Dec 2026, six minutes)."""
     done = rt.providers.commands.run(["uv", "--version"], timeout=30)
-    return [environment().steuermaschine_pinned or "", str(done.out).strip() if done.rc == 0 else "?"]
+    return [f"rules {RAN_RULES}", str(done.out).strip() if done.rc == 0 else "?"]
 
 
 def proven_here(rt: Any, wt: Path, base: str) -> Proven:

@@ -161,6 +161,7 @@ fi
 
 # Until here nothing was announced: every other command worked on. From here on new write commands wait, for seconds.
 if [ "$force" = 0 ] && [ -n "$writers" ]; then
+  wait_checks "$rel/venv/bin/python" "$writers"
   wait_quiet "$rel/venv/bin/python" "$writers/writers.lock" $((wait_min * 60)) || say "    write commands followed each other for ${wait_min} min; new ones wait now for up to ${SM_SWITCH_HOLD}s"
 fi
 mark_switch_pending || say "    (the switch-pending file could not be written: new write steps are not held back)"
