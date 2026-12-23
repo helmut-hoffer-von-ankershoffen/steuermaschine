@@ -13,7 +13,8 @@ open, so a stopped process or a restarted Mac loses nothing. One process per ver
 A request is `cutting` until the tag exists, then `tagged`, then `published` or `failed`; `nothing` when Core's cut found no
 newer tested commit (no alarm, the timer asks again). While one is `cutting` the RC timer cuts nothing; a `tagged` one does
 not hold the next cut. A failure, a crash of this command and two hours without a publication raise the ALERT
-`rc-branch-failed`, and the timer waits until it is acknowledged. A tag whose origin is refused raises `rc-branch-refused`
+`rc-branch-failed`, and the timer waits until it is acknowledged. `sm release resume VERSION --republish --reason R` publishes the
+same tag of a failed one again (`republish`): the failed jobs of its Publish run, then this command with every check as before. A tag whose origin is refused raises `rc-branch-refused`
 at once, one nobody asked for `rc-tag-unasked`.
 
 Review unit: this file and `release_lib/rc_branch.py`.
@@ -24,13 +25,14 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import typer
 
 from steuermaschine import WAITING
-from steuermaschine.engine import Wait
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
@@ -124,8 +126,8 @@ def numbered(gh: Gh, repo: str, version: str) -> str:
 
 
 def deadline(request: dict[str, Any], now: float) -> float:
-    """LIMIT_SECONDS after the request, however often the follower was started again."""
-    asked = rc.epoch(request.get("at"))
+    """LIMIT_SECONDS after the request, or after its tag was published again, however often the follower was started again."""
+    asked = rc.epoch((request.get("republished") or {}).get("at") or request.get("at"))
     return (now if asked is None else asked) + LIMIT_SECONDS
 
 
@@ -236,7 +238,8 @@ class Follower:
         if self.proven and signing.approve_candidate(self.tag, self.repo, self.write, self.ghj, self.say, self.told, self.commands, self.core, self.clock.now(), self.refused):
             wire.clear_alarm(REFUSED)
         why = failed(self.gh, f"repos/{self.repo}/actions/workflows/publish.yml/runs?branch={self.tag}&event=push&per_page=5", f"the Publish run of {self.tag}:")
-        return (rc.FAILED, f"{why}; {self.tag} is spent, the next cut takes the next number") if why else None
+        return (rc.FAILED, f"{why}; once its cause is gone: sm release resume {self.version} --republish --reason REASON (the same tag, only the failed jobs), "
+                           "or sm release build cuts the next number") if why else None
 
     def run(self) -> tuple[str, str]:
         until = deadline(self.request, self.clock.now())
@@ -293,6 +296,68 @@ def unasked_tags(rt: Any) -> list[str]:
             lines.append(f"rc follow: {tag} was requested by nobody here: ALERT {UNASKED}:{tag}")
     store.save(SEEN_KIND, rc.REQUEST_KEY, {"tags": sorted(found | set(seen)), "plain": True})
     return lines
+
+
+def tagged_request(store: Any, version: str) -> dict[str, Any]:
+    """The newest request of VERSION whose cut on a release branch got its tag; {} when nobody here asked for one."""
+    data = (store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}) if store is not None else {}
+    return next((r for r in data.get("requests") or [] if isinstance(r, dict) and r.get("version") == version and r.get("tagged")), {})
+
+
+STARTS = 20  # looks, POLL_SECONDS apart, until GitHub shows the rerun
+
+
+def republish(version: str, reason: str, unpublished: Callable[[], None]) -> list[str]:
+    """Publish the same tag of a failed candidate again: the failed jobs of its Publish run, and the request open for the follower,
+    which proves the tag's origin and approves the signing by the same checks as the first time. UNPUBLISHED raises when any
+    surface has the version already.
+
+    Raises:
+        Refuse: It is public, its run cannot be rerun, or it never failed.
+        Busy: A follower is at it.
+        Wait: GitHub cannot be read, or does not show the rerun yet; the same command goes on.
+    """
+    rt = runtime()
+    store, gh, repo, tag = rt.providers.store, client(), core_repo(), f"v{version}"
+    path = f"actions/workflows/publish.yml/runs?branch={tag}&event=push&per_page=20"
+
+    def publish_run() -> dict[str, Any]:
+        data, why = gh.api(path)
+        rows = data.get("workflow_runs") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise Wait(f"the Publish runs of {tag} cannot be read ({why or 'no list'})", "GitHub")
+        if len(rows) != 1 or type(rows[0].get("run_attempt")) is not int:
+            raise Refuse(f"{tag} has {len(rows)} Publish runs of its tag, not exactly one, so none can be resumed", "sm release build")
+        return dict(rows[0])
+
+    with store.lock(lock_name(version)):
+        unpublished()
+        run = publish_run()
+        number, attempt, going = int(run["id"]), int(run["run_attempt"]), run.get("status") != "completed"
+        if not going and run.get("conclusion") == "success":
+            raise Refuse(f"Publish run {number} of {tag} succeeded, yet {tag} is not public: read that run first", f"sm why {number}")
+        if not going and attempt >= rc_branch.MAX_ATTEMPTS:
+            raise Refuse(f"Publish run {number} of {tag} used its {attempt} attempts, and Core signs no further one: cut the next number", "sm release build")
+        if not going:
+            done = gh.run(["api", "--method", "POST", f"repos/{repo}/actions/runs/{number}/rerun-failed-jobs"], retry=False)
+            for _ in range(STARTS):  # also after an error: the request may have been taken, and a rerun never keeps its attempt
+                now = publish_run()
+                if now["run_attempt"] > attempt or now.get("status") != "completed":
+                    attempt = int(now["run_attempt"])
+                    break
+                if done.rc:
+                    raise Refuse(f"GitHub does not rerun the failed jobs of Publish run {number} ({gh.why(done)}); nothing was started", "sm release build")
+                rt.providers.clock.sleep(POLL_SECONDS)
+            else:
+                raise Wait(f"the rerun of Publish run {number} was requested but is not visible yet", "GitHub")
+        at = datetime.fromtimestamp(rt.providers.clock.now(), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        mark(store, version, state=rc.TAGGED, ended=None, why="", republished={"run": number, "attempt": attempt, "reason": reason, "at": at})
+    from .queue_lib import wire
+
+    wire.clear_alarm(ALARM)
+    start()
+    return [f"Publish run {number} of {tag} runs {'already' if going else 'again, only its failed jobs'} (attempt {attempt} of {rc_branch.MAX_ATTEMPTS}); the tag is untouched",
+            f"  its follower goes on: origin check, signing approval, TestFlight; look: sm why {version}"]
 
 
 def start() -> None:

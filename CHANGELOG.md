@@ -9,6 +9,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm release resume X.Y.ZrcN --republish --reason R` also publishes a build again that `sm release build` or the timer cut on its
+  release branch: the same tag, only the failed jobs of its Publish run, then the follower with every check of origin and
+  signing as the first time. The alarm of a failed build names this way and `sm release build`.
+- The build timer counts what was merged since the last version that came out: a tag whose Publish failed is no longer the last one.
 - `sm release promote X.Y.Z` runs Core's workflow "Promote" for a candidate on Beta: without `--live` its dry run, which judges
   every proof and writes nothing, with `--live` the promotion with the very same files. It reads the open P0 and P1 bugs of the
   product from the tracker: one that Stable does not have holds the candidate back, the others are named in the output and in

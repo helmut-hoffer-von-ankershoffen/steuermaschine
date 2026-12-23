@@ -24,7 +24,7 @@ from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import rc_follow, rc_timer, release_drive, release_rc
 from steuermaschine_heinzel.native.queue_lib import wire
-from steuermaschine_heinzel.native.release_lib import rc, rc_branch, signing
+from steuermaschine_heinzel.native.release_lib import rc, rc_branch, republish, signing
 
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
 VERSION, TAG = "0.9.99rc17", "v0.9.99rc17"
@@ -580,6 +580,97 @@ def test_the_two_hours_count_from_the_request_not_from_each_start(rt, gh, monkey
         assert followed(rt)[1] == 0  # one look always comes first: it is out already
 
 
+# ----------------------------------------------------------------------------- the same tag again
+FAILED_RUN = {"id": 51, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+
+
+@pytest.fixture
+def again(rt, gh, monkeypatch):
+    """rc35, 23 Dec 2026: its tag stood, main was green again, and --republish knew only the releases with a receipt."""
+    from steuermaschine_heinzel.native import release
+
+    class Stop(Exception):
+        pass
+
+    w = SimpleNamespace(runs=[dict(FAILED_RUN)], public="", posted=[], answer="", after={"run_attempt": 2, "status": "in_progress", "conclusion": None})
+    monkeypatch.setattr(release, "runner", lambda: SimpleNamespace(state=lambda: {"version": "0.9.98"}, Stop=Stop))
+
+    def refuse(module, version):
+        if w.public:
+            raise Stop(w.public)
+
+    monkeypatch.setattr(republish, "refuse_published", refuse)
+
+    def post(argv):
+        w.posted.append(argv)
+        if w.after:
+            w.runs[0].update(w.after)
+        return w.answer
+
+    gh.on("rerun-failed-jobs", post).on("actions/workflows/publish.yml/runs", lambda argv: {"workflow_runs": [dict(run) for run in w.runs]})
+    request(rt, rc.FAILED, tagged=True, ended=1.0, why="its Publish run ended failure")
+    rt.alarms[rc_follow.ALARM] = "BUILD NOT PUBLISHED"
+    w.ask = lambda *args: invoke(rt, ["release", "resume", VERSION, "--republish", "--reason", "main's Sonar rating is A again", *args])
+    return w
+
+
+def test_a_failed_build_of_the_timer_is_published_again_under_the_same_tag(rt, again):
+    done = again.ask()
+    assert done.exit_code == 0 and f"Publish run 51 of {TAG} runs again, only its failed jobs (attempt 2 of 3); the tag is untouched" in done.stdout, done
+    (sent,) = again.posted
+    row = stored(rt)
+    assert "actions/runs/51/rerun-failed-jobs" in " ".join(sent) and (row["state"], row["ended"], row["why"]) == (rc.TAGGED, None, "")
+    assert row["republished"]["reason"] == "main's Sonar rating is A again" and not rt.alarms and rt.started == [1]
+    assert rc_follow.deadline(row, 0.0) == pytest.approx(rt.providers.clock.now() + rc_follow.LIMIT_SECONDS, abs=2)  # two hours from now, not from the first request
+    assert rc_timer.branch_failed(rt.providers.store) == ""  # the timer goes on
+
+
+def test_the_follower_then_checks_and_approves_as_the_first_time(rt, gh, again, monkeypatch):
+    assert again.ask().exit_code == 0
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True, "publish": RUNNING}, {"tagged": True, "publish": GREEN, "release": PUBLIC}])
+        out, code = followed(rt)
+    assert (out.version, out.state, code) == (VERSION, rc.PUBLISHED, 0) and any("is Core's own cut" in line for line in out.lines)
+
+
+def test_a_rerun_somebody_else_started_is_only_followed(rt, again):
+    again.runs[0].update(run_attempt=2, status="in_progress", conclusion=None)
+    assert "runs already (attempt 2 of 3)" in again.ask().stdout and not again.posted and stored(rt)["state"] == rc.TAGGED
+
+
+@pytest.mark.parametrize(("change", "code", "said"), [
+    ({"public": "v0.9.99rc17 is a public GitHub release already"}, 1, "public GitHub release already"), ({"run": {"run_attempt": 3}}, 1, "used its 3 attempts"),
+    ({"run": {"conclusion": "success"}}, 1, "succeeded, yet"), ({"runs": []}, 1, "0 Publish runs"), ({"after": {}, "answer": 403}, 1, "nothing was started"),
+    ({"after": {}}, 75, "not visible yet"), ({"runs": None}, 75, "cannot be read")])
+def test_what_cannot_be_published_again_changes_nothing_and_names_the_next_step(rt, gh, again, change, code, said):
+    again.runs[0].update(change.pop("run", {}))
+    for name, value in change.items():
+        setattr(again, name, value)
+    if again.runs is None:
+        gh.on("actions/workflows/publish.yml/runs", 502)
+    done = again.ask()
+    assert done.exit_code == code and said in done.stderr and stored(rt)["state"] == rc.FAILED and rt.alarms and not rt.started
+    assert "sm release build" in done.stderr or "sm why" in done.stderr or code == 75
+
+
+def test_a_build_nobody_here_asked_for_is_refused_with_the_way_that_works(rt, again, monkeypatch):
+    from steuermaschine_heinzel.native import release
+
+    rt.providers.store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, {"requests": []})
+    ran = []
+    monkeypatch.setattr(release, "run", lambda module, argv, **kw: ran.append(argv) or (1, [], ["STOPPED: x"]))
+    monkeypatch.setattr(release.wire, "require_records", lambda: None)
+    monkeypatch.setattr(release, "receipt_of", lambda module, version: ("none", {}))
+    again.ask()
+    assert ran and "--republish" in ran[0] and not again.posted  # the older path answers; its refusal names `sm release build`
+
+
+def test_a_reason_is_asked_for_and_a_follower_at_work_is_left_alone(rt, again):
+    assert invoke(rt, ["release", "resume", VERSION, "--republish", "--reason", "short"]).exit_code == 2
+    with rt.providers.store.lock(rc_follow.lock_name(VERSION)):
+        assert again.ask().exit_code == 75 and not again.posted
+
+
 def unasked(rt, gh, tags, status="diverged"):
     gh.on("git/matching-refs/tags/v", "".join(f"refs/tags/{t}\n" for t in tags))
     for name in tags:
@@ -625,7 +716,7 @@ def test_a_plain_tag_off_main_that_nobody_asked_for_is_alarmed_and_the_old_relea
     ([{"cut": RED}], "Core's cut run 1 ended failure"),
     ([{"cut": GREEN}], "pushed no tag"),
     ([{"cut": RUNNING}], "not published within 2 h of the request (no tag yet)"),
-    ([{"tagged": True, "publish": RED}], "Publish run of v0.9.99rc17: run 1 ended failure; v0.9.99rc17 is spent"),
+    ([{"tagged": True, "publish": RED}], "Publish run of v0.9.99rc17: run 1 ended failure; once its cause is gone: sm release resume 0.9.99rc17 --republish"),
     ([{"tagged": True, "publish": RUNNING}], "not published within 2 h of the request (tagged)"),
 ])
 def test_a_candidate_that_does_not_get_out_fails_with_an_alert(rt, gh, monkeypatch, steps, why):

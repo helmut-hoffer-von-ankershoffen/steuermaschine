@@ -39,7 +39,8 @@ def run(r: Any, version: str, reason: str, timeout: float, candidate_gate: bool,
     data = r.state()
     if data.get("version") != version or data.get("finished"):
         raise r.Stop(f"republish refused: the release receipt is for {data.get('version') or 'no release'}"
-                     f"{' (finished)' if data.get('finished') else ''}, not the unfinished {version}")
+                     f"{' (finished)' if data.get('finished') else ''}, not the unfinished {version}; and no build {version} was cut on a release branch by this "
+                     "Mac's sm release build or its timer. The same content under the next number: sm release build")
     record = data.get(FIELD)
     tag_object, commit = tagged(r, version, record)
     if record is None or not record.get("done"):
