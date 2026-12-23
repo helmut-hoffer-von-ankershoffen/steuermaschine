@@ -431,6 +431,25 @@ def _take_back(handles: list[Any]) -> None:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+SWITCH_LATER_LOCK = "switch-later.lock"  # beside the writers' lock
+
+
+@contextlib.contextmanager
+def switch_later() -> Iterator[None]:
+    """Ask a switch of the live sm to wait for this part of a command, although it gave the writers' lock back: what it does
+    for minutes would be for the version before. The switch waits SM_SWITCH_LATER seconds at most (bin/promote_lib.sh), then it
+    goes on; the kernel frees the lock when this process ends. A command that holds no writers' lock asks for nothing."""
+    import fcntl
+
+    held = [handle for handle in _WRITERS_HELD.get() if handle is not None]
+    if not held:
+        yield
+        return
+    with Path(held[0].name).with_name(SWITCH_LATER_LOCK).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        yield
+
+
 def live_changed() -> bool:
     """Whether another release became live since this process started (`_live_at_start`). Not whether it differs from the
     one this process runs: that is always so on the canary, and in a process that an sm of the release before started."""

@@ -6,6 +6,9 @@
 SM_SWITCH_HOLD="${SM_SWITCH_HOLD:-20}"
 # How long the follower's switch and a rollback look for a quiet moment before that, with nobody held back.
 SM_SWITCH_WAIT="${SM_SWITCH_WAIT:-120}"
+# How long every switch waits for a check of `sm ship` (native.SWITCH_LATER_LOCK, held shared while it runs). A check that ends
+# under another version has to be adopted by it: on 23 December 2026 that cost seven minutes, and the push repeated the check.
+SM_SWITCH_LATER="${SM_SWITCH_LATER:-600}"
 
 # The admission and release steps that must not see the live `sm` change under them, as `ps` lines (at most 5).
 # The same steps as WRITE_STEPS of the plugin's guard_floor.py; tests/test_promote_script.py holds the two equal.
@@ -70,6 +73,12 @@ with open(sys.argv[1], "a") as handle:
                 sys.exit(1)
             time.sleep(0.1)
 ' "$2" "$3"
+}
+
+# wait_checks PYTHON STATE_DIR: wait until no `sm ship` checks a head any more, at most SM_SWITCH_LATER seconds. The lock says so,
+# not the text of a command line: a shell whose text only names the command is no check.
+wait_checks() {
+  wait_quiet "$1" "$2/switch-later.lock" "$SM_SWITCH_LATER" || echo "promote: a check of sm ship has run for ${SM_SWITCH_LATER}s; switching beside it" >&2
 }
 
 # The switch-pending file: while it names a live promote, a write command waits (and the Bash hook,

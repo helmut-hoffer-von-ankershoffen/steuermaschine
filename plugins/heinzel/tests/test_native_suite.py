@@ -707,10 +707,12 @@ def test_a_push_of_sm_takes_what_a_check_of_exactly_this_state_ran_within_the_ho
     monkeypatch.setattr(core_facts, "aggregate", lambda: "All")
     monkeypatch.setattr(check.required, "targets", lambda sh, wt, workflow, aggregate: ["lint"] if (workflow, aggregate) == (".github/workflows/x.yml", "All") else [])
     monkeypatch.setenv("SM_PUSH_OF", HEAD)
-    monkeypatch.setenv("STEUERMASCHINE_PINNED", "/releases/v0.67.0")
+    monkeypatch.setenv("STEUERMASCHINE_PINNED", "/releases/v0.69.0")
+    ours = check.tools(SimpleNamespace(providers=SimpleNamespace(commands=w.machine)))
+    assert ours == [f"rules {check.RAN_RULES}", "uv 0.13.8"]  # no release of sm: 0.68.0 checked adb41e65, 0.69.0 pushed it and repeated all of it
 
     def checked(**more):
-        store.save(check.RAN_KIND, HEAD, {"at": clock.now() - 1800, "base": base, "tools": ["/releases/v0.67.0", "uv 0.13.8"], "ran": [GUARD.split()],
+        store.save(check.RAN_KIND, HEAD, {"at": clock.now() - 1800, "base": base, "tools": ours, "ran": [GUARD.split()],
                                           "test_files": ["tests/unit/a_test.py"], **more})
 
     def proven():
@@ -723,7 +725,7 @@ def test_a_push_of_sm_takes_what_a_check_of_exactly_this_state_ran_within_the_ho
     said = push(w)[0].stdout
     assert "of the hook's commands green within the hour" in said and "`make lint` are left to the PR's CI, which requires them" in said
     # review of 8659ace, B1: an ignored file or a tool changes, and neither the commit nor `git status` shows it
-    for change in ({"at": clock.now() - 3700}, {"at": clock.now() + 60}, {"at": None}, {"tools": ["/releases/v0.66.0", "uv 0.13.8"]}, {"tools": ["/releases/v0.67.0", "uv 0.13.9"]},
+    for change in ({"at": clock.now() - 3700}, {"at": clock.now() + 60}, {"at": None}, {"tools": ["rules 0", "uv 0.13.8"]}, {"tools": [ours[0], "uv 0.13.9"]},
                    {"tools": None}, {"base": "c" * 40}, {"ran": []}, {"ran": None}, {"test_files": None}):
         checked(**change)
         assert proven() is None, change

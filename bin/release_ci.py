@@ -361,6 +361,7 @@ export PYTHONDONTWRITEBYTECODE=1
 trap clear_switch_pending EXIT
 # While it only waits it announces nothing, so everybody works on; the follower asks again every five minutes.
 wait_idle "$SM_SWITCH_WAIT" 5 >/dev/null || { echo "follow: an admission or release step still runs after ${SM_SWITCH_WAIT}s" >&2; exit 75; }
+wait_checks "$VERIFIER_PYTHON" "$(dirname "$WRITERS_LOCK")"
 wait_quiet "$VERIFIER_PYTHON" "$WRITERS_LOCK" "$SM_SWITCH_WAIT" || echo "follow: write commands followed each other for ${SM_SWITCH_WAIT}s; new ones wait now for up to ${SM_SWITCH_HOLD}s" >&2
 mark_switch_pending || echo "follow: (the switch-pending file could not be written)" >&2
 "$VERIFIER_PYTHON" -I "$STABLE/bin/verify_canary.py" "$REL" "$SEAL" || { echo "follow: canary environment changed before the switch" >&2; exit 1; }

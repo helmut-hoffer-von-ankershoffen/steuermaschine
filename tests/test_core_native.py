@@ -321,6 +321,33 @@ def test_a_paused_write_command_lets_a_switch_in_and_takes_every_lock_again(tmp_
     assert free()
 
 
+def test_a_check_keeps_a_switch_waiting_also_while_it_gave_the_writers_lock_back(tmp_path):
+    import fcntl
+
+    from steuermaschine import native as native_mod
+
+    r, cmd = types.SimpleNamespace(project=types.SimpleNamespace(home=tmp_path)), types.SimpleNamespace(path="demo write", writes=True)
+    later = tmp_path / native_mod.SWITCH_LATER_LOCK
+
+    def free():
+        with later.open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    with native_mod.switch_later():  # no write command: nobody is asked to wait
+        assert not later.exists()
+    with native_mod.writers_lock(r, cmd):
+        with native_mod.switch_later(), native_mod.switch_later(), native_mod.writers_paused():  # two at once, as two `sm ship`
+            assert not free()
+        assert free()
+        with contextlib.suppress(ValueError), native_mod.switch_later():
+            raise ValueError
+        assert free()
+
+
 def test_another_release_counts_from_the_begin_of_the_run_not_from_the_one_this_process_runs(tmp_path, monkeypatch):
     from steuermaschine import native as native_mod
 

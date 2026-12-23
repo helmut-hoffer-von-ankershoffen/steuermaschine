@@ -245,6 +245,27 @@ def test_the_check_of_a_ship_has_the_extended_budget_from_the_start(tmp_path):
         head_admit.check(ctx)
 
 
+def test_the_live_sm_is_not_switched_under_the_check_of_a_ship(tmp_path):
+    import fcntl
+
+    from steuermaschine import native as native_mod
+
+    rt, seen = runtime(tmp_path), []
+    ctx = context(rt, tmp_path / "wt")
+    project, cmd = SimpleNamespace(project=SimpleNamespace(home=tmp_path / "state")), SimpleNamespace(path="ship", writes=True)
+
+    def check(**options):
+        with native_mod.writers_paused(), (tmp_path / "state" / native_mod.SWITCH_LATER_LOCK).open("a") as handle:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen.append(True)
+        return HeadResult(action="check", target="wt", verdict="ok", exit=0)
+
+    common.OVERRIDE["check"] = check
+    with native(rt), native_mod.writers_lock(project, cmd):
+        assert head_admit.check(ctx) == f"READY at {HEAD[:12]}" and seen == [True]
+
+
 @pytest.mark.parametrize(("said", "named"), [("refusing: ... rerun it once: sm check wt --rerun-flaky \"REASON\"", True), ("assert 1 == 2", False)])
 def test_the_last_line_of_a_ship_names_the_way_past_a_failure_of_the_load(tmp_path, said, named):
     rt = runtime(tmp_path)
