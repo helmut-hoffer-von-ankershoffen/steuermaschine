@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import bump_gain, candidate_main, main_lanes
@@ -68,11 +68,12 @@ class TipVerdict:
     reason: str
     tip: str = ""
     run: dict[str, Any] | None = None  # the deciding run (the failure, for RED; None keeps the pin as it is)
-    pending: dict[str, Any] | None = None  # a run on the tip that has not completed (NONE: what arming waits for)
+    pending: dict[str, Any] | None = None  # a run on the tip, or a lane below documents-only commits, that has not completed (NONE: what arming waits for)
     evidence: str = ""  # GREEN on a later attempt of a push run: the failed jobs of its earlier attempts (rule 12-02)
 
     over: dict[str, Any] | None = None  # GREEN by a candidate: the older pinned failure it was weighed against
     timeout: str = ""  # Proven history detail. It grants no waiver of the missing tip proof.
+    linux: dict[str, Any] | None = None  # NONE: the tip's own push run, when it is green and only the macOS side is open
 
     def line(self) -> str:
         if self.timeout:
@@ -300,7 +301,9 @@ def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
                 return TipVerdict(GREEN, f"run {row['databaseId']} at {sha[:8]}{via} ran every required cell green{on}{proof}", tip, row,
                                   evidence=seen)
             if lane == NONE:
-                return none(f"run {row['databaseId']} at {sha[:8]}{via} proves Linux only: {lane_why}")
+                open_lane = next((r for r in lane_runs if r.get("headSha") in commits and r.get("status") != "completed"), None)
+                return replace(none(f"run {row['databaseId']} at {sha[:8]}{via} proves Linux only: {lane_why}"), pending=pending or open_lane,
+                               linux=row if sha == tip and row.get("event") == "push" else None)
             return TipVerdict(lane, lane_why, tip, lane_run)
         if not skipped:
             break
@@ -314,6 +317,59 @@ def judge(tip: str, runs: list[dict[str, Any]], lane_runs: list[dict[str, Any]],
 
 LAST: list[TipVerdict] = []
 """The verdict of the last `read`, for `sm queue why` and the waivers of a red main (main_hold)."""
+
+
+@dataclass
+class Reading:
+    """What the last `read` had before it, for questions about the tip that its verdict does not answer (beside_lane)."""
+
+    tip: str
+    at_tip: list[dict[str, Any]]  # every run on the tip, also a cancelled lane
+    judge_at: Callable[[str], TipVerdict]
+    commit_at: Callable[[str], Any]
+    open_lanes: list[dict[str, Any]] = field(default_factory=list)  # every macOS lane of main that has not completed, on any commit
+    judged: dict[str, TipVerdict] = field(default_factory=dict)
+    commits: dict[str, Any] = field(default_factory=dict)
+
+    def judge(self, sha: str) -> TipVerdict:
+        """What main proves for SHA, by the rule of the tip; read once."""
+        if sha not in self.judged:
+            self.judged[sha] = self.judge_at(sha)
+        return self.judged[sha]
+
+    def commit(self, sha: str) -> dict[str, Any]:
+        if sha not in self.commits:
+            self.commits[sha] = self.commit_at(sha)
+        found = self.commits[sha]
+        return found if isinstance(found, dict) and found.get("sha") == sha else {}
+
+    def below(self, sha: str) -> str:
+        """The one parent of SHA; '' when it has another number of them or cannot be read."""
+        parents = self.commit(sha).get("parents")
+        one = parents[0].get("sha") if isinstance(parents, list) and len(parents) == 1 and isinstance(parents[0], dict) else ""
+        return one if isinstance(one, str) and main_lanes.SHA.fullmatch(one) else ""
+
+
+READ: list[Reading] = []
+BLAME: dict[tuple[int, int], str] = {}  # (run, attempt) of a red macOS lane -> the commits it can come from
+MOST_BLAMED = 4
+
+
+def blame(reading: Reading, run: dict[str, Any]) -> str:
+    """The commits the red macOS lane RUN can come from: its own and those below it down to a fully proven one."""
+    key = (int(run["databaseId"]), int(run.get("attempt") or 1))
+    if key not in BLAME:
+        sha, names = str(run["headSha"]), list[str]()
+        while sha and len(names) < MOST_BLAMED:
+            title = str((reading.commit(sha).get("commit") or {}).get("message") or "").split("\n")[0]
+            number = re.search(r"\(#(\d+)\)$", title)
+            names.append(f"{sha[:8]}{f' (#{number[1]})' if number else ''}")
+            sha = reading.below(sha)
+            if sha and reading.judge(sha).state == GREEN:
+                BLAME[key] = f"it comes from {' or '.join(names)}; {sha[:8]} below is fully proven"
+                return BLAME[key]
+        return ""  # no proven commit found: nobody can say
+    return BLAME[key]
 
 
 def describe_timeout(red: dict[str, Any]) -> None:
@@ -333,7 +389,10 @@ def read(q: Any) -> TipVerdict:
     """The verdict from GitHub, through the queue module Q (its run list, jobs, policy and commit readers)."""
     from . import docs_recovery, hzlib
 
+    READ.clear()
     verdict = _read(q, hzlib, docs_recovery)
+    if verdict.state == RED and READ and verdict.run and main_lanes.is_macos_lane(verdict.run) and (names := blame(READ[-1], verdict.run)):
+        verdict = replace(verdict, reason=f"{verdict.reason}; {names}")
     LAST[:] = [verdict]
     return verdict
 
@@ -345,7 +404,7 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
     if not isinstance(tip, str) or len(tip) != 40:
         return TipVerdict(UNKNOWN, "main's tip cannot be read")
     rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, "--workflow", q.ci_workflow(), "--branch", "main", "-L", "20",
-                     "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event")
+                     "--json", "status,conclusion,databaseId,headSha,displayTitle,attempt,event,createdAt")
     rows = hzlib.resolve_main_runs(rows)
     if not isinstance(rows, list):
         return TipVerdict(UNKNOWN, "main's CI runs cannot be read", tip)
@@ -362,8 +421,11 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
     def policy_of(sha: str) -> Any:
         return q.core_facts.safe(sha)
 
+    def commit_at(sha: str) -> Any:
+        return hzlib.ghj("api", f"repos/{hzlib.CORE}/commits/{sha}?per_page=100", default=None)
+
     def docs_parent(sha: str) -> str:
-        commit = hzlib.ghj("api", f"repos/{hzlib.CORE}/commits/{sha}?per_page=100", default=None)
+        commit = commit_at(sha)
         parents = commit.get("parents") if isinstance(commit, dict) else None
         parent = parents[0].get("sha") if isinstance(parents, list) and len(parents) == 1 and isinstance(parents[0], dict) else ""
         return parent if isinstance(parent, str) and len(parent) == 40 and docs_recovery.docs_child(commit, parent, sha) else ""
@@ -392,7 +454,15 @@ def _read(q: Any, hzlib: Any, docs_recovery: Any) -> TipVerdict:
     tier = q.MergeTier()
     data = q.load()
     pin = data.get("main_failure") or None  # taken before the reads below: `judged` compares it with the record after them
-    verdict = judge(tip, valid, lanes, jobs_of, policy_of, docs_parent, pin or {}, tier, earlier, bump_parent)
+
+    def judge_at(sha: str, pinned: dict[str, Any] | None = None) -> TipVerdict:
+        """What main proves for SHA. The recorded failure counts for the tip alone: that the tip's lane failed says nothing
+        about a commit below it, whose own lane is older."""
+        return judge(sha, valid, lanes, jobs_of, policy_of, docs_parent, pinned or {}, tier, earlier, bump_parent)
+
+    READ[:] = [Reading(tip, [r for r in rows if r.get("headSha") == tip], judge_at, commit_at,
+                       [r for r in rows if main_lanes.is_macos_lane(r) and r.get("status") != "completed"])]
+    verdict = judge_at(tip, pin)
     if verdict.state != NONE or data.get("red_batch"):
         return verdict
     return by_candidate(verdict, [r for r in rows if r.get("headSha") == tip], api, q.core_facts.at, pin)

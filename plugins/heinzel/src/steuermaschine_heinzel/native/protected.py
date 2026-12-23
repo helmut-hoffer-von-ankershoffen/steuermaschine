@@ -18,6 +18,11 @@ PROTECTED = (".github/*", "release.sh", "*/release.sh", "scripts/*release*", "sc
              "scripts/*gate*", "scripts/focused_*", "scripts/ci_workload.py", "scripts/release_candidate.py", "scripts/release_policy.json",
              "quarantine.toml", "*/quarantine.toml", "conftest.py", "*/conftest.py", ".coveragerc", "*/.coveragerc", "scripts/*coverage*",
              "Makefile", "uv.lock", ".pre-commit-config.yaml", "sonar-project.properties")
+# What decides which jobs CI runs and what they judge, and how a release is built: a change here merges only onto a fully proven
+# main (queue_lib/beside_lane.py). Whole folders, not names: Core's selector alone is spread over scripts/affected.py,
+# ci_focus.py, contexts.py and what they import. Core's own list of execution inputs comes on top.
+MACHINERY = (".github/*", "scripts/*", "apple/scripts/*", "desktop/ci/*", "contexts.toml", "Makefile", "release.sh", "*/release.sh",
+             "quarantine.toml", "*/quarantine.toml", "hatch_build.py", "*/hatch_build.py")
 TOOL_TABLES = ("coverage", "pytest")  # the coverage config and the pytest options: they lower a floor, deselect tests or raise a timeout
 EXECUTION_INPUTS = "PROTECTED_FILES"  # Core's own list of the files whose change alters what CI runs (scripts/focused_plan.py)
 FULL_INPUTS = "FULL_EXECUTION_INPUTS"  # what a full PR run must share with main to count as evidence (scripts/focused_gate.py)
@@ -26,6 +31,11 @@ FULL_INPUTS = "FULL_EXECUTION_INPUTS"  # what a full PR run must share with main
 def matches(names: list[str], extra: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """The names that are protected by pattern or named in `extra` (Core's execution inputs)."""
     return {n for n in names if n in extra or any(fnmatch.fnmatchcase(n, pat) for pat in PROTECTED)}
+
+
+def machinery(names: list[str], extra: set[str] | frozenset[str] = frozenset()) -> set[str]:
+    """The names that decide what CI runs or how a release is built, by pattern or named in `extra`."""
+    return {n for n in names if n in extra or any(fnmatch.fnmatchcase(n, pat) for pat in MACHINERY)}
 
 
 def execution_inputs(plan_text: str | None) -> set[str]:

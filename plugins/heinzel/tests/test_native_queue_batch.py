@@ -146,6 +146,14 @@ def test_two_ready_prs_form_one_batch_pr_with_a_changelog_line_per_member(gh):
     assert batch_queue.held_by_batch(q, q.row("901"), q.items) and not batch_queue.held_by_batch(q, batch, q.items)
 
 
+def test_a_batch_on_an_unproven_tip_counts_as_one_that_took_it_in(gh, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import beside_lane
+
+    noted = []
+    monkeypatch.setattr(beside_lane, "note", lambda q, key: noted.append(key))
+    assert batch_queue.form_batch(Queue([entry("901"), entry("902")]), 0) == "950" and noted == ["950"]
+
+
 def test_at_most_five_members_and_a_feature_names_the_batch(gh):
     gh.on(f"repos/{CORE}/pulls/903", pull("903", "feat: new thing (#903)"))
     q = Queue([entry(n) for n in HEADS])

@@ -24,7 +24,7 @@ value below 2 is off); `sm queue batch` prints what a tick would combine now and
    main waits for the next batch (at most JOIN_SECONDS) instead of a branch update of its own (`joins_batch`): its head,
    so its own and its protected diff, is unchanged, and the batch's combined CI on main's tip is the test.
 2. A batch forms only while no batch is open, main is green (`q.main_state()`: the queue's one judgment of main, nothing
-   of its own), no merge freeze or open release PR holds Core, no Core PR is armed and Core squashes with the PR body
+   of its own) or its tip has not failed yet (`beside_lane.early`), no merge freeze or open release PR holds Core, no Core PR is armed and Core squashes with the PR body
    (the changelog below lives there). GitHub merges each member's guarded head onto a new `batch/*` branch from main's tip
    (a member that conflicts or adds nothing stays queued alone); with two or more in, one PR opens. Its body has one
    `Combines #N type(scope): title` line per member: Core's changelog_combines.py writes one release-notes entry each.
@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
-from . import auto_arm, bead_stamp, combine_notes, core_facts, hzlib, main_plan, wire
+from . import auto_arm, bead_stamp, beside_lane, combine_notes, core_facts, hzlib, main_plan, main_tip, wire
 
 BRANCH = "batch/"
 MIN_MEMBERS, MAX_MEMBERS = 2, 5
@@ -283,7 +283,7 @@ def blocked(q: Any, items: list[dict[str, Any]], *, dry: bool = False) -> str:
         return "a batch is open"
     if len(candidates(q, items)[0]) < MIN_MEMBERS:  # before any GitHub read: a lone PR costs the tick nothing
         return "fewer than two plain queued Core PRs"
-    if q.main_state() != "green":
+    if q.main_state() != "green" and (not main_tip.unproven() or beside_lane.early(q)):
         return "main is not green"
     if why := auto_arm.freeze_without_candidate(hzlib.CORE):
         return why
@@ -486,6 +486,7 @@ def form_batch(q: Any, now: float) -> str:
             if any(item["key"] == m["key"] for m in members):
                 item.update(in_batch=pr, detail=f"in batch #{pr}")
         q.save(data)
+    beside_lane.note(q, pr)
     q.log(f"batch #{pr}: {', '.join('#' + m['pr'] for m in members)} on main {base[:8]} at {head[:8]}")
     return pr
 

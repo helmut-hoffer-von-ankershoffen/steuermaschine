@@ -24,7 +24,7 @@ def answer(*runs, tag=TAG, status=200, total=None):
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """A clock that only `sleep` moves, and GitHub as a list of (from second, check runs): a tag per state, 304 while it stands."""
-    w = SimpleNamespace(now=0.0, rows=[dict(ROW)], runs=[], every=[], main=[], asked=[], logged=[], broken=None)
+    w = SimpleNamespace(now=0.0, rows=[dict(ROW)], runs=[], every=[], main=[], asked=[], logged=[], broken=None, hangs=0.0)
     monkeypatch.setattr(qd.time, "monotonic", lambda: w.now)
     monkeypatch.setattr(hzlib, "sleep", lambda seconds: setattr(w, "now", w.now + seconds))
     monkeypatch.setattr(hzlib, "merge_frozen", lambda: False)
@@ -37,8 +37,10 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(core_facts, "aggregate", lambda: "CI OK")
     w.timer = lambda **row: (tmp_path / rc_timer.STATE_FILE).write_text(json.dumps(row))
 
-    def gh(*args):
-        assert args[:1] == ("api",) and "-i" in args
+    def look(*args, seconds):
+        args = ("api", *args)
+        assert "-i" in args and seconds == settled.ANSWER_SECONDS
+        w.now += w.hangs
         if w.broken:
             return w.broken
         states = w.main if "/commits/main/" in args[1] else w.runs if "check_name=CI%20OK" in args[1] else w.every
@@ -49,7 +51,8 @@ def world(tmp_path, monkeypatch):
         w.asked.append((w.now, args[1].partition("/commits/")[2].partition("/")[0][:8], 304 if known == tag else 200))
         return answer(status=304) if known == tag else answer(*runs[:100 if "per_page=100" in args[1] else 1], tag=tag, total=len(runs))
 
-    monkeypatch.setattr(hzlib, "gh", gh)
+    monkeypatch.setattr(hzlib, "look", look)
+    monkeypatch.setattr(hzlib, "gh", lambda *args: pytest.fail(f"a read without a short limit: {args}"))
     return w
 
 
@@ -64,7 +67,7 @@ def test_the_tick_starts_within_a_look_of_ci_ok_and_not_at_the_end_of_the_interv
 def test_an_unchanged_answer_is_asked_for_with_its_tag_and_costs_nothing(world):
     world.runs = [(0, [])]
     assert qd.wait_for_tick(300, 1.0) == "" and world.now == 300
-    assert [status for _, _, status in world.asked] == [200] + [304] * 14
+    assert [status for _, _, status in world.asked] == [200] + [304] * 13
 
 
 def test_a_red_one_wakes_too_and_the_loop_never_runs_on_one_that_the_tick_did_not_accept(world):
@@ -115,14 +118,64 @@ def test_nothing_is_asked_while_nobody_waits_for_checks_alone(world, change):
 def test_never_more_than_three_heads_main_first_and_other_repositories_by_all_their_checks(world):
     rows = [{**ROW, "pr": str(n), "expected_head": str(n) * 40} for n in range(1, 6)]
     rows[0].update(repo="o/plugins", expected_head=None, reviewed_head="1" * 40)
-    heads = settled.waiting(rows, {"waits_main": True}, CORE, "CI OK")
+    look = settled.Look()
+    heads = look.choose(settled.waiting(rows, {"waits_main": True}, CORE, lambda: "CI OK"))
     assert [(head.label, head.ref[:4], head.aggregate) for head in heads] == [("main", "main", "CI OK"), ("#1", "1111", ""), ("#2", "2222", "CI OK")]
-    assert [head.label for head in settled.waiting(rows, None, CORE, "CI OK")] == ["#1", "#2", "#3"] and settled.waiting(None, None, CORE, "") == []
+    assert [head.label for head in look.choose(settled.waiting(rows, None, CORE, lambda: "CI OK"))] == ["#1", "#2", "#3"]
+    assert settled.waiting(None, None, CORE, lambda: pytest.fail("the policy is read for nobody")) == [] == settled.waiting([{**ROW, "detail": ""}], {"waits_main": False}, CORE, lambda: 1 / 0)
+    look.woken |= {("1" * 40, "all"), ("2" * 40, "all")}  # these have told everything: the others get their turn
+    assert [head.label for head in look.choose(settled.waiting(rows, None, CORE, lambda: "CI OK"))] == ["#3", "#4", "#5"]
 
 
-def test_without_cores_policy_only_all_checks_can_be_looked_at(world, monkeypatch):
+def test_without_cores_policy_only_all_checks_can_be_looked_at_and_no_error_ends_the_loop(world, monkeypatch):
     monkeypatch.setattr(core_facts, "aggregate", lambda: (_ for _ in ()).throw(core_facts.CandidateError("unreadable")))
     assert [head.aggregate for head in qd.awaited()] == [""]
+    monkeypatch.setattr(core_facts, "aggregate", lambda: 1 / 0)
+    assert qd.awaited() == [] and "no looks before the next tick" in world.logged[-1] and qd.wait_for_tick(300, 1.0) == ""
+
+
+def test_a_look_that_hangs_makes_the_loop_deaf_for_ten_seconds_and_never_delays_the_tick(world, monkeypatch):
+    """A look at 290 s that hung ended the wait at 420 s, and a queue change at 25 s was seen at 110 s (review of 9d4a0f4, S1)."""
+    world.hangs, world.broken = settled.ANSWER_SECONDS, (hzlib.GH_TIMED_OUT, "")
+    monkeypatch.setattr(settled, "LOOK_SECONDS", 291.0)
+    assert qd.wait_for_tick(300, 1.0) == "" and world.now == 300  # nearer than an answer may take: no look
+    monkeypatch.setattr(settled, "LOOK_SECONDS", 20.0)
+    world.now = 0.0
+    monkeypatch.setattr(qd, "queue_stamp", lambda: world.now >= 25)
+    assert qd.wait_for_tick(300, 1.0) == "queue changed" and world.now <= 32
+
+
+def test_one_try_with_a_short_limit(monkeypatch):
+    seen = []
+    monkeypatch.setattr(hzlib.gh_budget, "blocked_for", lambda resource: 0)
+    monkeypatch.setattr(hzlib, "_gh_process", lambda *args, timeout: seen.append((args, timeout)) or SimpleNamespace(returncode=1, stdout="HTTP/2.0 502", stderr="HTTP 502"))
+    assert hzlib.look("repos/x", "-i", seconds=10.0) == (1, "HTTP/2.0 502") and seen == [(("api", "repos/x", "-i"), 10.0)]
+    monkeypatch.setattr(hzlib, "_gh_process", lambda *args, timeout: (_ for _ in ()).throw(hzlib.subprocess.TimeoutExpired("gh", timeout)))
+    assert hzlib.look("repos/x", seconds=10.0) == (hzlib.GH_TIMED_OUT, "")
+    monkeypatch.setattr(hzlib.gh_budget, "blocked_for", lambda resource: 60)
+    assert hzlib.look("repos/x", seconds=10.0) == (hzlib.GH_RATE_LIMITED, "")
+
+
+def test_checks_that_come_and_go_wake_the_loop_four_times_and_then_the_normal_beat_is_back(world):
+    world.runs = [(0, [GREEN])]
+    world.every = [(n * 15, [GREEN if n % 2 else {**GREEN, "status": "queued", "conclusion": None}]) for n in range(400)]
+    woken = 0
+    while world.now < 3600:
+        woken += bool(qd.wait_for_tick(300, 1.0))
+        world.now += 90
+    assert woken == settled.MOST_WAKES
+
+
+def test_main_has_two_runs_of_ci_ok_and_both_must_have_ended(world):
+    """The push run and the Mac lane each end with one; a list that is not whole says nothing either."""
+    ended, lane = {**GREEN, "head_sha": "a" * 40}, {**GREEN, "head_sha": "a" * 40, "id": GREEN["id"] + 1, "status": "in_progress", "conclusion": None}
+    world.rows = []
+    world.timer(waits_main=True)
+    world.main = [(0, [ended, lane]), (130, [ended, {**lane, "status": "completed", "conclusion": "success"}])]
+    assert qd.wait_for_tick(300, 1.0) == "CI OK of main is green after 140 s"
+    look, head = settled.Look(), settled.Head("main", CORE, "main", "CI OK")
+    look._runs = lambda *args: ([ended], 2)
+    assert look.ended([head]) == ""
 
 
 # ---- the timer decides again within its slot ----------------------------------------------------------------------------

@@ -71,6 +71,10 @@ def test_wait_reason_three_cases_and_not_blocked():
         assert "see RCA trap" in module.wait_reason("BLOCKED", [run("Docs")], ("CI OK",), since, NOW, everything=[run("Docs")])
         many = [run(f"job {n}", status="QUEUED", conclusion="") for n in range(5)]
         assert module.wait_reason("BLOCKED", [run("Docs")], ("CI OK",), since, NOW, everything=many) == "CI OK has not run yet (job 0, job 1, job 2 and 2 more still running)"
+        # only of CI OK is it known that it runs last: a Sonar check that never came is still named with the trap
+        both = module.wait_reason("BLOCKED", [run("Docs")], ("CI OK", "SonarCloud Code Analysis"), since, NOW, everything=later)
+        assert both.startswith("CI OK has not run yet (macOS tests still running); missing from the PR rollup too: SonarCloud Code Analysis; see RCA trap")
+        assert "see RCA trap" in module.wait_reason("BLOCKED", [run("Docs")], ("SonarCloud Code Analysis",), since, NOW, everything=later)
     weak = stall.wait_reason("BLOCKED", [run("CI OK")], ("CI OK",), since, NOW, everything=[run("CI OK", conclusion="NEUTRAL")])
     assert "present but not SUCCESS: CI OK=NEUTRAL" in weak and "20 min" in weak
     assert "every required context is green" in stall.wait_reason("BLOCKED", ok, stall.REQUIRED, since, NOW)
