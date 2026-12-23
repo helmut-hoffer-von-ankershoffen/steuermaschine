@@ -79,6 +79,20 @@ def test_each_release_workflow_alerts_on_a_failing_newest_run(world, workflow, c
     assert list(world.tick()) == [f"release-workflow:{workflow}"]
     assert f"ended {conclusion}:" in world.raised[f"release-workflow:{workflow}"]
     assert "https://example.invalid/runs/9" in world.raised[f"release-workflow:{workflow}"]
+    waits = workflow not in ("release-page.yml", "moved-clock.yml")
+    assert ("no release can pass it: fix it on main" in world.raised[f"release-workflow:{workflow}"]) is waits
+    assert ("releases go on, but" in world.raised[f"release-workflow:{workflow}"]) is not waits
+
+
+def test_the_daily_look_at_a_later_day_alerts_only_when_it_could_not_look(world):
+    """scripts/moved_clock.py of Core ends with 0 when it finds a test: a warning in a green run, and an issue. 1 means that it broke."""
+    daily = {"event": "schedule"}
+    world.answers.append((0, answer([run(9, "moved-clock.yml", "success", **daily)])))
+    assert world.tick() == {}
+    world.answers.append((0, answer([run(11, "moved-clock.yml", "failure", **daily), run(9, "moved-clock.yml", "success", **daily)], etag='W/"e2"')))
+    assert list(world.tick()) == ["release-workflow:moved-clock.yml"]
+    world.answers.append((0, answer([run(13, "moved-clock.yml", "success", **daily)], etag='W/"e3"')))
+    assert world.tick() == {} and world.cleared == ["release-workflow:moved-clock.yml"]
 
 
 @pytest.mark.parametrize(("case", "rows", "expected"), [

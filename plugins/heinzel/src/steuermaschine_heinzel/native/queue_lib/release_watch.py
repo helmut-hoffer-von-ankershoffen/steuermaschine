@@ -19,6 +19,8 @@ first job and also in a dry run. Such a run is no verdict and is passed over (`r
 after its proofs were judged is an ALERT.
 candidate.yml: a failed run that the follower of its request (`rc_follow.py`) has not judged yet, or that GitHub ended and not our
 code, is passed over (`followed`): there is nothing to fix on main, and the follower and the build timer say what is next.
+moved-clock.yml (daily): a test that will fail on a later day is a warning and an issue of Core's own, and the run is a success.
+It ends as failed only when it could not look. No release waits for it or for release-page.yml, and their ALERT says so (`WITHOUT`).
 A workflow without a run in the listed window keeps its last verdict. A failing run newer than the one an ALERT was
 acknowledged for raises it again. An unreadable list changes nothing (it is logged): no verdict from a missing answer.
 
@@ -46,7 +48,10 @@ from ... import state as statedir
 from . import hzlib, wire
 
 WORKFLOWS = ("release-tag.yml", "publish.yml", "release-tail.yml", "release-chain.yml", "candidate.yml",
-             "promote.yml", "channel-file.yml", "dev-build.yml")
+             "promote.yml", "channel-file.yml", "dev-build.yml", "release-page.yml", "moved-clock.yml")
+WITHOUT = {"release-page.yml": "releases go on, but installed versions may not find Stable on the release list",
+           "moved-clock.yml": "releases go on, but nobody looks for the tests that will fail on a later day"}
+"""What a broken workflow means that no release waits for."""
 BAD = ("failure", "startup_failure", "timed_out")
 PASSED_OVER = ("cancelled",)
 PER_PAGE = 50
@@ -123,7 +128,7 @@ def text(workflow: str, run: dict[str, Any], streak: int) -> str:
     on = "main" if run.get("head_branch") == "main" else f"tag {run.get('head_branch')}"
     more = f" ({streak} runs in a row)" if streak > 1 else ""
     return (f"RELEASE WORKFLOW BROKEN: {name} ({workflow}) on Core {on} ended {run.get('conclusion')}{more}: {run.get('html_url')} "
-            f"(commit {str(run.get('head_sha') or '')[:8]}, {run.get('created_at')}); no release can pass it: fix it on main, "
+            f"(commit {str(run.get('head_sha') or '')[:8]}, {run.get('created_at')}); {WITHOUT.get(workflow, 'no release can pass it')}: fix it on main, "
             f"then sm why {run.get('id')}")
 
 
