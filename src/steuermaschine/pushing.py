@@ -9,6 +9,9 @@ minutes, the connection is silent, and the server closes it: the checks passed a
   push, which is what a failed hook or a rejection ends with), the remote head is read and is still the one from
   before, and the worktree is still at the checked commit.
 - counts a push that did arrive as done, although the connection dropped after it.
+
+Before anything leaves, the commits are scanned for credentials (`leaks`): a finding, or a scan that did not happen, is a push
+that did not happen (`refused`).
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import leaks
 from .config import child_environment
 from .protocols import Result
 
@@ -33,10 +37,12 @@ DIED = (128, 141, 243, -13)  # git's own fatal exit, and SIGPIPE as a shell, an 
 
 @dataclass(frozen=True)
 class Pushed(Result):
-    """The last attempt. `lost`: the plain sentence when the connection is what failed, else empty."""
+    """The last attempt. `lost`: the plain sentence when the connection is what failed, else empty; `refused`: why the commits
+    never left this machine."""
 
     lost: str = ""
     notes: list[str] = field(default_factory=list)
+    refused: str = ""
 
 
 def ssh_command(run: Callable[..., Any], where: Path | str, env: Mapping[str, str]) -> str:
@@ -72,6 +78,8 @@ def push(argv: list[str], *, run: Callable[..., Any], where: Path | str, sha: st
     base["LANGUAGE"] = "en"  # git's messages are read below
     base[PUSH_OF] = sha  # a pre-push check may ask whether sm pushes this very commit, or a person by hand
     pushing = {**base, "GIT_SSH_COMMAND": ssh} if ssh else base
+    if why := leaks.refusal(run, where, sha, remote, base):
+        return Pushed(1, "", why, refused=why)
     notes: list[str] = []
     again = False
     while True:
