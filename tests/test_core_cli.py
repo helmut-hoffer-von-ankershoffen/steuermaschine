@@ -507,6 +507,22 @@ def test_an_approve_on_a_receipt_that_deferred_checks_to_ci_says_so(monkeypatch)
     assert verdicts.deferred_note({"green": True}) == "" and verdicts.deferred_note(None) == ""
 
 
+def test_an_approve_says_what_the_check_took_over_from_an_earlier_one(monkeypatch):
+    """The receipt reads "mypy clean" also when that was half an hour ago in another run: the reviewer has to see it."""
+    monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
+    r = rt()
+    digest, head = "f" * 64, "a" * 40
+    store = r.providers.store
+    store.save("runs.head.demo", "k", {"author": "builder-1", "steps": {"review": {"digest": digest}}})
+    verdicts.need_check(store, digest, head, "sm check ../wt")
+    verdicts.record_check(store, head, {"taken_over": ["uv run mypy src/a.py"], "since": 1800000000.0})
+    done = invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1"])
+    assert done.exit_code == 0 and "not a full local run" not in done.stdout
+    assert "1 command(s) taken over from an earlier check of this commit, the oldest from 2027-01-15 08:00 UTC: uv run mypy src/a.py" in done.stdout
+    for nothing in (None, {}, {"taken_over": [], "since": 1.0}, {"taken_over": ["x"]}):
+        assert verdicts.taken_over_note(nothing) == ""
+
+
 def test_a_reject_needs_no_check_receipt(monkeypatch):
     monkeypatch.setenv("STEUERMASCHINE_AGENT", "reviewer-1")
     r = rt()
