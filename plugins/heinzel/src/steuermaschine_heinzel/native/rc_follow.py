@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sys
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -332,6 +333,12 @@ def republish(version: str, reason: str, unpublished: Callable[[], None]) -> lis
 
     with store.lock(lock_name(version)):
         unpublished()
+        out, why = rc.out_now(gh, repo, store.load(rc.REQUEST_KIND, rc.REQUEST_KEY))
+        if why:
+            raise Wait(f"whether a newer build is out cannot be read ({why})", "GitHub")
+        versions = [t.removeprefix("v") for t in out if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)]
+        if (newest := max(versions, key=rc.key, default=version)) and rc.key(newest) > rc.key(version):
+            raise Refuse(f"v{newest} is out or on its way: {tag} published after it would be the newest build on TestFlight, with the older content", f"sm why {newest}")
         run = publish_run()
         number, attempt, going = int(run["id"]), int(run["run_attempt"]), run.get("status") != "completed"
         if not going and run.get("conclusion") == "success":

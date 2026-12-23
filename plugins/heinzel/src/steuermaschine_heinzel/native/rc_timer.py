@@ -354,7 +354,7 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
         f.sha = main_tip(gh, repo)  # Core's cut finds the tested base at or before it; main's running lanes hold nothing
         f.no_green = "" if f.sha else f"{NO_RUNS}its tip gave no answer)"
     if not f.red and f.sha:
-        since_last_tag(f, gh, repo, {f"v{r.get('version')}" for r in rc.open_requests(store.load(rc.REQUEST_KIND, rc.REQUEST_KEY))} if store is not None else set())
+        since_last_tag(f, gh, repo, store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) if store is not None else None)
         if path == "branch" and f.tags and not f.unreadable:
             number(f, gh, repo)
     elif f.no_green.startswith(NO_RUNS):
@@ -386,19 +386,18 @@ def held_here(f: Facts, store: Any, path: str) -> None:
         f.previous = previous_open(f.previous)
 
 
-def since_last_tag(f: Facts, gh: Any, repo: str, on_its_way: set[str] = frozenset()) -> None:  # type: ignore[assignment]
+def since_last_tag(f: Facts, gh: Any, repo: str, requests: Any = None) -> None:
     """The tags and what was merged since the last version that is out, or what of it could not be read. A tag whose Publish
-    failed is no such version (v0.9.99rc35, 23 Dec 2026: "nothing new since" a build nobody ever got); one that an open request
-    is still bringing out, ON_ITS_WAY, is."""
+    failed is no such version (v0.9.99rc35, 23 Dec 2026: "nothing new since" a build nobody ever got); one that a request of
+    REQUESTS brought out is, also after a person withdrew it, and so is one still on its way."""
     f.tags, why = rc.tags(gh, repo)
     if why or not f.tags:
         f.unreadable = f"the tags ({why or 'none'})"
         return
-    rows, why = gh.try_json(["release", "list", "-R", repo, "-L", "60", "--json", "tagName,isDraft"])
-    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-        f.unreadable = f"the published versions ({why or 'no list'})"
+    out, why = rc.out_now(gh, repo, requests)
+    if why:
+        f.unreadable = f"the published versions ({why})"
         return
-    out = {str(r.get("tagName")) for r in rows if r.get("isDraft") is False} | on_its_way
     versions = sorted((t for t in f.tags if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)), key=lambda t: rc.key(t.removeprefix("v")), reverse=True)
     f.since = next((t for t in versions if t in out), "")
     f.never_out = versions[:versions.index(f.since)] if f.since else []
@@ -768,9 +767,9 @@ def cut(store: Any, decision: Decision, now: float, retries: int = 0) -> Decisio
     return Decision(**{**base, "action": "cut", "pid": pid})
 
 
-def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None) -> Decision:
-    """Live, after exit 75: the same drive again, unless the load, a freeze, a release running or another failed RC
-    stops it (its own unfinished receipt does not: that is what the re-run resumes)."""
+def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None, pinned: Any = None) -> Decision:
+    """Live, after exit 75: the same drive again, unless the load, a freeze, a release running, red Sonar ratings of main
+    (PINNED; Core signs nothing on such a base) or another failed RC stops it (its own unfinished receipt does not: that is what the re-run resumes)."""
     version, count = str(retry.get("version") or ""), int(retry.get("count") or 0)
     stamp = datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d %H:%M")
     decision = Decision(mode="live", action="skipped", reason="", version=version, sha=str(retry.get("sha") or ""), at=stamp,
@@ -781,6 +780,8 @@ def rerun(rt: Any, retry: dict[str, Any], now: float, load: float | None = None)
     if decision.path == "branch":
         drive, previous = drive or cutting(rt.providers.store), branch_failed(rt.providers.store)
     held = busy or (frozen and f"merge freeze or a cut between freeze and tag: {frozen}") or drive or drive_running(now)
+    if not held and isinstance(pinned, dict) and pinned.get("sonar"):
+        held = f"main is red: {pinned['sonar']}"
     if not held and previous and not (version in previous and "unfinished" in previous):
         held = previous_open(previous)
     if held:
@@ -815,7 +816,7 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     mode = str(rt.settings.get("rc_timer") or "shadow")
     retry = (read_json(statedir.path(DRIVE_STATE)) or {}).get("retry") if mode == "live" else None
     if isinstance(retry, dict) and cuttable(retry.get("version"), path_of(rt)):
-        decision = rerun(rt, retry, now)
+        decision = rerun(rt, retry, now, pinned=pinned)
     else:
         decision = evaluate(rt, now, pinned, workflow)
         if decision.mode == "live" and decision.action == "would-cut":

@@ -608,6 +608,8 @@ def again(rt, gh, monkeypatch):
         return w.answer
 
     gh.on("rerun-failed-jobs", post).on("actions/workflows/publish.yml/runs", lambda argv: {"workflow_runs": [dict(run) for run in w.runs]})
+    w.out = [{"tagName": "v0.9.99rc16", "isDraft": False}, {"tagName": "v0.9.99rc18", "isDraft": True}, {"tagName": "app-v0.9.99", "isDraft": False}]
+    gh.on("release list", lambda argv: w.out)
     request(rt, rc.FAILED, tagged=True, ended=1.0, why="its Publish run ended failure")
     rt.alarms[rc_follow.ALARM] = "BUILD NOT PUBLISHED"
     w.ask = lambda *args: invoke(rt, ["release", "resume", VERSION, "--republish", "--reason", "main's Sonar rating is A again", *args])
@@ -641,16 +643,33 @@ def test_a_rerun_somebody_else_started_is_only_followed(rt, again):
 @pytest.mark.parametrize(("change", "code", "said"), [
     ({"public": "v0.9.99rc17 is a public GitHub release already"}, 1, "public GitHub release already"), ({"run": {"run_attempt": 3}}, 1, "used its 3 attempts"),
     ({"run": {"conclusion": "success"}}, 1, "succeeded, yet"), ({"runs": []}, 1, "0 Publish runs"), ({"after": {}, "answer": 403}, 1, "nothing was started"),
-    ({"after": {}}, 75, "not visible yet"), ({"runs": None}, 75, "cannot be read")])
+    ({"after": {}}, 75, "not visible yet"), ({"runs": None}, 75, "cannot be read"),
+    ({"out": None}, 75, "whether a newer build is out cannot be read")])
 def test_what_cannot_be_published_again_changes_nothing_and_names_the_next_step(rt, gh, again, change, code, said):
     again.runs[0].update(change.pop("run", {}))
     for name, value in change.items():
         setattr(again, name, value)
     if again.runs is None:
         gh.on("actions/workflows/publish.yml/runs", 502)
+    if again.out is None:
+        gh.on("release list", 502)
     done = again.ask()
     assert done.exit_code == code and said in done.stderr and stored(rt)["state"] == rc.FAILED and rt.alarms and not rt.started
     assert "sm release build" in done.stderr or "sm why" in done.stderr or code == 75
+
+
+@pytest.mark.parametrize("newer", ["public", "final", "asked", "withdrawn"])
+def test_an_older_build_never_comes_out_after_a_newer_one(rt, again, newer):
+    """TestFlight would offer its older content as the newest build."""
+    version = "0.9.99" if newer == "final" else "0.9.99rc18"
+    if newer in ("public", "final"):
+        again.out = [{"tagName": f"v{version}", "isDraft": False}]
+    else:
+        data = rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)
+        data["requests"].insert(0, {"version": version, "state": rc.TAGGED if newer == "asked" else rc.PUBLISHED})
+        rt.providers.store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, data)
+    done = again.ask()
+    assert done.exit_code == 1 and f"v{version} is out or on its way" in done.stderr and not again.posted and not rt.started and rt.alarms
 
 
 def test_a_build_nobody_here_asked_for_is_refused_with_the_way_that_works(rt, again, monkeypatch):

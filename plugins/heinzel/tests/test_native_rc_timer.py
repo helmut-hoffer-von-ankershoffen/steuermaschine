@@ -107,6 +107,10 @@ def test_a_version_that_never_came_out_is_not_the_last_one(gh, tmp_path):
     assert (action, version, f.since) == ("would-cut", "0.9.99rc36", "v0.9.99rc34") and "since v0.9.99rc34 (v0.9.99rc35 never came out): fix: a" in reason
     store.save(t.rc.REQUEST_KIND, t.rc.REQUEST_KEY, {"requests": [{"version": "0.9.99rc35", "state": t.rc.TAGGED}]})
     assert "nothing new" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]  # it is on its way out
+    store.save(t.rc.REQUEST_KIND, t.rc.REQUEST_KEY, {"requests": [{"version": "0.9.99rc35", "state": t.rc.PUBLISHED}]})
+    assert "nothing new" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]  # out, and withdrawn by a person: GitHub shows a draft too
+    store.save(t.rc.REQUEST_KIND, t.rc.REQUEST_KEY, {"requests": [{"version": "0.9.99rc35", "state": t.rc.FAILED}]})
+    assert t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[0] == "would-cut"
     gh.on("release list", 502)
     assert "the published versions" in t.decide("shadow", t.gather(g, store, REPO, "ci.yml", {}, 1.0))[1]
 
@@ -356,6 +360,9 @@ def test_a_re_run_waits_for_the_load_a_freeze_or_another_failed_rc(drive, gh, tm
         monkeypatch.setattr(t, "local_state", lambda store, local=local: local)
         got = t.rerun(drive.rt, {"version": "0.9.99rc4", "sha": A, "intro": "X.", "count": 1}, NOW, load=load)
         assert got.action == "skipped" and needle in got.reason and "re-run of 0.9.99rc4 after exit 75 waits" in got.reason
+    monkeypatch.setattr(t, "local_state", lambda store: ("", "", ""))
+    t.slot(drive.rt, NOW, {"sonar": "the Sonar ratings of main at d813900e are red (run 5): sm alarm list"}, "ci.yml", drive.logs.append, drive.notes.append)
+    assert "waits: main is red: the Sonar ratings of main at d813900e are red" in json.loads((tmp_path / t.STATE_FILE).read_text())["line"]
     assert drive.spawned == []
 
 

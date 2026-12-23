@@ -268,6 +268,21 @@ def open_requests(data: Any) -> list[dict[str, Any]]:
     return [r for r in rows or [] if isinstance(r, dict) and r.get("state") in (CUTTING, TAGGED)]
 
 
+def brought_out(data: Any) -> set[str]:
+    """The tags of the requests that were published, also when a person withdrew them later (GitHub shows such a release as a
+    draft, like one that never came out), and of those still on their way."""
+    rows = data.get("requests") if isinstance(data, dict) else None
+    return {f"v{r.get('version')}" for r in rows or [] if isinstance(r, dict) and r.get("state") in (CUTTING, TAGGED, PUBLISHED)}
+
+
+def out_now(gh: Any, repo: str, data: Any) -> tuple[set[str], str]:
+    """(every version tag that is public on GitHub or that the requests DATA brought out or still bring out, why it cannot be read)."""
+    rows, why = gh.try_json(["release", "list", "-R", repo, "-L", "60", "--json", "tagName,isDraft"])
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return set(), why or "no list"
+    return {str(r.get("tagName")) for r in rows if r.get("isDraft") is False} | brought_out(data), ""
+
+
 # ----------------------------------------------------------------------------- the plan of `sm release build`
 class RcPlan(Model):
     commit: str = ""
