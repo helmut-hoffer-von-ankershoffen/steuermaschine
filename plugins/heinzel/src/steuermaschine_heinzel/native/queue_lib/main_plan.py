@@ -200,6 +200,11 @@ def _protected(pr: str, head: str, main: str, bases: tuple[str, ...] = ()) -> tu
     return {name: changed[name] for name in found}, changed, inputs
 
 
+def read_changes(pr: str, head: str, main: str) -> tuple[dict[str, str], set[str]]:
+    """(every file the PR changes at HEAD against MAIN, Core's execution inputs). Raises ValueError."""
+    return _protected(pr, head, main)[1:]
+
+
 def obligated(head: str) -> bool:
     """HEAD's local check left the whole suite to PR CI (full_pr.required). An unreadable receipt reads as False here
     only: the arm and the merge train read it again and refuse on it, so nothing merges on this answer."""

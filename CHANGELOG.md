@@ -12,6 +12,15 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - No test can end a process that it did not start. On macOS every test run locks itself in before it imports anything, and the kernel
   refuses each signal to a process outside; a run that cannot lock itself stops. A faulty test had ended the whole desktop of an
   account.
+- The queue no longer stands still while main's Mac lane runs. As soon as a PR has merged, the next green one takes in main's new
+  tip, or a batch forms on it (at most two before the tip is proven), and a PR is armed beside the lane when all of this holds:
+  main's own push run on the tip is green, the lane is on its first attempt and at most an hour old, the commit below is fully
+  proven, the PR contains the tip and is green itself, its Mac jobs too, and no failure of main is recorded. One Core PR goes per
+  tick, and main is read again right before. A PR that changes anything in `.github`, `scripts`, `apple/scripts` or `desktop/ci`
+  waits as before, and so do the candidate, the promotion and the final.
+  `queue_beside_lane = false` switches it off.
+- A red Mac lane of main names the commits it can come from.
+- A slow tracker no longer costs the build timer its decision: the queue reads the tracker after it.
 - A candidate that is public is never signed a second time, however many drafts Core has. GitHub shows a token that may write all
   drafts before the first published release, so from 30 on `sm` saw no published one. It now asks for the one tag, drafts included,
   and signs nothing without a clear answer. A draft that was public before (Core hides superseded candidates) counts as public: it
@@ -27,7 +36,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - The queue does not sleep on what it waits for. While its loop waits, it looks every 20 seconds at exactly that: CI OK of a queued
   PR that waits for its checks alone, then its other checks, and CI OK of main when the build timer waits for main alone. When it
   has happened the next tick starts at once, and the log says `woke: CI OK of #1480 is green after 60 s`. An unchanged answer
-  costs nothing of GitHub's limit; an error brings the normal beat back. The build timer decides again within its slot of 15
+  costs nothing of GitHub's limit; each look has one try of 10 seconds, and an error brings the normal beat back. The build timer decides again within its slot of 15
   minutes when only main had held it.
 - A PR whose required check comes last is no longer sent to the RCA trap: "CI OK has not run yet (macOS tests still running)".
 - No push of sm carries a credential, in any repository. Before anything leaves, gitleaks scans exactly the commits the remote does

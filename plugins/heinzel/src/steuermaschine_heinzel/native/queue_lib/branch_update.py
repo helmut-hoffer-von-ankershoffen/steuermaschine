@@ -14,7 +14,8 @@ Every update is a CI-bearing push, so it is rationed:
   started again at that head; the row stays queued and ALERT `queue-update:KEY` names the refusal and the
   command to run by hand;
 - a promote that prevented the push from starting can retry under the normal admission rules and start cap;
-- at most MAX_STARTS per PR in STARTS_WINDOW, then the same ALERT.
+- at most MAX_STARTS per PR in STARTS_WINDOW, then the same ALERT. A step of the queue takes about 25 minutes since PRs take in
+  main right after a merge, so a PR that is passed twice needs its third update within the hour: no fault of anybody.
 A row whose operator decision is bound to its head (an independent review, a main-failure lane, an operator override, or
 a guard authorization recorded without its own-diff digest), a draft or a fork is kept queued and never updated by the
 queue: its detail names the command. An operator guard authorization is bound to the PR's own change (bead u4fit): the
@@ -53,7 +54,7 @@ LANE_SLOTS = 2
 NOTHING_TO_DO = "nothing to do"  # `sm pr update` found main already merged: no failure, no new head
 HISTORY = "branch_update_history"  # per row key: {"starts": [epoch...], "failed": head, "why": log line}
 UPDATE_SECONDS = 90 * 60  # the update's push (up to 60 min under the run lock) and the start of its CI
-MAX_STARTS, STARTS_WINDOW = 2, 60 * 60
+MAX_STARTS, STARTS_WINDOW = 4, 60 * 60
 LANES = ("reviewed_head", "diagnostics_main", "safety_fix_main", "mitigation_main", "reviewed_progress_main", "fix_forward",
          "override", "guard_authorization")
 

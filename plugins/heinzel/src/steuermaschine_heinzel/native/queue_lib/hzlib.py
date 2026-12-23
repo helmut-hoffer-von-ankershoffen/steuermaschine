@@ -383,6 +383,18 @@ def gh(*args: str) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
+def look(url: str, *args: str, seconds: float) -> tuple[int, str]:
+    """One read of the REST API with one try and SECONDS at most: for a caller who may not wait and can do without the answer."""
+    if gh_budget.blocked_for(gh_budget.resource_of(("api", url))):
+        return GH_RATE_LIMITED, ""
+    gh_budget.count()
+    try:
+        done = _gh_process("api", url, *args, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return GH_TIMED_OUT, ""
+    return done.returncode, done.stdout
+
+
 def _reset_of(resource: str) -> int | None:
     """When `resource` resets, from `gh api rate_limit` (free), only while its remaining budget is 0; else None."""
     done = _gh_process("api", "rate_limit", "--jq", f'.resources.{resource} | select(.remaining == 0) | .reset', timeout=20)

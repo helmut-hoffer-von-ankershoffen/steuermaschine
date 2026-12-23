@@ -133,6 +133,14 @@ def aggregate() -> str:
     return at_main().aggregate
 
 
+def aggregate_or_empty() -> str:
+    """`aggregate`, or '' while the policy cannot be read."""
+    try:
+        return aggregate()
+    except CandidateError:
+        return ""
+
+
 def ci_file() -> str:
     """The file name of Core's CI workflow (`gh run list --workflow`, the Actions API)."""
     return at_main().workflow_file

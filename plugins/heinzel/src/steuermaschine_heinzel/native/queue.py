@@ -52,6 +52,8 @@ class QueueSettings(BaseModel):
                                                                      "in queue_records_dir.", json_schema_extra=old_variable("HZ_KNOWN_FAILURES"))
     queue_main_batch_publish: bool = Field(False, description="Publish the intent of a batch of two or more core PRs before it merges (the main batch admission).",
                                            json_schema_extra=old_variable("HZ_MAIN_BATCH_PUBLISH", on="1"))
+    queue_beside_lane: bool = Field(True, description="Whether Core PRs may take in main's tip, and merge, while that tip waits for nothing but its Mac lane "
+                                                     "(`queue_lib/beside_lane.py` names the conditions). Off: everything waits for a fully proven tip.")
     queue_batch_max: int = Field(0, ge=0, le=5, description="The batch queue's switch: the most ready Core PRs the queue merges onto main in one batch/* PR "
                                  "and one CI run (2 to 5); 0 (default) or 1 is off and every PR goes alone. `sm queue batch` shows what it would combine.")
     queue_interventions_log: Path | None = Field(None, description="The FILE the merge train appends its advisory interventions to. Default: the interventions log of queue_records_dir.",

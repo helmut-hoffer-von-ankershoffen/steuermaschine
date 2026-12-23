@@ -10,6 +10,8 @@ One tick, for each queued entry whose `after` PRs merged:
     CLOSED, or the head moved -> needs work (the diff guard read another head: ship it again)
     applicable merge freeze  -> auto-merge switched off on the PR; armed again once the freeze lifts
     main red or unknown       -> not armed (a PR that fixes main goes alone); an armed one is switched off
+    main waits for its Mac    -> armed all the same under the conditions of `beside_lane`; a PR that lacks main's new tip
+    lane alone                   takes it in at once
     checks not settled/failed -> `queue_daemon.assess` (the train's checks, every repository): wait, or needs work
     tool-required checks      -> `hzlib.tool_required_checks` (a private repository has no ruleset) not passed: wait
     another Core PR armed     -> not armed (one Core PR is armed at a time: its merge moves main before the next arms)
@@ -59,7 +61,7 @@ from steuermaschine.protocols import Busy
 
 from ..release_lib import exact_queue
 from ..why_lib import threads as review_threads
-from . import branch_update, direct, held_main, hzlib, main_plan, main_red, settled
+from . import beside_lane, branch_update, direct, held_main, hzlib, main_plan, main_red, settled
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -335,8 +337,12 @@ def disarm_all(repo: str = hzlib.CORE) -> list[str]:
     return [f"#{r.get('number')}" for r in rows if isinstance(r, dict) and r.get("autoMergeRequest")]
 
 
-def main_hold(q: Any, item: dict[str, Any]) -> str:
-    """Why Core's red or unknown main holds ITEM (the old `gate()`), or ''. A PR that fixes main is not held."""
+WENT: list[str] = []  # the Core PR this tick has armed or merged: main's next tip belongs to the next tick
+
+
+def main_hold(q: Any, item: dict[str, Any], info: dict[str, Any] | None = None) -> str:
+    """Why Core's red or unknown main holds ITEM (the old `gate()`), or ''. A PR that fixes main is not held, nor one that
+    may merge while main's tip waits for its Mac lane alone (beside_lane; INFO: the PR as read)."""
     if item["repo"] != hzlib.CORE:
         return ""
     state = q.main_state()
@@ -347,7 +353,10 @@ def main_hold(q: Any, item: dict[str, Any]) -> str:
             return ""
         pending = q.main_tip.LAST[-1].pending if q.main_tip.LAST else None
         if pending and not main_red.applies(item):
-            return f"{MAIN_RUNS} {pending.get('databaseId')} on main's tip {str(pending.get('headSha'))[:8]} has not completed; arming waits for it"
+            if not (waits := beside_lane.problem(q, item, info)):
+                return ""
+            where = "on" if pending.get("headSha") == q.main_tip.LAST[-1].tip else "below"
+            return f"{MAIN_RUNS} {pending.get('databaseId')} {where} main's tip {str(pending.get('headSha'))[:8]} has not completed; arming waits for it ({waits})"
         why = main_red.hold(q, item)
         return f"{why} ({q.main_tip.LAST[-1].line()})" if why and q.main_tip.LAST else why
     if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
@@ -386,16 +395,45 @@ def merge_rule(q: Any, item: dict[str, Any], pinned: str) -> tuple[str, bool]:
 
 
 def update_waits(q: Any, item: dict[str, Any]) -> str:
-    """'' when the queue may start ITEM's update now (branch_update), else what it waits for: main's tip proven green
-    (a PR that fixes main does not wait for that) and no other Core PR armed (its merge would make the update stale)."""
+    """'' when the queue may start ITEM's update now (branch_update), else what it waits for: a main whose tip is green or
+    has not failed yet (beside_lane.early; a PR that fixes main does not wait for that) and no other Core PR armed (its merge
+    would make the update stale)."""
     tip = q.main_tip.LAST[-1] if q.main_tip.LAST else None
-    if (tip is None or tip.state != q.main_tip.GREEN) and not fixes_main(q, item):
-        return "main's tip is proven green"
+    if (tip is None or tip.state != q.main_tip.GREEN) and not fixes_main(q, item) and (why := beside_lane.early(q, item)):
+        return f"main's tip is proven green ({why})"
     armed = armed_on_github(hzlib.CORE)
     if armed is None:
         return "the armed PRs of Core can be read"
-    others = [n for n in armed if n != str(item["pr"])]
-    return f"#{others[0]} (armed) merged" if others else ""
+    if others := [n for n in armed if n != str(item["pr"])]:
+        return f"#{others[0]} (armed) merged"
+    beside_lane.note(q, item["key"])
+    return ""
+
+
+def behind_main(q: Any, item: dict[str, Any], items: list[dict[str, Any]], info: dict[str, Any], reason: str) -> None:
+    """ITEM is only diverged from main: it joins the next batch, or its branch update starts as soon as the rules allow it."""
+    try:
+        from . import batch_queue
+
+        joins = batch_queue.joins_batch(q, item, items, time.time())
+    except Exception as error:  # noqa: BLE001 - unreadable: the queue updates it as before
+        q.log(f"{item['key']}: batch join unreadable: {error!r}")
+        joins = ""
+    if not joins:
+        branch_update.keep(q, item, reason, info=info, may_start=lambda: update_waits(q, item))
+    elif item.get("detail") != joins:
+        q.update(item["key"], detail=joins)
+
+
+def updated_early(q: Any, item: dict[str, Any], items: list[dict[str, Any]], info: dict[str, Any], pinned: str) -> bool:
+    """Main's tip is not proven, and ITEM, green itself, lacks that tip: it takes it in now, not after the Mac lane."""
+    if item["repo"] != hzlib.CORE or "revert_run" in item or not green_checks(info, item["repo"]) or beside_lane.early(q, item):
+        return False
+    reason, wait = merge_rule(q, item, pinned)
+    if not reason or wait or not branch_update.diverged(reason):
+        return False
+    behind_main(q, item, items, info, reason)
+    return True
 
 
 def tip_moved(q: Any, item: dict[str, Any]) -> str:
@@ -477,9 +515,11 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
             q.update(item["key"], detail=HELD)
             q.log(f"{item['key']}: {why}; auto-merge is off")
         return
-    if why := revert_recovery.hold(q, item) or main_hold(q, item):
+    if why := revert_recovery.hold(q, item) or main_hold(q, item, info):
         if armed and not disarm(item["repo"], item["pr"]):
             q.log(f"{item['key']}: {why}, and auto-merge could not be switched off; the next tick tries again")
+            return
+        if updated_early(q, item, items, info, pinned):
             return
         if item.get("detail") != f"not armed: {why}":
             q.update(item["key"], detail=f"not armed: {why}")
@@ -519,18 +559,7 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         if armed and not disarm(item["repo"], item["pr"]):
             q.log(f"{item['key']}: {reason}, and auto-merge could not be switched off; the next tick tries again")
             return
-        try:
-            from . import batch_queue
-
-            joins = batch_queue.joins_batch(q, item, items, time.time())
-        except Exception as error:  # noqa: BLE001 - unreadable: the queue updates it as before
-            q.log(f"{item['key']}: batch join unreadable: {error!r}")
-            joins = ""
-        if joins:
-            if item.get("detail") != joins:
-                q.update(item["key"], detail=joins)
-            return
-        branch_update.keep(q, item, reason, info=info, may_start=lambda: update_waits(q, item))
+        behind_main(q, item, items, info, reason)
         return
     if reason and not (armed and wait):  # an armed PR whose checks are pending or unreadable keeps its arm: GitHub waits for the checks itself
         if armed and not disarm(item["repo"], item["pr"]):
@@ -549,6 +578,9 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         detail = f"not armed: waits for batch #{competing}, then goes alone"
         if item.get("detail") != detail or item.get("batch_turn") != pinned:
             q.update(item["key"], detail=detail, batch_turn=pinned)
+        return
+    if item["repo"] == hzlib.CORE and not armed and (first := next((key for key in WENT if key != item["key"]), "")):
+        q.update(item["key"], detail=f"not armed: #{first} went in this tick; the next one judges main's new tip")
         return
     if item["repo"] == hzlib.CORE:
         from . import full_pr
@@ -593,11 +625,14 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
                                                              ignore_freeze=freeze_overridden(item),
                                                              expected_head=pinned, pre_merge_guard=guard,
                                                              immediate_merge=operator_authorized)
+            if done:
+                WENT.append(item["key"])
             q.update(item["key"], detail=f"{'merged' if done else 'not merged'}: {detail}")
             if done and (bumped := main_plan.BUMPED.get(str(item["pr"]))):
                 q.log(f"{item['key']}: merged at {pinned[:8]} ({bumped})")
             return
     if candidate:
+        WENT.append(item["key"])
         merge_release(q, item, candidate)
         return
     if armed:
@@ -616,7 +651,12 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
     if why := revert_recovery.hold(q, item):
         q.update(item["key"], detail=f"not armed: {why}")
         return
+    if item["repo"] == hzlib.CORE and (moved := main_plan.moved(item["pr"])):  # read again: GitHub merges onto whatever main is
+        q.update(item["key"], detail=f"not armed: {moved}")
+        return
     done, error = arm(item["repo"], item["pr"], pinned)
+    if done and item["repo"] == hzlib.CORE:
+        WENT.append(item["key"])
     late_recovery = revert_recovery.hold(q, item) if done else ""
     late = (late_recovery or hold_reason(q, item)) if done else ""
     if late:
@@ -683,6 +723,7 @@ def tick(q: Any) -> None:
     """Every queued entry once, then the auto-revert of a red Core main. A failure of one never stops the others."""
     items = q.load()["items"]
     q.main_tip.begin()  # one verdict on main per tick (each queued Core PR asks for it)
+    WENT.clear()  # and one arm or merge of a Core PR
     try:
         arm_all(q, items)
     finally:

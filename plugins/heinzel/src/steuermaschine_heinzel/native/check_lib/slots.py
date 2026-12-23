@@ -25,7 +25,7 @@ starts but pytest (ruff, pyright, uv sync, the web app's builds and tests, git, 
 (`Clamped`, installed once by `sm check` on its process runner): a lower scheduler bucket (pri 20; the VMs run at 31), first on
 the efficiency cores. `nice` alone changes nothing there: equal loops at nice 0 and 10 got the same time (23 Dec 2026).
 pytest runs without it, because Core's rule on CPU time must not depend on the core a test lands on: on an efficiency core a
-test needs half as much CPU time again, and 3 of 79 good tests were over the limit. In exchange it gets at most VM_WORKERS
+test needs half as much CPU time again, and 3 of 79 good tests were over the limit. In exchange `-n auto` gets at most VM_WORKERS
 workers while a VM works (`vms_work`). Measured with 12 loops for the VMs: each gets 92 % of a core alone, 79 % beside 4 free
 workers, 60 % beside 8 free ones, and got 75 % beside 8 clamped ones.
 The clamp is not strict priority: under saturation a default-priority process got about 3.5 times the CPU of a clamped one
@@ -155,7 +155,7 @@ def clamp(mode: str = "auto", which: Callable[[str], str | None] | None = None, 
 def state(prefix: list[str], mode: str) -> str:
     """The one line `sm check` prints about its priority."""
     if prefix:
-        return f"sm check: its commands start under taskpolicy -c utility, below the runner VMs, pytest with at most {VM_WORKERS} workers while they work (check_low_priority={mode})"
+        return f"sm check: its commands start under taskpolicy -c utility, below the runner VMs, pytest -n auto with at most {VM_WORKERS} workers while they work (check_low_priority={mode})"
     return f"sm check: its commands start at normal priority (check_low_priority={mode}{': no runner VMs or no taskpolicy here' if mode != 'off' else ''})"
 
 
