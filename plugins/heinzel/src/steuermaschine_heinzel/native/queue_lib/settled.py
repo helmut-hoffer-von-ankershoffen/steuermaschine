@@ -1,10 +1,10 @@
 """Between two ticks: look at the one thing somebody waits for, and wake the loop when it has happened.
 
-A PR that turned green just after a tick stood still until the next one (#1480, 23 Dec 2026: CI OK green at 03:58:39, the last
-tick ended at 03:57:54, the next began at 04:02:54), and so did the build timer when main turned green. So while the loop
+A PR that turned green just after a tick stood still until the next one (#1480, 23 Dec 2026: green at 03:58:39, the last tick
+ended at 03:57:54, the next began at 04:02:54), and so did the build timer when main turned green. So while the loop
 waits, `Look` asks every LOOK_SECONDS for exactly that:
 
-- the aggregate check ("CI OK") of the head of a queued PR that waits for nothing but its checks; once that has ended, for all
+- the aggregate check of the head of a queued PR that waits for nothing but its checks; once that has ended, for all
   checks of the head, because the queue waits for the others too (Docs of 1476 ended last);
 - the aggregate check of main's newest commit, when the build timer waits for nothing but main.
 
