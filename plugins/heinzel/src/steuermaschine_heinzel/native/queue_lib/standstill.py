@@ -1,7 +1,8 @@
 """The ALERT `queue-standstill`: queued Core PRs wait, and nothing that runs will change why.
 
-A queue that waits for a run is normal. A queue held by main's state (`auto_arm.main_hold`) or by a merge freeze while no CI run
-of main or of a release/* branch is unfinished waits for a person, and says so after WAIT_SECONDS. On 2026-12-22 it only said so in
+A queue that waits for a run is normal. A queue held by main's state (`auto_arm.main_hold`) or by a merge freeze while no run of
+Core's CI workflow on main and no run of a release/* branch is unfinished (Docs, Scorecard or the release tail on main change
+nothing here) waits for a person, and says so after WAIT_SECONDS. On 2026-12-22 it only said so in
 its log, for an hour and a half (bead 6pbmb). `queue-green:KEY` is about one PR with green checks; this is about all of them.
 
 `q` is the queue module (state, log, readers). The time is kept in the queue state, so a restart does not begin again.
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import hzlib
+from . import core_facts, hzlib
 
 STATE = KEY = "queue-standstill"
 WAIT_SECONDS = 15 * 60
@@ -29,11 +30,15 @@ def held(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def running() -> bool | None:
-    """Whether a run of main or of a release/* branch is unfinished; None when that cannot be read."""
-    rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, "-L", "60", "--json", "headBranch,status", default=None)
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        return None
-    return any(row.get("status") != "completed" and (row.get("headBranch") == "main" or str(row.get("headBranch")).startswith("release/")) for row in rows)
+    """Whether a run of the CI workflow on main, or any run of a release/* branch, is unfinished; None when that cannot be read."""
+    for words, counts in ((["--workflow", core_facts.ci_file(), "--branch", "main", "-L", "10"], lambda branch: branch == "main"),
+                          (["-L", "60"], lambda branch: branch.startswith("release/"))):
+        rows = hzlib.ghj("run", "list", "-R", hzlib.CORE, *words, "--json", "headBranch,status", default=None)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return None
+        if any(row.get("status") != "completed" and counts(str(row.get("headBranch"))) for row in rows):
+            return True
+    return False
 
 
 def tick(q: Any, now: float) -> None:
