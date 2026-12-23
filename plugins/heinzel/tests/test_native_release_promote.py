@@ -16,8 +16,14 @@ from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import release_promote as area
 
 V, RUN = "0.9.100", 77
-BUGS = [{"id": "heinzel-management-a1b2c", "priority": 1, "labels": ["bug", "core"], "title": "a private title"}, {"id": "heinzel-management-low", "priority": 2, "labels": ["core"]},
-        {"id": "heinzel-management-tool", "priority": 0, "labels": ["bug", "sm"]}, {"id": "heinzel-management-site", "priority": 1, "labels": ["site"]}]
+
+
+def bug(name, priority=1, repo="core", **said):
+    return {"id": f"heinzel-management-{name}", "priority": priority, "labels": ["bug", repo], "title": "a private title", "metadata": said}
+
+
+BUGS = [bug("a1b2c", found_in="0.9.99rc33"), bug("low", 2, found_in=V), bug("tool", 0, "sm", found_in=V), bug("site", 1, "site", found_in=V), bug("old", found_in="0.9.98"),
+        bug("older", found_in="0.9.72")]  # Stable is 0.9.98: only a1b2c is new
 GOOD = "2026-12-23T01:00:00.1Z ok   files: 9 signed\n2026-12-23T01:00:00.2Z ok   open bugs: none open\n2026-12-23T01:00:00.3Z dry  would clear the flag, unless it is done\n"
 BAD = ("2026-12-23T01:00:00.1Z ok   files: 9 signed\n2026-12-23T01:00:00.2Z MISSING time on Beta: 3.0 of 24 h\n2026-12-23T01:00:00.3Z MISSING stable update: no run\n"
        "2026-12-23T01:00:00.4Z MISSING open bugs: open P0 or P1: a1b2c\n2026-12-23T01:00:00.5Z refused: v0.9.100 stays on Beta; missing: time on Beta\n")
@@ -40,6 +46,7 @@ def hub(tmp_path, monkeypatch):
     gh.on(f"run view {RUN}", lambda argv: {"databaseId": RUN, "status": w.status, "conclusion": w.conclusion if w.status == "completed" else "", "url": "u", "displayTitle": "t",
                                          "jobs": [{"name": f"Judge the proofs of v{V}", "status": w.status, "conclusion": w.conclusion, "databaseId": 5}]})
     gh.on("actions/jobs/5/logs", lambda argv: w.log)
+    gh.on("releases/latest", {"tag_name": "v0.9.98"})
     gh.on("list --type bug", lambda argv: w.bugs if isinstance(w.bugs, Result) else json.dumps(w.bugs))
     monkeypatch.setattr(area, "tracker_dir", lambda settings: tmp_path)
     rt = make(tmp_path, monkeypatch, gh)
@@ -58,11 +65,13 @@ def test_without_live_every_proof_is_judged_and_nothing_is_written(hub):
     hub.bugs, hub.drives = BUGS, False  # any Mac may ask, and open bugs stop no question
     done = hub.ask()
     assert done.exit_code == 0 and done.stdout.splitlines() == ["ok      files: 9 signed", "ok      open bugs: none open",
+                                                               "open    2 open P1 that Stable 0.9.98 has too: old, older",
                                                                f"every proof is there; nothing was written. NEXT  sm release promote {V} --live"], done
     (sent,) = hub.sent
     said = json.loads(sent["open_bugs"])
     assert (sent["version"], sent["apply"], sent["urgent"]) == (V, "false", "") and (said["version"], said["open"]) == (V, ["a1b2c"])
-    assert said["checked_at"] == "2026-12-22T12:00:00+00:00" and "private" not in json.dumps(sent) and "on Beta since" in done.stderr
+    assert said["checked_at"] == "2026-12-22T12:00:00+00:00" and said["query"].endswith("Stable 0.9.98 does not have; 2 open P1 that Stable 0.9.98 has too: old, older")
+    assert "private" not in json.dumps(sent) and "on Beta since" in done.stderr
 
 
 def test_live_makes_it_stable_and_says_what_comes_next(hub):
@@ -77,7 +86,7 @@ def test_a_missing_proof_is_named_with_what_brings_it(hub):
     lines = done.stdout.splitlines()
     assert done.exit_code == 1 and "MISSING time on Beta: 3.0 of 24 h" in lines and f"v{V} stays on Beta: 3 proof(s) missing" in lines
     assert any(line.startswith("  stable update: gh workflow run stable-update.yml") and f"version={V} -f apply=true" in line for line in lines)
-    assert any("--urgent" in line for line in lines) and "  open bugs: fix or re-rank them in the tracker: a1b2c" in lines
+    assert any("--urgent" in line for line in lines) and "  open bugs: fix them, or enter in the tracker where they were found: a1b2c" in lines
     found = json.loads(hub.ask("--format", "json").stdout)
     assert [proof["name"] for proof in found["missing"]] == ["time on Beta", "stable update", "open bugs"] and found["open_bugs"] == ["a1b2c"]
 
@@ -91,7 +100,7 @@ def test_a_run_that_broke_says_how_to_go_on(hub):
 def test_live_starts_nothing_while_a_p1_is_open_or_on_another_mac(hub):
     hub.bugs = BUGS
     done = hub.ask("--live")
-    assert done.exit_code == 1 and "1 open P0 or P1 bug(s) of the product: a1b2c" in done.stderr and not hub.sent
+    assert done.exit_code == 1 and f"1 open P0 or P1 bug(s) hold v{V} back: a1b2c" in done.stderr and not hub.sent
     hub.bugs, hub.drives = [], False
     assert hub.ask("--live").exit_code == 1 and not hub.sent
 
@@ -126,7 +135,34 @@ def test_what_can_never_be_promoted_and_what_nobody_knows_start_nothing(hub, ver
     assert done.exit_code == code and said in done.stderr and not hub.sent, done
 
 
+@pytest.mark.parametrize(("said", "group"), [
+    ({"found_in": "0.9.98"}, "known"), ({"found_in": "0.9.98rc4"}, "known"), ({"found_in": "v0.9.72"}, "known"), ({"found_in": "0.9.99"}, "new"), ({"found_in": "0.9.99rc1"}, "new"),
+    ({"found_in": "main"}, "new"), ({"found_in": "main@82735ea"}, "new"), ({}, "new"), ({"found_in": "?"}, "new"),
+    ({"found_in": V, "fixed_in": V}, "fixed"), ({"found_in": "0.9.98", "fixed_in": "0.9.99rc35"}, "fixed"),
+    ({"found_in": V, "fixed_in": "0.9.101"}, "new"), ({"found_in": V, "fixed_in": "main"}, "new")])
+def test_where_a_bug_was_found_decides_whether_it_is_new(said, group, monkeypatch, tmp_path):
+    """Coordinator, 23 Dec 2026: a bug that Stable has too does not make the candidate worse; one that says nothing counts as new."""
+    monkeypatch.setattr(area, "tracker_dir", lambda settings: tmp_path)
+    rt = SimpleNamespace(settings={}, providers=SimpleNamespace(commands=FakeGh().on("list --type bug", [bug("x", **said), bug("p0", 0, **said)])))
+    found = area.open_bugs(rt, V, "0.9.98")
+    assert getattr(found, group) == (["x"] if group == "known" else ["p0", "x"]) and found.urgent == (["p0"] if group == "known" else [])
+
+
+def test_a_p0_that_stable_has_too_holds_it_back_without_a_written_reason(hub):
+    hub.bugs = [bug("p0", 0, found_in="0.9.98"), bug("old", found_in="0.9.98")]
+    done = hub.ask("--live")
+    assert done.exit_code == 1 and "hold v0.9.100 back: p0" in done.stderr and '--despite-p0 "REASON"' in done.stderr and not hub.sent
+    done = hub.ask("--live", "--despite-p0", "the candidate halves it; the rest comes with 0.9.101")
+    kept = "1 open P0 that Stable 0.9.98 has too: p0, promoted all the same: the candidate halves it; the rest comes with 0.9.101"
+    assert done.exit_code == 0 and f"open    {kept}" in done.stdout.splitlines()
+    said = json.loads(hub.sent[0]["open_bugs"])
+    assert said["open"] == [] and kept in said["query"] and "1 open P1 that Stable 0.9.98 has too: old" in said["query"]
+    hub.gh.on("releases/latest", 502)
+    assert hub.ask().exit_code == 75 and len(hub.sent) == 1  # nobody can say which bugs are new
+
+
 def test_a_short_reason_is_none(hub):
+    assert hub.ask("--despite-p0", "please").exit_code == 2
     assert hub.ask("--urgent", "please").exit_code == 2 and not hub.sent
 
 
