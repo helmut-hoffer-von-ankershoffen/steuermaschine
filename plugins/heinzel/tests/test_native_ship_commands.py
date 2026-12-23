@@ -800,7 +800,7 @@ def checked(tmp_path, worktree, monkeypatch, gh):
     monkeypatch.setattr(preflight_area, "texts_check", REAL_TEXTS_CHECK)
     monkeypatch.setenv("CONFIDENTIAL_TERMS", TERM)
 
-    def run_bytes(argv, cwd, timeout, env):
+    def run_bytes(argv, cwd, timeout, env, input=None):
         result = gh.run(argv, cwd=cwd, timeout=timeout, env=env)
         return result.rc, result.out.encode()
 
@@ -808,6 +808,7 @@ def checked(tmp_path, worktree, monkeypatch, gh):
     gh.on("rev-parse --is-shallow-repository", "false\n")
     gh.on("rev-parse --verify --end-of-options", HEAD + "\n")
     gh.on("rev-list " + HEAD, HEAD + "\n")
+    gh.on("diff-tree --stdin", HEAD + "\0a.py\0").on("rev-list --objects", HEAD + "\n").on("cat-file --batch", "")
     gh.on("cat-file commit " + HEAD, "author Public <test@example.invalid> 1 +0000\ncommitter Public <test@example.invalid> 1 +0000\n\nfix: clean\n")
     return head
 
