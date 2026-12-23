@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A check that ran out of its time with nothing failed goes on where it stopped. What passed for this very commit, on the same base
+  and in the same worktree, does not run again within the hour. On a Mac loaded by our own work each such check had begun from the
+  start again, ten minutes each time.
 - A push no longer repeats its check when another version of sm went live in between: what counts is the commit, its base, uv and
   the way the record is written, not the release. And a switch of the live sm waits for a check of `sm ship`, at most 10 minutes.
 - No test can end a process that it did not start. On macOS every test run locks itself in before it imports anything, and the kernel

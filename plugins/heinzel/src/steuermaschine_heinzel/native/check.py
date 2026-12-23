@@ -36,7 +36,7 @@ from .. import state as statedir
 from . import affected, gallery_sync, lock, suite
 from . import preflight as _preflight
 from .affected_lib import select
-from .check_lib import budget, cheap, patient, remote, required, slots, sm_repo
+from .check_lib import budget, cheap, parts, patient, remote, required, slots, sm_repo
 from .check_lib import suite as evidence
 from .lock_lib.machine import machine
 from .preflight_lib import head
@@ -98,6 +98,7 @@ class HeadCheck(PreflightReport):
     host_workers: int = 0  # the cap of pytest-xdist's workers there
     ran: list[list[str]] = []  # the hook's commands that passed, word for word
     test_files: list[str] = []  # the Python test files that ran whole and passed
+    since: float = 0.0  # when the oldest of them ran, taken over from a check of the same commit that did not get to its end
 
     def render(self) -> list[str]:
         out = [*super().render()]
@@ -687,11 +688,16 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             c.plan = cheap.plan(c, selection, extra, web_tests=web_tests, vitest_exact=vitest_exact, pytest_exact=pytest_exact)
             if "guards" not in skipped and "docs" not in skipped:
                 cheap.share_docs_guards(c.plan)
+            whole = full or allow_full or bool(reason) or bool({"tree", "bound"} & set(skipped))  # asked for again, or nobody looks whether it is about the commit
+            again = parts.Parts(providers.store, clock.now, rt.say, c.sha, {"base": c.base_sha, "worktree": str(wt), "tools": tools(rt)}, RAN_SECONDS,
+                                on=lambda: not whole and not c.dirty, repeats=lambda: len(repeated))
             with isolated_gate(c.gate) as inner:
-                c.gate = cheap.noting(c, paused(inner))
-                c.heavy = cheap.noting(c, paused(c.heavy)) if c.heavy is not None else None
+                c.gate = cheap.noting(c, again.kept(paused(inner)))
+                c.heavy = cheap.noting(c, again.kept(paused(c.heavy))) if c.heavy is not None else None
                 try:
                     steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
+                    if any(s.name == "bound" and not s.failures for s in steps):  # commit and tree stayed what they were
+                        again.save()
                 finally:
                     for row in repeated:
                         note(*row)
@@ -706,9 +712,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                       *(["--pytest-exact"] if pytest_exact else []),
                       *(arg for name in skipped for arg in ("--skip", name))])
         recovery = (
-            "Retry on a quieter machine; the extended budget is already in use."
+            "Run the same command again, the extended budget is already in use: it goes on from here: what passed for this commit does not run again within the hour."
             if extended
-            else "The suggested command gives the same focused checks more time. Otherwise, retry on a quieter machine."
+            else "The suggested command gives the same focused checks more time and goes on from here: what passed for this commit does not run again within the hour."
         )
         if not skipped and ref == default:
             recovery += (" Once READY with a receipt, rerun your original sm head admit command "
@@ -723,7 +729,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Wait(f"sm check ran no test: {c.unrun}", "run the owning tests by name (sm check --sel FILE), or sm check --full when the coordinator allows it")
     report = HeadCheck.of(f"sm check {c.sha[:9]} ({c.branch or 'detached'}) vs {ref} {c.base_sha[:9]}", steps, left_out, not_run, worktree=str(wt), head=c.sha,
                           branch=c.branch, base=c.base_sha, selector=c.plan.selector, changed=len(c.plan.changed), deferred=c.deferred, ci_must_run=c.ci,
-                          requires_full_pr=c.plan.web_deferred or c.plan.python_deferred, ran=c.ran, test_files=sorted(c.test_files),
+                          requires_full_pr=c.plan.web_deferred or c.plan.python_deferred, ran=c.ran, test_files=sorted(c.test_files), since=again.oldest,
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
     return settle(rt, report, ref, default, "; ".join([*([reason] if reason else []), *repeats]))
 
@@ -757,7 +763,7 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
                                                                      "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
         if report.receipt:  # beside the receipt, which is written once per commit: the newest check counts, for an hour
-            providers.store.save(RAN_KIND, report.head, {"at": providers.clock.now(), "base": report.base, "tools": tools(rt), "ran": report.ran, "test_files": report.test_files})
+            providers.store.save(RAN_KIND, report.head, {"at": report.since or providers.clock.now(), "base": report.base, "tools": tools(rt), "ran": report.ran, "test_files": report.test_files})
         kept_base = str((verdicts.check_receipt(providers.store, report.head)[0] or {}).get("base") or "") if state == "kept" else report.base
         measured = (f"measured from {kept_base[:12]}" if kept_base == report.base else
                     f"measured from {kept_base[:12] or 'an unrecorded base'}, not from this run's {report.base[:12]}")

@@ -795,8 +795,41 @@ def test_a_budget_spent_between_steps_exits_75_and_is_never_ready(core, rt):  # 
     assert split(done.stderr.splitlines()[-1]) == ["sm", "check", str(core), "--extended"]
     assert "the same focused checks more time" in done.stderr
     assert "rerun your original sm head admit command to adopt that receipt" in done.stderr
-    assert "retry on a quieter machine" in done.stderr
+    assert "goes on from here: what passed for this commit does not run again within the hour" in done.stderr
     assert not machine.ran("mypy") and runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+
+
+def test_a_check_that_ran_out_of_time_goes_on_where_it_stopped(core, rt):  # noqa: F811
+    """Twice on 23 December 2026 a check ended after its 600 s with nothing failed, on a Mac loaded by our own work, and the next
+    one began with the first test again."""
+    machine = src_change(core)
+    runtime = rt(machine)
+    clock = runtime.providers.clock
+    began = clock.t
+
+    def slow(argv):
+        clock.t += 121
+        return Result(0, "", "")
+
+    machine.on("uv run mypy", slow)
+    first = invoke(runtime, ["check", str(core)])
+    assert first.exit_code == 75 and "goes on from here" in first.stderr and len(machine.ran("uv run mypy")) == 1 and not machine.ran("uv run pyright")
+    assert runtime.providers.store.load(check.RAN_KIND, HEAD) is None and runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+    clock.t += 600
+    second = invoke(runtime, ["check", str(core)])
+    assert second.exit_code == 0 and "passed 10 min ago for this very commit; not run again" in second.stderr, second
+    assert len(machine.ran("uv run mypy")) == 1 and machine.ran("uv run pyright")  # with mypy again it would have ended the same way
+    assert runtime.providers.store.load(check.RAN_KIND, HEAD)["at"] == began  # a push counts its hour from the oldest part
+
+
+@pytest.mark.parametrize("more", [["--rerun-flaky", "the disk was full"], ["--skip", "tree"], ["--skip", "bound"]])
+def test_a_check_asked_for_again_or_not_bound_to_its_commit_takes_nothing_over(core, rt, more):  # noqa: F811
+    machine = src_change(core)
+    runtime = rt(machine)
+    for options in ([], more, more):
+        runtime.providers.clock.t += 60
+        assert invoke(runtime, ["check", str(core), *options]).exit_code == 0
+    assert len(machine.ran("uv run mypy")) == 3
 
 
 @pytest.mark.parametrize(("base", "skipped"), [(True, False), (False, True), (True, True)])
