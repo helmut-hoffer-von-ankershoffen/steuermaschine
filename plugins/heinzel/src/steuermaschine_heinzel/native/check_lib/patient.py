@@ -78,10 +78,10 @@ def covered(gate: Gate, receipt: Mapping[str, Any], worktree: Path, say: Callabl
     return run
 
 
-def usual(cores: int, clamped: bool) -> float:
-    """The load up to which nothing is blamed on it: one per core, and half of that for a check that runs below the runner VMs
-    (check_low_priority): they take the processor first, so it starves at a load that is usual for the machine."""
-    return cores / 2 if clamped else cores
+def usual(cores: int, beside_vms: bool) -> float:
+    """The load up to which nothing is blamed on it: one per core, and half of that beside runner VMs: a check has nice 10, they
+    take the processor first, so it starves at a load that is usual for the machine."""
+    return cores / 2 if beside_vms else cores
 
 
 def by_load(message: str) -> bool:

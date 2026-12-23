@@ -35,7 +35,6 @@ class Budget:
 
     clock: Callable[[], float]
     seconds: float = BUDGET_SECONDS
-    note: str = ""  # why this run is slower than the machine's load says (the priority clamp), named with the reason
     started: float = field(init=False)
 
     def __post_init__(self) -> None:
@@ -52,7 +51,7 @@ class Budget:
         return self.left() <= 0
 
     def reason(self) -> str:
-        return f"the local budget of {self.seconds:g} s is spent" + (f" ({self.note})" if self.note else "")
+        return f"the local budget of {self.seconds:g} s is spent"
 
     def ensure(self) -> None:
         if self.spent():
