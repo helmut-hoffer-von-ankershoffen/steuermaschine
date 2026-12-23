@@ -166,10 +166,10 @@ LANES = (("reviewed_progress_main", "--reviewed-progress-main", "--progress-head
 
 
 def authorize_command(item: dict[str, Any]) -> str:
-    """The `sm queue add` that authorizes ITEM's guard and keeps how it was queued: a later add replaces the entry, so
-    the bare --expected-head form would drop --fixes-main or the main-failure lane (and its hold on a red main)."""
-    head, number = item.get("reviewed_head") or item.get("guarded_head"), item["pr"]
-    words = [f"sm queue add {number}"]
+    """The `sm queue add` that authorizes ITEM's guard, whole: it names how ITEM is queued, for a review and a main-failure
+    lane are not kept when it is left out (`marks`)."""
+    head = item.get("reviewed_head") or item.get("guarded_head")
+    words = [f"sm queue add {str(item.get('key') or item['pr']).replace('#', '')}"]  # `plugins 38`, as `sm queue add` reads it
     lane = next(((flag, option) for field, flag, option in LANES if item.get(field)), None)
     if lane:
         words += [f'{lane[0]} "PURPOSE"', f"{lane[1]} {head}", '--reviewed "REVIEW"']

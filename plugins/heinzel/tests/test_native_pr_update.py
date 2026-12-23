@@ -255,6 +255,7 @@ def _with(module, **fields):
     ({"reviewed_head": HEAD}, True, [], "independent review"),
     ({"mitigation_main": "x"}, True, [], "main-failure lane"),
     ({"guard_authorization": {"reason": "r", "digest": "d"}}, False, [], f"sm queue add 109 --expected-head {MERGE} --authorize-guard"),
+    ({"guard_authorization": {"reason": "r", "digest": "d"}, "fixes_main": True}, False, [], f"sm queue add 109 --fixes-main --expected-head {MERGE} --authorize-guard"),
 ])
 def test_what_is_carried_and_what_is_not(entry, holds, argv, why):
     got, said = pr_update.requeue_argv({"after": [], **entry}, "core", 109, MERGE, holds)

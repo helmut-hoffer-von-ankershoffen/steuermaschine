@@ -2641,9 +2641,22 @@ def settled_guard(repo: str, number: str, checked_head: str | None, authorizatio
         hzlib.sleep(HEAD_SETTLE_STEP)
 
 
+def entry_of(data: dict[str, Any], key: str) -> dict[str, Any]:
+    """The entry of the PR KEY that did not merge yet, or {}."""
+    return next((i for i in data["items"] if i["key"] == key and i.get("status") != "merged"), {})
+
+
+def main_recorded_red() -> bool:
+    """A failure of main or red ratings of Sonar stand in the queue's state, as its tick wrote them; GitHub is not asked."""
+    return bool(load().get("main_failure") or sonar_main.red(SimpleNamespace(load=load)))
+
+
 def add(args) -> int:
     """Queue the PRs. A PR whose diff weakens a check (hz-diff-guard) is refused unless `--reviewed "reason"` is given, which
-    queues it and notes the reason. Returns 1 when any PR was refused."""
+    queues it and notes the reason. What the entry of a PR has and the command does not name stays (`marks`). Returns 1 when
+    any PR was refused."""
+    from . import auto_arm, marks
+
     short = getattr(args, "expected_head", None)
     if short and SHORT_SHA.fullmatch(short) and len(args.pr) == 1:
         full, why = resolve_short_head(args.pr[0], short)
@@ -2750,16 +2763,17 @@ def add(args) -> int:
                   f"{hzlib.HEAD_SETTLE_SECONDS} s); ship it again", file=sys.stderr)
             refused += 1
             continue
+        guard_digest = "" if found is None else findings_digest(found)
+        authorized = authorization or marks.authorization(entry_of(load(), key), guarded_head, guard_digest)
         if found is None or found:
             print(shown, file=sys.stderr)
             reviewed_recovery = reviewed and expected_head and (purpose or getattr(args, "fixes_main", False))
-            if not hzlib.requires_independent_review(repo) and (found is None or not (authorization or reviewed_recovery)):
-                words = number if repo == hzlib.CORE else key.replace("#", "")
-                print(f"refused {key}: read and resolve the findings, or the operator authorizes them (a readable diff): "
-                      f'sm queue add {words} --expected-head {guarded_head} --authorize-guard "REASON"', file=sys.stderr)
+            if not hzlib.requires_independent_review(repo) and (found is None or not (authorized or reviewed_recovery)):
+                again = auto_arm.authorize_command({"key": key, "pr": number, "guarded_head": guarded_head, "fixes_main": getattr(args, "fixes_main", False)})
+                print(f"refused {key}: read and resolve the findings, or the operator authorizes them (a readable diff): {again}", file=sys.stderr)
                 refused += 1
                 continue
-            if not reviewed and not authorization:
+            if not reviewed and not authorized:
                 print(f"refused {key}: fix the change, or review it and add --reviewed \"reason\"", file=sys.stderr)
                 refused += 1
                 continue
@@ -2792,7 +2806,7 @@ def add(args) -> int:
             hzlib.note(f"sm queue: {key if repo != hzlib.CORE else '#' + key} queued past the diff guard ({what}), reviewed: {reviewed}")
         queued = [i for i in queued if i["key"] != key]
         queued.append({"key": key, "repo": repo, "pr": number, "after": after, "status": "queued", "detail": "", "reruns": 0, "noted": "", "added": int(time.time()), "fixes_main": bool(getattr(args, "fixes_main", False)), "diagnostics_main": diagnostics, "safety_fix_main": safety_fix, "mitigation_main": mitigation, "mitigation_evidence": evidence, "reviewed_progress_main": progress, "progress_anchor": progress_anchor, "reviewed_head": reviewed_head, "guarded_head": guarded_head, "bead": (getattr(args, "bead", "") or "").strip(),
-                       "guard_digest": "" if found is None else findings_digest(found)})
+                       "guard_digest": guard_digest})
         if checked_head and (authorization or gate_override or found is None or found):
             # the operator's head pin stays only where a decision is bound to that head (a guard authorization, an
             # override, findings or an unreadable diff); a clean plain PR is pinned by its guarded head alone, as a
@@ -2845,8 +2859,14 @@ def add(args) -> int:
         with state_lock():
             data = load()  # a remote diff/head read may overlap a tick that pins a main failure
             keys = {i["key"] for i in queued}
+            marked = [(i["key"], *marks.keep(i, entry_of(data, i["key"]), main_recorded_red)) for i in queued]
             data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
             save(data)
+        for key, kept, lost in marked:
+            if kept:
+                print(f"{key} keeps what it was queued with: {', '.join(kept)}")
+            for line in lost:
+                print(f"{key}: {line}", file=sys.stderr)
         for item in queued:  # after the entry: one that is not released is refused at the merge
             if item["key"] not in held_keys:
                 continue

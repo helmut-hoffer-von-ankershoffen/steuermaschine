@@ -235,6 +235,11 @@ def queued_entry(repo: str, number: int) -> dict[str, Any] | None:
     return next((i for i in queue._load(module)["items"] if i.get("repo") == repo and str(i.get("pr")) == str(number) and auto_arm.watched(i)), None)
 
 
+def repair_flag(entry: dict[str, Any]) -> str:
+    """The flag of the PR that makes a red main green, for a command that is printed for a person to type."""
+    return " --fixes-main" if entry.get("fixes_main") else ""
+
+
 def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool) -> tuple[list[str], str]:
     """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). HEAD is this command's own
     merge of origin/main: it adds no change of the PR's own, so the operator's guard authorization moves along when the
@@ -246,7 +251,7 @@ def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, autho
     auth = entry.get("guard_authorization") or {}
     if auth and not authorization_holds:
         return [], ("the diff guard reads other findings at the new head than the operator authorized; read them, then: "
-                    f'sm queue add {" ".join(words)} --expected-head {head} --authorize-guard "REASON"')
+                    f'sm queue add {" ".join(words)}{repair_flag(entry)} --expected-head {head} --authorize-guard "REASON"')
     override = entry.get("override") or {}
     argv = ["--expected-head", head] if auth or override or not entry.get("fixes_main") else []
     if entry.get("fixes_main"):
@@ -270,7 +275,7 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
     holds = True
     if auth := entry.get("guard_authorization"):
         words = " ".join([*([word] if word and word != "core" else []), str(out.number)])
-        again = f'sm queue add {words} --expected-head {out.after} --authorize-guard "REASON"'
+        again = f'sm queue add {words}{repair_flag(entry)} --expected-head {out.after} --authorize-guard "REASON"'
         if not auth.get("own_diff"):  # bound to its old head only (recorded before u4fit, or its diff was unreadable)
             out.requeue_refused = ("the operator's guard authorization is bound to the old head (no digest of the PR's own diff): "
                                    f"it is dropped; read the diff at the new head, then: {again}")

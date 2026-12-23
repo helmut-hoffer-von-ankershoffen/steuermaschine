@@ -88,6 +88,7 @@ class QueueEntry(Model):
     after: list[str] = []
     reviewed_head: str = ""
     guarded_head: str = ""
+    authorized_head: str = Field("", description="The head the operator's guard authorization covers.")
     fixes_main: bool = False
     fix_forward: bool = False
     exception: str = Field("", description="diagnostics, safety fix, mitigation or reviewed progress: the reason given")
@@ -210,7 +211,7 @@ def _entry(item: dict) -> QueueEntry:
     exception = item.get("safety_fix_main") or item.get("mitigation_main") or item.get("diagnostics_main") or item.get("reviewed_progress_main") or ""
     return QueueEntry(key=item["key"], repo=item.get("repo", ""), pr=str(item.get("pr", "")), status=item["status"], detail=item.get("detail", "") or "",
                       after=list(item.get("after") or []), reviewed_head=item.get("reviewed_head") or "", guarded_head=item.get("guarded_head") or "",
-                      fixes_main=bool(item.get("fixes_main")),
+                      authorized_head=(item.get("guard_authorization") or {}).get("head") or "", fixes_main=bool(item.get("fixes_main")),
                       fix_forward=bool(item.get("fix_forward")), exception=exception, bead=item.get("bead") or "", added=item.get("added"),
                       waiting_since=item.get("waiting_since"), ready_since=item.get("ready_since"), wait_reason=item.get("wait_reason") or "",
                       merge_sha=item.get("merge_sha") or "")
@@ -440,7 +441,10 @@ def _changed(action: str, argv: list[str], prs: list[str], after: list[str] | No
     "A moved head ends it. main-red is Core only and also records main's failing run id and failed jobs and the advice\n"
     "`sm queue why` prints for a PR only a red main holds (it recommends; the coordinator runs the command it names).\n"
     "During a release freeze a Core merge moves main under the candidate: its release PR then needs a\n"
-    "recut. It never skips CI, the merge rule or publication integrity."))
+    "recut. It never skips CI, the merge rule or publication integrity.\n"
+    "Queued again at the same head, a PR keeps --fixes-main, --authorize-guard, --override, --after and --bead when the\n"
+    "command does not name them. A new head ends the authorization and the override, and --fixes-main unless main is red.\n"
+    "To take one back: sm queue drop N, then add it again."))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_add(
     pr: list[str] = typer.Argument(..., metavar="[REPO] PR...", help="PR numbers; `plugins 38` or `steuermaschine 147` names a PR of another repository (no --repo)."),

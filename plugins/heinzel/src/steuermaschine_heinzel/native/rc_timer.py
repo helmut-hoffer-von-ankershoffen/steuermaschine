@@ -291,18 +291,31 @@ def previous_open(previous: str) -> str:
     return f"{previous}: {why}" if why else ""
 
 
+def main_runs(gh: Any, repo: str, workflow: str) -> tuple[list[dict[str, Any]], str]:
+    """(main's newest CI runs, why there are none)."""
+    rows, why = gh.try_json(["run", "list", "-R", repo, "--workflow", workflow, "--branch", "main", "-L", str(RUNS),
+                             "--json", "status,conclusion,databaseId,headSha,displayTitle,event"])
+    return (rows, "") if isinstance(rows, list) and rows else ([], str(why or "none"))
+
+
+def ended(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The runs that ended with a result, the newest first; a cancelled or skipped one has none."""
+    return sorted((r for r in rows if r.get("status") == "completed" and r.get("conclusion") not in ("cancelled", "skipped")), key=lambda r: -int(r.get("databaseId") or 0))
+
+
 def read_main(gh: Any, repo: str, workflow: str, pinned: Any) -> tuple[str, str, str]:
+    """`judge_main` of main's newest runs as GitHub lists them now."""
+    rows, why = main_runs(gh, repo, workflow)
+    return judge_main(rows, pinned) if rows else ("", "", f"{NO_RUNS}{why})")
+
+
+def judge_main(rows: list[dict[str, Any]], pinned: Any) -> tuple[str, str, str]:
     """(red, sha, why-no-sha): main's red state and the newest commit green in its push run and in the macOS lane. The newest
     push run and the newest lane decide each for itself: a green push run of a commit merged beside a lane hides no red lane."""
     from .queue_lib import main_lanes
 
-    rows, why = gh.try_json(["run", "list", "-R", repo, "--workflow", workflow, "--branch", "main", "-L", str(RUNS),
-                             "--json", "status,conclusion,databaseId,headSha,displayTitle,event"])
-    if not isinstance(rows, list) or not rows:
-        return "", "", f"{NO_RUNS}{why or 'none'})"
     push, lane = main_lanes.split_runs(rows)
-    ended = sorted((r for r in rows if r.get("status") == "completed" and r.get("conclusion") not in ("cancelled", "skipped")), key=lambda r: -int(r.get("databaseId") or 0))
-    pushes, lanes = [r for r in ended if not main_lanes.is_macos_lane(r)], [r for r in ended if main_lanes.is_macos_lane(r)]
+    pushes, lanes = [r for r in ended(rows) if not main_lanes.is_macos_lane(r)], [r for r in ended(rows) if main_lanes.is_macos_lane(r)]
     if red := next((r for r in (*pushes[:1], *lanes[:1]) if r.get("conclusion") != "success"), None):
         return f"run {red['databaseId']} at {str(red['headSha'])[:8]} {red.get('conclusion')}", "", ""
     if isinstance(pinned, dict) and pinned.get("databaseId"):
