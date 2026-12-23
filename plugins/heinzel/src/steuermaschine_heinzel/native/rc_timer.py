@@ -120,7 +120,8 @@ class Facts(Model):
     no_green: str = ""  # why there is none
     tags: list[str] = []
     subjects: list[str] = []  # the commit subjects on that commit since the last tag
-    since: str = ""  # the last tag
+    since: str = ""  # the last version that is out, or on its way out
+    never_out: list[str] = []  # the tags above it whose Publish failed: their content is still new
     unreadable: str = ""  # the first thing that could not be read
     version: str = ""  # the next candidate; "" with `no_number`: why there is none
     no_number: str = ""
@@ -200,11 +201,12 @@ def decide(mode: str, f: Facts) -> tuple[Action, str, str, str]:
     wanted = user_facing(f.subjects)
     if not wanted:
         return "skipped", f"only ci/docs/test/chore since {f.since} ({len(f.subjects)} commits)", "", f.sha
+    spent = f" ({', '.join(f.never_out)} never came out)" if f.never_out else ""
     shown = "; ".join(s.split(" (#")[0][:70] for s in wanted[:3]) + (f"; +{len(wanted) - 3} more" if len(wanted) > 3 else "")
     if f.no_number:
         return "skipped", f.no_number, "", f.sha
     version = f.version or rc.next_rc(f.tags)
-    return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}: {shown}", version, f.sha
+    return "would-cut", f"{len(wanted)} user-facing of {len(f.subjects)} commits since {f.since or 'the last tag'}{spent}: {shown}", version, f.sha
 
 
 # ----------------------------------------------------------------------------- the facts (reads only)
@@ -350,7 +352,7 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
         f.sha = main_tip(gh, repo)  # Core's cut finds the tested base at or before it; main's running lanes hold nothing
         f.no_green = "" if f.sha else f"{NO_RUNS}its tip gave no answer)"
     if not f.red and f.sha:
-        since_last_tag(f, gh, repo)
+        since_last_tag(f, gh, repo, {f"v{r.get('version')}" for r in rc.open_requests(store.load(rc.REQUEST_KIND, rc.REQUEST_KEY))} if store is not None else set())
         if path == "branch" and f.tags and not f.unreadable:
             number(f, gh, repo)
     elif f.no_green.startswith(NO_RUNS):
@@ -382,13 +384,22 @@ def held_here(f: Facts, store: Any, path: str) -> None:
         f.previous = previous_open(f.previous)
 
 
-def since_last_tag(f: Facts, gh: Any, repo: str) -> None:
-    """The tags and what was merged since the last one, or what of it could not be read."""
+def since_last_tag(f: Facts, gh: Any, repo: str, on_its_way: set[str] = frozenset()) -> None:  # type: ignore[assignment]
+    """The tags and what was merged since the last version that is out, or what of it could not be read. A tag whose Publish
+    failed is no such version (v0.9.99rc35, 23 Dec 2026: "nothing new since" a build nobody ever got); one that an open request
+    is still bringing out, ON_ITS_WAY, is."""
     f.tags, why = rc.tags(gh, repo)
     if why or not f.tags:
         f.unreadable = f"the tags ({why or 'none'})"
         return
-    f.since = max((t for t in f.tags if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)), key=lambda t: rc.key(t.removeprefix("v")), default="")
+    rows, why = gh.try_json(["release", "list", "-R", repo, "-L", "60", "--json", "tagName,isDraft"])
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        f.unreadable = f"the published versions ({why or 'no list'})"
+        return
+    out = {str(r.get("tagName")) for r in rows if r.get("isDraft") is False} | on_its_way
+    versions = sorted((t for t in f.tags if re.fullmatch(rc.RC.pattern + "|" + rc.FINAL.pattern, t)), key=lambda t: rc.key(t.removeprefix("v")), reverse=True)
+    f.since = next((t for t in versions if t in out), "")
+    f.never_out = versions[:versions.index(f.since)] if f.since else []
     if not f.since:
         f.unreadable = "the last tag"
         return
