@@ -94,6 +94,7 @@ via = ["owner", "hz-issues", "work", "review", "sweep", "ci"]
 versions = ["found_in", "confirmed_in", "target", "fixed_in", "verified_in"]
 keys = ["schema", "by", "via", "source", "found_in", "confirmed_in", "target", "fixed_in", "verified_in", "inferred", "worktree"]
 source_optional_via = ["hz-issues"]
+# sm alone writes `named_in`: the `found_in` that somebody named (--found-in, set found_in=V), not the newest release it filled in.
 # Optional `worktree` = `<host>:<absolute path>` (short hostname): where the bead is being built. Written by brief, claim
 # --worktree and ship; cleared when the bead leaves the phases below, so it never goes stale.
 worktree_phases = ["building", "review"]

@@ -42,7 +42,7 @@ def test_add_creates_one_complete_bead_and_prints_the_short_id(tmp_path):
     create = next(call for call in bd(c) if call[1] == "create")
     assert create[create.index("--type") + 1] == "bug" and create[create.index("--priority") + 1] == "1"
     assert create[create.index("--labels") + 1] == "bug,phase:idea,size:s,sev:major,core,ui,web"
-    assert json.loads(create[create.index("--metadata") + 1]) == {"schema": "1", "by": "claude", "via": "work", "source": "#796", "found_in": "0.9.58"}
+    assert json.loads(create[create.index("--metadata") + 1]) == {"schema": "1", "by": "claude", "via": "work", "source": "#796", "found_in": "0.9.58", "named_in": "0.9.58"}
     assert "## Steps to Reproduce\n\n1. Open hz on a phone" in create[create.index("--description") + 1]
     assert create[create.index("--due") + 1].endswith(":30:00Z") and create[-2:] == ["--actor", "claude/tester"] and "--assignee" in create
     assert invoke(app_runtime(tmp_path, c), ["work", "add", " "]).exit_code == 2

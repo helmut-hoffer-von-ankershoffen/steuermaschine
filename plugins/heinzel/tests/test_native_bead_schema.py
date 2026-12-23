@@ -4,6 +4,7 @@ backfill|schema`. The tracker (bd) and git are the fake process runner's: no bea
 import json
 import tomllib
 
+import pytest
 from coord_kit import NOW, app_runtime, ok
 
 from steuermaschine.protocols import Result
@@ -172,6 +173,19 @@ def test_add_refuses_a_duplicate_title_unless_new_and_dry_run_creates_nothing(tm
     assert made.exit_code == 0 and "found in main@abcdef1" in made.stdout
 
 
+@pytest.mark.parametrize(("more", "kept"), [
+    (["--via", "work", "--source", "x"], {}),  # nobody named a version: what sm filled in stays without `named_in`
+    (["--via", "work", "--source", "x", "--found-in", "0.9.57"], {"found_in": "0.9.57", "named_in": "0.9.57"}),
+    (["--via", "owner", "--source", "owner 2027-01-15"], {"inferred": "found_in"}), (["--via", "owner", "--source", "owner 2027-01-15", "--found-in", "0.9.58"], {"named_in": "0.9.58"})])
+def test_a_version_somebody_named_is_told_from_the_one_sm_filled_in(tmp_path, more, kept):
+    """`sm release promote` believes only the first: the newest release, filled in, says nothing about Stable."""
+    done = run(tmp_path, world([good()]), ["work", "add", "Another pane is empty", "-k", "feature", "-p", "2", "--size", "s", "--repo", "core", "--area", "calendar", "-d", "words",
+                                           "--dry-run", *more, *WHO])
+    command = json.loads(done.stdout)
+    meta = json.loads(command[command.index("--metadata") + 1])
+    assert {k: meta[k] for k in ("found_in", "named_in", "inferred") if k in meta} == {"found_in": "0.9.58", **kept}
+
+
 def test_who_is_detected_from_the_host():
     assert fields.who(env={"CLAUDECODE": "1"}, tty=False) == fields.Who("claude", "unknown")
     assert fields.who(env={}, tty=True) == fields.Who("human", "owner")
@@ -217,7 +231,7 @@ def test_triage_writes_the_comment_moves_the_phase_and_drops_confirmed_names_fro
     c = world([idea])
     done = run(tmp_path, c, ["work", "triage", "abc", "valid", "--evidence", "core@1a2b3c4 web/Pane.tsx:88", "found_in=0.9.57", "+ui", *WHO])
     update = bd(c, "update")[-1]
-    assert done.exit_code == 0 and "phase:clarified" in update and "phase:idea" in update and "inferred=by" in update and "found_in=0.9.57" in update
+    assert done.exit_code == 0 and "phase:clarified" in update and "phase:idea" in update and "inferred=by" in update and "found_in=0.9.57" in update and "named_in=0.9.57" in update
     assert bd(c, "comments")[-1][4] == "Triage 2027-01-15: valid. core@1a2b3c4 web/Pane.tsx:88. Remains: nothing."
     ask = run(tmp_path, c, ["work", "triage", "abc", "ask: which pane? 1. day 2. week", "--evidence", "the title", *WHO])
     assert ask.exit_code == 0 and "needs-owner" in bd(c, "update")[-1] and "--due" in bd(c, "update")[-1]

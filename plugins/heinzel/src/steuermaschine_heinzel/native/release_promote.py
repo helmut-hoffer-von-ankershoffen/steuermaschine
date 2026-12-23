@@ -76,11 +76,39 @@ def vkey(text: str) -> tuple[int, ...] | None:
     return (*(int(part) for part in found.groups()[:3]), int(found[4]) if found[4] else 1 << 30) if found else None
 
 
+MERGED = re.compile(r"\bPR #(\d+) merged\s*$|\bmerged_in: PR #(\d+)\b", re.MULTILINE)
+PEOPLE = ("owner", "hz-issues")
+
+
+def placed(said: dict[str, str]) -> bool:
+    """Whether somebody named the version a bug was found in. sm fills in the newest release when nobody does, and that says
+    nothing about Stable: `sm work add --found-in` and `sm work set ID found_in=V` keep what was named in `named_in`; the report
+    of a person counts as well, unless its version is marked as filled in."""
+    found = said.get("found_in", "")
+    return bool(found) and (said.get("named_in") == found or (said.get("via") in PEOPLE and "found_in" not in said.get("inferred", "").split(",")))
+
+
+def has_fix(gh: Gh, version: str, row: dict[str, Any], repos: frozenset[str]) -> bool:
+    """Whether the commit of VERSION contains every merged pull request the bead names. Its `fixed_in` is no proof: that is the next
+    number at the merge, so the number of a candidate that is on Beta already. No pull request named, one of another repository,
+    or no answer from GitHub: not proven."""
+    numbers = {a or b for a, b in MERGED.findall(str(row.get("notes") or ""))}
+    if not schema.metadata(row).get("fixed_in") or repos != {"core"} or not numbers:
+        return False
+    for number in sorted(numbers):
+        pull = gh.api(f"pulls/{number}")[0]
+        sha = pull.get("merge_commit_sha") if isinstance(pull, dict) and pull.get("merged") is True else None
+        both = gh.api(f"compare/{sha}...v{version}?per_page=1")[0] if sha else None
+        if not isinstance(both, dict) or both.get("status") not in ("ahead", "identical"):
+            return False
+    return True
+
+
 class Bugs(Model):
     """The open P0 and P1 bugs of the product, as they count for one candidate beside one Stable."""
 
     stable: str
-    new: list[str] = []  # Stable does not have them, or nobody says where they were found: they block
+    new: list[str] = []  # Stable does not have them, or nobody named where they were found: they block
     urgent: list[str] = []  # P0 that Stable has too: they block without a written reason
     known: list[str] = []  # P1 that Stable has too: the candidate is no worse
     fixed: list[str] = []  # the candidate has the fix, the bead is still open
@@ -100,10 +128,10 @@ class Bugs(Model):
         return out
 
 
-def open_bugs(rt: Any, version: str, stable: str) -> Bugs:
+def open_bugs(rt: Any, gh: Gh, version: str, stable: str) -> Bugs:
     """Every open P0 and P1 bug of the product, from the tracker (coordinator, 23 Dec 2026): it blocks when Stable does not have it,
-    found above STABLE, on main, or nowhere anybody entered; a P0 blocks always, unless the candidate has the fix. Raises Wait when
-    the tracker cannot be read: an unread list is never an empty one."""
+    found above STABLE, on main, or nowhere anybody named (`placed`); a P0 blocks always, unless the candidate has the fix
+    (`has_fix`). Raises Wait when the tracker cannot be read: an unread list is never an empty one."""
     done = rt.providers.commands.run(["bd", "list", "--type", "bug", "--status", "open,in_progress,blocked", "--json", "--limit", "0"],
                                      cwd=str(tracker_dir(rt.settings)), env=child_env(rt.settings), timeout=60)
     try:
@@ -112,14 +140,14 @@ def open_bugs(rt: Any, version: str, stable: str) -> Bugs:
         rows = None
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise Wait("the open bugs cannot be read from the tracker, so nobody can say that no P0 or P1 is open", "the issue tracker")
-    bugs, last, own = Bugs(stable=stable), vkey(stable) or (), vkey(version) or ()
+    bugs, last = Bugs(stable=stable), vkey(stable) or ()
     for row in sorted(rows, key=lambda row: str(row.get("id"))):
         repos = PRODUCT_LABELS & set(schema.labels(row))
         if row.get("priority") not in (0, 1) or (repos and not repos & PRODUCT):
             continue
         said, name = schema.metadata(row), str(row["id"]).rpartition("-")[2]
-        found, fixed = vkey(said.get("found_in", "")), vkey(said.get("fixed_in", ""))
-        (bugs.fixed if fixed and fixed <= own else bugs.new if not found or found > last else bugs.urgent if row["priority"] == 0 else bugs.known).append(name)
+        found = vkey(said.get("found_in", "")) if placed(said) else None
+        (bugs.fixed if has_fix(gh, version, row, repos) else bugs.new if not found or found > last else bugs.urgent if row["priority"] == 0 else bugs.known).append(name)
     return bugs
 
 
@@ -174,7 +202,8 @@ def hint(name: str, version: str, bugs: list[str], p0: list[str]) -> str:
     if name in ("stable update", "performance"):
         return f"gh workflow run {STABLE_UPDATE} -R {core_repo()} --ref main -f version={version} -f apply=true   (two clean Macs, then this command again)"
     if name == "open bugs":
-        return (f"fix them, or enter in the tracker where they were found: {', '.join(bugs) or 'sm work list'}"
+        return (f"{', '.join(bugs) or 'sm work list'}: fix them; one that a release up to Stable has: sm work set ID found_in=VERSION (a version that sm "
+                f"filled in by itself does not count); one that this candidate fixes: sm work verify ID HOW REF --in {version}"
                 + (f'; the P0 that Stable has too ({", ".join(p0)}): --despite-p0 "REASON"' if p0 else ""))
     if name == "time on Beta":
         return 'nothing but time; an urgent fix: --urgent "REASON" (60 minutes at least, every other proof stays)'
@@ -189,9 +218,10 @@ def hint(name: str, version: str, bugs: list[str], p0: list[str]) -> str:
     "sm release promote 0.9.100", "sm release after 0.9.100",
     "Core judges the proofs, sm none of them: files, tests, acceptance, fresh install, standard app, time on Beta, stable update,\n"
     "performance, open bugs, order, PyPI space. sm reads the open P0 and P1 bugs of the product from the tracker for it and sends\n"
-    "their ids only. A bug blocks when Stable does not have it: found above Latest, on main, or nowhere anybody entered. A P1 that\n"
+    "their ids only. A bug blocks when Stable does not have it: found above Latest, on main, or nowhere anybody named (a version\n"
+    "that sm filled in by itself does not count: sm work set ID found_in=VERSION). A P1 that\n"
     "Stable has too is named, in the output and in Core's record, and does not block. A P0 blocks always, unless the candidate has\n"
-    "the fix (`fixed_in`) or --despite-p0 REASON says why not; the reason is kept in the record too.\n"
+    "the fix (its merged PRs are in the candidate's commit) or --despite-p0 REASON says why not; the reason is kept in the record too.\n"
     "A missing proof is named with what brings it. --live only on the driver, and not while a bug blocks.\n"
     "--urgent REASON: an urgent fix needs 60 minutes on Beta instead of 24 hours; it replaces no other proof.\n"
     "A run for the same version that still goes is followed, not started again. Exit 0: every proof is there (with --live: it is\n"
@@ -211,7 +241,7 @@ def release_promote(version: str = typer.Argument(..., metavar="VERSION", help="
     gh = client()
     line, begun = may_promote(gh, version)
     rt.say(line)
-    known = open_bugs(rt, version, latest(gh))
+    known = open_bugs(rt, gh, version, latest(gh))
     bugs, others = known.blocking(despite), known.told(despite)
     p0 = [] if despite else known.urgent
     title = f"Promote v{version}" + ("" if live else " (dry run)")

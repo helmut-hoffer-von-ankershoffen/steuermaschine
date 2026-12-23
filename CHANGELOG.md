@@ -15,11 +15,14 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm release resume X.Y.ZrcN --republish --reason R` also publishes a build again that `sm release build` or the timer cut on its
   release branch: the same tag, only the failed jobs of its Publish run, then the follower with every check of origin and
   signing as the first time. The alarm of a failed build names this way and `sm release build`.
-- The build timer counts what was merged since the last version that came out: a tag whose Publish failed is no longer the last one.
+- The build timer counts what was merged since the last version that came out: a tag whose Publish failed is no longer the last one,
+  a build that a person withdrew still is. The second start of a cut that had to wait respects red Sonar ratings too.
 - `sm release promote X.Y.Z` runs Core's workflow "Promote" for a candidate on Beta: without `--live` its dry run, which judges
   every proof and writes nothing, with `--live` the promotion with the very same files. It reads the open P0 and P1 bugs of the
   product from the tracker: one that Stable does not have holds the candidate back, the others are named in the output and in
-  Core's record (a P0 needs `--despite-p0 REASON`). It follows the run and names each missing proof with what brings it. The same command resumes a
+  Core's record (a P0 needs `--despite-p0 REASON`). A fix counts when its merged pull requests are in the candidate's commit,
+  and a version only when somebody named it: `sm work add --found-in` and `sm work set ID found_in=V` now keep that as `named_in`,
+  apart from the newest release that sm fills in. It follows the run and names each missing proof with what brings it. The same command resumes a
   promotion that stopped. `sm release verify X.Y.Z` expects a candidate on Beta nowhere on PyPI.
 - `sm release after X.Y.Z` prints no checklist while nobody can say what the version is: GitHub does not answer, or the facts
   contradict each other (exit 75). `--live` stops then too, the owner update names candidates as candidates, and with `beta` in

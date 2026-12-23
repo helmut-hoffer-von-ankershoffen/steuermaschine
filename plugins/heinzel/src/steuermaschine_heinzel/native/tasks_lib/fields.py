@@ -206,7 +206,7 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
     if from_bead:
         new.via = new.via or "work"
         new.source = new.source or t.bid(from_bead)
-    new.found_in = s.found_in(new.found_in)
+    named, new.found_in = new.found_in, s.found_in(new.found_in)
     wrong = schema.problems(new, v)
     if wrong:
         raise Refuse("the bead is incomplete, nothing was created:\n  " + "\n  ".join(wrong), template(new), code=USAGE)
@@ -217,6 +217,10 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
                      "sm work show ID   (or add --new if it is really another one)", code=USAGE)
     labels = schema.labels_of(new)
     meta = schema.metadata_of(new, v)
+    if named:
+        meta["named_in"] = new.found_in
+    elif new.via in ("owner", "hz-issues"):
+        meta["inferred"] = "found_in"  # a person reported it, and nobody asked on which version
     confirm = new.kind == "bug" and new.via == "owner"
     if confirm:
         labels.append("confirmed")
@@ -356,6 +360,8 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
         else:
             unset.append(key)
         changes.append(f"{key}={value}")
+    if patch.meta.get("found_in"):
+        patch.meta["named_in"] = patch.meta["found_in"]
     if "worktree" in patch.meta:
         patch.meta.update(handoffs.record(meta, patch.meta["worktree"], t.clock.now()))
     if "phase" in e.keys and "worktree" not in e.keys and unset_worktree(row, v, e.keys["phase"]):

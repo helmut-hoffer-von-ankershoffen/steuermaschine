@@ -10,6 +10,7 @@ from test_native_plain_candidates import github
 from test_native_release_ci import make
 
 from steuermaschine.engine import Refuse
+from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
@@ -18,8 +19,10 @@ from steuermaschine_heinzel.native import release_promote as area
 V, RUN = "0.9.100", 77
 
 
-def bug(name, priority=1, repo="core", **said):
-    return {"id": f"heinzel-management-{name}", "priority": priority, "labels": ["bug", repo], "title": "a private title", "metadata": said}
+def bug(name, priority=1, repo="core", notes="", **said):
+    """A bug a person reported, unless SAID names another `via`."""
+    return {"id": f"heinzel-management-{name}", "priority": priority, "labels": ["bug", repo], "title": "a private title", "notes": notes,
+            "metadata": {"via": "owner", **said}}
 
 
 BUGS = [bug("a1b2c", found_in="0.9.99rc33"), bug("low", 2, found_in=V), bug("tool", 0, "sm", found_in=V), bug("site", 1, "site", found_in=V), bug("old", found_in="0.9.98"),
@@ -86,7 +89,8 @@ def test_a_missing_proof_is_named_with_what_brings_it(hub):
     lines = done.stdout.splitlines()
     assert done.exit_code == 1 and "MISSING time on Beta: 3.0 of 24 h" in lines and f"v{V} stays on Beta: 3 proof(s) missing" in lines
     assert any(line.startswith("  stable update: gh workflow run stable-update.yml") and f"version={V} -f apply=true" in line for line in lines)
-    assert any("--urgent" in line for line in lines) and "  open bugs: fix them, or enter in the tracker where they were found: a1b2c" in lines
+    assert any("--urgent" in line for line in lines)
+    assert any(line.startswith("  open bugs: a1b2c: fix them;") and "sm work set ID found_in=VERSION" in line and "sm work verify ID" in line for line in lines)
     found = json.loads(hub.ask("--format", "json").stdout)
     assert [proof["name"] for proof in found["missing"]] == ["time on Beta", "stable update", "open bugs"] and found["open_bugs"] == ["a1b2c"]
 
@@ -135,16 +139,39 @@ def test_what_can_never_be_promoted_and_what_nobody_knows_start_nothing(hub, ver
     assert done.exit_code == code and said in done.stderr and not hub.sent, done
 
 
+def judged(monkeypatch, tmp_path, gh, *bugs):
+    monkeypatch.setattr(area, "tracker_dir", lambda settings: tmp_path)
+    rt = SimpleNamespace(settings={}, providers=SimpleNamespace(commands=gh.on("list --type bug", list(bugs))))
+    return area.open_bugs(rt, Gh(gh, repo="o/core"), V, "0.9.98")
+
+
+@pytest.mark.parametrize(("notes", "contained", "more", "fixed"), [
+    ("02:10 PR #1480 merged", {1480: "ahead"}, {}, True), ("02:10 PR #1480 merged", {1480: "identical"}, {}, True), ("merged_in: PR #1480 sha=606df742 at=x", {1480: "ahead"}, {}, True),
+    ("02:10 PR #1480 merged", {1480: "diverged"}, {}, False),  # merged after the candidate was cut, and `fixed_in` is the candidate's own number
+    ("02:10 PR #1480 merged\n03:10 PR #1481 merged", {1480: "ahead", 1481: "diverged"}, {}, False), ("02:10 PR #1480 merged", {}, {}, False),  # GitHub does not answer
+    ("02:10 PR #1480 open", {1480: "ahead"}, {}, False), ("", {}, {}, False),
+    ("02:10 PR #1480 merged", {1480: "ahead"}, {"fixed_in": ""}, False),  # still there: verify --still
+    ("02:10 PR #1480 merged", {1480: "ahead"}, {"repo": "plugin"}, False)])  # another repository's number
+def test_a_fix_counts_only_when_the_candidates_commit_contains_it(monkeypatch, tmp_path, notes, contained, more, fixed):
+    gh = FakeGh().on("api repos/", 404)
+    for number, status in contained.items():
+        gh.on(f"repos/o/core/pulls/{number}", {"merged": True, "merge_commit_sha": str(number) * 10}).on(f"compare/{str(number) * 10}...v{V}", {"status": status})
+    said = {"found_in": V, "fixed_in": V, "notes": notes, **more}
+    found = judged(monkeypatch, tmp_path, gh, bug("p0", 0, **said))
+    assert (found.fixed, found.new) == ((["p0"], []) if fixed else ([], ["p0"]))
+
+
 @pytest.mark.parametrize(("said", "group"), [
     ({"found_in": "0.9.98"}, "known"), ({"found_in": "0.9.98rc4"}, "known"), ({"found_in": "v0.9.72"}, "known"), ({"found_in": "0.9.99"}, "new"), ({"found_in": "0.9.99rc1"}, "new"),
     ({"found_in": "main"}, "new"), ({"found_in": "main@82735ea"}, "new"), ({}, "new"), ({"found_in": "?"}, "new"),
-    ({"found_in": V, "fixed_in": V}, "fixed"), ({"found_in": "0.9.98", "fixed_in": "0.9.99rc35"}, "fixed"),
-    ({"found_in": V, "fixed_in": "0.9.101"}, "new"), ({"found_in": V, "fixed_in": "main"}, "new")])
+    ({"found_in": V, "fixed_in": V}, "new"), ({"found_in": V, "fixed_in": "0.9.98"}, "new"),  # a number is no proof of a fix (review of fc39e22, B1)
+    # sm fills in the newest release when nobody names one (B2): an agent's bead without `named_in` is not placed
+    ({"found_in": "0.9.98", "via": "work"}, "new"), ({"found_in": "0.9.98", "via": "review"}, "new"), ({"found_in": "0.9.98", "via": "ci"}, "new"),
+    ({"found_in": "0.9.98", "via": "work", "named_in": "0.9.98"}, "known"), ({"found_in": "0.9.98", "via": "work", "named_in": "0.9.97"}, "new"),
+    ({"found_in": "0.9.98", "via": "hz-issues"}, "known"), ({"found_in": "0.9.98", "inferred": "found_in"}, "new"), ({"found_in": "0.9.98", "inferred": "kind"}, "known")])
 def test_where_a_bug_was_found_decides_whether_it_is_new(said, group, monkeypatch, tmp_path):
     """Coordinator, 23 Dec 2026: a bug that Stable has too does not make the candidate worse; one that says nothing counts as new."""
-    monkeypatch.setattr(area, "tracker_dir", lambda settings: tmp_path)
-    rt = SimpleNamespace(settings={}, providers=SimpleNamespace(commands=FakeGh().on("list --type bug", [bug("x", **said), bug("p0", 0, **said)])))
-    found = area.open_bugs(rt, V, "0.9.98")
+    found = judged(monkeypatch, tmp_path, FakeGh(), bug("x", **said), bug("p0", 0, **said))
     assert getattr(found, group) == (["x"] if group == "known" else ["p0", "x"]) and found.urgent == (["p0"] if group == "known" else [])
 
 
