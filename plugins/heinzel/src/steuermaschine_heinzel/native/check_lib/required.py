@@ -3,7 +3,8 @@
 A step may be left to CI only when CI cannot turn green without it. Nothing about that is typed here: the head's own workflow
 file is read (`TARGETS`), every job that the aggregate check needs is looked at for the make targets it runs without a
 condition, and then the aggregate's own script is run twice as for an ordinary pull request with that one job skipped. Only
-when it refuses that, and accepts the same run with the job green, its targets count. Any doubt gives none.
+when it refuses that, and accepts the same run with the job green, its targets count. A job that may go on after an error
+(`continue-on-error`) is green whatever happened: it gives none, like any doubt.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ KINDS = (("true", "false"), ("false", "true"))
 found = []
 if judges and all(accepts("", *kind) for kind in KINDS):
     for name in last["needs"]:
+        if "continue-on-error" in json.dumps(jobs[name]):  # green although a step failed
+            continue
         runs = [str(step.get("run")).strip() for step in jobs[name].get("steps", [])
                 if str(step.get("if", "needs.changes.outputs.homepage_only != 'true'")) == "needs.changes.outputs.homepage_only != 'true'"]
         targets = [run.split()[1] for run in runs if re.fullmatch(r"make [a-z-]+", run)]

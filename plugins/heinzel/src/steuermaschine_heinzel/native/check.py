@@ -352,21 +352,33 @@ class Proven:
     @property
     def note(self) -> str:
         there = f"; the steps of `make {' '.join(self.targets)}` are left to the PR's CI, which requires them" if self.targets else ""
-        return f"the check receipt of {self.head[:12]} lists {len(self.ran)} of the hook's commands as green{there}"
+        return f"the check of {self.head[:12]} ran {len(self.ran)} of the hook's commands green within the hour{there}"
+
+
+RAN_KIND = "heinzel.check.ran"  # state: what the newest green check of a commit ran, when, and with which tools
+RAN_SECONDS = 3600.0  # an ignored file, a tool or the machine changes without a trace in the commit
+
+
+def tools(rt: Any) -> list[str]:
+    """The sm release and the uv that a check runs with here: another one may answer otherwise."""
+    done = rt.providers.commands.run(["uv", "--version"], timeout=30)
+    return [environment().steuermaschine_pinned or "", str(done.out).strip() if done.rc == 0 else "?"]
 
 
 def proven_here(rt: Any, wt: Path, base: str) -> Proven:
-    """What the check receipt proves for a push of sm itself: of exactly this commit, measured from exactly this merge-base, with
-    nothing uncommitted. A push by hand (no `SM_PUSH_OF`) proves nothing: no PR and no CI run may follow it."""
+    """What the newest green check proves for a push of sm itself: of exactly this commit, measured from exactly this merge-base,
+    with nothing uncommitted, at most RAN_SECONDS ago and by the same tools. A push by hand (no `SM_PUSH_OF`) proves nothing:
+    no PR and no CI run may follow it."""
     def git(*args: str) -> str:
         done = rt.providers.commands.run(["git", "-C", str(wt), *args], timeout=60)
         return str(done.out).strip() if done.rc == 0 else "?"
 
     at = git("rev-parse", "HEAD")
-    found = verdicts.check_receipt(rt.providers.store, at)[0] or {}
-    ran, files = found.get("ran"), found.get("test_files")
-    if (environment().sm_push_of != at or not isinstance(ran, list) or not isinstance(files, list) or not ran
-            or git("status", "--porcelain") or found.get("base") != git("merge-base", base, "HEAD")):
+    found = rt.providers.store.load(RAN_KIND, at) or {}
+    ran, files, age = found.get("ran"), found.get("test_files"), rt.providers.clock.now() - float(found.get("at") or 0)
+    if (environment().sm_push_of != at or not isinstance(ran, list) or not isinstance(files, list) or not ran or not 0 <= age <= RAN_SECONDS
+            or found.get("tools") != tools(rt) or git("status", "--porcelain") or found.get("base") != git("merge-base", base, "HEAD")
+            or verdicts.check_receipt(rt.providers.store, at)[0] is None):
         return Proven(at)
     from .queue_lib import core_facts
     from .queue_lib.release_candidate import CandidateError
@@ -515,10 +527,11 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "--push-hook runs Core's pre-push script (scripts/scoped_checks.py push) the same way, with its exit code; Core's hook\n"
     "hands over to it when the clone opts in (git config hz.pushCheck sm). Reviewed local scopes always run here.\n"
     "With a suite receipt for the same tree it leaves out the unit and integration tests the receipt covers. For a push of sm\n"
-    "itself (sm ship) with the receipt of a check of exactly this commit and merge-base it also leaves out the commands and\n"
-    "test files that check ran green, compared word for word, and the steps that the PR's CI runs in a job without which it is\n"
-    "never green (whole-repository types, format, contracts), read from the head's own CI file. Core's script still says what\n"
-    "is due, and everything else runs. Without a receipt, in doubt, or for a push by hand nothing of this is left out.\n"
+    "itself (sm ship) after a green check of exactly this commit and merge-base, at most an hour ago and with the same sm and\n"
+    "uv, it also leaves out the commands and test files that check ran, compared word for word, and the steps that the PR's\n"
+    "CI runs in a job without which it is never green (whole-repository types, format, contracts; never a look for secrets or\n"
+    "confidential terms), read from the head's own CI file. Core's script still says what is due, and everything else runs.\n"
+    "Without such a check, in doubt, or for a push by hand nothing of this is left out.\n"
     "--suite runs only the full unit and integration suite (setting suite_command), always on this machine, and writes its\n"
     "receipt for the git tree: `sm ship` pushes a code change only with it, and a second worktree or a rebase with the same tree\n"
     "reuses it. One suite at a time, in the heavy lane. A failed test runs once more, alone: if it passes, the suite counts and\n"
@@ -709,9 +722,11 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
         state = verdicts.record_check(providers.store, report.head, {"worktree": report.worktree, "branch": report.branch, "base": report.base, "at": providers.clock.now(),
                                                                      "command": report.command, "deferred": bool(report.ci_must_run), "ci_must_run": list(report.ci_must_run),
                                                                      **({"rerun_flaky": reason} if reason else {}), "requires_full_pr": report.requires_full_pr,
-                                                                     **(hosted(report) if report.host else {}), **tests_counts(report.steps), "ran": report.ran, "test_files": report.test_files,
+                                                                     **(hosted(report) if report.host else {}), **tests_counts(report.steps),
                                                                      "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
+        if report.receipt:  # beside the receipt, which is written once per commit: the newest check counts, for an hour
+            providers.store.save(RAN_KIND, report.head, {"at": providers.clock.now(), "base": report.base, "tools": tools(rt), "ran": report.ran, "test_files": report.test_files})
         kept_base = str((verdicts.check_receipt(providers.store, report.head)[0] or {}).get("base") or "") if state == "kept" else report.base
         measured = (f"measured from {kept_base[:12]}" if kept_base == report.base else
                     f"measured from {kept_base[:12] or 'an unrecorded base'}, not from this run's {report.base[:12]}")

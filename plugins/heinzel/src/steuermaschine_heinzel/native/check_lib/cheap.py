@@ -151,12 +151,17 @@ class Ctx(head.Ctx):
             return f"unavailable (OS error {error.errno})"  # preserve the original failure and its tail
 
 
+HARMLESS = re.compile(r"-x|-q|-n (?:\d+|auto)|-p no:cacheprovider|-o junit_\w+=\w+|--(?:session-timeout|junit-?xml)=\S+|tests/[\w/]+_test\.py(?:::\S+)?")
+"""The words of a pytest command that leave no test out of a file it names; `-x` only ends a run that is red."""
+
+
 def whole_test_files(argv: Sequence[object]) -> set[str]:
-    """The Python test files a pytest command runs whole: none when it leaves out or picks tests in them."""
+    """The Python test files a pytest command runs whole; none when it has a word that is not known to leave no test out."""
     words = [str(word) for word in argv]
-    if "pytest" not in words or any(word in ("-k", "-m", "--lf") or word.startswith(("--deselect", "--ignore")) for word in words[words.index("pytest") + 1:]):
-        return set()
-    return {word for word in words if re.fullmatch(r"tests/[\w/]+_test\.py", word)}
+    rest = words[words.index("pytest") + 1:] if "pytest" in words else []
+    pairs = iter(rest)
+    said = [f"{word} {next(pairs, '')}" if word in ("-n", "-p", "-o") else word for word in pairs]
+    return {word for word in rest if re.fullmatch(r"tests/[\w/]+_test\.py", word)} if said and all(HARMLESS.fullmatch(word) for word in said) else set()
 
 
 def noting(c: Ctx, gate: Any) -> Any:

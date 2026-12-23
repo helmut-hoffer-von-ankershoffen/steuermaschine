@@ -174,6 +174,7 @@ from pathlib import Path
 proven, own = json.loads(sys.argv[1]), "tests/unit/scoped_checks_test.py"
 suite, left_out, ran = proven["suite"], set(proven["left_to_ci"]), {tuple(argv) for argv in proven["ran"]}
 files_ran, targets = set(proven["files"]), proven["targets"]
+KEPT = ("confidential", "gitleaks")  # what must be known before anything is public is never left to CI
 path = Path(sys.argv[2]).resolve()
 sys.argv = sys.argv[2:]
 sys.path.insert(0, str(path.parent))
@@ -208,7 +209,7 @@ def command_left(changed, selected=None):
         return command
     if not here or not there:
         return command
-    left = [step for step in here if words(step) not in ran and words(step) not in there]
+    left = [step for step in here if any(word in step for word in KEPT) or (words(step) not in ran and words(step) not in there)]
     left = [step for step in (unit_left(step) if name(step) == "unit" else step for step in left) if step]
     print("left to the PR's CI or proven by the check: " + ", ".join(name(step) for step in here if name(step) not in map(name, left)), file=sys.stderr)
     return ["env", "STEPS_KEEP_GOING=1", "uv", "run", "--quiet", "--script", STEPS, left[0].lstrip("&"), *left[1:]] if left else ["true"]

@@ -11,11 +11,17 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 - The queue looks when the last check of a waiting PR ends. While its loop waits and a queued PR waits for nothing but its checks,
   one small question every 15 seconds asks GitHub for their state, and the next tick starts at once when they have ended.
-- A push of sm itself (`sm ship`) no longer repeats what is proven. With the receipt of a check of exactly this commit and base the
-  pre-push check leaves out the commands and test files that check ran green, compared word for word, and the steps that the PR's
-  CI runs in a job without which it can never be green: whole-repository types, format, contracts. Both are read from the head
-  itself (Core's script, `make -n`, the CI file), never listed in sm. A push by hand, a push without a receipt and every doubt
-  run the whole hook as before.
+- No push of sm carries a credential, in any repository. Before anything leaves, gitleaks scans exactly the commits the remote does
+  not have, with the repository's own configuration, and also what was written while a merge conflict was resolved. A finding,
+  a missing gitleaks or a scan that broke stops the push; sm names the commit, file, line and rule, never the value.
+- `sm check` repeats a test that only waited. Core's time guard says "Waits too long" when a test was over its limit in wall time
+  with little CPU time; such an error counts as failed by the load. Too much CPU time never does. Below the runner VMs half a
+  load per core is enough for a repeat.
+- A push of sm itself (`sm ship`) no longer repeats what is proven. After a green check of exactly this commit and base, at most an
+  hour ago and with the same sm and uv, the pre-push check leaves out the commands and test files that check ran, compared word
+  for word, and the steps that the PR's CI runs in a job without which it can never be green: whole-repository types, format,
+  contracts, but never a look for secrets or confidential terms. Both are read from the head itself (Core's script, `make -n`,
+  the CI file), never listed in sm. A push by hand and every doubt run the whole hook as before.
 - `main-sonar` is a new alert: Core's job "Sonar ratings" is red on main. It comes while the rest of the run still goes, names the
   rule, the file, the line and whether the line is new, and the two ways out: a fix, or a written closure of a false alarm and
   then the scan of that run again. The build timer cuts nothing while the ratings are red.
