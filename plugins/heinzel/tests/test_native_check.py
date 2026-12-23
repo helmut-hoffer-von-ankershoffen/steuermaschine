@@ -500,9 +500,45 @@ def test_a_check_on_a_vm_host_starts_its_commands_clamped(core, rt, monkeypatch)
     machine = src_change(core)
     done = invoke(rt(machine), ["--format", "json", "check", str(core)])
     assert report(done).ready
-    for needle in ("uv run ruff", "uv run mypy", "uv run python -m pytest", "git rev-parse"):
+    for needle in ("uv run ruff", "uv run mypy", "git rev-parse"):
         started = [argv for argv, _, _ in machine.ran(needle)]
         assert started and all(argv[:3] == UTILITY for argv in started), needle
+    tests = [argv for argv, _, _ in machine.ran("python -m pytest")]
+    assert tests and not any("taskpolicy" in argv[0] for argv in tests)  # Core's rule on CPU time must not depend on the core a test lands on
+
+
+VM = "/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine"
+
+
+@pytest.mark.parametrize(("listing", "given", "workers"), [
+    (f"  1.3 {VM}\n 387.5 {VM}\n  90.0 /usr/bin/python3\n", {}, "4"), (f"387,5 {VM}\n", {"PYTEST_XDIST_AUTO_NUM_WORKERS": "8"}, "4"),
+    (f"387.5 {VM}\n", {"PYTEST_XDIST_AUTO_NUM_WORKERS": "3"}, "3"),  # the run lock's own cap is lower
+    (f"  1.3 {VM}\n  1.0 {VM}\n", {"PYTEST_XDIST_AUTO_NUM_WORKERS": "8"}, "8"), (" 90.0 /usr/bin/python3\n", {}, None),  # they only wait; none is up
+    (None, {}, "4")])  # nobody can tell
+def test_pytest_gets_fewer_workers_only_while_a_runner_vm_works(listing, given, workers):
+    from steuermaschine_heinzel.native.check_lib import slots
+
+    seen = []
+
+    class Commands:
+        def run(self, argv, cwd=None, timeout=None, env=None):
+            if argv[0] == "ps":
+                return Result(1, "", "x") if listing is None else Result(0, listing, "")
+            seen.append((argv, env))
+            return Result(0, "", "")
+
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            seen.append((argv, env))
+            return 0
+
+    runner = slots.Clamped.of(Commands(), UTILITY)
+    for argv in (["uv", "run", "python", "-m", "pytest", "-q", "-n", "auto", "tests/unit/a_test.py"], ["/x/.venv/bin/pytest", "tests"]):
+        runner.run(argv, env=dict(given))
+        runner.passthrough(argv, env=dict(given))
+    assert len(seen) == 4 and all(argv[0] != UTILITY[0] and (env or {}).get("PYTEST_XDIST_AUTO_NUM_WORKERS") == workers for argv, env in seen)
+    seen.clear()
+    runner.run(["sh", "-c", "true"], env=dict(given))
+    assert seen == [([*UTILITY, "sh", "-c", "true"], given)]  # and nothing else knows of it
 
 
 def test_a_check_with_the_setting_off_starts_its_commands_as_they_are(core, rt, monkeypatch):  # noqa: F811
@@ -591,7 +627,7 @@ def test_changed_test_fallback_runs_only_conventional_unit_files(core, rt, count
     machine.on("git diff --name-only", "\n".join(changed))
     found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
     assert found.ready
-    runs = [argv for argv, _, _ in machine.ran("pytest")]
+    runs = [argv for argv, _, _ in machine.ran("python -m pytest")]
     assert all(any(path in argv for argv in runs) for path in ["tests/unit/x_test.py", *units])
     assert not any(path in argv for argv in runs for path in outside)
 

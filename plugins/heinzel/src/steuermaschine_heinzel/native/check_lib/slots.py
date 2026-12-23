@@ -21,10 +21,15 @@ and every child process inherits it. macOS `taskpolicy -b` is not used: it confi
 Core's timed guards (120 s sessions, 5 s tests) then fail on time with nothing broken (measured again for ckj3b: a
 one-file Core head ran out of the 90 s budget 3 times of 3, exit 75, against 38-61 s READY without it).
 On a host that runs runner VMs (`tart` in a known place or on PATH, or the gh-vm-runner folder) every command the check
-starts (pytest, ruff, pyright, uv sync, playwright, git, ...) runs under `taskpolicy -c utility` (`Clamped`, installed once
-by `sm check` on its process runner): a lower scheduler bucket (pri 20; the VMs run at 31 on the Mini, 46 on the Pro), on
-all cores. It is not strict priority: under saturation a default-priority process got about 3.5 times the CPU of a clamped
-one (review of sm PR 216), so a clamped check on a busy host runs about 3 times slower. The local budget then says so
+starts but pytest (ruff, pyright, uv sync, the web app's builds and tests, git, ...) runs under `taskpolicy -c utility`
+(`Clamped`, installed once by `sm check` on its process runner): a lower scheduler bucket (pri 20; the VMs run at 31), first on
+the efficiency cores. `nice` alone changes nothing there: equal loops at nice 0 and 10 got the same time (23 Dec 2026).
+pytest runs without it, because Core's rule on CPU time must not depend on the core a test lands on: on an efficiency core a
+test needs half as much CPU time again, and 3 of 79 good tests were over the limit. In exchange it gets at most VM_WORKERS
+workers while a VM works (`vms_work`). Measured with 12 loops for the VMs: each gets 92 % of a core alone, 79 % beside 4 free
+workers, 60 % beside 8 free ones, and got 75 % beside 8 clamped ones.
+The clamp is not strict priority: under saturation a default-priority process got about 3.5 times the CPU of a clamped one
+(review of sm PR 216), so what is clamped runs about 3 times slower on a busy host. The local budget then says so
 ("slow under the clamp") and exits 75 as for any loaded machine, never a failure of the tree. A command that cannot start
 (missing or not executable) is started as is, so its 127/126 stays a usage error (`runlock.failure_class`).
 Setting `check_low_priority`: auto, on or off; `sm check` prints one line with the state. Not clamped: `sm check
@@ -150,7 +155,7 @@ def clamp(mode: str = "auto", which: Callable[[str], str | None] | None = None, 
 def state(prefix: list[str], mode: str) -> str:
     """The one line `sm check` prints about its priority."""
     if prefix:
-        return f"sm check: its commands start under taskpolicy -c utility, below the runner VMs (check_low_priority={mode})"
+        return f"sm check: its commands start under taskpolicy -c utility, below the runner VMs, pytest with at most {VM_WORKERS} workers while they work (check_low_priority={mode})"
     return f"sm check: its commands start at normal priority (check_low_priority={mode}{': no runner VMs or no taskpolicy here' if mode != 'off' else ''})"
 
 
@@ -166,9 +171,27 @@ def startable(argv: list[str], cwd: str | None = None, env: dict[str, Any] | Non
     return shutil.which(name, path=(env if env is not None else child_environment()).get("PATH")) is not None
 
 
+VM_WORKERS = 4  # pytest workers beside a runner VM that works
+WORKERS = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+VM_PROCESS, VM_BUSY = "com.apple.Virtualization.VirtualMachine", 50.0  # percent of a core: an idle guest needs a few
+
+
+def is_pytest(argv: list[str]) -> bool:
+    return any(str(word).rsplit("/", 1)[-1] in ("pytest", "py.test") for word in argv)
+
+
+def vms_work(commands: Any) -> bool:
+    """Whether a runner VM on this machine does more than wait. When nobody can tell, it does."""
+    done = commands.run(["ps", "-Ao", "pcpu=,comm="], timeout=20)
+    if done.rc:
+        return True
+    rows = [line.split(None, 1) for line in done.out.splitlines() if VM_PROCESS in line]
+    return any(float(share.replace(",", ".")) >= VM_BUSY for share, _ in rows)
+
+
 class Clamped:
-    """A process runner that starts every startable command behind `prefix` (`clamp`); everything else is the wrapped
-    runner's. taskpolicy execs the command in its own process: its exit code, signals and kills reach it unchanged.
+    """A process runner that starts every startable command but pytest behind `prefix` (`clamp`), and pytest with fewer workers
+    while a VM works; everything else is the wrapped runner's. taskpolicy execs the command in its own process: its exit code, signals and kills reach it unchanged.
     Note: anything that reads argv[0] below this wrapper (a read memo, the test-only push refusal) sees taskpolicy."""
 
     def __init__(self, commands: Any, prefix: list[str]) -> None:
@@ -182,16 +205,23 @@ class Clamped:
         return getattr(self.commands, name)
 
     def _argv(self, argv: list[str], cwd: str | None, env: dict[str, Any] | None) -> list[str]:
-        return [*self.prefix, *argv] if startable(argv, cwd, env) else list(argv)
+        return [*self.prefix, *argv] if not is_pytest(argv) and startable(argv, cwd, env) else list(argv)
+
+    def _env(self, argv: list[str], env: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not is_pytest(argv) or not vms_work(self.commands):
+            return env
+        kept = child_environment() if env is None else env
+        most = str(kept.get(WORKERS) or "")
+        return {**kept, WORKERS: str(min(VM_WORKERS, int(most)) if most.isdigit() else VM_WORKERS)}
 
     def run(self, argv: list[str], cwd: str | None = None, timeout: float | None = None, env: dict[str, Any] | None = None) -> Any:
-        return self.commands.run(self._argv(argv, cwd, env), cwd=cwd, timeout=timeout, env=env)
+        return self.commands.run(self._argv(argv, cwd, env), cwd=cwd, timeout=timeout, env=self._env(argv, env))
 
     def run_bytes(self, argv: list[str], cwd: str, timeout: float, env: dict[str, str], *, input: bytes | None = None) -> Any:
         return self.commands.run_bytes(self._argv(argv, cwd, env), cwd, timeout, env, input=input)
 
     def passthrough(self, argv: list[str], cwd: str | None = None, env: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
-        return self.commands.passthrough(self._argv(argv, cwd, env), cwd=cwd, env=env, timeout=timeout)
+        return self.commands.passthrough(self._argv(argv, cwd, env), cwd=cwd, env=self._env(argv, env), timeout=timeout)
 
 
 def over(load: float, limit: float) -> str:

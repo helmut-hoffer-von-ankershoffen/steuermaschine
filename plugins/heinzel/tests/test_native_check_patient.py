@@ -127,14 +127,6 @@ def test_little_cpu_time_is_the_load_and_much_of_it_never(reason, load):
     assert patient.by_load(reason) is load
 
 
-def test_below_the_runner_vms_one_per_core_is_load_enough(tmp_path):
-    assert patient.usual(18, False) == 18 and patient.usual(18, True) == 9
-    for cores, runs in ((patient.usual(18, False), 1), (patient.usual(18, True), 2)):
-        m = Machine(tmp_path, (1, {SLOW: STARVED}, "x"), (0, {}, "y"), load=18.0)
-        patient.repeated(m.gate, patient.Repeat(m.again, lambda m=m: m.load, cores, m.reports, lambda m=m: m.at, m.sleep, m.said.append, m.credit, m.passed, "h"))(PYTEST)
-        assert len(m.ran) == runs
-
-
 def test_a_second_failure_is_the_result_whatever_its_reason(tmp_path):
     for reason in (TIMED, "assert 1 == 2"):
         m = Machine(tmp_path, (1, {SLOW: TIMED}, "first"), (1, {SLOW: reason}, "second"))

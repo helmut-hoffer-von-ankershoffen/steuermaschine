@@ -62,6 +62,15 @@ def test_wait_reason_three_cases_and_not_blocked():
     assert stall.wait_reason("CLEAN", ok, stall.REQUIRED, since, NOW) == ""
     assert stall.wait_reason("BLOCKED", [run("x", conclusion="FAILURE")], stall.REQUIRED, since, NOW) == ""
     assert "missing from the PR rollup: merge-gate, coverage-floor" in stall.wait_reason("BLOCKED", [run("CI OK")], stall.REQUIRED, since, NOW)
+    # CI OK comes last: while a job still runs, nothing is attached to another suite (#1480, 23 Dec 2026)
+    from steuermaschine_heinzel.native.alarm_lib import rules
+
+    for module in (stall, rules):
+        later = [run("Docs"), run("macOS tests", status="IN_PROGRESS", conclusion="")]
+        assert module.wait_reason("BLOCKED", [run("Docs")], ("CI OK",), since, NOW, everything=later) == "CI OK has not run yet (macOS tests still running)"
+        assert "see RCA trap" in module.wait_reason("BLOCKED", [run("Docs")], ("CI OK",), since, NOW, everything=[run("Docs")])
+        many = [run(f"job {n}", status="QUEUED", conclusion="") for n in range(5)]
+        assert module.wait_reason("BLOCKED", [run("Docs")], ("CI OK",), since, NOW, everything=many) == "CI OK has not run yet (job 0, job 1, job 2 and 2 more still running)"
     weak = stall.wait_reason("BLOCKED", [run("CI OK")], ("CI OK",), since, NOW, everything=[run("CI OK", conclusion="NEUTRAL")])
     assert "present but not SUCCESS: CI OK=NEUTRAL" in weak and "20 min" in weak
     assert "every required context is green" in stall.wait_reason("BLOCKED", ok, stall.REQUIRED, since, NOW)

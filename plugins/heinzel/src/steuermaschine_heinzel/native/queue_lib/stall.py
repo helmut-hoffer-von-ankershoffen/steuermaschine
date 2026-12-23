@@ -82,6 +82,9 @@ def wait_reason(state: str | None, rollup: list[dict], required, since: float | 
     everything = rollup if everything is None else everything
     head = f"BLOCKED with green checks for {minutes(since, now)} min: "
     if missing := required_missing(required, everything):
+        if running := sorted({check_name(c) for c in everything if check_result(c) == "PENDING"}):  # it comes last: nothing is attached elsewhere
+            shown = ", ".join(running[:3]) + (f" and {len(running) - 3} more" if len(running) > 3 else "")
+            return f"{', '.join(missing)} has not run yet ({shown} still running)"
         return head + f"required check contexts missing from the PR rollup: {', '.join(missing)}; {TRAP}"
     if weak := required_not_green(required, everything):
         return head + f"required checks present but not SUCCESS: {', '.join(weak)}"

@@ -137,7 +137,7 @@ def test_tool_edit_wakes_and_main_reexecs_before_a_second_tick(idle, monkeypatch
     with pytest.raises(Reexec):
         queue.main(["run"])
     assert ticks == [True]
-    assert "idle wake: tools changed" in logs
+    assert "woke: tools changed" in logs
     assert execs == [(sys.executable, [sys.executable, *sys.argv])]
     assert "tick started" in logs and "tick finished in 0.0s" in logs
 

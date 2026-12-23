@@ -57,12 +57,13 @@ class CheckSettings(BaseModel):
     validate_priority: Literal["utility", "background"] = Field("utility", description="How politely runs on the validation host are scheduled, "
                                                                 "always with nice 10: utility (taskpolicy -c utility: below the host's interactive work, all "
                                                                 "cores) or background (taskpolicy -b: efficiency cores and throttled I/O, much slower).")
-    check_low_priority: Literal["auto", "on", "off"] = Field("auto", description="Whether the commands a local `sm check` starts (tests, lint, "
-                                                              "types, installs) run under `taskpolicy -c utility`, below runner VMs: auto = only where "
+    check_low_priority: Literal["auto", "on", "off"] = Field("auto", description="Whether the commands a local `sm check` starts (lint, types, "
+                                                              "web, installs; never pytest, which gets at most 4 workers while a runner VM works) "
+                                                              "run under `taskpolicy -c utility`, below runner VMs: auto = only where "
                                                               "tart is installed (/opt/homebrew/bin, /usr/local/bin, PATH) or the gh-vm-runner folder "
                                                               "exists; never on hosted runners or in VM guests. No taskpolicy: they run as is. Cost: "
-                                                              "under saturation the VMs get about 3.5 times the CPU per process, so a check on a busy "
-                                                              "host runs about 3 times slower; the budget then names the clamp (exit 75, not a failure).")
+                                                              "under saturation the VMs get about 3.5 times the CPU per process, so these run about 3 "
+                                                              "times slower on a busy host; the budget then names the clamp (exit 75, not a failure).")
     validate_wheels: Path | None = Field(None, description="The folder of the sm wheels installed on the validation host to run `sm check` there; "
                                                            "none: the wheels of the stable release this sm runs from.")
 
@@ -590,7 +591,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if sel or skip or vitest_exact or pytest_exact or extended or allow_full or full or rerun_flaky:
             raise Refuse("a steuermaschine worktree takes only --base: its own static gate and the touched tests run", usage, code=USAGE)
         return sm_check(rt, target, base or str(_preflight.setting(rt, "preflight_base")))
-    # The one start of every process a Core check runs here (tests, lint, types, installs, git): below the runner VMs.
+    # The one start of every process a Core check runs here: lint, types, web, installs and git below the runner VMs, pytest
+    # beside them with fewer workers while they work (slots.Clamped).
     # Only here, where the budget turns the clamp's slowdown into exit 75: the push hook (Core's hard 120 s / 300 s
     # limits) and the plugins check (no budget) stay unclamped. Replaced for the rest of this command only.
     mode = str(rt.settings.get("check_low_priority") or "auto")
@@ -644,7 +646,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
 
                 c.heavy = through(reason, heavy=True)
                 c.gate = patient.repeated(through(reason), patient.Repeat(
-                    through, lambda: start_load(rt.settings, providers.commands), patient.usual(machine().cores, bool(prefix)),
+                    through, lambda: start_load(rt.settings, providers.commands), machine().cores,
                     statedir.path("check-reports"), clock.now, nap, rt.say,
                     spent.credit, lambda *row: repeated.append(row), hint))
             if (found := suite.receipt(providers.store, providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])) is not None:

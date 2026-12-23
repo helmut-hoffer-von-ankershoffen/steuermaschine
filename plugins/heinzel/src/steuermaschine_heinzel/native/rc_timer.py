@@ -127,6 +127,10 @@ class Facts(Model):
     no_number: str = ""
     cutoff: bool = False  # the compare listed fewer commits than it counts: no basis for an intro
 
+    def waits_main(self) -> bool:
+        """Whether main alone holds the cut: it is red, or none of its commits is green yet."""
+        return bool(self.red or not self.sha) and not (self.busy() or self.frozen or self.drive or self.previous or self.unreadable)
+
     def busy(self) -> str:
         """Why the load holds the cut ('' when it does not)."""
         return f"load {self.load:.1f} is at or above {self.bar:.0f} (lock_start_load)" if self.bar and self.load >= self.bar else ""
@@ -148,6 +152,7 @@ class Decision(Model):
     pid: int = 0  # live only: the started drive
     path: str = "main"  # the setting rc_path
     busy: bool = False  # skipped for the load alone: decided again within the slot
+    waits_main: bool = False  # skipped for main alone: decided again at each tick, and the queue's loop looks at main (settled.py)
     due: bool = False  # the rules would cut (in live mode also when the cut could not start): the stall rc-due reads it
 
     def line(self) -> str:
@@ -479,7 +484,7 @@ def evaluate(rt: Any, now: float, pinned: Any, workflow: str, load: float | None
         else:
             text = "" if facts.cutoff else safe_intro(intro(facts.subjects))
     return Decision(mode=mode, action=action, reason=reason, version=version, sha=sha, at=stamp, slot=slot_of(now, hours_of(rt)) or "",
-                    hours=hours_of(rt), intro=text, due=due, path=path_of(rt), busy=bool(facts.busy()))
+                    hours=hours_of(rt), intro=text, due=due, path=path_of(rt), busy=bool(facts.busy()), waits_main=action == "skipped" and facts.waits_main())
 
 
 # ----------------------------------------------------------------------------- the live drive (lock, start, settle)
@@ -811,7 +816,7 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
     path = statedir.path(STATE_FILE)
     row = read_json(path)
     seen = isinstance(row, dict) and row.get("slot") == mark
-    if mark is None or (seen and not (row.get("busy") and now - float(row.get("written") or 0) >= LOAD_RETRY_SECONDS)):
+    if mark is None or (seen and not row.get("waits_main") and not (row.get("busy") and now - float(row.get("written") or 0) >= LOAD_RETRY_SECONDS)):
         return None
     mode = str(rt.settings.get("rc_timer") or "shadow")
     retry = (read_json(statedir.path(DRIVE_STATE)) or {}).get("retry") if mode == "live" else None
@@ -821,7 +826,7 @@ def slot(rt: Any, now: float, pinned: Any, workflow: str, log: Any, note: Any) -
         decision = evaluate(rt, now, pinned, workflow)
         if decision.mode == "live" and decision.action == "would-cut":
             decision = cut(store, decision, now)
-    quiet = decision.busy and bool((row or {}).get("busy"))  # still the load: one line per slot, no new note
+    quiet = (decision.busy and bool((row or {}).get("busy"))) or (decision.waits_main and (row or {}).get("line") == decision.line())  # still the same: one line per slot, no new note
     if not (quiet and seen):
         log(f"rc timer ({decision.mode}): {decision.line()}")
     changed = not quiet and (row or {}).get("line") != decision.line()
