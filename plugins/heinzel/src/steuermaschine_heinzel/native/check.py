@@ -13,6 +13,7 @@ import json
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from shlex import join, quote
@@ -33,7 +34,7 @@ from .. import state as statedir
 from . import affected, gallery_sync, lock, suite
 from . import preflight as _preflight
 from .affected_lib import select
-from .check_lib import budget, cheap, patient, remote, slots, sm_repo
+from .check_lib import budget, cheap, patient, remote, required, slots, sm_repo
 from .check_lib import suite as evidence
 from .lock_lib.machine import machine
 from .preflight_lib import head
@@ -92,6 +93,8 @@ class HeadCheck(PreflightReport):
     tree: str = ""  # the tree object of the worktree the host checked (validated there; "": checked here)
     host_priority: str = ""  # how the run was scheduled there
     host_workers: int = 0  # the cap of pytest-xdist's workers there
+    ran: list[list[str]] = []  # the hook's commands that passed, word for word
+    test_files: list[str] = []  # the Python test files that ran whole and passed
 
     def render(self) -> list[str]:
         out = [*super().render()]
@@ -337,30 +340,75 @@ def own_suites_only(c: cheap.Ctx) -> str:
     return f"only documents, web or plugin files changed ({len(changed)}): their own steps in sm check cover them"
 
 
-def covered_push(rt: Any, wt: Path, argv: list[str], env: dict[str, str]) -> tuple[int, str] | None:
-    """Core's pre-push script without the unit and integration tests that the suite receipt of this very tree covers; None
-    (the whole script then runs) without such a receipt, with uncommitted paths, or for a reviewed local scope."""
+@dataclass(frozen=True)
+class Proven:
+    """What need not run again in the pre-push check of one push."""
+
+    head: str = ""
+    ran: list[list[str]] = field(default_factory=list)  # the hook's commands that `sm check` ran green, word for word
+    files: list[str] = field(default_factory=list)  # the Python test files it ran whole and green
+    targets: list[str] = field(default_factory=list)  # the make targets without which the PR's CI is never green (check_lib/required.py)
+
+    @property
+    def note(self) -> str:
+        there = f"; the steps of `make {' '.join(self.targets)}` are left to the PR's CI, which requires them" if self.targets else ""
+        return f"the check receipt of {self.head[:12]} lists {len(self.ran)} of the hook's commands as green{there}"
+
+
+def proven_here(rt: Any, wt: Path, base: str) -> Proven:
+    """What the check receipt proves for a push of sm itself: of exactly this commit, measured from exactly this merge-base, with
+    nothing uncommitted. A push by hand (no `SM_PUSH_OF`) proves nothing: no PR and no CI run may follow it."""
+    def git(*args: str) -> str:
+        done = rt.providers.commands.run(["git", "-C", str(wt), *args], timeout=60)
+        return str(done.out).strip() if done.rc == 0 else "?"
+
+    at = git("rev-parse", "HEAD")
+    found = verdicts.check_receipt(rt.providers.store, at)[0] or {}
+    ran, files = found.get("ran"), found.get("test_files")
+    if (environment().sm_push_of != at or not isinstance(ran, list) or not isinstance(files, list) or not ran
+            or git("status", "--porcelain") or found.get("base") != git("merge-base", base, "HEAD")):
+        return Proven(at)
+    from .queue_lib import core_facts
+    from .queue_lib.release_candidate import CandidateError
+
+    try:
+        workflow, aggregate = core_facts.ci_path(), core_facts.aggregate()
+    except CandidateError:
+        targets = []
+    else:
+        targets = required.targets(bound(rt, wt, base).sh, wt, workflow, aggregate)
+    return Proven(at, [[str(word) for word in argv] for argv in ran if isinstance(argv, list)], [str(name) for name in files], targets)
+
+
+def covered_push(rt: Any, wt: Path, argv: list[str], env: dict[str, str], base: str) -> tuple[int, str] | None:
+    """Core's pre-push script without what is proven for this very state (`proven_here`, and the unit and integration tests the
+    suite receipt of its tree covers). Core's script still decides what is due, and runs everything else. None (the whole
+    script then runs) without a receipt or for a reviewed local scope."""
     if any(key in env for key in SCOPE_KEYS):
         return None
     found = suite.receipt(rt.providers.store, rt.providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])
-    if found is None:
-        return None
-    note = f"the suite receipt of tree {str(found['tree'])[:12]} covers the unit and integration tests; every other step ran"
-    rt.say(f"the pre-push check does not repeat them: {note}")
+    proven = proven_here(rt, wt, base)
+    if found is None and (not proven.ran or (rt.settings.get("validate_host") and not proven.targets)):
+        return None  # with a validation host the long rest runs there, and there in full
+    notes = [*([f"the suite receipt of tree {str(found['tree'])[:12]} covers the unit and integration tests"] if found else []),
+             *([proven.note] if proven.ran else [])]
+    note = f"{'; '.join(notes)}; every other step ran"
+    rt.say(f"the pre-push check does not repeat what is proven: {note}")
+    facts = {"suite": found is not None, "left_to_ci": list((found or {}).get("left_to_ci") or []), "ran": proven.ran, "files": proven.files, "targets": proven.targets}
     with tempfile.TemporaryDirectory(prefix="sm-push-") as folder:
         script = Path(folder) / "covered_push.py"
         script.write_text(evidence.COVERED_PUSH, encoding="utf-8")
-        at = argv.index(HOOK_SCRIPT)
-        covered = [*argv[:at], str(script), json.dumps(list(found.get("left_to_ci") or [])), *argv[at:]]
+        place = argv.index(HOOK_SCRIPT)
+        covered = [*argv[:place], str(script), json.dumps(facts), *argv[place:]]
         return int(rt.providers.commands.passthrough(covered, cwd=str(wt), env={**env, remote.DELEGATED: "1"})), note
 
 
 def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     """Core's pre-push script for `wt`: on the validation host when there is one, else here; the same script, the same exit
-    code. With a suite receipt for this tree it runs here, without the tests the receipt covers."""
+    code. With a receipt for this state it runs here, without what the receipt proves (`covered_push`)."""
     env = child_environment()
     argv = ["uv", "run", "--no-project", "--script", HOOK_SCRIPT, "push", "--base", base]
-    if (done := covered_push(rt, wt, argv, env)) is not None:
+    if (done := covered_push(rt, wt, argv, env, base)) is not None:
         return PushCheck(worktree=str(wt), code=done[0], note=done[1])
     scoped = [key for key in SCOPE_KEYS if key in env]
     host = None if local or scoped else validation_host(rt, wt)
@@ -466,8 +514,11 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "the host's cores). An unreachable host runs the checks here and says so; --local always runs here.\n"
     "--push-hook runs Core's pre-push script (scripts/scoped_checks.py push) the same way, with its exit code; Core's hook\n"
     "hands over to it when the clone opts in (git config hz.pushCheck sm). Reviewed local scopes always run here.\n"
-    "With a suite receipt for the same tree it leaves out the unit and integration tests the receipt covers; without one\n"
-    "nothing is left out.\n"
+    "With a suite receipt for the same tree it leaves out the unit and integration tests the receipt covers. For a push of sm\n"
+    "itself (sm ship) with the receipt of a check of exactly this commit and merge-base it also leaves out the commands and\n"
+    "test files that check ran green, compared word for word, and the steps that the PR's CI runs in a job without which it is\n"
+    "never green (whole-repository types, format, contracts), read from the head's own CI file. Core's script still says what\n"
+    "is due, and everything else runs. Without a receipt, in doubt, or for a push by hand nothing of this is left out.\n"
     "--suite runs only the full unit and integration suite (setting suite_command), always on this machine, and writes its\n"
     "receipt for the git tree: `sm ship` pushes a code change only with it, and a second worktree or a rebase with the same tree\n"
     "reuses it. One suite at a time, in the heavy lane. A failed test runs once more, alone: if it passes, the suite counts and\n"
@@ -592,8 +643,8 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             if "guards" not in skipped and "docs" not in skipped:
                 cheap.share_docs_guards(c.plan)
             with isolated_gate(c.gate) as inner:
-                c.gate = paused(inner)
-                c.heavy = paused(c.heavy) if c.heavy is not None else None
+                c.gate = cheap.noting(c, paused(inner))
+                c.heavy = cheap.noting(c, paused(c.heavy)) if c.heavy is not None else None
                 try:
                     steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
                 finally:
@@ -627,7 +678,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         raise Wait(f"sm check ran no test: {c.unrun}", "run the owning tests by name (sm check --sel FILE), or sm check --full when the coordinator allows it")
     report = HeadCheck.of(f"sm check {c.sha[:9]} ({c.branch or 'detached'}) vs {ref} {c.base_sha[:9]}", steps, left_out, not_run, worktree=str(wt), head=c.sha,
                           branch=c.branch, base=c.base_sha, selector=c.plan.selector, changed=len(c.plan.changed), deferred=c.deferred, ci_must_run=c.ci,
-                          requires_full_pr=c.plan.web_deferred or c.plan.python_deferred,
+                          requires_full_pr=c.plan.web_deferred or c.plan.python_deferred, ran=c.ran, test_files=sorted(c.test_files),
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
     return settle(rt, report, ref, default, "; ".join([*([reason] if reason else []), *repeats]))
 
@@ -657,7 +708,7 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
         state = verdicts.record_check(providers.store, report.head, {"worktree": report.worktree, "branch": report.branch, "base": report.base, "at": providers.clock.now(),
                                                                      "command": report.command, "deferred": bool(report.ci_must_run), "ci_must_run": list(report.ci_must_run),
                                                                      **({"rerun_flaky": reason} if reason else {}), "requires_full_pr": report.requires_full_pr,
-                                                                     **(hosted(report) if report.host else {}), **tests_counts(report.steps),
+                                                                     **(hosted(report) if report.host else {}), **tests_counts(report.steps), "ran": report.ran, "test_files": report.test_files,
                                                                      "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
         kept_base = str((verdicts.check_receipt(providers.store, report.head)[0] or {}).get("base") or "") if state == "kept" else report.base

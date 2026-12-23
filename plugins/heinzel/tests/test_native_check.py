@@ -78,6 +78,9 @@ def test_a_web_change_runs_the_hooks_web_steps_and_the_selected_vitest_file_and_
     history = [json.loads(line)["cmd"] for line in (tmp_path / "history.jsonl").read_text().splitlines()]
     web_steps = [step.split("=", 1)[1] for step in WEB["web"]]
     assert [cmd for cmd in history if cmd in web_steps] == web_steps
+    # and the receipt lists them word for word: a push of sm need not repeat them
+    receipt = runtime.providers.store.get_receipt("checks", HEAD)
+    assert [" ".join(argv) for argv in receipt["ran"]] == web_steps and receipt["test_files"] and all(name.endswith("_test.py") for name in receipt["test_files"])
     assert history.index(web_steps[0]) > max(i for i, cmd in enumerate(history) if "standards" in cmd)  # the cheap checks ran first (m1l9u)
     assert all(call[1] == str(core) and call[2]["HZ_GATE_HELD"] for call in machine.ran("web_build.py"))
     # every gated command runs as on a hosted runner: no global git configuration, so no identity (h1x3g)

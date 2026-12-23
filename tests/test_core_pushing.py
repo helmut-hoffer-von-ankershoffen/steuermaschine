@@ -30,6 +30,7 @@ exit 255
 # The hook outlives the connection: it waits until the fake ssh has closed it.
 HOOK = """#!/bin/bash
 echo ran >> "{here}/hook.log"
+echo "$SM_PUSH_OF" > "{here}/push-of"
 echo "confidential terms....Passed" >&2
 if [ -e "{here}/wait" ]; then
   for _ in $(seq 200); do [ -e "{here}/closed" ] && break; sleep 0.05; done; sleep 0.2
@@ -92,6 +93,7 @@ def test_a_push_keeps_its_connection_alive_and_changes_no_configuration(world):
     assert done.rc == 0 and not done.notes and world.remote() == world.sha
     assert (world.here / "ssh.log").read_text().startswith(KEEP_ALIVE)
     assert world.git("config", "--local", "--list") == config
+    assert (world.here / "push-of").read_text().strip() == world.sha  # the hook can tell sm's push of this commit from one by hand
 
 
 def test_a_lost_connection_is_pushed_once_more_with_its_hooks(world):

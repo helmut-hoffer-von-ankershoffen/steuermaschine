@@ -92,6 +92,7 @@ class Environment(BaseSettings):
     steuermaschine_plugin: str | None = _var("STEUERMASCHINE_PLUGIN", "Alias of SM_PROJECT__PLUGIN, for one release.")
     steuermaschine_release: str | None = _var("STEUERMASCHINE_RELEASE", "The stable release pointer the launcher started; a daemon loop ends when it moves.")
     steuermaschine_pinned: str | None = _var("STEUERMASCHINE_PINNED", "The release a stable install's launcher pinned this process to.")
+    sm_push_of: str | None = _var("SM_PUSH_OF", "Set by sm for a push of its own (sm ship): the commit it pushes.")
     steuermaschine_live: str | None = _var("STEUERMASCHINE_LIVE", "The live release when the launcher started this process; a write command ends when it is another one.")
     steuermaschine_agent: str | None = _var("STEUERMASCHINE_AGENT", "Default of --as: who drives a pipeline run.")
     sm_caller: str | None = _var("SM_CALLER", "Who runs the command (a coordinator or an agent id), written to the invocation log; unset: unknown.")

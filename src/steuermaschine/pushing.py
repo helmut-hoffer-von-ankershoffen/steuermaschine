@@ -26,6 +26,7 @@ from .protocols import Result
 KEEP_ALIVE = "-o ServerAliveInterval=30 -o ServerAliveCountMax=10"
 LOST = re.compile(r"^(?:Connection to \S+ closed by remote host|Connection (?:closed|reset) by \S+|client_loop: send disconnect"
                   r"|Timeout, server \S+ not responding|Read from remote host \S+: |fatal: the remote end hung up unexpectedly)", re.MULTILINE)
+PUSH_OF = "SM_PUSH_OF"
 REPORTED = "error: failed to push some refs"  # git's last word after a failed hook or a rejection, never after it died
 DIED = (128, 141, 243, -13)  # git's own fatal exit, and SIGPIPE as a shell, an exit code and Python show it
 
@@ -69,6 +70,7 @@ def push(argv: list[str], *, run: Callable[..., Any], where: Path | str, sha: st
     base = dict(child_environment() if env is None else env)
     ssh = ssh_command(run, where, base)
     base["LANGUAGE"] = "en"  # git's messages are read below
+    base[PUSH_OF] = sha  # a pre-push check may ask whether sm pushes this very commit, or a person by hand
     pushing = {**base, "GIT_SSH_COMMAND": ssh} if ssh else base
     notes: list[str] = []
     again = False

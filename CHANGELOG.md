@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A push of sm itself (`sm ship`) no longer repeats what is proven. With the receipt of a check of exactly this commit and base the
+  pre-push check leaves out the commands and test files that check ran green, compared word for word, and the steps that the PR's
+  CI runs in a job without which it can never be green: whole-repository types, format, contracts. Both are read from the head
+  itself (Core's script, `make -n`, the CI file), never listed in sm. A push by hand, a push without a receipt and every doubt
+  run the whole hook as before.
 - `main-sonar` is a new alert: Core's job "Sonar ratings" is red on main. It comes while the rest of the run still goes, names the
   rule, the file, the line and whether the line is new, and the two ways out: a fix, or a written closure of a false alarm and
   then the scan of that run again. The build timer cuts nothing while the ratings are red.
