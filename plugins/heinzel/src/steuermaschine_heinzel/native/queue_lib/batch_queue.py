@@ -402,13 +402,13 @@ def assemble_batch(q: Any, members: list[dict[str, Any]], base: str) -> tuple[st
             head = sha
             went.append(member)
             continue
-        nothing = '"mergeCommit":null' in out.replace(" ", "") if code == 0 else bool(re.search(r"already merged", out, re.IGNORECASE))
+        nothing = merge_author.nothing_new(code, out)
         if nothing or code and re.search(r"merge conflict", out, re.IGNORECASE):
             why = "adds nothing" if nothing else "conflicts with main or an earlier member"
             q.log(f"batch: #{member['pr']} {why}; it stays queued alone")
             q.update(member["key"], batch_solo=member["head"])
             continue
-        q.log(f"batch: GitHub's merge of #{member['pr']} failed ({(out or '').strip()[:120]}); no batch this tick, nothing pinned")
+        q.log(f"batch: GitHub's merge of #{member['pr']} failed ({(out or '').strip()[:auto_arm.SAID]}); no batch this tick, nothing pinned")
         batch_api("-X", "DELETE", f"repos/{hzlib.CORE}/git/refs/heads/{branch}")
         return branch, "", []
     if len(went) < MIN_MEMBERS:
@@ -425,6 +425,9 @@ def form_batch(q: Any, now: float) -> str:
         return ""
     base = main_plan.main_tip()
     if not SHA.fullmatch(base):
+        return ""
+    if why := merge_author.read(hzlib.CORE)[1]:
+        q.log(f"batch: {why}")
         return ""
     branch, head, members = assemble_batch(q, members, base)
     if not head:

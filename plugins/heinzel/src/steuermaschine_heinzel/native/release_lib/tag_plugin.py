@@ -141,7 +141,7 @@ def release(rt: Any, name: str, plugin: TagPlugin, live: bool, timeout_minutes: 
     store.save(RECEIPT, repo, {**receipt, "version": out.version, "pr": out.pr, "head": out.head})
     if pr.get("state") != "MERGED":
         out.step = "ready-to-merge"
-        author, why = merge_author.read()
+        author, why = merge_author.read(repo)
         if why:
             raise Stop(f"release PR #{out.pr} is ready, and nothing may merge it: {why}")
         out.next = (f"gh pr merge {out.pr} -R {repo} --merge --match-head-commit {out.head} --author-email {author}   "

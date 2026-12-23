@@ -34,6 +34,8 @@ class FakeGh:
             return 0, json.dumps({k: v for k, v in view.items() if k in fields.split(",")})
         if args[:2] == ("pr", "merge"):
             return (0 if self.merge_ok else 1), ""
+        if args[:2] == ("api", "graphql"):
+            return 0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": "e" * 40}}}})
         return 0, ""
 
 

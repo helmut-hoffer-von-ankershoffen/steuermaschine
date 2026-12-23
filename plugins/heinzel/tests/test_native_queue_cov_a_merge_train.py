@@ -15,8 +15,8 @@ OK = {"name": "CI OK", "status": "COMPLETED", "conclusion": "SUCCESS"}
 class Script:
     """A fake gh: `views` is a list of answers per view call (the last repeats), merges records the merge call."""
 
-    def __init__(self, monkeypatch, views, merge=(0, ""), fork=False):
-        self.fork = fork
+    def __init__(self, monkeypatch, views, merge=(0, ""), fork=False, api=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": "e" * 40}}}}))):
+        self.fork, self.api = fork, api
         self.views, self.merge, self.calls, self.sleeps, self.merged = list(views), merge, [], [], []
         monkeypatch.setattr(mt, "gh", self.gh)
         monkeypatch.setattr(mt.time, "sleep", self.sleeps.append)
@@ -36,7 +36,7 @@ class Script:
         if args[:2] == ("pr", "merge"):
             self.merged.append(args)
             return self.merge
-        return 0, ""
+        return self.api if args[:2] == ("api", "graphql") else (0, "")
 
 
 def test_gh_wrapper_merge_prefers_stderr(monkeypatch):
@@ -148,7 +148,7 @@ def updated(s):
 
 def test_update_merges_main_into_the_branch_with_our_subject_and_author_and_sleeps(monkeypatch):
     s = Script(monkeypatch, [{}])
-    mt.update("o/r", "3")
+    assert mt.update("o/r", "3") == ""
     assert updated(s) == [{"repository": "R_node", "base": "feat/x", "head": "main", "message": "chore: merge origin/main", "email": hzlib.OWNER_EMAIL}]
     assert s.sleeps == [30]
 
@@ -156,8 +156,55 @@ def test_update_merges_main_into_the_branch_with_our_subject_and_author_and_slee
 @pytest.mark.parametrize("fork", [True, None])
 def test_a_forks_branch_is_never_taken_for_one_of_this_repository(monkeypatch, fork):
     s = Script(monkeypatch, [{}], fork=fork)
-    mt.update("o/r", "3")
+    assert mt.update("o/r", "3") == "its branch is in a fork"
     assert not updated(s)
+
+
+INVALID = (1, json.dumps({"data": {"mergeBranch": None}, "errors": [{"type": "UNPROCESSABLE", "path": ["mergeBranch"], "locations": [{"line": 2, "column": 3}],
+                                                                       "message": "Invalid email address"}]}))
+
+
+def test_an_update_that_github_refuses_is_not_called_one(monkeypatch, capsys):
+    """It said "the branch was updated; its CI runs again" although nothing had happened."""
+    behind = open_pr(mergeStateStatus="BEHIND")
+    for core, repo in ((True, mt.CORE), (False, "o/r")):
+        s = Script(monkeypatch, [open_pr(), {"statusCheckRollup": [OK]}, behind], api=INVALID)
+        merged, detail = mt.train(repo, "1", queue_core=core)
+        assert not merged and not s.merged and detail.startswith("behind main, and the branch was not updated: Invalid email address")
+        assert mt.merge_author.SETTING in detail and detail in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("api", "why"), [
+    ((0, json.dumps({"data": {"mergeBranch": {"mergeCommit": None}}})), "it has all of that already"),
+    ((1, json.dumps({"errors": [{"message": 'Failed to merge: "Already merged"'}]})), "it has all of that already"),
+    ((1, json.dumps({"errors": [{"message": 'Failed to merge: "Merge conflict"'}]})), 'Failed to merge: "Merge conflict"'),
+    ((1, ""), "gh exit 1"),
+])
+def test_update_says_why_it_merged_nothing(monkeypatch, capsys, api, why):
+    s = Script(monkeypatch, [{}], api=api)
+    assert mt.update("o/r", "3") == why
+    s.views = [open_pr()]
+    assert mt.train("o/r", "3") == (True, HEAD[:8])  # an update before the checks decides nothing
+    assert (f"#3 branch not updated: {why}" in capsys.readouterr().out) == (why != "it has all of that already")
+
+
+def test_an_update_whose_branches_cannot_be_read_merges_nothing(monkeypatch):
+    monkeypatch.setattr(mt, "gh", lambda *args: (1, ""))
+    assert mt.update("o/r", "3") == "the names of its branches cannot be read"
+
+
+def test_an_immediate_merge_hands_over_the_pinned_head(monkeypatch):
+    s = Script(monkeypatch, [open_pr()])
+    assert mt.train("o/r", "1", expected_head=HEAD, immediate_merge=True) == (True, HEAD[:8])
+    sent = [dict(word.split("=", 1) for word in c[5::2]) for c in s.calls if c[:2] == ("api", "graphql") and "mergePullRequest(" in c[3]]
+    assert sent == [{"pr": sent[0]["pr"], "head": HEAD, "email": hzlib.OWNER_EMAIL}] and not s.merged
+
+
+@pytest.mark.parametrize(("immediate", "refusal"), [(True, INVALID), (False, (1, "GraphQL: Invalid email address (mergePullRequest)\n"))])
+def test_a_merge_refused_for_its_address_names_the_setting(monkeypatch, immediate, refusal):
+    Script(monkeypatch, [open_pr()], merge=refusal, api=refusal)
+    merged, detail = mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)
+    assert not merged and "Invalid email address" in detail and mt.merge_author.SETTING in detail
 
 
 @pytest.mark.parametrize("address", ["", "someone@example.com"])

@@ -151,6 +151,30 @@ def test_release_merge_conflict_is_resolved_by_readback_before_another_write(rt,
     assert len([line for line in gh.lines() if "mergePullRequest(" in line]) == 1
 
 
+def test_a_release_merge_refused_for_the_address_names_the_setting(rt, gh, monkeypatch):  # noqa: F811
+    from steuermaschine.protocols import Result
+    from steuermaschine_heinzel.native.queue_lib import merge_author
+    from steuermaschine_heinzel.native.release_lib import exact_queue
+
+    candidate = exact_queue.Candidate("0.9.55", "1" * 32, 801, HEAD, MAIN, "3" * 40, 42)
+    queue_one(rt, reviewed_head=HEAD)
+    where = [{"line": 2, "column": 3}]
+    answer = {"data": {"mergePullRequest": None}, "errors": [{"type": "UNPROCESSABLE", "path": ["mergePullRequest"], "locations": where, "message": "Invalid email address"}]}
+    gh.on("--json id --jq .id", "PR_node\n").on("mergePullRequest(", Result(1, json.dumps(answer), "gh: Invalid email address"))
+    gh.on("pr list", []).on(f"repos/{CORE}/git/matching-refs/tags/v0.9.55", [])
+    monkeypatch.setattr(exact_queue, "queue_candidate", lambda _: candidate)
+    monkeypatch.setattr(exact_queue, "verify_open", lambda _: None)
+    assert tick(rt).exit_code == 0
+    detail = items(rt)[-1]["detail"]
+    assert "Invalid email address" in detail and merge_author.SETTING in detail
+
+    monkeypatch.setattr(merge_author, "closed", lambda repo, email: merge_author.CLOSED)
+    before = len(gh.lines())
+    assert tick(rt).exit_code == 0
+    assert items(rt)[-1]["detail"] == f"release merge held: {merge_author.CLOSED}" and items(rt)[-1]["status"] == "queued"
+    assert not any("mergePullRequest(" in line for line in gh.lines()[before:])
+
+
 def test_release_candidate_stays_queued_while_merging_checks_are_pending(rt, gh, monkeypatch):  # noqa: F811
     from steuermaschine_heinzel.native.release_lib import exact_queue
 

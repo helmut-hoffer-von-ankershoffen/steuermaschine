@@ -234,6 +234,20 @@ def test_one_batch_at_a_time(gh):
     assert batch_queue.blocked(q, q.items) == "a batch is open" and batch_queue.form_batch(q, 0) == ""
 
 
+def test_a_batch_that_github_refuses_for_the_address_names_the_setting(gh):
+    gh.on(f"head={HEADS['901']}", refused("Invalid email address"))
+    q = Queue([entry("901"), entry("902")])
+    assert batch_queue.form_batch(q, 0) == "" and "batch_solo" not in q.row("901")
+    assert any("Invalid email address" in line and "Keep my email addresses private" in line for line in q.logs)
+
+
+def test_no_batch_is_begun_while_the_account_refuses_the_address(gh, monkeypatch):
+    monkeypatch.setattr(batch_queue.merge_author, "closed", lambda repo, email: batch_queue.merge_author.CLOSED)
+    q = Queue([entry("901"), entry("902")])
+    assert batch_queue.form_batch(q, 0) == "" and not writes(gh)
+    assert q.logs[-1] == f"batch: {batch_queue.merge_author.CLOSED}"
+
+
 def test_a_conflicting_member_stays_alone_and_a_batch_of_one_is_not_opened(gh):
     gh.on(f"head={HEADS['902']}", refused("Failed to merge: \"Merge conflict\""))
     q = Queue([entry("901"), entry("902")])

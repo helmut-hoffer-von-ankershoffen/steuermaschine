@@ -30,7 +30,7 @@ class Github(World):
         if args[-1:] == (".node_id",):
             return 0, "R_node"
         if args[:2] == ("api", "graphql") and "query=mutation" in args[3]:
-            return 0, "{}"
+            return 0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": "e" * 40}}}})
         if args[:2] == ("pr", "view"):
             return 0, json.dumps({"state": "OPEN", "isDraft": False, "headRefName": "fix/x", "headRefOid": self.head, "baseRefName": "main", "isCrossRepository": False,
                                   "mergeStateStatus": self.merge_state, "statusCheckRollup": self.rollup})

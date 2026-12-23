@@ -353,11 +353,11 @@ def handle(rt: Any, w: Any, module: Any, owner: str, pr: prtable.PrRow, mode: tu
             merged = merge_now(rt, full, pr.number, head)
     except Busy:
         return row("waiting", "a hold or another merge is being written; the next pass looks again")
-    return row("merged" if merged.rc == 0 else "skipped", "" if merged.rc == 0 else merged.err.strip()[:120])
+    return row("merged" if merged.rc == 0 else "skipped", "" if merged.rc == 0 else merge_author.refusal(full, merged.err)[:auto_arm.SAID])
 
 
 def merge_now(rt: Any, full: str, number: int, head: str) -> Any:
-    author, why = merge_author.read()
+    author, why = merge_author.read(full)
     if why:
         return Result(1, "", why)
     return rt.providers.commands.run(

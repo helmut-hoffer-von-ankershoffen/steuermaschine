@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from steuermaschine.github import GitHub, ProviderError
-from steuermaschine.github.author import checked
+from steuermaschine.github.author import SETTING, checked, explained
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.protocols import Result
 
@@ -25,62 +25,118 @@ PRIVATE = "someone@example.com"
 
 NAMED = ("--author-email", "--disable-auto")
 TYPED = re.compile(r"\bpr merge\b[^`\n]*\s(?:--(?:squash|merge|rebase|auto|match-head-commit)|-[smr])\b")
+TYPED_UPDATE = re.compile(r"\bgh pr update-branch\s+[^\s`,;.)]")
 # In GraphQL: the calls that take an address, and those that commit and take none.
 TAKES = re.compile(r"\b(?:mergePullRequest|mergeBranch|enablePullRequestAutoMerge)\s*\(")
 TAKES_NONE = re.compile(r"\b(?:updatePullRequestBranch|enqueuePullRequest|createCommitOnBranch|revertPullRequest)\s*\(")
 # In REST: no address can be given. `git/commits` and `contents` take one as a field.
 REST = re.compile(r"/(?:merge|merges|merge-upstream|update-branch)$")
 FIELD = re.compile(r"(?:^|/)(?:git/commits$|contents/)")
+# What makes an API call a write: its method, in any spelling, or a field without a method (`gh` then sends POST itself).
+METHOD = re.compile(r"(?:-X|--method)[= ]?(\w*)")
+FIELDS = re.compile(r"(?:-f|-F|--field|--raw-field|--input)(?:$|=)")
 WRITES = {"POST", "PUT", "PATCH", "DELETE"}
+# The same in a script or a workflow: one `gh api` or `curl` command and the route in it.
+API = re.compile(r"\b(?:gh api|curl)\b.*")
+ROUTE = re.compile(r"[^\s\"'`]*/[^\s\"'`]*")
+SHELL_WRITE = re.compile(r"(?:-X|--method|--request)[= ]?[\"']?(?:POST|PUT|PATCH|DELETE)\b|\s(?:-f|-F|-d|--field|--raw-field|--input|--data(?:-\w+)?|--json)[ =]")
+SHELL_READ = re.compile(r"(?:-X|--method|--request)[= ]?[\"']?GET\b")
+
+UNNAMED, NO_UPDATE = "a `pr merge` without --author-email", "update-branch takes no author address"
+NO_REST, NO_FIELD = "this REST call takes no author address", "a commit without author[email]"
+NO_EMAIL, NO_GRAPHQL = "a GraphQL merge without authorEmail", "this GraphQL call takes no author address"
 
 
-def said(node: ast.AST) -> str | None:
-    """A string as the code writes it, with `{}` for what it fills in; None for anything else."""
+def said(node: ast.AST, names: dict[str, str] | None = None) -> str | None:
+    """A string as the code writes it, with `{}` for what it fills in; of a name the string it was given; else None."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
         return "".join(str(part.value) if isinstance(part, ast.Constant) else "{}" for part in node.values)
-    return None
+    return (names or {}).get(node.id) if isinstance(node, ast.Name) else None
 
 
-def words_of(node: ast.Call | ast.List | ast.Tuple) -> list[str]:
-    """The strings of a call or a list in their order, with those of its own arguments (`*("-f", ...)`, `fields={...}`)."""
-    return [text for child in ast.walk(node) if (text := said(child)) is not None]
+def named_strings(tree: ast.AST) -> dict[str, str]:
+    """NAME = "a string", anywhere in the file; of several the one that merges."""
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) or node.value is None or (text := said(node.value)) is None:
+            continue
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            if isinstance(target, ast.Name) and not REST.search(found.get(target.id, "")):
+                found[target.id] = text
+    return found
+
+
+def items(node: ast.AST) -> list[ast.AST]:
+    """The arguments of a call or the members of a list, also of one put together with `+`."""
+    if isinstance(node, ast.BinOp):
+        return items(node.left) + items(node.right) if isinstance(node.op, ast.Add) else []
+    return list(node.args if isinstance(node, ast.Call) else node.elts) if isinstance(node, ast.Call | ast.List | ast.Tuple) else []
+
+
+def writes(words: list[str]) -> bool:
+    """Whether an API call with these WORDS changes something."""
+    methods = [found.group(1) or after for word, after in zip(words, [*words[1:], ""], strict=False) if (found := METHOD.fullmatch(word))]
+    methods += [word for word in words if word.upper() in WRITES]
+    return any(m.upper() in WRITES for m in methods) if methods else any(FIELDS.match(word) for word in words)
 
 
 def faults(source: str) -> list[tuple[int, str]]:
     """(line, what) of every call in SOURCE that lets GitHub choose the author of a commit."""
-    found = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Call | ast.List | ast.Tuple):
-            own = [said(item) for item in (node.args if isinstance(node, ast.Call) else node.elts)]
-            words = words_of(node)
-            at = next((n for n in range(len(own) - 1) if own[n : n + 2] == ["pr", "merge"]), None)
-            if at is not None and len(own) > at + 2 and not set(NAMED) & set(words):
-                found.append((node.lineno, "pr merge without --author-email"))
-            if ["pr", "update-branch"] in [own[n : n + 2] for n in range(len(own) - 2)]:
-                found.append((node.lineno, "update-branch takes no author address"))
-            if WRITES & {word.upper() for word in words} and (route := next((word for word in own if word), "")) != "":
-                routes = [word for word in own if word and "/" in word] or [route]
-                if any(REST.search(word) for word in routes):
-                    found.append((node.lineno, "this REST call takes no author address"))
-                if any(FIELD.search(word) for word in routes) and not any("author" in word for word in words):
-                    found.append((node.lineno, "a commit without author[email]"))
+    tree = ast.parse(source)
+    names = named_strings(tree)
+    joined = {id(side) for node in ast.walk(tree) if isinstance(node, ast.BinOp) for side in (node.left, node.right)}
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
         text = said(node) or ""
-        if TYPED.search(text) and not any(name in text for name in NAMED):
-            found.append((node.lineno, "a `pr merge` command without --author-email"))
-        if TAKES.search(text) and "authorEmail" not in text:
-            found.append((node.lineno, "a GraphQL merge without authorEmail"))
-        if TAKES_NONE.search(text):
-            found.append((node.lineno, "this GraphQL call takes no author address"))
+        found += [(node.lineno, what) for _, what in graphql(text) + commands(text)] if text else []
+        parts = items(node) if id(node) not in joined else []
+        if not parts:
+            continue
+        own = [said(part, names) for part in parts]
+        words = [text for child in ast.walk(node) if (text := said(child, names)) is not None]
+        pairs = [own[n : n + 2] for n in range(len(own) - 1)]
+        command = isinstance(node, ast.BinOp) or own[0] == "gh"  # `("pr", "merge")` alone only compares
+        for pair, fault in ((["pr", "merge"], UNNAMED), (["pr", "update-branch"], NO_UPDATE)):
+            if pair in pairs and (command or len(own) > pairs.index(pair) + 2) and not (fault == UNNAMED and set(NAMED) & set(words)):
+                found.append((node.lineno, fault))
+        if writes(words):
+            routes = [word for word in own if word and "/" in word]
+            if any(REST.search(word) for word in routes):
+                found.append((node.lineno, NO_REST))
+            if any(FIELD.search(word) for word in routes) and not any("author" in word for word in words):
+                found.append((node.lineno, NO_FIELD))
     return sorted(set(found))
 
 
+def graphql(text: str) -> list[tuple[int, str]]:
+    """The GraphQL calls in TEXT that name no author, by the character where each begins."""
+    begins = [call.start() for call in TAKES.finditer(text)]
+    found = [(at, NO_EMAIL) for n, at in enumerate(begins) if "authorEmail" not in text[at : (*begins, len(text))[n + 1]]]
+    return found + [(call.start(), NO_GRAPHQL) for call in TAKES_NONE.finditer(text)]
+
+
+def commands(text: str) -> list[tuple[int, str]]:
+    """The commands in TEXT, by line, that merge without an address or by a call that takes none."""
+    found = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if TYPED.search(line) and not any(name in line for name in NAMED):
+            found.append((n, UNNAMED))
+        if TYPED_UPDATE.search(line):
+            found.append((n, NO_UPDATE))
+        for call in API.findall(line):
+            if SHELL_WRITE.search(call) and not SHELL_READ.search(call):
+                routes = [route.rstrip("/") for route in ROUTE.findall(call)]
+                found += [(n, NO_REST)] if any(REST.search(route) for route in routes) else []
+                found += [(n, NO_FIELD)] if any(FIELD.search(route) for route in routes) and "author" not in call else []
+    return found
+
+
 def typed_faults(text: str) -> list[tuple[int, str]]:
-    """The same for a script, a workflow or a document, line by line; a command may go on after a backslash."""
-    lines = re.sub(r"\\\n\s*", " ", text).splitlines()
-    return [(n, "a `pr merge` command without --author-email") for n, line in enumerate(lines, 1)
-            if TYPED.search(line) and not any(name in line for name in NAMED)]
+    """The same for a script, a workflow or a document; a command may go on after a backslash."""
+    whole = re.sub(r"\\\n\s*", " ", text)
+    return sorted({*commands(whole), *((whole.count("\n", 0, at) + 1, what) for at, what in graphql(whole))})
 
 
 def test_every_merge_and_commit_on_github_names_its_author():
@@ -110,6 +166,16 @@ def test_every_merge_and_commit_on_github_names_its_author():
     'Q = "mutation { mergePullRequest(input: {pullRequestId: $pr}) { clientMutationId } }"',
     'Q = "mutation { mergeBranch(input: {base: $base}) { clientMutationId } }"',
     'Q = "mutation { updatePullRequestBranch(input: {pullRequestId: $pr}) { clientMutationId } }"',
+    'gh("api", f"repos/{r}/merges", "-f", "base=x", "-f", "head=y")',
+    'gh("api", f"repos/{r}/git/commits", "-f", "message=m", "-f", "tree=t")',
+    'gh("api", f"repos/{r}/merges", "--input", "-")',
+    'gh("api", "--method=PUT", f"repos/{r}/pulls/{n}/merge")',
+    'gh("api", "-XPUT", f"repos/{r}/pulls/{n}/update-branch")',
+    'def f():\n    route = f"repos/{r}/pulls/{n}/merge"\n    gh("api", "-X", "PUT", route)',
+    'run(["gh", "pr", "merge"] + rest)',
+    'run(["gh", "pr", "merge", str(n)] + ["--squash"] + more)',
+    'run(["gh", "pr", "merge", *rest])',
+    'print(f"gh pr update-branch {n} -R {repo}")',
 ])
 def test_a_new_call_that_forgets_the_author_is_red(call):
     assert faults(call)
@@ -123,15 +189,67 @@ def test_a_new_call_that_forgets_the_author_is_red(call):
     'api("git/commits", method="POST", fields={"message": m, "author[email]": e})',
     'gh("api", f"repos/{r}/contents/{path}?ref=main")',
     'gh("api", f"repos/{r}/git/commits/{sha}")',
+    'gh("api", f"repos/{r}/pulls/{n}/merge")',
+    'gh("api", "-X", "GET", f"repos/{r}/contents/{path}", "-f", "ref=main")',
+    'gh("api", "--method=GET", f"repos/{r}/contents/{path}", "-f", "ref=main")',
+    'run(["gh", "pr", "merge"] + rest + ["--author-email", author])',
+    'print("instead of `gh pr update-branch`.")',
     'print("a failed `gh pr merge` is read back")',
 ])
 def test_what_names_an_author_or_merges_nothing_is_not(call):
     assert faults(call) == []
 
 
-def test_a_script_is_read_too():
-    assert typed_faults('gh pr merge "$url" --squash \\\n  --auto\n') and typed_faults("run: gh pr merge 1 --merge")
-    assert not typed_faults(f'gh pr merge "$url" --squash \\\n  --author-email {NOREPLY}\n') and not typed_faults("gh pr merge N --disable-auto")
+@pytest.mark.parametrize("text", [
+    'gh pr merge "$url" --squash \\\n  --auto\n',
+    "run: gh pr merge 1 --merge",
+    "run: gh pr update-branch 7",
+    "gh api -X PUT repos/$REPO/pulls/$PR/merge -f merge_method=squash",
+    'gh api "repos/$REPO/merges" \\\n  -f base=main -f head=x',
+    "gh api --method=PUT repos/o/r/pulls/7/update-branch",
+    "gh api repos/o/r/git/commits -f message=m -f tree=t",
+    'curl -sf -X PUT "https://api.github.com/repos/o/r/pulls/7/merge"',
+    'curl -d @body.json "https://api.github.com/repos/o/r/merges"',
+    "gh api graphql -f query='\nmutation($pr: ID!) {\n  mergePullRequest(input: {pullRequestId: $pr}) { clientMutationId }\n}'",
+    "gh api graphql -f query='mutation { updatePullRequestBranch(input: {pullRequestId: $pr}) { clientMutationId } }'",
+])
+def test_a_script_or_a_workflow_that_forgets_it_is_red(text):
+    assert typed_faults(text)
+
+
+@pytest.mark.parametrize("text", [
+    f'gh pr merge "$url" --squash \\\n  --author-email {NOREPLY}\n',
+    "gh pr merge N --disable-auto",
+    "gh api repos/o/r/pulls/7/merge",
+    "gh api -X GET repos/o/r/contents/x -f ref=main",
+    "gh api repos/o/r/git/commits -f message=m -f 'author[email]=x'",
+    "gh api graphql -f query='mutation {\n  mergeBranch(input: {base: $base,\n    authorEmail: $email}) { clientMutationId } }'",
+    "curl -sf https://api.github.com/repos/o/r/merges",
+])
+def test_a_script_that_names_it_or_only_reads_is_not(text):
+    assert typed_faults(text) == []
+
+
+def test_the_line_of_a_fault_is_named():
+    assert typed_faults("one\ntwo\ngh pr update-branch 7\n") == [(3, NO_UPDATE)]
+    assert faults('x = 1\n\ngh("pr", "update-branch", n)\n') == [(3, NO_UPDATE)]
+
+
+@pytest.mark.parametrize("words", ["GraphQL: Invalid email address (mergePullRequest)", "invalid email address"])
+def test_a_refused_address_names_the_setting(words):
+    assert explained(words) == f"{words}: the account takes it once {SETTING} is on" == explained(explained(words))
+    assert "Keep my email addresses private" in SETTING
+
+
+def test_other_words_stay_and_no_private_address_is_repeated():
+    assert explained("Base branch was modified") == "Base branch was modified"
+    assert explained(f"no user {PRIVATE}, but {NOREPLY}") == f"no user [address], but {NOREPLY}"
+
+
+def test_the_forge_says_what_to_switch_on_when_github_refuses_the_address():
+    fake = FakeGh().on("config user.email", f"{NOREPLY}\n").on("pr merge", Result(1, "", "GraphQL: Invalid email address (mergePullRequest)"))
+    with pytest.raises(ProviderError, match=r"PR 12 was not merged: .*Invalid email address.*Keep my email addresses private"):
+        GitHub(fake, "o/r").merge(12, "a" * 40)
 
 
 @pytest.mark.parametrize("address", [NOREPLY, "someone@users.noreply.github.com", "1+some-bot[bot]@users.noreply.github.com", f"{NOREPLY}\n"])

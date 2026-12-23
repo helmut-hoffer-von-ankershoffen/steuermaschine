@@ -10,6 +10,9 @@ from __future__ import annotations
 import re
 
 NOREPLY = re.compile(r"(?:\d+\+)?[A-Za-z0-9-]+(?:\[bot\])?@users\.noreply\.github\.com")
+SETTING = '"Keep my email addresses private" (https://github.com/settings/emails)'
+ADDRESS = re.compile(r"[\w.+\[\]-]+@[\w-]+(?:\.[\w-]+)+")
+REFUSED = re.compile(r"invalid email address", re.IGNORECASE)
 
 
 def checked(address: str, source: str) -> tuple[str, str]:
@@ -19,3 +22,10 @@ def checked(address: str, source: str) -> tuple[str, str]:
         return address, ""
     fault = "is no GitHub noreply address" if address else "is not set"
     return "", f"{source} {fault}: the merge would show a private address; it takes ID+LOGIN@users.noreply.github.com"
+
+
+def explained(words: str) -> str:
+    """GitHub's WORDS for a person: an address in them only when it is a noreply one, and for a refused author address
+    the setting of the account that allows it."""
+    words = ADDRESS.sub(lambda found: found.group() if NOREPLY.fullmatch(found.group()) else "[address]", words)
+    return f"{words}: the account takes it once {SETTING} is on" if REFUSED.search(words) and SETTING not in words else words
