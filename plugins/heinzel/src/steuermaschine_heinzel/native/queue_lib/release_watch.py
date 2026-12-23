@@ -17,6 +17,8 @@ read in a second conditional list read (`event=push`, kept as tag_etag/tag_runs)
 promote.yml also ends as failed when it refuses a candidate and names the missing proof, its normal answer, always in its
 first job and also in a dry run. Such a run is no verdict and is passed over (`refusals`): only a promotion that failed
 after its proofs were judged is an ALERT.
+candidate.yml: a failed run that the follower of its request (`rc_follow.py`) has not judged yet, or that GitHub ended and not our
+code, is passed over (`followed`): there is nothing to fix on main, and the follower and the build timer say what is next.
 A workflow without a run in the listed window keeps its last verdict. A failing run newer than the one an ALERT was
 acknowledged for raises it again. An unreadable list changes nothing (it is logged): no verdict from a missing answer.
 
@@ -55,6 +57,7 @@ SM_STATE = "sm-main-watch.json"
 SM_PREFIX = "sm-main-red:"
 JOBS_SHOWN = 6
 PROMOTE = "promote.yml"
+CUT = "candidate.yml"
 DRY_RUN, JUDGING = "(dry run)", "Judge the proofs of "
 """How Core's promote.yml marks a run that writes nothing in its title, and what its judging job's name starts with."""
 FIELDS = ("id", "name", "path", "event", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url", "run_attempt", "display_title")
@@ -231,6 +234,31 @@ def refusals(rows: list[dict[str, Any]], kept: dict[str, Any], log: Callable[[st
     return found
 
 
+def requests() -> Any:
+    """What the store holds of the cuts asked for here. Tests replace this."""
+    from steuermaschine.native import runtime
+
+    from ..release_lib import rc
+
+    return runtime().providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)
+
+
+def followed(rows: list[dict[str, Any]], log: Callable[[str], None]) -> set[int]:
+    """The failed runs of candidate.yml that are no verdict on main: GitHub ended them, or their follower judges them just now."""
+    from ..release_lib import rc
+
+    failed_ = [r for r in rows if workflow_of(r) == CUT and r.get("conclusion") in BAD]
+    if not failed_:
+        return set()
+    try:
+        data = requests()
+    except Exception as error:  # noqa: BLE001 - without the record every failed run counts, as before
+        log(f"release workflows: the requests of builds are unreadable ({error!r}); every failed cut counts")
+        return set()
+    cutting = min((str(r.get("at")) for r in rc.open_requests(data) if r["state"] == rc.CUTTING), default="")
+    return {int(r["id"]) for r in failed_ if rc.ended_by_github(data, int(r["id"])) or (cutting and str(r.get("created_at") or "") >= cutting)}
+
+
 def tick(log: Callable[[str], None]) -> dict[str, str]:
     """One tick (module doc): the ALERTs raised now, by key."""
     path = statedir.path(STATE)
@@ -249,7 +277,8 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
     rows = [*rows, *(r for r in tag_rows if r.get("id") not in {m.get("id") for m in rows})]
     alarmed = {str(k): int(v) for k, v in (known.get("alarmed") or {}).items() if isinstance(v, int)}
     refused = refusals(rows, known.get("refused") or {}, log) if PROMOTE in watched else {}
-    raise_, clear, after = judge([r for r in rows if refused.get(attempt(r), False) is False], alarmed, watched)
+    passed = followed(rows, log) if CUT in watched else set()
+    raise_, clear, after = judge([r for r in rows if refused.get(attempt(r), False) is False and r.get("id") not in passed], alarmed, watched)
     for name in clear:
         wire.clear_alarm(name)
         log(f"release workflows: {name} cleared")

@@ -13,7 +13,9 @@ open, so a stopped process or a restarted Mac loses nothing. One process per ver
 A request is `cutting` until the tag exists, then `tagged`, then `published` or `failed`; `nothing` when Core's cut found no
 newer tested commit (no alarm, the timer asks again). While one is `cutting` the RC timer cuts nothing; a `tagged` one does
 not hold the next cut. A failure, a crash of this command and two hours without a publication raise the ALERT
-`rc-branch-failed`, and the timer waits until it is acknowledged. `sm release resume VERSION --republish --reason R` publishes the
+`rc-branch-failed`, and the timer waits until it is acknowledged. A failed cut run is told with its step and its last words
+(`release_lib/cut_failure.py`); when GitHub was the cause, the live timer asks for the cut once more and there is no ALERT,
+unless the request before it ended the same way. `sm release resume VERSION --republish --reason R` publishes the
 same tag of a failed one again (`republish`): the failed jobs of its Publish run, then this command with every check as before. A tag whose origin is refused raises `rc-branch-refused`
 at once, one nobody asked for `rc-tag-unasked`.
 
@@ -43,13 +45,14 @@ from steuermaschine.protocols import Busy
 from .. import state as statedir
 from . import release_ios
 from .release_ci import client
-from .release_lib import rc, rc_branch, signing, stage
+from .release_lib import cut_failure, rc, rc_branch, signing, stage
 from .release_lib.binding import core_repo
 
 POLL_SECONDS = 30
 LOCK_SECONDS = 120
 LIMIT_SECONDS = 2 * 3600  # Core's cut waits up to 20 min for a tested base, Publish takes about 10
 GREEN_WITHOUT_TAG = 3  # looks after a green cut run before "no tag" counts: GitHub may show the run first
+UNREAD = 5  # looks after a failed cut run before it is told without its words: GitHub may write the log later
 ALARM, REFUSED, UNASKED = "rc-branch-failed", "rc-branch-refused", "rc-tag-unasked"
 SEEN_KIND = "release.rc-tags"
 LOG = "rc-follow.log"
@@ -141,6 +144,7 @@ class Follower:
         self.commands, self.core = rt.providers.commands, rc_branch.core_repository(rt.settings)
         self.clock, self.store = rt.providers.clock, rt.providers.store
         self.version, self.green, self.proven, self.prove_at = str(request["version"]), 0, "", 0.0
+        self.unread, self.github = 0, 0  # looks at a failed cut run without its words; the cut run that GitHub ended
         self.told: dict[str, float] = {}
         self.testflight = release_ios.Stage()
 
@@ -190,7 +194,7 @@ class Follower:
         if not conclusion:
             return None
         if conclusion != "success":
-            return rc.FAILED, f"Core's cut run {run} ended {conclusion}"
+            return self.cut_failed(run, conclusion)
         if nothing_new(self.gh, self.repo, run):
             return rc.NOTHING, "the newest tested commit of main is in the newest release already"
         if other := numbered(self.gh, self.repo, self.version):  # a leftover release branch: Core took a later number
@@ -199,6 +203,16 @@ class Follower:
             return None
         self.green += 1
         return (rc.FAILED, f"Core's cut run {run} ended green and pushed no tag for {self.version}: a dry run") if self.green >= GREEN_WITHOUT_TAG else None
+
+    def cut_failed(self, run: int, conclusion: str) -> tuple[str, str] | None:
+        """(failed, why) with the words of the failed step; None while GitHub does not show them yet."""
+        found = cut_failure.read(self.gh, self.repo, run)
+        if found is None and self.unread < UNREAD:
+            self.unread += 1
+            return None
+        self.github = run if found and found.github else 0
+        words = "its log cannot be read" if found is None else found.why
+        return rc.FAILED, f"Core's cut run {run} ended {conclusion}" + (f" ({words})" if words else "")
 
     def tagged(self, version: str) -> None:
         mark(self.store, self.version, version=version, state=rc.TAGGED, tagged=True)
@@ -257,6 +271,16 @@ class Follower:
         finally:
             for line in self.testflight.lines():
                 self.say(line)
+
+
+def again(rt: Any, row: dict[str, Any]) -> bool:
+    """Whether the timer asks once more for the cut of ROW, which GitHub ended: it is live on this path, and the request before
+    ROW did not end the same way."""
+    if rt.settings.get("rc_timer") != "live" or rt.settings.get("rc_path") != "branch":
+        return False
+    rows = (rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or []
+    older = [r for r in rows if isinstance(r, dict) and r.get("state") and str(r.get("at") or "") < str(row.get("at") or "")]
+    return not (older and older[0].get("state") == rc.FAILED and older[0].get("github"))
 
 
 def unasked_tags(rt: Any) -> list[str]:
@@ -358,7 +382,7 @@ def republish(version: str, reason: str, unpublished: Callable[[], None]) -> lis
             else:
                 raise Wait(f"the rerun of Publish run {number} was requested but is not visible yet", "GitHub")
         at = datetime.fromtimestamp(rt.providers.clock.now(), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        mark(store, version, state=rc.TAGGED, ended=None, why="", republished={"run": number, "attempt": attempt, "reason": reason, "at": at})
+        mark(store, version, state=rc.TAGGED, ended=None, why="", told=False, republished={"run": number, "attempt": attempt, "reason": reason, "at": at})
     from .queue_lib import wire
 
     wire.clear_alarm(ALARM)
@@ -402,7 +426,8 @@ def lock_name(version: str) -> str:
     "scripts, run from main, accept the tag, its base and the release settings, a green cut run of main made this very tag,\n"
     "one deploy key exists and RELEASE_HOLD is empty; anything else waits for a person, with the reason.\n"
     "The same origin check comes before TestFlight archives anything. Exit 0: published, nothing new to cut, or nothing open.\n"
-    "1: failed (ALERT rc-branch-failed). 75: every open request is followed already."))
+    "1: failed (ALERT rc-branch-failed; none when GitHub ended the cut and the live build timer asks for it once more).\n"
+    "75: every open request is followed already."))
 def rc_follow(version: str = typer.Argument("", metavar="[VERSION]", help="The candidate X.Y.ZrcN of an open request; default: the oldest nobody follows.")) -> RcFollowed:
     from .queue_lib import wire
 
@@ -420,16 +445,22 @@ def rc_follow(version: str = typer.Argument("", metavar="[VERSION]", help="The c
         out.version = str(row["version"])
         try:
             with store.lock(lock_name(out.version)):
+                github = 0
                 try:
-                    out.state, why = Follower(client(), core_repo(), row, say).run()
+                    follower = Follower(client(), core_repo(), row, say)
+                    out.state, why = follower.run()
+                    github = follower.github
                 except Wait:  # another version is live: the request stays as it is
                     raise
                 except Exception as error:  # a crash is a failed candidate: said, never repeated in silence
                     out.state, why = rc.FAILED, f"its follower crashed ({type(error).__name__}: {error})"
                 out.version, out.exit = str(row["version"]), int(out.state == rc.FAILED)
-                if out.state == rc.FAILED:  # before the state is written: writing it can fail too
+                once_more = bool(github) and again(runtime(), row)
+                if once_more:
+                    why += "; GitHub was the cause, the build timer asks for it once more"
+                elif out.state == rc.FAILED:  # before the state is written: writing it can fail too
                     wire.raise_alarm(ALARM, "ALERT", f"BUILD NOT PUBLISHED: v{out.version}: {why}; sm why {out.version}; the build timer waits until sm alarm ack {ALARM}")
-                mark(store, out.version, state=out.state, ended=runtime().providers.clock.now(), why=why)
+                mark(store, out.version, state=out.state, ended=runtime().providers.clock.now(), why=why, github=github, again=once_more, told=False)
         except Busy:
             continue
         said = {rc.FAILED: f"BUILD FAILED v{out.version}: {why}", rc.NOTHING: f"NOTHING TO CUT: {why}"}

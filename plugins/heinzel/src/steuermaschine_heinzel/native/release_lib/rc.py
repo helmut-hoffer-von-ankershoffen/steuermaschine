@@ -268,6 +268,19 @@ def open_requests(data: Any) -> list[dict[str, Any]]:
     return [r for r in rows or [] if isinstance(r, dict) and r.get("state") in (CUTTING, TAGGED)]
 
 
+def asked_again(data: Any) -> dict[str, Any]:
+    """The newest request, when GitHub and not our code ended its cut and the timer asks for it once more ({} when not)."""
+    rows = data.get("requests") if isinstance(data, dict) else None
+    newest = next((r for r in rows or [] if isinstance(r, dict) and r.get("state")), {})
+    return newest if newest.get("state") == FAILED and newest.get("again") else {}
+
+
+def ended_by_github(data: Any, run: int) -> bool:
+    """Whether a request's follower found that GitHub and not our code ended the cut RUN."""
+    rows = data.get("requests") if isinstance(data, dict) else None
+    return any(isinstance(r, dict) and r.get("github") == run for r in rows or [])
+
+
 def brought_out(data: Any) -> set[str]:
     """The tags of the requests that were published, also when a person withdrew them later (GitHub shows such a release as a
     draft, like one that never came out), and of those still on their way."""
