@@ -84,8 +84,10 @@ def test_a_failed_newest_run_or_a_pinned_failure_is_a_red_main(gh):
 
 
 def test_no_commit_green_in_both_lanes_skips(gh):
-    f = facts_for(gh, [run(5, B), run(3, A)] + [lane(4, A, "failure")])
+    f = facts_for(gh, [run(5, B), run(3, A), lane(4, A, None, "in_progress")])
     assert f.sha == "" and t.decide("shadow", f)[0] == "skipped" and "macOS lane" in t.decide("shadow", f)[1]
+    f = facts_for(gh, [run(5, B), run(3, A), lane(4, A, "failure")])
+    assert f.red and t.decide("shadow", f)[0] == "skipped"
 
 
 def test_only_non_user_facing_or_nothing_new_skips(gh):
@@ -487,6 +489,16 @@ def test_a_drive_that_cannot_start_raises_the_alert_frees_the_lock_and_backs_off
     assert drive.audit[-1]["action"] == "rc-timer-cut" and drive.audit[-1]["outcome"].startswith("could not start")
     drive.fail = None
     assert drive.tick(NOW + 900).action == "skipped" and drive.spawned == []
+
+
+def test_a_green_push_run_beside_the_lane_hides_no_red_lane(gh):
+    """Review of c1635989, S1: T1's lane is red, T2 was merged beside it, and T2's push run is green."""
+    gh.on("run list", [run(5, B), lane(4, A, "failure"), run(3, A), lane(2, "c" * 40), run(1, "c" * 40)])
+    assert t.read_main(Gh(gh, repo="o/r"), "o/r", "ci.yml", {})[0] == f"run 4 at {A[:8]} failure"
+    gh.on("run list", [lane(6, B), run(5, B), lane(4, A, "failure"), run(3, A)])  # the lane of T2 has A in it, and is green
+    assert t.read_main(Gh(gh, repo="o/r"), "o/r", "ci.yml", {})[:2] == ("", B)
+    gh.on("run list", [lane(6, B), run(5, B, "failure"), run(3, A)])
+    assert t.read_main(Gh(gh, repo="o/r"), "o/r", "ci.yml", {})[0] == f"run 5 at {B[:8]} failure"
 
 
 def test_a_cut_that_waited_for_main_alone_is_decided_again_at_the_next_tick_of_its_slot(drive, gh, tmp_path):

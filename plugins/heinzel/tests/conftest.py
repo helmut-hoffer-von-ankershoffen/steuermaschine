@@ -99,12 +99,12 @@ def real_main_tip():
 
 @pytest.fixture(autouse=True)
 def _main_by_history(request, monkeypatch):
-    from steuermaschine_heinzel.native.queue_lib import bump_gain, candidate_main, main_tip
+    from steuermaschine_heinzel.native.queue_lib import auto_arm, beside_lane, bump_gain, candidate_main, main_tip
 
     bump_gain.forget()
     candidate_main.forget()
-    main_tip.NAMED.clear()
-    main_tip.LAST.clear()
+    for memory in (main_tip.NAMED, main_tip.LAST, main_tip.READ, main_tip.BLAME, beside_lane.SAID, beside_lane.FILES, auto_arm.WENT):
+        memory.clear()
     if "real_main_tip" not in request.fixturenames:
         monkeypatch.setattr(main_tip, "state", lambda q: q.history_state())
     yield

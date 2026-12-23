@@ -89,6 +89,7 @@ from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
 from . import settled  # noqa: E402
+from . import beside_lane  # noqa: E402
 from ..why_lib import threads as review_threads  # noqa: E402
 from . import standstill  # noqa: E402
 from . import sonar_main  # noqa: E402
@@ -193,6 +194,7 @@ def load() -> dict:
             **({sonar_main.STATE: data[sonar_main.STATE]} if data.get(sonar_main.STATE) else {}),
             **({branch_update.KEY: data[branch_update.KEY]} if data.get(branch_update.KEY) else {}),  # the one update in flight
             **({branch_update.HISTORY: data[branch_update.HISTORY]} if data.get(branch_update.HISTORY) else {}),
+            **({beside_lane.EARLY: data[beside_lane.EARLY]} if data.get(beside_lane.EARLY) else {}),  # who took in main's tip before it was proven
             **({branch_update.LANES_KEY: data[branch_update.LANES_KEY]} if data.get(branch_update.LANES_KEY) else {})}  # the lanes' updates in flight
 
 
@@ -2111,8 +2113,6 @@ def tick(now: float | None = None) -> None:
         recheck_needs_work(load()["items"], hzlib.load("merge_train"), rerun=True)
     except Exception as error:  # noqa: BLE001 - a re-check must not stop merges
         log(f"needs-work re-check failed: {error!r}")
-    record_asks(now)
-    record_beadlint(now)
     try:  # settle the open batch, form the next (off by default); an import or tick failure never stops the arms
         from . import batch_queue
 
@@ -2148,6 +2148,8 @@ def tick(now: float | None = None) -> None:
     except Exception as error:  # noqa: BLE001 - an alarm never stops merges
         log(f"main-sonar alarm failed: {error!r}")
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
+    record_asks(now)  # after the timer: they read the tracker, and a slow one cost it a decision (23 Dec 2026)
+    record_beadlint(now)
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
 
@@ -2462,9 +2464,10 @@ def awaited() -> list[settled.Head]:
     except (OSError, ValueError):
         timer = None
     try:
-        return settled.waiting(load()["items"], timer, hzlib.CORE, core_facts.aggregate())
-    except rc.CandidateError:
-        return settled.waiting(load()["items"], None, hzlib.CORE, "")
+        return LOOK.choose(settled.waiting(load()["items"], timer, hzlib.CORE, core_facts.aggregate_or_empty))
+    except Exception as error:  # noqa: BLE001 - a look is a convenience: the normal beat goes on
+        log(f"no looks before the next tick: {error!r}")
+        return []
 
 
 def wait_for_tick(interval: float, started: float) -> str:
@@ -2489,7 +2492,7 @@ def wait_for_tick(interval: float, started: float) -> str:
         if now_frozen and not frozen:
             return "merge freeze started"
         frozen = now_frozen
-        if heads and time.monotonic() >= look_at:
+        if heads and time.monotonic() >= look_at and deadline - time.monotonic() > settled.ANSWER_SECONDS:
             try:
                 happened = LOOK.ended(heads)
             except Exception as error:  # noqa: BLE001 - a look is a convenience: the normal beat goes on

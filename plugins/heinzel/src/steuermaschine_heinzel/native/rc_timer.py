@@ -292,7 +292,8 @@ def previous_open(previous: str) -> str:
 
 
 def read_main(gh: Any, repo: str, workflow: str, pinned: Any) -> tuple[str, str, str]:
-    """(red, sha, why-no-sha): main's red state and the newest commit green in its push run and in the macOS lane."""
+    """(red, sha, why-no-sha): main's red state and the newest commit green in its push run and in the macOS lane. The newest
+    push run and the newest lane decide each for itself: a green push run of a commit merged beside a lane hides no red lane."""
     from .queue_lib import main_lanes
 
     rows, why = gh.try_json(["run", "list", "-R", repo, "--workflow", workflow, "--branch", "main", "-L", str(RUNS),
@@ -300,13 +301,10 @@ def read_main(gh: Any, repo: str, workflow: str, pinned: Any) -> tuple[str, str,
     if not isinstance(rows, list) or not rows:
         return "", "", f"{NO_RUNS}{why or 'none'})"
     push, lane = main_lanes.split_runs(rows)
-    done = [r for r in sorted(rows, key=lambda r: -int(r.get("databaseId") or 0)) if r.get("status") == "completed"]
-    for run in done:
-        if run.get("conclusion") == "cancelled" or run.get("conclusion") == "skipped":
-            continue
-        if run.get("conclusion") != "success":
-            return f"run {run['databaseId']} at {str(run['headSha'])[:8]} {run.get('conclusion')}", "", ""
-        break
+    ended = sorted((r for r in rows if r.get("status") == "completed" and r.get("conclusion") not in ("cancelled", "skipped")), key=lambda r: -int(r.get("databaseId") or 0))
+    pushes, lanes = [r for r in ended if not main_lanes.is_macos_lane(r)], [r for r in ended if main_lanes.is_macos_lane(r)]
+    if red := next((r for r in (*pushes[:1], *lanes[:1]) if r.get("conclusion") != "success"), None):
+        return f"run {red['databaseId']} at {str(red['headSha'])[:8]} {red.get('conclusion')}", "", ""
     if isinstance(pinned, dict) and pinned.get("databaseId"):
         return f"pinned failure run {pinned['databaseId']} at {str(pinned.get('headSha'))[:8]}", "", ""
     # main is linear: a green lane run at a newer commit proves the lane for every older commit under it
