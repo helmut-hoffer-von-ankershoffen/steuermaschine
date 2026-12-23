@@ -432,6 +432,49 @@ def test_an_idle_minute_of_the_loop_reads_no_journal(rt, gh, bytes_read):
     assert passes[-1] == passes[0]  # the 59 idle passes read nothing
 
 
+def test_a_mirror_that_read_before_a_change_never_writes_over_the_newer_state(rt, monkeypatch):
+    """Review of c407707, B2: a command and the loop mirrored at the same moment, and the journal kept the older state for good
+    (5 of 130 times on a copy of the live state)."""
+    import contextvars
+    import threading
+
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine.subjects import JournalStore
+    from steuermaschine_heinzel.native import journal_view
+    from steuermaschine_heinzel.native.go_lib import legacy
+
+    folder = statedir.root()
+    rt.providers.store = JournalStore(folder)
+    journals, read, file = rt.providers.store.journals, legacy.queue_state, folder / "queue.json"
+    file.write_text(json.dumps({"items": [], "blocked": "old"}))
+    has_read, loop_is_done, slow = threading.Event(), threading.Event(), []
+
+    def queue_state(root):
+        found = read(root)
+        if threading.current_thread() in slow:  # the command: between its reading and its writing the loop has half a second
+            has_read.set()
+            loop_is_done.wait(0.5)
+        return found
+
+    monkeypatch.setattr(legacy, "queue_state", queue_state)
+
+    def loop():
+        assert has_read.wait(5)
+        file.write_text(json.dumps({"items": [], "blocked": "new"}))
+        journal_view.mirror_now()
+        loop_is_done.set()
+
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        threads = [threading.Thread(target=contextvars.copy_context().run, args=(work,)) for work in (journal_view.mirror_now, loop)]
+        slow.append(threads[0])
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert loop_is_done.is_set() and journals.latest("branch", "main", "queue")["blocked"] == "new"
+        assert journal_view.mirror_now() == []
+
+
 def alarm(text="stall", at=1.0, **more):
     return {"cls": "WARN", "text": text, "first": 1.0, "last": at, "notified": at, **more}
 
