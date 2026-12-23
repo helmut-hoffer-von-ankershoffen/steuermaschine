@@ -46,8 +46,8 @@ INVENTED = "".join(("AKIA", "Q3ZXK7PLMN4VTB2C"))
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 READ = re.compile(r"\bINF (\d+) commits scanned")
 # What is no trouble: gitleaks' own report, and git without the time to tell moved files from new ones; it then shows them in full.
-CALM = re.compile(r"\bINF\b|\bWRN leaks found: \d+$|\bWRN warning: (?:exhaustive rename detection was skipped due to too many files\.$|you may want to set your "
-                  r"diff\.(?:renameLimit|merge\.renameLimit) variable to at least \d+ and retry the command\.$)")
+CALM = re.compile(r"\b(?:INF\b|WRN leaks found: \d+$|WRN warning: exhaustive rename detection was skipped due to too many files\.$"
+                  r"|WRN warning: you may want to set your (?:diff|merge)\.renameLimit variable to at least \d+ and retry the command\.$)")
 STRINGS = re.compile(rb"[\x20-\x7e]{8,}")
 Row = dict[str, Any]
 

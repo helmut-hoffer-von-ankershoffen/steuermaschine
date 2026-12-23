@@ -10,6 +10,7 @@ from steuermaschine.defaults import Subprocess
 from steuermaschine.engine import Refuse
 from steuermaschine.native import NativeRuntime, using
 from steuermaschine.testing import fake_providers
+from steuermaschine_heinzel import confidentiality
 from steuermaschine_heinzel.native import preflight
 from steuermaschine_heinzel.native.ship_lib import deps, public_identity, push_gate, ship
 from steuermaschine_heinzel.native.ship_lib.public_identity import check
@@ -83,6 +84,20 @@ def test_push_refuses_a_term_in_the_name_or_the_content_of_a_file_even_when_a_la
         problems, count = check(rt, repo, "fix/proposed")
     assert count == 3 and any(said.replace("commit 2", "commit") in problem.replace("commit 2", "commit") for problem in problems), problems
     assert TERM not in "".join(problems) and all(problem.startswith("confidential: ") for problem in problems)
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("Fictional\u200bMarker", 1), ("ﬁctionalmarker", 1), ("f\u0131ctionalmarker", 1), ("F\u0130CTIONALMARKER", 1), ("grün fictional marker", 0), ("the first line\nfictionalmarker, ü", 1),
+    ("fictional", 0), ("", 0)])
+def test_a_term_is_found_behind_invisible_and_other_letters(text, found):
+    """The look for the longest word first must not lose what the pattern itself takes for the same letter."""
+    hits = list(confidentiality.scan("x", text, confidentiality.patterns([TERM])))
+    assert len(hits) == found and (not found or hits[0].line == text.count("\n") + 1)
+
+
+def test_text_in_utf_16_is_read_as_text():
+    assert confidentiality.text_bytes("Wort\n".encode("utf-16")) == "Wort\n" and "fictional" in confidentiality.text_bytes("a fictional word".encode("utf-16-le"))
+    assert confidentiality.text_bytes(b"\xff\xfehalf") and confidentiality.text_bytes(b"\0\1\2abcdef\0") == "abcdef" and confidentiality.text_bytes(b"caf\xe9 words") == " words"
 
 
 def test_what_the_public_main_holds_already_and_a_private_repository_are_no_finding(prepared, monkeypatch):
