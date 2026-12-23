@@ -121,8 +121,8 @@ class World:
             return self.ci if wf == "ci.yml" else ([self.runs[wf]] if wf in self.runs else [])
         if a[:2] == ("pr", "list"):
             return [self.pr] if self.pr else []
-        if a[:2] == ("release", "list"):
-            return [{"tagName": "app-v0.9.12", "isLatest": True}] if self.app and PLUGINS in a else []
+        if a[0] == "api" and a[1] in (f"repos/{PLUGINS}/releases/tags/app-v0.9.12", f"repos/{PLUGINS}/releases/latest"):
+            return {"tag_name": "app-v0.9.12", "draft": False} if self.app else default
         return default
 
 
@@ -305,8 +305,9 @@ def test_verify_lines(tool, monkeypatch, capsys):
 
 def test_verify_release_latest(tool, monkeypatch, capsys):
     v = tool("hz-verify")
-    monkeypatch.setattr(v.hzlib, "ghj", lambda *a, default=None: [{"tagName": "app-v0.9.11", "isLatest": True}] if PLUGINS in a else [])
+    monkeypatch.setattr(v.hzlib, "ghj", lambda *a, default=None: {"tag_name": "app-v0.9.11"} if a[1] in (f"repos/{PLUGINS}/releases/tags/app-v0.9.11", f"repos/{PLUGINS}/releases/latest") else default)
     assert v.main(["release", "app-v0.9.11", "--latest"]) == 0
+    assert v.main(["release", "app-v0.9.10"]) == 1
     assert "release app-v0.9.11 is latest" in capsys.readouterr().out
 
 

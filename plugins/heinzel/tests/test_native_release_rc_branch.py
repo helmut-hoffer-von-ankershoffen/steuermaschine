@@ -24,7 +24,7 @@ from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import rc_follow, rc_timer, release_drive, release_rc
 from steuermaschine_heinzel.native.queue_lib import wire
-from steuermaschine_heinzel.native.release_lib import rc, rc_branch, republish, signing
+from steuermaschine_heinzel.native.release_lib import listing, rc, rc_branch, republish, signing
 
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
 VERSION, TAG = "0.9.99rc17", "v0.9.99rc17"
@@ -51,7 +51,7 @@ class Github:
         self.commands.on(["uv"], self.script)
         self.commands.on(["gh", "run", "download"], Result(0))
         self.posts, self.lines, self.told, self.alarms = [], [], {}, []
-        self.releases = []
+        self.releases, self.no_tags, self.silent = [], False, 0
 
     def answer(self, key):
         value = self.said[key]
@@ -71,9 +71,19 @@ class Github:
         path = args[1].removeprefix(f"repos/{REPO}/")
         table = {"actions/runs?status=waiting&event=push&per_page=20": {"workflow_runs": [self.run]}, "actions/runs/7/pending_deployments": self.pending,
                  "keys?per_page=100": self.keys, "actions/variables?per_page=100": {"total_count": len(self.variables or []), "variables": self.variables},
-                 "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut, "releases?per_page=30": self.releases}
-        found = table.get(path)
+                 "actions/artifacts?name=candidate-stamp&per_page=30": {"artifacts": self.artifacts}, "actions/runs/9": self.cut}
+        found = self.listed(path) if path.startswith("releases") else table.get(path)
         return default if found is None else found
+
+    def listed(self, path):
+        """The releases as GitHub lists them for a token that may write: every draft first. A draft has no address of its own."""
+        if self.releases is None:
+            return None
+        if path.startswith("releases/tags/"):
+            return next((r for r in self.releases if f"releases/tags/{r['tag_name']}" == path and not r["draft"] and not self.no_tags), None)
+        query = dict(part.split("=") for part in path.partition("?")[2].split("&"))
+        size, page = int(query["per_page"]), int(query.get("page", 1))
+        return None if page == self.silent else sorted(self.releases, key=lambda r: not r["draft"])[(page - 1) * size:page * size]
 
     def get(self, path):
         return self.ghj("api", f"repos/{REPO}/{path}")
@@ -274,6 +284,27 @@ def test_a_plain_tag_that_is_no_unpublished_candidate_is_never_signed(change, wh
     hub = as_plain(Github())
     change(hub)
     assert approve_plain(hub) == [] and len(hub.alarms) == 1 and why in hub.alarms[0], hub.alarms
+
+
+@pytest.mark.parametrize("drafts", [0, 40, 250])
+@pytest.mark.parametrize("no_tags", [False, True])
+def test_a_public_candidate_is_never_signed_again_however_many_drafts_stand_before_it(drafts, no_tags):
+    """GitHub shows a token that may write all drafts first: with 30 of them the one page that was read held no published
+    release at all (bead fzr3n; 24 on 23 December 2026). NO_TAGS: GitHub gives no answer to the question for the one tag."""
+    hub = as_plain(Github())
+    hub.releases = [{"tag_name": f"v0.9.9{n % 9}rc{n}", "draft": True} for n in range(drafts)] + [{"tag_name": PLAIN, "draft": False, "prerelease": True}]
+    hub.no_tags = no_tags
+    assert approve_plain(hub) == [] and len(hub.alarms) == 1 and "is public already" in hub.alarms[0]
+    hub = as_plain(Github())  # and its own draft among them is no publication
+    hub.releases = [{"tag_name": f"v0.9.9{n % 9}rc{n}", "draft": True} for n in range(drafts)] + [{"tag_name": PLAIN, "draft": True}]
+    assert len(approve_plain(hub)) == 1 and hub.alarms == []
+
+
+def test_a_page_that_gives_no_answer_or_a_list_without_an_end_signs_nothing():
+    hub = as_plain(Github())
+    hub.releases, hub.silent = [{"tag_name": f"v0.9.9rc{n}", "draft": True} for n in range(140)], 2
+    assert approve_plain(hub) == [] and "cannot be read" in hub.alarms[0]
+    assert listing.every(lambda path: [{"tag_name": "x"}] * 100) is None and listing.every(lambda path: ["x"]) is None and listing.every(lambda path: {}) is None
 
 
 def test_the_channel_variable_is_what_mains_readiness_judges():

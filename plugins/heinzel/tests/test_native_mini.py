@@ -284,7 +284,7 @@ def test_standalone_update_reconciles_only_after_public_exact_acceptance(tmp_pat
     m = Mini(tmp_path)
     window = accepted_window(m, tmp_path, monkeypatch)
     assert m.run().exit_code == 0 and window.is_file()
-    assert not [call for call in m.commands.calls if call[:3] != ["gh", "release", "list"] and call[0] == "gh"]
+    assert not [call for call in m.commands.calls if call[-1:] != [f"repos/{release_stages.CORE}/releases/latest"] and call[0] == "gh"]
     assert not release_stages.read_record(m.state, "0.9.39")
 
     out = update_run(m, "--minimum", "0.9.39")
@@ -295,7 +295,7 @@ def test_standalone_update_reconciles_only_after_public_exact_acceptance(tmp_pat
     assert update_run(m, "--minimum", "0.9.39").exit_code == 0
     assert release_stages.read_record(m.state, "0.9.39") == record
     assert {call[0] for call in m.commands.calls} == {"hz", "curl", "ps", "lsof", "gh"}
-    assert len([call for call in m.commands.calls if call[0] == "gh" and call[2] != "list" and "/releases/tags/" not in call[2]]) == 2
+    assert len([call for call in m.commands.calls if call[0] == "gh" and "/releases/latest" not in call[2] and "/releases/tags/" not in call[2]]) == 2
     assert not [call for call in m.commands.calls if call[:3] == ["hz", "system", "update"]]
 
 
@@ -563,10 +563,9 @@ def test_the_doctor_exit_and_its_report_must_agree(tmp_path, monkeypatch):
     doctor_unverified(m)
 
 
-def github(m, latest="0.9.98", rows=None, accepted=True):
-    rows = rows if rows is not None else [{"tagName": "v0.9.99rc2", "isLatest": False, "isPrerelease": True, "isDraft": False},
-                                          {"tagName": f"v{latest}", "isLatest": True, "isPrerelease": False, "isDraft": False}]
-    m.commands.on(["gh", "release", "list"], Result(0, json.dumps(rows)))
+def github(m, latest="0.9.98", row=None, accepted=True):
+    row = row if row is not None else {"tag_name": f"v{latest}", "prerelease": False, "draft": False}
+    m.commands.on(["gh", "api", f"repos/{release_stages.CORE}/releases/latest"], Result(0, json.dumps(row)))
     m.commands.on(["gh", "release", "download"], lambda argv: Result(0, marker(version=argv[3][1:], accepted=accepted)))
 
 
@@ -588,7 +587,7 @@ def test_latest_is_the_accepted_github_latest_not_stale_receipts(tmp_path):
 def test_a_published_rc_is_never_latest(tmp_path):
     m = Mini(tmp_path)
     m.receipt("0.9.83", 5)
-    github(m, rows=[{"tagName": "v0.9.99rc2", "isLatest": True, "isPrerelease": True, "isDraft": False}])
+    github(m, row={"tag_name": "v0.9.99rc2", "prerelease": True, "draft": False})
     newer_install(m, "0.9.83")
     out = m.run()
     assert out.stdout.splitlines()[0].startswith("latest=0.9.83 (local receipts; GitHub Latest unavailable)")

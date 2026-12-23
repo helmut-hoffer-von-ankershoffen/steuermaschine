@@ -226,6 +226,21 @@ def test_a_list_that_hits_the_page_limit_is_named_as_cut(tmp_path):
     assert len(release_tags(out)) == 100 * activity.RELEASE_PAGES
 
 
+def test_a_page_full_of_drafts_is_not_the_newest_page(tmp_path):
+    """GitHub puts every draft first. With a hundred of them the newest releases stood on a page that was read once in a while only."""
+    fake, base = world(), f"repos/{OWNER}/heinzel/releases?per_page=100"
+    fake.on(base, [{**row, "draft": True, "published_at": None} for row in release_page(500, 100, 1)])
+    fake.on(f"{base}&page=2", release_page(0, 100, 1)).on(f"{base}&page=3", release_page(100, 100, 95))
+    out = run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=60)
+    assert len(release_tags(out)) == 200 and json.loads(out.stdout)["releases_cut"] == []
+    for name in tmp_path.rglob("status-activity.json"):
+        name.unlink()
+    fake.calls.clear()
+    assert release_tags(run(tmp_path, fake, "--format", "json", status_activity_cache_seconds=60)) == release_tags(out)
+    asked = [" ".join(map(str, call)) for call in fake.calls]
+    assert any("&page=2" in line for line in asked) and not any("&page=3" in line for line in asked)
+
+
 def test_open_bugs_per_priority_and_their_history_are_rebuilt_from_created_and_closed_times(tmp_path):
     fake = world()
     fake.on("list --status all --json", [bead("b1", priority=1, created=6 * 86400, labels=("bug", "core")), bead("b2", priority=0, created=3 * 86400, labels=("bug", "sm")),

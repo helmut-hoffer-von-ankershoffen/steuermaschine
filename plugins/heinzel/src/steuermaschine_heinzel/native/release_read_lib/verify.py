@@ -57,10 +57,11 @@ def site(args) -> bool:
 
 def release(args) -> bool:
     repo = hzlib.SHORT[args.repo] if args.repo else (hzlib.PLUGINS if args.tag.startswith("app-") else hzlib.CORE)
-    found = next((r for r in hzlib.ghj("release", "list", "-R", repo, "-L", "20", "--json", "tagName,isLatest", default=[]) or [] if r["tagName"] == args.tag), None)
-    ok = line(found is not None, f"release {args.tag} in {repo.split('/')[-1]}")
-    if args.latest and found:
-        ok &= line(found["isLatest"], f"release {args.tag} is latest")
+    found = hzlib.ghj("api", f"repos/{repo}/releases/tags/{args.tag}", default=None)  # by its tag: the newest twenty are candidates
+    ok = line(isinstance(found, dict) and found.get("tag_name") == args.tag, f"release {args.tag} in {repo.split('/')[-1]}")
+    if args.latest and ok:
+        newest = hzlib.ghj("api", f"repos/{repo}/releases/latest", default=None)
+        ok &= line(isinstance(newest, dict) and newest.get("tag_name") == args.tag, f"release {args.tag} is latest")
     return ok
 
 

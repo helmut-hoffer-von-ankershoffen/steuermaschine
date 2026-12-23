@@ -37,7 +37,7 @@ from typing import Any
 
 from steuermaschine.engine import Wait
 
-from . import rc, stage
+from . import listing, rc, stage
 
 PUBLISH = ".github/workflows/publish.yml"
 CUT = f".github/workflows/{rc.CUT_WORKFLOW}"
@@ -130,12 +130,14 @@ def check_run(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], repo
 
 
 def check_unpublished(tag: str, get: Read) -> None:
-    """A candidate with a plain number is signed before it is public, never after: its files may be the release."""
+    """A candidate with a plain number is signed before it is public, never after: its files may be the release. GitHub is asked
+    for the tag, and, as GET does not tell "not found" from "no answer", for every page of the list (`listing`)."""
     if not stage.plain(tag):
         return
-    listed = get("releases?per_page=30")
-    require(isinstance(listed, list), f"whether {tag} is public already cannot be read")
-    require(not any(isinstance(r, dict) and r.get("tag_name") == tag and r.get("draft") is not True for r in listed or []), f"{tag} is public already: its files are signed once")
+    named = get(f"releases/tags/{tag}")
+    rows = [named] if isinstance(named, dict) and named.get("tag_name") == tag else listing.every(get)
+    require(rows is not None, f"whether {tag} is public already cannot be read")
+    require(not any(r.get("tag_name") == tag and r.get("draft") is not True for r in rows or []), f"{tag} is public already: its files are signed once")
 
 
 def check_settings(get: Read) -> str:

@@ -208,14 +208,13 @@ def test_real_release_queries(monkeypatch):
     real = train.Real()
     gh_script(monkeypatch, {"pr list": [{"headRefName": "release/v1"}, {"headRefName": "bump/x"}, {"headRefName": "fix/a"}]})
     assert real.release_pr_open() == 2
-    releases = [{"tag_name": "v0.9.9", "published_at": "2026-01-01T00:00:00Z"},
-                {"tag_name": "v0.9.10", "published_at": "2026-01-02T00:00:00Z"},
-                {"tag_name": "v9.9.9.dev1", "published_at": "2026-01-03T00:00:00Z"},
-                {"tag_name": "v0.9.11", "draft": True, "published_at": "2026-01-04T00:00:00Z"}]
-    gh_script(monkeypatch, {"releases?per_page": releases})
+    releases = [{"tagName": "v0.9.9", "publishedAt": "2026-01-01T00:00:00Z"},
+                {"tagName": "v0.9.10", "publishedAt": "2026-01-02T00:00:00Z"},
+                {"tagName": "v9.9.9.dev1", "publishedAt": "2026-01-03T00:00:00Z"}]
+    gh_script(monkeypatch, {"--exclude-drafts": releases})
     tag, stamp = real.latest_tag()
     assert tag == "v0.9.10" and stamp > 0
-    gh_script(monkeypatch, {"releases?per_page": [], "releases/latest": {"tag_name": "v0.1.0", "published_at": "2026-01-01T00:00:00Z"}})
+    gh_script(monkeypatch, {"release list": [], "releases/latest": {"tag_name": "v0.1.0", "published_at": "2026-01-01T00:00:00Z"}})
     assert real.latest_tag()[0] == "v0.1.0"
     gh_script(monkeypatch, {"compare": {"commits": [{"sha": "s1", "commit": {"message": "fix(x): a"}},
                                                     {"sha": "s2", "commit": {"message": "feat(y): b"}}]}})

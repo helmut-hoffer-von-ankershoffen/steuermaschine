@@ -23,7 +23,7 @@ from typing import Any
 
 from steuermaschine.engine import Refuse
 
-from . import recovery_preflight, rejection, versions
+from . import listing, recovery_preflight, rejection, versions
 from .replace_tag import ACTIVE, SHA, TAG_WORKFLOW, read_tag
 
 FIELD = "republish"
@@ -64,8 +64,8 @@ def next_step(r: Any, version: str, failed: list[dict[str, Any]]) -> str:
     tag's commit, oldest first. --republish and --replace-tag are named only when their own first checks would pass."""
     run, tag = failed[-1], f"v{version}"
     attempt = run.get("run_attempt")
-    releases = r.hzlib.ghj("api", f"repos/{r.CORE}/releases?per_page=100", default=None)
-    drafts = [row for row in releases if isinstance(row, dict) and row.get("tag_name") == tag and row.get("draft") is True] if isinstance(releases, list) else []
+    releases = listing.every(lambda path: r.hzlib.ghj("api", f"repos/{r.CORE}/{path}", default=None))
+    drafts = [row for row in releases or [] if row.get("tag_name") == tag and row.get("draft") is True]
     first = "".join(f"delete the draft the failed Publish left (never the tag): gh api -X DELETE repos/{r.CORE}/releases/{row.get('id')}; " for row in drafts)
     if type(attempt) is int and attempt >= recovery_preflight.MAX_ATTEMPTS:
         if versions.is_rc(version):
@@ -104,8 +104,8 @@ def tagged(r: Any, version: str, record: Any) -> tuple[str, str]:
 def refuse_published(r: Any, version: str) -> None:
     """Every surface that already has the version, with its true next step; fails closed on an unreadable one."""
     tag = f"v{version}"
-    releases = r.hzlib.ghj("api", f"repos/{r.CORE}/releases?per_page=100", default=None)
-    if not isinstance(releases, list) or not all(isinstance(row, dict) for row in releases):
+    releases = listing.every(lambda path: r.hzlib.ghj("api", f"repos/{r.CORE}/{path}", default=None))
+    if releases is None:
         raise r.Stop("republish: cannot read the Core releases")
     mine = [row for row in releases if row.get("tag_name") == tag]
     if any(row.get("draft") is not True for row in mine):

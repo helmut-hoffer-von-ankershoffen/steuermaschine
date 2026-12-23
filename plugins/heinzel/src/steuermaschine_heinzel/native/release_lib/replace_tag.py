@@ -47,7 +47,7 @@ from steuermaschine.engine import Refuse
 
 from ... import state as statedir
 from ..queue_lib import core_policy, release_candidate
-from . import ios, recovery_pr, recovery_preflight, rejection, versions
+from . import ios, listing, recovery_pr, recovery_preflight, rejection, versions
 
 FIELD = "tag_replacement"
 TAG_WORKFLOW = "release-tag.yml"
@@ -151,11 +151,11 @@ def published_on(r: Any, version: str, data: dict[str, Any], commit: str = "") -
     """Every release surface that already has the version; fails closed on an unreadable one. An iOS build that a step
     started at the tag COMMIT uploaded and never confirmed (the publish never came) is none: see `ios.unconfirmed_build`."""
     tag, found = f"v{version}", []
-    releases = r.hzlib.ghj("api", f"repos/{r.CORE}/releases?per_page=100", default=None)
-    if not isinstance(releases, list):
+    releases = listing.every(lambda path: r.hzlib.ghj("api", f"repos/{r.CORE}/{path}", default=None))
+    if releases is None:
         raise r.Stop("replace-tag: cannot read the Core releases")
     for row in releases:
-        if isinstance(row, dict) and row.get("tag_name") == tag:
+        if row.get("tag_name") == tag:
             found.append("the GitHub release" + (" (draft)" if row.get("draft") else ""))
     try:
         r.verify_drop_unpublished_on_pypi(version)

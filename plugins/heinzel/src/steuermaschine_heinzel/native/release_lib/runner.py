@@ -569,8 +569,7 @@ def previous_gate(version: str) -> tuple[Callable[[], None], Callable[[], None]]
 def newest_core_tag() -> tuple[int, str]:
     """(gh exit, newest vX.Y.Z tag): held pre-releases count (Publish holds every release until acceptance, core
     ADR 0114), so a held or absorbed N is never cut again; Dev builds, app-v tags and drafts never count."""
-    code, out = hzlib.gh("api", f"repos/{CORE}/releases?per_page=30", "--jq",
-                         "[.[] | select(.draft | not) | .tag_name] | .[]")
+    code, out = hzlib.gh("release", "list", "-R", CORE, "--exclude-drafts", "-L", "200", "--json", "tagName", "--jq", ".[].tagName")
     tags = [t for t in out.split() if t.startswith("v") and FINAL_VERSION.fullmatch(t[1:])] if code == 0 else []
     if tags:  # a release candidate is never the latest core release: the next patch after it is its final
         return 0, max(tags, key=lambda t: vkey(t[1:]))
@@ -4201,8 +4200,7 @@ ACCEPTANCE_ASSET = "acceptance.json"
 
 def newest_final_tag() -> str | None:
     """The newest published FINAL vX.Y.Z (held pre-releases, drafts, Dev builds, app-v excluded); Stop when unreadable."""
-    code, out = hzlib.gh("api", f"repos/{CORE}/releases?per_page=30", "--jq",
-                         "[.[] | select((.draft | not) and (.prerelease | not)) | .tag_name] | .[]")
+    code, out = hzlib.gh("release", "list", "-R", CORE, "--exclude-drafts", "--exclude-pre-releases", "-L", "30", "--json", "tagName", "--jq", ".[].tagName")
     if code != 0:
         raise Stop("promote: cannot read the published final releases")
     tags = [t for t in out.split() if t.startswith("v") and FINAL_VERSION.fullmatch(t[1:])]

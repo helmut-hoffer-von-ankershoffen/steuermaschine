@@ -35,7 +35,7 @@ SCENARIOS: dict[str, dict] = {
     "resume-main-red": {
         "tools": 0, "argv": ["0.9.41", "--timeout", "1"], "state": {},
         "gh": {
-            f"api repos/{REPO}/releases?per_page=30": "v0.9.40\nv0.9.39\n",
+            f"release list -R {REPO} --exclude-drafts": "v0.9.40\nv0.9.39\n",
             f"api repos/{REPO}/git/ref/tags/v0.9.41": 404,
             f"api repos/{REPO}/commits/main": TIP + "\n",
             "run list": [{"databaseId": 900, "status": "completed", "conclusion": "failure", "createdAt": "2026-11-12T18:00:00Z", "headSha": TIP, "displayTitle": "feat: x", "attempt": 1}],
