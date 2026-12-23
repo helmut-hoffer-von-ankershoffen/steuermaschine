@@ -306,7 +306,8 @@ def bead_of(rt: Any, row: dict[str, Any], count: int) -> str:
     """The test's one bead: a note on the open one, else a new one. Never stops a ship: a failure is one line."""
     store, test = rt.providers.store, str(row["test"])
     known = str((store.load(BEAD, test) or {}).get("bead") or "")
-    seen = f"failed in the full suite, passed alone: load {row['load']:.0f}, {row['seconds']:.1f} s, tree {row['tree'][:12]}; {row['message'] or 'no message'}"[:600]
+    where = row.get("where") or "the full suite"
+    seen = f"failed in {where}, passed when it ran again: load {row['load']:.0f}, {row['seconds']:.1f} s, tree {row['tree'][:12]}; {row['message'] or 'no message'}"[:600]
     try:
         if known and "CLOSED" not in str(_call("beads tasks show", bead=known).text).partition("\n")[0].upper():
             _call("beads tasks note", bead=known, text=f"seen {count} times in {ledger.DAYS} days; {seen}")
@@ -348,9 +349,11 @@ def record_flaky(rt: Any, wt: Path, head: str, tree: str, record: dict[str, Any]
         row = {"at": now, "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "test": failure["test"], "seconds": float(failure.get("seconds") or 0),
                "message": str(failure.get("message") or ""), "load": float(record["load"]), "tree": tree, "head": head,
                "branch": branch}
+        if record.get("where"):
+            row["where"] = record["where"]
         count = 1 + sum(1 for seen in ledger.rows(path) if seen["test"] == row["test"] and now - seen["at"] <= ledger.DAYS * 86400)
         ledger.append(path, {**row, "bead": bead_of(rt, row, count)})
-        rt.say(f"suite: flaky, recorded: {row['test']} (passed alone; {count}x in {ledger.DAYS} days)")
+        rt.say(f"flaky, recorded: {row['test']} ({count}x in {ledger.DAYS} days)")
 
 
 def run(rt: Any, wt: Path, own_only: str, reason: str = "") -> SuiteCheck:

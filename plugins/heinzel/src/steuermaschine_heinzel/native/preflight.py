@@ -205,6 +205,11 @@ def gated(allow_full: bool = False, full: bool = True, timeout: int | None = Non
     return gate
 
 
+def passed_on_repeat(cmd: Sequence[object], cwd: object, env: dict[str, str] | None, reason: str) -> None:
+    """Tell the run lock that what failed in CMD (as `gated` ran it) passed when it ran again by itself."""
+    lock_of().passed_on_repeat(Request(argv=[str(word) for word in cmd], environ=child_environment() | (env or {}), cwd=str(cwd or ""), rerun_flaky=reason))
+
+
 def trusted_of(rt: NativeRuntime) -> texts.Trusted:
     """The repositories checked by Core's checker, and the Core clone it is read from (cqzla)."""
     repos = rt.settings.get("preflight_trusted_checker_repos") or []

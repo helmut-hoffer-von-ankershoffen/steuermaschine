@@ -151,6 +151,8 @@ if len(changed) < 200:
 try:
     tests, _lanes, _why = ci_focus.selection(root, base)
 except Exception as error:
+    if type(error) not in (LookupError, SyntaxError):  # a doubt about the change is the same there; a slow git is this machine's
+        raise
     answer(True, " ".join(str(error).split())[:160] or type(error).__name__)
 answer(False, f"its CI runs only the {len(tests)} test files the change can affect")
 '''

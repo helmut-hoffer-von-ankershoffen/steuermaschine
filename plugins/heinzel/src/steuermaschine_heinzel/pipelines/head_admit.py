@@ -94,6 +94,8 @@ def check(ctx: Ctx) -> str:
         why = not_ready(report.render())
         load = f'   (only the machine\'s load failed it: sm check {wt} --rerun-flaky "REASON", then this command again)' if "--rerun-flaky" in why else ""
         raise Refuse(why, f"fix all of it in one commit, then: sm head admit {wt}{load}")
+    if live_changed():  # as after the suite: the other steps belong to the version that is live now
+        raise Wait("another sm is live since the check started; the receipt is kept, so it does not run again", "the new version; run the same command again")
     later = getattr(report, "ci_must_run", None)
     return f"READY at {ctx.subject.key[:12]}" + (f"; deferred to CI: {', '.join(later)}" if later else "")
 

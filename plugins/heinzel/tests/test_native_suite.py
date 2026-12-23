@@ -498,9 +498,16 @@ def core_with_a_selector(tmp_path, selection, *changed):
     return json.loads(done.stdout)
 
 
+@pytest.mark.parametrize("selection", ["raise KeyError()", "raise TimeoutError()", "import subprocess; raise subprocess.TimeoutExpired('git', 120)"])
+def test_a_fault_of_this_machine_is_no_answer_so_the_suite_runs(tmp_path, selection):
+    """Review of fe73fda, S2: a git over its time limit here would have said "full run" while CI narrows."""
+    with pytest.raises(AssertionError, match=r"KeyError|TimeoutE"):
+        core_with_a_selector(tmp_path, selection, "src/a.py")
+
+
 @pytest.mark.parametrize(("selection", "changed", "full", "why"), [
     ("raise LookupError('uv.lock: shared path,\\n selects the full set')", ("src/a.py",), True, "uv.lock: shared path, selects the full set"),
-    ("raise KeyError()", ("src/a.py",), True, "KeyError"),  # as in CI: every doubt is the full run
+    ("raise SyntaxError('src/a.py cannot be parsed')", ("src/a.py",), True, "src/a.py cannot be parsed"),  # as in CI: a doubt about the change is the full run
     ("return ['tests/unit/a_test.py'] * 3, ['cli'], '1 changed file(s)'", ("src/a.py",), False, "its CI runs only the 3 test files the change can affect"),
     ("raise LookupError('full set')", ("apple/App/A.swift",), False, "its CI runs no Python tests for this change"),
     ("raise LookupError('full set')", ("docs/a.md", "tests/unit/site_pages_test.py"), False, "only documents and the site changed"),

@@ -26,9 +26,10 @@ from steuermaschine.config import child_environment, environment, user_config
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import native, runtime
+from steuermaschine.native import native, runtime, writers_paused
 from steuermaschine.preflight import SKIP, PreflightReport, Step
 
+from .. import state as statedir
 from . import affected, gallery_sync, lock, suite
 from . import preflight as _preflight
 from .affected_lib import select
@@ -125,6 +126,16 @@ def bound(rt: Any, wt: Path, base: str, allow_full: bool = False, full: bool = F
     branch = c.git("rev-parse", "--abbrev-ref", "HEAD")[1].strip()
     c.branch = "" if branch == "HEAD" else branch
     return c
+
+
+def paused(gate: _preflight.Shell) -> _preflight.Shell:
+    """GATE without the writers' lock while a command queues and runs, as in the suite: neither writes state (native.writers_paused)."""
+
+    def run(cmd: Sequence[object], cwd: object = None, env: dict[str, str] | None = None) -> tuple[int, str]:
+        with writers_paused():
+            return gate(cmd, cwd=cwd, env=env)
+
+    return run
 
 
 @contextmanager
@@ -444,8 +455,9 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "by its own timeout, a crashed test worker), it runs once more on the same tree. Once per command and tree, only after a\n"
     "failure of class test; the reason (8 characters or more) goes to the gate history and into the receipt. A real failure\n"
     "fails again and is then fixed in the tree. `sm ship` has no such option: get the receipt here, then ship again. sm does the\n"
-    "same once by itself when the output names a time limit or a crashed worker and the load was over one per core: it waits for\n"
-    "three quarters of that load, and records it the same way. With a suite receipt for this tree no test the suite ran runs again.\n"
+    "same once by itself when every failed test went over its time limit or lost its worker, at a load over one per core: it waits\n"
+    "for three quarters of that load and runs those tests again; they are named, in the receipt and in the ledger of flaky tests. One\n"
+    "failure for another reason, and nothing runs again. With a suite receipt for this tree no test the suite ran runs again.\n"
     "Checks of Core worktrees run one after another on a machine (a check waits up to 30 minutes for its turn).\n"
     "Validation host (the setting validate_host, an ssh alias with key login): the run happens there. The worktree as it is\n"
     "(HEAD plus uncommitted files) goes there as a git pack, its tree hash is checked there before anything runs, the same sm\n"
@@ -539,7 +551,18 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
     c = bound(rt, wt, ref, allow_full, full or allow_full, reason)
     hint, repeats = rerun_hint(wt), list[str]()  # why sm itself ran a test command again
     clock = providers.clock
-    with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
+
+    def nap(seconds: float) -> None:
+        with writers_paused():  # a check may wait half an hour: the live sm can be switched meanwhile
+            clock.sleep(seconds)
+
+    def passed(cmd: Any, cwd: Any, env: Any, why: str, failures: Any, load: float) -> None:
+        repeats.append(why)
+        if cmd is not None:
+            _preflight.passed_on_repeat(cmd, cwd, {**(env or {}), **cheap.HOSTED_GIT}, why)
+        suite.record_flaky(rt, wt, c.sha, suite.state_of(providers.commands, wt)[1], {"failures": [f.__dict__ for f in failures], "load": load, "where": "sm check"})
+
+    with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=nap, clock=clock.now,
                     load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands),
                     wait=0.0 if no_wait else slots.LINE_SECONDS, at_once=slots.AT_ONCE) as grant:
         if lease := grant.lease:
@@ -554,8 +577,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                                         cheap.HEAVY_SECONDS if heavy else cheap.FAST_SECONDS)
 
                 c.heavy = through(reason, heavy=True)
-                c.gate = patient.repeated(through(reason), through, lambda: start_load(rt.settings, providers.commands), machine().cores, clock, rt.say,
-                                          spent.credit, repeats.append, hint)
+                c.gate = patient.repeated(through(reason), patient.Repeat(
+                    through, lambda: start_load(rt.settings, providers.commands), machine().cores, statedir.path("check-reports"), clock.now, nap, rt.say,
+                    spent.credit, passed, hint))
             if (found := suite.receipt(providers.store, providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])) is not None:
                 c.gate = patient.covered(c.gate, found, wt, rt.say)
             try:
@@ -565,7 +589,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             c.plan = cheap.plan(c, selection, extra, web_tests=web_tests, vitest_exact=vitest_exact, pytest_exact=pytest_exact)
             if "guards" not in skipped and "docs" not in skipped:
                 cheap.share_docs_guards(c.plan)
-            with isolated_gate(c.gate) as c.gate:
+            with isolated_gate(c.gate) as inner:
+                c.gate = paused(inner)
+                c.heavy = paused(c.heavy) if c.heavy is not None else None
                 steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
         else:  # no slot, or a loaded machine: nothing ran, so nothing is READY: exit 75, the same command again later
             raise Wait(f"sm check ran nothing: {grant.deferred}", "a free check slot and a quieter machine; run the same command again")
