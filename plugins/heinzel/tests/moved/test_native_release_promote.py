@@ -44,8 +44,8 @@ def fake_gh(rel, monkeypatch, states, *, edit_code=0, finals="v1.2.3\n", receipt
             return where(args[1].split("/", 3)[3])
         if args[0] == "api" and args[1].endswith("/releases/latest"):
             return 0, (named.pop(0) if len(named) > 1 else named[0]) + "\n"
-        if args[0] == "api":
-            assert "releases?per_page=30" in args[1] and "prerelease | not" in args[3]
+        if args[:2] == ("release", "list"):
+            assert "--exclude-drafts" in args and "--exclude-pre-releases" in args
             return (0, finals) if finals is not None else (1, "")
         calls.append(args)
         assert args[:3] == ("release", "edit", "v1.2.4")
@@ -179,5 +179,5 @@ def test_held_newer_releases_and_dev_builds_do_not_block_promotion(rel, monkeypa
 
 def test_the_newest_tag_counts_held_releases_but_never_dev_builds_or_app(rel, monkeypatch):
     out = "v0.9.36.dev3\nchannel\nv0.9.35\nv0.9.34\napp-v0.9.34\n"
-    monkeypatch.setattr(rel.hzlib, "gh", lambda *a: (0, out) if "releases?per_page=30" in a[1] else (1, ""))
+    monkeypatch.setattr(rel.hzlib, "gh", lambda *a: (0, out) if a[:2] == ("release", "list") and "--exclude-drafts" in a and "--exclude-pre-releases" not in a else (1, ""))
     assert rel.newest_core_tag() == (0, "v0.9.35")

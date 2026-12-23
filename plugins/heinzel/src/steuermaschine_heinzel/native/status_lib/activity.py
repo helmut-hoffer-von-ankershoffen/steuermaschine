@@ -321,7 +321,7 @@ def releases(gh: Any, names: list[str], now: float, history: Path | None, keep: 
     """The published releases of each repository (drafts left out), newest first; the repositories whose list does not
     reach RELEASE_DAYS back; and what could not be read.
 
-    The newest page is read every time. A repository with a full page is read on until a release older than
+    The newest page is read every time, and the pages of drafts that GitHub puts before it. A repository with a full page is read on until a release older than
     RELEASE_DAYS; those rows are kept in HISTORY and reused for KEEP seconds, so the older pages cost one read a
     KEEP and not one per call. Without HISTORY, read fresh pages for an exact publication count until the list ends or the page cap is
     reached, irrespective of individual publication dates."""
@@ -347,14 +347,19 @@ def releases(gh: Any, names: list[str], now: float, history: Path | None, keep: 
 
     def read(name: str) -> tuple[list[dict[str, Any]], float | None, bool, str]:
         """(the rows, when the older pages were read now, whether the list is cut, why not all)"""
-        newest, why = page(name, 1)
-        if why or complete(newest):
-            return newest, None, False, why
+        newest: list[dict[str, Any]] = []
+        for first in range(1, RELEASE_PAGES + 1):  # the drafts come first: the newest page is the first one that shows a published release
+            rows, why = page(name, first)
+            newest += rows
+            if why or complete(rows):
+                return newest, None, False, why
+            if not all(r.get("draft") for r in rows):
+                break
         if name in kept:
             (_, older, cut), read_at = kept[name], None
         else:
-            older, rows, read_at = [], newest, now
-            for number in range(2, RELEASE_PAGES + 1):
+            older, read_at = [], now
+            for number in range(first + 1, RELEASE_PAGES + 1):
                 rows, why = page(name, number)
                 if why:
                     return newest + older, None, True, why

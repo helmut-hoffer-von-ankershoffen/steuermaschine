@@ -6,10 +6,17 @@
    "repos/helmut-hoffer-von-ankershoffen/heinzel/git/ref/tags/v0.9.41"
   ],
   [
-   "api",
-   "repos/helmut-hoffer-von-ankershoffen/heinzel/releases?per_page=30",
+   "release",
+   "list",
+   "-R",
+   "helmut-hoffer-von-ankershoffen/heinzel",
+   "--exclude-drafts",
+   "-L",
+   "200",
+   "--json",
+   "tagName",
    "--jq",
-   "[.[] | select(.draft | not) | .tag_name] | .[]"
+   ".[].tagName"
   ],
   [
    "api",
@@ -67,7 +74,7 @@
   },
   "api repos/helmut-hoffer-von-ankershoffen/heinzel/commits/main": "ffffffffffffffffffffffffffffffffffffffff\n",
   "api repos/helmut-hoffer-von-ankershoffen/heinzel/git/ref/tags/v0.9.41": 404,
-  "api repos/helmut-hoffer-von-ankershoffen/heinzel/releases?per_page=30": "v0.9.40\nv0.9.39\n",
+  "release list -R helmut-hoffer-von-ankershoffen/heinzel --exclude-drafts": "v0.9.40\nv0.9.39\n",
   "run list": [
    {
     "attempt": 1,

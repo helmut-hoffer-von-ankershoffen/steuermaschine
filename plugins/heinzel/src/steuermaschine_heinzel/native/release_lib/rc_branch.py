@@ -36,8 +36,9 @@ from pathlib import Path
 from typing import Any
 
 from steuermaschine.engine import Wait
+from steuermaschine.github import Gh
 
-from . import rc, stage
+from . import one_release, rc, stage
 
 PUBLISH = ".github/workflows/publish.yml"
 CUT = f".github/workflows/{rc.CUT_WORKFLOW}"
@@ -129,13 +130,17 @@ def check_run(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], repo
     require(pending[0].get("current_user_can_approve"), "this account may not approve the signing environment")
 
 
-def check_unpublished(tag: str, get: Read) -> None:
-    """A candidate with a plain number is signed before it is public, never after: its files may be the release."""
+def check_unpublished(tag: str, repo: str, commands: Any) -> None:
+    """A candidate with a plain number is signed before it is public, never after: its files may be the release. One that was
+    public and is hidden now counts as public: people have its files."""
     if not stage.plain(tag):
         return
-    listed = get("releases?per_page=30")
-    require(isinstance(listed, list), f"whether {tag} is public already cannot be read")
-    require(not any(isinstance(r, dict) and r.get("tag_name") == tag and r.get("draft") is not True for r in listed or []), f"{tag} is public already: its files are signed once")
+    try:
+        row = one_release.named(lambda args: Gh(commands, repo).try_json(["api", *args])[0], repo, tag)
+    except one_release.Unread as error:
+        raise Refused(f"whether {tag} is public already cannot be read: {error}") from None
+    hidden = " and hidden now" if row is not None and row.get("draft") is True else ""
+    require(row is None or not one_release.was_public(row), f"{tag} {'was' if hidden else 'is'} public already{hidden}: its files are signed once")
 
 
 def check_settings(get: Read) -> str:
@@ -315,7 +320,7 @@ def mismatch(tag: str, run: dict[str, Any], pending: list[dict[str, Any]], repo:
     """Why this waiting run is outside the authorization; None when every condition holds."""
     try:
         check_run(tag, run, pending, repo, environment, get)
-        check_unpublished(tag, get)
+        check_unpublished(tag, repo, commands)
         require(proof(tag, repo, get, commands, core, say) == run.get("head_sha"), "the run is not at the tagged commit")
     except Refused as refusal:
         return refusal

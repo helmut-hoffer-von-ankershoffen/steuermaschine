@@ -89,6 +89,7 @@ from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
 from . import settled  # noqa: E402
+from ..why_lib import threads as review_threads  # noqa: E402
 from . import standstill  # noqa: E402
 from . import sonar_main  # noqa: E402
 from . import red_alarm  # noqa: E402
@@ -417,6 +418,19 @@ def recheck_needs_work(items: list[dict], merge, rerun: bool = False) -> None:
         log(f"{item['key']}: requeued: checks " + ("green again" if green else "run again") + f" at the pinned head {pin[:8]}")
 
 
+def open_threads(item: dict[str, Any], state: str | None, rollup: list[dict[str, Any]], required: Any, everything: list[dict[str, Any]]) -> list[review_threads.Thread]:
+    """The unresolved review threads of a PR that GitHub holds although every check is there and green; [] otherwise. #1484
+    stood for hours as "checks not settled" while one CodeQL thread held it (23 December 2026)."""
+    from . import stall
+
+    if (state != "BLOCKED" or not stall.green(rollup) or any(stall.check_result(c) == "PENDING" for c in everything)
+            or stall.required_missing(required, everything) or stall.required_not_green(required, everything)):
+        return []
+    owner, _, name = str(item["repo"]).partition("/")
+    return review_threads.parse(hzlib.ghj("api", "graphql", "-f", f"query={review_threads.QUERY}", "-F", f"owner={owner}", "-F", f"repo={name}",
+                                          "-F", f"number={item['pr']}", default=None))
+
+
 def record_wait(item: dict, verdict: str, info: dict, rollup: list, advisory: object, now: float | None = None) -> None:
     """Keep `ready_since` / `waiting_since` and the real reason on the item, name it in the log, and raise the stall
     alarm when GitHub holds a PR whose checks are all green (RCA 2026-11-12: #790 sat BLOCKED for three hours).
@@ -433,13 +447,20 @@ def record_wait(item: dict, verdict: str, info: dict, rollup: list, advisory: ob
             required = hzlib.required_names(advisory)  # the ruleset's, at this tick
             everything = hzlib.latest_checks(info.get("statusCheckRollup", []))
             green_at = hz_alarm.green_since(rollup) or since
-            reason = hz_alarm.wait_reason(state, rollup, required, green_at, now, everything)
-            stalled = hz_alarm.stall_alarm(key, state, rollup, required, green_at, now, everything=everything) if reason else None
+            if threads := open_threads(item, state, rollup, required, everything):  # nothing else is left, and nobody else says so: at once
+                reason = review_threads.held(threads)
+                stalled = hz_alarm.alarm("ALERT", f"stall:{key}", f"STALL {key if not key.isdigit() else f'#{key}'} {reason}")
+            else:
+                reason = hz_alarm.wait_reason(state, rollup, required, green_at, now, everything)
+                stalled = hz_alarm.stall_alarm(key, state, rollup, required, green_at, now, everything=everything) if reason else None
+            unsaid = state == "UNKNOWN"  # after each merge GitHub computes this anew for a while: what was said before still stands
+            if unsaid and review_threads.HOLD in str(item.get("wait_reason") or ""):
+                reason = str(item["wait_reason"])
             reason = reason or hz_alarm.pending_reason(state, rollup)
             fields = {"waiting_since": since, "ready_since": None, "wait_reason": reason}
             if stalled:
                 hz_alarm.process([stalled], "queue", now, complete=False)
-            else:
+            elif not unsaid:
                 hz_alarm.clear(f"stall:{key}", "queue")
             if reason != item.get("wait_reason") or reason.startswith("BLOCKED"):
                 log(f"{key}: not ready: {reason}")
@@ -3121,6 +3142,10 @@ def _main(argv: list[str]) -> int:
             data = load()
             data["items"] = [i for i in data["items"] if i["key"] not in keys]
             save(data)
+        from . import stall as hz_alarm
+        for key in keys:  # nobody waits for them any more, so no alarm speaks of them
+            hz_alarm.clear(f"stall:{key}", "queue")
+            hz_alarm.clear(f"queue-green:{key}", "queue")
     else:
         if (held := acquire_lock(block=False)) is None:
             log(f"another sm daemon queue holds {lock_path()}; waiting for it to exit")

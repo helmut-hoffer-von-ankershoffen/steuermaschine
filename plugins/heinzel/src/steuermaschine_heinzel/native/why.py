@@ -77,7 +77,7 @@ class PullRequestWhy(Model):
     gate_notes: list[str] = []  # clauses of the merge gate's verdict that only inform (Core ADR 0149): never red
     advisory_failing: dict[str, list[str]] = {}  # advisory lane -> its failing names (consumers: the plugins)
     ios: str = ""  # the newest release's TestFlight step (release_lib/ios.py): build and group, or NOT-CLEAN
-    threads: list[review_threads.Thread] = []  # unresolved review threads (read only when BLOCKED with every check green)
+    threads: list[review_threads.Thread] = []  # unresolved review threads (read when GitHub says BLOCKED)
     threads_unread: str = ""  # why they could not be read
     why: str = ""
     blockers: list[str] = Field([], description="Every independent reason it does not merge, in verdict order; `why` is the first.")
@@ -85,7 +85,8 @@ class PullRequestWhy(Model):
                                             "for any other red check, the new-code security rating of the last Sonar analysis.")
 
     def render(self) -> list[str]:
-        out = [f"PR {self.number} {self.state or None} {self.head[:7]} github={self.merge_state or None}  {self.title[:50]}"]
+        held = f" ({len(self.threads)} unresolved review thread{'s' if len(self.threads) > 1 else ''})" if self.threads else ""
+        out = [f"PR {self.number} {self.state or None} {self.head[:7]} github={self.merge_state or None}{held}  {self.title[:50]}"]
         out += [f"  {c.name}: {c.latest}" + (f"  DUPLICATE older non-success: {','.join(c.older_not_green)}" if c.older_not_green else "") for c in self.checks]
         out.append(f"  queue: {self.queue}")
         out.append(f"  holds: freeze={'ON' if self.freeze else 'off'} release-holds={self.release_holds or 'none'}")
@@ -126,7 +127,7 @@ def blockers(state: str, merge_state: str, checks: list[CheckState], item: dict[
     found = [" ".join(filter(None, [f"required check {c.name}: {c.latest}", c.url, f"(provider: {c.provider})" if c.provider else ""]))
              for c in checks if c.latest != "SUCCESS"]
     if merge_state == "BLOCKED" and threads:
-        found.append(review_threads.reason(threads))
+        found.append(review_threads.reason(threads, green=not found))
     if merge_state not in ("CLEAN", "HAS_HOOKS", "UNSTABLE", "BLOCKED"):
         found.append(f"GitHub mergeStateStatus {merge_state}")
     if item is not None and item.get("status") == "needs work":
@@ -248,8 +249,9 @@ def explain(w: probes.World, number: int, key: str | None = None) -> PullRequest
     found, known = roles(w.settings.get("why_combine_members_glob"), number)
     notes = gate_notes(runs_of_head)
     state, merge_state = str(pr.get("state") or ""), str(pr.get("mergeStateStatus") or "")
-    found_threads, unread = ([], "")
-    if state == "OPEN" and merge_state == "BLOCKED" and all(c.latest == "SUCCESS" for c in checks):  # green but BLOCKED: look for the reason beyond CI
+    found_threads: list[review_threads.Thread] = []
+    unread = ""
+    if state == "OPEN" and merge_state == "BLOCKED":  # also while checks run: whoever reads this can resolve them meanwhile
         found_threads, unread = review_threads.read(w.gh, w.repo, number)
     return PullRequestWhy(number=number, state=str(pr.get("state") or ""), head=sha, merge_state=str(pr.get("mergeStateStatus") or ""), title=str(pr.get("title") or ""),
                           checks=checks, queue=f"{item['status']} {str(item.get('detail', ''))[:50]}" if item else "not queued", freeze=frozen, release_holds=holds,

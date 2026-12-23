@@ -383,8 +383,8 @@ class Real:
 
     def latest_tag(self) -> tuple[str, float]:
         # Held pre-releases count (core ADR 0114 holds every vX.Y.Z until acceptance); Dev builds, app-v and drafts never.
-        found = [r for r in self._gh("api", f"repos/{CORE}/releases?per_page=30") or []
-                 if not r.get("draft") and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", str(r.get("tag_name")))]
+        listed = self._gh("release", "list", "-R", CORE, "--exclude-drafts", "-L", "200", "--json", "tagName,publishedAt") or []
+        found = [{"tag_name": r["tagName"], "published_at": r["publishedAt"]} for r in listed if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", str(r.get("tagName")))]
         rel = (max(found, key=lambda r: vkey(r["tag_name"][1:])) if found
                else self._gh("api", f"repos/{CORE}/releases/latest"))
         stamp = datetime.fromisoformat(rel["published_at"].replace("Z", "+00:00")).timestamp()

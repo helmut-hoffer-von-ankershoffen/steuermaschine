@@ -54,8 +54,17 @@ def read(gh: Any, repo: str, number: int) -> tuple[list[Thread], str]:
     return (parse(data), "") if not why else ([], why)
 
 
-def reason(threads: list[Thread]) -> str:
-    """The block reason for a PR whose checks are green but whose merge state is BLOCKED."""
+HOLD = "unresolved review thread"  # how the queue's line names them (`held`)
+
+
+def held(threads: list[Thread]) -> str:
+    """The one line of a PR that nothing but review threads holds."""
+    more = f" and {len(threads) - 1} more" if len(threads) > 1 else ""
+    return f"{len(threads)} {HOLD}{'s hold' if len(threads) > 1 else ' holds'} the merge, every check is green: {threads[0].line_text()}{more}; fix or dismiss, then resolve"
+
+
+def reason(threads: list[Thread], green: bool = True) -> str:
+    """The block reason for a PR whose merge state is BLOCKED; GREEN: its required checks are, so nothing else holds it."""
     shown = "; ".join(t.line_text() for t in threads[:3]) + (f"; and {len(threads) - 3} more" if len(threads) > 3 else "")
-    return (f"GitHub BLOCKED with all required checks green: {len(threads)} unresolved review thread(s), not a CI problem ({shown}). "
+    return (f"GitHub BLOCKED{' with all required checks green' if green else ''}: {len(threads)} unresolved review thread(s), not a CI problem ({shown}). "
             "Fix or dismiss each and resolve it (CodeQL threads resolve when the alert is fixed or dismissed); do not rerun CI")

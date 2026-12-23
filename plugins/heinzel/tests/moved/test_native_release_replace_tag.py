@@ -10,6 +10,7 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
+import release_rows
 
 from steuermaschine.engine import Refuse
 from steuermaschine.testing import FakeCommands
@@ -65,8 +66,9 @@ class World:
             message = self.message if self.message is not None else (
                 f"{TAG}\n\nReplaces tag object {OBJ} (commit {OLD}) after failed release run {FAILED}; nothing of it was published.\n")
             return {"object": {"type": "commit", "sha": commit}, "message": message}
-        if a[0] == "api" and path.endswith("releases?per_page=100"):
-            return self.releases
+        if a[0] == "api" and release_rows.asks_releases(path, a):
+            found = release_rows.answer([{"id": 7, **row} for row in self.releases], a[1:])
+            return default if found is None else found
         if a[:2] == ("pr", "list"):
             return self.open
         if a[:2] == ("pr", "view"):
@@ -581,7 +583,7 @@ def ghj_answer(rel, monkeypatch, match, answer):
 @pytest.mark.parametrize("match, answer, said", [
     (f"git/ref/tags/{TAG}", {"object": None}, "cannot read the tag ref"),
     ("/git/tags/", {"object": {"type": "tree", "sha": OLD}}, "does not peel to a commit"),
-    ("releases?per_page=100", None, "cannot read the Core releases"),
+    ("graphql", None, "cannot read the Core releases"),
 ])
 def test_an_unreadable_tag_or_release_list_refuses(rel, capsys, monkeypatch, match, answer, said):
     ghj_answer(rel, monkeypatch, match, answer)

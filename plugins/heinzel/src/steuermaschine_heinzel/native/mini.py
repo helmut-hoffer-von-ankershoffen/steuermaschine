@@ -200,14 +200,12 @@ def github_latest(w: probes.World) -> str | None:
     """The newest accepted FINAL Core release: GitHub's Latest (never a draft or an rc) whose public acceptance marker
     is positive. None when GitHub does not say, or says something less."""
     try:
-        rows = w.gh_json(["release", "list", "-R", release_stages.CORE, "-L", "10", "--json", "tagName,isLatest,isPrerelease,isDraft"])
+        row = w.gh_json(["api", f"repos/{release_stages.CORE}/releases/latest"])  # never the newest ten: those are all candidates
     except RuntimeError:
         return None
-    for row in rows if isinstance(rows, list) else []:
-        tag = row.get("tagName") if isinstance(row, dict) else None
-        if (isinstance(row, dict) and row.get("isLatest") is True and not row.get("isPrerelease") and not row.get("isDraft")
-                and isinstance(tag, str) and re.fullmatch(f"v{VERSION}", tag)):
-            return tag[1:] if published_acceptance(w, tag[1:], None) is not None else None
+    tag = row.get("tag_name") if isinstance(row, dict) and row.get("draft") is False and row.get("prerelease") is False else None
+    if isinstance(tag, str) and re.fullmatch(f"v{VERSION}", tag):
+        return tag[1:] if published_acceptance(w, tag[1:], None) is not None else None
     return None
 
 

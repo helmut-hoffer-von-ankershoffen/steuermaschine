@@ -269,8 +269,8 @@ def test_verify_checks_pypi_core_release_and_app_release(rt, gh, monkeypatch):
             return json.dumps({"info": {"home_page": "", "project_urls": {"Homepage": "https://heinzel.team"}}}).encode()
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout=0: seen.append(request.full_url) or Reply())
-    gh.on(f"release list -R {REPO} ", [{"tagName": "v0.9.40", "isLatest": True}])
-    gh.on(f"release list -R {REPO}-plugins", [{"tagName": "app-v0.9.40", "isLatest": False}])
+    gh.on(f"api repos/{REPO}/releases/tags/v0.9.40", {"tag_name": "v0.9.40"})
+    gh.on(f"api repos/{REPO}-plugins/releases/tags/app-v0.9.40", {"tag_name": "app-v0.9.40"}).on(f"api repos/{REPO}-plugins/releases/latest", {"tag_name": "app-v0.9.39"})
     out, found = doc(rt, area.ReleaseVerify, "release", "verify", "0.9.40", "--homepage", "heinzel.team", "--latest")
     assert out.exit_code == 1 and seen == ["https://pypi.org/pypi/heinzel/0.9.40/json"]
     assert found.lines == ["PASS pypi heinzel 0.9.40", "PASS pypi heinzel links to heinzel.team", "PASS release v0.9.40 in heinzel",

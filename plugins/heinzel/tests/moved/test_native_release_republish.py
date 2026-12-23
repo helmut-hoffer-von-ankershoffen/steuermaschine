@@ -5,6 +5,7 @@ answers `gh` itself, so the real observation (recovery_preflight.verify_republis
 import json
 
 import pytest
+import release_rows
 
 from steuermaschine_heinzel.native.release_lib import republish as rp
 
@@ -41,6 +42,9 @@ class World:
                 self.jobs[attempt] = [("publish / Sign and notarize", "failure" if self.outcome == "failure" else "success")]
                 self.polls = 0
             return self.rerun_code, "run cannot be rerun" if self.rerun_code else ""
+        if release_rows.asks_releases(path, a) and "--jq" not in a:
+            found = release_rows.answer(self.releases, a[1:])
+            return NOT_FOUND if found is None else (0, json.dumps(found))
         if path == "graphql":
             ref = {"target": {"__typename": "Tag", "name": TAG, "oid": self.tag[0], "target": {"__typename": "Commit", "oid": self.tag[2]}}}
             both = {"viewerPermission": "WRITE"}
@@ -60,8 +64,6 @@ class World:
             return {"object": {"sha": self.tag[0], "type": self.tag[1]}} if self.tag[0] else None
         if path == f"git/tags/{self.tag[0]}":
             return {"object": {"type": "commit", "sha": self.tag[2]}}
-        if path == "releases?per_page=100":
-            return self.releases
         if path == f"releases/tags/{TAG}":  # with --jq .draft
             return "false\n" if any(not row["draft"] for row in self.releases) else None
         if path == f"actions/runs/{RUN}":
@@ -139,6 +141,8 @@ def test_replace_tag_names_this_route_for_a_tagged_candidate(rel, capsys):
 @pytest.mark.parametrize("change, said", [
     (lambda w: w.releases.append({"id": 7, "tag_name": TAG, "draft": False}), "is a public GitHub release already"),
     (lambda w: w.releases.append({"id": 7, "tag_name": TAG, "draft": True}), "Delete only the draft, never the tag: gh api -X DELETE repos/"),
+    (lambda w: w.releases.append({"id": 7, "tag_name": TAG, "draft": True, "published_at": "2026-12-22T07:21:58Z"}), "people have its files, so delete nothing of it"),
+    (lambda w: w.releases.append({"id": 7, "tag_name": TAG, "draft": True, "assets": [{"name": "acceptance.json"}]}), "people have its files, so delete nothing of it"),
     (lambda w: setattr(w, "pypi", "there"), "is on PyPI without a public GitHub release"),
     (lambda w: setattr(w, "pypi", "unknown"), "cannot prove heinzel 1.2.4rc3 is absent from PyPI"),
     (lambda w: w.tails.append({"databaseId": 1, "displayTitle": f"Release tail {TAG}"}), "has a release tail run but no public release"),
@@ -161,7 +165,7 @@ def test_anything_else_is_refused_with_its_next_step_and_nothing_runs(rel, capsy
     assert rel.world.posts == [] and rp.FIELD not in rel.state() and rel.seen == []
 
 
-@pytest.mark.parametrize("part", [f"git/ref/tags/{TAG}", f"git/tags/{OBJ}", "releases?per_page=100", "run list", "release-tag.yml/runs", "graphql",
+@pytest.mark.parametrize("part", [f"git/ref/tags/{TAG}", f"git/tags/{OBJ}", "{ databaseId }", "run list", "release-tag.yml/runs", "graphql",
                                   "attempts/1/jobs", "branches/main", "compare/", "runs?status=waiting", "acceptance.yml/runs"])
 def test_every_unreadable_answer_refuses(rel, part):
     rel.world.broken = part
@@ -284,6 +288,7 @@ FINAL = "v1.2.4"
     (FINAL, lambda w: setattr(w, "broken", "attempts/1/jobs"), RERUN, "--replace-tag"),
     (FINAL, lambda w: w.run.update(run_attempt=3), "sm release resume patch", "--replace-tag"),
     (FINAL, lambda w: w.releases.append({"id": 7, "tag_name": FINAL, "draft": True}), "releases/7; when main needs", "--republish"),
+    (FINAL, lambda w: w.releases.append({"id": 7, "tag_name": FINAL, "draft": True, "published_at": "2026-12-22T07:21:58Z"}), "so delete nothing of it", "-X DELETE"),
 ])
 def test_the_drive_stops_at_a_failed_publish_and_names_a_step_that_works(rel, monkeypatch, tag, change, said, never):
     monkeypatch.setattr(rel, "tag_commit", lambda name: COMMIT)

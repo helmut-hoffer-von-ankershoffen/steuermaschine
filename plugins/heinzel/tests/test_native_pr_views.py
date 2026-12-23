@@ -136,11 +136,26 @@ def test_blocked_with_green_checks_names_the_unresolved_codeql_thread(tmp_path):
     out = invoke(rt, ["why", "888"])
     assert out.exit_code == 0, out
     assert "  unresolved thread: CodeQL src/a.py:12: Incomplete URL substring sanitization" in out.stdout
+    assert "github=BLOCKED (1 unresolved review thread)" in out.stdout.splitlines()[0]
     assert out.stdout.splitlines()[-1].startswith("  WHY: GitHub BLOCKED with all required checks green: 1 unresolved review thread(s), not a CI problem")
     assert [c for c in commands.calls if c[:3] == ["gh", "api", "graphql"]]
 
 
-def test_threads_are_read_only_when_blocked_and_green(tmp_path):
+def test_the_threads_are_named_also_while_checks_run_and_the_check_stays_the_reason(tmp_path):
+    """#1484 got new heads for hours: whoever read `sm why` saw running checks, and nobody saw the thread that would hold it."""
+    import test_native_why as base
+
+    from steuermaschine.protocols import Result
+
+    commands, rt = why_runtime(tmp_path, "BLOCKED", {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [thread(), thread("someone")]}}}}})
+    run = {"name": base.REQUIRED[0], "status": "in_progress", "conclusion": None, "completed_at": None}
+    commands.on(["gh", "api", f"repos/{base.REPO}/commits/{'a' * 40}/check-runs"], Result(0, json.dumps(run) + "\n"))
+    out = invoke(rt, ["why", "888"]).stdout
+    assert "(2 unresolved review threads)" in out.splitlines()[0] and out.splitlines()[-1].startswith("  WHY: required check not green")
+    assert "  blocker: GitHub BLOCKED: 2 unresolved review thread(s)" in out
+
+
+def test_threads_are_read_only_when_blocked(tmp_path):
     commands, rt = why_runtime(tmp_path, "CLEAN", {})
     out = invoke(rt, ["why", "888"])
     assert not [c for c in commands.calls if c[:3] == ["gh", "api", "graphql"]] and "unresolved thread" not in out.stdout
