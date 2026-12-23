@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `main-sonar` is a new alert: Core's job "Sonar ratings" is red on main. It comes while the rest of the run still goes, names the
+  rule, the file, the line and whether the line is new, and the two ways out: a fix, or a written closure of a false alarm and
+  then the scan of that run again. The build timer cuts nothing while the ratings are red.
 - `sm release resume X.Y.ZrcN --republish --reason R` also publishes a build again that `sm release build` or the timer cut on its
   release branch: the same tag, only the failed jobs of its Publish run, then the follower with every check of origin and
   signing as the first time. The alarm of a failed build names this way and `sm release build`.

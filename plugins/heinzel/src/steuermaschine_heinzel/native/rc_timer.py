@@ -348,6 +348,8 @@ def gather(gh: Any, store: Any, repo: str, workflow: str, pinned: Any, load: flo
     if f.busy() or f.frozen or f.drive or f.previous:
         return f  # a rule that needs no GitHub already decides
     f.red, f.sha, f.no_green = read_main(gh, repo, workflow, pinned)
+    if isinstance(pinned, dict) and pinned.get("sonar"):  # Core signs nothing on such a base, and the job tells it long before the run ends
+        f.red = f.red or str(pinned["sonar"])
     if path == "branch" and not f.red and not f.no_green.startswith(NO_RUNS):
         f.sha = main_tip(gh, repo)  # Core's cut finds the tested base at or before it; main's running lanes hold nothing
         f.no_green = "" if f.sha else f"{NO_RUNS}its tip gave no answer)"
@@ -899,6 +901,8 @@ def rc_timer_cmd() -> Decision:
 
     rt = runtime()
     module = _queue()
-    pinned = module.load().get("main_failure") or {}
+    from .queue_lib import sonar_main
+
+    pinned = {**(module.load().get("main_failure") or {}), "sonar": sonar_main.red(module)}
     workflow = module.ci_workflow()
     return evaluate(rt, time.time(), pinned, workflow)
