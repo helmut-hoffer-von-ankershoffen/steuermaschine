@@ -134,8 +134,15 @@ def of_receipt(wt: Path, found: dict[str, Any], head: str = "") -> SuiteCheck:
 
 
 @contextmanager
-def one_at_a_time(rt: Any, wait: float) -> Iterator[None]:
-    """The machine's one suite slot; while another suite has it, one line says whose it is. Raises Wait after WAIT seconds."""
+def one_at_a_time(rt: Any, wait: float, wt: Path) -> Iterator[None]:
+    """The machine's one suite slot; while another suite has it, one line says whose it is. Raises Wait after WAIT seconds.
+    The suite of a repair that goes first takes none: a suite that it keeps from the heavy lane stands there with the slot in its
+    hand, and both would wait for each other. The heavy lane bounds it all the same."""
+    from .lock import lock_of
+
+    if lock_of().goes_first(str(wt)):
+        yield
+        return
     clock, told = rt.providers.clock, ""
     until = clock.now() + wait
     while True:
@@ -376,7 +383,7 @@ def run(rt: Any, wt: Path, own_only: str, reason: str = "") -> SuiteCheck:
     name = suite.key(tree, command)
     if found := receipt(store, commands, wt, command):
         return of_receipt(wt, found, head)
-    with one_at_a_time(rt, float(setting(rt, "suite_wait_seconds"))):
+    with one_at_a_time(rt, float(setting(rt, "suite_wait_seconds")), wt):
         if found := receipt(store, commands, wt, command):  # the suite this one waited for had the same tree
             return of_receipt(wt, found, head)
         record = store.load(suite.FAILED, name)

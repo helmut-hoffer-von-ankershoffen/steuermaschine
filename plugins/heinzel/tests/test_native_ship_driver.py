@@ -6,6 +6,7 @@ import contextlib
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -57,20 +58,110 @@ def drive(tmp_path, monkeypatch, set_=None, fake=None, **options):
         return fake, ship_driver.ship(options.pop("target", None) or worktree(tmp_path), live=options.pop("live", False), approved="", author="", set_=set_,
                                       wait=options.pop("wait", None), no_queue=options.pop("no_queue", False), hold=options.pop("hold", False),
                                       authorize_guard=options.pop("authorize_guard", None), suite=options.pop("suite", ""),
-                                      suite_reason=options.pop("suite_reason", ""))
+                                      suite_reason=options.pop("suite_reason", ""), fixes_main=options.pop("fixes_main", False), plan_only=options.pop("plan_only", False))
 
 
 def test_the_driver_hands_the_given_inputs_to_the_pipeline_unchanged(tmp_path, monkeypatch):
     fake, result = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
     (pl, arg, opts), = fake.calls
     assert pl.id == "head.admit" and arg == worktree(tmp_path) and opts.live
-    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "suite_ci": "", "suite_local": "", "authorize_guard": ""} and result.exit_code == 0 and not result.merged
+    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "suite_ci": "", "suite_local": "", "authorize_guard": "", "fixes_main": ""} and result.exit_code == 0 and not result.merged
 
 
 def test_authorize_guard_is_handed_to_the_pipeline_for_this_run_only(tmp_path, monkeypatch):
     fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True, authorize_guard=" weakened check triaged ")
     (_, _, opts), = fake.calls
     assert opts.inputs["authorize_guard"] == "weakened check triaged"
+
+
+GREEN = {"status": "completed", "conclusion": "success", "headSha": "a" * 40, "displayTitle": "CI", "event": "push"}
+
+
+@pytest.mark.parametrize(("recorded", "rows", "red", "said"), [
+    ({}, [GREEN | {"databaseId": 2}], False, "main is not red"),
+    ({"main_failure": {"databaseId": 7, "headSha": "b" * 40}}, None, True, "main is red: run 7 at bbbbbbbb failed"),  # GitHub is not even asked
+    ({"sonar_main": {"alarm": True, "sha": "b" * 40, "run": 9}}, None, True, "main is red: the Sonar ratings of main"),
+    ({"main_failure": {}}, [GREEN | {"databaseId": 3, "conclusion": "failure"}, GREEN | {"databaseId": 2}], True, "main is red: run 3 at aaaaaaaa failure"),
+    ({}, [GREEN | {"databaseId": 3, "status": "in_progress", "conclusion": ""}, GREEN | {"databaseId": 2}], False, "main is not red"),
+    ({}, [], True, "GitHub does not say whether main is red")])
+def test_only_a_red_main_has_a_repair_and_no_answer_is_no_refusal(tmp_path, monkeypatch, recorded, rows, red, said):
+    from steuermaschine_heinzel.native import queue
+    from steuermaschine_heinzel.native.queue_lib import core_facts, sonar_main
+
+    data = {sonar_main.STATE if key == "sonar_main" else key: value for key, value in recorded.items()}
+    monkeypatch.setattr(queue, "_queue", lambda: SimpleNamespace(load=lambda: data))
+    monkeypatch.setattr(core_facts, "safe", lambda: SimpleNamespace(workflow_file="x.yml"))
+    gh = FakeGh() if rows is None else FakeGh().on("run list", rows)
+    rt = runtime(tmp_path, gh)
+    with native(rt):
+        found, why = ship_driver.red_main(rt)
+    assert (found, why.startswith(said)) == (red, True), why
+    assert bool(gh.calls) == (rows is not None)
+
+
+def test_a_policy_that_cannot_be_read_is_no_answer_either(tmp_path, monkeypatch):
+    from steuermaschine_heinzel.native import queue
+    from steuermaschine_heinzel.native.queue_lib import core_facts
+
+    monkeypatch.setattr(queue, "_queue", lambda: SimpleNamespace(load=dict))
+    monkeypatch.setattr(core_facts, "safe", lambda: None)
+    rt = runtime(tmp_path)
+    with native(rt):
+        assert ship_driver.red_main(rt)[0] and "cannot be read" in ship_driver.red_main(rt)[1]
+
+
+def test_without_a_red_main_nothing_is_held_and_nothing_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(ship_driver, "red_main", lambda rt: (False, "main is not red: x"))
+    fake = Looking()
+    with pytest.raises(Refuse, match="main is not red: x") as no:
+        drive(tmp_path, monkeypatch, fake=fake, live=True, fixes_main=True)
+    assert not fake.calls and no.value.next_cmd == f"sm ship {worktree(tmp_path)} --live"
+
+
+@pytest.fixture
+def red(monkeypatch):
+    monkeypatch.setattr(ship_driver, "red_main", lambda rt: (True, "main is red: x"))
+
+
+class Looking(FakeEngine):
+    """An engine that notes which repair goes first while the pipeline runs."""
+
+    def advance(self, pl: Any, arg: str, opts: Options) -> Report:
+        self.first = ship_driver.lock.lock_of().repairing()
+        return super().advance(pl, arg, opts)
+
+
+def test_the_repair_of_main_goes_first_while_it_is_checked_and_pushed_and_not_a_moment_longer(tmp_path, monkeypatch, red):
+    waited: list[str] = []
+    monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
+    monkeypatch.setattr(ship_driver, "wait_for_merge", lambda number, minutes: waited.append(ship_driver.lock.lock_of().repairing()))
+    fake, _ = drive(tmp_path, monkeypatch, fake=Looking(), live=True, fixes_main=True, wait=5)
+    assert fake.first == str(Path(worktree(tmp_path)).resolve()) and waited == [""] and fake.calls[0][2].inputs["fixes_main"] == "yes"
+    fake, _ = drive(tmp_path, monkeypatch, fake=Looking(), live=True)
+    assert fake.first == "" and fake.calls[0][2].inputs["fixes_main"] == ""
+
+
+def test_a_repair_that_stops_gives_the_machine_free(tmp_path, monkeypatch, red):
+    class Stops(Looking):
+        def advance(self, pl: Any, arg: str, opts: Options) -> Report:
+            super().advance(pl, arg, opts)
+            raise Refuse("NOT READY", "fix it")
+
+    fake = Stops()
+    with pytest.raises(Refuse, match="NOT READY"):
+        drive(tmp_path, monkeypatch, fake=fake, fixes_main=True)
+    assert fake.first
+    with native(runtime(tmp_path)):
+        assert ship_driver.lock.lock_of().repairing() == ""
+
+
+@pytest.mark.parametrize("options", [{"target": "812"}, {"plan_only": True}, {"origin": "sm"}])
+def test_fixes_main_is_for_a_worktree_of_core(tmp_path, monkeypatch, options):
+    if origin := options.pop("origin", None):
+        monkeypatch.setattr(ship_driver, "other_repo", lambda rt, wt: origin)
+    with pytest.raises(Refuse, match="--fixes-main ships the repair of Core's main from its worktree") as no:
+        drive(tmp_path, monkeypatch, fixes_main=True, **options)
+    assert no.value.code == 2
 
 
 @pytest.mark.parametrize(("options", "set_"), [

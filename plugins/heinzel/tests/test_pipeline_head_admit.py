@@ -22,7 +22,7 @@ from steuermaschine.testing import fake_providers
 from steuermaschine.testing.fakes import FakeVcs
 from steuermaschine_heinzel.native import protected
 from steuermaschine_heinzel.native.queue import QueueEntry, QueueList
-from steuermaschine_heinzel.native.queue_lib import main_plan
+from steuermaschine_heinzel.native.queue_lib import main_plan, queue_daemon
 from steuermaschine_heinzel.native.ship import HeadResult
 from steuermaschine_heinzel.pipelines import common, head_admit
 from steuermaschine_heinzel.plugin import plugin
@@ -187,6 +187,36 @@ def test_an_operator_authorization_reaches_head_pr_and_the_queue_step_pinned_to_
     with native(rt):
         head_admit.pr(reviewed)
     assert seen["authorize_guard"] is None  # a review reason wins; the two never travel together
+
+
+@pytest.mark.parametrize(("inputs", "pins"), [
+    ({}, {}),  # the queue takes the pin of a repair only with an authorization, as in `sm pr update`
+    ({"authorize_guard": "weakened check triaged"}, {"expected_head": HEAD, "authorize_guard": "weakened check triaged"}),
+    ({"reviewed": "review: R"}, {})])
+def test_a_repair_is_queued_as_the_one_that_fixes_main(tmp_path, monkeypatch, inputs, pins):
+    monkeypatch.setattr(head_admit, "repository_review_required", lambda ctx: False)  # as in Core: any other head is queued with its pin
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    added: list[dict[str, Any]] = []
+    common.OVERRIDE["queue add"] = lambda **kw: added.append(kw) or HeadResult(action="add", target="812", verdict="done")
+    ctx = context(rt, tmp_path / "wt", {"bead": "hz-412", "fixes_main": "yes", **inputs}, {"pr": 812, "guard": "done"})
+    with native(rt):
+        assert head_admit.queue(ctx) == f"PR #812 queued at {HEAD[:12]}"
+    reviewed = inputs.get("reviewed")
+    assert added == [{"pr": ["812"], "bead": "hz-412", "reviewed": reviewed, "reviewed_head": HEAD if reviewed else None, "fixes_main": True, **pins}]
+    said = queue_daemon.expected_head_problem(SimpleNamespace(pr=["812"], fixes_main=True), HEAD, "", None, False, authorized="authorize_guard" in pins)
+    assert (said == "") == ("expected_head" in pins)  # the queue's own rule, not a copy of it
+
+
+@pytest.mark.parametrize(("row", "repair", "adopted"), [
+    ({}, "", True), ({}, "yes", False), ({"fixes_main": True}, "yes", True), ({"status": "merging"}, "yes", True)])
+def test_a_pr_that_is_queued_already_is_queued_again_as_the_repair(tmp_path, row, repair, adopted):
+    """Else a second `sm ship --fixes-main` changed nothing in the queue, and the red main held its own repair."""
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    entry = QueueEntry(**{"key": "812", "repo": "o/core", "pr": "812", "status": "queued", "guarded_head": HEAD, **row})
+    common.OVERRIDE["queue list"] = lambda **kw: QueueList(entries=[entry])
+    ctx = context(rt, tmp_path / "wt", {"fixes_main": repair}, {"pr": 812, "guard": "done"})
+    with native(rt):
+        assert bool(head_admit.queue_probe(ctx)) is adopted
 
 
 def test_the_queue_probe_adopts_a_pr_already_in_the_queue(tmp_path):

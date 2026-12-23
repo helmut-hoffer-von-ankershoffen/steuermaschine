@@ -4,6 +4,10 @@ commands excluding each other) is tested through the command that uses it."""
 import fcntl
 import json
 import os
+import subprocess
+import sys
+
+import pytest
 
 from steuermaschine.protocols import Result
 from steuermaschine.runlock import BY_LOAD, PUSH_COMMANDS, Policy, Refusal, Request, RunLock, stricter
@@ -1037,3 +1041,129 @@ def test_an_exclusive_wait_reports_the_actual_mix_including_an_old_heavy_slot(tm
         out = rl.run(Request(argv=["git", "push"], full=True, exclusive=True, max_wait_seconds=6))
         assert rl.busy_slots() == 3 and out.exit_code == 75
         assert "1 heavy, 1 fast, 1 long run(s) still going" in out.reason
+
+
+# ---- a repair goes first: nothing starts that does not run in its worktree
+LANES = [({}, "heavy"), ({"fast_slots": 2}, "fast"), ({"fast_slots": 2, "long_commands": ("true",)}, "long")]
+
+
+def repairs(tmp_path, **policy):
+    """The run lock, the worktree of the repair and another one."""
+    rl, said = lock(tmp_path, **policy)
+    for name in ("fix/web", "other"):
+        (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    return rl, tmp_path / "fix", tmp_path / "other", said
+
+
+@pytest.mark.parametrize(("policy", "lane"), LANES)
+def test_while_a_repair_goes_first_only_what_runs_in_its_worktree_starts(tmp_path, policy, lane):
+    rl, fix, other, _said = repairs(tmp_path, **policy)
+
+    def start(cwd, **more):
+        return rl.run(Request(argv=["true"], cwd=str(cwd), max_wait_seconds=3, **more))
+
+    def ran(cwd, **more):
+        done = start(cwd, **more)
+        return done.status, done.lane  # one that gave up names its lane too
+
+    with rl.hold_others(fix) as already:
+        assert already == "" and rl.repairing() == str(fix.resolve())
+        held = start(other)
+        assert held.exit_code == 75 and "the repair in fix goes first; this starts when it has ended" in held.reason and not rl.commands.ran
+        assert start("").exit_code == 75  # nobody knows where it runs
+        assert [ran(place) for place in (fix, fix / "web")] == [("ran", lane)] * 2
+        assert ran(other, hold_exempt=True) == ("ran", lane)
+        assert f"  a repair goes first: only what runs in {fix.resolve()} starts" in rl.status().render() and not rl.status().hold
+    assert rl.p.repair.exists() and rl.repairing() == "" and ran(other) == ("ran", lane)
+    assert not any("a repair goes first" in line for line in rl.status().render())
+
+
+@pytest.mark.parametrize(("policy", "lane"), LANES)
+def test_what_a_repair_holds_back_does_not_stand_in_its_way(tmp_path, policy, lane):
+    """A held command keeps its place in the line. One with a priority would have gone before the repair, and both would have waited."""
+    rl, fix, _other, _said = repairs(tmp_path, **policy)
+    rl._prepare()
+    for marker in (rl.p.urgent / str(os.getpid()), rl.p.waiting / str(os.getpid()), rl.p.fast_waiting / f"1-{os.getpid()}", rl.p.long_waiting / f"1-{os.getpid()}"):
+        marker.touch()
+    with rl.hold_others(fix):
+        done = rl.run(Request(argv=["true"], cwd=str(fix), max_wait_seconds=3))
+        assert (done.status, done.lane) == ("ran", lane), done.reason
+
+
+def test_a_second_repair_holds_nobody_and_waits_like_the_others(tmp_path):
+    rl, fix, other, _said = repairs(tmp_path)
+    with rl.hold_others(fix):
+        with rl.hold_others(other) as already:
+            assert already == str(fix.resolve()) and rl.repairing() == already
+            assert rl.run(Request(argv=["true"], cwd=str(other), max_wait_seconds=3)).exit_code == 75
+        assert rl.repairing() == str(fix.resolve())  # the end of the second one frees nothing
+
+
+def test_a_repair_that_hangs_holds_for_half_an_hour_at_most(tmp_path):
+    rl, fix, other, _said = repairs(tmp_path)
+    with rl.hold_others(fix):
+        rl.clock.t += 1790
+        assert rl.repairing()
+        rl.clock.t += 20
+        assert not rl.repairing() and rl.run(Request(argv=["true"], cwd=str(other), max_wait_seconds=3)).status == "ran"
+
+
+def test_the_hold_is_gone_with_the_process_that_set_it(tmp_path):
+    rl, fix, _other, _said = repairs(tmp_path)
+    code = f"""
+import pathlib, time
+from steuermaschine.runlock import Policy, RunLock
+from steuermaschine.testing import FakeClock
+with RunLock(Policy(directory=pathlib.Path({str(tmp_path)!r})), None, FakeClock()).hold_others(pathlib.Path({str(fix)!r})):
+    print("holds", flush=True)
+    time.sleep(60)
+"""
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as child:
+        try:
+            assert child.stdout.readline() == "holds\n" and rl.repairing() == str(fix.resolve())
+        finally:
+            child.kill()
+    assert rl.p.repair.read_text().endswith(f" {fix.resolve()}") and rl.repairing() == ""  # its name stays behind and holds nothing
+
+
+def test_who_looks_is_no_repair_and_does_not_keep_one_from_starting(tmp_path):
+    rl, fix, _other, _said = repairs(tmp_path)
+    rl.p.repair.write_text(f"{rl.clock.now():.0f} /an/old/one")
+    looks = rl.p.repair.open()
+    fcntl.flock(looks, fcntl.LOCK_SH)
+    assert rl.repairing() == ""
+    rl.clock.sleep = lambda seconds: looks.close()  # it looks for a moment only
+    with rl.hold_others(fix) as already:
+        assert already == "" and rl.repairing() == str(fix.resolve())
+
+
+def test_a_repair_that_hangs_does_not_keep_the_next_one_from_going_first(tmp_path):
+    rl, fix, other, _said = repairs(tmp_path)
+    with rl.hold_others(fix):
+        rl.clock.t += 1801
+        with rl.hold_others(other) as already:
+            assert already == "" and rl.repairing() == str(other.resolve())
+            assert rl.run(Request(argv=["true"], cwd=str(fix), max_wait_seconds=3)).exit_code == 75
+            with rl.hold_others(fix) as again:
+                assert again == str(other.resolve())
+        assert rl.repairing() == ""
+
+
+def test_the_time_behind_a_repair_does_not_count_for_an_exclusive_run_that_waits(tmp_path):
+    """The push of a release step gives up after 30 minutes of its own waiting; with 25 of them gone, a repair must not end it."""
+    rl, fix, other, _said = repairs(tmp_path, fast_slots=2)
+    rl.load = lambda: 99.0  # too loaded to start, and nobody holds a slot: this time counts
+    hold, seconds = rl.hold_others(fix), [0.0]
+
+    def sleep(duration):
+        rl.clock.t += duration
+        before, seconds[0] = seconds[0], seconds[0] + duration
+        if before < 1500 <= seconds[0]:
+            hold.__enter__()
+        elif before < 3000 <= seconds[0]:
+            hold.__exit__(None, None, None)
+            rl.load = lambda: 1.0
+
+    rl.clock.sleep = sleep
+    done = rl.run(Request(argv=["true"], cwd=str(other), exclusive=True))
+    assert done.status == "ran" and seconds[0] >= 3000, done.reason

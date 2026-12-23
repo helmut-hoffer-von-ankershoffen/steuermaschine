@@ -9,6 +9,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm ship WORKTREE --fixes-main`, for the change that makes a red main green. While it is checked and pushed, no other gate, check or
+  suite starts on this machine; what runs already goes on, and no process is stopped. The hold ends with the command, also when that
+  is killed, and after 30 minutes at the latest. The PR is queued as the one that fixes main. Refused while main is not red.
 - A check that ran out of its time with nothing failed goes on where it stopped. What passed for this very commit does not run again
   for 35 minutes, unless the base, the tools, what is installed, a variable the tests read or a file changed. The receipt and
   `sm review verdict` name what was taken over and since when; `sm check --fresh` runs everything. On a Mac loaded by our own work
