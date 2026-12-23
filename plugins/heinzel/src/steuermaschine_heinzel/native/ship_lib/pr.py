@@ -339,6 +339,8 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 lines.extend((pushed.out + pushed.err).strip().splitlines())
                 if pushed.rc == GAVE_UP:
                     raise Stop(GAVE_UP, f"the run lock was not free within {max_wait}s (setting head_pr_lock_max_wait_seconds); nothing was pushed. Run this command again later")
+                if pushed.refused:
+                    raise Stop(pushed.rc, pushed.refused)
                 if pushed.lost:
                     raise Stop(pushed.rc, f"{pushed.lost}; no PR was opened. No check refused the push: run this command again")
                 if pushed.rc:

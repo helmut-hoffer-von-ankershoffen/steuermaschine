@@ -45,6 +45,7 @@ import shutil
 import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -128,6 +129,8 @@ class Plan:
 class Ctx(head.Ctx):
     plan: Plan = field(default_factory=Plan)
     passed_guards: set[tuple[str, ...]] = field(default_factory=set)  # early guards that passed: a docs step identical to one is not run again
+    ran: list[list[str]] = field(default_factory=list)  # the hook's own commands that passed, word for word: the push hook need not repeat them
+    test_files: set[str] = field(default_factory=set)  # the Python test files that ran whole and passed
     dirty: str = ""  # `git status --porcelain` as the tree check saw it
     full: bool = False  # the hidden --full: the whole unit suite may run here, through the heavy lane
     budget: Any = None  # check_lib.budget.Budget: the wall time of the local run (None: no budget, as with --full)
@@ -146,6 +149,31 @@ class Ctx(head.Ctx):
                 return handle.name
         except OSError as error:
             return f"unavailable (OS error {error.errno})"  # preserve the original failure and its tail
+
+
+HARMLESS = tuple(map(re.compile, (r"-[xq]", r"-n (?:\d+|auto)", r"-p no:cacheprovider", r"-o junit_\w+=\w+", r"--(?:session-timeout|junit-?xml)=\S+",
+                                  r"tests/[\w/]+_test\.py(?:::\S+)?")))
+"""The words of a pytest command that leave no test out of a file it names; `-x` only ends a run that is red."""
+
+
+def whole_test_files(argv: Sequence[object]) -> set[str]:
+    """The Python test files a pytest command runs whole; none when it has a word that is not known to leave no test out."""
+    words = [str(word) for word in argv]
+    rest = words[words.index("pytest") + 1:] if "pytest" in words else []
+    pairs = iter(rest)
+    said = [f"{word} {next(pairs, '')}" if word in ("-n", "-p", "-o") else word for word in pairs]
+    return {word for word in rest if re.fullmatch(r"tests/[\w/]+_test\.py", word)} if said and all(any(known.fullmatch(word) for known in HARMLESS) for word in said) else set()
+
+
+def noting(c: Ctx, gate: Any) -> Any:
+    """GATE, and the test files of each command that passed are kept in `c.test_files`."""
+    def run(argv: Sequence[object], *args: Any, **more: Any) -> tuple[int, str]:
+        rc, out = gate(argv, *args, **more)
+        if rc == 0:
+            c.test_files |= whole_test_files(argv)
+        return rc, out
+
+    return run
 
 
 def steps_of(lines: list[str]) -> list[tuple[str, list[str]]]:
@@ -520,6 +548,7 @@ def merge_pytest(steps: list[tuple[str, list[str]]]) -> list[tuple[str, list[str
 def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str, *, own_evidence: bool = False) -> None:
     """own_evidence: the caller collects and verifies its own pytest report, so no named-file report is added.
     The whole Vitest suite never runs in a fast slot: beside other suites it timed out there; it takes the heavy lane."""
+    failures = len(s.failures)
     for name, argv in merge_pytest(steps):
         if name == "web-tests" and c.plan.named_web_tests:
             rc, out = run_named_vitest(c, argv)
@@ -535,6 +564,8 @@ def run_steps(c: Ctx, s: Step, steps: list[tuple[str, list[str]]], fix: str, *, 
         if rc != 0:
             log = c.log(name, out)
             s.fail(f"{name} failed (exit {rc}): `{shlex.join(argv)}`{'; log ' + log if log else ''}\n{head.tail(out)}", fix)
+    if len(s.failures) == failures:
+        c.ran += [argv for _, argv in steps]
 
 
 PREK_PIN = re.compile(r'^PREK="([^"]+)"\s*$', re.M)  # the prek a prek-generated git hook calls first

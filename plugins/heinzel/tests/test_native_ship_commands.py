@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from steuermaschine import leaks
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
 from steuermaschine.engine import Refuse
@@ -535,6 +536,17 @@ def test_pr_says_plainly_that_the_connection_was_lost(rt, gh, worktree):
     assert sum("push" in c and "gate" in c for c in gh.calls) == 2 and not any(c[:3] == ["gh", "pr", "create"] for c in gh.calls)
 
 
+def test_a_credential_in_the_commits_stops_the_push_and_opens_no_pr(rt, gh, worktree, monkeypatch):
+    live_pr(gh)
+    gh.on("ls-remote --heads origin refs/heads/fix/x", "")
+    asked = []
+    monkeypatch.setattr(leaks, "refusal", lambda run, where, sha, remote, env: asked.append((sha, remote)) or "1 credential(s) in the commits to push: abc a.py:1 (rule); nothing was pushed")
+    out = invoke(rt, ["head", "pr", "abc", "fix: x", "--body-file", str(worktree), "--live"])
+    assert out.exit_code == 1 and "1 credential(s) in the commits to push: abc a.py:1 (rule); nothing was pushed" in out.stderr, out
+    assert len(asked) == 1 and asked[0][1] == "origin" and len(asked[0][0]) == 40
+    assert not any("push" in c and "gate" in c for c in gh.calls) and not any(c[:3] == ["gh", "pr", "create"] for c in gh.calls)
+
+
 def test_a_push_failure_without_a_known_line_shows_the_last_lines():
     assert push_failure.digest("") == ""
     assert push_failure.digest("a\n\nb\n") == "a | b"
@@ -788,7 +800,7 @@ def checked(tmp_path, worktree, monkeypatch, gh):
     monkeypatch.setattr(preflight_area, "texts_check", REAL_TEXTS_CHECK)
     monkeypatch.setenv("CONFIDENTIAL_TERMS", TERM)
 
-    def run_bytes(argv, cwd, timeout, env):
+    def run_bytes(argv, cwd, timeout, env, input=None):
         result = gh.run(argv, cwd=cwd, timeout=timeout, env=env)
         return result.rc, result.out.encode()
 
@@ -796,6 +808,7 @@ def checked(tmp_path, worktree, monkeypatch, gh):
     gh.on("rev-parse --is-shallow-repository", "false\n")
     gh.on("rev-parse --verify --end-of-options", HEAD + "\n")
     gh.on("rev-list " + HEAD, HEAD + "\n")
+    gh.on("diff-tree --stdin", HEAD + "\0a.py\0").on("rev-list --objects", HEAD + "\n").on("cat-file --batch", "")
     gh.on("cat-file commit " + HEAD, "author Public <test@example.invalid> 1 +0000\ncommitter Public <test@example.invalid> 1 +0000\n\nfix: clean\n")
     return head
 

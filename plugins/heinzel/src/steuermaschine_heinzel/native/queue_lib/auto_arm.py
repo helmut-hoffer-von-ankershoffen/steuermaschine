@@ -58,7 +58,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.protocols import Busy
 
 from ..release_lib import exact_queue
-from . import branch_update, direct, held_main, hzlib, main_plan, main_red
+from . import branch_update, direct, held_main, hzlib, main_plan, main_red, settled
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -496,8 +496,8 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
         branch_update.keep_lane(q, item, info, green=green_checks(info, item["repo"]))
         return
     if verdict != "ready" and not armed:
-        if item.get("detail") != "not armed: checks not settled":
-            q.update(item["key"], detail="not armed: checks not settled")
+        if item.get("detail") != settled.WAITING:
+            q.update(item["key"], detail=settled.WAITING)
         return
     passed = {c.get("name") for c in info.get("statusCheckRollup") or [] if c.get("conclusion") == "SUCCESS"}
     if absent := hzlib.tool_required_checks(item["repo"]) - passed:

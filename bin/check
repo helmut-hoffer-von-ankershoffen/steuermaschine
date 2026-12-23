@@ -43,6 +43,7 @@ for project in tests/projects/*/; do
 done
 gate "naming (help text, glossary docs/naming.toml)" env STEUERMASCHINE_PROJECT="$here/tests/projects/heinzel" XDG_CONFIG_HOME=/nonexistent "$here/.venv/bin/steuermaschine" self lint --naming "$here/docs/naming.toml"
 gate "private-term deny-list (tree)" uv run --quiet --script scripts/check_confidentiality.py
+gate "secrets (history, and the folder with its compiled files, as CI)" make --no-print-directory -s secrets
 gate "focused-job pin equals Core main" uv run --quiet python bin/focused_pin.py --check
 gate "typos" make --no-print-directory -s typos
 gate "ruff (core, examples, core tests)" uv run --quiet ruff check src examples tests

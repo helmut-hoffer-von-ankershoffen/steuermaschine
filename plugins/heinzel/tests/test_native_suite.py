@@ -18,10 +18,12 @@ from test_native_preflight import HEAD, core, native_runtime, rt  # noqa: F401  
 from steuermaschine.protocols import Busy, Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel import state as statedir
-from steuermaschine_heinzel.native import suite
+from steuermaschine_heinzel.native import check, suite
+from steuermaschine_heinzel.native.check_lib import cheap
 from steuermaschine_heinzel.native.check_lib import suite as evidence
 from steuermaschine_heinzel.native.flakes_lib import ledger
 from steuermaschine_heinzel.native.lock import WORKER_CAPS
+from steuermaschine_heinzel.native.queue_lib import core_facts
 
 TREE = "7" * 40
 A, B = "tests/unit/x_test.py::test_a", "tests/integration/y_test.py::TestB::test_b[1-2]"
@@ -564,7 +566,8 @@ def test_the_push_hook_accepts_the_receipt_of_the_same_tree_only(world, monkeypa
     assert w.go().exit_code == 0
     done, seen = push(w)
     ((argv, script),) = seen
-    assert argv[:4] == plain[:4] and argv[6:] == plain[4:] and script == evidence.COVERED_PUSH and json.loads(argv[5]) == w.receipt()["left_to_ci"]
+    assert argv[:4] == plain[:4] and argv[6:] == plain[4:] and script == evidence.COVERED_PUSH
+    assert json.loads(argv[5]) == {"suite": True, "left_to_ci": w.receipt()["left_to_ci"], "ran": [], "files": [], "targets": []}
     assert "receipt of tree 777777777777" in done.stdout
     monkeypatch.setenv("HZ_LOCAL_TEST_SCOPE", "/x")
     assert push(w)[1][0][0] == plain
@@ -597,7 +600,8 @@ def test_the_covered_push_leaves_out_only_the_tests_the_receipt_covers(tmp_path,
     hook = tmp_path / "scripts/scoped_checks.py"
     hook.write_text(HOOK.replace("def early_guard_commands", "early_guard_commands = None\ndef other") .replace("early_guard_commands([])", "other([])") if changed else HOOK)
     (tmp_path / "w.py").write_text(evidence.COVERED_PUSH)
-    done = subprocess.run([sys.executable, str(tmp_path / "w.py"), '["tests/integration/left_test.py"]', str(hook), "push", "--base", "B"], capture_output=True, text=True, check=False)
+    proven = json.dumps({"suite": True, "left_to_ci": ["tests/integration/left_test.py"], "ran": [], "files": [], "targets": []})
+    done = subprocess.run([sys.executable, str(tmp_path / "w.py"), proven, str(hook), "push", "--base", "B"], capture_output=True, text=True, check=False)
     said = json.loads(done.stdout)
     assert done.returncode == 3 and said["argv"] == ["push", "--base", "B"]
     if changed:
@@ -605,6 +609,168 @@ def test_the_covered_push_leaves_out_only_the_tests_the_receipt_covers(tmp_path,
     else:
         assert [guard[-1] for guard in said["guards"]] == ["tests/integration/left_test.py", "scripts/generate.py", "tests/e2e/z_test.py"]
         assert said["make"] == ["LINT=1", "UNIT_TARGETS=tests/unit/scoped_checks_test.py"]
+
+
+GUARD, GENERATE, PREPARE, LINT, VITEST = ("uv run pytest tests/unit/ci_test.py -x", "env -u X uv run python scripts/docs.py --check", "uv run web.py prepare", "uv run web.py lint",
+                                      "uv run web.py vitest run")
+SCOPED = HOOK.replace("def main():", f'''
+def scoped_steps(changed):
+    return ["docs={GENERATE}", "web-prepare={PREPARE}", "web-lint={LINT}", "&web-tests={VITEST}"] if changed else None
+def main():
+    print(json.dumps({{"steps": scoped_steps(["web/a.ts"]), "all": scoped_steps([]), "guards": early_guard_commands([]), "make": python_overrides([])}}))
+    sys.exit(0)
+def unused():''')
+
+
+@pytest.mark.parametrize(("ran", "steps"), [
+    ([GUARD, GENERATE, PREPARE, LINT, VITEST], ["check-receipt=true"]),  # nothing is left: a step that does nothing, for no step would mean the whole gate
+    ([GUARD, GENERATE, PREPARE, LINT, f"{VITEST} --maxWorkers=2 ./src/a.test.ts"], [f"web-prepare={PREPARE}", f"&web-tests={VITEST}"]),  # the check ran one Vitest file, the hook runs all
+    ([GENERATE], [f"web-prepare={PREPARE}", f"web-lint={LINT}", f"&web-tests={VITEST}"])])
+def test_the_covered_push_leaves_out_what_the_check_ran_word_for_word(tmp_path, ran, steps):
+    (tmp_path / "scripts").mkdir()
+    hook = tmp_path / "scripts/scoped_checks.py"
+    hook.write_text(SCOPED)
+    (tmp_path / "w.py").write_text(evidence.COVERED_PUSH)
+    proven = json.dumps({"suite": False, "left_to_ci": [], "ran": [command.split() for command in ran], "files": [], "targets": []})
+    done = subprocess.run([sys.executable, str(tmp_path / "w.py"), proven, str(hook), "push"], capture_output=True, text=True, check=False)
+    said = json.loads(done.stdout)
+    assert done.returncode == 0 and said["steps"] == steps and said["all"] is None
+    assert len(said["guards"]) == (3 if GUARD in ran else 4) and said["make"][-1] == "UNIT_TARGETS=tests/unit/a_test.py"  # without a suite receipt the unit tests stay
+
+
+MAKE = """check-push:
+\t@uv run scripts/scoped_checks.py early-fast
+\t@$(MAKE) --no-print-directory check-fast UNIT_TARGETS='$(UNIT_TARGETS) tests/unit/size_test.py'
+check-fast:
+\t@uv run --quiet --script scripts/steps.py \\
+\t\t"format=uv run ruff format ." \\
+\t\t"&docs=uv run docs.py --check" \\
+\t\t"&mypy=uv run mypy" "&own=uv run own.py" \\
+\t\t"unit=uv run pytest $(UNIT_TARGETS) -m 'unit and not perf' -q"
+lint:
+\t@uv run --quiet --script scripts/steps.py "format=uv run ruff format ."
+typecheck:
+\t@uv run --quiet --script scripts/steps.py "mypy=uv run mypy" "&pyright=uv run pyright"
+"""
+PUSH = """
+def push_command(changed, selected=None):
+    return ["make", "check-push", "UNIT_TARGETS=tests/unit/a_test.py"]
+def main():
+    print(json.dumps(push_command([])))
+    sys.exit(0)
+def unused():"""
+WHOLE = ["make", "check-push", "UNIT_TARGETS=tests/unit/a_test.py"]
+STEPS = ["env", "STEPS_KEEP_GOING=1", "uv", "run", "--quiet", "--script", "scripts/steps.py"]
+
+
+@pytest.mark.parametrize(("ran", "files", "targets", "makefile", "left"), [
+    (["uv run docs.py --check", "uv run own.py"], ["tests/unit/a_test.py", "tests/unit/size_test.py"], ["lint", "typecheck"], MAKE, ["true"]),
+    (["uv run docs.py --check"], ["tests/unit/a_test.py"], ["lint", "typecheck"], MAKE,  # what nobody proved stays, and of the unit tests the file that did not run
+     [*STEPS, "own=uv run own.py", "unit=uv run pytest tests/unit/size_test.py -m 'unit and not perf' -q"]),
+    (["uv run docs.py --check", "uv run own.py"], ["tests/unit/a_test.py", "tests/unit/size_test.py"], ["lint"], MAKE, [*STEPS, "mypy=uv run mypy"]),  # CI does not require the types
+    (["uv run docs.py --check", "uv run own.py", "uv run terms.py --confidential"], ["tests/unit/a_test.py", "tests/unit/size_test.py"], ["lint", "typecheck"],
+     MAKE.replace('"&own=', '"&terms=uv run terms.py --confidential" "&own='), [*STEPS, "terms=uv run terms.py --confidential"]),  # a look for confidential terms stays, whoever ran it
+    (["uv run docs.py --check"], ["tests/unit/a_test.py"], [], MAKE, WHOLE), ([], [], ["lint", "typecheck"], MAKE, WHOLE),
+    (["uv run own.py"], [], ["lint", "gone"], MAKE, WHOLE), (["uv run own.py"], [], ["lint"], "check-push:\n\t@echo\nlint:\n\t@echo\n", WHOLE)])  # make tells nothing
+def test_a_step_of_the_make_target_is_left_out_only_when_the_check_ran_it_or_ci_requires_it(tmp_path, ran, files, targets, makefile, left):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "Makefile").write_text(makefile)
+    hook = tmp_path / "scripts/scoped_checks.py"
+    hook.write_text(HOOK.replace("def main():", PUSH))
+    (tmp_path / "w.py").write_text(evidence.COVERED_PUSH)
+    proven = json.dumps({"suite": False, "left_to_ci": [], "ran": [command.split() for command in ran], "files": files, "targets": targets})
+    done = subprocess.run([sys.executable, str(tmp_path / "w.py"), proven, str(hook), "push"], capture_output=True, text=True, check=False)
+    assert done.returncode == 0 and json.loads(done.stdout) == left, done
+
+
+def test_a_push_of_sm_takes_what_a_check_of_exactly_this_state_ran_within_the_hour(world, monkeypatch):
+    """1476 waited nine minutes for the hook: the guards twice more, and types that its CI required anyway."""
+    w = world()
+    base, clock, store = "b" * 40, w.rt.providers.clock, w.rt.providers.store
+    w.machine.on("merge-base", base).on("uv --version", "uv 0.13.8")
+    monkeypatch.setattr(check.verdicts, "check_receipt", lambda store, head: ({"green": True}, "") if head == HEAD else (None, "none"))
+    monkeypatch.setattr(core_facts, "ci_path", lambda: ".github/workflows/x.yml")
+    monkeypatch.setattr(core_facts, "aggregate", lambda: "All")
+    monkeypatch.setattr(check.required, "targets", lambda sh, wt, workflow, aggregate: ["lint"] if (workflow, aggregate) == (".github/workflows/x.yml", "All") else [])
+    monkeypatch.setenv("SM_PUSH_OF", HEAD)
+    monkeypatch.setenv("STEUERMASCHINE_PINNED", "/releases/v0.67.0")
+
+    def checked(**more):
+        store.save(check.RAN_KIND, HEAD, {"at": clock.now() - 1800, "base": base, "tools": ["/releases/v0.67.0", "uv 0.13.8"], "ran": [GUARD.split()],
+                                          "test_files": ["tests/unit/a_test.py"], **more})
+
+    def proven():
+        argv = push(w)[1][0][0]
+        return json.loads(argv[5]) if argv[4].endswith("covered_push.py") else None
+
+    assert proven() is None
+    checked()
+    assert proven() == {"suite": False, "left_to_ci": [], "ran": [GUARD.split()], "files": ["tests/unit/a_test.py"], "targets": ["lint"]}
+    said = push(w)[0].stdout
+    assert "of the hook's commands green within the hour" in said and "`make lint` are left to the PR's CI, which requires them" in said
+    # review of 8659ace, B1: an ignored file or a tool changes, and neither the commit nor `git status` shows it
+    for change in ({"at": clock.now() - 3700}, {"at": clock.now() + 60}, {"at": None}, {"tools": ["/releases/v0.66.0", "uv 0.13.8"]}, {"tools": ["/releases/v0.67.0", "uv 0.13.9"]},
+                   {"tools": None}, {"base": "c" * 40}, {"ran": []}, {"ran": None}, {"test_files": None}):
+        checked(**change)
+        assert proven() is None, change
+    checked()
+    for other in ("", "d" * 40):  # by hand, or left over from another push
+        monkeypatch.setenv("SM_PUSH_OF", other)
+        assert proven() is None
+    monkeypatch.setenv("SM_PUSH_OF", HEAD)
+    w.machine.on("status --porcelain", " M a.py")
+    assert proven() is None
+    w.machine.on("status --porcelain", "")
+    monkeypatch.setattr(core_facts, "aggregate", lambda: (_ for _ in ()).throw(core_facts.CandidateError("unreadable")))
+    assert proven()["targets"] == []
+    monkeypatch.setenv("HZ_LOCAL_TEST_SCOPE", "/x")
+    assert proven() is None
+    monkeypatch.delenv("HZ_LOCAL_TEST_SCOPE")
+    monkeypatch.setattr(check.verdicts, "check_receipt", lambda store, head: (None, "none"))
+    assert proven() is None
+
+
+JUDGE = """
+%s
+if [ "$SURFACE_ONLY" = true ]; then required=(changes lint); fi
+for job in "${required[@]}"; do case "$RESULTS" in *"\\"$job\\": {\\"result\\": \\"success\\""*) ;; *) exit 1 ;; esac; done
+"""
+
+
+@pytest.mark.parametrize(("required", "change", "found"), [
+    ("required=(changes lint tests)", {}, ["lint", "typecheck"]), ("required=(changes tests)", {}, []),  # a skipped lint would be green
+    ("required=(changes lint tests)", {"goes on": True}, []),  # continue-on-error: green although the types failed
+    ("required=(changes lint tests)", {"name": "Other"}, []), ("required=(changes lint tests)", {"if": "false"}, []), ("exit 1; required=()", {}, [])])
+def test_only_a_job_without_which_the_aggregate_is_red_takes_steps_off_a_push(tmp_path, required, change, found):
+    judge = {"run": JUDGE % required, "env": {"RESULTS": "x", "SURFACE_ONLY": "x"}, **({"if": change["if"]} if "if" in change else {})}
+    lint = {"steps": [{"uses": "checkout"}, {"run": "make lint", "if": "needs.changes.outputs.homepage_only != 'true'"},
+                      {"run": "make typecheck", **({"continue-on-error": True} if "goes on" in change else {})},
+                      {"run": "make managed", "if": "needs.changes.outputs.full_ci == 'true'"}, {"run": "make a && make b"}]}
+    jobs = {"changes": {"steps": []}, "lint": lint, "tests": {"steps": [{"run": "pytest"}]}, "last": {"name": change.get("name", "All"), "needs": ["changes", "lint", "tests"],
+            "steps": [{"run": "echo"}, judge]}}
+    (tmp_path / "x.yml").write_text(json.dumps({"jobs": jobs}))
+    (tmp_path / "yaml.py").write_text("from json import loads as safe_load\n")
+
+    def sh(argv, cwd):
+        done = subprocess.run([sys.executable, *argv[argv.index("python") + 1:]], cwd=cwd, capture_output=True, text=True, check=False, env={**os.environ, "PYTHONPATH": str(tmp_path)})
+        return done.returncode, done.stdout
+
+    assert check.required.targets(sh, tmp_path, "x.yml", "All") == found
+    assert check.required.targets(sh, tmp_path, "gone.yml", "All") == []
+
+
+@pytest.mark.parametrize(("argv", "files"), [
+    ("uv run python -m pytest -q -n 2 tests/unit/a_test.py tests/unit/b/c_test.py", {"tests/unit/a_test.py", "tests/unit/b/c_test.py"}),
+    ("uv run pytest tests/unit/a_test.py::test_one tests/unit/b_test.py", {"tests/unit/b_test.py"}), ("uv run pytest tests/unit/a_test.py -k one", set()),
+    ("uv run pytest tests/unit/a_test.py --collect-only", set()), ("uv run pytest tests/unit/a_test.py -kone", set()), ("uv run pytest tests/unit/a_test.py --last-failed", set()),
+    ("uv run pytest tests/unit/a_test.py -n auto -x -q --session-timeout=120 -o junit_family=legacy --junit-xml=/x.xml", {"tests/unit/a_test.py"}), ("uv run pytest", set()),
+    ("uv run pytest tests/unit/a_test.py -m unit", set()), ("uv run pytest tests/unit/a_test.py --deselect=tests/unit/a_test.py::x", set()), ("uv run ruff check tests/unit/a_test.py", set())])
+def test_a_test_file_counts_as_run_only_when_it_ran_whole(argv, files):
+    assert cheap.whole_test_files(argv.split()) == files
+    c = SimpleNamespace(test_files=set())
+    assert cheap.noting(c, lambda words, **more: (1, ""))(argv.split(), cwd=".") == (1, "") and c.test_files == set()
+    cheap.noting(c, lambda words, **more: (0, ""))(argv.split(), cwd=".")
+    assert c.test_files == files
 
 
 def test_the_ledger_skips_what_it_cannot_read_and_counts_only_recent_sightings(tmp_path):

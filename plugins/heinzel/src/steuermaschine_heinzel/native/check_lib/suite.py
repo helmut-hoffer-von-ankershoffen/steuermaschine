@@ -158,17 +158,23 @@ answer(False, f"its CI runs only the {len(tests)} test files the change can affe
 '''
 
 
-# The pre-push script of the Core repository, run without the unit and integration tests a suite receipt covers. It only
-# narrows two of the script's own answers (which unit tests, which early guards); every other step runs as always, the
-# structure ratchets that the Makefile adds to every push too. A
-# script that no longer has them runs unchanged.
+# The pre-push script of the Core repository, run without what receipts prove: the unit and integration tests of a suite
+# receipt, the commands and test files that the check receipt of this commit lists, and the steps of make targets that the
+# PR's CI requires. It only narrows the script's own answers (which unit tests, which early guards, which document and web
+# steps, which make target); every other step runs as always, the structure ratchets that the Makefile adds to every push
+# too. A script that no longer has them runs unchanged. The step that prepares the web app stays while a web step is left.
+# No step left is said as a step that does nothing: an empty answer would mean the whole gate to the script. The steps of a
+# make target are what `make -n` prints, here and for the targets of CI: compared word for word, never listed.
 COVERED_PUSH = '''# /// script
 # requires-python = ">=3.15"
 # dependencies = []
 # ///
-import importlib.util, json, os, subprocess, sys
+import importlib.util, json, os, shlex, subprocess, sys
 from pathlib import Path
-left_out, own = set(json.loads(sys.argv[1])), "tests/unit/scoped_checks_test.py"
+proven, own = json.loads(sys.argv[1]), "tests/unit/scoped_checks_test.py"
+suite, left_out, ran = proven["suite"], set(proven["left_to_ci"]), {tuple(argv) for argv in proven["ran"]}
+files_ran, targets = set(proven["files"]), proven["targets"]
+KEPT = ("confidential", "gitleaks")  # what must be known before anything is public is never left to CI
 path = Path(sys.argv[2]).resolve()
 sys.argv = sys.argv[2:]
 sys.path.insert(0, str(path.parent))
@@ -177,15 +183,55 @@ hook = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = hook
 exec(compile(path.read_bytes(), str(path), "exec"), hook.__dict__)
 overrides, guards = getattr(hook, "python_overrides", None), getattr(hook, "early_guard_commands", None)
+scoped = getattr(hook, "scoped_steps", None)
 def covered(command):
+    if tuple(command) in ran:
+        return True
     files = [word.split("::")[0] for word in command if word.startswith("tests/")]
-    return (command[:3] == ["uv", "run", "pytest"] and bool(files)
+    return (suite and command[:3] == ["uv", "run", "pytest"] and bool(files)
             and all(file.startswith(("tests/unit/", "tests/integration/")) and file not in left_out for file in files))
+words = lambda step: tuple(shlex.split(step.partition("=")[2]))
+name = lambda step: step.lstrip("&").partition("=")[0]
+STEPS = "scripts/steps.py"
+def steps_in(command):
+    shown = subprocess.run([command[0], "-n", *command[1:]], cwd=path.parents[1], capture_output=True, text=True, check=True, timeout=60)
+    lines = [shlex.split(line) for line in shown.stdout.replace("\\\\\\n", " ").splitlines() if STEPS in line]
+    return [step for line in lines for step in line[line.index(STEPS) + 1:]]
+def unit_left(step):
+    left = [word for word in words(step) if word not in files_ran]
+    return f"unit={shlex.join(left)}" if any(word.startswith("tests/") for word in left) else ""
+def command_left(changed, selected=None):
+    command = whole_command(changed, selected)
+    try:
+        here, there = steps_in(command), {words(step) for target in targets for step in steps_in(["make", target])}
+    except (subprocess.SubprocessError, OSError, ValueError) as error:
+        print(f"make does not tell its steps ({error}): every step runs", file=sys.stderr)
+        return command
+    if not here or not there:
+        return command
+    left = [step for step in here if any(word in step for word in KEPT) or (words(step) not in ran and words(step) not in there)]
+    left = [step for step in (unit_left(step) if name(step) == "unit" else step for step in left) if step]
+    print("left to the PR's CI or proven by the check: " + ", ".join(name(step) for step in here if name(step) not in map(name, left)), file=sys.stderr)
+    return ["env", "STEPS_KEEP_GOING=1", "uv", "run", "--quiet", "--script", STEPS, left[0].lstrip("&"), *left[1:]] if left else ["true"]
+whole_command = getattr(hook, "push_command", None)
+if callable(whole_command) and ran and targets:
+    hook.push_command = command_left
+def steps_left(changed, **more):
+    steps = scoped(changed, **more)
+    if not steps:
+        return steps
+    left = [step for step in steps if words(step) not in ran]
+    if any(name(step).startswith("web-") for step in left):
+        left = [step for step in steps if step in left or name(step) == "web-prepare"]
+    return left or ["check-receipt=true"]
+if callable(scoped) and ran:
+    hook.scoped_steps = steps_left
 if callable(overrides) and callable(guards):
-    hook.python_overrides = lambda changed, selected=None: overrides(changed, [own])
+    if suite:
+        hook.python_overrides = lambda changed, selected=None: overrides(changed, [own])
     hook.early_guard_commands = lambda changed: [command for command in guards(changed) if not covered(command)]
 else:
-    print("the push script changed: its unit tests run although a suite receipt covers them", file=sys.stderr)
+    print("the push script changed: its unit tests run although a receipt covers them", file=sys.stderr)
 os.chdir(path.parents[1])
 try:
     hook.main()

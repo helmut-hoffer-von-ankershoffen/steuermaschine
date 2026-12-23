@@ -134,6 +134,15 @@ def _sandbox_home(tmp_path_factory, monkeypatch):
     yield home
 
 
+@pytest.fixture(autouse=True)
+def _no_credentials(request, monkeypatch):
+    """A scripted machine has no gitleaks: its commits hold no credential. The scan's own tests ask the real one."""
+    if request.module.__name__ != "test_core_leaks":
+        from steuermaschine import leaks
+
+        monkeypatch.setattr(leaks, "refusal", lambda *a: "")
+
+
 class BytesRead(dict):  # type: ignore[type-arg]
     """Path -> bytes read from it through Python's own files since the test began (or `clear`)."""
 

@@ -1,6 +1,6 @@
 """Reading CI logs without printing them whole: the failing part of a failed-step log, the runs behind a pull request's
 failing checks, and the failing test names. Pure functions on text and on the check rollup `gh` returns; reading the
-log itself is the caller's (`gh run view RUN --log-failed`).
+log itself is the caller's (`gh run view RUN --log-failed`; one job's whole log through the API: `job_log`).
 
     lines = condense(clean(text), k=6, tail=12)     per failing step the first error lines with context, and the last lines
     failing_runs(rollup)                            {run id: names of its failing checks}
@@ -21,6 +21,23 @@ FAILING = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED")
 RUN_URL = re.compile(r"/actions/runs/(\d+)")  # a check without an Actions run (posted through the checks API) has no log to read
 TEST = re.compile(r"FAILED (\S+::\S+)|^\s*FAIL\s+(\S+ > .+)$|^\s*\d+\) (\[[^\]]+\] › .+?)(?: \(\d|$)|✘\s+\d+ (\[[^\]]+\] › .+?)(?: \(\d|$)")  # noqa: RUF001
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
+
+
+def job_log_path(job: object) -> str:
+    """The API path of one job's log, below repos/OWNER/NAME/. For a reader that takes a path and asks `api_words` itself."""
+    return f"actions/jobs/{job}/logs"
+
+
+def api_words(path: str) -> list[str]:
+    """The words after `gh` that read PATH from the API. A log holds colour codes, and since 2.107 gh ends with 1 and prints
+    nothing for such an answer, also into a pipe, unless it is told that they are wanted (23 Dec 2026: a good release
+    candidate was refused, "candidate job log unavailable")."""
+    return ["api", *(["--allow-escape-sequences"] if path.endswith("/logs") else []), path]
+
+
+def job_log(repo: str, job: object) -> list[str]:
+    """The words after `gh` that read the whole log of JOB in REPO. Nothing else in sm spells that path (test_core_job_logs.py)."""
+    return api_words(f"repos/{repo}/{job_log_path(job)}")
 
 
 def clean(text: str) -> list[tuple[str, str]]:

@@ -2,6 +2,8 @@
 
 import re
 
+from steuermaschine.github import logs
+
 from ..queue_lib import core_policy, hzlib, job_proof, release_candidate
 from . import wire  # moved: records, processes and what used to be separate scripts
 
@@ -71,7 +73,7 @@ def _api(path: str):
 
 def job_log(job_id: int) -> bytes:
     """One candidate job's log, read only when GitHub returned a success job with a runner but empty steps."""
-    done = wire.run(["gh", "api", f"repos/{hzlib.CORE}/actions/jobs/{job_id}/logs"], capture_output=True, check=False, timeout=60)
+    done = wire.run(["gh", *logs.job_log(hzlib.CORE, job_id)], capture_output=True, check=False, timeout=60)
     if done.returncode:
         raise release_candidate.CandidateError("candidate job log unavailable")
     return done.stdout

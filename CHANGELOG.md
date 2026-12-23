@@ -9,6 +9,26 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The log of a CI job is read in one way everywhere. gh 2.107 prints nothing for a log with colour codes unless it is told that
+  they are wanted; two of nine places did not say so, and a good release candidate was refused ("candidate job log unavailable").
+- The queue looks when the last check of a waiting PR ends. While its loop waits and a queued PR waits for nothing but its checks,
+  one small question every 15 seconds asks GitHub for their state, and the next tick starts at once when they have ended.
+- No push of sm carries a credential, in any repository. Before anything leaves, gitleaks scans exactly the commits the remote does
+  not have, with the repository's own configuration: every kind of merge, the messages, binary files, text in UTF-16, a symlink
+  that becomes a file, and files that an attribute calls binary. A finding, a
+  missing gitleaks or a scan that did not happen stops the push; sm names the commit, file, line and rule, never the value, and
+  a false alarm's fingerprint for `.gitleaksignore`. Before a gitleaks and a git are trusted for the first time they have to
+  find an invented credential in every kind of commit.
+- `sm ship` looks for confidential terms also in the names and the contents of the files a push brings, binary ones too, and in
+  every commit, also when a later one removes them. Until now it read the authors and the messages.
+- `sm check` repeats a test that only waited. Core's time guard says "Waits too long" when a test was over its limit in wall time
+  with little CPU time; such an error counts as failed by the load. Too much CPU time never does. Below the runner VMs half a
+  load per core is enough for a repeat.
+- A push of sm itself (`sm ship`) no longer repeats what is proven. After a green check of exactly this commit and base, at most an
+  hour ago and with the same sm and uv, the pre-push check leaves out the commands and test files that check ran, compared word
+  for word, and the steps that the PR's CI runs in a job without which it can never be green: whole-repository types, format,
+  contracts, but never a look for secrets or confidential terms. Both are read from the head itself (Core's script, `make -n`,
+  the CI file), never listed in sm. A push by hand and every doubt run the whole hook as before.
 - `main-sonar` is a new alert: Core's job "Sonar ratings" is red on main. It comes while the rest of the run still goes, names the
   rule, the file, the line and whether the line is new, and the two ways out: a fix, or a written closure of a false alarm and
   then the scan of that run again. The build timer cuts nothing while the ratings are red.

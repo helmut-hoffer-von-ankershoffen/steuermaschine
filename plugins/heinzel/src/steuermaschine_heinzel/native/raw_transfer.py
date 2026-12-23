@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -81,8 +82,9 @@ class GitObjects:
         self.cwd = str(worktree.expanduser())
         self.env = child_environment(drop_prefixes=("GIT_",), GIT_GRAFT_FILE="/dev/null", GIT_NO_LAZY_FETCH="1")
 
-    def read(self, *args: str) -> bytes:
-        rc, raw = self.commands.run_bytes(["git", "--no-replace-objects", *args], self.cwd, 60, self.env)
+    def read(self, *args: str, input: bytes | None = None) -> bytes:
+        more = {} if input is None else {"input": input}
+        rc, raw = self.commands.run_bytes(["git", "--no-replace-objects", *args], self.cwd, 60, self.env, **more)
         if rc:
             raise Refuse("Git could not read the complete object range.")
         return raw
@@ -110,6 +112,62 @@ class GitObjects:
             elif parts[1] not in {b"tree", b"commit"}:
                 raise Refuse("Git returned an unsupported tree entry.")
         return paths, blobs
+
+
+    def contents(self, names: list[str]) -> list[tuple[bytes, bytes]]:
+        """(kind, content) of each object NAMES, an id or COMMIT:PATH, from one git process; (b"missing", b"") for none."""
+        raw, at, out = self.read("cat-file", "--batch", input="".join(f"{name}\n" for name in names).encode()), 0, []
+        for _ in names:
+            head = raw[at:raw.find(b"\n", at)]
+            at += len(head) + 1
+            if head.endswith(b" missing"):
+                out.append((b"missing", b""))
+                continue
+            words = head.split()
+            if len(words) != 3 or not OID.fullmatch(words[0]) or not words[2].isdigit():
+                raise Refuse("Git returned an invalid object.")
+            size = int(words[2])
+            out.append((words[1], raw[at:at + size]))
+            at += size + 1
+        return out
+
+
+def _names(git: GitObjects, commits: list[str], terms: list[re.Pattern[str]]) -> list[str]:
+    """Where the NAME of a file that one of COMMITS brings holds a term; of a merge (-c) only the files that differ from every parent."""
+    out, current = [], 0
+    place = {sha: number for number, sha in enumerate(commits, 1)}
+    listed = git.read("diff-tree", "--stdin", "-r", "-c", "-z", "--root", "--no-renames", "--name-only", "--diff-filter=d", input="".join(f"{sha}\n" for sha in commits).encode())
+    for token in listed.split(b"\0"):
+        text = token.decode("utf-8", errors="surrogateescape").strip("\n")
+        if text in place:
+            current = place[text]
+        elif rules := sorted({finding.term for finding in scan("", text, terms)}):
+            out.append(f"commit {current}, the name of a file, rule {', '.join(map(str, rules))}")
+    return out
+
+
+def _more_than_public(path: str, data: bytes, before: bytes, terms: list[re.Pattern[str]]) -> list[str]:
+    """What DATA, a new version of PATH, holds more often than BEFORE, the public one."""
+    found = list(scan("", text_bytes(data), terms))
+    public = Counter(finding.term for finding in scan("", text_bytes(before), terms))
+    shown = "a file whose name holds one too" if any(scan("", path, terms)) else path
+    lines = {finding.term: finding.line for finding in reversed(found)}
+    return [f"{shown}{' (binary)' if b'\0' in data else f':{lines[term]}'}, rule {term}"
+            for term, count in sorted(Counter(finding.term for finding in found).items()) if count > public[term]]
+
+
+def file_findings(git: GitObjects, head: str, base: str, terms: list[re.Pattern[str]]) -> list[str]:
+    """Where a term stands in the NAME or the content of a file that a commit up to HEAD and not in BASE brings, one line each.
+    A binary file is read as its printable strings. A name that holds a term is not repeated, and nothing is said that the
+    file of the same name in BASE holds as often: that is public already."""
+    out = _names(git, git.ids(head, f"^{base}", "--"), terms)
+    listed = [line.partition(" ") for line in git.read("rev-list", "--objects", head, f"^{base}", "--").decode("utf-8", errors="surrogateescape").splitlines()]
+    named = [(oid, path) for oid, _, path in listed if path]
+    news = [(path, data) for (_, path), (kind, data) in zip(named, git.contents([oid for oid, _ in named]), strict=True) if kind == b"blob"]
+    hits = [(path, data) for path, data in news if any(scan("", text_bytes(data), terms))]
+    for (path, data), (_, before) in zip(hits, git.contents([f"{base}:{path}" for path, _ in hits]), strict=True):
+        out += _more_than_public(path, data, before, terms)
+    return list(dict.fromkeys(out))
 
 
 def commit_findings(git: GitObjects, commits: list[str], terms: list[re.Pattern[str]]) -> list[Match]:

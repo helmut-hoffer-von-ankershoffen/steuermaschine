@@ -23,6 +23,8 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Callable
 
+from steuermaschine.github.logs import api_words, job_log_path
+
 from . import hzlib
 from . import release_candidate as rc
 from . import core_policy
@@ -112,12 +114,11 @@ def get(path: str):
     return value
 
 
-def download(path: str, limit: int, *, allow_escape_sequences: bool = False) -> bytes:
+def download(path: str, limit: int) -> bytes:
     """Bound binary output while gh follows the authenticated artifact redirect."""
     with tempfile.TemporaryFile() as output:
-        flags = ["--allow-escape-sequences"] if allow_escape_sequences else []
         process = wire.run(
-            ["gh", "api", *flags, f"repos/{hzlib.CORE}/{path}"],
+            ["gh", *api_words(f"repos/{hzlib.CORE}/{path}")],
             stdout=output,
             stderr=subprocess.PIPE,
             timeout=60,
@@ -282,7 +283,7 @@ def merged_candidate(config: dict, api: Callable, read: Callable) -> dict:
         waiting = str(error)
     if waiting is not None:
         raise rc.CandidateError(f"main's lanes on the candidate base are not green: {waiting}")
-    jobs = rc.quarantine_lane([job_proof.log_proven(job, run_id, lambda job_id: read(f"actions/jobs/{job_id}/logs", MAX_JOB_LOG))
+    jobs = rc.quarantine_lane([job_proof.log_proven(job, run_id, lambda job_id: read(job_log_path(job_id), MAX_JOB_LOG))
                                for job in rc.job_inventory(api, run_id)], run_id, head, policy)
     # A release-bump rc may show Core's focused inventory: the diff by content and the base's jobs (full workload, rc.release_focus)
     # must admit it; a final or any other diff needs the full inventory (rc.candidate_inventory).

@@ -72,6 +72,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from steuermaschine.github.logs import job_log
+
 from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from . import combine_notes as hz_combine_notes  # noqa: E402
 from . import gh_budget  # noqa: E402
@@ -86,6 +88,7 @@ from . import core_policy  # noqa: E402
 from . import main_plan  # noqa: E402
 from . import release_flow  # noqa: E402
 from . import unacquired  # noqa: E402
+from . import settled  # noqa: E402
 from . import standstill  # noqa: E402
 from . import sonar_main  # noqa: E402
 from . import red_alarm  # noqa: E402
@@ -1076,7 +1079,7 @@ def failed_tests(job: dict) -> list[str]:
     """Pytest ids a failed job's log reports as FAILED; [] when the log cannot be read or names none."""
     if type(job.get("id")) is not int:
         return []
-    code, log = hzlib.gh("api", "--allow-escape-sequences", f"repos/{hzlib.CORE}/actions/jobs/{job['id']}/logs")
+    code, log = hzlib.gh(*job_log(hzlib.CORE, job["id"]))
     return sorted(set(FAILED_TEST.findall(log))) if code == 0 else []
 
 
@@ -2428,14 +2431,19 @@ def queue_stamp() -> tuple | None:
         return ("unreadable",)
 
 
-def wait_for_tick(interval: float, started: float) -> str:
-    """Wake an idle runner on local events; unchanged state keeps the normal remote polling interval.
+LOOK = settled.Look()
 
-    Events during an active tick are still handled by the normal next tick. This wait never reads or changes
-    remote checks, holds, the queue file or lock ownership, and every awakened tick runs all existing gates.
+
+def wait_for_tick(interval: float, started: float) -> str:
+    """Wake an idle runner on local events, and when the last check of a waiting PR ends (settled.py); unchanged state
+    keeps the normal remote polling interval.
+
+    Events during an active tick are still handled by the normal next tick. This wait never changes remote checks,
+    holds, the queue file or lock ownership, and every awakened tick runs all existing gates.
     """
     deadline = time.monotonic() + interval
     stamp, frozen = queue_stamp(), hzlib.merge_frozen()
+    rows, look_at = settled.waiting(load()["items"]), time.monotonic() + settled.LOOK_SECONDS
     while (remaining := deadline - time.monotonic()) > 0:
         hzlib.sleep(min(1.0, remaining))
         if tools_changed_at() != started:
@@ -2448,6 +2456,10 @@ def wait_for_tick(interval: float, started: float) -> str:
         if now_frozen and not frozen:
             return "merge freeze started"
         frozen = now_frozen
+        if rows and time.monotonic() >= look_at:
+            if ended := LOOK.ended(rows):
+                return f"the checks of {ended} ended"
+            look_at = time.monotonic() + settled.LOOK_SECONDS
     return ""
 
 

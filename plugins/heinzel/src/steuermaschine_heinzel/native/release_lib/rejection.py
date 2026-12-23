@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from steuermaschine.github.logs import job_log
+
 from ... import state as statedir  # the plugin's state paths
 from ..queue_lib import hzlib
 
@@ -396,7 +398,7 @@ def evidence(decision):
     steps = [step for step in job.get('steps', []) if step.get('name') == 'Build and verify the locally enrolled standard profile']
     if len(steps) != 1 or steps[0].get('conclusion') != 'failure' or steps[0].get('status') != 'completed':
         raise InvalidRejection('compose failure is not the reviewed build step')
-    code, log = hzlib.gh('api', f'repos/{hzlib.PLUGINS}/actions/jobs/{job["id"]}/logs', '--allow-escape-sequences')
+    code, log = hzlib.gh(*job_log(hzlib.PLUGINS, job["id"]))
     if code:
         raise InvalidRejection('exact compose job log unavailable')
     log_inputs(log)

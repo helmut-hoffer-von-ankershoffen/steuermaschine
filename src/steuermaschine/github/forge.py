@@ -21,6 +21,7 @@ from urllib.parse import quote
 from ..protocols import Clock, Commands
 from .base import ProviderError
 from .client import Gh
+from .logs import job_log
 from .models import (
     BranchTip,
     CancelResult,
@@ -337,10 +338,10 @@ class GitHub:
         repo, why = self.gh.repo()
         if why:
             return LogTail(job=str(job_id), state=unknown(why))
-        args = ["api", f"repos/{repo}/actions/jobs/{job_id}/logs"]
-        res = self.gh.run([*args, "--allow-escape-sequences"], timeout=max(self.gh.timeout, 60))
+        args = job_log(repo, job_id)
+        res = self.gh.run(args, timeout=max(self.gh.timeout, 60))
         if res.rc and "unknown flag" in (res.err or ""):  # a gh older than the flag prints logs as they are
-            res = self.gh.run(args, timeout=max(self.gh.timeout, 60))
+            res = self.gh.run([word for word in args if not word.startswith("--")], timeout=max(self.gh.timeout, 60))
         if res.rc:
             return LogTail(job=str(job_id), state=unknown(self.gh.why(res)))
         text = [STAMP.sub("", ANSI.sub("", ln)).rstrip()[:400] for ln in res.out.splitlines()]

@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from steuermaschine import pushing
+
 from . import hzlib, main_lanes, revert_recovery, wire
 
 SQUASH = re.compile(r"^(?P<title>.+) \(#(?P<pr>\d+)\)$")
@@ -113,9 +115,13 @@ def revert_exists(branch: str) -> bool:
     return not isinstance(rows, list) or bool(rows)
 
 
+def words(cwd: Path, *argv: str) -> list[str]:
+    return ["git", "-C", str(cwd), *argv]
+
+
 def git(cwd: Path, *argv: str) -> Any:
     """One git call in the disposable clone, through the plugin's process runner."""
-    return wire.run(["git", "-C", str(cwd), *argv], capture_output=True, text=True, timeout=600)
+    return wire.run(words(cwd, *argv), capture_output=True, text=True, timeout=600)
 
 
 def make_revert(sha: str, merge: dict[str, Any], branch: str, subject: str, body: str) -> tuple[str, str]:
@@ -136,8 +142,9 @@ def make_revert(sha: str, merge: dict[str, Any], branch: str, subject: str, body
         tip = git(work, "rev-parse", "HEAD")
         if tip.returncode or not re.fullmatch(r"[a-f0-9]{40}", tip.stdout.strip()):
             return "", "cannot pin the revert commit"
-        pushed = git(work, "push", "origin", f"HEAD:refs/heads/{branch}")
-        return (tip.stdout.strip(), "") if pushed.returncode == 0 else ("", f"the push of {branch} failed")
+        ref = f"refs/heads/{branch}"
+        pushed = pushing.push(words(work, "push", "origin", f"HEAD:{ref}"), run=pushing.completed(wire.run), where=work, sha=tip.stdout.strip(), ref=ref, before="", timeout=600)
+        return (tip.stdout.strip(), "") if pushed.rc == 0 else ("", pushed.refused or f"the push of {branch} failed")
 
 
 def check(q: Any) -> str:
