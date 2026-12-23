@@ -25,7 +25,7 @@ def checked(address: str, source: str) -> tuple[str, str]:
 
 
 def explained(words: str) -> str:
-    """GitHub's WORDS for a person: an address in them only when it is a noreply one, and for a refused author address
-    the setting of the account that allows it."""
-    words = ADDRESS.sub(lambda found: found.group() if NOREPLY.fullmatch(found.group()) else "[address]", words)
+    """GitHub's WORDS for a person: never with an address, not with a noreply one either, and for a refused author address
+    with the setting of the account that allows it."""
+    words = ADDRESS.sub("[address]", words)
     return f"{words}: the account takes it once {SETTING} is on" if REFUSED.search(words) and SETTING not in words else words

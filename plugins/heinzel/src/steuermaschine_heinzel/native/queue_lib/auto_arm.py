@@ -285,7 +285,10 @@ def arm(repo: str, number: str, head: str) -> tuple[bool, str]:
             code, out = hzlib.gh("pr", "merge", number, "-R", repo, "--squash", "--auto", "--match-head-commit", head, "--author-email", author)
     except Busy:
         return False, "a hold or another merge is being written; the next tick looks again"
-    return code == 0, "" if code == 0 else (merge_author.refusal(repo, out) or f"gh exit {code}")[:SAID]
+    if code:
+        return False, (merge_author.refusal(repo, out) or f"gh exit {code}")[:SAID]
+    merge_author.taken()
+    return True, ""
 
 
 def disarm(repo: str, number: str) -> bool:

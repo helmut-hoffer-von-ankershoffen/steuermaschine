@@ -175,6 +175,32 @@ def test_a_release_merge_refused_for_the_address_names_the_setting(rt, gh, monke
     assert not any("mergePullRequest(" in line for line in gh.lines()[before:])
 
 
+@pytest.mark.parametrize("answer", ["true\n", "unknown\n", 403], ids=["yes", "unknown", "error"])
+def test_a_refused_address_is_an_alert_in_the_same_tick_and_stays_one(rt, gh, monkeypatch, real_author, answer):  # noqa: F811
+    """The question whether GitHub takes the address said yes, or nobody could read it, and then the first arm was refused."""
+    from steuermaschine.native import NativeRuntime, using
+    from steuermaschine.protocols import Result
+    from steuermaschine_heinzel.native.queue_lib import merge_author, stall
+
+    def alarms():
+        with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+            return stall.load()
+
+    queue_one(rt)
+    gh.on("pr list", []).on("viewerPossibleCommitEmails", answer)
+    gh.on("pr merge 801", Result(1, "", "GraphQL: Invalid email address (enablePullRequestAutoMerge)\n"))
+    assert tick(rt).exit_code == 0
+    assert merges(gh) == [ARM] and merge_author.SETTING in items(rt)[-1]["detail"]
+    alert = alarms()["merge-author"]
+    assert alert["cls"] == "ALERT" and "Invalid email address" in alert["text"] and merge_author.SETTING in alert["text"] and "@" not in alert["text"]
+    assert "queue-green:801" not in alarms()  # one ALERT for all of them
+    assert tick(rt).exit_code == 0
+    assert alarms()["merge-author"]["first"] == alert["first"]  # the same one: a new one would be a new push
+    gh.on("pr merge 801", "")
+    assert tick(rt).exit_code == 0
+    assert items(rt)[-1]["detail"] == "auto-merge armed" and "merge-author" not in alarms()
+
+
 def test_release_candidate_stays_queued_while_merging_checks_are_pending(rt, gh, monkeypatch):  # noqa: F811
     from steuermaschine_heinzel.native.release_lib import exact_queue
 

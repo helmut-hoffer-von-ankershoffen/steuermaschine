@@ -9,10 +9,12 @@ from test_native_auto_review import BASE, HEAD, said, view
 from test_native_ci_triage import REPO, runtime_for
 
 from steuermaschine.github.testing import FakeGh
+from steuermaschine.native import NativeRuntime, using
+from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import auto_merge as area
 from steuermaschine_heinzel.native import auto_review, queue
-from steuermaschine_heinzel.native.queue_lib import auto_arm, direct, hzlib
+from steuermaschine_heinzel.native.queue_lib import auto_arm, direct, hzlib, merge_author, stall
 from steuermaschine_heinzel.native.status_lib import prtable
 
 OWNER = REPO.split("/")[0]
@@ -128,6 +130,19 @@ def test_a_hold_set_while_the_pass_runs_stops_its_merge(world_of_prs, monkeypatc
     monkeypatch.setattr(area, "required_gap", hold_meanwhile)
     out = invoke(rt, ["queue", "auto", "--live"])
     assert "waiting (held by sm ship --hold" in out.stdout and not merged_cmds(gh)
+
+
+def test_a_merge_refused_for_its_address_is_the_alert_and_the_next_merge_ends_it(world_of_prs):
+    gh = FakeGh().on("pr merge", Result(1, "", "GraphQL: Invalid email address (mergePullRequest)\n"))
+    rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
+
+    def alarms():
+        with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+            return stall.load()
+
+    assert merge_author.SETTING in invoke(rt, ["queue", "auto", "--live"]).stdout and merge_author.SETTING in alarms()["merge-author"]["text"]
+    gh.on("pr merge", "")
+    assert "steuermaschine #9: merged" in invoke(rt, ["queue", "auto", "--live"]).stdout and "merge-author" not in alarms()
 
 
 def test_a_hold_being_written_makes_the_pass_wait(world_of_prs):

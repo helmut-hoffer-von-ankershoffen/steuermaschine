@@ -243,7 +243,7 @@ def test_a_refused_address_names_the_setting(words):
 
 def test_other_words_stay_and_no_private_address_is_repeated():
     assert explained("Base branch was modified") == "Base branch was modified"
-    assert explained(f"no user {PRIVATE}, but {NOREPLY}") == f"no user [address], but {NOREPLY}"
+    assert explained(f"no user {PRIVATE}, but {NOREPLY}") == "no user [address], but [address]"
 
 
 def test_the_forge_says_what_to_switch_on_when_github_refuses_the_address():

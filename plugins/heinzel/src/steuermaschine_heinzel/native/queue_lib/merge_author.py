@@ -6,6 +6,8 @@ does: it never enqueues for later. `gh` is the caller's own (`hzlib.gh`, `merge_
 
 GitHub refuses an address that the account doesn't allow. sm asks before the first merge of a tick whether it does, so
 that a closed setting is one ALERT and not a failed merge of every PR. A yes is kept for a day, a no is asked again.
+The question can be unreadable or its yes wrong: then the first merge that GitHub refuses for the address raises the same
+ALERT at once, and a merge that GitHub takes ends it, not another yes.
 The answer holds the account's private addresses: `gh` passes on true or false, nothing else reaches sm.
 """
 
@@ -61,9 +63,10 @@ def closed(repo: str, email: str) -> str:
     hit = _ANSWERS.get(repo)
     if hit and time.monotonic() - hit[0] < hzlib.RULES_TTL:
         return hit[1]
-    now, kept, of = time.time(), _kept(), hashlib.sha256(email.encode()).hexdigest()[:12]
+    now, kept, of = time.time(), _kept(), _of(email)
     row = kept.get(repo)
-    if isinstance(row, dict) and row.get("of") == of and isinstance(row.get("until"), int | float) and now < row["until"] <= now + DAY:
+    mine = row if isinstance(row, dict) and row.get("of") == of else {}
+    if isinstance(mine.get("until"), int | float) and now < mine["until"] <= now + DAY:
         return ""
     allowed = asks(repo, email)
     why = CLOSED if allowed is False else ""
@@ -71,7 +74,7 @@ def closed(repo: str, email: str) -> str:
     with contextlib.suppress(Exception):  # the reason stands in the queue anyway; an alarm that cannot be written stops nothing
         if why:
             wire.raise_alarm(ALARM, "ALERT", f"MERGES STAND STILL: {why}; the next tick asks again and goes on by itself")
-        elif allowed:
+        elif allowed and "refused" not in mine:  # after a refusal a yes proves nothing: only a merge does (`taken`)
             stall_wake.write_json(statedir.root() / KEPT, {**kept, repo: {"of": of, "until": now + DAY}})
             wire.clear_alarm(ALARM)
     return why
@@ -85,6 +88,11 @@ def asks(repo: str, email: str) -> bool | None:
     return {"true": True, "false": False}.get(out.strip()) if code == 0 else None
 
 
+def _of(email: str) -> str:
+    """What stands for EMAIL in a file."""
+    return hashlib.sha256(email.encode()).hexdigest()[:12]
+
+
 def _kept() -> dict[str, object]:
     try:
         data = json.loads((statedir.root() / KEPT).read_text())
@@ -95,7 +103,7 @@ def _kept() -> dict[str, object]:
 
 def refusal(repo: str, out: str) -> str:
     """Why GitHub refused, in its own words and on one line: the messages of an API answer, which come last in it, or
-    what `gh` said. A refused address names the setting, and the kept yes for REPO no longer counts."""
+    what `gh` said. A refused address names the setting and raises the ALERT, and the kept yes for REPO no longer counts."""
     try:
         body = json.loads(out)
         rows = body.get("errors") or [body]
@@ -103,11 +111,24 @@ def refusal(repo: str, out: str) -> str:
     except (ValueError, AttributeError, TypeError, KeyError):
         words = ""
     words = author.explained(words or next((line for line in reversed(out.splitlines()) if line.strip()), "").strip())
-    if SETTING in words:
+    if author.REFUSED.search(words):
         _ANSWERS.pop(repo, None)
+        with contextlib.suppress(Exception):
+            wire.raise_alarm(ALARM, "ALERT", f"MERGES STAND STILL: GitHub refuses the address of the merge's author. {words}; "
+                                             "every tick tries again, and the first merge that GitHub takes ends this alert")
         with contextlib.suppress(OSError):
-            stall_wake.write_json(statedir.root() / KEPT, {name: row for name, row in _kept().items() if name != repo})
+            stall_wake.write_json(statedir.root() / KEPT, {**_kept(), repo: {"of": _of(hzlib.OWNER_EMAIL), "refused": time.time()}})
     return words
+
+
+def taken() -> None:
+    """GitHub took a merge with the address: that ends the ALERT of a refusal, in every repository, for the setting is the account's."""
+    kept = _kept()
+    left = {name: row for name, row in kept.items() if not (isinstance(row, dict) and "refused" in row)}
+    if left != kept:
+        with contextlib.suppress(Exception):
+            wire.clear_alarm(ALARM)
+            stall_wake.write_json(statedir.root() / KEPT, left)
 
 
 def merge_now(gh: Gh, repo: str, pr: str, head: str, subject: str = "") -> tuple[int, str]:
@@ -120,7 +141,10 @@ def merge_now(gh: Gh, repo: str, pr: str, head: str, subject: str = "") -> tuple
         return code or 1, f"the id of PR {pr} cannot be read; nothing was merged"
     code, out = gh("api", "graphql", "-f", f"query={MERGE_NOW}", "-f", f"pr={node.strip()}", "-f", f"head={head}", "-f", f"email={email}",
                    *(("-f", f"subject={subject}") if subject else ()))
-    return code, refusal(repo, out) if code else out
+    if code:
+        return code, refusal(repo, out)
+    taken()
+    return code, out
 
 
 def merge_branch(gh: Gh, repo: str, base: str, head: str, message: str) -> tuple[int, str, str]:
@@ -139,7 +163,10 @@ def merge_branch(gh: Gh, repo: str, base: str, head: str, message: str) -> tuple
         commit = json.loads(out)["data"]["mergeBranch"]["mergeCommit"]["oid"]
     except (ValueError, KeyError, TypeError):
         commit = ""  # merged nothing, or an answer nobody can read
-    return code, out, commit if isinstance(commit, str) else ""
+    if not isinstance(commit, str) or not commit:
+        return code, out, ""
+    taken()
+    return code, out, commit
 
 
 def nothing_new(code: int, out: str) -> bool:

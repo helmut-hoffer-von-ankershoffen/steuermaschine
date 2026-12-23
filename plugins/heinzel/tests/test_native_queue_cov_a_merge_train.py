@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import hzlib
+from steuermaschine_heinzel.native.queue_lib import hzlib, stall
 from steuermaschine_heinzel.native.queue_lib import merge_train as mt
 
 HEAD = "a" * 40
@@ -205,6 +205,9 @@ def test_a_merge_refused_for_its_address_names_the_setting(monkeypatch, immediat
     Script(monkeypatch, [open_pr()], merge=refusal, api=refusal)
     merged, detail = mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)
     assert not merged and "Invalid email address" in detail and mt.merge_author.SETTING in detail
+    assert "Invalid email address" in stall.load()["merge-author"]["text"]
+    Script(monkeypatch, [open_pr()], api=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": None}}})))  # the branch has all of main: only the merge proves it
+    assert mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)[0] and "merge-author" not in stall.load()
 
 
 @pytest.mark.parametrize("address", ["", "someone@example.com"])

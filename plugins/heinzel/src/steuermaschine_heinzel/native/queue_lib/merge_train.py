@@ -308,6 +308,8 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
                 code, output = merge_author.merge_now(gh, repo, pr, head)
             else:
                 code, output = gh("pr", "merge", pr, "-R", repo, "--squash", "--match-head-commit", head, "--author-email", author)
+                if code == 0:
+                    merge_author.taken()
             merged = code == 0
             if not merged:
                 merge_failure = f"gh pr merge exited {code}"

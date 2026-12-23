@@ -169,9 +169,61 @@ def test_a_kept_yes_ends_when_github_refuses_the_address_after_all(github):
     merge_author.read("o/r")
     merge_author.read("o/other")
     merge_author.merge_now(Gh(answer=refused("Invalid email address")), "o/r", "7", HEAD)
-    assert set(json.loads((statedir.root() / merge_author.KEPT).read_text())) == {"o/other"}
+    kept = json.loads((statedir.root() / merge_author.KEPT).read_text())
+    assert "until" in kept["o/other"] and "until" not in kept["o/r"]
     github.answers = ["false"]
     assert merge_author.read("o/r")[1] == merge_author.CLOSED
+
+
+ALERTS = pytest.mark.parametrize(("code", "answer"), [(0, "true"), (0, "unknown"), (1, ""), (75, "")], ids=["yes", "unknown", "error", "limit"])
+
+
+def merges(repo="o/r", message="Invalid email address someone@example.com"):
+    return {"now": lambda: merge_author.merge_now(Gh(answer=refused(message)), repo, "7", HEAD)[1],
+            "branch": lambda: merge_author.merge_branch(Gh(answer=refused(message, "mergeBranch")), repo, "fix/x", "main", "m")[1],
+            "said": lambda: merge_author.refusal(repo, f"GraphQL: {message} (enablePullRequestAutoMerge)")}
+
+
+@ALERTS
+@pytest.mark.parametrize("way", ["now", "branch", "said"])
+def test_the_first_refusal_is_the_alert_when_the_question_was_unreadable_or_said_yes(github, code, answer, way):
+    """Every PR waits for the account, and its own alarm is silent for that reason: this one must come in the same tick."""
+    github.code, github.answers = code, [answer]
+    words = merges()[way]()
+    (key, level, text), *rest = [said for said in github.alarms if said[0] != "clear"]
+    assert (key, level, rest) == ("merge-author", "ALERT", [])
+    assert "Invalid email address" in text and merge_author.SETTING in text and words in text
+    assert "@" not in text and "@" not in words
+
+
+def test_another_yes_does_not_end_the_alert_of_a_refusal_but_a_merge_does(github):
+    """Else it would end and come again with every tick, each time as a new push to the owner."""
+    good = Gh(answer=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": HEAD}}}})))
+    merge_author.read("o/r")
+    for merge in (lambda: merge_author.merge_now(good, "o/r", "7", HEAD), lambda: merge_author.merge_branch(good, "o/other", "fix/x", "main", "m")):
+        merges()["now"]()
+        github.alarms.clear()
+        for _ in range(3):
+            merge_author.begin()
+            assert merge_author.read("o/r") == (hzlib.OWNER_EMAIL, "") and not github.alarms  # it goes on trying
+        merge()
+        assert ("clear", "merge-author") in github.alarms and "refused" not in (statedir.root() / merge_author.KEPT).read_text()
+        github.alarms.clear()
+        merge()
+        assert ("clear", "merge-author") not in github.alarms
+
+
+def test_a_merge_that_made_no_commit_and_another_refusal_prove_nothing(github):
+    merges()["now"]()
+    github.alarms.clear()
+    merge_author.merge_branch(Gh(answer=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": None}}}))), "o/r", "fix/x", "main", "m")
+    assert merges(message="Base branch was modified")["now"]() == "Base branch was modified"
+    assert not github.alarms
+
+
+def test_a_refusal_whose_alarm_cannot_be_written_still_says_why(github, monkeypatch):
+    monkeypatch.setattr(merge_author.wire, "raise_alarm", lambda *said: 1 / 0)
+    assert merge_author.SETTING in merges()["now"]()
 
 
 def test_an_alarm_that_cannot_be_written_changes_nothing(github, monkeypatch):
@@ -187,6 +239,10 @@ def test_arming_says_why_github_refused(monkeypatch):
     monkeypatch.setattr(hzlib, "_gh_process", lambda *args, timeout: done)  # `gh pr merge` says it on stderr alone
     armed, why = auto_arm.arm("o/r", "7", HEAD)
     assert not armed and "Invalid email address" in why and why.endswith("is on") and merge_author.SETTING in why
+    monkeypatch.setattr(hzlib, "_gh_process", lambda *args, timeout: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    cleared = []
+    monkeypatch.setattr(merge_author.wire, "clear_alarm", cleared.append)
+    assert auto_arm.arm("o/r", "7", HEAD) == (True, "") and cleared == ["merge-author"]
 
 
 def test_only_a_failed_merge_hands_out_what_gh_said_on_stderr(monkeypatch):
