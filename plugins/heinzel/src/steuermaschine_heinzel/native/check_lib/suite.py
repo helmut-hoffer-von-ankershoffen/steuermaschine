@@ -126,6 +126,38 @@ def shown(failures: Sequence[Failure | dict[str, Any]], most: int = 20) -> str:
     return "\n".join([*lines, *([f"  and {len(rows) - most} more"] if len(rows) > most else [])])
 
 
+# Asked in a worktree of Core with the commit its change starts at: does the pull request's CI run everything, or only what the
+# change can affect? The answer is the one Core's CI gives itself: `selection` of scripts/ci_focus.py, where every doubt is
+# the full run, and before it the two cases in which its workflow runs no Python tests at all (contexts.py; documents and the site).
+ASK_CI = r'''
+import json, re, subprocess, sys
+from pathlib import Path
+root, base = Path.cwd(), sys.argv[1]
+SITE = r"docs/.*|[^/]*\.md|mkdocs\.yml|scripts/(site_[a-z_]+|check_docs)\.py|tests/unit/(site_[a-z_]+|docs_style|documentation)_test\.py"
+def answer(full, why):
+    print(json.dumps({"full": full, "why": why}))
+    raise SystemExit(0)
+def run(argv, text=None):
+    return subprocess.run(argv, input=text, capture_output=True, text=True, check=True, timeout=120).stdout
+sys.path.insert(0, str(root / "scripts"))
+import ci_focus
+changed = run(["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", base, "HEAD"]).splitlines()
+if changed and all(re.fullmatch(SITE, path) for path in changed):
+    answer(False, "only documents and the site changed")
+if len(changed) < 200:
+    python = run([sys.executable, "-I", "scripts/contexts.py", "ci", "--checks", "python"], "".join(f"{path}\n" for path in changed))
+    if "python=false" in python.split():
+        answer(False, "its CI runs no Python tests for this change")
+try:
+    tests, _lanes, _why = ci_focus.selection(root, base)
+except Exception as error:
+    if type(error) not in (LookupError, SyntaxError):  # a doubt about the change is the same there; a slow git is this machine's
+        raise
+    answer(True, " ".join(str(error).split())[:160] or type(error).__name__)
+answer(False, f"its CI runs only the {len(tests)} test files the change can affect")
+'''
+
+
 # The pre-push script of the Core repository, run without the unit and integration tests a suite receipt covers. It only
 # narrows two of the script's own answers (which unit tests, which early guards); every other step runs as always, the
 # structure ratchets that the Makefile adds to every push too. A

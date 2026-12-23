@@ -1,7 +1,10 @@
-"""The full local unit and integration suite of one Core tree, and its receipt: `sm check --suite`, a step of `sm ship`.
+"""The full local unit and integration suite of one Core tree, and its receipt: `sm check --suite`, and in `sm ship` only
+where it is needed or asked for.
 
-Hosted CI repeated what this machine could have said: a unit or integration test that fails here too. So a code change is
-pushed only with a receipt that the whole suite passed on exactly its tree. One suite runs at a time on a machine (a lock
+A pull request that gets Core's full CI run needs no suite here before: that run is the proof, on every merge. On 21 and 22
+Dec 2026 a suite before each of 58 pushes would have found 7 of 23 red runs early, for 10 minutes each, one at a time. CI
+narrows a small change to the tests it can affect, though; for such a head the suite runs here before the push
+(`full_ci_run` asks Core's own selector). `sm ship --suite local` runs it by choice. One suite runs at a time on a machine (a lock
 of its own, which names its holder), in the heavy lane of the run lock, and none starts while a release needs this
 machine's cores (`release_at_work`). What the evidence is: `check_lib/suite.py`.
 
@@ -21,6 +24,7 @@ command, which the new version reads too; with another suite command there it fi
 
 from __future__ import annotations
 
+import json
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
@@ -182,6 +186,30 @@ def yield_to_release(rt: Any, wait: float) -> None:
             clock.sleep(POLL_SECONDS)
 
 
+def full_ci_run(rt: Any, wt: Path) -> tuple[bool, str]:
+    """(whether the pull request of the head in WT gets Core's full CI run, why): the answer of Core's own selector in this very
+    worktree, as its CI asks it. What does not answer is no full run: the suite then runs here, as it always did."""
+    done = rt.providers.commands.run(["git", "-C", str(wt), "merge-base", "origin/main", "HEAD"], timeout=60)
+    base = str(done.out).strip()
+    if done.rc or not base:
+        return False, "the commit its change starts at cannot be read"
+    asked = rt.providers.commands.run(["uv", "run", "--no-project", "--no-build", "--python", "3.15", "python", "-c", suite.ASK_CI, base],
+                                      cwd=str(wt), timeout=300, env=environment())
+    try:
+        found = json.loads(str(asked.out).strip().splitlines()[-1]) if asked.rc == 0 else {}
+        full, why = found["full"], str(found["why"])
+    except (ValueError, IndexError, KeyError, TypeError):
+        return False, f"Core's selector (scripts/ci_focus.py) does not say what its CI runs: {(asked.err or asked.out).strip()[-160:] or 'no answer'}"
+    return full is True, why
+
+
+def failed_here(rt: Any, wt: Path) -> bool:
+    """The suite of exactly this tree ran here and was red."""
+    _head, tree, _dirty = state_of(rt.providers.commands, wt)
+    row = rt.providers.store.load(suite.FAILED, suite.key(tree, [str(word) for word in setting(rt, "suite_command")]))
+    return bool((row or {}).get("failures"))
+
+
 def leave_to_ci(rt: Any, wt: Path, reason: str) -> str:
     """Record that this commit's suite is left to its pull request's CI. It is no receipt: the push hook runs everything.
     Tests that failed in this tree's suite here are named, in the record and in the line."""
@@ -278,7 +306,8 @@ def bead_of(rt: Any, row: dict[str, Any], count: int) -> str:
     """The test's one bead: a note on the open one, else a new one. Never stops a ship: a failure is one line."""
     store, test = rt.providers.store, str(row["test"])
     known = str((store.load(BEAD, test) or {}).get("bead") or "")
-    seen = f"failed in the full suite, passed alone: load {row['load']:.0f}, {row['seconds']:.1f} s, tree {row['tree'][:12]}; {row['message'] or 'no message'}"[:600]
+    where = row.get("where") or "the full suite"
+    seen = f"failed in {where}, passed when it ran again: load {row['load']:.0f}, {row['seconds']:.1f} s, tree {row['tree'][:12]}; {row['message'] or 'no message'}"[:600]
     try:
         if known and "CLOSED" not in str(_call("beads tasks show", bead=known).text).partition("\n")[0].upper():
             _call("beads tasks note", bead=known, text=f"seen {count} times in {ledger.DAYS} days; {seen}")
@@ -320,9 +349,11 @@ def record_flaky(rt: Any, wt: Path, head: str, tree: str, record: dict[str, Any]
         row = {"at": now, "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "test": failure["test"], "seconds": float(failure.get("seconds") or 0),
                "message": str(failure.get("message") or ""), "load": float(record["load"]), "tree": tree, "head": head,
                "branch": branch}
+        if record.get("where"):
+            row["where"] = record["where"]
         count = 1 + sum(1 for seen in ledger.rows(path) if seen["test"] == row["test"] and now - seen["at"] <= ledger.DAYS * 86400)
         ledger.append(path, {**row, "bead": bead_of(rt, row, count)})
-        rt.say(f"suite: flaky, recorded: {row['test']} (passed alone; {count}x in {ledger.DAYS} days)")
+        rt.say(f"flaky, recorded: {row['test']} ({count}x in {ledger.DAYS} days)")
 
 
 def run(rt: Any, wt: Path, own_only: str, reason: str = "") -> SuiteCheck:

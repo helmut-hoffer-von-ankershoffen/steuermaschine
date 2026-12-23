@@ -11,6 +11,7 @@ FIXTURES = "plugins/heinzel/tests/fixtures/"
 ALLOWED = {  # path or directory: why the word stays there
     "CHANGELOG.md": "history",
     "tests/test_core_channel_words.py": "this test",
+    "tests/recorded/queued-run-47899874103.json": "a recorded answer of GitHub about an old Core run",
     "plugins/heinzel/tests/test_native_channels.py": "tests the one reader of the old word",
     "plugins/heinzel/src/steuermaschine_heinzel/native/channels.py": "the one reader of the old word; its end is written there",
     FIXTURES + "admission/recorded/": "recorded and hashed answers of old Core runs",

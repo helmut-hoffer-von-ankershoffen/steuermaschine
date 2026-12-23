@@ -93,6 +93,7 @@ MIN_REASON = 8
 NO_RERUN_BLOCK = re.compile(r"^(git push|make pr|gh )")
 RERUNNABLE = ("infra-timeout", "usage")  # failures of these classes say nothing about the tree
 FLAKY = ("test",)  # the classes `rerun_flaky` may rerun once: a test stopped by its own timeout or a crashed worker on a loaded machine
+BY_LOAD = "by sm, the load: "  # how a reason starts that a command wrote itself; it does not use up the one rerun a person may ask for
 LEARNED_MIN_RUNS = 3
 LONG_MIN_RUNS = 2
 # This repository's gate: the whole test suite with coverage, about 1000 s on one worker.
@@ -1087,7 +1088,7 @@ class RunLock:
         """Whether the p50 of this exact command's green runs (same full argv, directory and scope) is at most `light_p50_seconds`
         (at least three runs). Rows of an older version carry no key and teach nothing."""
         key = self.history_key(argv, cwd, environ)
-        seconds = [float(r.get("ran_s", 0)) for r in self._rows() if r.get("key") == key and r.get("exit") == 0]
+        seconds = [float(r.get("ran_s", 0)) for r in self._rows() if r.get("key") == key and r.get("exit") == 0 and not r.get("flaky_rerun")]
         return len(seconds) >= LEARNED_MIN_RUNS and statistics.median(seconds[-20:]) <= self.p.light_p50_seconds
 
     def is_light_command(self, argv: Sequence[str], cwd: str = "", environ: Mapping[str, str] | None = None) -> bool:
@@ -1121,7 +1122,7 @@ class RunLock:
 
     def _blocking(self, request: Request, tree: str | None) -> tuple[dict[str, Any] | None, str]:
         """The failed run that blocks this command on this tree (None: nothing does), and whether this command and tree
-        already had their one `rerun_flaky` (its reason; empty: not yet)."""
+        already had their one `rerun_flaky` (its reason; empty: not yet): one that sm asked for itself, and one of a person."""
         argv = list(request.argv)
         if not tree or NO_RERUN_BLOCK.match(" ".join(argv)):
             return None, ""
@@ -1130,7 +1131,8 @@ class RunLock:
         last = here[-1] if here else None
         if last is None or last.get("exit") == 0 or last.get("failure") in RERUNNABLE or not last.get("failure"):
             return None, ""
-        return last, next((str(r["flaky_rerun"]) for r in here if r.get("flaky_rerun")), "")
+        itself = request.rerun_flaky.startswith(BY_LOAD)
+        return last, next((why for r in here if (why := str(r.get("flaky_rerun") or "")) and (itself or not why.startswith(BY_LOAD))), "")
 
     def _rerun_refusal(self, request: Request, tree: str | None) -> str:
         """Why this command must not run again on this tree; empty when it may."""
@@ -1153,6 +1155,12 @@ class RunLock:
         return (f"this command failed (exit {last.get('exit')}, class {last.get('failure')}) at {last.get('at')} on this exact tree "
                 f"({tree}); nothing changed since. Fix the cause or change the tree (a change outside Git, such as an ignored file, a sibling "
                 f"checkout or a variable, does not count); {way}")
+
+    def passed_on_repeat(self, request: Request) -> None:
+        """The tests that failed in this command on this tree passed when they ran again by themselves, for the reason in
+        `rerun_flaky`: a history line says so, and the command is not refused there any more."""
+        self._prepare()
+        self._log(request, "fast", 0, 0, 0, self.p.tree_state(request.cwd) if self.p.tree_state is not None else None)
 
     def _log(self, request: Request, lane: str, waited: float, ran: float, code: int, tree: str | None, evidence: str = "") -> None:
         if self.p.history is None:

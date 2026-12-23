@@ -6,7 +6,7 @@ import json
 import os
 
 from steuermaschine.protocols import Result
-from steuermaschine.runlock import PUSH_COMMANDS, Policy, Refusal, Request, RunLock, stricter
+from steuermaschine.runlock import BY_LOAD, PUSH_COMMANDS, Policy, Refusal, Request, RunLock, stricter
 from steuermaschine.testing import FakeClock
 
 
@@ -251,6 +251,19 @@ def test_a_flaky_rerun_lifts_only_a_test_failure_once_per_tree_and_is_recorded(t
     codes.code = 0
     clean = rl.run(Request(argv=["pytest", "tests/y.py"], cwd="/w", rerun_flaky=why, rerun_hint=hint))  # nothing was lifted for it
     assert clean.status == "ran" and "flaky_rerun" not in history(tmp_path)[-1]
+
+
+def test_a_repeat_sm_asked_for_itself_leaves_a_person_their_own(tmp_path):
+    codes, hint = Commands(code=1), "sm check /w --rerun-flaky REASON"
+    rl, _ = lock(tmp_path, commands=codes, tree_state=lambda cwd: "T1")
+    cmd, itself, person = ["pytest", "tests/x.py"], f"{BY_LOAD}Timeout (> at load 44, again at 20", "load 45, five-second test timeouts"
+    rl.run(Request(argv=cmd, cwd="/w"))
+    assert rl.run(Request(argv=cmd, cwd="/w", rerun_flaky=itself)).status == "ran" and history(tmp_path)[-1]["flaky_rerun"] == itself
+    assert rl.run(Request(argv=cmd, cwd="/w", rerun_flaky=itself)).status == "refused"  # once by itself
+    assert hint in rl.run(Request(argv=cmd, cwd="/w", rerun_hint=hint)).reason
+    assert rl.run(Request(argv=cmd, cwd="/w", rerun_flaky=person)).status == "ran"
+    for reason in (itself, person):
+        assert rl.run(Request(argv=cmd, cwd="/w", rerun_flaky=reason)).status == "refused"
 
 
 def test_a_flaky_rerun_that_passes_clears_the_tree(tmp_path):

@@ -26,14 +26,16 @@ from steuermaschine.config import child_environment, environment, user_config
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import native, runtime
+from steuermaschine.native import native, runtime, writers_paused
 from steuermaschine.preflight import SKIP, PreflightReport, Step
 
+from .. import state as statedir
 from . import affected, gallery_sync, lock, suite
 from . import preflight as _preflight
 from .affected_lib import select
-from .check_lib import budget, cheap, remote, slots, sm_repo
+from .check_lib import budget, cheap, patient, remote, slots, sm_repo
 from .check_lib import suite as evidence
+from .lock_lib.machine import machine
 from .preflight_lib import head
 from .startload import start_load
 
@@ -124,6 +126,16 @@ def bound(rt: Any, wt: Path, base: str, allow_full: bool = False, full: bool = F
     branch = c.git("rev-parse", "--abbrev-ref", "HEAD")[1].strip()
     c.branch = "" if branch == "HEAD" else branch
     return c
+
+
+def paused(gate: _preflight.Shell) -> _preflight.Shell:
+    """GATE without the writers' lock while a command queues and runs, as in the suite: neither writes state (native.writers_paused)."""
+
+    def run(cmd: Sequence[object], cwd: object = None, env: dict[str, str] | None = None) -> tuple[int, str]:
+        with writers_paused():
+            return gate(cmd, cwd=cwd, env=env)
+
+    return run
 
 
 @contextmanager
@@ -418,7 +430,7 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "under 4; a shared pool of file locks), at background priority. A run waits in line, first come first served, for a slot and\n"
     "for a 1-minute load at or under max(30, 2 * cores), up to 540 s; it gives its slot back while a command queues in the run\n"
     "lock, and that queue counts against the 540 s, not against the budget (--no-wait: no waiting at all). Then, a\n"
-    "or once the 90 s wall budget of the whole run spent with nothing\n"
+    "or once the 120 s wall budget of the whole run spent with nothing\n"
     "failed: exit 75, never READY, never a receipt: run the same command again. A failure found before the budget ended still\n"
     "fails (exit 1). Only a selection of more than 40 test files (and a change nothing narrows) is left to CI: the receipt then\n"
     "stores deferred: true and ci_must_run, and `sm check`, `sm ship` and `sm review verdict --approve` print \"deferred to CI: ...\".\n"
@@ -442,7 +454,11 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "--rerun-flaky REASON is the one exception: when a test command failed only because the machine was loaded (a test stopped\n"
     "by its own timeout, a crashed test worker), it runs once more on the same tree. Once per command and tree, only after a\n"
     "failure of class test; the reason (8 characters or more) goes to the gate history and into the receipt. A real failure\n"
-    "fails again and is then fixed in the tree. `sm ship` has no such option: get the receipt here, then ship again.\n"
+    "fails again and is then fixed in the tree. `sm ship` has no such option: get the receipt here, then ship again. sm does the\n"
+    "same once by itself when every failed test went over its time limit or lost its worker, at a load over one per core: it waits\n"
+    "for three quarters of that load and runs those tests again; they are named, in the receipt and in the ledger of flaky tests. One\n"
+    "failure for another reason, and nothing runs again. With a suite receipt for this tree no test the suite ran runs again.\n"
+    "Checks of Core worktrees run one after another on a machine (a check waits up to 30 minutes for its turn).\n"
     "Validation host (the setting validate_host, an ssh alias with key login): the run happens there. The worktree as it is\n"
     "(HEAD plus uncommitted files) goes there as a git pack, its tree hash is checked there before anything runs, the same sm\n"
     "(the release's wheels) runs the same checks, and the output streams back. The receipt is written here and records the\n"
@@ -533,20 +549,39 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if done is not None:
             return settle(rt, done, ref, default, reason)
     c = bound(rt, wt, ref, allow_full, full or allow_full, reason)
-    hint = rerun_hint(wt)
+    hint, repeats = rerun_hint(wt), list[str]()  # why sm itself ran a test command again
     clock = providers.clock
-    with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=clock.sleep, clock=clock.now,
+
+    def nap(seconds: float) -> None:
+        with writers_paused():  # a check may wait half an hour: the live sm can be switched meanwhile
+            clock.sleep(seconds)
+
+    def passed(cmd: Any, cwd: Any, env: Any, why: str, failures: Any, load: float) -> None:
+        repeats.append(why)
+        if cmd is not None:
+            _preflight.passed_on_repeat(cmd, cwd, {**(env or {}), **cheap.HOSTED_GIT}, why)
+        suite.record_flaky(rt, wt, c.sha, suite.state_of(providers.commands, wt)[1], {"failures": [f.__dict__ for f in failures], "load": load, "where": "sm check"})
+
+    with slots.pool(lock.policy(rt.settings, providers.commands, clock).directory, "check", rt.say, sleep=nap, clock=clock.now,
                     load=lambda: start_load(rt.settings, providers.commands), demote=lambda: slots.lower_priority(providers.commands),
-                    wait=0.0 if no_wait else slots.WAIT_SECONDS) as grant:
+                    wait=0.0 if no_wait else slots.LINE_SECONDS, at_once=slots.AT_ONCE) as grant:
         if lease := grant.lease:
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
-                seconds = budget.EXTENDED_SECONDS if extended else budget.BUDGET_SECONDS
+                seconds = budget.EXTENDED_SECONDS if extended or reason else budget.BUDGET_SECONDS  # a rerun is allowed once: it must reach a verdict
                 c.budget = budget.Budget(clock.now, seconds=seconds, note=slots.SLOW if prefix else "")
                 lease.queued_for = c.budget.credit
-                c.gate = budget.gated(c.budget, lambda seconds: _preflight.gated(False, False, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
-                                      cheap.FAST_SECONDS)
-                c.heavy = budget.gated(c.budget, lambda seconds: _preflight.gated(False, True, seconds, rerun_flaky=reason, rerun_hint=hint, lease=lease),
-                                       cheap.HEAVY_SECONDS)
+                spent = c.budget
+
+                def through(why: str, heavy: bool = False) -> Any:
+                    return budget.gated(spent, lambda seconds: _preflight.gated(False, heavy, seconds, rerun_flaky=why, rerun_hint=hint, lease=lease),
+                                        cheap.HEAVY_SECONDS if heavy else cheap.FAST_SECONDS)
+
+                c.heavy = through(reason, heavy=True)
+                c.gate = patient.repeated(through(reason), patient.Repeat(
+                    through, lambda: start_load(rt.settings, providers.commands), machine().cores, statedir.path("check-reports"), clock.now, nap, rt.say,
+                    spent.credit, passed, hint))
+            if (found := suite.receipt(providers.store, providers.commands, wt, [str(word) for word in suite.setting(rt, "suite_command")])) is not None:
+                c.gate = patient.covered(c.gate, found, wt, rt.say)
             try:
                 selection = affected.selection(select.Repo(wt), c.changed())
             except select.RepoError as why:
@@ -554,7 +589,9 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
             c.plan = cheap.plan(c, selection, extra, web_tests=web_tests, vitest_exact=vitest_exact, pytest_exact=pytest_exact)
             if "guards" not in skipped and "docs" not in skipped:
                 cheap.share_docs_guards(c.plan)
-            with isolated_gate(c.gate) as c.gate:
+            with isolated_gate(c.gate) as inner:
+                c.gate = paused(inner)
+                c.heavy = paused(c.heavy) if c.heavy is not None else None
                 steps, left_out, not_run = registry.run(c, set(skipped), say=rt.say)
         else:  # no slot, or a loaded machine: nothing ran, so nothing is READY: exit 75, the same command again later
             raise Wait(f"sm check ran nothing: {grant.deferred}", "a free check slot and a quieter machine; run the same command again")
@@ -586,7 +623,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                           branch=c.branch, base=c.base_sha, selector=c.plan.selector, changed=len(c.plan.changed), deferred=c.deferred, ci_must_run=c.ci,
                           requires_full_pr=c.plan.web_deferred or c.plan.python_deferred,
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
-    return settle(rt, report, ref, default, reason)
+    return settle(rt, report, ref, default, "; ".join([*([reason] if reason else []), *repeats]))
 
 
 def ran_and_not(steps: Sequence[Any], unrun: Sequence[str]) -> str:

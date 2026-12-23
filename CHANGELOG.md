@@ -9,6 +9,23 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- The queue loop no longer uses a whole processor core while it is idle. It compared every queue item with its journal after each
+  pass of a second, and read and parsed the journal of main (98 MB) nine times for it. A process now reads each part of a
+  journal once, and an idle pass only looks at the times of the files. `sm status` and every other command that reads the
+  journals start faster too. Each alarm has its own event in that journal, written when it changed; the switch to this version
+  turns the 3027 copies of the whole alarm list into those events (102 MB become 10 MB) and keeps the old file compressed.
+- The standards step of `sm check` runs in sessions of 55 files with four workers, and a check has 120 s in total (it had 90): Core's list
+  `scripts/preflight_standards.txt` names every test that only reads the repository, which no selection finds.
+- `sm check` on a loaded machine: a test file that the full suite of this very tree ran is not run again; tests that
+  failed by their time limit or a crashed worker, at a load over one per core, run once more by themselves when the load is
+  lower, and are named in the output, the receipt and the ledger of flaky tests; one failure for another reason, and nothing
+  runs again; checks of Core worktrees run one after another. `sm ship` starts its check with
+  the extended budget, so does `--rerun-flaky`, and the last line of a refused ship names `--rerun-flaky` where it can help.
+- A GitHub run that has been queued for more than a day and has no job is left out wherever `sm` lists runs, and named once on
+  stderr. GitHub never starts such a run and refuses to cancel it; `sm self runners apply` waited two weeks for one of 7 Dec 2026.
+- `sm ship` no longer runs the full local suite before every push: the pull request's own full CI run is the proof. When Core's
+  selector narrows that run to the tests a small change can affect, or the suite of this tree was red here, it still runs here
+  first. `--suite local` runs it by choice; `--suite ci --suite-reason REASON` leaves it to CI in every case, as before.
 - `sm release X.Y.Z` without `--dry-run` refuses at once and names `sm release drive X.Y.Z`, the command that cuts a release; it
   dispatched Core's workflow before, which refuses every real run. The help, the runbook and `sm why X.Y.Z` name the driver too.
 - A pull request whose diff guard findings the operator read (`sm queue add N --expected-head SHA --authorize-guard REASON`) joins a

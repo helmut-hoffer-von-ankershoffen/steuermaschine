@@ -64,7 +64,7 @@ def test_the_driver_hands_the_given_inputs_to_the_pipeline_unchanged(tmp_path, m
     fake, result = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
     (pl, arg, opts), = fake.calls
     assert pl.id == "head.admit" and arg == worktree(tmp_path) and opts.live
-    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "suite_ci": "", "authorize_guard": ""} and result.exit_code == 0 and not result.merged
+    assert opts.inputs == {"bead": "abc", "title": "fix: x", "no_queue": "", "suite_ci": "", "suite_local": "", "authorize_guard": ""} and result.exit_code == 0 and not result.merged
 
 
 def test_authorize_guard_is_handed_to_the_pipeline_for_this_run_only(tmp_path, monkeypatch):
@@ -91,14 +91,17 @@ def test_authorize_guard_is_refused_where_no_pushed_head_carries_it(tmp_path, mo
 def test_the_suite_is_left_to_ci_only_with_a_reason_and_for_this_run(tmp_path, monkeypatch):
     fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True, suite="ci", suite_reason=" hotfix, users wait ")
     assert fake.calls[0][2].inputs["suite_ci"] == "hotfix, users wait"
+    fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True, suite="local")
+    assert (fake.calls[0][2].inputs["suite_ci"], fake.calls[0][2].inputs["suite_local"]) == ("", "yes")
     fake, _ = drive(tmp_path, monkeypatch, set_=["bead=abc", "title=fix: x"], live=True)
-    assert fake.calls[0][2].inputs["suite_ci"] == ""
+    assert (fake.calls[0][2].inputs["suite_ci"], fake.calls[0][2].inputs["suite_local"]) == ("", "")
 
 
 @pytest.mark.parametrize("options", [{"suite": "ci"}, {"suite": "ci", "suite_reason": "short"}, {"suite_reason": "a reason alone"}, {"suite": "no", "suite_reason": "long enough"},
-                                     {"suite": "ci", "suite_reason": "long enough", "target": "812"}])
-def test_a_suite_left_to_ci_without_its_reason_is_refused(tmp_path, monkeypatch, options):
-    with pytest.raises(Refuse, match="--suite ci leaves the full suite") as stop:
+                                     {"suite": "ci", "suite_reason": "long enough", "target": "812"}, {"suite": "local", "target": "812"},
+                                     {"suite": "local", "suite_reason": "long enough"}])
+def test_a_suite_option_that_says_two_things_or_no_reason_is_refused(tmp_path, monkeypatch, options):
+    with pytest.raises(Refuse, match="--suite takes `local`") as stop:
         drive(tmp_path, monkeypatch, set_=["title=fix: x"], live=True, **options)
     assert stop.value.code == 2
 
