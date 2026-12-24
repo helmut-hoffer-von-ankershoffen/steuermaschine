@@ -82,7 +82,8 @@ class Version:
 
     @property
     def rejected(self) -> bool:
-        return "rejected" in self.steps and self.steps["rejected"] > self.steps.get("accepted", 0)
+        """A failed one can still be published or accepted later: the last word counts."""
+        return "rejected" in self.steps and self.steps["rejected"] > max(self.steps.get("accepted", 0), self.steps.get("published", 0))
 
     def state(self) -> tuple[str, float]:
         if self.rejected:
@@ -109,8 +110,6 @@ def versions(lines: Iterable[Line]) -> list[Version]:
             version.steps[row["step"]] = at
         if isinstance(row.get("holds"), list):
             version.holds = [(key[0], int(n)) for n in row["holds"]]
-        elif row["step"] in ("cut", "promoted") and version.holds is None and row.get("sha"):
-            version.holds = []
     ordered = sorted(found.values(), key=lambda v: v.began)
     for index, version in enumerate(ordered):  # what a rejected candidate held is in the next one as well
         before = next((v for v in reversed(ordered[:index]) if v.candidate and v.repo == version.repo), None)
@@ -207,14 +206,14 @@ class Collection:
             return
         if step not in ORDER:
             return
-        pr = (repo, int(row["pr"]))
-        if step != "main" or pr not in self.merged:  # a pull request merges once: git and the queue both say so, the first one counts
+        pr, sha = (repo, int(row["pr"])), str(row.get("sha") or "")
+        again = step == "review" and sha != "" and sha == change.sha and any(name in ("checks", "queue") for _, name in change.events)  # shipped twice: no move
+        if not again and (step != "main" or pr not in self.merged):  # a pull request merges once: git and the queue both say so, the first one counts
             change.events.append((at, step))
         if step == "main":
             self.merged.add(pr)
             change.last = row.get("last") is True or (change.last and change.pr == pr[1])
         change.repo, change.pr, change.ended = *pr, False
-        sha = str(row.get("sha") or "")
         if sha and not (change.sha.startswith(sha) and len(sha) < len(change.sha)):
             change.sha = sha
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None

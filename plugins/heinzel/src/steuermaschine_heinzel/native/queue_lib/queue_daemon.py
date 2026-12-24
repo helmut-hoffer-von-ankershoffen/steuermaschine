@@ -1977,14 +1977,15 @@ def renew_beads() -> None:
         log(f"tracker export failed: {error!r}")
 
 
-def catch_up_flow() -> None:
-    """Every two minutes: what git and the answers kept of GitHub say and the flow record does not (`flow_lib/catch_up.py`)."""
+def catch_up_flow(waits: Callable[[], bool] = lambda: False) -> None:
+    """Every two minutes: what git and the answers kept of GitHub say and the flow record does not (`flow_lib/catch_up.py`).
+    The loop calls it after a tick, not in it, and it ends when WAITS says that the queue has work: it never delays a merge."""
     try:
         import importlib
 
         from steuermaschine.native import runtime
 
-        importlib.import_module("steuermaschine_heinzel.native.flow_lib.catch_up").tick(runtime())  # by name, as the ask alarm
+        importlib.import_module("steuermaschine_heinzel.native.flow_lib.catch_up").tick(runtime(), waits)  # by name, as the ask alarm
     except Exception as error:  # noqa: BLE001 - a picture for people; it must not stop merges
         log(f"flow record failed: {error!r}")
 
@@ -2200,7 +2201,6 @@ def tick(now: float | None = None) -> None:
         log(f"main-sonar alarm failed: {error!r}")
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     renew_beads()  # after the timer: a held tracker cost it a decision (23 Dec 2026)
-    catch_up_flow()
     record_asks(now)
     record_beadlint(now)
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .holds import Clone
+from .holds import GIT_SECONDS, Clone
 from .names import word
 
 
@@ -28,7 +29,7 @@ def common(folder: Path) -> Path | None:
     return own.parents[2] if own.parents[1].name == ".git" else own.parents[1]
 
 
-def clones(commands: Any, settings: Any, folders: list[str]) -> dict[str, Clone]:
+def clones(commands: Any, settings: Any, folders: list[str], left: Callable[[], float] = lambda: GIT_SECONDS) -> dict[str, Clone]:
     """The copy of each repository on this machine: the core's from the settings, the others found through the folders agents
     worked in and through those beside the core's. What a folder is a copy of, its origin says."""
     core = core_dir(settings)
@@ -36,7 +37,7 @@ def clones(commands: Any, settings: Any, folders: list[str]) -> dict[str, Clone]
     paths = [core, *(common(Path(folder)) for folder in folders), *(common(folder) for folder in beside)]
     found: dict[str, Clone] = {}
     for path in dict.fromkeys(p for p in paths if p is not None and p.is_dir()):
-        clone = Clone(commands, path)
+        clone = Clone(commands, path, left=left)
         name = word(slug) if (slug := clone.slug()) else ""
         if name and name not in found:
             found[name] = clone

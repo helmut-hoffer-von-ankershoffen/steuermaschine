@@ -28,6 +28,7 @@ FOLDER = "flow"
 STATIONS = ("asked", "building", "review", "checks", "queue", "main", "candidate", "released")
 VERSION_STEPS = ("cut", "published", "accepted", "rejected", "promoted")
 MOST_BYTES = 5_000_000  # about five months of steps
+AGENT_BYTES = 1_500_000  # a month as large as this takes no more lines about agents, only steps
 STEPS = (*STATIONS[:6], "closed", *VERSION_STEPS, "agent")
 PREFIX = re.compile(r"^heinzel-management-")
 
@@ -47,10 +48,10 @@ def short(bead: str) -> str:
 
 
 def line_of(step: str, at: float, fields: dict[str, Any]) -> dict[str, Any]:
-    """The line of STEP, without what is not known."""
+    """The line of STEP, without what is not known. An empty `holds` is known: a version without a change."""
     if step not in STEPS:
         raise ValueError(f"no step {step!r}")
-    known = {name: value for name, value in fields.items() if value not in (None, "", [], {})}
+    known = {name: value for name, value in fields.items() if value not in (None, "", [], {}) or (name == "holds" and value == [])}
     if "bead" in known:
         known["bead"] = short(str(known["bead"]))
     return {"at": round(at, 1), "step": step, **{name: value for name, value in known.items() if value != ""}}
@@ -113,7 +114,7 @@ def _whole(path: Path) -> Iterator[dict[str, Any]]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not `splitlines`: it also cuts at the separators a title can have
         try:
             row = json.loads(line)
         except ValueError:
@@ -122,8 +123,16 @@ def _whole(path: Path) -> Iterator[dict[str, Any]]:
             yield row
 
 
+def room(at: float) -> bool:
+    """Whether the month of AT still takes a line about an agent."""
+    try:
+        return file_of(at).stat().st_size < AGENT_BYTES
+    except OSError:
+        return True
+
+
 def trim(most: int = MOST_BYTES) -> None:
-    """Drop the oldest months while the record is larger than MOST; this month and the one before stay."""
+    """Drop the oldest months while the record is larger than MOST; this month and the one before stay (`room` keeps them small)."""
     files = sorted(folder().glob("????-??.jsonl"))
     sizes = {path: path.stat().st_size for path in files}
     for path in files[:-2]:

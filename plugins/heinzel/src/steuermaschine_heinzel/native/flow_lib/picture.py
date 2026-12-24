@@ -75,7 +75,8 @@ class Picture:
         change.trail = changes.way(change)
         merged = change.reached("main") is not None or change.reached("candidate") is not None or change.reached("released") is not None
         gone = change.ended if not change.bead else change.closed is not None
-        return bool(change.trail) and (merged or not (gone or change.put_off)) and not change.release
+        combined = not change.bead and any(pr in self.collection.members for pr in change.prs)  # its members are the changes
+        return bool(change.trail) and (merged or not (gone or change.put_off)) and not change.release and not combined
 
     # -- time
     def _spans(self, change: Change) -> list[Span]:
@@ -89,16 +90,23 @@ class Picture:
         """Main is the last stop of a change that no release will hold."""
         return change.station == "released" or (change.station == "main" and (change.last or change.repo not in self.releasing))
 
+    def _unread(self) -> set[str]:
+        """The stations whose source could not be read: how many are there is not known, which is not 0."""
+        out = {"asked", "building"} if self.f.beads_at is None else set[str]()
+        if not self.f.lines:
+            out |= {"review", "main", "candidate", "released"} | ({"checks", "queue"} if self.f.queue_at is None else set[str]())
+        return out
+
     def stations(self) -> list[model.Station]:
-        out = []
+        out, unread = [], self._unread()
         for name in ORDER:
-            here = [c for c in self.changes if c.station == name and (c.since >= self.f.since or not self.ended_here(c))]
+            here = [c for c in self.changes if name not in unread and c.station == name and (c.since >= self.f.since or not self.ended_here(c))]
             before = middle(self._spent(name, self.f.since - WEEK, self.f.since))
             usual = self.usual[name]
             out.append(model.Station(
-                id=cast(Any, name), title=TITLES[name], count=len(here), oldest_minutes=max((round((self.f.now - c.since) / 60) for c in here), default=None),
+                id=cast(Any, name), title=TITLES[name], count=None if name in unread else len(here), oldest_minutes=max((round((self.f.now - c.since) / 60) for c in here), default=None),
                 median_minutes=None if usual is None else round(usual), median_before=None if before is None else round(before),
-                left=sum(1 for station, _, end, _ in self.spans if station == name and end >= self.f.since)))
+                left=None if name in unread else sum(1 for station, _, end, _ in self.spans if station == name and end >= self.f.since)))
         return out
 
     def slowest(self) -> model.Slowest | None:
@@ -313,7 +321,7 @@ class Picture:
             out.append("The record is empty: sm flow --backfill fills in the last 14 days.")
         elif float(f.lines[0]["at"]) > f.since:
             out.append(f"The record begins at {clock(float(f.lines[0]['at']), f.now)}.")
-        unknown = [v.version for v in self.versions if v.candidate and v.holds is None and v.state()[1] >= f.since]
+        unknown = [f"{v.plugin} {v.version}".strip() for v in self.versions if v.holds is None and v.state()[1] >= f.since]
         if unknown:
             out.append(f"What {', '.join(unknown[-3:])} holds is not known yet.")
         if more:

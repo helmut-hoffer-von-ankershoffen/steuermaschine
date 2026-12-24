@@ -18,6 +18,7 @@ from . import record
 EVERY = 60.0  # seconds between two notes of one agent
 BREAK = 900.0  # silent for longer: what comes next is a new piece of work
 KEEP = 3 * 86400.0
+OUTSIDE = "outside a worktree"  # what is noted then: a path out of a command can be anything
 _WHERE = re.compile(r"""(?:^|[\s;&|(])(?:cd|git\s+-C)\s+(?:--\s+)?("[^"]+"|'[^']+'|[^\s;&|)]+)""")
 
 
@@ -35,7 +36,7 @@ def named(command: str, cwd: str) -> str:
 
 
 def worktree(path: str) -> tuple[str, str]:
-    """(the worktree PATH is in, its branch), ("PATH", "") outside of one."""
+    """(the worktree PATH is in, its branch), (OUTSIDE, "") when none is there."""
     here = Path(path)
     for level in (here, *here.parents):
         git = level / ".git"
@@ -48,7 +49,7 @@ def worktree(path: str) -> tuple[str, str]:
         except OSError:
             continue
         return str(level), head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else ""
-    return path, ""
+    return OUTSIDE, ""
 
 
 def note(hook: Any, now: float | None = None) -> bool:
@@ -79,7 +80,7 @@ def _note(hook: Any, now: float) -> bool:
     row = {"id": name, "session": session, "agent": agent, "role": str(hook.get("agent_type") or ""), "folder": where, "branch": branch,
            "since": known["since"] if goes_on else now, "seen": now}
     record.keep(path, row, now)
-    if not goes_on:
+    if not goes_on and record.room(now):
         record.write("agent", now, agent=name, role=row["role"], folder=where, branch=branch, before=last or None)
     return True
 

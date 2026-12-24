@@ -1,8 +1,11 @@
 """What other records of this machine know and the flow record does not: git (merges, tags, what a version holds), the
 answers sm keeps of GitHub (releases, acceptance, when a pull request was opened), the queue's journals and the release receipts.
 
-The queue's tick runs it for the last two days, so a step nobody noted is filled in; `sm flow --backfill` runs it for
-14. It adds only lines the record has not, so it can be repeated. Nothing is asked of GitHub or the tracker."""
+The queue's loop runs it after a tick for the last two days, so a step nobody noted is filled in; `sm flow --backfill` runs
+it for 14. It adds only lines the record has not, so it can be repeated. Nothing is asked of GitHub or the tracker.
+
+A look of the loop takes at most SECONDS and ends at once when the queue has work. What it found by then is written, git is
+not asked again about what the record has, and the next look begins with the repository this one stopped at."""
 
 from __future__ import annotations
 
@@ -19,7 +22,8 @@ from . import holds, names, places, record, seen
 
 DAY = 86400.0
 TICK_DAYS = 2
-EVERY = 120.0  # seconds between two looks of the queue's tick
+EVERY = 120.0  # seconds between two looks of the queue's loop
+SECONDS = 10.0  # for one look of it, all calls of git together
 SAME = 900.0  # two notes of one step of one change this close together are the same step
 ONCE = {"asked", "main", *record.VERSION_STEPS}  # a change does these once, whatever the time says
 Line = dict[str, Any]
@@ -57,6 +61,7 @@ class Known:
     def add(self, row: Line) -> bool:
         """Take ROW in; False when it is there already."""
         step = "main, named" if row["step"] == "main" and row.get("title") else str(row["step"])  # git names what the queue merged
+        step += ", held" if step == "promoted" and "holds" in row else ""  # and says later what it could not say at first
         key = (step, subject(row))
         times = self.times.setdefault(key, [])
         if (row["step"] in ONCE and times) or any(abs(at - row["at"]) <= SAME for at in times):
@@ -82,6 +87,10 @@ class Sources:
     settings: Any
     now: float
     days: float = TICK_DAYS
+    left: Callable[[], float] = lambda: holds.GIT_SECONDS  # seconds this look may still take
+    begin: str = ""  # the repository the look before stopped at
+    stopped: str = ""  # the one this look stopped at, "" when it came to its end
+    known: set[tuple[Any, ...]] = field(default_factory=set)  # what git need not be asked again
     _released: dict[str, dict[str, float]] = field(default_factory=dict)
 
     @property
@@ -93,9 +102,31 @@ class Sources:
         yield from self.opened()
         if self.days > TICK_DAYS:
             yield from self.queued()
-        for name, clone in places.clones(self.commands, self.settings, folders).items():
-            yield from self.merged(name, clone)
-            yield from self.versions(name, clone)
+        found = list(places.clones(self.commands, self.settings, folders, self.left).items())
+        first = next((index for index, (name, _) in enumerate(found) if name == self.begin), 0)
+        found = found[first:] + found[:first]
+        for index, (name, clone) in enumerate(found):
+            new = 0
+            try:
+                for row in self.repository(name, clone):
+                    new += 1
+                    yield row
+            except holds.OutOfTime:
+                # one that gave nothing although it came first would keep the look from the others for ever
+                self.stopped = found[(index + 1) % len(found)][0] if index == 0 and not new else name
+                return
+
+    def know(self, rows: Iterable[Line]) -> None:
+        """What ROWS, the lines of the record, already say."""
+        for row in rows:
+            if row["step"] == "main" and row.get("title"):
+                self.known.add(("main", row.get("repo"), row.get("pr")))
+            elif row["step"] in ("cut", "promoted") and "holds" in row:
+                self.known.add(("version", row.get("repo"), row.get("plugin") or "", row.get("version")))
+
+    def repository(self, name: str, clone: holds.Clone) -> Iterator[Line]:
+        yield from self.merged(name, clone)
+        yield from self.versions(name, clone)
 
     # -- pull requests
     def opened(self) -> Iterator[Line]:
@@ -135,7 +166,7 @@ class Sources:
         # where every plugin has releases of its own, a change to none of them (tools, CI) is never in one: main is its end
         shipped = {c.sha for c in clone.merged(self.since, "plugins")} if any(t.plugin for t in clone.tags()) else None
         for found in clone.merged(self.since):
-            if found.pr is not None:
+            if found.pr is not None and ("main", name, found.pr) not in self.known:
                 yield record.line_of("main", found.at, {"repo": name, "pr": found.pr, "sha": found.sha, "title": found.title, "members": list(found.members),
                                                         "titles": clone.titles(found),
                                                         "last": (shipped is not None and found.sha not in shipped) or None,
@@ -149,16 +180,19 @@ class Sources:
                 continue
             candidate = "rc" in tag.version
             own = {"repo": name, "version": tag.version, "plugin": tag.plugin}
-            held = clone.held(tag, holds.before(tag, plain, final=not candidate))
-            holding = {} if held is None else {"holds": holds.numbers(held)}
-            if not candidate:
-                if out := self.released(name).get(tag.name):
-                    yield record.line_of("promoted", out, {**own, "sha": tag.sha, **holding})
+            known, out = ("version", name, tag.plugin, tag.version) in self.known, None if candidate else self.released(name).get(tag.name)
+            if not candidate and (known or not out):
                 continue
-            if held is None:
+            held = None if known else clone.held(tag, holds.before(tag, plain, final=not candidate))
+            holding = {} if held is None else {"holds": holds.numbers(held)}
+            if out:  # without `holds` what is in it is not known, and a later look can still say it
+                yield record.line_of("promoted", out, {**own, "sha": tag.sha, **holding})
+                continue
+            if held is None and not known:
                 continue
             facts = self.candidate(tag)
-            yield record.line_of("cut", facts.get("cut") or tag.at, {**own, "sha": tag.sha, "tagged": tag.at, **holding})
+            if not known:
+                yield record.line_of("cut", facts.get("cut") or tag.at, {**own, "sha": tag.sha, "tagged": tag.at, **holding})
             for step in ("published", "accepted", "rejected"):
                 if at := facts.get(step):
                     yield record.line_of(step, at, own)
@@ -234,30 +268,37 @@ def missing(found: Iterable[Line], have: Iterable[Line]) -> list[Line]:
 
 def run(sources: Sources, folders: list[str], have: list[Line], write: Callable[[list[Line]], None] = record.append) -> list[Line]:
     """Add what is missing. Returns the new lines."""
+    sources.know(have)
     new = missing(sources.lines(folders), have)
-    new += ended(sources.state, [*have, *new])
+    if not sources.stopped:  # a look cut short has not seen every merge: it cannot say what ended without one
+        new += ended(sources.state, [*have, *new])
     if new:
         write([{**row, "from": "backfill"} if sources.days > TICK_DAYS else row for row in new])
     return new
 
 
-def fill(rt: Any, days: float) -> list[Line]:
-    """Add the steps of the last DAYS that other records of this machine know. Returns the new lines."""
+def fill(rt: Any, days: float, left: Callable[[], float] = lambda: holds.GIT_SECONDS, begin: str = "") -> tuple[list[Line], str]:
+    """Add the steps of the last DAYS that other records of this machine know, in the seconds that are LEFT, first those of the
+    repository BEGIN. Returns the new lines and the repository it stopped at, "" when it came to its end."""
     now = float(rt.providers.clock.now())
     have = record.lines(now - 31 * DAY)
     folders = [str(row["folder"]) for row in [*seen.agents(now), *(r for r in reversed(have) if r["step"] in ("agent", "building", "review"))] if row.get("folder")]
-    return run(Sources(statedir.root(), rt.providers.commands, rt.settings, now, days), [*dict.fromkeys(folders)][:40], have)
+    sources = Sources(statedir.root(), rt.providers.commands, rt.settings, now, days, left, begin)
+    return run(sources, [*dict.fromkeys(folders)][:40], have), sources.stopped
 
 
-def tick(rt: Any) -> None:
-    """The part of the queue's tick: every two minutes, of the last two days."""
+def tick(rt: Any, waits: Callable[[], bool] = lambda: False) -> None:
+    """One look of the queue's loop, every two minutes, at the last two days. It ends when WAITS says that the queue has work."""
     now, mark = float(rt.providers.clock.now()), record.folder() / "caught-up"
     try:
         if 0 <= now - mark.stat().st_mtime < EVERY:
             return
     except OSError:
         pass
-    record.keep(mark, now, now)
-    fill(rt, TICK_DAYS)
+    kept = read(mark)
+    record.keep(mark, {}, now)
+    _, stopped = fill(rt, TICK_DAYS, lambda: 0.0 if waits() else now + SECONDS - float(rt.providers.clock.now()), str(kept.get("next") or "") if isinstance(kept, dict) else "")
+    if stopped:  # the next tick goes on, whenever it comes
+        record.keep(mark, {"next": stopped}, now - EVERY)
     seen.tidy(now)
     record.trim()

@@ -5,15 +5,17 @@ Small real repositories in the test's folder; no network, their origin is only a
 import json
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from coord_kit import app_runtime
 from flow_kit import CORE, HOUR, NOW, ago, core, iso
 
 from steuermaschine.defaults import Subprocess
+from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
-from steuermaschine_heinzel.native.flow_lib import catch_up, holds, places, record
-from steuermaschine_heinzel.native.queue_lib import hzlib, queue_daemon
+from steuermaschine_heinzel.native.flow_lib import catch_up, facts, holds, picture, places, record
+from steuermaschine_heinzel.native.queue_lib import hzlib, main_plan, queue_daemon
 
 
 class Repo:
@@ -141,6 +143,30 @@ def test_two_plugins_with_the_same_version_number_are_two_releases(tmp_path, sta
     assert catch_up.run(sources(tmp_path, state), [], record.lines()) == []
 
 
+class Broken(Subprocess):
+    """A git that cannot say what lies between two commits."""
+
+    def run(self, argv, *args, **options):
+        return Result(128, "", "fatal: bad object") if any(".." in str(part) for part in argv) else super().run(argv, *args, **options)
+
+
+def test_a_release_git_cannot_read_is_released_with_unknown_content_and_corrected_later(tmp_path, state, world):
+    catch_up.run(sources(tmp_path, state, commands=Broken()), [], record.lines())
+    before = picture.draw(facts.Facts(now=NOW, hours=48, lines=record.lines()))
+    assert "What alpha 1.1.0 holds is not known yet." in before.gaps and [i.station for i in before.items if i.pr == 12] == ["main"]
+    new = catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert [row["holds"] for row in new if row["step"] == "promoted"] == [[12]]
+    after = picture.draw(facts.Facts(now=NOW, hours=48, lines=record.lines()))
+    assert not [gap for gap in after.gaps if "1.1.0" in gap] and [i.station for i in after.items if i.pr == 12] == ["released"]
+    assert catch_up.run(sources(tmp_path, state), [], record.lines()) == []
+
+
+def test_a_title_with_a_line_separator_is_written_once(tmp_path, state, world):
+    world.merge("fix: two\u2028lines and\x85a third (#21)", 5)
+    assert 21 in [row.get("pr") for row in catch_up.run(sources(tmp_path, state), [], record.lines())]
+    assert catch_up.run(sources(tmp_path, state), [], record.lines()) == []
+
+
 def test_the_command_says_what_it_added(tmp_path, state, world):
     rt = app_runtime(tmp_path, Subprocess())
     rt.providers.clock.t = NOW
@@ -174,7 +200,7 @@ def test_versions_are_ordered_as_numbers_and_a_final_one_counts_from_the_final_o
 @pytest.fixture
 def looks(state, monkeypatch):
     calls = []
-    monkeypatch.setattr(catch_up, "fill", lambda rt, days: calls.append(days))
+    monkeypatch.setattr(catch_up, "fill", lambda rt, days, *more: calls.append(days) or ([], ""))
     return calls
 
 
@@ -184,6 +210,76 @@ def test_the_tick_looks_every_two_minutes_at_the_last_two_days(tmp_path, looks):
         rt.providers.clock.t = at
         catch_up.tick(rt)
     assert looks == [2, 2]
+
+
+class Slow(Subprocess):
+    """A git that takes SECONDS for every answer, on the clock of the test."""
+
+    def __init__(self, clock, seconds):
+        super().__init__()
+        self.clock, self.seconds, self.calls = clock, seconds, []
+
+    def run(self, argv, *args, timeout=None, **options):
+        self.calls.append(argv)
+        self.clock.t += min(self.seconds, timeout)
+        return Result(124, "", "timed out") if timeout < self.seconds else super().run(argv, *args, timeout=60, **options)
+
+
+def said(rows):
+    return {(row["step"], row.get("repo"), row.get("pr"), row.get("plugin"), row.get("version"), str(row.get("holds"))) for row in rows}
+
+
+def test_a_look_of_the_tick_ends_after_ten_seconds_and_the_next_goes_on(tmp_path, state, world, monkeypatch):
+    rt = app_runtime(tmp_path)
+    rt.providers.clock.t = NOW
+    whole = said(catch_up.missing(sources(tmp_path, state, days=catch_up.TICK_DAYS).lines([]), []))
+    rt.providers.commands = git = Slow(rt.providers.clock, 1.5)
+    looks = 0
+    while said(record.lines()) != whole:
+        began, looks = rt.providers.clock.t, looks + 1
+        catch_up.tick(rt)
+        assert rt.providers.clock.t - began <= 10 and looks < 12, said(record.lines()) ^ whole
+        rt.providers.clock.t = NOW + looks * 0.001  # the next tick; the day stays the same
+    assert looks > 2
+    rt.providers.clock.t = NOW + 300
+    git.calls.clear()
+    git.seconds = 0.01
+    catch_up.tick(rt)
+    assert git.calls and not [argv for argv in git.calls if any(".." in part or part == "merge-base" for part in argv)]  # what is known is not asked again
+
+
+def test_a_look_cut_short_does_not_say_what_ended_without_a_merge(tmp_path, state, world):
+    rt = app_runtime(tmp_path)
+    rt.providers.clock.t = NOW
+    rt.providers.commands = Slow(rt.providers.clock, 6)  # it gets as far as the tags, not to the merges
+    catch_up.tick(rt)
+    assert {(row["pr"], row["step"]) for row in record.lines()} == {(2, "review"), (8, "review")}  # 2 is merged: nobody has read it yet
+
+
+def test_a_repository_whose_git_hangs_does_not_keep_the_look_from_the_others(tmp_path, state, world):
+    rt = app_runtime(tmp_path)
+    rt.providers.clock.t = NOW
+
+    class Hangs(Slow):
+        def run(self, argv, *args, timeout=None, **options):
+            self.seconds = 60 if str(world.path) in argv else 0.01
+            return super().run(argv, *args, timeout=timeout, **options)
+
+    rt.providers.commands = Hangs(rt.providers.clock, 0)
+    for _ in range(3):
+        catch_up.tick(rt)
+        rt.providers.clock.t = NOW
+    assert {row["pr"] for row in record.lines() if row["step"] == "main" and row["repo"] == "plugins"} == {11, 12, 13}
+
+
+def test_the_look_gives_way_at_once_when_the_queue_has_work(tmp_path, state, world):
+    rt = app_runtime(tmp_path)
+    rt.providers.clock.t = NOW
+    rt.providers.commands = git = Slow(rt.providers.clock, 0.01)
+    catch_up.tick(rt, lambda: len(git.calls) >= 2)
+    assert len(git.calls) == 2
+    catch_up.tick(rt)  # the next tick goes on, whenever it comes
+    assert len(git.calls) > 4 and any(row["step"] == "main" for row in record.lines())
 
 
 def test_a_failure_of_the_record_is_a_line_in_the_log_and_the_queue_goes_on(monkeypatch):
@@ -205,3 +301,33 @@ def test_the_queue_itself_notes_the_moves_of_its_entries(tmp_path, monkeypatch):
     queue_daemon.update("7", status="merged", merge_sha="d" * 40)
     queue_daemon.update(None, paused=False)
     assert [(row["step"], row["pr"], row["bead"], row.get("sha")) for row in record.lines()] == [("queue", 7, "bbb22", None), ("main", 7, "bbb22", "d" * 40)]
+
+
+def test_a_repair_push_is_back_in_the_checks_when_it_is_queued_again(tmp_path, state, monkeypatch):
+    """`sm ship` notes the review of the new head on the same pull request, then `add` queues it: its checks run again."""
+    red, repaired = "a" * 40, "b" * 40
+    at, head = [ago(3)], [red]
+    monkeypatch.setattr(record, "clock", lambda: at[0])
+    monkeypatch.setattr(queue_daemon, "pr_head", lambda repo, number: head[0])
+    monkeypatch.setattr(queue_daemon, "guard_findings", lambda repo, number: ([], "PASS"))
+    monkeypatch.setattr(hzlib, "ghj", lambda *a, default=None: {"title": "fix(x): y", "body": ""})
+    monkeypatch.setattr(main_plan, "gap", lambda pr, head="", gate_in_ruleset=False: "")
+
+    def shipped(hours, sha):
+        at[0], head[0] = ago(hours), sha
+        record.write("review", repo="core", pr=7, branch="fix/x", sha=sha, title="fix(x): y")
+        at[0] += 10
+        assert queue_daemon.add(SimpleNamespace(pr=[["7"]], after=[])) == 0
+
+    def now():
+        [item] = picture.draw(facts.Facts(now=NOW, lines=record.lines(), queue=[{**row, "repo": "core"} for row in queue_daemon.load()["items"]], queue_at=NOW)).items
+        return item.station, item.stuck, item.sha
+
+    shipped(3, red)
+    at[0] = ago(2.5)
+    queue_daemon.update("7", status="needs work", detail="checks failed: unit")
+    shipped(1, repaired)
+    assert [(row["step"], row["sha"]) for row in record.lines()] == [("review", red), ("checks", red), ("review", repaired), ("checks", repaired)]
+    assert now() == ("checks", None, repaired)
+    shipped(0.9, repaired)  # the same head once more: nothing moved
+    assert [row["step"] for row in record.lines()][4:] == ["review"] and now() == ("checks", None, repaired)

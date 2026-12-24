@@ -17,14 +17,16 @@ sm flow --backfill           # once: fill the record from the last 14 days; a se
 
 `flow/YYYY-MM.jsonl` in sm's state directory: one line per step, only ever added to. A crash in the middle of a line costs that line. The
 step itself goes on when its line cannot be written, with one line on stderr. The files are private (0600).
-Together they stay under 5 MB: the oldest months go first, this one and the one before stay.
+The oldest months go when all together pass 5 MB. This month and the one before always stay: a month that has reached 1.5 MB takes no more
+lines about agents, only steps, which are about 1 MB a month. Steps are never dropped, so two very busy months can pass 5 MB.
 
 | Field | What it is |
 | --- | --- |
 | `at` | When the step happened, in seconds since 1970. |
 | `step` | A station (`asked`, `building`, `review`, `checks`, `queue`, `main`), `closed`, a step of a version (`cut`, `published`, `accepted`, `rejected`, `promoted`), or `agent`. |
-| `repo`, `pr`, `bead`, `branch`, `sha`, `title`, `folder` | What the writer of the line knows; the rest is left out. |
-| `version`, `plugin`, `tagged`, `holds` | Of a version: what it holds, as numbers of pull requests, from git at the cut. |
+| `repo`, `pr`, `bead`, `branch`, `sha`, `title` | What the writer of the line knows; the rest is left out. |
+| `folder` | The worktree the work is in, only one that is on this disk; for any other folder `outside a worktree`, never its name. |
+| `version`, `plugin`, `tagged`, `holds` | Of a version: what it holds, as numbers of pull requests, from git at the cut. Empty: nothing. Left out: git could not say it; a later line can. |
 | `members`, `titles` | Of a combined pull request: those it stands for. |
 | `last` | `true`: no release will ever hold this change, main is its end. |
 | `from` | `backfill`: found later, not written when it happened. |
@@ -35,9 +37,12 @@ Who writes it:
 | --- | --- |
 | `sm work add`, a claim or a phase set by hand, `sm work done` | `asked`, `building`, `review`, `closed` |
 | `sm ship` | `review`, with issue, branch, head and pull request together: from here on the issue travels along |
-| the merge queue | `checks`, `queue` (green, waits for its turn), `main` with the commit |
+| the merge queue | `checks` (again with every new head), `queue` (green, waits for its turn), `main` with the commit |
 | the command guard (`sm guard git`) | `agent`, when an agent begins, comes back after 15 minutes or changes its folder |
-| the queue's tick, every two minutes | what git and the answers kept of GitHub say and the record does not: merges past the queue, versions and what they hold |
+| the queue's loop, after a tick, at most every two minutes | what git and the answers kept of GitHub say and the record does not: merges past the queue, versions and what they hold |
+
+The look of the queue's loop never delays a merge: it comes after the tick and without its lock, takes at most 10 seconds and ends at once
+when the queue has work. The next one goes on where it stopped and does not ask git again about what the record has.
 
 The guard sees every command of an agent. It keeps the session, the agent, its role, the folder and the branch, at most once a minute
 in `flow/agents/`, and never the command.
@@ -47,8 +52,9 @@ in `flow/agents/`, and never the command.
 Fields may be added. None changes its meaning; a change that breaks a reader gets another `format`.
 
 - `as_of`, `since`: the window. Times are ISO 8601 in UTC.
-- `stations[]`: the eight in order, each with `id`, `title`, `count`, `oldest_minutes`, `median_minutes` (the usual time there, of what left
-  in the window), `median_before` (the same over the seven days before) and `left`. A time counts only when both ends are known.
+- `stations[]`: the eight in order, each with `id`, `title`, `count` (empty when its source could not be read, never 0 then),
+  `oldest_minutes`, `median_minutes` (the usual time there, of what left in the window), `median_before` (the same over the seven days
+  before) and `left`. A time counts only when both ends are known.
 - `items[]`, at most 200: `key` (stays the same while the change travels), `title`, `station`, `since`, `trail[]` of `{station, at}`, oldest
   first; the last entry is the present station with the time of `since`. Also `kind`, `priority`, `repo`, `stuck` (why it is held up), `bead`,
   `branch`, `pr`, `sha`, `version`, `worker` (a key of `workers[]`) and `asked_by`.
@@ -56,6 +62,7 @@ Fields may be added. None changes its meaning; a change that breaks a reader get
   `since`, `note`, and for a machine `places`, the virtual machines it can run now.
 - `candidates[]`: `version`, `state` (`building`, `published`, `accepted`, `rejected`), `at` (when it reached that state), `began`, `published`
   and `holds[]`, keys of changes. A rejected one keeps what it held; its changes go back to main and into the next one.
+  One that failed and is published after all is `published`. A combined pull request is not listed: its members are the changes.
 - `hours[]`: `at`, `merged`, `candidates`, `bugs_opened`, `bugs_closed`.
 - `measures`: each `{now, before, target, unit}`: `lead_time` and `ask_to_candidate` (`min`), `candidates_per_hour` (`per hour`), `first_try_green`
   (`share`), `reruns_per_merge` (`per merge`), `bugs_open` and `bugs_found_by_owner` (`bugs`), `agents_busy` (`agents`), `vms_busy` (`VMs`).

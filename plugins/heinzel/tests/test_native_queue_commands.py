@@ -614,6 +614,25 @@ def test_tick_wakes_when_the_queue_file_changed_and_ticks_again_when_the_interva
     assert again["ran"] is True and again["wake"] == ""
 
 
+def test_the_look_for_the_flow_record_never_keeps_a_new_entry_waiting(rt, gh, monkeypatch):
+    """It comes after the tick, without its lock, gives way when an entry comes in, and the loop takes that entry at once."""
+    from steuermaschine_heinzel.native.flow_lib import catch_up
+
+    seen = []
+
+    def look(_, waits):
+        with area._LOOP["module"].tick_lock():  # free: `sm queue checkpoint` may have it
+            seen.append(waits())
+        assert invoke(rt, ["queue", "add", "801"]).exit_code == 0
+        seen.append(waits())
+
+    monkeypatch.setattr(catch_up, "tick", look)
+    assert json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout)["ran"] is True
+    assert seen == [False, True]
+    monkeypatch.setattr(catch_up, "tick", lambda *_: None)
+    assert json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout)["wake"] == "queue changed"
+
+
 def test_a_second_loop_waits_for_the_lock_holder_and_a_negative_interval_is_a_usage_error(rt, tmp_path):
     assert invoke(rt, ["daemon", "queue", "--interval", "-1"]).exit_code == 2
     import fcntl

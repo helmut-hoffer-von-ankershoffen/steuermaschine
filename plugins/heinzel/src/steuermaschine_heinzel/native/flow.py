@@ -37,7 +37,7 @@ def flow(hours: float = typer.Option(24, "--hours", min=1, max=336, metavar="HOU
 
     rt: Any = runtime()
     if backfill:
-        new = catch_up.fill(rt, DAYS)
+        new, _ = catch_up.fill(rt, DAYS)
         return Filled(added=len(new), steps={step: count for step in record.STEPS if (count := sum(row["step"] == step for row in new))}, days=DAYS)
     try:
         root = str(tracker_dir(rt.settings))

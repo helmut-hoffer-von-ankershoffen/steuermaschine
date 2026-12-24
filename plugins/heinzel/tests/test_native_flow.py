@@ -90,9 +90,20 @@ def test_nothing_known_is_null_and_named_never_zero(tmp_path, state):
     answer = json.loads(run(tmp_path, "--format", "json", "flow"))
     check(answer)
     assert (answer["items"], answer["candidates"], answer["workers"], answer["slowest"]) == ([], [], [], None)
-    assert all(row["median_minutes"] is None and row["oldest_minutes"] is None for row in answer["stations"])
+    assert all(row[name] is None for row in answer["stations"] for name in ("count", "left", "median_minutes", "oldest_minutes"))
     assert all(row["now"] is None and row["before"] is None for row in answer["measures"].values())
     assert len(answer["gaps"]) == 5 and "sm flow --backfill" in answer["gaps"][-1]
+
+
+def test_without_a_copy_of_the_tracker_what_only_it_knows_is_unknown(tmp_path, state):
+    flow_kit.fill(state, tmp_path)
+    (state / "tracker.json").unlink()
+    answer = json.loads(run(tmp_path, "--format", "json", "flow"))
+    check(answer)
+    counts = {row["id"]: row["count"] for row in answer["stations"]}
+    assert (counts["asked"], counts["building"]) == (None, None) and all(counts[name] is not None for name in IDS[2:])
+    assert "The issues could not be read: only pull requests are shown." in answer["gaps"]
+    assert re.search(r"^Asked +\?$", run(tmp_path, "flow"), re.MULTILINE)
 
 
 def find(answer, **want):
@@ -177,7 +188,28 @@ def test_a_merge_said_twice_is_one_merge():
 
 def test_the_members_of_a_combined_pull_request_have_their_own_titles():
     answer = draw([core(5, "main", 8, title="fix: combine of 2 queued changes: #3, #4", members=[3, 4], titles={"3": "docs: a word"})])
-    assert {(i.pr, i.title, i.kind) for i in answer.items} == {(3, "a word", "chore"), (4, "Pull request 4", None), (5, "combine of 2 queued changes: #3, #4", "bug")}
+    assert {(i.pr, i.title, i.kind) for i in answer.items} == {(3, "a word", "chore"), (4, "Pull request 4", None)}
+
+
+def test_a_combine_of_two_counts_as_two():
+    answer = draw([core(5, "checks", 9), core(5, "main", 8, title="fix: combine of 2 queued changes: #3, #4", members=[3, 4]),
+                   line("cut", 7, repo="core", version="1.0.0rc1", sha="c1" * 20, tagged=ago(6.9), holds=[5, 3, 4])])
+    assert sorted(answer.candidates[0].holds) == ["p:core#3", "p:core#4"] and sum(hour.merged for hour in answer.hours) == 2
+    assert {s.id: s.count for s in answer.stations if s.count} == {"candidate": 2} and next(s for s in answer.stations if s.id == "main").left == 2
+
+
+def test_a_candidate_that_failed_and_is_published_after_all_is_no_longer_rejected():
+    failed = [core(1, "main", 8, title="fix: one"), line("cut", 7, repo="core", version="1.0.0rc1", tagged=ago(6.9), holds=[1]), line("rejected", 6, repo="core", version="1.0.0rc1")]
+    assert (draw(failed).candidates[0].state, draw(failed).items[0].station) == ("rejected", "main")
+    published = draw([*failed, line("published", 5, repo="core", version="1.0.0rc1")])
+    assert (published.candidates[0].state, published.candidates[0].at, published.items[0].station) == ("published", iso(ago(5)), "candidate")
+    again = draw([*failed[:2], line("published", 6.5, repo="core", version="1.0.0rc1"), failed[2]])  # tried and rejected after it
+    assert (again.candidates[0].state, again.items[0].station) == ("rejected", "main")
+
+
+def test_a_release_without_content_is_empty_and_one_git_could_not_read_is_unknown():
+    empty, unread = (line("promoted", 3, repo="core", version=version, sha="c1" * 20, **more) for version, more in (("1.0.0", {"holds": []}), ("1.0.1", {})))
+    assert [gap for gap in draw([empty, unread]).gaps if "holds" in gap] == ["What 1.0.1 holds is not known yet."]
 
 
 def test_a_candidate_whose_content_is_not_known_holds_nothing_and_says_so():

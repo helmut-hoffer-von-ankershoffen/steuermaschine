@@ -109,10 +109,34 @@ def test_a_new_folder_and_a_break_are_a_new_piece_of_work(home):
     assert len(seen.agents(T0 + 1200)) == 2 and len(seen.agents(T0 + 1200, 600)) == 1
 
 
+def test_only_a_worktree_on_this_disk_is_named(home, tmp_path):
+    tree = worktree(home)
+    plain = tmp_path / "a-private-name"
+    plain.mkdir()
+    for number, (command, cwd) in enumerate((("ls", plain), ("echo 'cd made-up-secret'", plain), ("echo cd /made-up-secret/x", tree), (f"cd {plain} && ls", tree),
+                                             ("cd made-up-secret && ls", tree))):
+        assert seen.note(hook(command, cwd, agent_id=str(number)), T0 + number)
+    assert [row["folder"] for row in record.lines()] == ["outside a worktree"] * 4 + [str(tree)]
+    kept = "".join(p.read_text() for p in (home / "flow").rglob("*") if p.is_file())
+    assert "made-up-secret" not in kept and "a-private-name" not in kept
+
+
+def test_agents_that_go_to_and_fro_do_not_fill_the_record(home):
+    one, two = worktree(home), worktree(home, "other", "feat/map")
+    file = record.file_of(T0)
+    file.parent.mkdir(parents=True)
+    file.write_text("\n" * record.AGENT_BYTES)
+    for minute in range(4):
+        assert seen.note(hook("ls", (one, two)[minute % 2]), T0 + 61 * minute)
+    assert record.lines() == [] and [row["branch"] for row in seen.agents(T0 + 300)] == ["feat/map"]  # who works where stays known
+    assert record.write("checks", T0, repo="core", pr=1) and len(record.lines()) == 1  # a step always has room
+    assert 2 * record.AGENT_BYTES < record.MOST_BYTES
+
+
 def test_an_unknown_hook_or_folder_never_stops_the_guard(home, tmp_path):
     assert not seen.note({}, T0) and not seen.note([], T0) and not seen.note({"session_id": "x", "tool_input": 3}, T0)
     assert seen.note(hook("cd $SOMEWHERE && ls", "/nowhere/at/all"), T0)
-    assert record.lines()[0]["folder"] == "/nowhere/at/all" and "branch" not in record.lines()[0]
+    assert record.lines()[0]["folder"] == "outside a worktree" and "branch" not in record.lines()[0]
     (home / "flow" / "agents" / "torn.json").write_text("{")
     assert len(seen.agents(T0)) == 1
     os.utime(home / "flow" / "agents" / "torn.json", (T0 - 9 * 86400,) * 2)
