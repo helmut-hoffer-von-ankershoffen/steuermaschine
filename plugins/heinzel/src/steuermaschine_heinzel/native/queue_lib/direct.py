@@ -154,6 +154,11 @@ def release(store: Any, clock: Any, repo: str, number: int | str, head: str) -> 
         store.save(KIND, NAME_HELD, known)
 
 
+def released(store: Any, repo: str, number: int | str) -> str:
+    """The head REPO#NUMBER was released at, or ""."""
+    return str(((_records(store) or {}).get(_id(repo, number)) or {}).get("released") or "")
+
+
 def running() -> tuple[Any, Any]:
     """The store and clock of the running command; HoldFailed outside one."""
     from steuermaschine.native import runtime

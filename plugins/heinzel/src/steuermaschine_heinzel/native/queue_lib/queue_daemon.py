@@ -2759,6 +2759,7 @@ def add(args) -> int:
         return 1
     refused, queued = 0, []
     held_keys: set[str] = set()
+    still_held: dict[str, str] = {}
     by_entry: set[str] = set()  # past the diff guard only by the authorization in the entry they have
     done: dict[str, str] = {}  # what to print once the entry is saved
     for words in args.pr:
@@ -2773,7 +2774,11 @@ def add(args) -> int:
                 print(f"refused {key}: {held}", file=sys.stderr)
                 refused += 1
                 continue
-            held_keys.add(key)
+            # an update moves what a person released and releases nothing itself: a hold that was set since the entry was made stays
+            if not (updated_from or by_hand) or (updated_from and direct.released(direct.running_store(), repo, number) == updated_from):
+                held_keys.add(key)
+            else:
+                still_held[key] = held
         # the guard's verdict is bound to this head (the merge refuses any other); a just pushed head may need a moment to show
         guarded_head, operator_base, found, shown = settled_guard(repo, number, checked_head, authorization)
         if authorization and (not operator_base or guard_base(repo, number) != operator_base or found is None):
@@ -2914,7 +2919,7 @@ def add(args) -> int:
             if item not in queued:
                 continue
             key = item["key"]
-            print(done[key])
+            print(done[key] + (f"; not merged: {still_held[key]}" if key in still_held else ""))
             if kept:
                 print(f"{key} keeps what it was queued with: {', '.join(kept)}")
             for line in lost:

@@ -252,6 +252,7 @@ SILENT, LOCKED = ASKED.format("timed out after 300 s"), ASKED.format("error: can
 
 @pytest.mark.parametrize(("code", "err", "held", "ends"), [
     (75, f"sm gate: acquired after 0s\n{SILENT}", False, 75), (75, SILENT, True, 1),  # the freeze of another command stands: that has to be heard
+    (75, ASKED.format("Connection to github.com closed by remote host."), False, 75), (75, ASKED.format("client_loop: send disconnect: Broken pipe"), False, 75),
     (75, LOCKED, False, 1), (75, f"sm gate: timed out\n{LOCKED}", False, 1),  # it stays until somebody removes the lock
     (75, "sm gate: no slot\n", False, 1), (1, SILENT, False, 1)])
 def test_a_release_script_without_an_answer_ends_with_75_only_when_main_is_open(tool, home, repos, monkeypatch, code, err, held, ends):
