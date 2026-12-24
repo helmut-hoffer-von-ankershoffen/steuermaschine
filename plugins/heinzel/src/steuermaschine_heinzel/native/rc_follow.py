@@ -39,7 +39,7 @@ from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import live_changed, native, runtime, writers_paused
+from steuermaschine.native import native, runtime, state_moved, writers_paused
 from steuermaschine.protocols import Busy
 
 from .. import state as statedir
@@ -172,7 +172,7 @@ class Follower:
             with writers_paused():
                 yield
         finally:  # first of all, also after a refusal: this version writes nothing any more
-            if live_changed() and not self.testflight.started:
+            if state_moved() and not self.testflight.started:
                 raise Wait(f"another sm is live now: this version stops following {self.tag}; its request stays open", "the queue tick, which starts the follower again")
 
     def refused(self, why: str) -> None:

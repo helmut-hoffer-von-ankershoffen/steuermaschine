@@ -478,13 +478,13 @@ def test_a_suite_of_eleven_minutes_lets_the_live_sm_be_switched_and_a_queue_add_
     assert "(receipt reused)" in w.go().stdout  # another process, the version that is live now: it reads the receipt
 
 
-def test_a_ship_whose_suite_ran_across_a_switch_keeps_the_receipt_and_goes_on_with_the_new_version(monkeypatch):
+def test_a_ship_whose_suite_ran_across_a_switch_that_moved_state_keeps_the_receipt_and_goes_on_with_the_new_version(monkeypatch):
     from steuermaschine_heinzel.pipelines import head_admit
 
     ctx = SimpleNamespace(inputs={"suite_local": "yes"}, subject=SimpleNamespace(facts={"worktree": "/w"}))
     monkeypatch.setattr(head_admit, "ok", lambda *a, **k: SimpleNamespace(render=lambda: ["3 tests passed on tree 777777777777"]))
     assert head_admit.suite(ctx) == "3 tests passed on tree 777777777777"
-    monkeypatch.setattr(head_admit, "live_changed", lambda: True)
+    monkeypatch.setattr(head_admit, "state_moved", lambda: True)
     with pytest.raises(suite.Wait, match=r"another sm is live since the tests started \(3 tests passed on tree 777777777777\); the receipt is kept"):
         head_admit.suite(ctx)
 

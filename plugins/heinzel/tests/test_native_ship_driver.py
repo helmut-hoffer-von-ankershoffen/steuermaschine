@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -234,7 +235,8 @@ def test_wait_polls_the_queue_until_it_merges(tmp_path, monkeypatch):
     assert result.merged and rt.providers.clock.slept == [ship_driver.POLL_SECONDS] * 2
 
 
-def test_wait_holds_no_writers_lock_and_ends_when_another_sm_became_live(tmp_path, monkeypatch):
+@pytest.mark.parametrize("moves", [False, True])
+def test_wait_holds_no_writers_lock_and_ends_early_only_when_another_sm_moved_the_state(tmp_path, monkeypatch, moves):
     import fcntl
     from types import SimpleNamespace
 
@@ -252,14 +254,21 @@ def test_wait_holds_no_writers_lock_and_ends_when_another_sm_became_live(tmp_pat
                 free.append(True)
             if len(free) == 2:
                 live.append("/releases/b")
+                if moves:
+                    log = outer.project.home / native_mod.STATE_LOG
+                    log.write_text("1 /old/queue -> /new/queue\n")
+                    os.utime(log, (outer.providers.clock.now(),) * 2)
             yield
 
     monkeypatch.setattr(ship_driver, "writers_paused", switched)
     outer = SimpleNamespace(project=SimpleNamespace(home=tmp_path / "home-of-sm"), providers=runtime(tmp_path).providers)
     lock = outer.project.home / native_mod.WRITERS_LOCK
-    with native_mod.writing(outer, SimpleNamespace(path="ship", writes=True)), pytest.raises(Wait, match="another sm is live now"):
-        waiting(tmp_path, monkeypatch, json.dumps({"state": "OPEN"}), entries((7, "queued", "")), minutes=30)
-    assert free == [True, True]
+    states = iter(["queued"] * 4 + ["merged"])
+    with native_mod.writing(outer, SimpleNamespace(path="ship", writes=True)), \
+            pytest.raises(Wait, match="another sm is live now") if moves else contextlib.nullcontext():
+        _, result = waiting(tmp_path, monkeypatch, json.dumps({"state": "OPEN"}), lambda **_kw: entries((7, next(states), ""))(), minutes=30)
+        assert result.merged  # in the version it began with
+    assert free == [True] * (2 if moves else 4)
 
 
 def test_wait_reaches_its_ceiling_with_exit_75(tmp_path, monkeypatch):

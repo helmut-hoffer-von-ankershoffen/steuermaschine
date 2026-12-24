@@ -252,6 +252,18 @@ def test_a_write_command_waits_while_a_promote_switches_the_live_sm(tmp_path, mo
     assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n"
 
 
+def moved_state(r, ago=0.0):
+    """What `self migrate-state` leaves when it moved a state file, AGO seconds before the clock of R."""
+    import os
+
+    from steuermaschine import native as native_mod
+
+    log = Path(r.project.home) / native_mod.STATE_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("1 /old/queue -> /new/queue\n")
+    os.utime(log, (r.providers.clock.now() - ago,) * 2)
+
+
 def test_a_write_command_waits_out_a_short_switch_and_then_runs_unless_another_release_is_live(tmp_path, monkeypatch):
     import os
 
@@ -274,7 +286,8 @@ def test_a_write_command_waits_out_a_short_switch_and_then_runs_unless_another_r
     assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n" and slept == [1.0] * 7
     pending.write_text(f"{os.getpid()} 2026-11-13T16:00:00Z\n")
     slept.clear()
-    with monkeypatch.context() as switched:  # another release is live after the wait
+    moved_state(r)
+    with monkeypatch.context() as switched:  # another release is live after the wait, and it moved the state
         switched.setattr(native_mod, "_release", lambda: "/releases/a" if pending.exists() else "/releases/b")
         changed = invoke(r, ["demo", "write", "x"])
     assert changed.exit_code == 75 and changed.stdout == "" and "run the same command again" in changed.stderr
@@ -406,15 +419,21 @@ def test_another_release_counts_from_the_begin_of_the_run_not_from_the_one_this_
     monkeypatch.setenv("STEUERMASCHINE_RELEASE", str(pointer))
     monkeypatch.setenv("STEUERMASCHINE_PINNED", str(tmp_path / "b"))  # the canary: it runs b while a is live
     r, cmd = rt(allow_unreviewed=True), types.SimpleNamespace(path="demo write", writes=True)
-    assert not native_mod.live_changed()  # no write run
+    assert not native_mod.state_moved()  # no write run
+    moved_state(r, ago=3600)  # by a switch before this run
     with native_mod.writing(r, cmd) as pending:
-        assert pending is None and not native_mod.live_changed()
+        assert pending is None and not native_mod.state_moved()
         with native_mod.writers_paused():
             pointer.unlink()
             pointer.symlink_to(tmp_path / "b")
-        assert native_mod.live_changed()
+        assert not native_mod.state_moved()  # both releases read the same state: this run goes on in its own
+        moved_state(r)
+        assert native_mod.state_moved()
+        (Path(r.project.home) / native_mod.STATE_LOG).unlink()
+        assert not native_mod.state_moved()
+    moved_state(r)
     with native_mod.writing(r, cmd) as pending:
-        assert pending is None and not native_mod.live_changed()  # the next run begins with b
+        assert pending is None and not native_mod.state_moved()  # the next run begins with b
 
 
 @pytest.mark.parametrize(("runs", "live", "at_start", "refused"), [
@@ -424,7 +443,7 @@ def test_another_release_counts_from_the_begin_of_the_run_not_from_the_one_this_
     ("a", "b", "b", False),  # started by an sm of the release before, after the switch: one process tree, one release
     ("a", "b", "", False),  # a launcher from before the variable
 ])
-def test_a_command_that_starts_while_the_live_sm_is_switched_is_refused(tmp_path, monkeypatch, runs, live, at_start, refused):
+def test_a_command_that_starts_while_a_switch_moves_the_state_is_refused(tmp_path, monkeypatch, runs, live, at_start, refused):
     """Review of fec1be5: `sm` needs about 0.6 s from its launcher to `writing`; a switch in that time went unseen."""
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -436,6 +455,8 @@ def test_a_command_that_starts_while_the_live_sm_is_switched_is_refused(tmp_path
     if at_start:
         monkeypatch.setenv("STEUERMASCHINE_LIVE", str(tmp_path / at_start))
     r = rt(allow_unreviewed=True)
+    assert invoke(r, ["demo", "write", "x"]).stdout == "did: x\n"  # a switch that moved nothing holds nobody back
+    moved_state(r)
     done = invoke(r, ["demo", "write", "x"])
     assert (done.exit_code, done.stdout) == ((75, "") if refused else (0, "did: x\n")), done.stderr
     assert invoke(r, ["demo", "list"]).exit_code == 0  # a read goes on
@@ -449,7 +470,9 @@ def test_a_run_that_got_the_lock_only_after_a_whole_switch_is_refused(tmp_path, 
     monkeypatch.setenv("HOME", str(tmp_path))
     releases = iter(["/releases/a", "/releases/b"])  # nothing was announced when it looked: before, and after
     monkeypatch.setattr(native_mod, "_release", lambda: next(releases))
-    with native_mod.writing(rt(allow_unreviewed=True), types.SimpleNamespace(path="demo write", writes=True)) as pending:
+    r = rt(allow_unreviewed=True)
+    moved_state(r)
+    with native_mod.writing(r, types.SimpleNamespace(path="demo write", writes=True)) as pending:
         assert pending == 0
 
 

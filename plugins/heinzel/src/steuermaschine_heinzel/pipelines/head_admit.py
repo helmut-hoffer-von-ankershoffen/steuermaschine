@@ -26,7 +26,7 @@ from steuermaschine import USAGE, verdicts
 from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subject, Wait, identify_head, need_check
 from steuermaschine.fetching import NOT_ANSWERED
 from steuermaschine.github import Gh
-from steuermaschine.native import live_changed, switch_later, unit
+from steuermaschine.native import state_moved, switch_later, unit
 
 from .. import dropped_release
 from .. import state as statedir
@@ -97,7 +97,7 @@ def check(ctx: Ctx) -> str:
         why = not_ready(report.render())
         load = f'   (only the machine\'s load failed it: sm check {wt} --rerun-flaky "REASON", then this command again)' if "--rerun-flaky" in why else ""
         raise Refuse(why, f"fix all of it in one commit, then: sm head admit {wt}{load}")
-    if live_changed():  # as after the suite: the other steps belong to the version that is live now
+    if state_moved():  # as after the suite: the other steps belong to the version that is live now
         raise Wait("another sm is live since the check started; the receipt is kept, so it does not run again", "the new version; run the same command again")
     later = getattr(report, "ci_must_run", None)
     return f"READY at {ctx.subject.key[:12]}" + (f"; deferred to CI: {', '.join(later)}" if later else "")
@@ -119,7 +119,7 @@ def suite(ctx: Ctx) -> str:
             return f"the pull request's own full CI run is the proof ({why})"
         ctx.say(f"the full suite runs here before the push: {why}")
     line = str(ok("check", worktree=Path(ctx.subject.facts["worktree"]), suite_=True).render()[0])
-    if live_changed():  # the lock was free while the tests ran: the other steps belong to the version that is live now
+    if state_moved():  # the lock was free while the tests ran: the other steps belong to the version that is live now
         raise Wait(f"another sm is live since the tests started ({line}); the receipt is kept, so they do not run again", "the new version; run the same command again")
     return line
 

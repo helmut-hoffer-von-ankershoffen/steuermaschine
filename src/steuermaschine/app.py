@@ -652,7 +652,7 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
             if check and any(r.state == "old" for r in found.moves):
                 raise typer.Exit(ALARM)
             return
-        log = rt.project.home / "state-migrations.log"
+        log = rt.project.home / native_mod.STATE_LOG
         log.parent.mkdir(parents=True, exist_ok=True)
 
         def note(line: str) -> None:
@@ -662,11 +662,11 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         try:
             with _exclusive_writers(rt, wait):
                 done = statemove.back(moves, note) if back else statemove.forward(moves, note)
-                runs = subjects.unmigrate_runs(rt.project.home) if back else [*subjects.migrate_runs(rt.project.home), *subjects.migrate_singletons(rt.project.home),
-                                                                                      *(rt.plugin.journal_migrate(rt.providers, rt.settings) if rt.plugin else [])]  # run state <-> subject journals
-                for line in runs:
+                runs = subjects.unmigrate_runs(rt.project.home) if back else [*subjects.migrate_runs(rt.project.home), *subjects.migrate_singletons(rt.project.home)]
+                for line in runs:  # run state <-> subject journals
                     note(line)
-                done = [*done, *runs]
+                tidied = rt.plugin.journal_migrate(rt.providers, rt.settings) if rt.plugin and not back else []  # it moves nothing: not in the log
+                done = [*done, *runs, *tidied]
         except statemove.MigrationError as exc:
             fail(f"state not migrated: {exc}", INTERNAL, hint="nothing moved; fix the named paths, then run it again")
         result = models.StateMigration(action="back" if back else "forward", moves=rows(), done=done)

@@ -42,7 +42,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `sm review verdict` name what was taken over and since when; `sm check --fresh` runs everything. On a Mac loaded by our own work
   each such check had begun from the start again, ten minutes each time.
 - A push no longer repeats its check when another version of sm went live in between: what counts is the commit, its base, uv and
-  the way the record is written, not the release. And a switch of the live sm waits for a check of `sm ship`, at most 10 minutes.
+  the way the record is written, not the release.
 - No test can end a process that it did not start. On macOS every test run locks itself in before it imports anything, and the kernel
   refuses each signal to a process outside; a run that cannot lock itself stops. A faulty test had ended the whole desktop of an
   account.
@@ -244,6 +244,10 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Changed
 
+- A new version of sm goes live as soon as its canary time is over. Until now the switch waited for a moment in which no command wrote,
+  and `sm check`, `sm ship` and the follower of a candidate left none for hours. A running command ends normally in the version it began
+  with; `sm ship` no longer stops with exit 75 because of a switch. Only a version that moves state files to other names still waits for
+  the commands that write, and says which files.
 - One word for the tracker: `work`. Everything `sm beads` and `sm work tasks` did is under `sm work` (`sm work add`, `sm work list`,
   `sm work lint`). The old names are gone; `sm` answers them with the command that does it today.
 - `sm next` prints about ten lines on a healthy day. It leaves out what nobody can act on: a release older than the newest final, a focus

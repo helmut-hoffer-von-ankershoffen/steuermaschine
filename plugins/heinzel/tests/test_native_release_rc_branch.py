@@ -4,6 +4,7 @@ follower from the dispatch to the published pre-release, and the RC timer on tha
 import contextlib
 import fcntl
 import json
+import os
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -569,10 +570,14 @@ def test_a_follower_with_a_running_testflight_step_goes_on_after_a_switch(rt, gh
 
 
 @pytest.mark.parametrize("while_", ["cutting", "base rule", "refusal"])
-def test_a_follower_that_finds_another_version_live_ends_and_leaves_the_request_to_the_new_one(rt, gh, monkeypatch, while_):
+def test_a_follower_whose_state_another_version_moved_ends_and_leaves_the_request_to_the_new_one(rt, gh, monkeypatch, while_):
     request(rt, rc.CUTTING if while_ == "cutting" else rc.TAGGED)
     before, live = stored(rt), ["/releases/a"]
     monkeypatch.setattr(native_mod, "_release", lambda: live[-1])
+    log = Path(rt.project.home) / native_mod.STATE_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("1 /old/queue -> /new/queue\n")
+    os.utime(log, (rt.providers.clock.now(),) * 2)
     rt.waits = lambda: live.append("/releases/b")
     if while_ == "refusal":
         rt.proofs = [rc_branch.Refused("main is red")]
@@ -585,6 +590,17 @@ def test_a_follower_that_finds_another_version_live_ends_and_leaves_the_request_
         assert done.exit_code == 75 and "another sm is live now" in done.stderr, done
         assert stored(rt) == before and rt.alarms == {} and TestflightStep.made[0].calls == []  # nothing written, nothing started
         assert rc_follow.resume(rt.providers.store) and rt.started == [1]  # the queue tick starts the follower of the new version
+
+
+def test_a_follower_goes_on_when_another_version_becomes_live_and_no_state_moved(rt, gh, monkeypatch):
+    request(rt)
+    live = ["/releases/a"]
+    monkeypatch.setattr(native_mod, "_release", lambda: live[-1])
+    rt.waits = lambda: live.append("/releases/b")
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True}, {"tagged": True, "release": PUBLIC}])
+        assert followed(rt)[1] == 0
+    assert live[-1] == "/releases/b" and [c[0] for c in TestflightStep.made[0].calls] == ["start", "published"]
 
 
 def test_the_origin_proof_of_an_approval_never_gives_the_lock_back(tmp_path, monkeypatch):

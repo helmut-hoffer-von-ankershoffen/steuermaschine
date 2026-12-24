@@ -10,6 +10,7 @@ tests/test_promote_script.py covers their decisions.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -21,7 +22,8 @@ STUB = """#!/bin/sh
 echo "{name} $*" >> "$HOME/calls.log"
 case "$*" in
   "self migrate-state --help") exit 0 ;;
-  "--format json self migrate-state --list") echo '{{"moves": []}}' ;;
+  "--format json self migrate-state --list") cat "$(dirname "$STEUERMASCHINE_USER_CONFIG")/moves.json" ;;
+  ship) read -r go; echo "$(cat "$STEUERMASCHINE_PINNED/words") $go" ;;
   "self config") echo "user file $STEUERMASCHINE_USER_CONFIG pinned $STEUERMASCHINE_PINNED" ;;
   "--format json self config") [ -f "$STEUERMASCHINE_PINNED/broken" ] && exit 70; echo '{{"plugin_loaded": true}}' ;;
 esac
@@ -42,10 +44,12 @@ def env_for(tmp_path: Path) -> dict[str, str]:
             "XDG_CONFIG_HOME": str(home / ".config"), "XDG_STATE_HOME": str(home / ".local" / "state"), "XDG_CACHE_HOME": str(home / ".cache")}
 
 
-def release(stable: Path, name: str) -> Path:
-    """releases/NAME with its own user config and a stub `steuermaschine` that logs its calls to $HOME/calls.log."""
+def release(stable: Path, name: str, *old: str) -> Path:
+    """releases/NAME with its own user config and a stub `steuermaschine` that logs its calls to $HOME/calls.log. It knows
+    the move of each file in OLD, which is still at its old name."""
     rel = stable / "releases" / name
     (rel / "venv" / "bin").mkdir(parents=True)
+    (rel / "moves.json").write_text(json.dumps({"moves": [{"old": path, "new": f"{path}.new", "state": "old"} for path in old]}) + "\n")
     (rel / "user-config.toml").write_text(f'# release {name}\n[project]\nname = "p"\nplugin = "heinzel"\n')
     entry = rel / "venv" / "bin" / "steuermaschine"
     entry.write_text(STUB.format(name=name))
@@ -54,18 +58,22 @@ def release(stable: Path, name: str) -> Path:
 
 
 def promote(env: dict[str, str], name: str) -> subprocess.CompletedProcess[str]:
-    """The switch half of bin/promote, step for step: pending file, wait for running steps, state, launcher, pointers."""
+    """The switch half of bin/promote, step for step: what moves, pending file, wait for running steps, state, launcher, pointers."""
     script = f'''
 set -u
 . "{LIB}"
 stable="$SM_STABLE"; rel="$stable/releases/{name}"; cand="$rel/venv/bin/steuermaschine"
-mark_switch_pending; trap clear_switch_pending EXIT
-wait_idle 0 0 >/dev/null || exit 3
 live_rel=""; [ -x "$stable/current/venv/bin/steuermaschine" ] && live_rel="$(cd "$stable/current" && pwd -P)"
-migrate_state_to "$cand" "$rel/user-config.toml" "${{live_rel:+$live_rel/venv/bin/steuermaschine}}" "${{live_rel:+$live_rel/user-config.toml}}" || exit 4
+releases=("$cand" "$rel/user-config.toml" "${{live_rel:+$live_rel/venv/bin/steuermaschine}}" "${{live_rel:+$live_rel/user-config.toml}}")
+moves="$(state_to_move "${{releases[@]}}")"
+if [ -n "$moves" ]; then
+  mark_switch_pending; trap clear_switch_pending EXIT
+  wait_idle 0 0 >/dev/null || exit 3
+  migrate_state_to "${{releases[@]}}" || exit 4
+fi
 install_launcher "$stable" || exit 5
 point_current "$stable" "{name}" || exit 6
-ln -sfn "$stable/bin/sm" "$HOME/.local/bin/sm"
+link_sm "$stable" || exit 7
 '''
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=120)
 
@@ -85,7 +93,7 @@ def calls(env: dict[str, str]) -> list[str]:
     log = Path(env["HOME"]) / "calls.log"
     lines = log.read_text().splitlines() if log.exists() else []
     log.unlink(missing_ok=True)
-    return [line for line in lines if "--help" not in line and "self config" not in line]
+    return [line for line in lines if "--help" not in line and "self config" not in line and "--list" not in line]
 
 
 def pointers(stable: Path) -> tuple[str, str | None]:
@@ -96,8 +104,9 @@ def pointers(stable: Path) -> tuple[str, str | None]:
 def test_promote_twice_then_rollback_back_and_forward(tmp_path):
     env = env_for(tmp_path)
     stable = Path(env["SM_STABLE"])
+    queue = tmp_path / "queue"
     release(stable, "r1")
-    release(stable, "r2")
+    release(stable, "r2", str(queue))
     pending = Path(env["HOME"]) / ".cache" / "sm-promote-switch-pending"
 
     first = promote(env, "r1")
@@ -108,22 +117,36 @@ def test_promote_twice_then_rollback_back_and_forward(tmp_path):
     assert second.returncode == 0, second.stderr
     # the live release moves back what only it knows, then the new one moves forward; both before the switch
     moves = calls(env)
-    assert len(moves) == 3 and moves[0] == "r2 --format json self migrate-state --list" and moves[2] == "r2 self migrate-state"
-    assert moves[1].startswith("r1 self migrate-state --back --keep ")
+    assert len(moves) == 2 and moves[0].startswith("r1 self migrate-state --back --keep ") and moves[1] == "r2 self migrate-state"
     assert pointers(stable) == ("releases/r2", "releases/r1") and live(env) == "r2"
     assert not pending.exists()  # each switch removed its own pending file
+    (tmp_path / "queue.new").touch()  # what the move made; r1 does not know this name
+    (stable / "releases" / "r2" / "moves.json").write_text(json.dumps({"moves": [{"old": str(queue), "new": f"{queue}.new", "state": "moved"}]}) + "\n")
 
     back = subprocess.run(["bash", str(ROLLBACK)], capture_output=True, text=True, env=env, timeout=120)
     assert back.returncode == 0, back.stderr
     assert "rollback: live is now releases/r1 (was releases/r2)" in back.stderr
+    assert f"r1 reads the state under other names, so the switch waits for the commands that write: {queue}.new -> {queue}" in back.stderr
     moves = calls(env)  # the same order towards the previous release
-    assert len(moves) == 3 and moves[0] == "r1 --format json self migrate-state --list" and moves[2] == "r1 self migrate-state"
-    assert moves[1].startswith("r2 self migrate-state --back --keep ")
+    assert len(moves) == 2 and moves[0].startswith("r2 self migrate-state --back --keep ") and moves[1] == "r1 self migrate-state"
     assert pointers(stable) == ("releases/r1", "releases/r2") and live(env) == "r1" and not pending.exists()
 
     forward = subprocess.run(["bash", str(ROLLBACK)], capture_output=True, text=True, env=env, timeout=120)
     assert forward.returncode == 0, forward.stderr
     assert pointers(stable) == ("releases/r2", "releases/r1") and live(env) == "r2"
+
+
+def test_two_releases_that_read_the_same_state_switch_at_once_and_a_running_command_ends_in_its_own(tmp_path):
+    """24 Dec 2026: v0.74.0 passed its canary at 17:35 and was not live an hour later, for some command always wrote."""
+    env, stable = three_releases(tmp_path)
+    (stable / "releases" / "r3" / "words").write_text("from r3")  # `ship` reads it only when it is told to go on, after the switch
+    running = subprocess.Popen([str(Path(env["HOME"]) / ".local" / "bin" / "sm"), "ship"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+    (tmp_path / "fakebin" / "ps").write_text("#!/bin/sh\necho '4242 /x/python /x/steuermaschine head apply prepare.out'\n")
+    done = rollback(env, "--to", "r1")  # a step that writes runs, and nobody waits for it
+    assert done.returncode == 0, done.stderr
+    assert "waits" not in done.stderr and pointers(stable) == ("releases/r1", "releases/r3") and running.poll() is None
+    assert not [call for call in calls(env) if "--back" in call]
+    assert running.communicate("after the switch\n", timeout=30)[0] == "from r3 after the switch\n" and running.returncode == 0
 
 
 def test_rollback_without_a_previous_release_refuses_and_switches_nothing(tmp_path):

@@ -283,6 +283,9 @@ esac
 """
 
 
+MOVES_STATE = "state_to_move() { echo '/old/queue -> /new/queue'; }\n"  # only such a release waits for the commands that write
+
+
 def fake_run(calls, smoke=FAKE_SM):
     """gh and launchctl are recorded; `uv venv` makes a venv whose sm and python are scripts; `uv pip install` and the
     config migration are recorded and write what they would; git runs."""
@@ -396,7 +399,7 @@ def test_a_switch_held_by_a_running_step_waits_and_the_next_run_switches(followe
     lib = clone / "bin" / "promote_lib.sh"
     busy = home / "busy"
     busy.touch()
-    lib.write_text(lib.read_text() + 'wait_idle() { [ ! -f "$HOME/busy" ]; }\n')  # a write step runs for longer than the wait
+    lib.write_text(lib.read_text() + MOVES_STATE + 'wait_idle() { [ ! -f "$HOME/busy" ]; }\n')  # a write step runs for longer than the wait
     git(clone, "commit", "-q", "-am", "chore: busy")
     git(clone, "tag", "-f", "v0.0.3")  # the follower runs the helpers of the release it installs
     cand = git(clone, "rev-parse", "HEAD")
@@ -825,7 +828,7 @@ def test_the_switch_rechecks_installed_bytes_after_waiting_for_idle(follower):
     stable, clone, home, _ = follower
     library = clone / "bin" / "promote_lib.sh"
     with library.open("a") as stream:
-        stream.write('wait_idle() { printf replacement >> "$REL/venv/bin/steuermaschine"; }\n')
+        stream.write(MOVES_STATE + 'wait_idle() { printf replacement >> "$REL/venv/bin/steuermaschine"; }\n')
     git(clone, "commit", "-q", "-am", "chore: switch wait fixture")
     git(clone, "tag", "-f", "v0.0.3")
     get = fake_api(git(clone, "rev-parse", "HEAD"), repo=clone, releases=release_assets())
@@ -1076,7 +1079,7 @@ def test_a_hold_that_lasts_raises_an_alarm_and_still_does_not_swap(follower, qui
 
 
 MIGRATING_SM = FAKE_SM.replace("""  *) exit""", """  "self migrate-state --help") exit 0 ;;
-  "--format json self migrate-state --list") echo '{"moves": []}' ;;
+  "--format json self migrate-state --list") echo '{"moves": [{"old": "/old/queue", "new": "/new/queue", "state": "old"}]}' ;;
   "self migrate-state")
     "$VERIFIER_PYTHON" -c 'import fcntl, sys
 f = open(sys.argv[1], "a")
@@ -1087,7 +1090,7 @@ except BlockingIOError:
   *) exit""")
 
 
-def test_a_write_command_under_the_switch_is_a_wait_not_a_failure(follower, monkeypatch, tmp_path):
+def test_a_write_command_under_a_switch_that_moves_state_is_a_wait_not_a_failure(follower, monkeypatch, tmp_path, capfd):
     """Finding 1: a process holds the writers' lock shared and no runner lock is held; migrate-state (the last gate in
     the switch) refuses, and the follower waits (exit 75) instead of failing; nothing swaps; the pending file is gone."""
     stable, clone, home, _cand = follower
@@ -1100,8 +1103,9 @@ def test_a_write_command_under_the_switch_is_a_wait_not_a_failure(follower, monk
                                "print('held', flush=True)\nsys.stdin.read()", str(writers)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
-        with pytest.raises(rc.Wait, match="the swap waits: a write step still runs"):
+        with pytest.raises(rc.Wait, match=r"the swap waits: a write step still runs .*, for this release moves state"):
             rc.follow(stable, clone, home, fake_run([], MIGRATING_SM), api_get, fake_pypi(), fetcher(), now=T0 + 300)
+        assert "v0.0.3 moves state, so the switch waits for the commands that write: /old/queue -> /new/queue" in capfd.readouterr().err
     finally:
         holder.communicate("")
     assert os.readlink(stable / "current") == before and not (home / ".cache" / "sm-promote-switch-pending").exists()
@@ -1109,10 +1113,34 @@ def test_a_write_command_under_the_switch_is_a_wait_not_a_failure(follower, monk
     assert "is live for all" in rc.follow(stable, clone, home, fake_run([], MIGRATING_SM), api_get, fake_pypi(), fetcher(), now=T0 + 600)
 
 
-def test_the_swap_looks_for_a_quiet_moment_of_the_writers_before_it_announces_itself(follower, monkeypatch, quiet_release_host, capfd):
+def test_a_held_writers_lock_does_not_delay_a_switch_that_moves_nothing(follower, quiet_release_host, capfd):
+    """24 Dec 2026: v0.74.0 passed its canary at 17:35, and `sm check`, `sm ship` and `release rc-follow` held it back in turn."""
+    stable, clone, home, _cand = follower
+    old = (stable / "current").resolve()
+    (old / "words.py").write_text("SAID = 'from the release it began with'\n")
+    writers = quiet_release_host / "writers.lock"
+    api_get = to_canary(follower, [])
+    running = subprocess.Popen([sys.executable, "-c", "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_SH)\nprint('held', flush=True)\n"
+                                "sys.stdin.read()\nsys.path.insert(0, sys.argv[2])\nimport words\nprint(words.SAID)", str(writers), str(old)],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert running.stdout is not None and running.stdout.readline().strip() == "held"
+        assert "is live for all" in rc.follow(stable, clone, home, fake_run([]), api_get, fake_pypi(), fetcher(), now=T0 + 300)
+        assert os.readlink(stable / "current") == "releases/v0.0.3" and running.poll() is None and rc.flock_held(writers)
+    finally:
+        said = running.communicate("")[0]
+    assert said == "from the release it began with\n" and running.returncode == 0 and old.is_dir()  # it reads its own files after the switch too
+    assert "write command" not in capfd.readouterr().err and not (stable / rc.HELD).exists()
+
+
+def test_a_swap_that_moves_state_looks_for_a_quiet_moment_of_the_writers_before_it_announces_itself(follower, monkeypatch, quiet_release_host, capfd):
     """22 Dec 2026: the switch announced itself first and then waited 600 s for a suite, and every write command was refused meanwhile."""
     stable, clone, home, _cand = follower
-    api_get = to_canary(follower, [])
+    lib = clone / "bin" / "promote_lib.sh"
+    lib.write_text(lib.read_text() + MOVES_STATE)
+    git(clone, "commit", "-q", "-am", "chore: a release that moves state")
+    git(clone, "tag", "-f", "v0.0.3")
+    api_get = to_canary((stable, clone, home, git(clone, "rev-parse", "HEAD")), [])
     monkeypatch.setenv("SM_SWITCH_WAIT", "0")
     writers = quiet_release_host / "writers.lock"
     writers.parent.mkdir(parents=True, exist_ok=True)

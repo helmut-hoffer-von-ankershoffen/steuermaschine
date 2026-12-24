@@ -318,8 +318,9 @@ _WRITERS_HELD: contextvars.ContextVar[tuple[Any, ...]] = contextvars.ContextVar(
 """The open lock files this run holds, outermost first; None in the place of one that `writers_done` gave back."""
 _WRITERS_FILE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("steuermaschine_writers_file", default=None)
 """The writers' lock of the write command that runs, also while it gave the lock back; None outside one."""
-_WRITERS_RUN: contextvars.ContextVar[tuple[Any, str] | None] = contextvars.ContextVar("steuermaschine_writers_run", default=None)
-"""The providers of this write run, and the release that was live when its process started."""
+_WRITERS_RUN: contextvars.ContextVar[tuple[Any, str, Path | None, float] | None] = contextvars.ContextVar("steuermaschine_writers_run", default=None)
+"""The providers of this write run, the release that was live when its process started, the log of the state moves, and when it began."""
+STATE_LOG = "state-migrations.log"  # in the project's state directory: one line per state file that a switch moved
 
 
 @contextlib.contextmanager
@@ -363,9 +364,10 @@ def writers_done() -> bool:
 @contextlib.contextmanager
 def writers_paused() -> Iterator[None]:
     """Give the writers' lock back for a long part of a write command that writes no state (tests that run for minutes, a
-    wait for another process), and take it again after it. The live sm may be switched in between: the lock is taken only
-    when no switch is announced, and `live_changed` says afterwards whether there was one. The caller's promise, not
-    checked: nothing inside writes a state file, and no other thread of this command does (they share the lock)."""
+    wait for another process), and take it again after it. The live sm may be switched in between; this process keeps its
+    own release. The lock is taken only when no switch is announced (only one that moves state is), and `state_moved` says
+    afterwards whether there was one. The caller's promise, not checked: nothing inside writes a state file, and no other
+    thread of this command does (they share the lock)."""
     import fcntl
 
     held = [handle for handle in _WRITERS_HELD.get() if handle is not None]
@@ -427,7 +429,7 @@ SWITCH_LATER_LOCK = "switch-later.lock"  # beside the writers' lock
 
 @contextlib.contextmanager
 def switch_later() -> Iterator[None]:
-    """Ask a switch of the live sm to wait for this part of a command, although it gave the writers' lock back: what it does
+    """Ask a switch that moves state to wait for this part of a command, although it gave the writers' lock back: what it does
     for minutes would be for the version before. The switch waits SM_SWITCH_LATER seconds at most (bin/promote_lib.sh), then it
     goes on; the kernel frees the lock when this process ends. A command that holds no writers' lock asks for nothing."""
     import fcntl
@@ -441,11 +443,18 @@ def switch_later() -> Iterator[None]:
         yield
 
 
-def live_changed() -> bool:
-    """Whether another release became live since this process started (`_live_at_start`). Not whether it differs from the
-    one this process runs: that is always so on the canary, and in a process that an sm of the release before started."""
+def state_moved() -> bool:
+    """Whether another release became live since this process started (`_live_at_start`) and moved the state to other names:
+    what this process would write now nobody reads. A switch that moved nothing does not count: this process ends in the
+    release it began with. Nor does a release that differs from the one this process runs: that is always so on the
+    canary, and in a process that an sm of the release before started."""
     run = _WRITERS_RUN.get()
-    return run is not None and _release() != run[1]
+    if run is None or run[2] is None or _release() == run[1]:
+        return False
+    try:
+        return run[2].stat().st_mtime >= run[3] - SWITCH_SECONDS  # it may have moved between the launcher and the first look
+    except OSError:
+        return False
 
 
 @contextlib.contextmanager
@@ -455,15 +464,16 @@ def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
     `sm self migrate-state` see a pipeline (`sm release cut`, `sm head admit`) the same as a typed write command.
 
     A switch announces itself only for the seconds it needs, so a run that meets one waits it out, without the lock: at
-    most SWITCH_SECONDS, then it is refused, as it is when another release became live meanwhile (pid 0: it was over
-    before this run saw it)."""
+    most SWITCH_SECONDS, then it is refused, as it is when another release moved the state meanwhile (pid 0: it was over
+    before this run saw it). A switch that moves nothing announces nothing and holds nobody."""
     if not getattr(cmd, "writes", False) or _WRITERS_HELD.get():  # inside a write run the switch waits for that run
         with writers_lock(rt, cmd):
             yield None
         return
     commands, clock, met = rt.providers.commands, rt.providers.clock, 0
     until = clock.now() + SWITCH_SECONDS
-    token = _WRITERS_RUN.set((rt.providers, _live_at_start()))
+    project = getattr(rt, "project", None)
+    token = _WRITERS_RUN.set((rt.providers, _live_at_start(), None if project is None else Path(project.home) / STATE_LOG, clock.now()))
     try:
         while True:
             while (pid := switch_pending(commands, clock.now())) is not None and clock.now() < until:
@@ -472,7 +482,7 @@ def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
             with writers_lock(rt, cmd):
                 pid = switch_pending(commands, clock.now())  # announced between the look and the lock: wait again
                 if pid is None or clock.now() >= until:
-                    yield met if pid is None and live_changed() else pid
+                    yield met if pid is None and state_moved() else pid
                     return
     finally:
         _WRITERS_RUN.reset(token)
