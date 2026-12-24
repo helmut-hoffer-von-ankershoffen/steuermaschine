@@ -28,7 +28,6 @@ from .native.combine import CombineSettings
 from .native.coord import CoordSettings
 from .native.daemon import DaemonSettings
 from .native.dispatch import DispatchSettings
-from .native.docs import DocsSettings
 from .native.flakes import FlakesSettings
 from .native.go import GoSettings
 from .native.guards import GuardsSettings
@@ -60,12 +59,11 @@ from .native.suite import SuiteSettings
 from .native.tick import TickSettings
 from .native.train import TrainSettings
 from .native.updater_hold import UpdaterHoldSettings
-from .native.velocity import VelocitySettings
 from .native.why import WhySettings
 from .native.window import WindowSettings
 
 
-class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MeasureSettings, MergeTierSettings, MiniSettings, PerformanceSettings, PreflightSettings, QueueSettings, RcTimerSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, ReleaseWatchSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StallWakeSettings, StatusSettings, SuiteSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
+class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MeasureSettings, MergeTierSettings, MiniSettings, PerformanceSettings, PreflightSettings, QueueSettings, RcTimerSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, ReleaseWatchSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StallWakeSettings, StatusSettings, SuiteSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, WhySettings, BaseModel):
     """The table [heinzel]. Every field can also be set as SM_HEINZEL__<FIELD> in the environment.
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 
@@ -76,7 +74,7 @@ class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlar
                                            "(`sm head sonar PR --repo OWNER/NAME`); a repository not listed has no Sonar reading.")
 
 
-CORE_SERVED = frozenset({"doc section", "gate run", "gate status", "lim"})  # command paths the core's own commands serve now
+CORE_SERVED = frozenset({"gate run", "gate status", "lim"})  # command paths the core's own commands serve now
 
 
 class Heinzel:
@@ -144,13 +142,13 @@ class Heinzel:
 
     @hookimpl
     def sm_provider_extras(self, settings: Any) -> Any:
-        """What this project adds to the core's generic commands: the Mini's run lock policy (`sm gate`), the tracking
-        document as the default of `sm doc section` and the directory of `sm lim`'s full outputs."""
-        from steuermaschine.commands import doc, gate, lim
+        """What this project adds to the core's generic commands: the Mini's run lock policy (`sm gate`) and
+        the directory of `sm lim`'s full outputs."""
+        from steuermaschine.commands import gate, lim
 
-        from .native import docs, lock
+        from .native import lock
 
-        return {gate.POLICY: lock.policy, doc.DOCUMENT: lambda: docs.default_document(settings), lim.DIRECTORY: settings.get("guards_lim_dir")}
+        return {gate.POLICY: lock.policy, lim.DIRECTORY: settings.get("guards_lim_dir")}
 
     @hookimpl
     def sm_provided_units(self, settings: Any) -> Any:

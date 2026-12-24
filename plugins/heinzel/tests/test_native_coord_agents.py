@@ -1,5 +1,4 @@
-"""`sm doc section` (the core's docsection) and `sm work agents add|list`. The agent test's assertions are the former
-tool's; the section reader had no test before."""
+"""`sm work agents add|list`. The assertions of the first test are the former tool's."""
 
 import json
 import subprocess
@@ -7,74 +6,8 @@ import sys
 
 from coord_kit import app_runtime
 
-from steuermaschine import docsection
-from steuermaschine.commands import doc as docs
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native.agents_lib import table as m
-
-DOC = """# Tracking
-
-intro
-
-## 1. Start here
-resume
-
-### Now
-| a | b |
-
-```
-## not a heading
-```
-
-## 6. Work instructions
-rule one
-rule two
-
-## 8. Log
-- 11-12 22:09 queue: batch: 796
-- 11-12 22:10 candidate dropped
-"""
-
-
-def test_toc_is_the_default_and_counts_section_sizes(tmp_path):
-    (tmp_path / "AGENTS.md").write_text(DOC)
-    done = invoke(app_runtime(tmp_path), ["doc", "section"])
-    lines = done.stdout.splitlines()
-    assert lines[0] == "     1 # Tracking  (22 lines)" and "     5 ## 1. Start here  (10 lines)" in lines and not any("not a heading" in line for line in lines)
-    assert [line for line in invoke(app_runtime(tmp_path), ["doc", "section", "--toc", "--level", "1"]).stdout.splitlines()] == ["     1 # Tracking  (22 lines)"]
-
-
-def test_a_section_by_number_or_text_runs_to_the_next_heading_of_its_level(tmp_path):
-    (tmp_path / "AGENTS.md").write_text(DOC)
-    done = invoke(app_runtime(tmp_path), ["doc", "section", "--sec", "6", "--sec", "now", "--sec", "nothing"])
-    lines = done.stdout.splitlines()
-    assert lines[0] == f"=== {tmp_path}/AGENTS.md lines 15-18 ===" and lines[1:4] == ["## 6. Work instructions", "rule one", "rule two"]
-    assert f"=== {tmp_path}/AGENTS.md lines 8-14 ===" in lines and "[no heading matches 'nothing']" in lines
-    assert docsection.find_sections(DOC.split("\n"), "Tracking") == [(0, 22, "Tracking")]
-
-
-def test_grep_shows_line_numbers_context_and_the_heading_above_and_cuts(tmp_path):
-    (tmp_path / "AGENTS.md").write_text(DOC)
-    doc = docs.Section.model_validate(json.loads(invoke(app_runtime(tmp_path), ["--format", "json", "doc", "section", "--grep", "CANDIDATE", "-C", "1"]).stdout))
-    assert doc.lines == ["20: - 11-12 22:09 queue: batch: 796", "21: - 11-12 22:10 candidate dropped", "22: ", "   (under: 8. Log)"]
-    done = invoke(app_runtime(tmp_path), ["doc", "section", "--grep", "^- ", "-m", "1"])
-    assert done.stdout.splitlines()[-1] == "[more matches cut at -m 1]"
-    done = invoke(app_runtime(tmp_path), ["doc", "section", "--sec", "1", "--max-lines", "3"])
-    assert done.stdout.splitlines()[-1] == "[8 more lines cut; raise --max-lines or narrow with --sec/--grep]"
-
-
-def test_another_file_relative_to_the_document_and_the_refusals(tmp_path, monkeypatch):
-    (tmp_path / "AGENTS.md").write_text(DOC)
-    (tmp_path / "research").mkdir()
-    (tmp_path / "research" / "log.md").write_text("# Log file\nx\n")
-    monkeypatch.chdir(tmp_path / "research")
-    assert "# Log file" in invoke(app_runtime(tmp_path), ["doc", "section", "research/log.md"]).stdout
-    assert "# Log file" in invoke(app_runtime(tmp_path), ["doc", "section", str(tmp_path / "research" / "log.md")]).stdout
-    done = invoke(app_runtime(tmp_path), ["doc", "section", "missing.md"])
-    assert done.exit_code == 2 and "cannot read" in done.stderr
-    assert invoke(app_runtime(tmp_path), ["doc", "section", "--grep", "("]).exit_code == 2
-    assert invoke(app_runtime(tmp_path, coord_document=None), ["doc", "section"]).exit_code == 2
-
 
 def test_agent_add(tmp_path):
     d = tmp_path / "a.md"

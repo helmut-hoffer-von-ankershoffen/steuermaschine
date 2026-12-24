@@ -236,7 +236,7 @@ plugins = ["toy", "layer"]      # base first; LATER ENTRIES ARE OUTER LAYERS
 
 Only the listed plugins load; every other installed plugin is blocked. The core's own implementations
 (`sm_api_version`, `sm_step_run`) and the core's own native commands (`steuermaschine/commands/`: `gate run`,
-`gate status`, `lim`, `doc section`) are the innermost layer. Per kind of hook, "outer" means:
+`gate status`, `lim`) are the innermost layer. Per kind of hook, "outer" means:
 
 | Kind | Hooks | Rule |
 |---|---|---|
@@ -246,11 +246,9 @@ Only the listed plugins load; every other installed plugin is blocked. The core'
 
 The core's own commands take what a project adds through `sm_provider_extras`, under a key the command's module
 names, so the outermost plugin that sets a key decides: `gate.POLICY` (the run lock policy:
-`policy(settings, commands, clock, allow_full, cwd) -> runlock.Policy`), `doc.DOCUMENT` (the default FILE of
-`doc section`: a callable returning a path), `lim.DIRECTORY` (where `lim` keeps a cut command's full output),
-`window.WINDOW` (the project's validation window: `window(runtime) -> steuermaschine.window.Window`). Without a plugin
-they use the core defaults: lock files and logs below the project's state directory, no refusals, FILE required, the
-window's `Rules()` in the namespace `core`. A plugin that needs a different command, not only different values, registers a native command at
+`policy(settings, commands, clock, allow_full, cwd) -> runlock.Policy`), `lim.DIRECTORY` (where `lim` keeps a cut
+command's full output), `window.WINDOW` (the project's validation window: `window(runtime) -> steuermaschine.window.Window`). Without a plugin
+they use the core defaults: lock files and logs below the project's state directory, no refusals, the window's `Rules()` in the namespace `core`. A plugin that needs a different command, not only different values, registers a native command at
 the same path; it replaces the core's.
 
 A layer that replaces a write command's path brings its own write unit: `sm self reviews` names it when a change
@@ -670,7 +668,6 @@ plugin nowhere except `test_core_names.py`, which checks the core for Heinzel wo
 | Sonar provider (`pr sonar`, `QualityProvider`) | core `github/sonar.py` | yes | `tests/test_core_github_sonar.py` |
 | run lock (slots, load and start bar, a reserved slot for the focus head, push lane, holds, worker caps, background runs) and its commands `gate run`, `gate wait`, `gate status` | core `runlock.py`, `background.py`, `commands/gate.py` | yes: default policy below the state directory; the plugin hands in its policy (`gate.POLICY`, `native/lock.py`) | `tests/test_core_runlock.py`, `tests/test_core_background.py`, `tests/test_core_commands.py` |
 | output limiter `lim` | core `commands/lim.py` | yes: logs below the state directory; the plugin hands in `guards_lim_dir` | `tests/test_core_commands.py` |
-| Markdown by section, `doc section FILE` | core `docsection.py`, `commands/doc.py` | yes, FILE required; the plugin hands in its tracking document as the default | `tests/test_core_commands.py` |
 | CI log reading: the failing part of a failed-step log, the runs behind failing checks, failing test names | core `github/logs.py` | yes; which checks a rerun names (`faillog.rerun_job`), the failure classes (`ci_lib/cause.py`) and the commands `ci why` / `ci faillog` (their next step is the project's `ci one rerun`) stay in the plugin | `tests/test_core_github_logs.py` |
 | process shapes of sm itself (which `ps` lines are sm, what they run) | core `smprocs.py` | yes; the load guard and the governor that use them carry the project's paths and stay in the plugin | `tests/test_core_smprocs.py`, the plugin's live `test_native_guards_smprocs.py` |
 | preflight framework (`Preflight`, `PreflightReport`) | core `preflight.py` | yes; the checks are project rules and stay in the plugin | `tests/test_core_preflight.py` |

@@ -56,7 +56,7 @@ def test_every_old_tool_has_exactly_one_row_and_a_missing_one_names_its_owner():
 def test_the_rows_the_core_serves_carry_the_flag_in_the_tool_map_itself():
     """One place for the data: toolmap.py marks a row the core's own command serves; the hook returns the rows as they are."""
     served = {row.path for row in ROWS if row.core}
-    assert {"doc section", "gate run", "gate status", "lim", "self lint"} <= served
+    assert {"gate run", "gate status", "lim", "self lint"} <= served
     assert plugin.sm_tool_map() == ROWS
 
 

@@ -1,4 +1,4 @@
-"""The core's own native commands (`steuermaschine.commands`): `sm gate run|status`, `sm lim`, `sm doc section`.
+"""The core's own native commands (`steuermaschine.commands`): `sm gate run|status`, `sm lim`.
 
 They work with the core alone (no plugin), take what a project adds through `sm_provider_extras` (the outermost
 plugin's key wins), and are the innermost layer: a plugin's native command at the same path replaces one, and is
@@ -12,9 +12,8 @@ import pytest
 
 from steuermaschine import API_VERSION, USAGE
 from steuermaschine.app import Runtime, natives, write_units
-from steuermaschine.commands import doc, gate, lim
+from steuermaschine.commands import gate, lim
 from steuermaschine.config import Project, Settings
-from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.hookspecs import hookimpl
 from steuermaschine.models import Model
@@ -88,9 +87,9 @@ class Replaces:
 # ----------------------------------------------------------------------------- the core alone
 def test_the_core_alone_has_the_generic_commands():
     out = invoke(core_alone(), ["--help"]).stdout
-    assert all(f"  {word}" in out for word in ("gate", "lim", "doc"))
+    assert all(f"  {word}" in out for word in ("gate", "lim"))
     paths = {c.path for c in natives(core_alone()) if hasattr(c, "fn")}
-    assert {"gate run", "gate status", "lim", "doc section"} <= paths
+    assert {"gate run", "gate status", "lim"} <= paths
     assert {c.path for c in write_units(core_alone()) if hasattr(c, "fn")} >= {"lim", "gate run"}
 
 
@@ -148,38 +147,6 @@ def test_gate_takes_the_policy_of_the_outermost_plugin(tmp_path, monkeypatch):
     assert invoke(rt, ["gate", "run", "--allow-full", "--light", "--", "make", "check"]).exit_code == 0  # allow_full reaches the policy
 
 
-def test_doc_section_needs_a_file_without_a_default(tmp_path):
-    done = invoke(core_alone(), ["doc", "section"])
-    assert done.exit_code == USAGE and "names no default document" in done.stderr
-    (tmp_path / "a.md").write_text("# A\n\n## 1. One\nx\n")
-    assert "## 1. One" in invoke(core_alone(), ["doc", "section", str(tmp_path / "a.md")]).stdout
-    missing = invoke(core_alone(), ["doc", "section", str(tmp_path / "none.md")])
-    assert missing.exit_code == USAGE and "cannot read" in missing.stderr
-    bad = invoke(core_alone(), ["doc", "section", str(tmp_path / "a.md"), "--grep", "("])
-    assert bad.exit_code == USAGE and "not a regular expression" in bad.stderr
-
-
-def test_doc_section_takes_the_default_document_and_looks_next_to_it(tmp_path, monkeypatch):
-    (tmp_path / "main.md").write_text("# Main\n")
-    (tmp_path / "other.md").write_text("# Other\n")
-    monkeypatch.chdir(tmp_path.parent)
-    rt = stacked(Extras("base", {doc.DOCUMENT: lambda: tmp_path / "main.md"}))
-    assert "# Main" in invoke(rt, ["doc", "section"]).stdout
-    found = doc.Section.model_validate(json.loads(invoke(rt, ["--format", "json", "doc", "section", "other.md"]).stdout))
-    assert found.file == str(tmp_path / "other.md")
-
-
-def test_doc_section_keeps_a_relative_file_when_the_default_is_not_configured(tmp_path, monkeypatch):
-    def unconfigured():
-        raise Refuse("not configured", "sm self config", code=USAGE)
-
-    monkeypatch.chdir(tmp_path)
-    rt = stacked(Extras("base", {doc.DOCUMENT: unconfigured}))
-    done = invoke(rt, ["doc", "section", "nowhere.md"])
-    assert done.exit_code == USAGE and "cannot read nowhere.md" in done.stderr
-    assert "not configured" in invoke(rt, ["doc", "section"]).stderr
-
-
 # ----------------------------------------------------------------------------- the order rule for core commands
 def test_a_plugin_command_at_a_core_path_replaces_it_and_is_the_write_unit_at_that_path():
     rt = stacked(Replaces(), reviewed=False)
@@ -189,7 +156,7 @@ def test_a_plugin_command_at_a_core_path_replaces_it_and_is_the_write_unit_at_th
     assert [u.fn for u in write_units(rt) if u.path == "lim"] == [own_lim]
 
 
-@pytest.mark.parametrize("path", ["gate run", "gate wait", "gate status", "lim", "doc section"])
+@pytest.mark.parametrize("path", ["gate run", "gate wait", "gate status", "lim"])
 def test_the_core_commands_follow_the_help_contract(path):
     assert invoke(core_alone(), [*path.split(), "--help"]).exit_code == 0
     lint = json.loads(invoke(core_alone(), ["--format", "json", "self", "lint"]).stdout)

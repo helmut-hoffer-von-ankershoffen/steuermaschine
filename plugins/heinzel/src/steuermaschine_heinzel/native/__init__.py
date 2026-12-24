@@ -27,7 +27,6 @@ from . import (
     coord,
     daemon,
     dispatch,
-    docs,
     driver_state,
     flakes,
     flow,
@@ -77,7 +76,6 @@ from . import (
     tasks_schema,
     tick,
     train,
-    velocity,
     why,
     why_subject,
 )
@@ -104,7 +102,6 @@ MODULES: list[Any] = [
     coord,
     daemon,
     dispatch,
-    docs,
     driver_state,
     flakes,
     flow,
@@ -152,7 +149,6 @@ MODULES: list[Any] = [
     tasks_schema,
     tick,
     train,
-    velocity,
     why,
     why_subject,
 ]
