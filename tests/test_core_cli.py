@@ -546,6 +546,14 @@ def test_a_ci_change_verdict_needs_its_kind_a_model_and_notes(monkeypatch):
     assert one_document(out, models.Verdict).kind == "ci_change" and r.providers.store.get_receipt("verdicts", sha)["kind"] == "ci_change"
 
 
+def test_a_focus_entry_whose_worktree_is_gone_is_dropped(tmp_path):
+    r = rt(Native())
+    r.providers.store.save("focus", "list", {str(tmp_path / "gone"): {"for": "1.0.0"}, str(tmp_path): {"for": "1.2.3"}, "1.2.3": {"for": ""}})
+    assert "gone" not in invoke(r, ["focus", "list"]).stdout and "gone" not in invoke(r, ["go"]).stdout
+    assert invoke(r, ["focus", "add", "1.2.4"]).exit_code == 0  # the next write takes it off the list for good
+    assert list(r.providers.store.load("focus", "list")) == [str(tmp_path), "1.2.3", "1.2.4"]
+
+
 def test_focus_add_and_done_in_json_print_one_document_and_exit_0():
     r = rt()
     doc = one_document(invoke(r, ["--format", "json", "focus", "add", "1.2.3", "--note", "cut"]), models.FocusList)

@@ -20,6 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import Field
+
 from steuermaschine import USAGE
 from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
@@ -233,7 +235,7 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
     if deps:
         args += ["--deps", ",".join(deps)]
     if parent:
-        args += ["--parent", t.bid(parent)]
+        args += ["--parent", t.bid(parent), "--no-inherit-labels"]  # bd would add the epic's kind and size to the child's own
     if assignee:
         args += ["--assignee", assignee]
     if dry_run:
@@ -585,6 +587,7 @@ class LintReport(Model):
     summary: bool = False
     unchanged: bool = False
     fixed: list[str] = []
+    created: dict[str, str] = Field(default={}, exclude=True)  # bead -> when: an alarm names the oldest
 
     @property
     def exit_code(self) -> int:
@@ -640,7 +643,8 @@ def lint(s: Schema, ids: list[str], rules: list[str], since: str = "", summary: 
     for f in found:
         counts[f.rule] = counts.get(f.rule, 0) + 1
         per[f.bead] = per.get(f.bead, 0) + (f.level == "error")
-    report = LintReport(findings=found, beads=len(chosen), counts=counts, worst=[b for b, _ in sorted(per.items(), key=lambda x: -x[1])[:10]], summary=summary, fixed=fixed)
+    report = LintReport(findings=found, beads=len(chosen), counts=counts, worst=[b for b, _ in sorted(per.items(), key=lambda x: -x[1])[:10]], summary=summary, fixed=fixed,
+                        created={str(row.get("id", "")).removeprefix(s.t.prefix): str(row.get("created_at") or "") for row in chosen})
     if summary:
         store = s.rt.providers.store
         seen = store.load(SUMMARY, "counts") or {}

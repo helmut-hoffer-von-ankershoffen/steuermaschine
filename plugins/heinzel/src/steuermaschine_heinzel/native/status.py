@@ -110,6 +110,7 @@ class Status(Model):
     releases: str = ""  # builds last hour, last candidate and last release in one line, from the last `sm status --releases`
     first_try: str = ""  # PR runs green at the first try in one line, from the last `sm status --metrics`
     tracker: list[str] = []  # the tracker's sync per Mac (TRACKER, or ALARM past coord_tracker_sync_alarm_minutes)
+    bugs: str = ""  # how many bugs are open, with the ids of the open P0 and P1
     read_only: bool = True
     written: list[str] = []  # `--write`: what was moved and written
     view: str = Field("table", exclude=True)  # table | markdown | stale
@@ -122,7 +123,7 @@ class Status(Model):
             now = datetime.fromtimestamp(self.now, UTC)
             return [f"{r.pr}  unchanged {table.age(r.updated, now)}  {r.owner}  {r.summary}" for r in self.stale] + unknown
         markdown = self.view == "markdown"
-        head = ([self.this_host.line()] if self.this_host else []) + self.tracker
+        head = ([self.this_host.line()] if self.this_host else []) + self.tracker + ([self.bugs] if self.bugs else [])
         head = [*head, ""] if head and not markdown else []
         lines = [g.line() for g in self.gate] + [x for x in (self.releases, self.rc, self.first_try) if x]
         out = [*head, "**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
@@ -465,6 +466,17 @@ def tracker_sync() -> list[str]:
     return found.view().lines()
 
 
+def open_bugs() -> str:
+    """The BUGS line; nothing when no tracker is configured or it does not answer."""
+    from .tasks_lib import beads, schema
+
+    try:
+        tracker = beads.Tracker(runtime())
+        return schema.bug_line(tracker.jl(None), tracker.vocab(), tracker.prefix)
+    except Refuse:
+        return ""
+
+
 def collect(w: probes.World, view: str = "table", check: bool = False) -> Status:
     s = w.settings
     fetch = getattr(runtime().providers, "extra", {}).get("http_fetch") or urllib_fetch  # the one HTTP GET function; a test injects a fake
@@ -498,7 +510,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
                   rate_limit=runners.rate_limit(w.gh), rc=rc_line(Path(w.state_dir)) if view != "stale" else "",
                   releases=measure.headline(Path(w.state_dir)) if view != "stale" else "",
                   first_try=first_try_line(Path(w.state_dir)) if view != "stale" else "",
-                  tracker=tracker_sync() if view != "stale" else [])
+                  tracker=tracker_sync() if view != "stale" else [], bugs=open_bugs() if view != "stale" else "")
 
 
 @native("status", writes=True, writes_if="write", replaces=("hz-status",), help=H(

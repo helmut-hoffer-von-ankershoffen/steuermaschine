@@ -21,8 +21,11 @@ from steuermaschine.hashing import canonical_sha256
 
 from ... import dropped_release
 from .. import updater_hold
+from ..coord_lib.base import setting as coord_setting
+from ..coord_lib.base import tracker_dir
 from ..mini_lib import host as mini_host
 from ..queue_lib import core_facts, hzlib
+from ..release_lib import rc
 from ..release_lib.versions import RC_SUFFIX
 from . import legacy
 from .decide import unknown
@@ -46,6 +49,7 @@ class World:
     acks: dict[str, Any] = field(default_factory=dict)  # alarm keys acknowledged with `sm alarm ack`
     rehearsal: dict[str, Any] | None = None  # the rehearsal document of the state store (None: never written, the old state file is adopted)
     runs: list[Any] = field(default_factory=list)  # the run states of the engine pipelines (sm head admit, sm release cut)
+    requests: list[Any] = field(default_factory=list)  # what `sm release build` asked for, newest first (release_lib/rc.py)
     journals: Any = None  # steuermaschine.subjects.Journals: the queue, train, release and alarm state (journal_view.py)
     _ps: list[Any] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -139,15 +143,18 @@ def probe_releases(w: World) -> dict[str, Any]:
     return {"latest": str(latest.get("tag_name", "")).removeprefix("v"), "published": latest.get("published_at", "")}
 
 
-def probe_builders(w: World) -> dict[str, Any]:
-    """The builders working now against the cap (setting brief_max_agents): `sm work brief` refuses a new builder at the cap."""
-    from ..briefs_lib import builder
+def probe_ready(w: World) -> dict[str, Any]:
+    """The work that can start now, in the order we take it: from the tracker's export alone, whatever its age."""
+    from ..tasks_lib import export, schema
 
     try:
-        working, cap = builder.working_count(w.commands, w.settings)
-    except Refuse:  # no tracker is configured: no builders to count (a project without agents)
+        found = export.load(tracker_dir(w.settings))
+    except Refuse:  # no tracker is configured
         return {}
-    return {"working": working, "cap": cap}
+    rows = (found.startable() if found else None) or []
+    prefix = str(coord_setting(w.settings, "coord_bead_prefix"))
+    return {"count": len(rows), "first": [{"bead": str(row["id"]).removeprefix(prefix), "priority": row.get("priority"), "title": str(row.get("title") or ""),
+                                           "next": schema.NEXT in schema.labels(row)} for row in rows[:3]]}
 
 
 def probe_since_tag(w: World, main_sha: str, latest: str) -> dict[str, Any]:
@@ -238,7 +245,14 @@ def _processes_or_none(w: World) -> list[Any]:
 def probe_release(w: World) -> dict[str, Any]:
     accepted = _source(w).accepted_versions()
     return {"active": _source(w).release_receipt(), "latest_accepted": max(accepted, key=legacy.version_key) if accepted else None,
-            "dropped": _source(w).dropped_candidates()}
+            "dropped": _source(w).dropped_candidates(), "build": newest_build(w)}
+
+
+def newest_build(w: World) -> dict[str, Any]:
+    """The newest build that was asked for, first one still on its way. One that found nothing new to cut is none."""
+    rows = [r for r in w.requests if isinstance(r, dict) and r.get("state") and r.get("state") != rc.NOTHING]
+    row = next((r for r in rows if r["state"] in (rc.CUTTING, rc.TAGGED)), rows[0] if rows else {})
+    return {key: row[key] for key in ("version", "state") if key in row}
 
 
 def probe_holds(w: World) -> dict[str, Any]:
@@ -596,6 +610,8 @@ def probe_focus(w: World) -> list[Any]:
         try:
             row.update(focus_head(w, str(entry["worktree"])))
         except RuntimeError as exc:
+            if "No such file or directory" in str(exc):  # the worktree is gone: merged or given up, nothing ships from it
+                continue
             row["error"] = str(exc)
         if row["head"] and row.get("branch") not in (None, "HEAD"):
             try:
@@ -613,7 +629,7 @@ def collect(w: World, live: bool = False, budget: float | None = None) -> dict[s
     probes = {"main": probe_main, "remote_heads": probe_remote_heads, "runs": probe_runs, "active_runs": probe_active_runs, "prs": probe_prs, "releases": probe_releases,
               "queue": probe_queue, "train": probe_train, "release": probe_release, "holds": probe_holds, "procs": probe_procs,
               "receipts": probe_receipts, "mini": lambda world: probe_mini(world, live),
-              "tools": probe_tools, "alarms": probe_alarms, "rehearse": probe_rehearse, "focus": probe_focus, "builders": probe_builders,
+              "tools": probe_tools, "alarms": probe_alarms, "rehearse": probe_rehearse, "focus": probe_focus, "ready": probe_ready,
               "pipelines": probe_pipelines}
     state: dict = {}
     done: dict = {}

@@ -111,11 +111,11 @@ class Heinzel:
 
     @hookimpl
     def sm_banner(self, settings: Any) -> Any:
-        """This Mac's role from config/hosts.toml: the first line of bare `sm`."""
+        """The first lines of bare `sm`: this Mac's role from config/hosts.toml, and the open bugs."""
         from .native import driver
+        from .native.tasks_lib import export
 
-        found = driver.banner(settings)
-        return [found] if found else []
+        return [line for line in (driver.banner(settings), export.bugs(settings)) if line]
 
     @hookimpl
     def sm_go_items(self, providers: Any, settings: Any) -> Any:

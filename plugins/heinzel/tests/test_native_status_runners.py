@@ -296,6 +296,19 @@ def test_an_idle_host_with_a_waiting_vm_is_idle_and_a_full_one_busy():
     assert (runners.availability(host, view).availability, host.reasons) == ("gated", ["drain: the supervisor finishes its jobs for a restart"])
 
 
+def test_a_slot_is_busy_whichever_of_our_repositories_it_works_for_and_its_job_is_named():
+    # 24 December: the second VM of the Mini worked for steuermaschine, and the line named only Core's job
+    now = runners.JobNow(run=51607458482, job="macOS tests", repo="o/core", label="self-hosted", branch="main", elapsed_minutes=9.0, runner="ghr-mini-2-20261224-154345", host="mini")
+    view = runners.RunnersView(jobs_now=[now])
+    host = runners.Host(name="mini", label="mini", supervisor="up", slots=2, vms=[
+        runners.HostVm(name="ghr-mini-1-20261224-154331", job="CI / test  push refs/heads/main  by somebody  run 51605381359"),
+        runners.HostVm(name="ghr-mini-2-20261224-154345", job="CI / macos-tests  workflow_dispatch refs/heads/main  by somebody  run 51607458482")])
+    runners.availability(host, view)
+    assert runners.host_state(host, [now]) == "busy 2/2: macOS tests (main) 9 min, CI / test (another repository)"
+    host.vms[1].job = ""  # the VM has not written its job yet, GitHub names it already
+    assert runners.availability(host, view).busy_slots == 2
+
+
 def test_a_missing_or_broken_hosts_file_lists_nothing(tmp_path):
     assert runners.listed_hosts(None) == [] and runners.listed_hosts(tmp_path) == []
     (tmp_path / "config").mkdir()

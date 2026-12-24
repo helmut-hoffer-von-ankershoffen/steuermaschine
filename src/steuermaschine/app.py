@@ -553,7 +553,7 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
             as_json: bool = JSON) -> None:
         store = rt.providers.store
         with locked(store, "focus.list"):
-            data = store.load("focus", "list") or {}
+            data = go_mod.focus_list(store)
             data[os.path.realpath(os.path.expanduser(key)) if os.path.exists(os.path.expanduser(key)) else key] = {"for": for_, "note": note}
             store.save("focus", "list", data)
         emit(as_json, data, [f"focus: {', '.join(data)}"], models.FocusList)
@@ -564,7 +564,7 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     def done(key: str = typer.Argument(..., metavar="KEY", help="The entry as `focus list` shows it, or its worktree path."), as_json: bool = JSON) -> None:
         store = rt.providers.store
         with locked(store, "focus.list"):
-            data = store.load("focus", "list") or {}
+            data = go_mod.focus_list(store)
             full = os.path.realpath(os.path.expanduser(key))
             if key not in data and full not in data:
                 fail(f"{key} is not in focus: {', '.join(data) or 'the list is empty'}", USAGE)
@@ -577,7 +577,7 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
         "The critical path as declared.", "Use when you are unsure what the owner asked to ship first.", "nothing (read-only).",
         f"{PROG} focus list --json", f"{PROG} next"))
     def list_(as_json: bool = JSON) -> None:
-        data = rt.providers.store.load("focus", "list") or {}
+        data = go_mod.focus_list(rt.providers.store)
         emit(as_json, data, [f"{k}  for {v.get('for') or '-'}  {v.get('note', '')}" for k, v in data.items()] or ["no focus declared"], models.FocusList)
 
 

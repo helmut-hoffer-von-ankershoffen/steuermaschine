@@ -114,15 +114,19 @@ def recorded(name):
 
 
 def old_shape(decision):
-    return {k: v for k, v in decision.items() if k != "also_items"}
+    """Without the STATE lines: they say today what the old tool did not know, and leave out what nobody can use."""
+    return {k: v for k, v in decision.items() if k not in ("also_items", "facts")}
+
+
+def old_lines(decision):
+    return "\n".join(rules.render({**decision, "facts": []}))
 
 
 # ------------------------------------------------------------------ parity with the old tool
 def test_the_decision_on_the_recorded_real_state_equals_the_old_tools_byte_for_byte():
     doc = recorded("go-apply-running.json")
     mine = rules.decide(doc["state"], doc["now"], OldWords())
-    assert old_shape(mine) == doc["decision"]
-    assert "\n".join(rules.render(mine)) == doc["text"]
+    assert old_shape(mine) == old_shape(doc["decision"]) and old_lines(mine) == old_lines(doc["decision"])
 
 
 def test_all_62_decisions_of_the_old_tools_own_test_file_are_reproduced_byte_for_byte():
@@ -135,12 +139,8 @@ def test_all_62_decisions_of_the_old_tools_own_test_file_are_reproduced_byte_for
         if retired(doc):  # the old tool's rehearsal decisions: `sm release rehearse` is deleted
             continue
         mine = rules.decide(doc["state"], doc["now"], OldWords())
-        if not doc["state"]["active_runs"]["complete"]:
-            expected = "active runs: unknown/incomplete inventory; idle not established"
-            assert expected in mine["facts"]
-            mine["facts"].remove(expected)  # The intentional new unknown-inventory disclosure.
-        assert old_shape(mine) == doc["decision"], (n, doc["decision"]["kind"])
-        assert "\n".join(rules.render(mine)) == doc["text"], n
+        assert ("active runs unknown" in mine["facts"][0]) is not doc["state"]["active_runs"]["complete"], n
+        assert old_shape(mine) == old_shape(doc["decision"]) and old_lines(mine) == old_lines(doc["decision"]), (n, doc["decision"]["kind"])
 
 
 def test_no_decision_of_the_matrix_names_an_old_tool_in_sm_words():
@@ -156,7 +156,7 @@ def test_in_sm_words_no_line_names_an_old_tool_and_the_information_is_the_same()
     assert not OLD.search(text), OLD.search(text)
     assert report.kind == doc["decision"]["kind"] == "apply-running" and report.next == ""
     assert report.waiting_on == doc["decision"]["waiting"].replace("hz-go", "sm go")
-    assert report.facts == doc["decision"]["facts"] and report.aside == doc["decision"]["side"]
+    assert report.aside == doc["decision"]["side"]
     assert [a.phase for a in report.also][1:] == ["backlog: PR #690 (fix/cgdn-prerelease-hold cb15803c6) every check green but BLOCKED -> sm why 690",
                                                  "backlog: PR #784 (feat/py-bundle-0912b 45654064e) red: Focused tests (python), CI OK, coverage-floor -> sm why 784"]
 
@@ -456,15 +456,13 @@ def test_global_idle_uses_complete_active_inventory_not_recent_history():
     old = run_row(900, branch="old/backlog", status="queued")
     snapshot = state(runs=recent, active_runs={"complete": True, "runs": [old]})
     decision = rules.decide(snapshot, NOW)
-    assert any("900" in fact for fact in decision["facts"])
-    assert not any("idle window open" in fact for fact in decision["facts"])
+    assert decision["facts"][0].endswith("; 1 run active")
 
 
 @pytest.mark.parametrize("inventory", [None, {"unknown": "page failure"}, {"complete": False, "reason": "truncated", "runs": []}])
 def test_unknown_or_truncated_active_inventory_never_claims_idle(inventory):
     decision = rules.decide(state(active_runs=inventory), NOW)
-    assert "active runs: unknown/incomplete inventory; idle not established" in decision["facts"]
-    assert not any("idle window open" in fact for fact in decision["facts"])
+    assert decision["facts"][0].endswith("; active runs unknown")
 
 
 def test_active_probe_preserves_failure_and_truncation(tmp_path, monkeypatch):
@@ -490,9 +488,102 @@ def test_active_probe_actual_paginated_provider_refuses_incomplete(tmp_path, fai
     assert not inventory["complete"]
     assert inventory["reason"].startswith("unknown:") if failure else inventory["reason"] == "truncated"
     decision = rules.decide(state(active_runs=inventory), NOW)
-    assert not any("idle window open" in fact for fact in decision["facts"])
+    assert "; active runs unknown" in decision["facts"][0]
 
 
+
+
+# ------------------------------------------------------------------ what a healthy day prints (24 December 2026, sm 0.72.4 said 20 lines and more)
+RC = {"version": "0.9.99rc56", "state": "published", "at": "2026-12-24T15:08:13Z", "tagged": True}
+
+
+def today(**over):
+    """What the probes read on 24 December, without what was broken that hour."""
+    runs = [run_row(51617247129), run_row(51619963439, "fix/app-updates-signed-out", "in_progress", None, workflow="Docs"),
+            run_row(51619963565, "fix/app-updates-signed-out", "in_progress", None), run_row(51617839665, status="in_progress", conclusion=None, workflow="CI macOS")]
+    return state(**{"runs": runs, "main_ci": {"state": "green", "run": 51617247129, "sha": MAIN}, "main_workload": {"run": 51617247129, "workload": "full"},
+                    "prs": [pr_row(1510, "fix/site-pictures-by-git")], "releases": {"latest": "0.9.98"}, "mini": {"cli": "0.9.98"},
+                    "queue": {"queued": ["1510"], "freeze": False, "verdict": "no block recorded; the next tick should merge", "main_runs": [], "added": {"1510": NOW - 240}},
+                    "train": {"active_tail": "0.9.45", "trains": [], "tails": ["0.9.97 tail: ACCEPTED, acceptance run 49599009264", "0.9.98 tail: ACCEPTED, acceptance run 49742062185"]},
+                    "release": {"active": None, "dropped": [], "build": RC}, "since_tag": {"count": 149},
+                    "ready": {"count": 42, "first": [{"bead": "his", "priority": 1, "next": True}, {"bead": "old", "priority": 1}, {"bead": "abc", "priority": 2}]}, **over})
+
+
+def test_a_healthy_day_prints_ten_lines():
+    from steuermaschine_heinzel.native import driver
+
+    result = go_mod.report(today(), NOW, 7.7)
+    result.this_host = driver.ThisHost(name="pro", listed=True, roles=["runner-ci", "runner-release"], is_driver=True, driver="pro")
+    lines = result.render()
+    assert len(lines) == 10, "\n".join(lines)
+    assert [line.split("  ")[0] for line in lines] == ["THIS MAC", "PHASE", "NEXT", "WAITING", "TRAP", "STATE", "", "", "", ""]
+    assert lines[5:] == [f"STATE    main {MAIN[:8]} CI green (run 51617247129, full candidate workload); 3 runs active",
+                         "         latest release v0.9.98; Mini CLI 0.9.98 (live not probed; --live)",
+                         "         candidate: v0.9.99rc56 is public as a pre-release",
+                         "         queue: 1510; freeze off; no block recorded; the next tick should merge",
+                         "         work: 42 ready, first his (P1, the owner wants it next), old (P1), abc (P2); sm work list ready  (7.7s, read-only)"]
+
+
+@pytest.mark.parametrize(("latest", "tail", "pending"), [("0.9.98", "0.9.45", False), ("0.9.98", "0.9.98", True), ("0.9.98", "0.9.99", True), ("", "0.9.45", True)])
+def test_a_release_older_than_the_newest_final_is_never_pending(latest, tail, pending):
+    decision = rules.decide(today(releases={"latest": latest}, train={"active_tail": tail}, prs=[], since_tag={}), NOW)
+    assert (f"release v{tail} is past the tag; release tail pending" in [decision["phase"], *decision["also"]]) is pending
+    receipt = rules.decide(today(releases={"latest": latest}, train={}, release={"active": {"version": tail}}, prs=[], since_tag={}), NOW)
+    assert (f"candidate v{tail} starting (PR #None, CI run None)" == receipt["phase"]) is pending
+
+
+def test_the_train_line_shows_only_what_is_not_over():
+    def line(**train):
+        return [fact for fact in rules.decide(today(train=train), NOW)["facts"] if fact.startswith("train:")]
+
+    assert line(tails=["0.9.98 tail: ACCEPTED, acceptance run 1"]) == [] == line(tails=["0.9.45 tail: tail running, acceptance run -"], trains=["train v0.9.45: cut (idle, attempts 1)"])
+    assert line(tails=["0.9.97 tail: ACCEPTED, acceptance run 1", "0.9.98 tail: NOT ACCEPTED, acceptance run 2"]) == ["train: 0.9.98 tail: NOT ACCEPTED, acceptance run 2"]
+    assert line(trains=["train v0.9.99: cut (running, attempts 0)"]) == ["train: train v0.9.99: cut (running, attempts 0)"]
+
+
+@pytest.mark.parametrize(("requests", "words"), [
+    ([{"version": "0.9.99rc53", "state": "tagged"}, RC], "candidate: v0.9.99rc53 is tagged, not public yet (Publish, signing, TestFlight); sm why 0.9.99rc53"),
+    ([{"version": "0.9.99rc57", "state": "cutting"}], "candidate: v0.9.99rc57 is being cut"), ([{"version": "0.9.99rc57", "state": "failed"}, RC], "candidate: v0.9.99rc57 failed; sm why 0.9.99rc57"),
+    ([RC, {"version": "0.9.99rc53", "state": "tagged"}], "candidate: v0.9.99rc53 is tagged, not public yet (Publish, signing, TestFlight); sm why 0.9.99rc53"),  # the open one first
+    ([{"version": "0.9.99rc57", "state": "nothing"}, RC], "candidate: v0.9.99rc56 is public as a pre-release"),
+    ([{"version": "0.9.98rc9", "state": "published"}], "candidate: none"), ([{"version": "0.9.99rc1"}], "candidate: none"), ([], "candidate: none")])
+def test_state_names_the_open_candidate(tmp_path, requests, words):
+    w = make_world(tmp_path)
+    w.requests = requests
+    build = probes.newest_build(w)
+    assert words in rules.decide(today(release={"active": None, "dropped": [], "build": build}), NOW)["facts"]
+
+
+def test_the_requests_of_release_build_reach_sm_next(tmp_path):
+    rt = runtime_for(tmp_path, scripted(tmp_path))
+    rt.providers.store.save("release.rc", "requests", {"requests": [{"version": "0.9.40rc3", "state": "tagged"}]})
+    assert "candidate: v0.9.40rc3 is tagged, not public yet" in invoke(rt, ["next"]).stdout
+
+
+def test_a_focus_entry_whose_worktree_is_gone_drops_itself(tmp_path):
+    gone = "/work/heinzel-r051"  # three entries of 12 December stood in `sm next` for days
+    c = FakeCommands()
+    c.on(["git", "-C", gone], Result(128, "", f"fatal: cannot change to '{gone}': No such file or directory"))
+    c.on(["git", "-C", "/work/broken"], Result(128, "", "fatal: not a git repository"))
+    w = make_world(tmp_path, commands=c)
+    w.focus_list = {gone: {"for": "0.9.51"}, "/work/broken": {"for": "0.9.99"}}
+    assert [row["worktree"] for row in probes.probe_focus(w)] == ["/work/broken"]
+
+
+def test_the_ready_work_comes_from_the_export_in_the_owners_order(tmp_path):
+    from coord_kit import NOW as TAKEN
+    from test_native_bead_schema import P, good
+
+    from steuermaschine_heinzel import state as statedir
+    from steuermaschine_heinzel.native.tasks_lib import export
+
+    rows = [good(id=P + "top", priority=0), good(id=P + "old"), good(id=P + "his", labels=[*good()["labels"], "next"], metadata={"next_at": "2026-12-24T15:00:00Z"}), good(id=P + "low", priority=3)]
+    data = {"format": export.FORMAT, "taken_at": export.stamp(TAKEN), "tracker": str(tmp_path), "beads": rows, "ready": [r["id"] for r in rows]}
+    w = make_world(tmp_path, coord_tracker_dir=str(tmp_path))
+    assert probes.probe_ready(w) == {"count": 0, "first": []} and probes.probe_ready(make_world(tmp_path)) == {}  # no export, no tracker
+    statedir.path(export.FILE).write_text(json.dumps(data))
+    found = probes.probe_ready(w)
+    assert found["count"] == 4 and [(b["bead"], b["next"]) for b in found["first"]] == [("top", False), ("his", True), ("old", False)]
 
 
 # ------------------------------------------------------------------ cxjm: the core go frame gets the plugin's items
@@ -526,11 +617,11 @@ def test_step_two_the_core_frame_prints_the_plugins_alert_aside_and_state(tmp_pa
     rt = runtime_for(tmp_path, scripted(tmp_path))
     report = core_go.compute(rt.project, rt.providers.store, rt.plugin, rt.providers, rt.settings)
     lines = core_go.render(report)
-    golden = (Path(__file__).parent / "fixtures" / "go" / "bare-sm.txt").read_text().splitlines()
+    golden = (Path(__file__).parent / "fixtures" / "go" / "bare-sm.txt").read_text().removesuffix("  (Ns, read-only)\n").splitlines()
     assert lines[0] == golden[0]  # the ALERT line, word for word
-    assert lines[:-1] == golden[:-1] and lines[-1] == "         (read-only)"  # the whole frame equals the golden but for the timing
+    assert lines[:-1] == golden and lines[-1] == "         (read-only)"  # the whole frame equals the golden but for the timing
     assert [ln for ln in lines if ln.startswith("STATE")] == [golden[4]]
-    state = golden[4:-1]
+    state = golden[4:]
     assert lines[-1 - len(state):-1] == state  # every STATE line of the plugin, in order, before "(read-only)"
     assert sum(1 for ln in lines if "STALL #801" in ln) == 1  # the alarm is printed once, as ALERT, not again as PHASE
     from steuermaschine.models import GoReport

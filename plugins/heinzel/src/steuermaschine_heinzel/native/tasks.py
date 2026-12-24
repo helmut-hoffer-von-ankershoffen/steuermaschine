@@ -149,15 +149,15 @@ def beads_done_batch(path: Path = typer.Argument(..., metavar="FILE", help="JSON
 
 @native("work list", writes=False, replaces=("hz-tasks",), help=H(
     "A compact list of beads: id, priority, assignee, deadline, title.",
-    "Use when you need the beads of one state at a glance.",
+    "Use when you need the beads of one state or kind at a glance.",
     "nothing (read-only).",
-    "sm work list ready",
+    "sm work list ready     (sm work list bugs: every open bug)",
     "sm work show ID",
     "The text view shows the first 60. --format json carries every row, each also with kind, status, phase, repo[],\n"
     "area[], created, updated, description and notes[] ({at, text}; a closed bead's reason is its last note)."))
 @sync.synced_read
-def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]", help="A tracker status, or ready, or all.")) -> beads.TaskList:
-    return beads.Tracker(runtime()).ls(status)
+def beads_tasks_ls(what: str = typer.Argument("in_progress", metavar="[STATUS|KIND]", help="A tracker status, ready, all, or a kind: bugs, features.")) -> beads.TaskList:
+    return beads.Tracker(runtime()).ls(what)
 
 
 @native("work show", writes=False, replaces=("hz-tasks",), help=H(

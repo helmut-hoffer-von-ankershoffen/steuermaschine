@@ -631,7 +631,6 @@ def test_a_run_github_never_starts_does_not_hold_the_rollout():
     def github(argv, **_kw):
         return Result(0, listed if "status=queued" in argv[-1] else none)
 
-    said: list[str] = []
-    plain, behind = SimpleNamespace(run=github), DeadRuns(github, lambda: datetime.fromisoformat("2026-12-23T00:00:00Z").timestamp(), said.append)
+    plain, behind = SimpleNamespace(run=github), DeadRuns(github, lambda: datetime.fromisoformat("2026-12-23T00:00:00Z").timestamp())
     assert rollout.in_flight(Gh(plain, "example-org/heinzel")) == ([f"{dead['name']} 47899874103 on main (queued)"], "")
-    assert rollout.in_flight(Gh(behind, "example-org/heinzel")) == ([], "") and len(said) == 1 and "47899874103" in said[0]
+    assert rollout.in_flight(Gh(behind, "example-org/heinzel")) == ([], "")

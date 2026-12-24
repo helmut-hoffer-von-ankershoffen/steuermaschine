@@ -165,7 +165,7 @@ def test_probe_queue_train_release_holds(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "accepted_versions", lambda d: ["1.0.0", "1.2.0"])
     monkeypatch.setattr(L, "release_receipt", lambda d: {"v": 1})
     monkeypatch.setattr(L, "dropped_candidates", lambda d: ["x"])
-    assert probes.probe_release(w) == {"active": {"v": 1}, "latest_accepted": "1.2.0", "dropped": ["x"]}
+    assert probes.probe_release(w) == {"active": {"v": 1}, "latest_accepted": "1.2.0", "dropped": ["x"], "build": {}}
     monkeypatch.setattr(L, "accepted_versions", lambda d: [])
     assert probes.probe_release(w)["latest_accepted"] is None
     monkeypatch.setattr(L, "hold_files", lambda d: ["f"])

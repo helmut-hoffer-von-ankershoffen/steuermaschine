@@ -237,28 +237,6 @@ def test_a_failed_fetch_is_a_refusal_and_no_worktree_is_added(tmp_path):
     assert not [call for call in c.calls if "worktree" in call and "add" in call]
 
 
-QUIET = {name: {"unknown": "not probed"} for name in ("main", "releases", "release", "queue", "train", "active_runs", "holds", "rehearse", "mini")}
-
-
-def test_the_builder_cap_is_six_and_bare_sm_shows_the_count_against_it():
-    from types import SimpleNamespace
-
-    from steuermaschine_heinzel.native.go_lib import decide
-
-    assert brief.BriefSettings.model_fields["brief_max_agents"].default == 6
-    assert decide.facts({**QUIET, "builders": {"working": 4, "cap": 6}}, {"state": "green", "run": None}, None, [])[-1] == "builders: 4 of 6 working"
-    assert decide.facts({**QUIET, "builders": {"working": 6, "cap": 6}}, {"state": "green", "run": None}, None, [])[-1] == "builders: 6 of 6 working: at the cap, brief no new builder until one ends"
-    assert not [line for line in decide.facts({**QUIET, "builders": {"unknown": "ps failed"}}, {"state": "green", "run": None}, None, []) if line.startswith("builders")]
-    assert SimpleNamespace  # the probe reads the same count `sm work brief` refuses by
-
-
-def test_working_count_counts_what_the_brief_refuses_by(tmp_path):
-    c = world(tmp_path)
-    rt = app_runtime(tmp_path, **rt_of(tmp_path, c))
-    working, cap = brief.working_count(rt.providers.commands, rt.settings)
-    assert cap == 6 and working == 0
-
-
 def test_the_brief_gate_reads_the_attributed_load(tmp_path, monkeypatch):
     """7is8: an indexer at 80 cores does not refuse a brief; with lock_load_source = raw it does."""
     from steuermaschine_heinzel.native import startload

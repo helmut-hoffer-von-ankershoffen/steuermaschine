@@ -200,6 +200,32 @@ def test_set_next_writes_when_and_takes_it_away_again(tmp_path):
     assert "not a time with its zone" in run(tmp_path, world([good()]), ["work", "set", "abc", "next_at=tomorrow"]).stderr
 
 
+# -- how many bugs are open?
+
+def test_the_bug_line_counts_the_open_bugs_and_names_p0_and_p1():
+    rows = [good(id=P + "one", priority=0), good(id=P + "two", priority=1), good(id=P + "six", priority=1), good(id=P + "low"), good(id=P + "end", priority=0, status="closed"),
+            good(id=P + "his", labels=["from-hz"], priority=1), good(id=P + "wsh", labels=["from-hz", "wish"], priority=0), good(id=P + "job", labels=["chore"], issue_type="chore")]
+    assert schema.bug_line(rows, V, P) == "BUGS     5 open; P0 one; P1 two, six, his; sm work list bugs"
+    assert schema.bug_line([good()], V, P) == "BUGS     1 open; P0 none; P1 none; sm work list bugs" and schema.bug_line([], V, P) == "BUGS     none open"
+    assert "P1 b0, b1, b2, b3, b4, b5, b6, b7 and 2 more;" in schema.bug_line([good(id=f"{P}b{n}", priority=1) for n in range(10)], V, P)
+
+
+@pytest.mark.parametrize(("what", "shown"), [("bugs", ["abc"]), ("bug", ["abc"]), ("features", ["fea", "wsh"]), ("chores", [])])
+def test_work_list_takes_a_kind(tmp_path, what, shown):
+    c = world([good(), good(id=P + "fea", labels=["feature"], issue_type="feature"), good(id=P + "wsh", labels=["from-hz", "wish"], issue_type="task")])
+    out = run(tmp_path, c, ["work", "list", what])
+    assert out.exit_code == 0 and [line.split()[0] for line in out.stdout.splitlines()] == shown
+    assert all("--status" not in call for call in bd(c, "list"))
+
+
+def test_work_list_refuses_an_unknown_word_before_the_tracker_is_asked(tmp_path):
+    c = world([good()])
+    out = run(tmp_path, c, ["work", "list", "wishes"])
+    assert out.exit_code == 2 and "'wishes' names no beads; these words do: ready, all, bugs, features, open, in_progress, blocked, deferred, closed, pinned, hooked, documentation" in out.stderr
+    assert c.calls == []
+    assert run(tmp_path, c, ["work", "list", "open,blocked"]).exit_code == 0 and "open,blocked" in bd(c, "list")[0]
+
+
 # -- add
 
 def test_add_refuses_with_every_missing_field_at_once_and_creates_nothing(tmp_path):

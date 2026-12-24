@@ -159,6 +159,22 @@ def kind_of(row: dict[str, Any], v: Vocab) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def sort_of(row: dict[str, Any], v: Vocab) -> str:
+    """The kind of ROW for a list or a count: its label; without one a wish is a feature, else what the tracker calls it."""
+    return kind_of(row, v) or ("feature" if "wish" in labels(row) else str(row.get("issue_type") or ""))
+
+
+def bug_line(rows: list[dict[str, Any]], v: Vocab, prefix: str) -> str:
+    """How many bugs are open, and which of them are P0 and P1: `BUGS     47 open; P0 none; P1 abc, def`."""
+    bugs = [row for row in rows if row.get("status") not in ("closed", "pinned") and sort_of(row, v) == "bug"]
+
+    def named(priority: int) -> str:
+        ids = [str(row.get("id", "")).removeprefix(prefix) for row in bugs if row.get("priority") == priority]
+        return f"P{priority} " + ((", ".join(ids[:8]) + (f" and {len(ids) - 8} more" if len(ids) > 8 else "")) or "none")
+
+    return f"BUGS     {len(bugs) or 'none'} open" + (f"; {named(0)}; {named(1)}; sm work list bugs" if bugs else "")
+
+
 def phase_of(row: dict[str, Any]) -> str | None:
     found = [x.removeprefix("phase:") for x in labels(row) if x.startswith("phase:")]
     return found[0] if len(found) == 1 else None

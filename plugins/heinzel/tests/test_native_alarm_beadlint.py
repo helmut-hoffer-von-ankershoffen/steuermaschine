@@ -43,9 +43,7 @@ def test_a_new_failing_bead_is_named_in_one_line_and_a_mechanical_one_is_repaire
     fixes = bd(c, "update")
     assert any(call[2] == P + "mec" and "--type" in call for call in fixes) and not any(call[2] == P + "old" for call in fixes)
     alarms = recorded(tmp_path)
-    assert set(alarms) == {beadlint.KEY} and alarms[beadlint.KEY]["cls"] == "WARN"
-    text = alarms[beadlint.KEY]["text"]
-    assert "bro" in text and "old" not in text and "abc" not in text and "sm work lint" in text
+    assert (alarms["lint:labels"]["cls"], alarms["lint:labels"]["text"]) == ("WARN", "1 bead: the rule labels fails: bro; sm work lint --rule labels names each fix")
 
 
 def test_the_tick_reads_bd_only_when_it_was_touched_and_a_passing_bead_drops_its_alarm(tmp_path):
@@ -56,7 +54,7 @@ def test_the_tick_reads_bd_only_when_it_was_touched_and_a_passing_bead_drops_its
         reads = len(bd(c, "list"))
         assert reads == 1  # one read: nothing to repair
         assert beadlint.record(rt, NOW + 60) is None and len(bd(c, "list")) == reads  # untouched: no read at all
-        assert list(recorded(tmp_path)) == [beadlint.KEY]
+        assert list(recorded(tmp_path)) == ["lint:labels"]
         c.on(["bd", "list"], ok([good(), good(id=P + "bro")]))  # somebody fixed it
         touch(tmp_path, "bro")
         assert beadlint.record(rt, NOW + 120) == {"alarms": [], "fixed": []}
@@ -71,17 +69,17 @@ def test_an_unreadable_last_touched_mark_lints_on_every_tick(tmp_path):
     assert len(bd(c, "list")) == 2
 
 
-def test_all_failing_beads_are_one_line_that_wakes_nobody():
+def test_each_kind_of_finding_is_one_line_with_the_oldest_three():
     from steuermaschine_heinzel.native.tasks_lib.schema import Finding
 
-    def found(beads):
-        return [Finding(bead=b, rule=rule, message="missing") for b in beads for rule in ("size", "area")]
-
-    assert beadlint.build([Finding(bead="w", rule="severity", message="gap", level="warn")]) == []
-    one, many = beadlint.build(found("a")), beadlint.build(found("gfedcba"))
-    assert [(a["key"], a["cls"]) for a in one + many] == [(beadlint.KEY, "WARN")] * 2
-    assert one[0]["text"].startswith("1 bead without") and many[0]["text"].startswith("7 beads without")
-    assert "a, b, c, d, e and 2 more;" in many[0]["text"]
+    ideas = [f"i{n:02}" for n in range(57)]  # 24 December: 57 lines at once, one for each idea older than seven days
+    created = {bead: f"2026-12-{16 - n % 16:02}T08:00:00Z" for n, bead in enumerate(ideas)}
+    found = [Finding(bead=bead, rule="unclear", message="old") for bead in ideas] + [Finding(bead="i05", rule="labels", message="no size"), Finding(bead="i05", rule="labels", message="no area")]
+    assert beadlint.build([Finding(bead="w", rule="stale", message="gap", level="warn")], created) == []
+    alarms = beadlint.build(found, created)
+    assert [(a["key"], a["cls"], a["text"]) for a in alarms] == [
+        ("lint:labels", "WARN", "1 bead: the rule labels fails: i05; sm work lint --rule labels names each fix"),
+        ("lint:unclear", "WARN", "57 beads: an idea nobody clarified for 7 days: i15, i31, i47 and 54 more; sm work lint --rule unclear names each fix")]
 
 
 def test_lint_and_stats_judge_the_same_beads_pinned_included_and_a_pinned_bead_keeps_its_status(tmp_path):

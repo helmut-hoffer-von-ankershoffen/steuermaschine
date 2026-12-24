@@ -129,17 +129,6 @@ def working_agents(rt: Any, code: Path, prefix: str, not_worktrees: Iterable[str
     return worktree_agents(cwds, code, prefix, not_worktrees)
 
 
-def working_count(commands: Any, settings: Mapping[str, Any] | None) -> tuple[int, int]:
-    """(agents working now, the builder cap) for bare `sm`: the same count `brief` refuses a new builder by."""
-    from types import SimpleNamespace
-
-    clones: dict[str, str] = dict(get(settings, "brief_clones"))
-    tracker = tracker_dir(settings)
-    code = optional_path(settings, "brief_code_dir", BriefSettings) or tracker.parent
-    rt = SimpleNamespace(providers=SimpleNamespace(commands=commands), settings=settings)
-    return len(working_agents(rt, code, clones[next(iter(clones))], {*clones.values(), tracker.name})), int(get(settings, "brief_max_agents"))
-
-
 def shown(path: Path) -> str:
     home = str(Path.home())
     return "~" + str(path)[len(home):] if str(path).startswith(home + os.sep) else str(path)
