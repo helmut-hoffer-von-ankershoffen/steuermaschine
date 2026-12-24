@@ -86,9 +86,9 @@ def stamp() -> str:
     return datetime.fromtimestamp(WIRE.clock.now()).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def fail_log(rid, tail: int = 25, limit: int = 4) -> str:
+def fail_log(rid, repo="", tail: int = 25, limit: int = 4) -> str:
     """The end of the log of each failed job of a run, a few lines each."""
-    hub = GitHub(WIRE.commands, repo=R, timeout=60)
+    hub = GitHub(WIRE.commands, repo=repo or R, timeout=60)
     jobs = hub.jobs(str(rid))
     lines = []
     for job in [j for j in jobs.jobs if j.name in jobs.failed][:limit]:
@@ -138,8 +138,8 @@ class Unreadable(SystemExit):
 INVENTORY_BACKOFF = (2.0, 5.0)  # seconds before the 2nd and the 3rd read
 
 
-def _inventory_once(endpoint, key):
-    pages = ghj("api", "--paginate", "--slurp", f"repos/{R}/actions/{endpoint}")
+def _inventory_once(endpoint, key, repo=""):
+    pages = ghj("api", "--paginate", "--slurp", f"repos/{repo or R}/actions/{endpoint}")
     if not isinstance(pages, list) or not pages or any(
         not isinstance(page, dict) or type(page.get("total_count")) is not int or not isinstance(page.get(key), list)
         for page in pages
@@ -153,22 +153,22 @@ def _inventory_once(endpoint, key):
     return items
 
 
-def inventory(endpoint, key):
+def inventory(endpoint, key, repo=""):
     """Every item of one listing, or a refusal. GitHub counts (`total_count`) and lists in separate reads: while runs
     change status or new ones arrive (a lane just dispatched, a push), one answer can disagree with itself or a page
     can shift (an item twice or missing). Such a read is retried a bounded number of times; only a listing that stays
     inconsistent refuses, as `Unreadable`."""
     for pause in (*INVENTORY_BACKOFF, None):
         try:
-            return _inventory_once(endpoint, key)
+            return _inventory_once(endpoint, key, repo)
         except SystemExit as err:
             if pause is None:
                 raise Unreadable(f"{err.code} after {len(INVENTORY_BACKOFF) + 1} reads") from err
             WIRE.clock.sleep(pause)
 
 
-def jobs_of(rid):
-    jobs = inventory(f"runs/{rid}/jobs?per_page=100&filter=latest", "jobs")
+def jobs_of(rid, repo=""):
+    jobs = inventory(f"runs/{rid}/jobs?per_page=100&filter=latest", "jobs", repo)
     if any(job.get("status") not in (*c.ACTIVE, "completed") or not isinstance(job.get("labels"), list)
            or (job["status"] in c.ACTIVE and not job["labels"])
            or any(not isinstance(label, str) for label in job["labels"]) for job in jobs):
@@ -180,8 +180,8 @@ def workflow_path(run: dict[str, Any]) -> str:
     return (run.get("path") or "").split("@", 1)[0]
 
 
-def run_state(rid):
-    run = ghj("api", f"repos/{R}/actions/runs/{rid}")
+def run_state(rid, repo=""):
+    run = ghj("api", f"repos/{repo or R}/actions/runs/{rid}")
     if (not isinstance(run, dict) or run.get("id") != rid
             or run.get("status") not in (*c.ACTIVE, "completed")
             or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1
@@ -193,10 +193,10 @@ def run_state(rid):
     return run
 
 
-def tally_of(rid):
+def tally_of(rid, repo=""):
     """`FOCUSED TALLY k/n green` from a focused-job log, or the run's conclusion for a re-run."""
     try:
-        return c.parse_tally(gh("run", "view", str(rid), "-R", R, "--log", ok=True, timeout=300))
+        return c.parse_tally(gh("run", "view", str(rid), "-R", repo or R, "--log", ok=True, timeout=300))
     except SystemExit:  # the log could not be read in time: the tally is unknown, the result of the run is not
         return ""
 
@@ -231,7 +231,7 @@ def rows(*, strict=False):
     for row in read_rows():
         if row.get("result") is None:
             try:
-                run = run_state(row["run"])
+                run = run_state(row["run"], row.get("repo", ""))
             except (SystemExit, ValueError):
                 if strict:
                     raise
@@ -258,7 +258,7 @@ def rows(*, strict=False):
     return keep
 
 
-def admit(start, wants_arm, wait_for_slot, *, new_jobs=1, new_arm_jobs=None, rerun_id=None):
+def admit(start, wants_arm, wait_for_slot, *, new_jobs=1, new_arm_jobs=None, rerun_id=None, for_main=False):
     """Serialize observation, the remote start, and the local receipt. Never retry an ambiguous start."""
     t0 = WIRE.clock.now()
     while True:
@@ -266,7 +266,7 @@ def admit(start, wants_arm, wait_for_slot, *, new_jobs=1, new_arm_jobs=None, rer
             pending = STATE.with_suffix(".pending")
             if pending.exists():
                 raise SystemExit(f"refusing: reconcile the uncertain focused start in {pending} before retrying")
-            why = _capacity(wants_arm, new_jobs, new_arm_jobs, rerun_id)
+            why = _capacity(wants_arm, new_jobs, new_arm_jobs, rerun_id, for_main)
             if not why:
                 return start(pending)
         if not wait_for_slot or "release/*" in why or WIRE.clock.now() - t0 > 30 * 60:  # beside a candidate a refused start does not wait here
@@ -275,7 +275,9 @@ def admit(start, wants_arm, wait_for_slot, *, new_jobs=1, new_arm_jobs=None, rer
         WIRE.clock.sleep(60)
 
 
-def _capacity(wants_arm, new_jobs=1, new_arm_jobs=None, rerun_id=None):
+def _capacity(wants_arm, new_jobs=1, new_arm_jobs=None, rerun_id=None, for_main=False):
+    """Why nothing may start now, or "". Counted are the runs of the core repository, also for a rerun in another one:
+    its main and its candidate go first on the runners they share."""
     runs = {}
     for status in c.ACTIVE:
         for run in inventory(f"runs?status={status}&per_page=100", "workflow_runs"):
@@ -283,13 +285,13 @@ def _capacity(wants_arm, new_jobs=1, new_arm_jobs=None, rerun_id=None):
                     or not run["head_branch"] or not isinstance(run.get("path"), str) or not run["path"]):
                 raise SystemExit("refusing: uncertain GitHub active run state")
             runs[run["id"]] = {**run, "headBranch": run["head_branch"]}
-    if why := c.capacity_refusal(runs.values(), [], 0, wants_arm, new_arm_jobs=new_arm_jobs, caps=CAPS):
+    if why := c.capacity_refusal(runs.values(), [], 0, wants_arm, new_arm_jobs=new_arm_jobs, caps=CAPS, for_main=for_main):
         return why
     tracked = {row["run"]: row for row in rows(strict=True) if row.get("result") is None}
     if rerun_id is not None and (rerun_id in tracked or rerun_id in runs):
         return f"refusing: run {rerun_id} already in flight"
     focused = set(tracked) | {rid for rid, run in runs.items() if workflow_path(run) == f".github/workflows/{c.WORKFLOW}"}
-    if why := c.capacity_refusal(runs.values(), [], len(focused), wants_arm, new_arm_jobs=new_arm_jobs, caps=CAPS):
+    if why := c.capacity_refusal(runs.values(), [], len(focused), wants_arm, new_arm_jobs=new_arm_jobs, caps=CAPS, for_main=for_main):
         return why
     jobs = []
     for rid in runs.keys() | tracked.keys():
@@ -299,13 +301,14 @@ def _capacity(wants_arm, new_jobs=1, new_arm_jobs=None, rerun_id=None):
             active = [{"labels": ["macos-latest"] if i < row.get("arm_jobs", 1) else []}
                       for i in range(row.get("jobs", 1))]
         jobs.extend({**job, "run_id": rid} for job in active)
-    why = c.capacity_refusal(runs.values(), jobs, len(focused), wants_arm, new_jobs=new_jobs, new_arm_jobs=new_arm_jobs, caps=CAPS)
+    why = c.capacity_refusal(runs.values(), jobs, len(focused), wants_arm, new_jobs=new_jobs, new_arm_jobs=new_arm_jobs, caps=CAPS,
+                             for_main=for_main)
     if not why and (msg := c.capacity_note(jobs, wants_arm, CAPS)):
         out(msg)
     return why
 
 
-def record(rid, kind, what, branch, attempt, jobs, arm_jobs, *, head_sha=None, workflow=None):
+def record(rid, kind, what, branch, attempt, jobs, arm_jobs, *, head_sha=None, workflow=None, repo=""):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with STATE.open("a") as f:
         row = {"run": rid, "kind": kind, "what": what, "branch": branch, "attempt": attempt, "jobs": jobs,
@@ -314,19 +317,21 @@ def record(rid, kind, what, branch, attempt, jobs, arm_jobs, *, head_sha=None, w
             row["head_sha"] = head_sha
         if workflow is not None:
             row["workflow"] = workflow
+        if repo:
+            row["repo"] = repo
         f.write(json.dumps(row) + "\n")
 
 
 RUN_READ_BACKOFF = (2.0, 5.0, 10.0)  # seconds before the 2nd, 3rd and 4th read of one run
 
 
-def run_view(rid):
+def run_view(rid, repo=""):
     """The status of one run, read again a bounded number of times: GitHub answers a fresh or busy run with a transient
     error (a 404 right after the start, a 502). Reading never changes anything, so it is safe to repeat; a run that
     stays unreadable refuses as `Unreadable` (a read error, never a fact about the run)."""
     for pause in (*RUN_READ_BACKOFF, None):
         try:
-            d = ghj("run", "view", str(rid), "-R", R, "--json", "status,conclusion,url,attempt")
+            d = ghj("run", "view", str(rid), "-R", repo or R, "--json", "status,conclusion,url,attempt")
             if isinstance(d, dict) and isinstance(d.get("status"), str) and type(d.get("attempt")) is int:
                 return d
             why = f"malformed answer for run {rid}"
@@ -337,27 +342,27 @@ def run_view(rid):
         WIRE.clock.sleep(pause)
 
 
-def wait(rid, names, as_json, label, attempt=1):
+def wait(rid, names, as_json, label, attempt=1, repo=""):
     t0 = WIRE.clock.now()
     while True:
-        d = run_view(rid)
+        d = run_view(rid, repo)
         if d["status"] == "completed" and d["attempt"] >= attempt:
             break
         if WIRE.clock.now() - t0 > MAX_WAIT:
             raise SystemExit(f"run {rid}: attempt {attempt} did not complete within the wait limit")
         WIRE.clock.sleep(POLL)
-    jobs = jobs_of(rid)
+    jobs = jobs_of(rid, repo)
     lines = c.summarize(jobs, names)
-    arts = [a["name"] for a in (ghj("api", f"repos/{R}/actions/runs/{rid}/artifacts", "-q", ".artifacts", ok=True) or [])]
+    arts = [a["name"] for a in (ghj("api", f"repos/{repo or R}/actions/runs/{rid}/artifacts", "-q", ".artifacts", ok=True) or [])]
     mins = (WIRE.clock.now() - t0) / 60
-    tally = tally_of(rid) if d["status"] == "completed" else ""
+    tally = tally_of(rid, repo) if d["status"] == "completed" else ""
     result = {"run": rid, "url": d.get("url"), "attempt": d.get("attempt"), "status": d["status"], "conclusion": d.get("conclusion"),
               "jobs": [{"name": j["name"], "conclusion": j.get("conclusion")} for j in jobs if names is None or j["name"] in names],
               "artifacts": arts, "waited_min": round(mins, 1), "tally": tally}
     fail = d.get("conclusion") not in ("success",) and d["status"] == "completed"
     log = ""
     if fail:
-        log = fail_log(rid)
+        log = fail_log(rid, repo)
         result["faillog"] = log
     note(f"{label}: run {rid} {d['status']}/{d.get('conclusion')} after {mins:.0f} min ({'; '.join(lines)[:160]})")
     WIRE.result = result
@@ -369,49 +374,50 @@ def wait(rid, names, as_json, label, attempt=1):
         if tally:
             out(f"tally: {tally}")
         if arts:
-            out(f"artifacts: {', '.join(arts)}  (gh run download {rid} -R {R} -D {SCRATCH}/{rid})")
+            out(f"artifacts: {', '.join(arts)}  (gh run download {rid} -R {repo or R} -D {SCRATCH}/{rid})")
         if log:
             out(log.rstrip())
     return 0 if d.get("conclusion") == "success" else 1
 
 
-def start_rerun(run, targets, one_job, wait_for_slot):
+def start_rerun(run, targets, one_job, wait_for_slot, repo=""):
     rid = run["id"]
     attempt = run["run_attempt"] + 1
     arm_jobs = sum(c.is_arm(job["labels"]) for job in targets)
     names = ", ".join(job["name"] for job in targets)
 
     def start(pending):
-        current = run_state(rid)
+        current = run_state(rid, repo)
         if current["status"] != "completed" or any(
             current.get(key) != run.get(key) for key in ("head_sha", "head_branch", "path", "run_attempt")
         ):
             raise SystemExit(f"refusing: run {rid} changed before re-run admission")
-        pending.write_text(json.dumps({"kind": "rerun", "run": rid, "attempt": attempt}) + "\n")
+        pending.write_text(json.dumps({"kind": "rerun", "run": rid, "attempt": attempt, "repo": repo or R}) + "\n")
         args = ["--job", str(targets[0]["id"])] if one_job else ["--failed"]
-        gh("run", "rerun", str(rid), "-R", R, *args)
-        record(rid, "rerun", names, run["head_branch"], attempt, len(targets), arm_jobs, workflow=workflow_path(run))
+        gh("run", "rerun", str(rid), "-R", repo or R, *args)
+        record(rid, "rerun", names, run["head_branch"], attempt, len(targets), arm_jobs, workflow=workflow_path(run), repo=repo)
         pending.unlink()
         return attempt
 
-    return admit(start, bool(arm_jobs), wait_for_slot, new_jobs=len(targets), new_arm_jobs=arm_jobs, rerun_id=rid)
+    return admit(start, bool(arm_jobs), wait_for_slot, new_jobs=len(targets), new_arm_jobs=arm_jobs, rerun_id=rid,
+                 for_main=run["head_branch"] == "main")
 
 
-def rerun_repeat(run, job, n, as_json):
+def rerun_repeat(run, job, n, as_json, repo=""):
     """N sequential re-runs of one job (each after the previous finished); prints the tally."""
     rid = run["id"]
     results = []
     for i in range(n):
-        attempt = start_rerun(run, [job], True, True)
+        attempt = start_rerun(run, [job], True, True, repo)
         t0 = WIRE.clock.now()
         while True:
-            run = run_state(rid)
+            run = run_state(rid, repo)
             if run["status"] == "completed" and run["run_attempt"] >= attempt:
                 break
             if WIRE.clock.now() - t0 > MAX_WAIT:
                 raise SystemExit(f"run {rid}: attempt {attempt} did not complete within the wait limit")
             WIRE.clock.sleep(POLL)
-        mine = [j for j in jobs_of(rid) if j["name"] == job["name"]]
+        mine = [j for j in jobs_of(rid, repo) if j["name"] == job["name"]]
         concl = mine[0].get("conclusion") if mine else "unknown"
         results.append(concl)
         job = mine[0] if mine else job
@@ -425,6 +431,21 @@ def rerun_repeat(run, job, n, as_json):
 def cmd_repeats(a):
     out(c.rounds_for(c.parse_rate(a.fail_rate)))
     return 0
+
+
+def other_repo_refusal(run: dict[str, Any], targets: list[dict[str, Any]], repo: str) -> str | None:
+    """None when a rerun in a repository other than Core is allowed: a run of the workflow that reports one of the checks
+    its ruleset requires on main, or on a PR head any check the queue holds the PR on. So a release, a publish or another
+    run with an effect is never repeated from here."""
+    advisory = hzlib.advisory_checks(repo)
+    required = set(hzlib.required_names(advisory))
+    if required & {j["name"] for j in jobs_of(run["id"], repo)}:
+        return None
+    outside = [j["name"] for j in targets if run.get("event") != "pull_request" or hzlib.non_blocking(j["name"], advisory)]
+    if outside:
+        return (f"refusing: run {run['id']} ({workflow_path(run)}) of {repo}: {', '.join(outside)[:120]} is not of a workflow with a required check "
+                "and the queue does not hold a PR on it")
+    return None
 
 
 def rerun_workflow_refusal(run: dict[str, Any], targets: list[dict[str, Any]]) -> str | None:
@@ -473,31 +494,34 @@ def runner_lost_only(run: dict[str, Any], job: str | None = None) -> bool:
 
 
 def cmd_rerun(a):
+    """Re-run the failed jobs of one run. `a.repo`: another repository than Core, "" for Core."""
     n = int(a.target)
+    repo = getattr(a, "repo", "")
     workflow = getattr(a, "workflow", None) or "CI"
     if n > 100000:
         rid = n
-        run = run_state(rid)
+        run = run_state(rid, repo)
         branch = run["head_branch"]
     else:
-        pr = ghj("pr", "view", str(n), "-R", R, "--json", "headRefName,headRefOid")
+        pr = ghj("pr", "view", str(n), "-R", repo or R, "--json", "headRefName,headRefOid")
         branch = pr["headRefName"]
-        runs = ghj("run", "list", "-R", R, "--branch", branch, "--limit", "30", "--json", "databaseId,headSha,workflowName,createdAt,status")
-        picked = c.pick_run(runs, pr["headRefOid"], workflow)
+        by_file = ["--workflow", core_facts.ci_file()] if repo and workflow == "CI" else []  # its CI has the same file, but its own name
+        runs = ghj("run", "list", "-R", repo or R, "--branch", branch, *by_file, "--limit", "30", "--json", "databaseId,headSha,workflowName,createdAt,status")
+        picked = c.pick_run(runs, pr["headRefOid"], None if by_file else workflow)
         if not picked:
             raise SystemExit(f"#{n}: no {workflow} run for head {pr['headRefOid'][:8]}")
         rid = picked["databaseId"]
-        run = run_state(rid)
+        run = run_state(rid, repo)
         if run["head_branch"] != branch or run.get("head_sha") != pr["headRefOid"]:
             raise SystemExit(f"refusing: run {rid} does not match the PR branch and head")
     # Merge tier (Core ADR 0149): a rerun of a red main run is a valid repair; release/* keeps the first-attempt rule.
-    # A main run red only by lost self-hosted runners is rerun once without --force (bead iu93k).
-    if why := c.branch_refusal(branch, a.force or (branch == "main" and (getattr(a, "merge_tier", lambda: False)()
-                                                                         or runner_lost_only(run, a.job)))):
+    # A main run red only by lost self-hosted runners is rerun once without --force (bead iu93k). Both are Core's rules.
+    if why := c.branch_refusal(branch, a.force or (branch == "main" and not repo and (getattr(a, "merge_tier", lambda: False)()
+                                                                                      or runner_lost_only(run, a.job)))):
         raise SystemExit(why)
     if run.get("status") != "completed":
         raise SystemExit(f"run {rid} is still {run.get('status')}: GitHub re-runs jobs only of a finished run (sm ci one watch {rid})")
-    jobs = jobs_of(rid)
+    jobs = jobs_of(rid, repo)
     if a.job:
         job, err = c.match_job(jobs, a.job)
         if err:
@@ -507,23 +531,23 @@ def cmd_rerun(a):
         targets = c.failed_jobs(jobs)
         if not targets:
             raise SystemExit(f"run {rid}: no failed job to re-run")
-    if why := rerun_workflow_refusal(run, targets):
+    if why := (other_repo_refusal(run, targets, repo) if repo else rerun_workflow_refusal(run, targets)):
         raise SystemExit(why)
     if a.repeat > 1:
         if not a.job:
             raise SystemExit("--repeat needs --job (one job, re-run N times)")
         if a.repeat > c.MAX_RERUN_REPEAT:
             raise SystemExit(f"--repeat at most {c.MAX_RERUN_REPEAT} for re-runs; use dispatch --test --repeat for more")
-        return rerun_repeat(run, targets[0], a.repeat, a.json)
+        return rerun_repeat(run, targets[0], a.repeat, a.json, repo)
     names = [j["name"] for j in targets]
-    attempt = start_rerun(run, targets, bool(a.job), a.wait)
+    attempt = start_rerun(run, targets, bool(a.job), a.wait, repo)
     label = f"rerun {'#' + a.target if n <= 100000 else rid} {branch} [{', '.join(names)[:80]}]"
     note(f"{label} started (verification, not a fix)")
     out(f"re-running {len(names)} job(s) of run {rid} ({branch}): {', '.join(names)}")
     if not a.wait:
         out(f"wait with: sm ci one watch {rid}")
         return 0
-    return wait(rid, [*names, core_facts.aggregate()], a.json, label, attempt)
+    return wait(rid, [*names, core_facts.aggregate()], a.json, label, attempt, repo)
 
 
 def exact_file_blob(path, head):
@@ -787,5 +811,5 @@ def cmd_status(a):
 
 def cmd_watch(a):
     with admission_lock():
-        attempt = max((row.get("attempt", 1) for row in read_rows() if row["run"] == a.run), default=1)
-    return wait(a.run, None, a.json, f"watch {a.run}", attempt)
+        mine = [row for row in read_rows() if row["run"] == a.run]
+    return wait(a.run, None, a.json, f"watch {a.run}", max((row.get("attempt", 1) for row in mine), default=1), mine[-1].get("repo", "") if mine else "")

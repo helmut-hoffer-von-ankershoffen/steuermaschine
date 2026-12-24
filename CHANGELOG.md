@@ -275,6 +275,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `sm release notes-audit`, `sm head manifest`, `sm head nonconsumers`, `sm head hash`. A release goes out with
   `sm release drive VERSION`; the ways out of a stuck one are in `docs/RUNBOOK-release-cut.md`.
 - The command guard no longer looks for the scripts sm replaced. It stopped texts that only named one. No other rule changed.
+- `sm ci one rerun` works in every repository of the project (`--repo plugins`, `--repo sm`), for the runs that hold a merge; a release
+  is never repeated from there. A red run on main is repeated also when all job slots are taken: GitHub queues it.
 - The settings of these commands are read and ignored, such as `queue_service_label`; `sm self config` lists the ones a file still names.
 
 ### Fixed

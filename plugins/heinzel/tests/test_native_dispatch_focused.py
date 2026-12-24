@@ -91,6 +91,18 @@ def test_beside_a_candidate_linux_runs_go_within_the_job_cap_and_macos_runs_neve
     assert c.capacity_refusal(done, [], 0, True) == ""  # a finished candidate holds nothing
 
 
+def test_a_rerun_of_main_waits_for_no_other_job_but_the_candidates_macos_runners():
+    main_q = [{"id": 1, "status": "queued", "headBranch": "main"}]
+    rel = [{"id": 7, "status": "in_progress", "headBranch": "release/v1"}]
+    full = [job("x", status="queued", labels=("ubuntu-24.04",))] * 20
+    mac = [job("m", status="in_progress", labels=("macos-latest",))] * 4
+    assert "main first" in c.capacity_refusal(main_q, full, 0, False) and c.capacity_refusal(main_q, full, 0, False, for_main=True) == ""
+    assert "candidate first" in c.capacity_refusal(rel, full, 0, False) and c.capacity_refusal(rel, full, 0, False, for_main=True) == ""
+    assert "macOS/ARM" in c.capacity_refusal(main_q, mac, 0, True) and c.capacity_refusal(main_q, mac, 0, True, for_main=True) == ""
+    assert "needs macOS" in c.capacity_refusal(rel, [], 0, True, for_main=True)  # the scarce runners stay the candidate's
+    assert "max 5" in c.capacity_refusal([], [], 5, False, for_main=True)
+
+
 def test_the_caps_are_the_accounts_and_come_from_settings_not_from_constants():
     rel = [{"status": "queued", "headBranch": "release/v1"}]
     main_q = [{"status": "queued", "headBranch": "main"}]
@@ -153,8 +165,8 @@ def test_admission_serializes_two_starts_at_four_active(cli, monkeypatch):
 def test_admission_counts_hosted_runs_and_local_attempts_once(cli, monkeypatch):
     remote = [run(rid) for rid in range(1, 5)]
     monkeypatch.setattr(cli, "inventory", lambda endpoint, _: remote if "status=queued" in endpoint else [])
-    monkeypatch.setattr(cli, "jobs_of", lambda _: [])
-    monkeypatch.setattr(cli, "run_state", lambda rid: run(rid) if rid == 1 else run(
+    monkeypatch.setattr(cli, "jobs_of", lambda *_: [])
+    monkeypatch.setattr(cli, "run_state", lambda rid, *_: run(rid) if rid == 1 else run(
         rid, status="completed", workflow="ci.yml", attempt=1
     ))
     cli.record(1, "dispatch", "one", "fix/test", 1, 1, 0)
@@ -170,7 +182,7 @@ def test_active_candidate_prevents_a_macos_start_without_polling_jobs(cli, monke
     monkeypatch.setattr(cli, "inventory", lambda endpoint, _: [run(
         1, "release/v0.9.35", status, "ci.yml"
     )] if f"status={status}&" in endpoint else [])
-    monkeypatch.setattr(cli, "jobs_of", lambda _: pytest.fail("polled jobs despite an active candidate"))
+    monkeypatch.setattr(cli, "jobs_of", lambda *_: pytest.fail("polled jobs despite an active candidate"))
     with pytest.raises(SystemExit, match=r"release/.*needs macOS"):
         cli.admit(lambda _: pytest.fail("started during candidate"), True, True)
 
@@ -181,7 +193,7 @@ def test_a_linux_run_beside_a_candidate_reads_the_jobs_and_starts_only_within_th
     (the cap is counted in jobs); over the cap it is refused at once, also with --wait."""
     monkeypatch.setattr(cli, "inventory", lambda endpoint, _: [run(1, "release/v0.9.35", "in_progress", "ci.yml")] if "status=in_progress&" in endpoint else [])
     polled = []
-    monkeypatch.setattr(cli, "jobs_of", lambda rid: polled.append(rid) or [{"status": "in_progress", "labels": ["ubuntu-24.04"]}] * used)
+    monkeypatch.setattr(cli, "jobs_of", lambda rid, *_: polled.append(rid) or [{"status": "in_progress", "labels": ["ubuntu-24.04"]}] * used)
     if starts:
         assert cli.admit(lambda _: "started", False, True) == "started"
     else:
@@ -513,9 +525,9 @@ def test_exact_repeat_shape_is_rejected_before_admission(cli, exact_dispatch, ch
 
 
 def test_direct_rerun_cannot_target_other_workflows(cli, monkeypatch):
-    monkeypatch.setattr(cli, "run_state", lambda rid: run(rid, status="completed", workflow="other.yml"))
+    monkeypatch.setattr(cli, "run_state", lambda rid, *_: run(rid, status="completed", workflow="other.yml"))
     monkeypatch.setattr(cli.hzlib, "required_checks", lambda repo: None)
-    monkeypatch.setattr(cli, "jobs_of", lambda rid: [{"id": 1, "name": "Focused tests (web)", "conclusion": "failure", "labels": []}])
+    monkeypatch.setattr(cli, "jobs_of", lambda rid, *_: [{"id": 1, "name": "Focused tests (web)", "conclusion": "failure", "labels": []}])
     with pytest.raises(SystemExit, match="not a required check"):
         cli.cmd_rerun(SimpleNamespace(target="123456", force=False, job=None))
 

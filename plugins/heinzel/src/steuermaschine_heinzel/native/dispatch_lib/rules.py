@@ -98,9 +98,9 @@ def throwaway_refusal(throwaway, cleanup, wait, reviewed_head):
     return ""
 
 
-def pick_run(runs, head_sha=None, workflow="CI"):
-    """Newest run of `workflow` for the head (gh run list json: databaseId, headSha, workflowName, createdAt)."""
-    cands = [r for r in runs if r.get("workflowName") == workflow and (head_sha is None or r.get("headSha") == head_sha)]
+def pick_run(runs, head_sha=None, workflow: str | None = "CI"):
+    """Newest run of `workflow` (None: any) for the head (gh run list json: databaseId, headSha, workflowName, createdAt)."""
+    cands = [r for r in runs if workflow in (None, r.get("workflowName")) and (head_sha is None or r.get("headSha") == head_sha)]
     return max(cands, key=lambda r: r.get("createdAt", ""), default=None)
 
 
@@ -126,7 +126,7 @@ def is_arm(labels: Iterable[str] | None) -> bool:
 
 
 def capacity_refusal(active_runs: Collection[Mapping[str, Any]], active_jobs: Collection[Mapping[str, Any]], focused_inflight: int, wants_arm: bool, *,
-                     new_jobs: int = 1, new_arm_jobs: int | None = None, caps: Caps | None = None) -> str:
+                     new_jobs: int = 1, new_arm_jobs: int | None = None, caps: Caps | None = None, for_main: bool = False) -> str:
     """active_runs: run identity, status and headBranch; active_jobs: run_id, status and labels;
     focused_inflight: focused runs still active; caps: the account's `Caps` (none: the defaults).
 
@@ -137,17 +137,22 @@ def capacity_refusal(active_runs: Collection[Mapping[str, Any]], active_jobs: Co
     Otherwise the job ceiling and the macOS/ARM runners are respected by priority, not by never starting: PR CI keeps
     the ceiling saturated most of the day, and one focused job queues behind it like any PR job. So a saturated ceiling
     (or ARM pool) refuses only while a main CI run or one of its jobs is waiting; otherwise the job is queued and
-    capacity_note() says how many are ahead."""
+    capacity_note() says how many are ahead.
+
+    `for_main`: the jobs repair a red main. Nothing goes before that but the candidate's macOS runners, so a full
+    ceiling does not refuse them: GitHub queues them."""
     caps = caps or Caps()
     arm_wanted = int(wants_arm) if new_arm_jobs is None else new_arm_jobs
     candidate = any(protected_release(r) for r in active_runs if r.get("status") in ACTIVE)
     if candidate and arm_wanted:
         return "refusing: a release/* run is active; a run that needs macOS would compete with the candidate for the macOS runners"
-    if candidate and len(active_jobs) + new_jobs > caps.jobs:
+    if candidate and not for_main and len(active_jobs) + new_jobs > caps.jobs:
         return (f"refusing: a release/* run is active and {len(active_jobs)} active + {new_jobs} requested jobs exceed the {caps.jobs}-job ceiling; "
                 "the candidate first")
     if focused_inflight >= MAX_FOCUSED:
         return f"refusing: {focused_inflight} focused runs already in flight (max {MAX_FOCUSED}); `sm ci one status`"
+    if for_main:
+        return ""
     main_runs = [run for run in active_runs if run.get("headBranch") == "main" and run.get("status") in ACTIVE]
     main_ids = {run["id"] for run in main_runs if "id" in run}
     main_queued = any(run["status"] in WAITING for run in main_runs) or any(
