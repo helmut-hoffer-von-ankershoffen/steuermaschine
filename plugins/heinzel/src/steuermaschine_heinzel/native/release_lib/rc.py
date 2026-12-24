@@ -27,6 +27,7 @@ from steuermaschine import statsreport, usagelog
 from steuermaschine.models import Model
 
 from .. import channels
+from ..flow_lib import record
 from ..measure_lib.model import BUILDS_PER_HOUR
 from . import stage
 
@@ -644,9 +645,9 @@ def epoch(text: Any) -> float | None:
         return None
 
 
-def _verdict(gh: Any, repo: str, tag: str) -> bool | None:
+def _verdict(gh: Any, repo: str, tag: str, timeout: float | None = None) -> bool | None:
     """A rejected release carries the same asset name as an accepted one."""
-    done = gh.run(["release", "download", tag, "-R", repo, "-p", "acceptance.json", "-O", "-"], retry=False)
+    done = gh.run(["release", "download", tag, "-R", repo, "-p", "acceptance.json", "-O", "-"], timeout=timeout, retry=False)
     if done.rc:
         return None
     try:
@@ -656,7 +657,11 @@ def _verdict(gh: Any, repo: str, tag: str) -> bool | None:
     if not isinstance(marker, dict) or marker.get("project") != "heinzel" or marker.get("version") != tag.removeprefix("v"):
         return None
     value = marker.get("accepted")
-    return value if isinstance(value, bool) else None
+    if not isinstance(value, bool):
+        return None
+    if isinstance(at := marker.get("at"), str):
+        record.note_verdict(tag, value, at)
+    return value
 
 
 def minutes_between(start: str, end: str) -> float | None:

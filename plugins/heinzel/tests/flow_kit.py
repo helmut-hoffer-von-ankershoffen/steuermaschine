@@ -39,6 +39,8 @@ ISSUES = [
 
 
 def line(step: str, hours: float, **fields: Any) -> dict[str, Any]:
+    if step in ("accepted", "rejected"):
+        fields.setdefault("verdict", True)
     return record.line_of(step, ago(hours), fields)
 
 
