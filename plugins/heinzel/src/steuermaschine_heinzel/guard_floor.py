@@ -274,6 +274,10 @@ def _line_parts(line: str) -> list[str]:
 
 
 def _parts(command: str) -> list[str]:
+    """The pieces of all lines. A quoted text of several lines (a commit message) starts nothing either; beside a here-document or
+    a comment an apostrophe may open no quote, so there each line stands for itself."""
+    if "<<" not in command and not re.search(r"(?:^|\s)#", command) and _quotes_close(command):
+        return _line_parts(command)
     return [piece for line in command.split("\n") for piece in _line_parts(line)]
 
 
@@ -345,15 +349,69 @@ def stash_refusal(command: str) -> str | None:
     return None
 
 
-def kill_refusal(command: str) -> str | None:
+LEADS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!", "noglob"}
+"""Words of the shell before which a command stands as well: `if x; then CMD`, `do CMD`, `{ CMD; }`."""
+VALUE_OPTIONS = {"sudo": "ugpCUh", "doas": "uC", "timeout": "sk", "gtimeout": "sk", "xargs": "InPLsEJR", "env": "uCSP", "nice": "n", "caffeinate": "tw",
+                 "ssh": "bcDEeFIiJLlmOopQRSWw"}
+"""The one-letter options of these programs whose value is the next word."""
+SHELL_TEXT = re.compile(r"-[a-z]*c")  # -c, also as -lc or -fc
+BY_SEARCH = re.compile(r"""\bkill\s[^;&|\n]*(?:\$\(|`)\s*pgrep\s+(?!-P\s+[\w"$]+\s*[)`])|\bpgrep\s+(?!-P\s+[\w"$]+\s*\|)[^;&\n]*\|\s*xargs\s[^;&|\n]*\bkill\b""")
+"""`kill` of what `pgrep` finds by a pattern; the children of one PID (`pgrep -P PID`) may be ended."""
+
+
+def _after_options(words: list[str], i: int) -> int:
+    """Where the first word after the options of the program words[i] stands."""
+    values = VALUE_OPTIONS.get(base(words[i]), "")
+    i += 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if len(words[i]) == 2 and words[i][1] in values else 1
+    return i
+
+
+def _started(command: str) -> list[list[str]]:
+    """The commands a command line starts, each from its program on: also those behind a word of the shell or a wrapper, and what
+    `trap`, `ssh` and a shell's `-lc` run later, elsewhere or inside."""
+    found = list[list[str]]()
     for words in segments(command, started_only=True):
-        for i in programs(words):
-            name = base(words[i])
-            if name in ("pkill", "killall"):
-                return KILL_BLOCKED.format(what=name)
-            # The first word after kill may be the signal 1 (`kill -1 PID`); anywhere later -1 means every process.
-            if name == "kill" and "-1" in words[i + 2:]:
-                return KILL_BLOCKED.format(what="kill of -1")
+        i = 0
+        while i < len(words):
+            if words[i] in LEADS or ASSIGNMENT.match(words[i]):
+                i += 1
+            elif base(words[i]) in WRAPPERS or words[i] == "doas":
+                looks = words[i:i + 2] in (["command", "-v"], ["command", "-V"])
+                i = len(words) if looks else _after_options(words, i)
+                while i < len(words) and re.fullmatch(r"[\d.]+[smhd]?", words[i]):  # the time of `timeout`
+                    i += 1
+            else:
+                break
+        words = words[i:]
+        if not words:
+            continue
+        found.append(words)
+        found += [words[j + 1:] for j, word in enumerate(words) if word == "--" and words[j + 1:] and base(words[0]) in SM_PROGRAMS]
+        name, text = base(words[0]), ""
+        if name == "trap" and len(words) > 1:
+            text = words[1]
+        elif name == "ssh":
+            text = " ".join(words[_after_options(words, 0) + 1:])
+        elif name in SHELLS:
+            text = next((words[j + 1] for j, word in enumerate(words[:-1]) if SHELL_TEXT.fullmatch(word)), "")
+        if text:
+            found += _started(text)
+    return found
+
+
+def kill_refusal(command: str) -> str | None:
+    started = _started(command)
+    for words in started:
+        name = base(words[0])
+        if name in ("pkill", "killall"):
+            return KILL_BLOCKED.format(what=name)
+        # The first word after kill may be the signal 1 (`kill -1 PID`); anywhere later -1 means every process.
+        if name == "kill" and "-1" in words[2:]:
+            return KILL_BLOCKED.format(what="kill of -1")
+    if any(base(words[0]) == "kill" for words in started) and BY_SEARCH.search(commands_only(command)):
+        return KILL_BLOCKED.format(what="kill of what pgrep finds")
     return None
 
 

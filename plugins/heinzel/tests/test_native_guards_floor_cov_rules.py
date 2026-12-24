@@ -271,3 +271,21 @@ def test_refuses_to_end_processes_by_name_or_all_of_them(command):
 @pytest.mark.parametrize("command", KILL_ALLOWED)
 def test_ending_a_known_pid_and_mentions_are_allowed(command):
     assert floor.refusal(command) is None
+
+
+KILL_REFUSED_TOO = ["if pgrep x; then pkill x; fi", "for p in $P; do pkill -P $p; done", "x || { pkill -P $p; echo ended; }", "! pkill x", "trap 'pkill -f x' EXIT",
+                    "ssh mini pkill -f x", "ssh -o BatchMode=yes mini 'cd /w; killall node'", "zsh -lc 'pkill x'", "sudo -u me pkill x", "timeout -s KILL 5 pkill x",
+                    "ls | xargs -I {} pkill -f {}", "if a; then kill -9 -1; fi", "kill $(pgrep -f x)", "kill -9 `pgrep x`", "pgrep -f 'sleep 300' -P 1 | xargs kill -9"]
+KILL_ALLOWED_TOO = ["git commit -m 'fix(guard): x\n\npkill and killall are refused now.'", 'sm note "a\npkill b"', "command -v pkill", "grep -rn -- pkill src",
+                    "kill $(pgrep -P $p) $p", "trap 'kill $p' EXIT", 'kill "$p"; pgrep -fl x', "ssh mini 'pgrep -fl hz'", "sudo -u me kill 4711"]
+
+
+@pytest.mark.parametrize("command", KILL_REFUSED_TOO)
+def test_refuses_it_also_behind_words_of_the_shell_elsewhere_and_by_search(command):
+    why = floor.refusal(command)
+    assert why and why.startswith("Blocked: no ") and "PID" in why
+
+
+@pytest.mark.parametrize("command", KILL_ALLOWED_TOO)
+def test_texts_of_several_lines_and_children_of_a_known_pid_are_allowed(command):
+    assert floor.refusal(command) is None
