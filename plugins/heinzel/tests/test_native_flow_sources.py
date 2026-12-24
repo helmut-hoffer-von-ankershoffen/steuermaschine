@@ -84,6 +84,7 @@ def world(tmp_path, state):
 
     put(state, "state/release.rc/requests.json", {"value": {"requests": [{"version": "1.0.0rc2", "at": iso(ago(28.5)), "state": "failed", "ended": ago(27.5)}]}})
     put(state, "status-metrics-samples.json", {"g1": {"v1.0.0rc3": {"start": iso(ago(25.2)), "published": iso(ago(24.5)), "accepted": iso(ago(24))}}})
+    put(state, "flow/verdicts/v1.0.0rc3.json", {"accepted": True, "at": iso(ago(23))})  # what sm read on the release
     put(state, "status-releases.json", {CORE: {"rows": [{"tag_name": "v1.0.0rc3", "published_at": iso(ago(24.6))}]},
                                         hzlib.PLUGINS: {"rows": [{"tag_name": "alpha/v1.1.0", "published_at": iso(ago(16.9))}, {"tag_name": "beta/v9", "draft": True}]}})
     entry = {"key": "2", "repo": CORE, "pr": "2", "status": "queued", "added": ago(31.5), "bead": "heinzel-management-aaa11"}
@@ -122,12 +123,30 @@ def test_the_record_is_filled_from_the_queue_git_and_the_releases_and_a_second_t
     cut = {row["version"]: row for row in new if row["step"] == "cut"}
     assert set(cut) == {"1.0.0rc2", "1.0.0rc3"}  # what the first one holds cannot be told: nothing is before it
     assert (cut["1.0.0rc2"]["holds"], cut["1.0.0rc3"]["holds"]) == ([5, 3, 4, 2], [7])  # the release's own commit is no change
-    assert steps(new, version="1.0.0rc2") == [("cut", 28.5), ("rejected", 27.5)]
-    assert steps(new, version="1.0.0rc3") == [("cut", 25.2), ("published", 24.6), ("accepted", 24.0)]
+    assert steps(new, version="1.0.0rc2") == [("cut", 28.5)]  # a cut that failed is no verdict
+    assert steps(new, version="1.0.0rc3") == [("cut", 25.2), ("published", 24.6), ("accepted", 23.0)]
     assert [(row["version"], row["holds"]) for row in new if row["step"] == "promoted"] == [("1.1.0", [12])]
     assert {row["pr"]: row.get("last") for row in new if row["repo"] == "plugins" and row["step"] == "main"} == {10: None, 11: True, 12: None, 13: None}
     before = record.file_of(NOW).read_bytes()
     assert catch_up.run(sources(tmp_path, state), [], record.lines()) == [] and record.file_of(NOW).read_bytes() == before
+
+
+def test_accepted_is_the_verdict_of_the_tail_not_testflights_taking_of_the_upload(tmp_path, state, world):
+    verdict = state / "flow/verdicts/v1.0.0rc3.json"
+    verdict.unlink()
+    wrong = {"at": ago(24), "step": "accepted", "repo": "core", "version": "1.0.0rc3", "from": "backfill"}  # as sm 0.74 wrote it
+    record.append([wrong, {**wrong, "step": "rejected"}])
+    catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert steps(record.lines(), version="1.0.0rc3") == [("cut", 25.2), ("published", 24.6)]  # being tested
+    put(state, "flow/verdicts/v1.0.0rc3.json", {"accepted": False, "at": iso(ago(23))})
+    new = catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert steps(new, version="1.0.0rc3") == [("rejected", 23.0)]
+    put(state, "flow/verdicts/v1.0.0rc3.json", {"accepted": True, "at": iso(ago(22))})  # a later run replaced the marker
+    catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert steps(record.lines(), version="1.0.0rc3")[-2:] == [("rejected", 23.0), ("accepted", 22.0)]
+    before = record.file_of(NOW).read_bytes()
+    assert catch_up.run(sources(tmp_path, state), [], record.lines()) == [] and record.file_of(NOW).read_bytes() == before
+    assert b'"from":"backfill"}\n' in before  # the old lines stay in the file and only stop counting
 
 
 def test_two_plugins_with_the_same_version_number_are_two_releases(tmp_path, state):

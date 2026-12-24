@@ -48,7 +48,8 @@ def page(flow: model.Flow) -> list[str]:
         out += [f"  {w.title}{f' ({w.place})' if w.place else ''}: {titles.get(w.doing or '', (w.doing or '').partition(':')[2])}{f', {w.note}' if w.note else ''}" for w in busy[:LISTED]]
     if flow.candidates:
         newest = flow.candidates[0]
-        out += ["", f"Newest release candidate: {newest.version}, {newest.state} at {when(newest.at)}, with {len(newest.holds)} change{'s' * (len(newest.holds) != 1)}"]
+        state = "being tested since" if newest.state == "published" else f"{newest.state} at"
+        out += ["", f"Newest release candidate: {newest.version}, {state} {when(newest.at)}, with {len(newest.holds)} change{'s' * (len(newest.holds) != 1)}"]
     if flow.slowest:
         title = next(s.title for s in flow.stations if s.id == flow.slowest.station)
         out.append(f"Slowest: {title}, {round(flow.slowest.share * 100)} % of the usual time")

@@ -167,6 +167,12 @@ def test_the_text_has_a_line_per_station_then_what_is_held_up_the_slowest_and_th
     assert not re.search(r"heinzel-management|None|null|\bbead\b", text)
 
 
+def test_a_candidate_with_no_verdict_yet_is_published_and_in_the_text_being_tested(tmp_path, state):
+    record.append([line("cut", 2, repo="core", version="1.0.0rc1", tagged=ago(1.9), holds=[]), line("published", 1, repo="core", version="1.0.0rc1")])
+    assert json.loads(run(tmp_path, "flow", "--format", "json"))["candidates"][0]["state"] == "published"
+    assert "Newest release candidate: 1.0.0rc1, being tested since " in run(tmp_path, "flow")
+
+
 # -- the rules behind it
 
 def draw(lines, beads=(), **more):

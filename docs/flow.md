@@ -29,6 +29,7 @@ lines about agents, only steps, which are about 1 MB a month. Steps are never dr
 | `version`, `plugin`, `tagged`, `holds` | Of a version: what it holds, as numbers of pull requests, from git at the cut. Empty: nothing. Left out: git could not say it; a later line can. |
 | `members`, `titles` | Of a combined pull request: those it stands for. |
 | `last` | `true`: no release will ever hold this change, main is its end. |
+| `verdict` | `true` on `accepted` and `rejected`: the verdict of the release tail. Without it such a line does not count (see below). |
 | `from` | `backfill`: found later, not written when it happened. |
 
 Who writes it:
@@ -43,6 +44,12 @@ Who writes it:
 
 The look of the queue's loop never delays a merge: it comes after the tick and without its lock, takes at most 10 seconds and ends at once
 when the queue has work. The next one goes on where it stopped and does not ask git again about what the record has.
+
+`accepted` and `rejected` are only the verdict of the candidate's release tail, as its first attempt wrote it to `acceptance.json` on the
+release, at the time that file names. TestFlight taking the upload is no verdict, and neither is a cut that failed. Every time sm reads
+the file (`sm why VERSION`, the newest candidate in `sm status`) it keeps the answer in `flow/verdicts/`, and the next look or backfill
+writes the line. The look itself asks GitHub nothing: until sm has read a verdict on this Mac, the candidate stays `published`, in the
+text of `sm flow` "being tested". Lines of these two steps without `verdict`, which an earlier sm wrote, stay in the file and do not count.
 
 The guard sees every command of an agent. It keeps the session, the agent, its role, the folder and the branch, at most once a minute
 in `flow/agents/`, and never the command.

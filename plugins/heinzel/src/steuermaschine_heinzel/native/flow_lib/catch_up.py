@@ -193,9 +193,9 @@ class Sources:
             facts = self.candidate(tag)
             if not known:
                 yield record.line_of("cut", facts.get("cut") or tag.at, {**own, "sha": tag.sha, "tagged": tag.at, **holding})
-            for step in ("published", "accepted", "rejected"):
+            for step in ("published", *record.VERDICTS):
                 if at := facts.get(step):
-                    yield record.line_of(step, at, own)
+                    yield record.line_of(step, at, {**own, "verdict": step in record.VERDICTS or None})
 
     def released(self, name: str) -> dict[str, float]:
         """{tag: when it was released} of the repository NAME, from the releases sm read last."""
@@ -206,19 +206,18 @@ class Sources:
         return self._released[name]
 
     def candidate(self, tag: holds.Tag) -> dict[str, float]:
-        """When a release candidate was asked for, published, accepted or rejected, as far as sm noted it."""
+        """When a release candidate was asked for, published, accepted or rejected, as far as sm noted it. Accepted or rejected is
+        only the verdict of its release tail, never TestFlight's taking of the upload or a cut that failed."""
         sample = read(self.state / "status-metrics-samples.json").get("g1", {}).get(tag.name) or {}
         kept = read(self.state / "state" / "release.rc" / "requests.json")
         kept = kept.get("value", kept)
         asked = next((r for r in _rows(kept.get("requests")) if r.get("version") == tag.version), {})
         receipt = read(self.state / "release" / f"{tag.name}.json")
-        newest = ((read(self.state / "status-metrics.json").get("metrics") or {}).get("rc") or {}).get("newest") or {}
         cut = next((at for text in (asked.get("at"), sample.get("start"), (receipt.get("release_pr_opened") or {}).get("at")) if (at := epoch(text)) and at <= tag.at + SAME), None)
-        found = {"cut": cut, "published": self.released("core").get(tag.name) or epoch(sample.get("published")), "accepted": epoch(sample.get("accepted"))}
-        if asked.get("state") == "failed":
-            found["rejected"] = asked.get("ended")
-        elif newest.get("tag") == tag.name and newest.get("rejected"):
-            found["rejected"] = read(self.state / "status-metrics.json").get("at")
+        found = {"cut": cut, "published": self.released("core").get(tag.name) or epoch(sample.get("published"))}
+        verdict = read(record.verdict_file(tag.name))
+        if isinstance(verdict.get("accepted"), bool):
+            found["accepted" if verdict["accepted"] else "rejected"] = epoch(verdict.get("at"))
         return {step: float(at) for step, at in found.items() if at}
 
 
