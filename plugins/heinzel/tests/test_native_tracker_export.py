@@ -15,14 +15,15 @@ from types import SimpleNamespace
 import pytest
 from coord_kit import NOW, app_runtime, native_runtime, ok
 from test_native_bead_schema import P, good
+from test_native_coord_tasks import FULL
 from test_native_tracker_sync import needs_bd, real, two_macs  # noqa: F401 - the fixture
 
 from steuermaschine.defaults import Subprocess
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.native import using
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeClock, FakeCommands, MemoryStore, invoke
-from steuermaschine_heinzel.native import daemon, status
+from steuermaschine_heinzel.native import daemon, release_promote, status
 from steuermaschine_heinzel.native.alarm_lib import asks, beadlint
 from steuermaschine_heinzel.native.merges_lib import combine_close
 from steuermaschine_heinzel.native.queue_lib import queue_daemon
@@ -381,12 +382,121 @@ def test_the_queue_reads_beads_from_the_export_and_asks_bd_without_a_fresh_one(t
     queue_daemon.wire.renew_beads()
 
 
-def test_the_gate_of_a_promotion_takes_an_export_of_two_minutes_and_no_older_one(tmp_path):
-    rt = native_runtime(tmp_path, Bd([]))
-    for age, usable in ((119, True), (121, False)):
-        taken(tmp_path, [good()], NOW - age)
-        with using(rt):
-            assert bool(beads.Tracker(rt).export(within=export.KEEP_SECONDS)) == usable
+def test_the_gate_of_a_promotion_never_reads_the_export(tmp_path):
+    """The export is a second old and does not have the new P0: `sm work add` could not renew it."""
+    taken(tmp_path, [good()], NOW - 1)
+    urgent = good(id=P + "new", priority=0, issue_type="bug", labels=["core"])
+    rt = native_runtime(tmp_path, Bd([good(), urgent]))
+    with using(rt):
+        assert release_promote.open_bugs(rt, None, "0.9.99", "0.9.98").new == ["new"]
+        rt.providers.commands.on(["bd", "list"], Result(1, "", "database is locked"))
+        with pytest.raises(Wait):
+            release_promote.open_bugs(rt, None, "0.9.99", "0.9.98")
+
+
+class Stored(Bd):
+    """The scripted bd with a database on disk: every write gives it a new state, no read does."""
+
+    def __init__(self, root, rows, remotes: str = ""):
+        super().__init__(rows, remotes)
+        self.noms, self.writes = root / ".beads" / "embeddeddolt" / "tt" / ".dolt" / "noms", 0
+        self.noms.mkdir(parents=True, exist_ok=True)
+        (root / ".beads" / "metadata.json").write_text(json.dumps({"dolt_database": "tt"}))
+        self.wrote()
+        self.on(["dolt", "sql"], ok({"rows": [{"n": 0}]}))
+
+    def wrote(self) -> None:
+        self.writes += 1
+        (self.noms / "manifest").write_text(f"5:__DOLT__:lock{self.writes}:root{self.writes}:0")
+
+    def update(self, argv):
+        done = super().update(argv)
+        self.wrote()
+        return done
+
+
+def test_a_read_finds_what_was_written_after_the_export_by_whatever_program(tmp_path):
+    commands = Stored(tmp_path, [good()])
+    rt = app_runtime(tmp_path, commands, coord_tracker_sync=False)
+    taken(tmp_path, [], NOW - 1, commands)
+    commands.rows[0]["title"] = "Written by bd, by hand"
+    commands.wrote()  # as after a command that was killed before its renewal, or a write of an older sm
+    commands.calls.clear()
+    shown = invoke(rt, ["work", "show", "abc"])
+    assert "Written by bd, by hand" in shown.stdout and shown.stderr == "" and commands.verbs().count("export") == 1
+    rt.providers.clock.t += 7200
+    commands.calls.clear()
+    assert "Written by bd, by hand" in invoke(rt, ["work", "show", "abc"]).stdout and commands.calls == []  # nothing was written: it is true whatever its age
+
+
+def test_a_command_that_writes_reads_the_tracker_itself(tmp_path):
+    """The export does not have the open bead of the same title yet: somebody filed it a moment ago."""
+    title = "Logo is cut off on phones"
+    taken(tmp_path, [good()], NOW - 1)
+    commands = Bd([good(), good(id=P + "new", title=title)])
+    refused = invoke(app_runtime(tmp_path, commands), ["work", "add", title, *FULL, "--via", "work", "--source", "#1"])
+    assert refused.exit_code != 0 and "new" in refused.stderr and "create" not in commands.verbs(), refused
+
+
+def test_an_export_without_a_state_is_renewed_where_the_database_has_one(tmp_path):
+    taken(tmp_path, [good()], NOW - 1)
+    commands = Stored(tmp_path, [good(title="Newer")])
+    assert "Newer" in invoke(app_runtime(tmp_path, commands, coord_tracker_sync=False), ["work", "show", "abc"]).stdout
+
+
+def test_a_read_that_cannot_have_the_last_write_says_so_and_goes_on(tmp_path):
+    commands = Stored(tmp_path, [good()])
+    rt = app_runtime(tmp_path, commands, coord_tracker_sync=False)
+    taken(tmp_path, [], NOW - 1, commands)
+    commands.on(["bd", "export"], Result(1, "", "database is locked"))
+    written = invoke(rt, ["work", "note", "abc", "the last word"])
+    assert written.exit_code == 0 and "the export was not renewed (database is locked)" in written.stderr
+    shown = invoke(rt, ["work", "show", "abc"])
+    assert shown.exit_code == 0 and "the last word" not in shown.stdout
+    assert "tracker: the last write is missing here: the beads as of " in shown.stderr and "(database is locked)" in shown.stderr
+
+
+def test_a_renewal_takes_no_word_of_the_beads_into_its_reason(tmp_path):
+    commands = Bd([good()])
+    commands.on(["bd", "export"], Result(-9, '{"id": "x", "title": "A secret title", "owner": "someone@exam', ""))
+    assert export.take(syncer(commands, tmp_path)) == "bd export ended with exit -9"
+    commands.on(["bd", "export"], Result(1, "x", "fatal: refused for someone@example.com"))
+    assert export.take(syncer(commands, tmp_path)) == "fatal: refused for [address]"
+
+
+def test_an_export_from_the_future_is_renewed(tmp_path):
+    commands = Stored(tmp_path, [good()])
+    taken(tmp_path, [], NOW + 86400, commands)  # the clock was set back since
+    commands.rows[0]["title"] = "New"
+    now = syncer(commands, tmp_path)
+    assert export.refresh(now) == "" and (found := export.load(tmp_path)) and found.taken_at == NOW and found.beads[0]["title"] == "New"
+    taken(tmp_path, [], NOW + 86400, commands)
+    commands.wrote()
+    now.renew()  # what a write does at its end
+    assert (found := export.load(tmp_path)) and found.taken_at == NOW
+
+
+def test_the_limit_of_a_renewal_is_for_all_its_calls_together(tmp_path):
+    commands, clock, limits = Stored(tmp_path, [good()], "origin\tfile:///remote\n"), FakeClock(NOW), []
+    answer = commands.run
+
+    def slow(argv, **options):
+        limits.append(options["timeout"])
+        clock.t += options["timeout"]  # each call takes what it may, and answers
+        return answer(argv, **options)
+
+    commands.run = slow
+    export.take(syncer(commands, tmp_path, clock), limit=60)
+    assert limits[0] == 60 and len(limits) == 5 and clock.t - NOW <= 64  # then a second each
+
+
+def test_a_question_without_an_answer_is_kept_as_unknown_and_hides_no_conflict(tmp_path):
+    commands = Bd([good()], "origin\tfile:///remote\n")
+    commands.on(["bd", "dolt", "remote", "list"], Result(1, "", "workspace gate held"))
+    found = syncer(commands, tmp_path)
+    assert export.take(found) == "" and (kept := export.load(tmp_path)) and kept.remote is None
+    found.save(sync.SyncState(pulled_at=NOW, pushed_at=NOW, conflict="1 row(s) changed on both sides: issues x"))
+    assert any(line.startswith("ALARM    tracker conflict: 1 row(s)") for line in found.view().lines())
 
 
 def test_the_beads_that_name_a_pull_request_come_from_the_export(tmp_path):
@@ -408,4 +518,12 @@ def test_real_the_export_has_what_bd_lists_and_is_ready(two_macs, monkeypatch): 
         assert pro.bd("update", first, "--append-notes", "from here", timeout=60)[0] == 0
     assert (after := export.load(a)) and "from here" in str(after.bead(first)) and after.digest != found.digest and after.unpushed == 1
     pro.sync(now=True)
-    assert (sent := export.load(a)) and sent.kv and any(key.endswith("pro") for key in sent.kv)
+    sent = export.load(a)
+    assert sent and sent.kv and any(key.endswith("pro") for key in sent.kv) and sent.unpushed == 0
+    for read in (["list", "--all", "--json"], ["show", first, "--json"], ["ready", "--json"], ["kv", "list", "--json"], ["dolt", "remote", "list"], ["export"]):
+        assert pro.bd(*read)[0] == 0
+    assert pro.ahead() == 0 and sent.state and export.state(a) == sent.state  # no read makes the export look old
+    seen = {sent.state}
+    for write in (["comment", first, "a word"], ["label", "add", first, "ui"], ["kv", "set", "a", "b"], ["update", first, "--append-notes", "n"]):
+        assert pro.bd(*write)[0] == 0 and export.state(a) not in seen  # every write does
+        seen.add(export.state(a))

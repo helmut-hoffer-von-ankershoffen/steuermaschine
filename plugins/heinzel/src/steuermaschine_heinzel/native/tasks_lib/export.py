@@ -7,11 +7,13 @@ the state directory (docs/tracker-export.md):
 - `take` writes it: after every write sm makes, after every sync, and on the tick of the queue and of the daemon when it is
   older than KEEP_SECONDS. One process at a time takes one; the others go on with what is there. It is private (0600), written
   beside its place and renamed, and never leaves this Mac.
-- `load` is what a reading command uses (`beads.Tracker.export`). It says the age when that is over SAY_SECONDS. Without a
-  file, with an unreadable one or with one of another tracker, it asks the tracker itself, with a short limit. An export older
-  than LEFT_SECONDS means that no tick renews it on this Mac, or that the tracker has been held all the time: one read in
-  KEEP_SECONDS tries to renew it (`retry`), with a short limit, and all of them use what is there.
-- What a command writes it decides on the tracker itself, under the lock, never on this file (`beads.Tracker`).
+- It names the state of the database it was made from (`state`). A read that finds another one knows that something was written
+  since, by whatever program, and reads the database (`beads.Tracker.export`). Where the state cannot be read, the age counts: a
+  read says it from SAY_SECONDS on, and from LEFT_SECONDS on (no tick renews the file, or the tracker is held all the time) one
+  read in KEEP_SECONDS tries to renew it (`retry`), with a short limit.
+- Without a file, with an unreadable one or with one of another tracker, a read asks the tracker itself, with a short limit.
+- What a command writes it decides on the tracker itself, under the lock, never on this file (`beads.Tracker`). Neither does the gate
+  of a release (`release_promote.open_bugs`).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from steuermaschine.engine import Refuse
+from steuermaschine.github.author import masked
 from steuermaschine.protocols import Busy
 
 from ... import state as statedir
@@ -49,9 +52,10 @@ class Export:
     beads: list[dict[str, Any]]  # as `bd export` prints them (with comments), in the order of `bd list`
     ready: list[str] | None = None  # the ids of `bd ready`, in its order; None: not read
     kv: dict[str, str] | None = None  # the tracker's kv rows (each Mac's last sync); None: not read
-    remote: bool = False  # this copy of the tracker has the remote sm syncs with
+    remote: bool | None = False  # this copy of the tracker has the remote sm syncs with; None: it did not say
     unpushed: int | None = None  # commits the remote lacks; None: not counted
     digest: str = ""  # of the beads: the same digest, the same content
+    state: str = ""  # of the database when it was asked (`state`)
 
     def bead(self, full: str) -> dict[str, Any] | None:
         return next((row for row in self.beads if row.get("id") == full), None)
@@ -77,6 +81,17 @@ def path() -> Path:
     return statedir.path(FILE)
 
 
+def state(root: str | Path) -> str:
+    """The state of the embedded database of the tracker in ROOT: the root hash its manifest names. Every write changes it (a comment, a
+    label, a kv row, a push), no read does. "" when there is none to read."""
+    beads = Path(root) / ".beads"
+    try:
+        name = json.loads((beads / "metadata.json").read_text(encoding="utf-8")).get("dolt_database")
+        return (beads / "embeddeddolt" / str(name) / ".dolt" / "noms" / "manifest").read_text(encoding="utf-8").split(":")[3]
+    except (OSError, ValueError, AttributeError, IndexError):
+        return ""
+
+
 def stamp(at: float) -> str:
     """AT as ISO 8601 UTC, cut (not rounded) to the millisecond: never later than the moment it names."""
     whole = datetime.fromtimestamp(int(at * 1000) / 1000, UTC)
@@ -93,8 +108,9 @@ def load(root: str | Path) -> Export | None:
         if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) and isinstance(row.get("id"), str) for row in rows):
             return None
         return Export(taken_at=datetime.fromisoformat(data["taken_at"]).timestamp(), beads=rows, ready=[str(x) for x in ready] if isinstance(ready, list) else None,
-                      kv={str(k): str(v) for k, v in kv.items()} if isinstance(kv, dict) else None, remote=data.get("remote") is True,
-                      unpushed=unpushed if isinstance(unpushed, int) else None, digest=str(data.get("digest") or ""))
+                      kv={str(k): str(v) for k, v in kv.items()} if isinstance(kv, dict) else None, remote=data.get("remote", False),
+                      unpushed=unpushed if isinstance(unpushed, int) else None, digest=str(data.get("digest") or ""),
+                      state=str(data.get("state") or ""))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, Refuse):  # Refuse: this Mac's state is not migrated yet
         return None
 
@@ -132,16 +148,18 @@ def parsed(text: str) -> list[dict[str, Any]]:
 
 
 def take(sync: Any, after: float = 0.0, wait: float = 0.0, limit: float = LIMIT_SECONDS) -> str:
-    """Write a new export of the tracker of SYNC (`sync.TrackerSync`); why there is none, or "" when there is. AFTER: one
-    that another process began after this moment will do. Another process taking one is waited for WAIT seconds. Never raises:
-    a write to the tracker has happened, whether or not the reads can show it yet."""
+    """Write a new export of the tracker of SYNC (`sync.TrackerSync`); why there is none, or "" when there is. AFTER: one that has the
+    database's present state will do, or, where that cannot be read, one that another process began after this moment. Another
+    process taking one is waited for WAIT seconds, which count for LIMIT too. Never raises: a write to the tracker has happened,
+    whether or not the reads can show it yet."""
     began = sync.clock.now()
     while True:
         try:
             with sync.store.lock(LOCK):
-                if after and (found := load(sync.root)) and found.taken_at > after:
+                now, waited = state(sync.root), sync.clock.now() - began
+                if after and (found := load(sync.root)) and (found.state == now if now else after < found.taken_at <= began + waited):
                     return ""
-                return _write(sync, limit)
+                return _write(sync, max(1.0, limit - waited))
         except Busy:
             if sync.clock.now() - began >= wait:
                 return "another process is renewing it"
@@ -151,21 +169,24 @@ def take(sync: Any, after: float = 0.0, wait: float = 0.0, limit: float = LIMIT_
 
 
 def _write(sync: Any, limit: float) -> str:
-    began = sync.clock.now()
+    began, made_from = sync.clock.now(), state(sync.root)
+
+    def left() -> float:  # LIMIT is for all calls together
+        return max(1.0, limit - float(sync.clock.now() - began))
+
     done = sync.commands.run(["bd", "export"], cwd=sync.root, env=sync.env, timeout=limit)
-    if done.rc != 0:
-        return ((str(done.err or "") or str(done.out or "")).strip().splitlines() or [f"bd export ended with exit {done.rc}"])[-1][:200]
+    if done.rc != 0:  # never a word of its output: that is the beads
+        return (masked(str(done.err or "")).strip().splitlines() or [f"bd export ended with exit {done.rc}"])[-1][:200]
     try:
         rows = parsed(str(done.out or ""))
     except (ValueError, AttributeError):
         return "bd export printed something else than beads"
     if not rows:
         return "bd export printed no bead"  # a new or a wrong database: never a list to work with
-    left = max(1.0, limit - (sync.clock.now() - began))
     body = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
-    remote = sync.enabled()
-    data = {"format": FORMAT, "taken_at": stamp(began), "tracker": sync.root, "digest": hashlib.sha256(body.encode()).hexdigest(), "remote": remote,
-            "unpushed": sync.ahead() if remote else None, "kv": sync.kv(left) if remote else None, "ready": _ready(sync, left)}
+    remote = sync.answers(left())
+    data = {"format": FORMAT, "taken_at": stamp(began), "state": made_from, "tracker": sync.root, "digest": hashlib.sha256(body.encode()).hexdigest(),
+            "remote": remote, "unpushed": None if remote is False else sync.ahead(left()), "kv": None if remote is False else sync.kv(left()), "ready": _ready(sync, left())}
     place = path()
     draft = place.with_name(FILE + ".new")  # one name: only the holder of the lock writes it, and a killed one leaves no second
     draft.unlink(missing_ok=True)
@@ -194,8 +215,9 @@ def retry(sync: Any, limit: float) -> None:
 
 
 def refresh(sync: Any, older: float = KEEP_SECONDS, limit: float = LIMIT_SECONDS) -> str:
-    """A tick's renewal: take one when there is none or it is older than OLDER seconds. Returns why it failed, or ""."""
+    """A tick's renewal: take one when there is none, something was written since, it is older than OLDER seconds, or the clock was set
+    back. Returns why it failed, or ""."""
     found = load(sync.root)
-    if found and sync.clock.now() - found.taken_at <= older:
+    if found and 0 <= sync.clock.now() - found.taken_at <= older and found.state == state(sync.root):
         return ""
     return take(sync, limit=limit)

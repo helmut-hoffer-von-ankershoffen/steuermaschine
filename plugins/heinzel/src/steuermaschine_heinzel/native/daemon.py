@@ -3,7 +3,8 @@
 Every tick (launchd, every 5 minutes): run the release follower (the setting `daemon_follow_command`), pull the
 management checkout (`git pull --ff-only`, never a stash, reset or force; a pull that cannot fast-forward writes one
 `sm note` until it can again), then the sync of the tracker, pull and push, and the renewal of its export (`tasks_lib/export.py`), on the driver the
-tracker mirror (setting `daemon_tracker_followers`: compare, copy to followers, ALARM when a follower holds beads the driver lacks), then the loops of the setting `daemon_loops` (`train`), where `config/hosts.toml` says so:
+tracker mirror (setting `daemon_tracker_followers`: compare, copy to followers, ALARM when a follower holds what the driver lacks), then
+the loops of the setting `daemon_loops` (`train`), where `config/hosts.toml` says so:
 the release follower on the Mac with the role `release-test`, without such a Mac on the driver. The merge queue keeps its own loop (`sm daemon queue`), which idles on a Mac that
 does not drive.
 """
@@ -214,14 +215,11 @@ def _sync(out: DaemonTick, s: dict[str, Any]) -> None:
 
 def _tracker(out: DaemonTick, s: dict[str, Any]) -> None:
     """The driver copies its tracker to each follower; the first line of a new alarm is one `sm note`, a recovery clears it."""
-    from .coord_lib.base import child_env, tracker_dir
-    from .tasks_lib import mirror
+    from .tasks_lib import mirror, sync
 
     rt = runtime()
-    root = tracker_dir(s)
-    env = {**child_env(s), "BEADS_DIR": str(root / ".beads")}
     try:
-        results = mirror.Mirror(rt.providers.commands, root, env, [str(h) for h in s.get("daemon_tracker_followers") or []], rt.providers.clock.now()).run()
+        results = mirror.Mirror(sync.TrackerSync.of(rt), [str(h) for h in s.get("daemon_tracker_followers") or []], rt.providers.clock.now()).run()
     except Exception as error:  # the tracker never ends the tick
         out.lines.append(f"ALARM    tracker mirror: {error!r}"[:300])
         return

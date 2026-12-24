@@ -177,21 +177,32 @@ class Tracker:
     # -- the export
     def export(self, within: float | None = None) -> export.Export | None:
         """The export this read uses. None: ask the tracker itself, because this command writes, there is no export, or it is
-        older than WITHIN seconds. When no tick renews it on this Mac (export.LEFT_SECONDS), the read tries that first, with
-        a short limit; an old export is used all the same and says its age."""
+        older than WITHIN seconds."""
         if sync.writing():
             return None
         sync.before_bd()  # a read of `sm work` says when this copy and the remote drift apart
         if self._export is None:
-            found = export.load(self.root)
-            if found is not None and self.clock.now() - found.taken_at > export.LEFT_SECONDS:
-                export.retry(sync.TrackerSync.of(self.rt), self.read_seconds)
-                found = export.load(self.root)
-            if found is not None:
-                export.tell_age(found, self.clock.now(), self.say)
-            self._export = found
+            self._export = self._current()
         found = self._export
         return found if found is None or within is None or self.clock.now() - found.taken_at <= within else None
+
+    def _current(self) -> export.Export | None:
+        """The export with everything written so far. When something was written since, this read reads the database: it renews the
+        export, with a short limit. When the tracker does not answer, the read uses the old one and says what is missing."""
+        found, state = export.load(self.root), export.state(self.root)
+        if found is None or (state and found.state == state):
+            return found
+        syncing = sync.TrackerSync.of(self.rt)
+        if state:
+            if why := export.take(syncing, after=self.clock.now(), wait=self.read_seconds, limit=self.read_seconds):
+                self.say(f"tracker: the last write is missing here: the beads as of {sync.when(found.taken_at, self.clock.now())}; the tracker does not answer now ({why})")
+            return export.load(self.root) or found
+        if self.clock.now() - found.taken_at > export.LEFT_SECONDS:  # no tick renews it on this Mac
+            export.retry(syncing, self.read_seconds)
+            found = export.load(self.root)
+        if found is not None:
+            export.tell_age(found, self.clock.now(), self.say)
+        return found
 
     def say(self, text: str) -> None:
         getattr(self.rt, "say", lambda _text: None)(text)
