@@ -26,7 +26,7 @@ def test_claim_set_and_ship_stamp_the_assignment_in_the_existing_update(tmp_path
     raw = f"builder:{tree}"
     c = world([at("ready")])
     rt = app_runtime(tmp_path, c)
-    assert invoke(rt, ["work", "tasks", "claim", "abc", "builder-1", "--worktree", tree]).exit_code == 0
+    assert invoke(rt, ["work", "claim", "abc", "builder-1", "--worktree", tree]).exit_code == 0
     assert len(bd(c, "update")) == 1
     assert f"worktree={raw}" in bd(c, "update")[0]
     assert "worktree_assigned=2027-01-15T08:00:00Z" in bd(c, "update")[0]
