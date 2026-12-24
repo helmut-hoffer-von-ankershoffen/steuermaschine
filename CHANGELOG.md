@@ -9,6 +9,19 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- A command that reads the tracker no longer waits for it. A sync with GitHub holds the tracker's lock for minutes, and every
+  `sm work list`, `sm status` and alarm stood behind it. sm now keeps one private file with every bead, `tracker.json` in its state
+  directory, renewed after each write, right before each push and by the ticks. All reads use it and say its age when it is older than
+  five minutes. What a command writes it still decides on the tracker itself, under the lock. `sm work show` prints the comments too.
+  How it works and what is in the file: docs/tracker-export.md.
+- One place syncs the tracker with GitHub: the service's tick (`sm daemon tick`). It pushes what changed, at most every ten minutes. No
+  read and no write pulls or pushes any more. A write that meets a push says what it waits for, at most 3 minutes, then exit 75.
+  `sm work sync` pulls at once, and `sm work sync --now` pushes too.
+- A tracker that stays on one Mac is an alarm: after three failed pushes in a row, a conflict, or when a write has waited an hour. It
+  names the reason in plain words and the fix, and goes away with the next push. GitHub had refused every push for four hours because
+  their commits carried a private address, and sm showed a hint of bd about something else. The pushes now carry the git identity of
+  the checkout the tracker lives in.
+- sm switches bd's usage reports to its maker off for every call it makes.
 - `sm ship WORKTREE --fixes-main`, for the change that makes a red main green. While it is checked and pushed, no other gate, check or
   suite starts on this machine; what runs already goes on, and no process is stopped. The hold ends with the command, also when that
   is killed, and after 30 minutes at the latest. The PR is queued as the one that fixes main. Refused while main is not red.
