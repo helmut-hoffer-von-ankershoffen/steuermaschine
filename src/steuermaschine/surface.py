@@ -18,8 +18,8 @@ says `runs=True` (the old name keeps working for one version, with the same line
 with `stub=False` keeps the old command as it is (an internal caller still runs it) and only translates the old name
 in texts such as NEXT (`translate`).
 
-The resolver: a word that is not a command is looked up against every command name, hidden ones included, and
-mapped through the renames. One match prints `Did you mean: sm X`; several list them. It always exits 2 and never
+The resolver: a word that is not a command is an old name (the renames, also of a command that is gone), or it is looked
+up against every command name, hidden ones included, and mapped through the renames. One match prints `Did you mean: sm X`; several list them. It always exits 2 and never
 runs a guess.
 """
 
@@ -193,9 +193,11 @@ def write_stub(name: str, new: str, prog: str, old: str, fail: Callable[..., Any
 
 
 # ----------------------------------------------------------------------------- the resolver
-def suggest(root: Any, word: str, renames: list[Renamed], prog: str) -> list[str]:
-    """What a caller who typed `word` most likely meant: every command named `word` (hidden ones too, or the joined
+def suggest(root: Any, word: str, renames: list[Renamed], prog: str, group: str = "") -> list[str]:
+    """What a caller who typed `word` below `group` most likely meant: the new name when that was an old one; else every command named `word` (hidden ones too, or the joined
     path `ci-sonar-close`), mapped through the renames; else the close matches of the names. Visible ones first."""
+    if gone := next((r for r in renames if r.old == f"{group} {word}".strip()), None):
+        return [usage_of(root, gone.new, prog)]
     paths = [" ".join(words) for words, _, _ in walk(root)]
     hits = [p for p in paths if p.split()[-1] == word or "-".join(p.split()) == word]
     if not hits:
@@ -231,19 +233,19 @@ def message(word: str, found: list[str]) -> str:
 
 def install_resolver(root: Any, renames: list[Renamed], prog: str) -> None:
     """Every group answers an unknown word with `message(...)`, as a usage error (exit 2)."""
-    for _, node, _ in [((), root, None), *walk(root)]:
+    for words, node, _ in [((), root, None), *walk(root)]:
         if not hasattr(node, "commands"):
             continue
         resolve = node.resolve_command
 
-        def resolve_command(ctx: Any, args: list[str], resolve: Any = resolve) -> Any:
+        def resolve_command(ctx: Any, args: list[str], resolve: Any = resolve, group: str = " ".join(words)) -> Any:
             try:
                 return resolve(ctx, args)
             except Exception as exc:
                 found = UNKNOWN.search(str(getattr(exc, "message", "")))
                 if found is None or not hasattr(exc, "message"):
                     raise
-                exc.message = message(found.group(1), suggest(root, found.group(1), renames, prog))
+                exc.message = message(found.group(1), suggest(root, found.group(1), renames, prog, group))
                 raise
 
         node.resolve_command = resolve_command

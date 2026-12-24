@@ -19,10 +19,11 @@ def test_the_tracker_has_one_namespace(tmp_path):
 
 
 def test_an_old_name_is_no_command_and_writes_nothing(tmp_path):
-    for old in (["beads", "tasks", "add", "a title"], ["work", "tasks", "add", "a title"], ["work", "adr", "list"], ["work", "focus", "list"]):
+    for old, says in ((["beads", "tasks", "add", "a title"], "'beads'. Did you mean: sm work\n"), (["work", "tasks", "add", "a title"], "'tasks'. Did you mean: sm work\n"),
+                      (["work", "adr", "list"], "'adr'"), (["work", "focus", "list"], "'focus'. Did you mean: sm focus\n")):
         c = world()
         done = invoke(app_runtime(tmp_path, c), old)
-        assert done.exit_code == 2 and "No such command" in done.stderr and not c.calls, old
+        assert done.exit_code == 2 and f"No such command {says}" in done.stderr and not c.calls, (old, done.stderr)
 
 
 def test_a_deadline_is_set_with_work_set(tmp_path):

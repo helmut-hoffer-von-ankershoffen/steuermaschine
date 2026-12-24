@@ -79,11 +79,13 @@ RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | p
 # drives a different pipeline (`why PR` beside `ci why PR`, `ship` beside `head pr`), or code and jobs still run the
 # old name as a child process, the old name stays hidden and working (`stub=False`) and only texts such as NEXT and
 # the resolver name the new verb; `sm self stats --calls` shows when nothing calls it any more (S9 deletes it then).
+# A name that is gone stays here too: whoever types it reads which command does it today.
 RENAMES = [
     Renamed("review list", "review next"),
     Renamed("release rc", "release build", runs=True),  # answers for one version, then it goes
     Renamed("ci sonar-close", "review sonar"),
     Renamed("ci main", "why main"),
+    Renamed("beads", "work", stub=False), Renamed("work tasks", "work", stub=False),
     Renamed("ci why", "why", stub=False), Renamed("pr why", "why", stub=False), Renamed("queue why", "why", stub=False),
     Renamed("head merge-ready", "why", stub=False), Renamed("head sonar", "why", stub=False), Renamed("pr sonar", "why", stub=False),
     Renamed("release status", "why", stub=False),
