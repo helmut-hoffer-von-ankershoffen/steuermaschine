@@ -461,7 +461,7 @@ def state_moved() -> bool:
 def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
     """One write run: the writers' lock (shared) for its whole length, and the pid of a pending switch (None: none, or
     `cmd` does not write). The native wrapper and every pipeline run go through here, so a promote or rollback and
-    `sm self migrate-state` see a pipeline (`sm release cut`, `sm head admit`) the same as a typed write command.
+    `sm self migrate-state` see a pipeline (`sm head admit`) the same as a typed write command.
 
     A switch announces itself only for the seconds it needs, so a run that meets one waits it out, without the lock: at
     most SWITCH_SECONDS, then it is refused, as it is when another release moved the state meanwhile (pid 0: it was over

@@ -1,7 +1,6 @@
-"""ci why and ci faillog, native. Fixtures in fixtures/ci: recorded 2026-11-12 23:08 with
-`.venv/bin/python plugins/heinzel/tests/record_ci_fixtures.py 784 43186264208` and `... 585 42398276348` (the real run,
-its failed-step log cut down to the error places, the check rollup of the pull request, and what the old cause and
-log tools print for exactly these answers). No test here starts a process or reads the network."""
+"""ci why and ci faillog, native. Fixtures in fixtures/ci: recorded 2026-11-12 23:08 for
+PR 784, run 43186264208 and PR 585, run 42398276348 (the real run, its failed-step log cut down to the error places, the
+check rollup of the pull request, and what the old cause and log tools, now gone, printed for exactly these answers). No test here starts a process or reads the network."""
 
 import json
 import re

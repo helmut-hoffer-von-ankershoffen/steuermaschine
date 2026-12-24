@@ -1,6 +1,5 @@
-"""alarm, native. Parity fixture fixtures/alarm/rules.json: recorded 2026-11-12 with
-`python plugins/heinzel/tests/record_alarm_fixtures.py OLD_TOOLS_DIRECTORY` (the old tool's pure rules on
-alarm_cases.CASES). Old texts name old tools; the native ones name sm commands, so the old text is compared after the
+"""alarm, native. Parity fixture fixtures/alarm/rules.json: recorded 2026-11-12 from
+the old tool, which is gone (its pure rules on alarm_cases.CASES). Old texts name old tools; the native ones name sm commands, so the old text is compared after the
 tool-map sweep. No test starts a process or reads the network."""
 
 import json

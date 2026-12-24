@@ -13,8 +13,8 @@ shared test fixtures and any path the map does not know select the FULL set. Eve
   desktop/                    -> Electron; plugins/ -> the source plugin row
 The map reads the checkout's own Makefile lanes and tests, so it follows the repository rather than a copy of its rules.
 
-Moved from the former selector: everything from JOBS_FULL to `classify`, `render` and CASES is the original code
-(check: plugins/heinzel/tests/coord_verbatim.py). `changed_from_git` runs git through the one process runner and
+Moved from the former selector: everything from JOBS_FULL to `classify`, `render` and CASES is the original
+code. `changed_from_git` runs git through the one process runner and
 `self_test` returns its lines instead of printing them. As before, `Repo.related` imports the checkout's own
 scripts/related_tests.py: selecting tests runs that one module of the checkout.
 """

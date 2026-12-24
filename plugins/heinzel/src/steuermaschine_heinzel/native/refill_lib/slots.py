@@ -1,5 +1,5 @@
 """Pure helpers of the refill: free builder slots, dead owners, suggested model per ready bead. Moved from the former
-refill helpers unchanged (check: plugins/heinzel/tests/coord_verbatim.py); `BEAD` and `bead_of` come from the former
+refill helpers unchanged; `BEAD` and `bead_of` come from the former
 digest module."""
 # mypy: disable-error-code="no-untyped-def,no-untyped-call"
 import re

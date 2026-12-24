@@ -1,4 +1,4 @@
-# ruff: noqa: F401, RUF007, UP031  (moved verbatim; see tests/ci_verbatim.py)
+# ruff: noqa: F401, RUF007, UP031  (moved verbatim)
 """Watch of the long-running live hz on this machine (its server on its port, the launchd daemon, every child) for leaks.
 
 READ-ONLY toward hz: it only runs ps, lsof, netstat and launchctl list and one GET of the local web; it never signals,

@@ -273,11 +273,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   with its help; no file stores it a second time), `sm doc section`, `sm doc checkpoint`, `sm doc velocity` and `velocity-record`,
   `sm head preflight` (`sm check` is the local check), `sm head coverage`, `sm head junit`, `sm head review-brief`,
   `sm alarm check` (`sm alarm list --check`), `sm alarm asks` (the queue tick records that alarm),
-  `sm release train next`, `sm release train plan`, `sm release assets`.
+  `sm release train next`, `sm release train plan`, `sm release assets`. Who types one reads which command does it today, if one does.
 - `sm release cut` and what only it needed are gone: `sm release admit prepare|apply`, `sm release replan`,
   `sm release notes-audit`, `sm head manifest`, `sm head nonconsumers`, `sm head hash`. A release goes out with
   `sm release drive VERSION`; the ways out of a stuck one are in `docs/RUNBOOK-release-cut.md`.
-- The command guard no longer looks for the scripts sm replaced. It stopped texts that only named one. No other rule changed.
+- The command guard no longer looks for the scripts sm replaced: they are deleted. The rule stopped texts that only named one. No other rule changed.
 - `sm ci one rerun` works in every repository of the project (`--repo plugins`, `--repo sm`), for the runs that hold a merge; a release
   is never repeated from there. A red run on main is repeated also when all job slots are taken: GitHub queues it.
 - `sm gate run` gives each command a temporary folder of its own for pytest. All runs of a user shared one, and a run that cleared it made
