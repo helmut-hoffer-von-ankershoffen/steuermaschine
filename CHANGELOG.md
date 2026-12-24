@@ -242,6 +242,21 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
   pressure shares), and the text prints it under each host. Samples without CPU idle fall back to load per core.
 
+### Changed
+
+- One word for the tracker: `work`. Everything `sm beads` and `sm work tasks` did is under `sm work` (`sm work add`, `sm work list`,
+  `sm work lint`). The old names are gone; `sm` answers them with the command that does it today.
+- `sm next` prints about ten lines on a healthy day. It leaves out what nobody can act on: a release older than the newest final, a focus
+  entry whose worktree is gone, the count of builders, runs that GitHub never starts. It names the open candidate and the first ready work.
+- Bare `sm` and `sm status` say how many bugs are open and name those of priority 0 and 1. `sm work list bugs` lists them, and
+  `features`, `epics` and the other kinds do too. An unknown word is refused.
+- The labels `from-hz`, `wish` and `next` and the key `next_at` belong to the bead schema. What the owner wants next goes before everything
+  else of its priority. What the owner sent is never called stale and never closed by a sweep.
+- A command that waits holds no lock. `sm release rc-follow`, `sm release ios` and `sm self runners apply` kept a new sm from going live
+  for as long as they waited. `sm work backfill --apply` plans without the tracker's lock and reads again only the beads it changes.
+- `sm status --runners` calls a runner slot busy whichever repository its job is from, and names the job.
+- An alarm goes to `alarm_notify`, else to a notification on this Mac. The setting `release_train_notify` is gone.
+
 ### Fixed
 
 - A release push waiting for an idle machine (`sm gate run --exclusive`) no longer gives up while gated runs drain:
