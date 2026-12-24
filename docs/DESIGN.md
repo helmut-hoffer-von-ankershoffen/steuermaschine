@@ -35,7 +35,7 @@ aside by hand) were mostly structural, and 79 single-purpose scripts could not c
 | One project, one machine | Coordinator and builders type `sm`; the owner reads the same output | built, live for the Heinzelmännchen project |
 | Several projects | One `steuermaschine.toml` per repository; state separated per project name | built, tested with two plugins |
 | Fleet | Several coordinators and many builders on several machines and repositories; `Store` becomes shared (section 4), locks and receipts with it; lanes cap work per kind | designed: only `Store` changes |
-| Agent skills | Generated from the command tree: `sm self tree --format json` has path, purpose, when, changes, example, next and read-only for every command. A skill is that text plus the rules no command can compute | built: core `skillgen.py`; the plugin's `sm doc skills generate`, `check`, `link` |
+| Agent skills | Written by hand, checked against the command tree: `sm self doc` prints every command with its help, and nothing stores it a second time. A skill holds the rules no command can compute | built: core `skillgen.py`; the plugin's `sm doc skills check` |
 | MCP server | The same tree as tools: a read-only command is a tool without confirmation, a writing one carries its `Changes:` text; input schema from the options, output schema from `sm self schema` | designed |
 | Dashboard | A page that polls `sm --format json go`, `head status`, `alarm list`. No second source of truth: the models of section 7 are the contract | designed |
 

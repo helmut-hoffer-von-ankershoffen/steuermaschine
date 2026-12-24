@@ -263,7 +263,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - Commands that had a second name keep one: `sm review next` (was also `review list`), `sm release build` (`release rc`), `sm review sonar`
   (`ci sonar-close`), `sm why main` (`ci main`), `sm self runners apply` (`runners apply`). `sm` answers an old name with the new one.
 - Commands that nobody and nothing called for 30 days are gone: `sm timing gate`, `hosted` and `stages`, `sm ci classify`,
-  `sm ci import-hosted`, `sm ci triage`, `sm ci quarantine`.
+  `sm ci import-hosted`, `sm ci triage`, `sm ci quarantine`, `sm doc skills generate` and `link` (`sm self doc` prints every command
+  with its help; no file stores it a second time).
 
 ### Fixed
 

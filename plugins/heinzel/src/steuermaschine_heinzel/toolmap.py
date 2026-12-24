@@ -75,7 +75,7 @@ ROWS = [
     ToolMapRow(tool="hz-brief", path="work brief", owner="heinzel-native-coord", note="creates a builder worktree and its brief"),
     ToolMapRow(tool="hz-agent", path="work agents add", owner="heinzel-native-coord", note="agent routing table", also=["work agents list"]),
     ToolMapRow(tool="hz-help-lint", path="self lint", core=True, owner="core-help-lint", note="one implementation: the core lint walks the built command tree; the old one parsed script sources, and its letter S (help cannot act) holds by construction"),
-    ToolMapRow(tool="hz-skills", path="doc skills generate", owner="heinzel-native-coord", note="role skill references from the command tree (core skillgen), not from scripts; the tool-to-skill mapping file is gone: a skill owns the commands it names", also=[]),
+    ToolMapRow(tool="hz-skills", path="doc skills check", owner="heinzel-native-coord", note="the role skills against the command tree; `sm self doc` prints the reference"),
     ToolMapRow(tool="hz-doc", path="doc section", owner="heinzel-native-coord", core=True, note="read a Markdown file by section; the reader is the core's docsection"),
     ToolMapRow(tool="hz-note", path="note", owner="heinzel-native-coord", note="one dated log line at the end of the tracking document"),
     ToolMapRow(tool="hz-ask", path="doc ask", owner="heinzel-native-coord", note="record an owner ask; --check and --audit became doc asks, --ack became doc asks-ack THROUGH", also=["doc asks", "doc asks-ack"]),
