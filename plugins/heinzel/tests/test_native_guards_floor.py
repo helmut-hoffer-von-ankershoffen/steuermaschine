@@ -240,6 +240,11 @@ def test_the_hook_refuses_git_stash():
     assert done.returncode == 2 and "Blocked: no git stash" in done.stderr
 
 
+def test_the_hook_refuses_pkill():
+    done = hook("pkill -f 'sleep 300' -P 1")
+    assert done.returncode == 2 and "Blocked: no pkill" in done.stderr
+
+
 def test_the_floor_is_standard_library_only_and_names_no_old_tool_in_its_texts():
     text = Path(guard_floor.__file__).read_text()
     imports = {line.split()[1].split(".")[0] for line in text.splitlines() if line.startswith(("import ", "from "))}

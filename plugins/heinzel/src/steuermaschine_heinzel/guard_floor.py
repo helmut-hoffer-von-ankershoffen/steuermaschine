@@ -10,6 +10,8 @@ The floor is:
 - never `make pr` (`make_pr_refusal`), gated or not;
 - never `git stash` except its reads `list` and `show` (`stash_refusal`): the stash stack is shared by every worktree
   of a repository, and two builders swapped their uncommitted work through it (bead cwjn);
+- never end processes by name, or all of them (`kill_refusal`): `pkill`, `killall`, `kill -1`-style targets of every
+  process. On 24 Dec one mistyped `pkill` stopped the live hz, the merge queue, a test machine and other agents' runs;
 - never dispatch a workflow on a PR head SHA where the command line shows it (`dispatch_refusal`): `gh workflow run
   --ref/-r` or a `ref=` / `sha=` field of `gh workflow run` or of `gh api .../dispatches`, whose value is a hex SHA, a
   pull ref, or names a PR head (`headRefOid`, `$HEAD_SHA`, ...);
@@ -45,6 +47,9 @@ MAKE_PR_BLOCKED = ("Blocked: never `make pr` on this machine; run focused tests 
 DISPATCH_BLOCKED = "Blocked: never dispatch a workflow on a PR head SHA; dispatch on a branch, or use the sm command that validates a head."
 STASH_BLOCKED = ("Blocked: no git stash; its stack is shared by every worktree of the repository, so another agent can pop your work. "
                  "Commit the work in progress on your own branch instead, with a conventional subject, and continue from that commit.")
+KILL_BLOCKED = ("Blocked: no {what}; it ends every process that matches, those of the owner and of other agents too. Note the PID of what "
+                "you start (`cmd & p=$!`), look at it (`ps -p \"$p\"`), and end that one: `kill \"$p\"`. Give a test command that may hang a "
+                "limit of its own (`timeout 60 cmd`).")
 BEAD_BLOCKED = ("Blocked: no raw `bd {verb}`; it bypasses the bead schema. File the bead with `sm work add TITLE ...` (every field; "
                 "`sm work add -h` shows them and lists every missing one at once).")
 BEAD_LABEL_BLOCKED = ("Blocked: removing {label} leaves the bead without its {group} label (the bead schema requires one). Change it with "
@@ -340,6 +345,18 @@ def stash_refusal(command: str) -> str | None:
     return None
 
 
+def kill_refusal(command: str) -> str | None:
+    for words in segments(command, started_only=True):
+        for i in programs(words):
+            name = base(words[i])
+            if name in ("pkill", "killall"):
+                return KILL_BLOCKED.format(what=name)
+            # The first word after kill may be the signal 1 (`kill -1 PID`); anywhere later -1 means every process.
+            if name == "kill" and "-1" in words[i + 2:]:
+                return KILL_BLOCKED.format(what="kill of -1")
+    return None
+
+
 def bd_verbs(words: list[str], i: int) -> list[str]:
     """The subcommand words of a bd call whose program is words[i], global options (and their values) skipped."""
     j = i + 1
@@ -480,8 +497,8 @@ def switch_refusal(command: str) -> str | None:
     return SWITCH_BLOCKED.format(pid=pid) if pid is not None else None
 
 
-RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, dispatch_refusal, update_branch_refusal, bead_refusal,
-         switch_refusal)
+RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, kill_refusal, dispatch_refusal, update_branch_refusal,
+         bead_refusal, switch_refusal)
 
 
 def refusal(command: str) -> str | None:
