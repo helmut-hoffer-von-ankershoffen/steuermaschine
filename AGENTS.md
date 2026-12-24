@@ -15,7 +15,7 @@ src/steuermaschine/      core: generic; names no project, person, company or pri
 plugins/heinzel/         the large plugin: src/steuermaschine_heinzel/{plugin.py,native/,pipelines/}, tests/
 examples/toy, layer/     small plugins: the quick start, and proof that plugins stack
 tests/                   core tests (test_core_<module>.py), tests/projects
-docs/                    DESIGN.md (why it is built this way) and the runbooks
+docs/                    README.md lists the pages; DESIGN.md says why it is built this way
 bin/                     check, promote, rollback, sm-dev
 ```
 

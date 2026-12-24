@@ -130,8 +130,7 @@ The one undo is for a mistaken reject: its own reviewer runs `sm review verdict 
 sha256, the reason, the time); the reject stays on record and `sm review next` shows `reject (superseded: REASON)`.
 The gates then read the newest verdict that is not superseded, so the reviewer records a fresh one as usual (for a
 digest verdict: once, `verdicts-renewed`). An approve is never superseded, nor another reviewer's verdict.
-The reviewer's model is recorded (`--model`). Identity is cooperative (names given by agents), not authentication;
-see open decision 3.
+The reviewer's model is recorded (`--model`). Identity is cooperative (names given by agents), not authentication.
 
 ### The `go` contract (built: `go.py`, model `GoReport`)
 
@@ -157,7 +156,7 @@ command to learn what to type next.
 ### A head, as the Heinzelmännchen plugin defines it
 
 ```
-head admit:   check -> full suite -> push -> pr* -> queue*
+head admit:   check -> suite -> protected review (STOP, protected paths only) -> pr* -> queue*
 ```
 
 and the toy plugin, to show that the engine does not know either:
@@ -179,9 +178,9 @@ Methods that write outside the machine are marked; they are only ever called fro
 | `Commands` | `run` | subprocess | (tests replace it) |
 | `Notifier` | `notify` | stderr | push to the owner |
 | `AgentRunner` | `brief`, `spawn!` | brief files; `spawn` says "start one yourself" | a real agent launcher |
-| `AdmissionPolicy` | `blockers`, `prepare`, `apply!`, `receipt` | none needed: every head is admitted | focused admission (heinzel) |
-| `Forge` | `pr_for_branch`, `open_pr!`, `checks`, `active_runs`, `merge!`, `tag!`, `get_variable`, `set_variable!` | core `GitHub` (section 12), not wired by `core_providers` yet | toy: simulated |
-| `CIProvider` | `status`, `failures` | core `GitHub` (section 12), not wired yet | toy: simulated |
+| `AdmissionPolicy` | `blockers`, `prepare`, `apply!`, `receipt` | none needed: every head is admitted | none today |
+| `Forge` | `pr_for_branch`, `open_pr!`, `checks`, `active_runs`, `merge!`, `tag!`, `get_variable`, `set_variable!` | core `GitHub` (section 11), not wired by `core_providers` yet | toy: simulated |
+| `CIProvider` | `status`, `failures` | core `GitHub` (section 11), not wired yet | toy: simulated |
 | `Queue` | `add!`, `entry`, `drop!` | **planned**: merge directly when green | heinzel: its merge queue |
 | `ReleaseRecipe` | `candidate_ready`, `pins`, `cut!`, `status`, `drop!` | none: releasing is project-specific | plugin only |
 | `Verifier` | `verify` | none | plugin only (heinzel: the Mac mini) |
@@ -246,8 +245,7 @@ Only the listed plugins load; every other installed plugin is blocked. The core'
 The core's own commands take what a project adds through `sm_provider_extras`, under a key the command's module
 names, so the outermost plugin that sets a key decides: `gate.POLICY` (the run lock policy:
 `policy(settings, commands, clock, allow_full, cwd) -> runlock.Policy`), `lim.DIRECTORY` (where `lim` keeps a cut
-command's full output), `window.WINDOW` (the project's validation window: `window(runtime) -> steuermaschine.window.Window`). Without a plugin
-they use the core defaults: lock files and logs below the project's state directory, no refusals, the window's `Rules()` in the namespace `core`. A plugin that needs a different command, not only different values, registers a native command at
+command's full output). Without a plugin they use the core defaults: lock files and logs below the project's state directory, no refusals. A plugin that needs a different command, not only different values, registers a native command at
 the same path; it replaces the core's.
 
 A layer that replaces a write command's path brings its own write unit: `sm self reviews` names it when a change
@@ -274,7 +272,7 @@ One typed model, layered. Precedence, highest first:
 
 1. command line (`--format`, `--project DIR`)
 2. environment: `SM_FORMAT`, `SM_PROJECT__PLUGIN`, `SM_ALARMS__STALL_MINUTES`, and for the plugin
-   `SM_<PLUGIN>__<FIELD>` (`SM_HEINZEL__ADMIT_LIVE=1`). `STEUERMASCHINE_PLUGIN` is an alias for one release.
+   `SM_<PLUGIN>__<FIELD>` (`SM_TOY__WORLD=/tmp/world.json`). `STEUERMASCHINE_PLUGIN` is an alias for one release.
 3. the project's `steuermaschine.toml`: the nearest one from the current directory up
 4. the user's `~/.config/steuermaschine/config.toml`: the default project when no project file is found
 5. defaults
@@ -300,6 +298,9 @@ world = ".sim/world.json"
 `STEUERMASCHINE_USER_CONFIG`, `STEUERMASCHINE_PROJECT`, `STEUERMASCHINE_RELEASE`, `STEUERMASCHINE_LIVE`,
 `STEUERMASCHINE_AGENT`, the XDG directories), which are one typed model too (`config.Environment`). A secret is a `SecretStr` and is printed
 masked; a token is read only from the variable a setting names (`config.secret`).
+
+A setting nobody knows is an error. A setting that an older `sm` had is not: the model names it in `RETIRED` with what does its work
+today, the value is ignored, and `sm self config` shows it as `retired: read and ignored`. So an update never stops at an old file.
 
 The core reads the environment in `config.py` only; `tests/test_core_settings.py` enforces it and lists the few
 reads left in native plugin modules (inside reviewed units). Handing the environment on to a child process is not
@@ -377,14 +378,14 @@ Everything Heinzelmännchen-specific. The core has no word of it (`tests/test_co
 
 | Part | Where | State |
 |---|---|---|
-| Native commands: `head`, `ci`, `queue`, `release`, `daemon`, `mini`, `beads`, `doc`, `gate`, `guard`, `timing`, `lim`, `note`, `status`, `tick`, `why` | `native/<area>.py`, logic in `native/<area>_lib/`; registry `native/__init__.py` | built, live; every command `@native` with a result model |
+| Native commands: the everyday ones of `sm -h` (`check`, `ship`, `why`, `status`, `flow`, `work`, ...) and the hidden ones that jobs, hooks and repairs call (`sm self tree --all`) | `native/<area>.py`, logic in `native/<area>_lib/`; registry `native/__init__.py` | built, live; every command `@native` with a result model |
 | Pipeline `head admit` (typed as `sm ship`) | `pipelines/head_admit.py`, `pipelines/common.py` | built; each step calls a native command through `native.call`, so that command's own writers' lock holds |
 | Tool map | `toolmap.py`, registered through `Plugin.tool_map()` | built |
 
 ### The pipeline
 
 ```
-head admit:   check -> full suite -> push -> pr* -> queue*
+head admit:   check -> suite -> protected review (STOP, protected paths only) -> pr* -> queue*
 ```
 
 `head admit` ships one head: it checks, pushes, opens the PR and queues it, and CI merges on green. A change to `.github/`,
@@ -510,16 +511,7 @@ The live `sm` was broken twice on its first night because development and use sh
 `steuermaschine` and the short `sm`, decided by the owner. `command -v sm` was empty on this machine before it
 was installed; there is no common Unix command of that name.
 
-## 11. Open decisions for the owner
-
-1. **How strong must reviewer identity be?** Today a name. Recommendation: keep names now; add a rule
-   `review.require_other_model = true` (the verdict's model must differ from the author's) as the next step, and
-   signed verdicts only when agents on different machines review each other.
-2. **Shared store for a fleet: files on a synced directory, a small server, or the forge itself (issues and
-   commit statuses as receipts)?** Recommendation: the forge. Receipts become visible where the PR is, and no new
-   service has to stay up.
-
-## 12. Core providers (built: `steuermaschine/github/`)
+## 11. Core providers (built: `steuermaschine/github/`)
 
 GitHub and Sonar ship in the core, behind the Protocols of section 4, so a project has `sm ci` and `sm pr` without
 a plugin. Nothing in the package names a project; the repository comes from settings or from `gh` itself.
@@ -642,17 +634,15 @@ Environment: `SM_GITHUB__REPO`, `SM_SONAR__PROJECT_KEY`, and so on. Unknown keys
 `tests/test_core_github_client.py`, `_forge.py`, `_sonar.py`, `_cli.py` run against fakes: no network, no real
 `gh`. `tests/test_core_github_live.py` is opt-in (`SM_LIVE_TESTS=1 SM_LIVE_GITHUB_REPO=OWNER/NAME`) and read-only.
 
-### Open
+### Not wired, not proven
 
-- The commands are core commands registered by `github.cli.register`; they print through `emit` with their model.
 - `core_providers` does not set `forge` and `ci` to `GitHub`; the commands build it themselves from `[github]`.
 - `merge`, `tag`, `create_pr --live`, `cancel_run --live` and `write_variable --live` are tested against the fake
   only; none was run against a real repository.
 
-## 13. What is generic and where it lives (definition of done, item 5)
+## 12. What is generic and where it lives
 
-Measured 2026-11-13 on main `f9134cc`; updated on `feat/dod-5-6` (moved to core: the run lock, output limiter, section reader and
-window status commands, the CI log reading, the sm process shapes). "Usable without the plugin" means: importable and tested with
+"Usable without the plugin" means: importable and tested with
 `plugins = ["none"]` or another plugin, with no import from `steuermaschine_heinzel` (the core tests import the
 plugin nowhere except `test_core_names.py`, which checks the core for Heinzel words).
 
@@ -680,5 +670,5 @@ What is left in the plugin that looks generic, and why it stays:
 | `ci why`, `ci faillog`, `ci watch` | `native/ci_read.py`, `ci_lib/cause.py` | the log cutting is core now; the failure classes, the known-failure registry and the next command (`ci one rerun`) are project rules | stays |
 | `guard heavy`, `guard git`, `guard uv`, load guard, governor | `native/guards.py`, `guards_lib/` | project paths (builder worktrees, the management checkout, live tool names) and rules; the hook protocol (`guardhook.py`) and the sm process shapes (`smprocs.py`) are core | stays |
 
-Not generic, stays in the plugin: admission and packets, the merge queue and train, the release recipe, beads,
+Not generic, stays in the plugin: the merge queue and train, the release recipe, the issues,
 Mini verification, briefs and handoff, the project's go decisions and alarm rules.
