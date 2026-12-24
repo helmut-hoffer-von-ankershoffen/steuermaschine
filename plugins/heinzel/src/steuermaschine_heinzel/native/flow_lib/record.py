@@ -33,7 +33,7 @@ PREFIX = re.compile(r"^heinzel-management-")
 
 
 def folder() -> Path:
-    return statedir.path(FOLDER)
+    return statedir.root() / FOLDER  # not `path`: it compares the name with every old one, up to 2 ms more in a call of the guard
 
 
 def file_of(at: float) -> Path:
