@@ -266,7 +266,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   (`ci sonar-close`), `sm why main` (`ci main`), `sm self runners apply` (`runners apply`). `sm` answers an old name with the new one.
 - Commands that nobody and nothing called for 30 days are gone: `sm timing gate`, `hosted` and `stages`, `sm ci classify`,
   `sm ci import-hosted`, `sm ci triage`, `sm ci quarantine`, `sm doc skills generate` and `link` (`sm self doc` prints every command
-  with its help; no file stores it a second time), `sm doc section`, `sm doc checkpoint`, `sm doc velocity` and `velocity-record`.
+  with its help; no file stores it a second time), `sm doc section`, `sm doc checkpoint`, `sm doc velocity` and `velocity-record`,
+  `sm head preflight` (`sm check` is the local check), `sm head coverage`, `sm head junit`, `sm head review-brief`.
 
 ### Fixed
 

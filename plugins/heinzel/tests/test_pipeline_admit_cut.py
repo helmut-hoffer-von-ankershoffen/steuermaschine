@@ -25,7 +25,6 @@ from steuermaschine.testing import fake_providers, invoke
 from steuermaschine.testing.fakes import FakeVcs
 from steuermaschine_heinzel.native.admission_lib.ops import ApplyResult, canonical_sha256
 from steuermaschine_heinzel.native.go_lib import decide as rules
-from steuermaschine_heinzel.native.preflight import HeadPreflight
 from steuermaschine_heinzel.native.release import ReleaseRun
 from steuermaschine_heinzel.native.release_admit_lib.release_ops import ReleasePrepareResult
 from steuermaschine_heinzel.native.release_read import NotesAudit, ReleaseVerify, SurfaceCheck
@@ -230,51 +229,6 @@ def test_go_names_phase_next_and_trap_from_the_pipeline_state(case, kind, next_,
 
 
 # ----------------------------------------------------------------------------- the Fable sweep: P1, P2, P3
-TREE = "7ee" + "a" * 37
-VALIDATION_SHA = "c0de" + "b" * 36
-
-
-def hosted_preflight(wt, lanes=("web-2",)):
-    return lambda **kw: HeadPreflight(title="head", ready=True, verdict="READY", head=HEAD, base=MAIN, hosted_lanes=list(lanes), selection_sha256=read(kw),
-                                      next=f"sm head validate {wt} --lanes {','.join(lanes)}")
-
-
-def lane_ref(lane: str) -> str:
-    from steuermaschine_heinzel.native.window import lane_branch
-
-    return lane_branch(BRANCH, lane, HEAD)
-
-
-def receipt(tmp_path: Path, run: int, lane: str, **over) -> None:
-    """The line `sm head validate` (dispatch_lib.focused.record) leaves for one lane run."""
-    path = tmp_path / "dispatch" / "focused-runs.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"run": run, "kind": "dispatch", "what": f"dispatch e2e {lane} x1 on ubuntu-24.04 @ {lane_ref(lane)}", "branch": lane_ref(lane),
-           "attempt": 1, "jobs": 1, "arm_jobs": 0, "result": None, **over}
-    with path.open("a") as f:
-        f.write(json.dumps(row) + "\n")
-
-
-def validation_gh(runs: dict | None = None, **run) -> FakeGh:
-    """GitHub as `sm head validate` leaves it: the focused job dispatched on the lane's ref, on a throwaway commit of this tree."""
-    gh = FakeGh().on(f"rev-parse {HEAD}^{{tree}}", TREE)
-    for rid, fields in (runs or {9101: {"lane": "web-2", **run}}).items():
-        lane = fields.pop("lane")
-        gh.on(f"repos/o/core/actions/runs/{rid}", {"id": rid, "head_branch": lane_ref(lane), "head_sha": VALIDATION_SHA, "status": "completed",
-                                                   "conclusion": "success", "event": "workflow_dispatch",
-                                                   "path": ".github/workflows/focused-job.yml", **fields})
-    gh.on(f"repos/o/core/git/commits/{VALIDATION_SHA}", {"sha": VALIDATION_SHA, "tree": {"sha": TREE}})
-    gh.on(f"repos/o/core/git/commits/{HEAD}", {"sha": HEAD, "tree": {"sha": TREE}})
-    gh.on("repos/o/core/git/commits/" + "d" * 40, {"sha": "d" * 40, "tree": {"sha": "f" * 40}})
-    return gh
-
-
-
-
-
-
-
-
 def release_packet(tmp_path: Path) -> tuple[Path, list[str]]:
     packet = tmp_path / "review" / "release-0.9.40" / "packet.json"
     packet.parent.mkdir(parents=True)
@@ -381,11 +335,3 @@ def test_c1_resume_runs_with_the_approved_plan_and_the_plan_may_change_before_it
 
 
 # ----------------------------------------------------------------------------- campaign g3: head-admit CHANGES
-
-
-
-
-
-
-
-

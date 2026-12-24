@@ -122,9 +122,9 @@ def rerun_hint(wt: object) -> str:
 
 
 def bound(rt: Any, wt: Path, base: str, allow_full: bool = False, full: bool = False, rerun_flaky: str = "") -> cheap.Ctx:
-    """The context of one run: the preflight's wiring, with the merge-base as the base (what the head itself changes)."""
+    """The context of one run: the shared wiring, with the merge-base as the base (what the head itself changes)."""
     inner = _preflight.bound(rt, wt, allow_full or full, full, None if full else cheap.FAST_SECONDS, rerun_flaky=rerun_flaky, rerun_hint=rerun_hint(wt))
-    c = cheap.Ctx(full=full, wt=wt, standards=inner.standards, sh=inner.sh, gate=inner.gate, meta=inner.meta, gh=inner.gh, repo=inner.repo)
+    c = cheap.Ctx(full=full, wt=wt, standards=inner.standards, sh=inner.sh, gate=inner.gate)
     c.sha = c.git("rev-parse", "HEAD")[1].strip()
     rc, merge_base = c.git("merge-base", base, "HEAD")
     if rc != 0 or not c.sha or not merge_base.strip():

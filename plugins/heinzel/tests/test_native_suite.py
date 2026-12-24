@@ -203,7 +203,7 @@ def test_both_sides_of_a_rename_are_judged(tmp_path):
     git("commit", "-qm", "two")
     head.bind(base)
     c = head.Ctx(wt=tmp_path, standards=[], sh=lambda cmd, cwd=None, **kw: (0, subprocess.run([str(w) for w in cmd], cwd=cwd, capture_output=True, text=True, check=True).stdout),
-                 gate=None, meta=None, scoped=None, gh=None, repo="")
+                 gate=None)
     assert sorted(c.changed()) == ["plugins/a.py", "src/a.py"]
 
 

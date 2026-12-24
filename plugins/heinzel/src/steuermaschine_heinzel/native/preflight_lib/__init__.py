@@ -1,2 +1,2 @@
-"""The moved logic of `sm head preflight`, `sm head meta` and `sm head coverage`: `head` (the checks of a Core head),
-`ci_meta` (commit subjects, title, branch, confidential terms) and `scoped_cov` (the hosted scoped coverage check)."""
+"""What `sm check`, the suite, `sm ship` and `sm head meta` share: `head` (the hook's type checks, test selection and the standards
+tests), `ci_meta` (commit subjects, title, branch, confidential terms) and `texts` (what may be published)."""
