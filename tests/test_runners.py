@@ -115,6 +115,24 @@ def test_every_runner_host_of_the_hosts_file_with_its_availability(gather):
     assert fake.writes() == []
 
 
+def test_the_jobs_that_wait_for_a_machine_of_ours_are_listed_the_oldest_first_without_another_call(gather, tmp_path):
+    plain = gh()
+    assert gather(plain).model_dump()["jobs_waiting"] == []
+    (tmp_path / "jobs.json").unlink()  # the second read asks as much as the first
+    fake, own = gh(), ["self-hosted", "example-mac-ci"]
+    fake.on(f"api repos/{REPO}/actions/runs/11/jobs", {"jobs": [
+        job("young", own, status="queued", started=3 * M, runner=None), job("old", own, status="queued", started=11 * M, runner=None),
+        job("ui", own, status="in_progress", started=5 * M), job("hosted", ["macos-latest"], status="queued", started=20 * M, runner=None),
+        job("another's", ["self-hosted", "other"], status="queued", started=30 * M, runner=None), job("lint", ["ubuntu-latest"], status="queued", runner=None)]})
+    data = gather(fake).model_dump(mode="json")
+    assert [(j["job"], j["elapsed_minutes"]) for j in data["jobs_waiting"]] == [("old", 12.0), ("young", 4.0)]
+    first = data["jobs_waiting"][0]
+    assert set(first) == set(data["jobs_now"][0]) and (first["pr"], first["repo"], first["label"], first["run"]) == (5, REPO, "example-mac-ci", 11)
+    assert (first["started"], first["runner"], first["host"]) == ("", "", "")  # it has not started
+    assert [j["job"] for j in data["jobs_now"]] == ["ui"] and data["hosted_macos"]["queued"] == 1
+    assert sorted(fake.calls) == sorted(plain.calls)
+
+
 def test_the_default_text_is_one_line_per_mac_then_what_runs_and_the_summaries(gather):
     lines = gather(gh()).render()
     assert [line.split()[0] for line in lines[:3]] == ["build-a", "build-b", "gone"]

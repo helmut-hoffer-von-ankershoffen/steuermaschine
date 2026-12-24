@@ -79,7 +79,7 @@ def test_json_is_the_documented_contract(tmp_path):
     out, fake = run(tmp_path, "--format", "json", "status", "--runners")
     assert out.exit_code == 0, out.stdout
     data = json.loads(out.stdout)
-    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread", "rate_limit",
+    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_waiting", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread", "rate_limit",
                          "golden_latest"}  # no host without --host
     assert data["runners"][0] == {"name": PRO_VM, "labels": ["self-hosted", "macOS", "ARM64", SHARED, "mini-pro"], "status": "online", "busy": True,
                                   "host": "mini-pro"}

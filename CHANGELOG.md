@@ -14,6 +14,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   tracker, so it answers at once, offline too, and names what it does not know. The steps are noted where they happen (`sm work`, `sm
   ship`, the merge queue); an agent is seen through the command guard, its folder and branch only, never a command. `sm flow
   --backfill` fills in the last 14 days once. `--format json` is a stable contract: docs/flow.md.
+- `sm status --runners --format json` lists the jobs that wait for one of our own runners as `jobs_waiting`, the oldest first, in the
+  shape of `jobs_now`. Until now only waiting jobs of hosted runners were counted. It takes no further call to GitHub.
 - A command that reads the tracker no longer waits for it. A sync with GitHub holds the tracker's lock for minutes, and every
   `sm work list`, `sm status` and alarm stood behind it. sm now keeps one private file with every bead, `tracker.json` in its state
   directory, renewed after each write, right before each push and by the ticks. It names the state of the database it was made from: a read that
