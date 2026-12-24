@@ -150,11 +150,19 @@ def probe_since_tag(w: World, main_sha: str, latest: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- the merge queue, the train, releases
+def open_batch(items: list[dict]) -> dict | None:
+    """As `batch_queue.open_batch`, whose module needs the queue's settings: the row of the batch under test."""
+    return next((i for i in items if i.get("batch_members") and not i.get("batch_done")), None)
+
+
 def queue_waits(items: list[dict], now: float) -> list[str]:
     """`item 790: waiting 277 min: BLOCKED with green checks ...` for every queued PR, from what the last tick recorded."""
     out = []
+    batch = open_batch(items)
     for item in items:
         if item.get("status") != "queued":
+            continue
+        if batch and item is not batch and item.get("repo") == hzlib.CORE:  # waits on purpose while the batch is tested
             continue
         if item.get("waiting_since"):
             out.append(f"item {item['key']}: waiting {int((now - item['waiting_since']) / 60)} min: {item.get('wait_reason') or 'reason not recorded'}")
@@ -198,7 +206,9 @@ def probe_queue(w: World) -> dict[str, Any]:
     scope = hzlib.freeze_scope(w.state_dir)
     queued = [str(i.get("key")) for i in data["items"] if i.get("status") == "queued"]
     added = {str(i.get("key")): i.get("added") for i in data["items"] if i.get("status") == "queued" and i.get("added")}
-    return {"queued": queued, "freeze": scope != "open", "freeze_scope": scope, "verdict": queue_verdict(data, scope, queue_waits(data["items"], w.now())),
+    batch = open_batch(data["items"])
+    return {"queued": queued, "batch": str(batch.get("pr") or "") if batch else "",
+            "in_batch": [str(m.get("key")) for m in batch.get("batch_members") or []] if batch else [], "freeze": scope != "open", "freeze_scope": scope, "verdict": queue_verdict(data, scope, queue_waits(data["items"], w.now())),
             "main_runs": [{"databaseId": r.get("databaseId"), "headSha": r.get("headSha"), "status": r.get("status"), "conclusion": r.get("conclusion") or ""}
                           for r in main_runs(w)], "added": added}
 
@@ -295,6 +305,8 @@ def probe_pipelines(w: World) -> list[Any]:
         row["external_done"] = any(v.get("status") == "done" and k in ("apply", "pr", "queue", "admit apply", "resume") for k, v in (state.get("steps") or {}).items())
         if state.get("status") == "running" and isinstance(state.get("pid"), int):
             row["alive"] = _alive(state["pid"])
+        if state.get("arg") and not row.get("alive") and state.get("pipeline") == "head.admit" and not Path(str(state["arg"])).is_dir():
+            continue  # its worktree is gone: merged, or given up; no command can continue it
         if state.get("pipeline") == "head.admit" and state.get("arg"):
             try:
                 row["worktree_head"] = w.sh(["git", "-C", str(state["arg"]), "rev-parse", "HEAD"], timeout=5).strip()
