@@ -6,7 +6,7 @@ tags the merge commit, `publish.yml` makes the GitHub release. sm drives and che
 1. dispatch (--live): `release.yml` on main, bound to main's exact SHA; the run ID goes into the receipt (per repo);
 2. the run must end green; then the release PR it opened is read: title, branch, head and its changed files, which
    must all be version files (the repository's `version_files` patterns); the version and the head go into the receipt;
-3. the merge is the coordinator's, pinned to that head (the printed `gh pr merge ... --match-head-commit`): this slice
+3. the merge is the coordinator's, pinned to that head (the printed `gh pr merge ... --match-head-commit ... --author-email`): this slice
    never merges, until one reviewed live run of acme;
 4. after the merge: the PR's head is still the recorded one, the tag vX.Y.Z points at its merge commit, and the GitHub
    release vX.Y.Z has its assets. The receipt is then also keyed by repository and version, like plugin_dispatch; a
@@ -26,6 +26,7 @@ from steuermaschine.github import Gh
 from steuermaschine.models import Model
 
 from ..admission_lib.identity import OWNER
+from ..queue_lib import merge_author
 from ..release_tools import Stop, find_run, main_sha, tag_commit, wait_run
 
 RECEIPT = "heinzel.release.tag-plugin"  # store kind; key: the repository (in flight) or REPO@VERSION (released)
@@ -140,7 +141,11 @@ def release(rt: Any, name: str, plugin: TagPlugin, live: bool, timeout_minutes: 
     store.save(RECEIPT, repo, {**receipt, "version": out.version, "pr": out.pr, "head": out.head})
     if pr.get("state") != "MERGED":
         out.step = "ready-to-merge"
-        out.next = (f"gh pr merge {out.pr} -R {repo} --merge --match-head-commit {out.head}   (the coordinator, pinned to this head; "
+        author, why = merge_author.read(repo)
+        if why:
+            raise Stop(f"release PR #{out.pr} is ready, and nothing may merge it: {why}")
+        out.next = (f"gh pr merge {out.pr} -R {repo} --merge --match-head-commit {out.head} --author-email {author}   "
+                    f"(the coordinator, pinned to this head; "
                     f"then sm release plugin {name} --live verifies {plugin.tag_workflow} and {plugin.publish_workflow})")
         return out
     out.merge_commit = str((pr.get("mergeCommit") or {}).get("oid") or "")

@@ -9,10 +9,12 @@ from test_native_auto_review import BASE, HEAD, said, view
 from test_native_ci_triage import REPO, runtime_for
 
 from steuermaschine.github.testing import FakeGh
+from steuermaschine.native import NativeRuntime, using
+from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import auto_merge as area
 from steuermaschine_heinzel.native import auto_review, queue
-from steuermaschine_heinzel.native.queue_lib import auto_arm, direct, hzlib
+from steuermaschine_heinzel.native.queue_lib import auto_arm, direct, hzlib, merge_author, stall
 from steuermaschine_heinzel.native.status_lib import prtable
 
 OWNER = REPO.split("/")[0]
@@ -95,7 +97,16 @@ def test_a_ready_pr_in_a_repo_without_a_queue_is_listed_then_merged_on_live(worl
     rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
     assert invoke(rt, ["queue", "auto"]).stdout.strip() == "steuermaschine #9: would-merge" and not gh.writes()
     out = invoke(rt, ["queue", "auto", "--live"])
-    assert "steuermaschine #9: merged" in out.stdout and merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD}"]
+    assert "steuermaschine #9: merged" in out.stdout and merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"]
+
+
+def test_without_a_noreply_address_the_pass_merges_nothing(world_of_prs, monkeypatch):
+    monkeypatch.setattr(hzlib, "OWNER_EMAIL", "someone@example.com")
+    gh = FakeGh().on("pr merge", "")
+    rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
+    out = invoke(rt, ["queue", "auto", "--live"]).stdout
+    assert "steuermaschine #9: skipped (OWNER_EMAIL of queue_lib/hzlib.py is no GitHub noreply address" in out and not merged_cmds(gh)
+    assert "example.com" not in out
 
 
 def test_a_held_pr_is_never_merged_by_the_pass(world_of_prs):
@@ -121,6 +132,19 @@ def test_a_hold_set_while_the_pass_runs_stops_its_merge(world_of_prs, monkeypatc
     assert "waiting (held by sm ship --hold" in out.stdout and not merged_cmds(gh)
 
 
+def test_a_merge_refused_for_its_address_is_the_alert_and_the_next_merge_ends_it(world_of_prs):
+    gh = FakeGh().on("pr merge", Result(1, "", "GraphQL: Invalid email address (mergePullRequest)\n"))
+    rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
+
+    def alarms():
+        with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+            return stall.load()
+
+    assert merge_author.SETTING in invoke(rt, ["queue", "auto", "--live"]).stdout and merge_author.SETTING in alarms()["merge-author"]["text"]
+    gh.on("pr merge", "")
+    assert "steuermaschine #9: merged" in invoke(rt, ["queue", "auto", "--live"]).stdout and "merge-author" not in alarms()
+
+
 def test_a_hold_being_written_makes_the_pass_wait(world_of_prs):
     gh = FakeGh().on("pr merge", "")
     rt = world_of_prs([row(repo="steuermaschine", number=9)], gh)
@@ -134,7 +158,7 @@ def test_live_selection_can_act_only_on_the_named_repository_and_pr(world_of_prs
     rt = world_of_prs([row(number=9), row(repo="steuermaschine", number=10), row(repo="steuermaschine", number=9)], gh)
     out = invoke(rt, ["queue", "auto", "--repo", f"{OWNER}/steuermaschine", "--pr", "9", "--live"])
     assert out.stdout.strip() == "steuermaschine #9: merged"
-    assert merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD}"]
+    assert merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"]
     assert all("pr view 10" not in call and "repo=heinzel " not in call for call in gh.lines())
 
 
@@ -174,7 +198,7 @@ def test_release_and_incident_holds_of_core_let_direct_tooling_merges_through(wo
     assert auto_arm.freeze_without_candidate(hzlib.CORE) and auto_arm.freeze_without_candidate(hzlib.PLUGINS)  # the hold holds
     out = invoke(rt, ["queue", "auto", "--repo", f"{OWNER}/steuermaschine", "--pr", "9", "--live"])
     assert "steuermaschine #9: merged" in out.stdout  # owner 2026-12-08: a tool fix lands during the release that needs it
-    assert merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD}"]
+    assert merged_cmds(gh) == [f"pr merge 9 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"]
 
 
 def test_a_freeze_started_during_verification_does_not_hold_a_tooling_merge(world_of_prs, tmp_path, monkeypatch):
@@ -395,7 +419,7 @@ def test_a_pr_of_anyone_else_is_never_acted_on(world_of_prs):
     rt = world_of_prs([row(repo="steuermaschine", number=9, author="a-stranger"), row(repo="steuermaschine", number=10, author=OWNER.upper())], gh)
     out = invoke(rt, ["queue", "auto", "--live"]).stdout
     assert "#9" not in out and "steuermaschine #10: merged" in out and [c for c in gh.lines() if c.startswith("pr merge")] == [
-        f"pr merge 10 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD}"]
+        f"pr merge 10 -R {OWNER}/steuermaschine --squash --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"]
 
 
 def test_no_login_ends_the_reviews_of_the_pass(world_of_prs):

@@ -182,3 +182,19 @@ def test_other_freeze_diagnostics_do_not_automatically_requeue(queue, monkeypatc
     monkeypatch.setattr(train, "train", lambda *a, **kw: (False, "merge freeze appeared during final evidence validation"))
     queue.train_tick(now=10_000)
     assert queue.load()["items"][0]["status"] == "needs work"
+
+
+def test_a_pr_waits_in_the_queue_while_the_account_refuses_the_address(queue, monkeypatch):
+    """Nothing is wrong with the PR, so it is not `needs work`: the next tick merges it once the setting is on."""
+    train = queue.lib.load("merge_train")
+    attempt = train.train
+    queue.save({"items": [{"key": "803", "repo": CORE, "pr": "803", "status": "queued", "reviewed_head": PIN, "after": []}]})
+    view(monkeypatch, queue)
+    why = f"state CLEAN; gh pr merge exited 1: Invalid email address: the account takes it once {train.merge_author.SETTING} is on"
+    monkeypatch.setattr(train, "train", lambda *a, **kw: (False, why))
+    queue.train_tick(now=10_000)
+    row = queue.load()["items"][0]
+    assert (row["status"], row["reviewed_head"], row["detail"]) == ("queued", PIN, why)
+    monkeypatch.setattr(train, "train", attempt)
+    queue.train_tick(now=20_000)
+    assert queue.load()["items"][0]["status"] == "merged" and queue.merges[0][1]["expected_head"] == PIN

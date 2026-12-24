@@ -22,6 +22,7 @@ from steuermaschine.plugins import stack_of
 from steuermaschine.testing import fake_providers, invoke
 from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native import queue as area
+from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.plugin import plugin
 
 REAL = Path(__file__).parent / "fixtures" / "queue" / "state-2026-11-12.json"
@@ -308,7 +309,7 @@ def test_two_named_state_files_are_refused_and_without_the_setting_the_environme
 
 
 # ----------------------------------------------------------------------------- the loop's tick
-ARM = f"pr merge 801 -R {CORE} --squash --auto --match-head-commit {HEAD}"
+ARM = f"pr merge 801 -R {CORE} --squash --auto --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"
 
 
 def test_tick_arms_auto_merge_on_a_queued_pr_at_the_head_the_guard_read(rt, gh):
@@ -573,6 +574,16 @@ def test_a_freeze_that_starts_while_the_tick_arms_is_undone_at_once(rt, gh):
     assert invoke(rt, ["daemon", "queue"]).exit_code == 0
     assert [line for line in gh.lines() if line.startswith("pr merge")] == [ARM, f"pr merge 801 -R {CORE} --disable-auto"]
     assert items(rt)[-1]["detail"] == "merge freeze: auto-merge off until it lifts"
+
+
+def test_without_a_noreply_address_nothing_is_armed(rt, gh, monkeypatch):
+    monkeypatch.setattr(hzlib, "OWNER_EMAIL", "someone@example.com")
+    queue_one(rt)
+    gh.on("pr list", []).on("pr merge 801", "")
+    assert invoke(rt, ["daemon", "queue"]).exit_code == 0
+    row = items(rt)[-1]
+    assert row["status"] == "queued" and row["detail"].startswith("auto-merge not armed: OWNER_EMAIL of queue_lib/hzlib.py is no GitHub noreply address")
+    assert not [line for line in gh.lines() if line.startswith("pr merge")] and "example.com" not in json.dumps(row)
 
 
 def test_a_refused_arm_is_kept_queued_with_gh_s_reason(rt, gh):

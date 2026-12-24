@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..protocols import Clock, Commands
+from .author import checked, explained
 from .base import ProviderError
 from .client import Gh
 from .logs import job_log
@@ -438,9 +439,14 @@ class GitHub:
         repo, why = self.gh.repo()
         if why:
             raise ProviderError(why)
-        res = self.gh.run(["pr", "merge", str(pr), "-R", repo, f"--{self.merge_method}", "--match-head-commit", head], timeout=max(self.gh.timeout, 120), retry=False)
+        git = self.gh.c.run(["git", "config", "user.email"], cwd=self.gh.cwd, timeout=self.gh.timeout)
+        author, why = checked("" if git.rc else git.out, "`git config user.email`")
+        if why:
+            raise ProviderError(f"PR {pr} was not merged: {why}")
+        res = self.gh.run(["pr", "merge", str(pr), "-R", repo, f"--{self.merge_method}", "--match-head-commit", head, "--author-email", author],
+                          timeout=max(self.gh.timeout, 120), retry=False)
         if res.rc:
-            raise ProviderError(f"PR {pr} was not merged: {self.gh.why(res)}")
+            raise ProviderError(f"PR {pr} was not merged: {explained(self.gh.why(res))}")
 
     def tag(self, name: str, sha: str) -> None:  # external
         _, why = self.gh.api("git/refs", method="POST", fields={"ref": f"refs/tags/{name}", "sha": sha})
