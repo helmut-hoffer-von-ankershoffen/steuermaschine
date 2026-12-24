@@ -2727,7 +2727,8 @@ def add(args) -> int:
             print(f"refused: {why}", file=sys.stderr)
             return 1
     updated_from = getattr(args, "updated_from", None) or ""  # only `sm pr update` says it: its new head adds main to this one
-    if updated_from and not (checked_head and re.fullmatch(r"[0-9a-f]{40}", updated_from)):
+    by_hand = getattr(args, "by_hand", None) or ""  # and this instead, when the new head may hold more than main
+    if updated_from and (by_hand or not (checked_head and re.fullmatch(r"[0-9a-f]{40}", updated_from))):
         print("refused: --updated-from is not for a person: `sm pr update` queues a PR again with it", file=sys.stderr)
         return 1
     if checked_head is not None and (why := expected_head_problem(args, checked_head, reviewed, normal_head, bool(fix_forward) or any(p for _, _, p in purposes),
@@ -2883,7 +2884,7 @@ def add(args) -> int:
         with state_lock():
             data = load()  # a remote diff/head read may overlap a tick that pins a main failure
             red_by = main_recorded_red()
-            marked = [(i, *marks.keep(i, entry_of(data, i["key"]), red_by, updated_from)) for i in queued]
+            marked = [(i, *marks.keep(i, entry_of(data, i["key"]), red_by, updated_from, by_hand)) for i in queued]
             # the entry was read before the lock: when it went away since (`sm queue drop` takes an authorization back) or changed,
             # nothing lets the findings pass any more
             gone = [i for i in queued if i["key"] in by_entry and not i.get("guard_authorization")]
@@ -3150,6 +3151,7 @@ def _main(argv: list[str]) -> int:
     p.add_argument("--reason", metavar="TEXT", help="the written reason of --override")
     p.add_argument("--reviewed-head", metavar="SHA", help="pin one normal PR (any repository) to its reviewed full SHA; requires --reviewed")
     p.add_argument("--updated-from", metavar="SHA", help=argparse.SUPPRESS)  # `sm pr update` alone; `sm queue add` does not know it
+    p.add_argument("--by-hand", metavar="WHY", help=argparse.SUPPRESS)  # neither this
     kind = p.add_mutually_exclusive_group()
     kind.add_argument("--fixes-main", action="store_true", help="the PR that makes a red main green: it may merge while main is red, alone")
     kind.add_argument("--diagnostics-main", metavar="REASON", help="one reviewed core diagnostic, not a fix; requires --reviewed and pins its head")

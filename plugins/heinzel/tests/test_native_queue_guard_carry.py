@@ -63,6 +63,7 @@ def update_with(rt, monkeypatch, own_diff_after, findings="f"):  # noqa: F811
     read = []
     monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: findings,
                                                       own_diff_digest=lambda repo, head: read.append(head) or own_diff_after))
+    monkeypatch.setattr(own_diff, "beyond_main", lambda *args: "")
     return invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--expected-head", PR_HEAD]), sent, read
 
 

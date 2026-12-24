@@ -27,7 +27,7 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Result
 
-from .queue_lib import hzlib
+from .queue_lib import hzlib, own_diff
 from .ship_lib.public_identity import check_update
 
 SUBJECT = "chore: merge origin/main"
@@ -218,7 +218,7 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
                      f"fix the cause, then run sm pr update {number} again: it pushes this merge commit and merges nothing twice", code=1)
     out.pushed = True
     if entry is not None:
-        requeue(out, entry, word)
+        requeue(out, entry, word, main)
     return out
 
 
@@ -240,11 +240,20 @@ def repair_flag(entry: dict[str, Any]) -> str:
     return " --fixes-main" if entry.get("fixes_main") else ""
 
 
-def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool, old: str) -> tuple[list[str], str]:
-    """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). HEAD is this command's own
-    merge of origin/main into OLD: it adds no change of the PR's own. So the marks of the entry are not given again: the queue
-    takes them over as they stand, --fixes-main and an override with the red run each was given for (`queue_lib/marks.py`),
-    and says which of them ended. The operator's guard authorization moves along when the
+def by_hand(out: PrUpdated, main: str) -> str:
+    """Why the head that OUT pushed may hold more than its old head and MAIN; '' when it does not. A merge that this command found
+    in the worktree can be one that somebody made: after a conflict it asks for just that. What Git cannot tell counts as made."""
+    try:
+        return own_diff.beyond_main(Path(out.worktree), main, out.before, out.after)
+    except Exception as error:  # the head is pushed: whatever fails here, the PR must be queued again
+        return f"whether {out.after[:8]} adds only main cannot be read ({type(error).__name__})"
+
+
+def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool, old: str, made: str = "") -> tuple[list[str], str]:
+    """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). When HEAD adds nothing but
+    origin/main to OLD, the marks of the entry are not given again: the queue takes them over as they stand, --fixes-main and an
+    override with the red run each was given for (`queue_lib/marks.py`), and says which of them ended. MADE (`by_hand`) says that
+    nobody may have read what HEAD holds: then it is a new head like any other. The operator's guard authorization moves along when the
     guard reads the same findings and the PR's own diff is unchanged (AUTHORIZATION_HOLDS; `requeue` reads both). An independent review or a main-failure lane is bound to its
     reviewed head and never moves."""
     words = [*([word] if word and word != "core" else []), str(number)]
@@ -254,7 +263,7 @@ def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, autho
     if auth and not authorization_holds:
         return [], ("the diff guard reads other findings at the new head than the operator authorized; read them, then: "
                     f'sm queue add {" ".join(words)}{repair_flag(entry)} --expected-head {head} --authorize-guard "REASON"')
-    argv = ["--expected-head", head, "--updated-from", old]
+    argv = ["--expected-head", head, *(["--by-hand", made] if made else ["--updated-from", old])]
     if auth:
         argv += ["--authorize-guard", str(auth.get("reason") or "")]
     if entry.get("bead"):
@@ -264,8 +273,8 @@ def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, autho
     return [*argv, *words], ""
 
 
-def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
-    """Queue ENTRY again at the pushed head with its flags; what the queue said goes into OUT."""
+def requeue(out: PrUpdated, entry: dict[str, Any], word: str, main: str) -> None:
+    """Queue ENTRY again at the pushed head, into which MAIN was merged, with its flags; what the queue said goes into OUT."""
     from . import queue
 
     module = queue._queue()
@@ -284,11 +293,11 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
             return
         found, _ = module.guard_findings(out.repo, str(out.number))
         holds = found is not None and module.findings_digest(found) == auth.get("digest")
-    argv, why = requeue_argv(entry, word, out.number, out.after, holds, out.before)
+    argv, why = requeue_argv(entry, word, out.number, out.after, holds, out.before, by_hand(out, main))
     if why:
         out.requeue_refused = why
         return
-    flags = [w for w in argv if w.startswith("--") and w != "--updated-from"]
+    flags = [w for w in argv if w.startswith("--") and w not in ("--updated-from", "--by-hand")]
     if auth:  # the audit line first, as the queue's own carry (rebind.carry): no carried authorization goes unaudited
         from .queue_lib import overrides
 
@@ -333,7 +342,8 @@ def own_merges(git: Any, head: str, local: str, main: str) -> bool:
     "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone. Stopped after\n"
     "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds.\n"
     "A queued PR is queued again at the pushed head with its flags (--fixes-main and an --override with the red run each was\n"
-    "given for, --bead, --after; an --override of a red main ends when another run makes main red now; the operator's\n"
+    "given for, --bead, --after; an --override of a red main ends when another run makes main red now, and after a merge\n"
+    "that somebody resolved or changed by hand both flags end as at any new head: the output says why; the operator's\n"
     "--authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged; an\n"
     "authorization without that digest is dropped); the\n"
     "queue's gates run again. An independent review or a main-failure lane is bound to its head: it is not carried, and\n"

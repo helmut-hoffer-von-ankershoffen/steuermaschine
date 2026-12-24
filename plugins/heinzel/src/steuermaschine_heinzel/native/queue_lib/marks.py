@@ -12,7 +12,8 @@ nobody said that it repairs another failure. An automatic revert keeps its mark 
 (`revert_run`), which `revert_recovery` watches: at its own head, and without a decision of a person beside it.
 
 `sm pr update` makes a new head that adds nothing but main, also without a person, when the queue starts it. That is the
-same change of the PR, so the marks go over as they stand, each with the run it was given for: nothing is given again.
+same change of the PR, so the marks go over as they stand, each with the run it was given for: nothing is given again. A
+merge that somebody resolved or changed by hand is a new head like any other, and the line of a mark that ends says so.
 
 An independent review and the main-failure lanes are not kept: they are given again with their review. Everything that is
 dropped is said, with the command that gives it again. `sm queue drop` ends all.
@@ -79,19 +80,29 @@ def carried(override: dict[str, Any], old: str, new: str) -> dict[str, Any]:
             "identities": {**(override.get("identities") or {}), "head": new}, "carried_from": old}
 
 
-def keep(item: dict[str, Any], before: dict[str, Any], red: str, updated_from: str = "") -> tuple[list[str], list[str]]:
+def override_command(item: dict[str, Any], gate: str, red: str) -> str:
+    """What gives ITEM its override of GATE again, for the end of a line; '' for a review or a lane, which take none, and for a
+    red main (RED: its run) that is red no more."""
+    if item.get("reviewed_head") or lane(item) or (gate == main_red.GATE and not red):
+        return ""
+    return f'; to give it again: {queue_command(item)} --expected-head {item["guarded_head"]} --override {gate} --reason "REASON"'
+
+
+def keep(item: dict[str, Any], before: dict[str, Any], red: str, updated_from: str = "", by_hand: str = "") -> tuple[list[str], list[str]]:
     """Give ITEM, the new entry, what BEFORE has and the command did not name: (what was kept, a line for each mark that was not).
-    RED is the run that makes main red now, or ''. UPDATED_FROM is the head that `sm pr update` merged main into, if it did."""
+    RED is the run that makes main red now, or ''. UPDATED_FROM is the head that `sm pr update` merged main into, if it did.
+    BY_HAND says why its merge may hold more than main: it moves nothing, it is only said where a mark ends."""
     kept: list[str] = []
     lost: list[str] = []
     head = item["guarded_head"]
     updated = bool(updated_from) and before.get("guarded_head") == updated_from != head
     same = updated or before.get("guarded_head") == head
+    made = f" ({by_hand})" if by_hand and not same else ""
     if item.get("fixes_main"):
         item["fixes_run"] = red
     elif before.get("fixes_main"):
         if why := repair_ends(item, before, red, same):
-            lost.append(f"no longer queued as the repair of main: {why}; if it is the repair: {queue_command({'key': item['key'], 'fixes_main': True})}")
+            lost.append(f"no longer queued as the repair of main: {why}{made}; if it is the repair: {queue_command({'key': item['key'], 'fixes_main': True})}")
         else:
             item.update(fixes_main=True, **{field: before[field] for field in ("fixes_run", "revert_run") if field in before})
             kept.append("--fixes-main")
@@ -112,7 +123,7 @@ def keep(item: dict[str, Any], before: dict[str, Any], red: str, updated_from: s
     if before.get("override") and not item.get("override"):
         gate = before["override"].get("gate")
         if why := override_ends(before, red, same, updated):
-            lost.append(f"the override of {gate} is dropped: {why}")
+            lost.append(f"the override of {gate} is dropped: {why}{made}{override_command(item, str(gate), red)}")
         else:
             item.update(override=carried(before["override"], updated_from, head) if updated else before["override"], expected_head=head)
             kept.append(f"--override {gate}")

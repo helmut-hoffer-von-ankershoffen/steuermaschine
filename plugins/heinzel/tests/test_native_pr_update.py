@@ -2,6 +2,7 @@
 GitHub's update-branch, whose merge commit tripped the private-term deny-list on sm #109 and #110."""
 
 import json
+from pathlib import Path
 
 import pytest
 from test_native_queue_commands import gh, nothing_real, rt  # noqa: F401 - fixtures
@@ -225,7 +226,8 @@ def rows(rt):  # noqa: F811
     return json.loads(rt.state_file.read_text())["items"]
 
 
-def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("made", ["", "a hand-made merge"])
+def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypatch, made):  # noqa: F811
     queued(rt, bead="abc", guard_authorization={"head": HEAD, "base": "c" * 40, "digest": "d", "reason": "reviewed by hand", "findings": [],
                                                 "own_diff": "o"})
     sent = []
@@ -235,9 +237,13 @@ def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypat
     module = area._queue
     monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "d",
                                                       own_diff_digest=lambda repo, head: "o"))
+    asked = []
+    monkeypatch.setattr(pr_update.own_diff, "beyond_main", lambda *args: asked.append(args) or made)
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 0, out
-    assert sent[-1] == ["add", "--expected-head", MERGE, "--updated-from", HEAD, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
+    assert asked == [(Path(WT), MAIN, HEAD, MERGE)]  # every commit between the two heads, against the main that was merged
+    how = ["--by-hand", made] if made else ["--updated-from", HEAD]
+    assert sent[-1] == ["add", "--expected-head", MERGE, *how, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
     assert "queue: queued steuermaschine #109 at bbbbbbbb, kept: --expected-head, --authorize-guard, --bead" in out.stdout
 
 

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 
 import pytest
+from test_native_queue_rebind import Repo
 
 from steuermaschine_heinzel.native import pr_update
-from steuermaschine_heinzel.native.queue_lib import auto_arm, hzlib, main_plan, main_red, revert_recovery, sonar_main
+from steuermaschine_heinzel.native.queue_lib import auto_arm, hzlib, main_plan, main_red, own_diff, revert_recovery, sonar_main
 from steuermaschine_heinzel.native.queue_lib import queue_daemon as qd
 
 HEAD, NEXT, BASE = "a" * 40, "b" * 40, "c" * 40
@@ -190,7 +192,8 @@ def test_an_override_of_a_red_main_stays_only_for_its_own_run(world, monkeypatch
     qd.update(main_failure=now)
     assert add("--expected-head", HEAD, "--bead", "abc") == 0
     assert ("override" not in row()) is bool(why)
-    assert (f"the override of main-red is dropped: {why}\n" in capsys.readouterr().err) is bool(why)
+    again = f'; to give it again: sm queue add 812 --expected-head {HEAD} --override main-red --reason "REASON"' if now else ""  # none for a green main
+    assert (f"the override of main-red is dropped: {why}{again}\n" in capsys.readouterr().err) is bool(why)
 
 
 @pytest.mark.parametrize(("status", "stays"), [("queued", True), ("needs work", False)])
@@ -314,6 +317,89 @@ def test_an_update_never_gives_an_override_for_another_run(world, monkeypatch, c
     assert main_red.record_applies(row()) and written == [given, record]
     assert add("--expected-head", NEXT, "--bead", "abc") == 0
     assert row()["override"] == record and len(written) == 2  # queued again at the same head: not carried a second time
+
+
+def conflict(repo):
+    """Main and the PR change the same place; somebody resolves it, with a line of his own."""
+    repo.git("checkout", "--quiet", "main")
+    repo.edit("app.py", "if x:\n    pass\n", "if x:\n    pass\n    main_line()\n")
+    repo.commit("main touches the PR's spot")
+    repo.git("checkout", "--quiet", "pr")
+    with pytest.raises(subprocess.CalledProcessError):
+        repo.git("merge", "--quiet", "--no-ff", "main")
+    (repo.path / "app.py").write_text("resolved = True\n")
+
+
+def edited(repo):
+    """A merge without a conflict, and a new file inside it."""
+    repo.merge_main()
+    repo.git("reset", "--quiet", "--hard", repo.reviewed)
+    repo.git("merge", "--quiet", "--no-ff", "--no-commit", "main")
+    (repo.path / "new.py").write_text("nobody = 'read this'\n")
+
+
+def pushed_merge(repo, how):
+    """What `sm pr update` pushed: the merge that it found with its own subject, after HOW, or its own clean one."""
+    if how in (conflict, edited):
+        how(repo)
+        repo.commit(pr_update.SUBJECT)
+    else:
+        repo.merge_main()
+    main, head = repo.git("rev-parse", "main"), repo.git("rev-parse", "HEAD")
+    if how == "lost":  # the merge is right, but the commit that main was at is missing
+        (repo.path / ".git" / "objects" / main[:2] / main[2:]).unlink()
+    return main, pr_update.PrUpdated(repo=hzlib.CORE, number=812, worktree=str(repo.path), before=repo.reviewed, after=head, merged=True, pushed=True)
+
+
+@pytest.mark.parametrize("mark", ["--fixes-main", "main-red", "merge-freeze"])
+@pytest.mark.parametrize(("how", "why"), [
+    (None, ""), (conflict, "(a conflict, resolved by hand)"), (edited, "is a hand-made merge: its tree is not the merge of"), ("lost", "cannot be read")],
+    ids=["clean", "conflict", "edited", "unreadable"])
+def test_a_merge_that_somebody_made_takes_no_mark_along(world, tmp_path, monkeypatch, capsys, mark, how, why):
+    """Review B4: after a conflict sm asks for a merge commit with its own subject, and takes it over on the next run."""
+    (tmp_path / "repo").mkdir()
+    repo = Repo(tmp_path / "repo")
+    world["found"], world["head"] = [], repo.reviewed
+    monkeypatch.setattr(main_red, "publication_problem", lambda repo, number: "")
+    monkeypatch.setattr(qd, "main_red_jobs", lambda: {"run": 7, "sha": "d" * 40, "jobs": ["unit"]})
+    qd.update(main_failure=RED)
+    given = [mark] if mark == "--fixes-main" else ["--expected-head", repo.reviewed, "--override", mark, "--reason", "another part of the code"]
+    assert add(*given, "--bead", "abc", "--after", "811") == 0
+    if mark == "--fixes-main":  # with the run it was given for, the repair stays at any new head
+        qd.update(main_failure={**RED, "databaseId": 99})
+    main, out = pushed_merge(repo, how)
+    made = pr_update.by_hand(out, main)
+    assert why in made and bool(made) is bool(why)
+    words, refused = pr_update.requeue_argv(row(), "core", 812, out.after, True, out.before, made)
+    world["head"] = out.after
+    capsys.readouterr()
+    assert not refused and qd.main(["add", *words]) == 0
+    item, said = row(), capsys.readouterr().err
+    assert (item["guarded_head"], item["bead"], item["after"], item["status"]) == (out.after, "abc", ["811"], "queued")
+    assert bool(item.get("fixes_main") or item.get("override")) is not bool(why)
+    if not why:
+        assert "dropped" not in said and "no longer" not in said
+        return
+    (line,) = [line for line in said.splitlines() if "is dropped" in line or "no longer queued" in line]
+    again = line.partition(": sm ")[2]
+    assert f"({made})" in line and qd.main([word.replace("REASON", "another part of the code") for word in shlex.split(again)[1:]]) == 0
+    assert row().get("fixes_main") or row()["override"]["gate"] == mark  # the command in the line gives it again
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("git", 120), FileNotFoundError("git"), UnicodeDecodeError("utf-8", b"x", 0, 1, "bad")])
+def test_a_merge_that_cannot_be_compared_counts_as_made_by_hand(monkeypatch, error):
+    def fails(*args):
+        raise error
+
+    monkeypatch.setattr(own_diff, "beyond_main", fails)
+    out = pr_update.PrUpdated(repo=hzlib.CORE, number=812, worktree="/w", before=HEAD, after=NEXT)
+    assert pr_update.by_hand(out, "c" * 40) == f"whether {NEXT[:8]} adds only main cannot be read ({type(error).__name__})"
+
+
+def test_the_two_words_of_an_update_never_go_together(world, capsys):
+    world["found"] = []
+    assert add("--expected-head", HEAD, "--updated-from", NEXT, "--by-hand", "a hand-made merge") == 1
+    assert "--updated-from is not for a person" in capsys.readouterr().err and not qd.load()["items"]
 
 
 def test_an_override_whose_audit_line_cannot_be_written_is_not_carried(world, monkeypatch, capsys):
