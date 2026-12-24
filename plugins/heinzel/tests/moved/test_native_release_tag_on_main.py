@@ -79,7 +79,6 @@ def rel(tool, home, monkeypatch):
                       "mergeCommit": None})
         return type("Done", (), {"returncode": 0, "stderr": ""})()
     monkeypatch.setattr(r, "run_release_script", release_script)
-    monkeypatch.setattr(r, "checkout_branch", lambda work: w.branch)
     monkeypatch.setattr(r, "bump_prs", lambda tag: [dict(p) for p in w.prs])
 
     def simulated_open_bump_pr(version, bump_kind, intro, refresh):
@@ -101,7 +100,7 @@ def rel(tool, home, monkeypatch):
         done = r.run_release_script("release-work", "auto" if refresh else bump_kind, intro, extra)
         if done.returncode != 0:
             raise r.Stop("release.sh failed: " + done.stderr)
-        branch = r.checkout_branch("release-work")
+        branch = w.branch
         found = r.bump_pr(tag, branch)
         if not found or branch in known:
             raise r.Stop(f"release.sh left no new bump PR for {tag} (branch {branch!r})")

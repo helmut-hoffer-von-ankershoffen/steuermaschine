@@ -53,9 +53,6 @@ LIMITS = {"web": (3000, 60), "system": (1500, 60), "plugin": (3000, 60), "tools"
 SCOPES = {"web": "web", "system": "system", "plugin": "plugin", "tools": "ci"}
 
 
-PLUGIN_SCOPES = {"clock", "github", "atlassian", "google", "zoom"}
-
-
 TOOLS_PREFIXES = (".github/", "scripts/")
 
 

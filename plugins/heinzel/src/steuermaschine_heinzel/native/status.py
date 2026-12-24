@@ -172,9 +172,6 @@ RUNNER_LABELS = ("heinzel-mac", "heinzel-mac-release", "heinzel-mac-ci", "mini-p
 labels (a job that asked for one host)."""
 RUNNER_GATE = "SELF_HOSTED_MAC"
 GOLDEN_CONFIG = "research/mini-pro-runner/config.sh"  # in the management checkout: GOLDEN_VERSION is the latest image
-RUNNER_PROFILE = runners.Profile(labels=RUNNER_LABELS, gate_variable=RUNNER_GATE)
-
-
 def runner_profile(settings: dict[str, Any]) -> runners.Profile:
     """Core's labels and gate variable, or the settings' own."""
     return runners.Profile(labels=tuple(settings.get("status_runner_labels") or RUNNER_LABELS),

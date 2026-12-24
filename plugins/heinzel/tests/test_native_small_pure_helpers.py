@@ -8,7 +8,6 @@ import pytest
 from steuermaschine_heinzel import state as statedir
 from steuermaschine_heinzel.native.release_lib import wire as release_wire
 from steuermaschine_heinzel.native.release_read_lib import chores
-from steuermaschine_heinzel.native.ship_lib import push_gate_rules as rules
 from steuermaschine_heinzel.native.train_lib import wire as train_wire
 
 
@@ -39,22 +38,6 @@ def test_the_triage_and_post_publish_commands_print_what_they_found(monkeypatch,
 def state_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(statedir, "path", lambda name: tmp_path / name)
     return tmp_path
-
-
-def test_auto_defer_acts_only_on_a_starved_main_outside_the_cooldown_and_keeps_the_named_prs():
-    plan = rules.auto_defer_plan
-    assert plan(None, 30, [], None, 0) is None and plan(10, 30, [], None, 0) is None
-    assert plan(40, 30, [], None, 0, special_active=True) is None
-    assert plan(40, 30, [], 1000, 1100) is None  # the last auto-defer ran a minute ago
-    assert plan(40, 30, [], 1000, 9000) == ["sm", "ci", "defer", "--if-main-starved", "--minutes", "30"]
-    assert plan(40, 30, {9, 3}, None, 0)[-2:] == ["--keep", "3,9"]
-
-
-def test_special_workflows_and_pushing_gate_commands_are_recognised_by_name():
-    assert rules.special_run_active([{"status": "in_progress", "workflowName": " Acceptance "}]) is True
-    assert rules.special_run_active([{"status": "completed", "workflowName": "acceptance"}, {"status": "queued", "workflowName": "CI"}]) is False
-    assert rules.gate_command_pushes(["git", "push", "--force"]) is True and rules.gate_command_pushes(["make", "pr"]) is True
-    assert rules.gate_command_pushes(["git", "status"]) is False
 
 
 def test_child_command_lines_start_this_program_and_name_the_gate_and_ship_verbs(tmp_path, monkeypatch):

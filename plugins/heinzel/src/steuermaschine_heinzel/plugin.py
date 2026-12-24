@@ -82,9 +82,6 @@ class HeinzelSettings(AgentsSettings, AskAlarmSettings, AsksSettings, AutoReview
                                            "(`sm head sonar PR --repo OWNER/NAME`); a repository not listed has no Sonar reading.")
 
 
-CORE_SERVED = frozenset({"gate run", "gate status", "lim"})  # command paths the core's own commands serve now
-
-
 class Heinzel:
     name = "heinzel"
 

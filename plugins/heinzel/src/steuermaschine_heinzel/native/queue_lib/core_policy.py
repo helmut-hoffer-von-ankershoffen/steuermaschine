@@ -349,33 +349,6 @@ def at_commit_git(repo: str | Path, commit: str) -> Policy:
     return parse(blobs_at(repo, commit, {PATH})[PATH], commit)
 
 
-def at_tree_git(repo: str | Path, treeish: str) -> Policy:
-    """The manifest of a commit or tree named by `treeish`, resolved to its exact tree id first (a packet's trees)."""
-    git = shutil.which("git")
-    require(git, "git is not installed")
-    require(isinstance(treeish, str) and re.fullmatch(r"[0-9a-f]{4,40}", treeish), "invalid Core tree")
-    done = subprocess.run([str(git), "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{treeish}^{{tree}}"],
-                          capture_output=True, check=False, timeout=30, text=True, env=_git_env())
-    tree = done.stdout.strip() if done.returncode == 0 else ""
-    require(SHA.fullmatch(tree), f"no Core tree {treeish}")
-    return at_commit_git(repo, tree)
-
-
-COLLECTED_KINDS = ("pytest", "e2e", "vitest")  # what the case collector of this plugin can list
-
-
-def collected_kind(repo: str | Path, treeish: str, lane: str) -> str:
-    """The kind of focused `lane` in the reviewed policy of `treeish`; refuses a lane it does not name or can't collect.
-
-    Raises:
-        CandidateError: No policy, the lane is unknown there, or its kind has no collector here.
-    """
-    kind = at_tree_git(repo, treeish).lane_kind(lane)
-    require(kind is not None, f"lane {lane} is not a focused lane of Core's release policy at {treeish}")
-    require(kind in COLLECTED_KINDS, f"lane {lane} has kind {kind}, which the case collector cannot list")
-    return kind  # type: ignore[return-value]
-
-
 SPECIAL_MODES = frozenset(("120000", "160000"))  # a symlink or a gitlink: never "not CI", whatever its path
 
 
@@ -423,8 +396,3 @@ def ci_changes(repo: str | Path, base: str, head: str, *, errors_only: bool = Fa
         elif not errors_only and not policy.is_not_ci(path):
             reasons.append(f"{path}: CI path (not listed as not CI at base {base[:12]})")
     return tuple(reasons)
-
-
-def ci_changed(repo: str | Path, base: str, head: str) -> bool:
-    """True when the change from `base` to `head` touches Core's CI (see ci_changes; any doubt is True)."""
-    return bool(ci_changes(repo, base, head))

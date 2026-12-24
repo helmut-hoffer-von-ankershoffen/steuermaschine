@@ -236,7 +236,6 @@ def test_slots_and_load():
     assert r.free_slots([b("a", "x")] * 5, 10) == 7
     assert r.free_slots([b("a", "x")] * 5, 26) == 0
     assert r.free_slots([b("a", "x")] * 15, 1) == 0
-    assert r.refill_line(0, 9) == "" and r.refill_line(3, 9) == "REFILL: 3 free slots, 9 ready"
 
 
 def test_start_lines_skip_busy_and_limit():

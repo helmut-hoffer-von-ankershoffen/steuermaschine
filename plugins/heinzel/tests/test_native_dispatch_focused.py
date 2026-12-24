@@ -544,18 +544,8 @@ def test_selection_infers_kind_and_validates():
     assert c.selection(None, ["tests/unit/x.py"], kind="e2e")[2]
 
 
-def test_verify_hint_names_the_failing_job_not_ci_ok():
-    assert c.verify_hint(589, ["CI OK", "End-to-end web-2 (macos-latest)"]) .startswith('verify with: sm ci one rerun 589 --job "End-to-end web-2 (macos-latest)"')
-    assert "--job" not in c.verify_hint(42380545800, ["run"])
-
-
 def test_summarize_skips_skipped():
     assert c.summarize([job("a"), job("b", "skipped"), job("c", "success")], ["a", "b"]) == ["FAILURE   a"]
-
-
-def test_verify_hint_skips_code_scanning_and_sonar():
-    assert "--job" not in c.verify_hint(600, ["CodeQL", "SonarCloud Code Analysis"])
-    assert '--job "Test (ubuntu-24.04, Python 3.12)"' in c.verify_hint(600, ["CodeQL", "Test (ubuntu-24.04, Python 3.12)"])
 
 
 def test_rounds_follow_the_rule_of_three_with_a_cap():

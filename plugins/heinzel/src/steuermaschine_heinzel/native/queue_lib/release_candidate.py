@@ -417,11 +417,6 @@ def nonblocking_lane(
     return [job for job in jobs if job.get("name") not in wanted]
 
 
-def browser_journey_lane(jobs: list[dict[str, Any]], run_id: object, head: str) -> list[dict[str, Any]]:
-    """The browser journey alone as a non-blocking lane (sm #117; kept for callers of the older name)."""
-    return nonblocking_lane(jobs, run_id, head, (BROWSER_JOURNEY,))
-
-
 def job_inventory(get: Callable[[str], Any], run_id: int, attempt: int = 1) -> list[dict[str, Any]]:
     """Exhaust the job pages of one attempt and refuse inconsistent totals or duplicate IDs.
 

@@ -20,9 +20,6 @@ PLAYWRIGHT_DEPS_TIMEOUT = re.compile(
     r"'chromium', 'webkit', '--with-deps'\]' timed out after \d+ seconds"
 )
 APT_FETCH_STALL = re.compile(r"(?:^|[ \t])(?:Ign|Err):\d+ https?://", re.M)
-HARD = ("failure", "timed_out", "startup_failure")
-
-
 def tool_of(text: str) -> str | None:
     low = text.lower()
     return next((t for t in TOOLS if re.search(r"\b" + re.escape(t) + r"\b", low)), None)

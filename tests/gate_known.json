@@ -18,7 +18,6 @@
   "native/queue_lib/stall.py: import subprocess": "queue-release",
   "native/queue_lib/wire.py: import subprocess": "queue-release",
   "native/release_lib/candidate_capacity.py: import subprocess": "release",
-  "native/release_lib/notes_audit.py: import subprocess": "release",
   "native/release_lib/runner.py: import subprocess": "release",
   "native/ship_lib/push_gate_cli.py: import subprocess": "queue-release",
   "native/train_lib/train.py: import subprocess": "queue-release; the moved train starts its detached release runner (`sm daemon train --run X`, own session) and streams the release child's lines with Popen, which the core's runner cannot express; every other start goes through wire.run"

@@ -81,7 +81,3 @@ def start_lines(ready, in_progress, slots):
     busy = {b["id"] for b in in_progress}
     pick = [b for b in sorted(ready, key=lambda b: b.get("priority", 9)) if b["id"] not in busy and not (b.get("metadata") or {}).get("merged_in")]
     return [f"START {short(b['id'])} P{b.get('priority', '?')} {suggest_tier(b)}: {b['title'][:80]}" for b in pick[:slots]]
-
-
-def refill_line(slots, ready_n):
-    return f"REFILL: {slots} free slots, {ready_n} ready" if slots > 0 else ""

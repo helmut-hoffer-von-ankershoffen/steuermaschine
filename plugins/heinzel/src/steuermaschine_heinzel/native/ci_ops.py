@@ -261,12 +261,6 @@ def deferred_runs() -> list[dict[str, str]]:
     return deferred.runs(providers_of(rt).store, path_of(rt, "ci_ops_legacy_deferred_file"))
 
 
-def deferred_ids() -> set[str]:
-    """The ids of the deferred runs. For the merge queue: a cancelled check of one of them is not a failure."""
-    rt = runtime()
-    return deferred.ids(providers_of(rt).store, path_of(rt, "ci_ops_legacy_deferred_file"))
-
-
 @native("ci defer", writes=True, replaces=("hz-ci-defer",), help=H(
     "Free hosted runners: cancel queued and running CI of PR branches and record each run for its re-run.",
     "Use when main CI or a release candidate waits behind PR runs at the 20-job ceiling; never to stop a red run.",

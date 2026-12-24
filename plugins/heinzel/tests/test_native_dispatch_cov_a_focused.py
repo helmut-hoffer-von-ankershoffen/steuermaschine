@@ -159,10 +159,6 @@ def test_rerun_repeat_json_all_green_and_unknown_job_and_timeout(f, monkeypatch)
         f.rerun_repeat(run_row(), job("tests"), 1, False)
 
 
-def test_cmd_repeats(f):
-    assert f.cmd_repeats(SimpleNamespace(fail_rate="10%")) == 0 and f.lines
-
-
 def args(**more):
     return SimpleNamespace(**{"target": "5", "force": False, "job": None, "repeat": 1, "wait": False, "json": False, **more})
 
@@ -238,18 +234,10 @@ class Store:
         return contextlib.nullcontext()
 
 
-def test_cmd_status_and_watch(f, monkeypatch):
+def test_cmd_watch(f, monkeypatch):
     f.WIRE.store = Store()
     done = {"run": 5, "kind": "rerun", "what": "w", "branch": "fix/x", "attempt": 2, "jobs": 1, "arm_jobs": 0, "at": "t", "t": f.WIRE.clock.now(), "result": "success", "status": "completed"}
     f.STATE.write_text(json.dumps(done) + "\n" + json.dumps({**done, "run": 6, "branch": "other"}) + "\n")
-    f.STATE.with_suffix(".pending").write_text("x")
-    assert f.cmd_status(args(branch=None, json=False)) == 0
-    assert any("reconcile the uncertain focused start" in line for line in f.lines)
-    f.lines.clear()
-    assert f.cmd_status(args(branch="fix/x", json=True)) == 0
-    assert [r["run"] for r in json.loads(f.lines[-1])] == [5]
-    f.lines.clear()
-    assert f.cmd_status(args(branch="nobody", json=False)) == 0 and f.lines[-1].startswith("no focused run in the last 24 h")
     seen = []
     monkeypatch.setattr(f, "wait", lambda rid, names, as_json, label, attempt, *_: seen.append((rid, attempt)) or 0)
     assert f.cmd_watch(SimpleNamespace(run=5, json=False)) == 0 and seen == [(5, 2)]

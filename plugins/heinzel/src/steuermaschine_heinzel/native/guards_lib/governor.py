@@ -128,14 +128,6 @@ def pick(rows, already, n=STOP_BATCH, me=None, cwd=lambda p: "", shapes: Shapes 
     return cand[:n]
 
 
-def fresh_state() -> dict:
-    return {"stopped": {}, "last_resume": 0}
-
-
-def alive(pid, rows):
-    return any(r["pid"] == pid for r in rows)
-
-
 def same_process(pid, entry, rows):
     """The pid still runs the process that was stopped: alive with the recorded args (a reused pid has other args)."""
     return any(r["pid"] == pid and r["args"][:ARGS_KEPT] == entry.get("args") for r in rows)
@@ -206,10 +198,3 @@ def resume(st, kill, n, acts, dry, logf, why=""):
                 pass
             del st["stopped"][k]
     return acts
-
-
-def digest_line(st: dict, load: float, now: float | None = None) -> str:
-    n = len(st.get("stopped", {}))
-    long = held_too_long(st, now) if now is not None else []
-    alarm = f"; ALARM {len(long)} held > {HELD_ALARM_SECONDS // 60} min (longest pid {long[0][0]}, {long[0][1] / 60:.0f} min)" if long else ""
-    return f"GOV: stopped {n} pids, load {load:.0f}{alarm}" if (n or load > HIGH) else ""

@@ -40,7 +40,6 @@ from .dispatch_lib import rules
 
 KIND, KEY, LOCK = "heinzel.backfill", "state", "ci.backfill"
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
-KINDS = ("flaky", "main-lane", "candidate")
 RETRY_SECONDS = 1800
 BATCH_SECONDS = 600  # leave headroom below the 900 s focused pytest session limit
 KEEP_DONE_SECONDS = 2 * plan.DAY

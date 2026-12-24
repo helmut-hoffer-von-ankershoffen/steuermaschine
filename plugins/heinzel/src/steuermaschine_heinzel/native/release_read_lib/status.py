@@ -1,6 +1,6 @@
 """One-screen release status: the pure parts (which train is active, check counts, summary, text)."""
 
-import json, os, subprocess, sys, time
+import json, os, time
 from ... import state as statedir  # the plugin's state paths
 TRAIN_DIR = str(statedir.path("train"))
 

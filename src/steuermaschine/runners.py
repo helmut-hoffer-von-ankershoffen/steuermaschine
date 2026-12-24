@@ -34,7 +34,6 @@ from pydantic import Field
 from steuermaschine.models import Model
 
 RUNNER_NAME = re.compile(r"^ghr-(?P<host>.+)-\d+-\d{8}-\d{6}$")  # ghr-HOST-SLOT-YYYYmmdd-HHMMSS
-HOSTED = "macos-latest"
 FREE_KB = "df -k / | awk 'NR==2 {print $4}'"
 GATE_TEMPLATE = (  # the supervisor's own gate functions from its config, read-only: one `gate KEY=VALUE...` line (none on an older host)
     '( . "{dir}/bin/config.sh" >/dev/null 2>&1 || exit 0; '

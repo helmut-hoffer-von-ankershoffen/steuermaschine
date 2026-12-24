@@ -4,7 +4,6 @@ Rule: a starved main CI queue (oldest run waited >= `min_age` minutes) is one in
 Keep list = PR numbers in research/ci-keep.txt, PRs named `fix PR #N` in research/known-failures.toml (fix for red main),
 and the oldest ready PR (all checks completed, none failed) when the file contains the line `auto` or is absent.
 """
-import re
 from datetime import datetime, timezone
 
 WAIT, OK = 75, 0  # exit codes (75 = EX_TEMPFAIL: try again later)
@@ -24,35 +23,6 @@ def decide(age, min_age):
     if age is None or age < min_age:
         return OK, f"OK: main CI not starved (oldest queued {'none' if age is None else f'{age} min'} < {min_age}): push"
     return OK, f"OK: main CI has been queued {age} min (>= {min_age}); push anyway"
-
-
-def auto_defer_plan(age, min_age, keep, last_run_ts, now_ts, cooldown_min=30, special_active=False):
-    """hz-tick action: None when main CI is not starved, the last auto-defer ran < cooldown_min ago, or an Acceptance/compose/release-tag run is
-    active (special_active: they own macOS runners ~10-20 min), else the argv for
-    `hz-ci-defer --if-main-starved MIN [--keep PRS]`. Never touches main or release/* (hz-ci-defer guarantees it)."""
-    if age is None or age < min_age:
-        return None
-    if special_active or (last_run_ts is not None and now_ts - last_run_ts < cooldown_min * 60):
-        return None
-    argv = ["sm", "ci", "defer", "--if-main-starved", "--minutes", str(min_age)]
-    if keep:
-        argv += ["--keep", ",".join(str(n) for n in sorted(keep))]
-    return argv
-
-
-SPECIAL_WORKFLOWS = ("acceptance", "release tag", "publish", "standard app composition", "release one plugin", "release bumped plugins")
-
-
-def special_run_active(runs):
-    """True when a run of an Acceptance/Release tag/Publish/compose/plugin-release workflow is queued or in progress, by workflow NAME,
-    regardless of event or branch (gh json: workflowName,status)."""
-    return any(r.get("status") in ("queued", "in_progress") and (r.get("workflowName") or "").strip().lower() in SPECIAL_WORKFLOWS for r in runs)
-
-
-def gate_command_pushes(argv):
-    """Whether a command run through hz-gate pushes to a remote (git push / make pr): these must pass hz-push-gate first."""
-    words = [w for w in argv if not w.startswith("-")]
-    return words[:2] == ["git", "push"] or words[:2] == ["make", "pr"]
 
 
 RELEASE_CAP_MIN = 45  # a release hold never blocks a push longer than this, measured from the oldest active candidate run

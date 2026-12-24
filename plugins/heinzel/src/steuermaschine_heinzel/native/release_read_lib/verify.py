@@ -12,12 +12,9 @@ Several checks can be chained in one call with `--and`."""
 
 import argparse
 import json
-import sys
 import urllib.error
 import urllib.request
-from pathlib import Path
 
-from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from ..queue_lib import hzlib  # noqa: E402
 
 

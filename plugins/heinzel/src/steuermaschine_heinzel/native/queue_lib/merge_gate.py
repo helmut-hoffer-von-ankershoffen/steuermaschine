@@ -14,11 +14,9 @@ only ever adds: it refuses a write that would drop a required check. hz-hour and
 ruleset's bypass list, so `gh pr merge --admin` can't pass the gate. The owner's emergency route is AGENTS.md section 8."""
 
 import json
-import re
 import subprocess
 import sys
 import urllib.request
-from pathlib import Path
 
 from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from . import hzlib  # noqa: E402
@@ -34,9 +32,6 @@ PRIVATE = {
 }
 ACTIONS_APP = 15368  # GitHub Actions: only its check runs satisfy the requirement, not a status anyone can post
 BADGE = "https://raw.githubusercontent.com/{repo}/python-coverage-comment-action-data/endpoint.json"
-RED_BELOW = re.compile(r"^\s*MINIMUM_ORANGE:\s*[\"']?(\d+)", re.M)
-
-
 def http_json(url: str):
     try:
         with urllib.request.urlopen(url, timeout=20) as reply:  # noqa: S310 - fixed https bases
@@ -175,73 +170,6 @@ def status_lines() -> list[str]:
     return out + [f"{repo}: {why}" for repo, why in PRIVATE.items()]
 
 
-# Only hz-ultra calls these helpers; normal audit/flip/harden policy is unchanged.
-ULTRA_ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}
-
-
-def ultra_main_rulesets(api) -> list[dict]:
-    """Read the repository rulesets GitHub actually applies to core main; unknown/inherited policy refuses ultra."""
-    rows = api("GET", f"repos/{hzlib.CORE}/rules/branches/main")
-    if not isinstance(rows, list) or not rows:
-        raise ValueError("main protection evidence is unavailable")
-    ids = set()
-    for row in rows:
-        if (not isinstance(row, dict) or type(row.get("ruleset_id")) is not int
-                or row.get("ruleset_source_type") != "Repository" or row.get("ruleset_source") != hzlib.CORE):
-            raise ValueError("unknown or inherited main protection")
-        ids.add(row["ruleset_id"])
-    if not 1 <= len(ids) <= 5:
-        raise ValueError("unexpected main ruleset count")
-    result = []
-    for identity in sorted(ids):
-        rule = api("GET", f"repos/{hzlib.CORE}/rulesets/{identity}")
-        if (not isinstance(rule, dict) or rule.get("id") != identity or rule.get("target") != "branch"
-                or rule.get("enforcement") != "active" or not isinstance(rule.get("rules"), list)
-                or not isinstance(rule.get("bypass_actors"), list)):
-            raise ValueError("main ruleset is unreadable")
-        result.append(rule)
-    if not any(r.get("type") == "required_status_checks" for rule in result for r in rule["rules"]):
-        raise ValueError("required checks are unavailable")
-    return result
-
-
-def ultra_policy(rule: dict) -> dict:
-    """Stable policy identity, excluding the temporary actor and server metadata; never used as a restore payload."""
-    return {k: rule[k] for k in ("name", "target", "enforcement", "conditions", "rules") if k in rule}
-
-
-def ultra_bypass(identity: int, enabled: bool, api, before_write=None) -> None:
-    """Change only the owned PR-only actor, fresh-reading and retaining every other policy field and actor.
-
-    The update endpoint's other fields are optional. Sending only bypass_actors avoids replaying a stale
-    rules/name/conditions snapshot over a concurrent edit. Restoration removes only our exact tuple.
-    """
-    endpoint = f"repos/{hzlib.CORE}/rulesets/{identity}"
-    current = api("GET", endpoint)
-    if not isinstance(current, dict) or current.get("id") != identity or not isinstance(current.get("bypass_actors"), list):
-        raise ValueError("cannot read temporary bypass ownership")
-    actors = current["bypass_actors"]
-    if any(not isinstance(actor, dict) for actor in actors):
-        raise ValueError("malformed bypass actors")
-    if enabled:
-        if any(a.get("actor_type") == "RepositoryRole" and a.get("actor_id") == 5 for a in actors):
-            raise ValueError("admin actor already exists; ultra cannot own it")
-        if before_write is None:
-            raise ValueError("owned journal must be armed before enabling a bypass")
-        expected = [*actors, ULTRA_ADMIN]
-        before_write()
-    else:
-        expected = [a for a in actors if a != ULTRA_ADMIN]
-        if expected == actors:
-            return
-    api("PUT", endpoint, {"bypass_actors": expected})
-    after = api("GET", endpoint)
-    observed = after.get("bypass_actors") if isinstance(after, dict) else None
-    if (not isinstance(observed, list) or any(a not in observed for a in expected)
-            or (enabled and observed.count(ULTRA_ADMIN) != 1) or (not enabled and ULTRA_ADMIN in observed)):
-        raise ValueError("temporary bypass readback is unknown; recover required")
-
-
 def main(argv: list[str]) -> int:
     command = argv[0] if argv else "audit"
     if command == "audit":
@@ -255,4 +183,3 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     return 0
-

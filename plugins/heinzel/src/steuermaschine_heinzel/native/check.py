@@ -111,11 +111,6 @@ class HeadCheck(PreflightReport):
         return [*out, f"receipt: {self.receipt_note}"]
 
 
-def command_of(worktree: object) -> str:
-    """The command that writes the check receipt of the head of `worktree`, as other commands name it."""
-    return f"sm check {worktree}"
-
-
 def rerun_hint(wt: object) -> str:
     """How a check that the run lock refuses as a repeat is run once more: named in the lock's refusal."""
     return f'sm check {wt} --rerun-flaky "REASON" (then sm ship again; once per tree, the reason is recorded)'

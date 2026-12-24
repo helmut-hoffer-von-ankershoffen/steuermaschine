@@ -55,10 +55,6 @@ class ShipResult(Model):
         return self.exit
 
 
-def _slug(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-") or "head"
-
-
 def _given(store: Any, pl: Any, key: str, set_: list[str] | None) -> dict[str, Any]:
     """The inputs that stay as they are: the ones remembered by an earlier run of this head, then the ones of --set."""
     names = pl.inputs

@@ -168,7 +168,6 @@ def test_hour_cuts_a_long_fact_and_shows_unknown_sources(tmp_path):
 
     got = hour.build(NativeRuntime(rt.providers, {**rt.settings, "hour_facts": ["x long"]}, rt.project), [cmd], True, load=lambda: (1.0, 2.0, 3.0))
     assert got.facts[0].lines[-1] == "... 5 more: sm x long" and got.main_ci == "unknown" and got.releases == ["heinzel: unknown"] and got.load == "1.00 2.00 3.00"
-    assert hour.indent("") == "  -" and hour.indent("a\nb") == "  a\n  b"
 
 
 # ----------------------------------------------------------------------------- the core's digest

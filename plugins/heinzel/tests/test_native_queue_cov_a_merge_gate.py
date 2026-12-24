@@ -1,10 +1,9 @@
-"""queue_lib.merge_gate: the Sonar and coverage reads, the ruleset flip and harden, the ultra bypass helpers; all faked."""
+"""queue_lib.merge_gate: the Sonar and coverage reads, the ruleset flip and harden; all faked."""
 
 import io
 import json
 from types import SimpleNamespace
 
-import pytest
 
 from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.native.queue_lib import merge_gate as mg
@@ -174,32 +173,6 @@ def full(rid=1, **more):
     return {"id": rid, "target": "branch", "enforcement": "active", "rules": [{"type": "required_status_checks"}], "bypass_actors": [], **more}
 
 
-def test_ultra_main_rulesets():
-    store = {f"repos/{hzlib.CORE}/rules/branches/main": [row(1), row(1), row(2)], f"repos/{hzlib.CORE}/rulesets/1": full(1), f"repos/{hzlib.CORE}/rulesets/2": full(2)}
-    api = lambda method, path, body=None: store.get(path)  # noqa: E731
-    assert [r["id"] for r in mg.ultra_main_rulesets(api)] == [1, 2]
-    main = f"repos/{hzlib.CORE}/rules/branches/main"
-    for rows in (None, [], [1], [row(True)], [row(1, ruleset_source_type="Organization")], [row(1, ruleset_source="other/x")], [row(i) for i in range(1, 7)]):
-        store[main] = rows
-        for i in range(1, 7):
-            store.setdefault(f"repos/{hzlib.CORE}/rulesets/{i}", full(i))
-        with pytest.raises(ValueError):
-            mg.ultra_main_rulesets(api)
-    store[main] = [row(1)]
-    for bad in (None, full(2), full(1, target="tag"), full(1, enforcement="evaluate"), full(1, rules="x"), full(1, bypass_actors=None)):
-        store[f"repos/{hzlib.CORE}/rulesets/1"] = bad
-        with pytest.raises(ValueError, match="unreadable"):
-            mg.ultra_main_rulesets(api)
-    store[f"repos/{hzlib.CORE}/rulesets/1"] = {**full(1), "rules": [{"type": "deletion"}]}
-    with pytest.raises(ValueError, match="required checks"):
-        mg.ultra_main_rulesets(api)
-
-
-def test_ultra_policy():
-    rule = {"name": "n", "target": "branch", "enforcement": "active", "rules": [], "bypass_actors": [1], "id": 3}
-    assert mg.ultra_policy(rule) == {"name": "n", "target": "branch", "enforcement": "active", "rules": []}
-
-
 class Api:
     def __init__(self, actors, after=None):
         self.actors, self.after, self.puts, self.gets = actors, after, [], 0
@@ -212,37 +185,6 @@ class Api:
         if self.gets > 1 and self.after is not None:
             return self.after
         return {"id": 4, "bypass_actors": self.actors}
-
-
-def test_ultra_bypass_enable_and_disable():
-    api = Api([{"actor_type": "Team", "actor_id": 9}], after={"id": 4, "bypass_actors": [{"actor_type": "Team", "actor_id": 9}, mg.ULTRA_ADMIN]})
-    armed = []
-    mg.ultra_bypass(4, True, api, before_write=lambda: armed.append(1))
-    assert armed == [1] and api.puts == [{"bypass_actors": [{"actor_type": "Team", "actor_id": 9}, mg.ULTRA_ADMIN]}]
-    api = Api([mg.ULTRA_ADMIN, {"x": 1}], after={"id": 4, "bypass_actors": [{"x": 1}]})
-    mg.ultra_bypass(4, False, api)
-    assert api.puts == [{"bypass_actors": [{"x": 1}]}]
-    api = Api([{"x": 1}])
-    mg.ultra_bypass(4, False, api)
-    assert api.puts == []
-
-
-def test_ultra_bypass_refusals():
-    with pytest.raises(ValueError, match="cannot read"):
-        mg.ultra_bypass(4, True, lambda *a: None)
-    with pytest.raises(ValueError, match="cannot read"):
-        mg.ultra_bypass(4, True, lambda *a: {"id": 9, "bypass_actors": []})
-    with pytest.raises(ValueError, match="malformed"):
-        mg.ultra_bypass(4, True, Api(["x"]))
-    with pytest.raises(ValueError, match="already exists"):
-        mg.ultra_bypass(4, True, Api([{"actor_type": "RepositoryRole", "actor_id": 5}]), before_write=lambda: None)
-    with pytest.raises(ValueError, match="journal must be armed"):
-        mg.ultra_bypass(4, True, Api([]))
-    for after in (None, {"id": 4, "bypass_actors": []}, {"id": 4, "bypass_actors": [mg.ULTRA_ADMIN, mg.ULTRA_ADMIN]}):
-        with pytest.raises(ValueError, match="readback"):
-            mg.ultra_bypass(4, True, Api([], after=after or {"id": 4}), before_write=lambda: None)
-    with pytest.raises(ValueError, match="readback"):
-        mg.ultra_bypass(4, False, Api([mg.ULTRA_ADMIN], after={"id": 4, "bypass_actors": [mg.ULTRA_ADMIN]}))
 
 
 def test_main_commands(monkeypatch, capsys):

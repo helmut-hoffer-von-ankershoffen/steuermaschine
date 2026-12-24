@@ -61,7 +61,3 @@ def audit(store: Store, clock: Clock, line: str) -> None:
     page = store.load(AUDIT, when[:10]) or {"lines": []}
     page["lines"].append(f"{when} {line}")
     store.save(AUDIT, when[:10], page)
-
-
-def audit_lines(store: Store) -> list[str]:
-    return [line for day in store.keys(AUDIT) for line in (store.load(AUDIT, day) or {}).get("lines", [])]

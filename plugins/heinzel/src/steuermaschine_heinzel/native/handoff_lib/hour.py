@@ -43,10 +43,6 @@ class Hour(Model):
         return "\n".join(out).splitlines()
 
 
-def indent(text: str) -> str:
-    return "\n".join("  " + line for line in text.splitlines()) or "  -"
-
-
 def build(rt: Any, commands: list[Any], no_handoff: bool = False, load: Any = None, include_local_commits: bool = False) -> Hour:
     s = rt.settings or {}
     repo = str(s.get("repo") or "")

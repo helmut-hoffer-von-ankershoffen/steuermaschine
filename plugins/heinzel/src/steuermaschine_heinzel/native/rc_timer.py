@@ -68,7 +68,6 @@ from .release_lib import rc, rc_branch
 from .startload import start_load
 
 TZ = ZoneInfo("Europe/Berlin")
-SLOT_SECONDS = 15 * 60
 HOURS = "0-24"  # the default of rc_timer_hours: round the clock
 NO_RUNS = "main's runs ("  # how `read_main` begins when it could not read them
 LOAD_RETRY_SECONDS = 180  # a slot skipped for the load alone is decided again this often

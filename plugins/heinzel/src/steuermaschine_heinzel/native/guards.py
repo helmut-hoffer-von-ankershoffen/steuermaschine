@@ -319,12 +319,6 @@ def governor_state(store: Any) -> dict[str, Any]:
     return legacy.governor_state(statedir.dashboard_dir(runtime().settings or {}))
 
 
-def governor_digest(store: Any, load: float, now: float | None = None) -> str:
-    """`GOV: stopped N pids, load L` for the digest, or nothing; with `now`, plus an ALARM for pids held stopped > 30 min. For the coordinator's digest."""
-    governor.bind(float(setting("guards_governor_high")), float(setting("guards_governor_low")))
-    return governor.digest_line(governor_state(store), load, now)
-
-
 @native("mini governor", writes=False, replaces=("hz-governor",), help=H(
     "The agent load governor: load, thresholds, the kill switch and the builder pids it holds stopped.",
     "Use when builders seem stuck under load, or to see what the governor holds.",

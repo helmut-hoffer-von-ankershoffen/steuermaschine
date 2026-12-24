@@ -109,12 +109,6 @@ def checker_for(worktree: Path, terms_file: Path | None, trusted: Trusted | None
         yield target, trusted.core
 
 
-def title_problems(title: str, worktree: Path) -> list[str]:
-    """The commit-subject rule for a title (conventional by the head's own pattern, at most 72 characters), without
-    repeating the title."""
-    return [problem.replace(f": '{title}' -> ", " -> ", 1) for problem in ci_meta.check_subject("PR title", title, ci_meta.pattern(worktree))]
-
-
 def term_lines(commands: Any, worktree: Path, text: str, terms_file: Path | None, script: Path | None = None) -> list[int]:
     """The lines of `text` on which the head's checker (or `script`) finds a confidential term. Raises `Unchecked` without a verdict."""
     env = child_environment() | {ci_meta.TERMS_ENV: str(terms_file)} if terms_file else None

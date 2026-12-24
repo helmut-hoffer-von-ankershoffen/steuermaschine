@@ -14,12 +14,10 @@ from steuermaschine.github.client import Gh
 from steuermaschine.github.sonar import Fetch, Sonar
 
 from ..queue_lib import core_facts
-from ..queue_lib.ruleset import ADVISORY_REVIEW as REVIEW
 from ..queue_lib.ruleset import Advisory, of_rules
 
 RATINGS = {"reliability_rating": "reliability", "security_rating": "security", "sqale_rating": "maintainability"}
 LETTERS = {"1.0": "A", "2.0": "B", "3.0": "C", "4.0": "D", "5.0": "E"}
-ADVISORY_REVIEW = REVIEW
 BADGE = "https://raw.githubusercontent.com/{repo}/python-coverage-comment-action-data/endpoint.json"
 
 

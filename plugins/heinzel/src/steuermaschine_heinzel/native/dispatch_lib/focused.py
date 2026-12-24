@@ -428,11 +428,6 @@ def rerun_repeat(run, job, n, as_json, repo=""):
     return 0 if results and all(r == "success" for r in results) and len(results) == n else 1
 
 
-def cmd_repeats(a):
-    out(c.rounds_for(c.parse_rate(a.fail_rate)))
-    return 0
-
-
 def other_repo_refusal(run: dict[str, Any], targets: list[dict[str, Any]], repo: str) -> str | None:
     """None when a rerun in a repository other than Core is allowed: a run of the workflow that reports one of the checks
     its ruleset requires on main, or on a PR head any check the queue holds the PR on. So a release, a publish or another
@@ -794,19 +789,6 @@ def cmd_dispatch(a):
         except SystemExit as err:  # a failed cleanup never replaces the result of the run
             warn(f"not deleted {a.branch}: {err}")
     return code
-
-
-def cmd_status(a):
-    with admission_lock():
-        rs = [r for r in rows() if not a.branch or r.get("branch") == a.branch]
-        pending = STATE.with_suffix(".pending")
-        if pending.exists():
-            warn(f"admission paused: reconcile the uncertain focused start in {pending}")
-    if a.json:
-        out(json.dumps(rs, indent=1))
-    else:
-        out("\n".join(c.status_line(r) for r in rs) or f"no focused run in the last 24 h (max {c.MAX_FOCUSED} in flight)")
-    return 0
 
 
 def cmd_watch(a):
