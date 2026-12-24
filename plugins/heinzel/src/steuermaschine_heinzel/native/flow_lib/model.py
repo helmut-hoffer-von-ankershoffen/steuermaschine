@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
-from steuermaschine.models import Model
+from steuermaschine import models
 
 StationId = Literal["asked", "building", "review", "checks", "queue", "main", "candidate", "released"]
+
+
+class Model(models.Model):
+    model_config = ConfigDict(defer_build=True)  # built when used: the guard of every agent's command loads this file, and prints none
 
 
 class Station(Model):

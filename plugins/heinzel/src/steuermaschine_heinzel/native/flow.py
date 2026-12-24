@@ -12,12 +12,12 @@ import typer
 
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
-from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
 from .. import state as statedir
 from .coord_lib.base import tracker_dir
 from .flow_lib import record
+from .flow_lib.model import Filled, Flow
 
 DAYS = 14  # how far back --backfill goes
 
@@ -32,13 +32,13 @@ DAYS = 14  # how far back --backfill goes
     "`Not known` and is empty in the JSON, never a guess. `--format json` is a stable contract: docs/flow.md."))
 def flow(hours: float = typer.Option(24, "--hours", min=1, max=336, metavar="HOURS", help="The window for times, counts and finished changes."),
          backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git and the releases of the last {DAYS} days, and print what was added.")
-         ) -> Model:
-    from .flow_lib import catch_up, facts, model, picture  # here, not above: every sm command, the guard of each agent too, loads this file
+         ) -> Flow | Filled:
+    from .flow_lib import catch_up, facts, picture  # here, not above: every sm command, the guard of each agent too, loads this file
 
     rt: Any = runtime()
     if backfill:
         new = catch_up.fill(rt, DAYS)
-        return model.Filled(added=len(new), steps={step: count for step in record.STEPS if (count := sum(row["step"] == step for row in new))}, days=DAYS)
+        return Filled(added=len(new), steps={step: count for step in record.STEPS if (count := sum(row["step"] == step for row in new))}, days=DAYS)
     try:
         root = str(tracker_dir(rt.settings))
     except Refuse:  # no tracker is named in the settings: the pull requests are shown all the same
