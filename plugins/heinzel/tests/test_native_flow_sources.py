@@ -14,7 +14,7 @@ from flow_kit import CORE, HOUR, NOW, ago, core, iso
 from steuermaschine.defaults import Subprocess
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
-from steuermaschine_heinzel.native.flow_lib import catch_up, facts, holds, picture, places, record
+from steuermaschine_heinzel.native.flow_lib import catch_up, changes, facts, holds, picture, places, record
 from steuermaschine_heinzel.native.queue_lib import hzlib, main_plan, queue_daemon
 
 
@@ -84,6 +84,7 @@ def world(tmp_path, state):
 
     put(state, "state/release.rc/requests.json", {"value": {"requests": [{"version": "1.0.0rc2", "at": iso(ago(28.5)), "state": "failed", "ended": ago(27.5)}]}})
     put(state, "status-metrics-samples.json", {"g1": {"v1.0.0rc3": {"start": iso(ago(25.2)), "published": iso(ago(24.5)), "accepted": iso(ago(24))}}})
+    put(state, "flow/verdicts/v1.0.0rc3.json", {"accepted": True, "at": iso(ago(23))})  # what sm read on the release
     put(state, "status-releases.json", {CORE: {"rows": [{"tag_name": "v1.0.0rc3", "published_at": iso(ago(24.6))}]},
                                         hzlib.PLUGINS: {"rows": [{"tag_name": "alpha/v1.1.0", "published_at": iso(ago(16.9))}, {"tag_name": "beta/v9", "draft": True}]}})
     entry = {"key": "2", "repo": CORE, "pr": "2", "status": "queued", "added": ago(31.5), "bead": "heinzel-management-aaa11"}
@@ -122,12 +123,32 @@ def test_the_record_is_filled_from_the_queue_git_and_the_releases_and_a_second_t
     cut = {row["version"]: row for row in new if row["step"] == "cut"}
     assert set(cut) == {"1.0.0rc2", "1.0.0rc3"}  # what the first one holds cannot be told: nothing is before it
     assert (cut["1.0.0rc2"]["holds"], cut["1.0.0rc3"]["holds"]) == ([5, 3, 4, 2], [7])  # the release's own commit is no change
-    assert steps(new, version="1.0.0rc2") == [("cut", 28.5), ("rejected", 27.5)]
-    assert steps(new, version="1.0.0rc3") == [("cut", 25.2), ("published", 24.6), ("accepted", 24.0)]
+    assert steps(new, version="1.0.0rc2") == [("cut", 28.5), ("rejected", 27.5)]  # it never came out
+    failed = next(v for v in changes.versions(record.lines()) if v.version == "1.0.0rc2")
+    assert failed.rejected and next(r for r in new if r["step"] == "rejected")["failed_cut"] is True
+    assert steps(new, version="1.0.0rc3") == [("cut", 25.2), ("published", 24.6), ("accepted", 23.0)]
     assert [(row["version"], row["holds"]) for row in new if row["step"] == "promoted"] == [("1.1.0", [12])]
     assert {row["pr"]: row.get("last") for row in new if row["repo"] == "plugins" and row["step"] == "main"} == {10: None, 11: True, 12: None, 13: None}
     before = record.file_of(NOW).read_bytes()
     assert catch_up.run(sources(tmp_path, state), [], record.lines()) == [] and record.file_of(NOW).read_bytes() == before
+
+
+def test_accepted_is_the_verdict_of_the_tail_not_testflights_taking_of_the_upload(tmp_path, state, world):
+    verdict = state / "flow/verdicts/v1.0.0rc3.json"
+    verdict.unlink()
+    wrong = {"at": ago(24), "step": "accepted", "repo": "core", "version": "1.0.0rc3", "from": "backfill"}  # as sm 0.74 wrote it
+    record.append([wrong, {**wrong, "step": "rejected"}])
+    catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert steps(record.lines(), version="1.0.0rc3") == [("cut", 25.2), ("published", 24.6)]  # being tested
+    put(state, "flow/verdicts/v1.0.0rc3.json", {"accepted": False, "at": iso(ago(23))})
+    new = catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert steps(new, version="1.0.0rc3") == [("rejected", 23.0)]
+    put(state, "flow/verdicts/v1.0.0rc3.json", {"accepted": True, "at": iso(ago(22))})  # a later run replaced the marker
+    catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert steps(record.lines(), version="1.0.0rc3")[-2:] == [("rejected", 23.0), ("accepted", 22.0)]
+    before = record.file_of(NOW).read_bytes()
+    assert catch_up.run(sources(tmp_path, state), [], record.lines()) == [] and record.file_of(NOW).read_bytes() == before
+    assert b'"from":"backfill"}\n' in before  # the old lines stay in the file and only stop counting
 
 
 def test_two_plugins_with_the_same_version_number_are_two_releases(tmp_path, state):
@@ -227,6 +248,52 @@ class Slow(Subprocess):
 
 def said(rows):
     return {(row["step"], row.get("repo"), row.get("pr"), row.get("plugin"), row.get("version"), str(row.get("holds"))) for row in rows}
+
+
+class GitHub(Subprocess):
+    """git as it is; `gh release download` answers from MARKERS, and nothing answers for a tag it has not."""
+
+    def __init__(self, markers):
+        super().__init__()
+        self.markers, self.asked = markers, []
+
+    def run(self, argv, *args, **options):
+        if argv[0] != "gh":
+            return super().run(argv, *args, **options)
+        self.asked.append(argv[3])
+        if (hours := self.markers.get(argv[3])) is None:
+            return Result(124, "", "timed out")
+        return Result(0, json.dumps({"project": "heinzel", "version": argv[3][1:], "accepted": True, "at": iso(ago(hours))}), "")
+
+
+def published(*candidates):
+    record.append([record.line_of("published", ago(hours), {"repo": "core", "version": version}) for version, hours in candidates])
+
+
+def test_the_tick_reads_the_verdict_of_the_two_newest_candidates_of_the_last_day_that_have_none(tmp_path, state):
+    rt = app_runtime(tmp_path)
+    rt.providers.clock.t = NOW
+    published(("1.0.0rc1", 30), ("1.0.0rc2", 5), ("1.0.0rc3", 3), ("1.0.0rc4", 2))
+    rt.providers.commands = github = GitHub({"v1.0.0rc4": 1, "v1.0.0rc2": 4, "v1.0.0rc1": 29})  # rc3: no answer
+    catch_up.tick(rt)
+    assert github.asked == ["v1.0.0rc4", "v1.0.0rc3"] and steps(record.lines(), step="accepted") == [("accepted", 1.0)]
+    rt.providers.clock.t = NOW + 121
+    github.asked.clear()
+    catch_up.tick(rt)
+    assert github.asked == ["v1.0.0rc3", "v1.0.0rc2"]  # rc1 is older than a day
+    assert steps(record.lines(), step="accepted") == [("accepted", 4.0), ("accepted", 1.0)]
+
+
+def test_backfill_reads_the_verdicts_of_its_fourteen_days_and_goes_on_when_github_does_not_answer(tmp_path, state):
+    rt = app_runtime(tmp_path)
+    rt.providers.clock.t = NOW
+    published(("1.0.0rc1", 30), ("1.0.0rc2", 5), ("1.0.0rc3", 3))
+    rt.providers.commands = github = GitHub({"v1.0.0rc1": 29, "v1.0.0rc2": 4})
+    new, _ = catch_up.fill(rt, 14)
+    assert github.asked == ["v1.0.0rc3", "v1.0.0rc2", "v1.0.0rc1"]
+    assert steps(new, step="accepted") == [("accepted", 29.0), ("accepted", 4.0)] and {r["from"] for r in record.lines() if r["step"] == "accepted"} == {"backfill"}
+    github.asked.clear()
+    assert catch_up.fill(rt, 14)[0] == [] and github.asked == ["v1.0.0rc3"]
 
 
 def test_a_look_of_the_tick_ends_after_ten_seconds_and_the_next_goes_on(tmp_path, state, world, monkeypatch):
