@@ -48,7 +48,7 @@ def test_a_heavy_run_takes_slot_zero_records_itself_caps_workers_and_logs(tmp_pa
 
 def test_each_command_has_a_temporary_folder_of_its_own_that_goes_with_a_green_run(tmp_path, monkeypatch):
     temp = tmp_path / "temp"
-    (temp / "sm-gate-old").mkdir(parents=True)
+    (temp / "smg-old").mkdir(parents=True)
     (temp / "other-old").mkdir()
     for old in temp.iterdir():
         os.utime(old, (1, 1))

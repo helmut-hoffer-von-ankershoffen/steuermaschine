@@ -89,7 +89,7 @@ TIMED_OUT = 124  # exit code of a command stopped by `timeout_seconds`
 PARENT_HOPS = 64
 PID = re.compile(r"[0-9]{1,10}")
 TEMP_ROOT_ENV = "PYTEST_DEBUG_TEMPROOT"  # where pytest puts its temporary folders
-TEMP_ROOT_PREFIX = "sm-gate-"
+TEMP_ROOT_PREFIX = "smg-"  # short: the path of a Unix socket holds 103 characters on macOS, and the folders above a test take about 90
 TEMP_ROOT_SECONDS = 24 * 3600
 # Whole-argv patterns (`re.fullmatch` on `shlex.join(argv)`): `make lint test` is not `make lint`, and an argument with a space is quoted.
 # A push, also behind `env NAME=value`: its pre-push hook runs a timed test session, so it gets the machine alone.
