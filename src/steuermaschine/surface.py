@@ -52,7 +52,8 @@ class Verb:
 
 @dataclass(frozen=True)
 class Renamed:
-    """The old name `old` moved to `new` (the new command as typed, with any fixed leading arguments: `why main`)."""
+    """The old name `old` moved to `new` (the new command as typed, with any fixed leading arguments: `why main`).
+    `new=""`: nothing does it today. A text then names bare `sm`, and who types the old name gets no suggestion."""
 
     old: str
     new: str
@@ -197,7 +198,7 @@ def suggest(root: Any, word: str, renames: list[Renamed], prog: str, group: str 
     """What a caller who typed `word` below `group` most likely meant: the new name when that was an old one; else every command named `word` (hidden ones too, or the joined
     path `ci-sonar-close`), mapped through the renames; else the close matches of the names. Visible ones first."""
     if gone := next((r for r in renames if r.old == f"{group} {word}".strip()), None):
-        return [usage_of(root, gone.new, prog)]
+        return [usage_of(root, gone.new, prog)] if gone.new else []
     paths = [" ".join(words) for words, _, _ in walk(root)]
     hits = [p for p in paths if p.split()[-1] == word or "-".join(p.split()) == word]
     if not hits:

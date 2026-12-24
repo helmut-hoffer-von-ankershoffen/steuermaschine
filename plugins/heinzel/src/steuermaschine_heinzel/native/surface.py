@@ -86,6 +86,7 @@ RENAMES = [
     Renamed("ci sonar-close", "review sonar"),
     Renamed("ci main", "why main"),
     Renamed("beads", "work", stub=False), Renamed("work tasks", "work", stub=False),
+    Renamed("queue checkpoint", "", stub=False),  # not `doc checkpoint`, which is something else
     Renamed("ci why", "why", stub=False), Renamed("pr why", "why", stub=False), Renamed("queue why", "why", stub=False),
     Renamed("head merge-ready", "why", stub=False), Renamed("head sonar", "why", stub=False), Renamed("pr sonar", "why", stub=False),
     Renamed("release status", "why", stub=False),
