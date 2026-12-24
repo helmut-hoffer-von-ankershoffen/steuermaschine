@@ -6,11 +6,15 @@ copies on its own. This module gives `sm work` that missing sync:
 - A write (`synced_write`, `TrackerSync.write`) changes this Mac's copy under the sync lock, renews the export
   (`export.take`), the file every reading command reads, and returns. It neither pulls nor pushes.
 - A read reads the export. It never waits for the tracker and never syncs.
-- One place pulls and pushes: the service's tick (`sm daemon tick`, `TrackerSync.tick`), on every Mac. It pulls at most once
+- The service's tick pulls and pushes (`sm daemon tick`, `TrackerSync.tick`), on the Mac that drives. It pulls at most once
   every `coord_tracker_sync_read_minutes` and pushes, when something changed, at most once every
   `coord_tracker_push_minutes`. When a write or another push has the lock it does nothing; the next tick comes. The push holds the
   tracker itself, so the export is renewed right before it. `sm work sync` does the same by hand. Where no tick comes, a write says
   that it is only here (`tell`).
+- Every other Mac has no tick. Its follower job (bin/release_ci.py, every five minutes, in the signed-in session, where GitHub's
+  login can be read) runs `sm work sync --unsent` (`TrackerSync.sync_unsent`): with writes the remote lacks it does what
+  `--now` does, after failed pushes no sooner than the tick would; else nothing at all, for the driver's mirror (mirror.py) may
+  be writing this copy. What the mirror brought, the driver's commits not pushed yet included, is not such a write.
 - A write that meets a push says so once, waits at most LOCK_WAIT_SECONDS, then exit 75.
 - A push stamps this Mac's sync time in the tracker (`bd kv set sm.sync.<mac> <utc>`) first. Its commits name the
   owner's noreply address: GitHub refuses a private one (GH007).
@@ -55,6 +59,7 @@ from . import export
 
 STATE_KIND, STATE_KEY = "tracker-sync", "this-mac"
 LOCK_NAME = "tracker-sync"
+MIRRORED = "sm-mirrored-head"  # in the embedded database's .dolt: the driver's head when it copied its tracker here (mirror.py)
 KV_PREFIX = "sm.sync."
 LOCK_WAIT_SECONDS = 180.0  # a good push takes 20 seconds, a refused one minutes: bd repeats it
 PROBE_SECONDS = 10.0  # one question whether the tracker answers at all
@@ -526,6 +531,34 @@ class TrackerSync:
         """The writes the remote lacks: the saved count, or the commits, when a crash or a bd call by hand left some uncounted."""
         return max(state.queued, self.ahead() or 0)
 
+    def own(self) -> int:
+        """Commits that neither the fetched remote nor the driver's copy has (0 when unreadable: the next run asks again)."""
+        db = self.database()
+        if db is None:
+            return 0
+        try:
+            mark = (db / ".dolt" / MIRRORED).read_text(encoding="utf-8").strip()
+        except OSError:
+            mark = ""
+        if HASH.fullmatch(mark):
+            found = self.rows(f"select count(*) as n from dolt_log('main', '--not', '{self.remote}/main') "
+                              f"where commit_hash not in (select commit_hash from dolt_log('{mark}'))")
+            if found and str(found[0].get("n", "")).isdigit():
+                return int(found[0]["n"])
+        return self.ahead() or 0  # no mark, or one this copy does not know
+
+    def sync_unsent(self) -> Synced | None:
+        """`sm work sync --unsent`: `--now` when this copy holds writes the remote lacks; else None, with no bd call, no lock and
+        no pull. After failed pushes it waits as long as the tick does. While another write or program has the tracker, None too:
+        the next run comes."""
+        state = self.state()
+        if not self.wanted or (state.failed and not self.push_due(state)) or not (state.queued or self.own()):
+            return None
+        with self.lock(wait=False) as held:
+            if not held or (self.answers() is None and self._held):
+                return None
+            return self.sync(now=True)
+
     def push_due(self, state: SyncState) -> bool:
         """Whether the ten minutes since the last push are over; after failures twenty and thirty, for a refused push holds the
         tracker for minutes."""
@@ -581,8 +614,14 @@ class TrackerSync:
             self.say(f"tracker: no tick has synced this Mac {since}: this write is only here; fix: sm work sync --now, then sm daemon tick")
 
     def sync(self, now: bool = False) -> Synced:
-        """`sm work sync`: the tick's work at once. NOW: push without waiting for the ten minutes. A conflict refuses."""
-        if not self.enabled():
+        """`sm work sync`: the tick's work at once. NOW: push without waiting for the ten minutes. A conflict refuses; a tracker
+        that another program holds is exit 75."""
+        found = self.answers()
+        if found is None:
+            if self._held:
+                raise self.busy(f"another program{f' (bd: {self._silent})' if self._silent else ''}", 0)
+            raise Refuse(f"tracker sync: the tracker did not answer ({self._silent or 'no output'})", "bd dolt remote list")
+        if not found:
             raise Refuse(f"tracker sync is off: no Dolt remote {self.remote!r} in {self.root}, or coord_tracker_sync is false", "bd dolt remote list")
         with self.lock():
             state = self.state()

@@ -16,6 +16,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   --backfill` fills in the last 14 days once. `--format json` is a stable contract: docs/flow.md.
 - `sm status --runners --format json` lists the jobs that wait for one of our own runners as `jobs_waiting`, the oldest first, in the
   shape of `jobs_now`. Until now only waiting jobs of hosted runners were counted. It takes no further call to GitHub.
+- What is written into the tracker on a Mac that does not drive now reaches GitHub by itself, within about five minutes: its follower job
+  runs `sm work sync --unsent`, which does nothing when nothing waits. Until now such a write stayed on that Mac until somebody ran
+  `sm work sync` there.
 - A command that reads the tracker no longer waits for it. A sync with GitHub holds the tracker's lock for minutes, and every
   `sm work list`, `sm status` and alarm stood behind it. sm now keeps one private file with every bead, `tracker.json` in its state
   directory, renewed after each write, right before each push and by the ticks. It names the state of the database it was made from: a read that
