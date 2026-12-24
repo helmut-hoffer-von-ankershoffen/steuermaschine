@@ -340,14 +340,11 @@ def test_a_log_signature_never_hides_a_failing_test(tmp_path):
 def test_signature_entries_are_valid_and_leave_name_entries_intact(tmp_path):
     from datetime import date
 
-    from steuermaschine_heinzel.native.train_lib import digest
-
     path = tmp_path / "k.toml"
     path.write_text(SIGNATURE + "\n" + '[[known]]\nmatch = "Web-2"\nbead = "9kk"\nadded = 2026-11-08\n')
     today = date(2026, 11, 12)
     assert len(known_failures.known_entries(str(path), strict=True)) == 2
-    for reader in (known_failures, digest):
-        assert reader.load_known(str(path), today) == [("web-2", "9kk", "")]
+    assert known_failures.load_known(str(path), today) == [("web-2", "9kk", "")]
     signatures = known_failures.load_signatures(str(path), today)
     assert signatures == [("pr scoped coverage below the 90% report threshold", "et9a", "")]
     assert known_failures.signature_bead("x PR scoped coverage below the 90% report threshold y", signatures) == "et9a"

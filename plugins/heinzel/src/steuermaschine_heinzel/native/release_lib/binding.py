@@ -8,7 +8,6 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from steuermaschine.engine import Refuse
 from steuermaschine.native import runtime
 from steuermaschine.plugins import old_variable
 
@@ -25,12 +24,10 @@ class ReleaseSettings(BaseModel):
     release_dir: Path | None = Field(None, description="The checkout in which a release PR is prepared: clean, on main, with the push hooks. Was the environment variable "
                                                         "HZ_RELEASE_DIR of the step runner. Default: release-work/heinzel in the "
                                                         "project's state directory, a folder only this account may open; clone Core there.")
-    release_core_checkout: Path | None = Field(None, description="A checkout of the core repository that is only read: it reads the release tag history and Core's release policy at a commit."
-                                                                  "`release assets` reads its tool and requirement lists. No default: unset, both commands refuse and name this key.")
+    release_core_checkout: Path | None = Field(None, description="A checkout of the core repository that is only read: the release tag history and Core's release policy "
+                                                                  "at a commit. No default.")
     release_train_state_dir: Path | None = Field(None, description="The release train's state directory: one file, lock and log per version, the cadence file. Default: train/ in "
                                                                     "the project's state directory.", json_schema_extra=old_variable("HZ_TRAIN_STATE_DIR"))
-    release_assets_cache: Path | None = Field(None, description="The FILE with the last result of the asset probes (JSON: time and one row per asset), read by --digest. "
-                                                                 "Default: assets-health.json in the project's state directory.")
 
 
 def conf() -> dict:
@@ -48,22 +45,9 @@ def train_state_dir() -> Path:
     return path_setting("release_train_state_dir") or statedir.path("train")
 
 
-def assets_cache() -> Path:
-    return path_setting("release_assets_cache") or statedir.path("assets-health.json")
-
-
 def core_checkout() -> Path | None:
     """The setting release_core_checkout; None when unset (a per-machine path has no default)."""
     return path_setting("release_core_checkout")
-
-
-def required_core_checkout(command: str) -> Path:
-    """The read-only core checkout a command cannot work without: refuses (usage error) and names the key when unset."""
-    found = core_checkout()
-    if found is None:
-        raise Refuse(f"`sm {command}` reads a core checkout: set release_core_checkout in [heinzel] "
-                     "(or SM_HEINZEL__RELEASE_CORE_CHECKOUT)", "sm self config", code=2)
-    return found
 
 
 def release_dir() -> Path:

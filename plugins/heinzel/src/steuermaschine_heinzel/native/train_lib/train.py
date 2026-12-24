@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""hz-train [tick] [--dry-run] [--now]   |   hz-train next [--start] [X.Y.Z]   |   hz-train run X.Y.Z   |   hz-train status   |   hz-train clear [X.Y.Z]   |   hz-train plan [PR...]   |   hz-train --self-test
+"""hz-train [tick] [--dry-run] [--now]   |   hz-train run X.Y.Z   |   hz-train status   |   hz-train clear [X.Y.Z]   |   hz-train --self-test
 
 The automated core release train (bead ao9, research/lead-time-2026-11-07.md: waiting for the next release was the
 largest stage, 87 min median). launchd runs `hz-train tick` every 10 minutes; a tick starts a train only when every
@@ -16,10 +16,6 @@ condition holds, otherwise it says why and exits:
   open; no merge freeze (incident or release hold) is on; main has releasable commits since the latest tag (anything
   but chore(release), docs, test, ci, style); HZ_TRAIN_EVERY minutes (default 0: self-pacing) passed since the latest
   tag and since the last train start; the main gate below says ok.
-
-`hz-train next [--start] [X.Y.Z]` (tools/hz_next.py, research/continuous-release-2026-11-08.md): cut(N) ends nothing. Run it in the
-same tick as the cut: it prints the N+1 batch (merged since the cut, queued PRs green with CI on current main, blockers, builders to
-nudge); --start also sends the GO lines, queues the green PRs and records ~/.cache/hz-train/next-vN+1.json. Never touches v*.json.
 
 Pipelined (research/pipelined-release-train-2026-11-08.md): at most two trains, N in its tail and N+1 as candidate.
 The tick is a dispatcher under ~/.cache/hz-train/train.lock: it starts `hz-train run X.Y.Z` (detached, its own
@@ -1175,15 +1171,9 @@ def main(argv: list[str]) -> int:
     words = [a for a in argv if not a.startswith("-")]
     unknown = flags - {"--dry-run", "--now", "--self-test", "-h", "--help"}
     command = words[0] if words else "tick"
-    if command == "next" and not unknown - {"--start"} and len(words) <= 2 and (len(words) == 1 or VERSION.fullmatch(words[1])):
-        from . import batch_next as hz_next  # N+1's batch at the cut; read-only apart from GO/queue commands and its own next-vX.json record
-        if flags & {"-h", "--help"}:
-            print(hz_next.__doc__)
-            return 0
-        return hz_next.run(STATE_DIR, trains(), start="--start" in flags, version=words[1] if len(words) == 2 else None)
     one_version = command in ("run", "clear") and len(words) == 2 and VERSION.fullmatch(words[1])
-    if (unknown or command not in ("tick", "status", "clear", "plan", "run") or (command == "run" and not one_version)
-            or (len(words) > 1 and command not in ("plan",) and not one_version)):
+    if (unknown or command not in ("tick", "status", "clear", "run") or (command == "run" and not one_version)
+            or (len(words) > 1 and not one_version)):
         print(__doc__.split("\n\n")[0], file=sys.stderr)
         return 2
     if flags & {"-h", "--help"}:
@@ -1191,9 +1181,6 @@ def main(argv: list[str]) -> int:
         return 0
     if "--self-test" in flags:
         return self_test()
-    if command == "plan":  # release candidate list as one table; read-only (bead: velocity)
-        from . import plan as hz_plan
-        return hz_plan.plan(words[1:])
     if command == "status":
         print(status(Real()))
         return 0

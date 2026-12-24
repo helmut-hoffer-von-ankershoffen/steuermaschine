@@ -4,7 +4,6 @@ fixtures/release/train/: train.json, v0.9.35.json (done) and v0.9.36.json (clear
 directory, copied 2026-11-12 23:05 CET with `cp` (read only). GitHub is `steuermaschine.github.testing.FakeGh`."""
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -46,7 +45,7 @@ def rt(tmp_path, monkeypatch, gh):
     (tmp_path / ".cache").mkdir()
     shutil.copytree(REAL / "train", tmp_path / "train")
     conf = {"release_train_state_dir": str(tmp_path / "train"), "release_dir": str(tmp_path / "work"), "release_core_checkout": str(tmp_path / "core"),
-            "release_assets_cache": str(tmp_path / "assets.json"), "lock_directory": str(tmp_path / ".cache"), "queue_records_dir": str(tmp_path / "records")}
+            "lock_directory": str(tmp_path / ".cache"), "queue_records_dir": str(tmp_path / "records")}
     stack = stack_of(plugin)
     settings, _ = stack.validate({"heinzel": conf}, Path("."))
     runtime = Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings, _providers=fake_providers(commands=gh))
@@ -347,77 +346,6 @@ def test_notes_audit_names_dropped_combine_members(rt):
     (work / "CHANGELOG.md").write_text("# Changelog\n\n## 0.9.40\n\n- combined work (#770, #732, #737)\n")
     out, found = doc(rt, area.NotesAudit, "release", "notes-audit", "--base", "main", "--checkout", str(work))
     assert out.exit_code == 0 and found.missing == [] and found.render()[0].startswith("notes audit: ok")
-
-
-def test_assets_probes_the_urls_of_the_core_checkout_and_writes_only_its_cache(rt, monkeypatch):
-    import urllib.error
-    import urllib.request
-
-    core = rt.home / "core" / "scripts"
-    core.mkdir(parents=True)
-    (core / "tools.toml").write_text('[gitleaks]\nversion = "8.1"\nurl = "https://example.invalid/{version}/{file}"\n[gitleaks.files.darwin-arm64]\nfile = "gitleaks_{version}.tgz"\n')
-
-    class Reply:
-        status = 206
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self, size):
-            return b""
-
-    def urlopen(request, timeout=0):
-        if "gitleaks" in request.full_url:
-            raise urllib.error.HTTPError(request.full_url, 503, "down", {}, None)
-        return Reply()
-
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    out, found = doc(rt, area.ReleaseAssets, "release", "assets")
-    assert out.exit_code == 1 and next((r.name, r.ok, r.status) for r in found.results) == ("gitleaks:darwin-arm64", False, "503")
-    assert sum(r.ok for r in found.results) == 2 and found.digest == "ASSETS: BAD 1/3 (gitleaks:darwin-arm64)"
-    assert json.loads((rt.home / "assets.json").read_text())["results"][0]["url"] == "https://example.invalid/8.1/gitleaks_8.1.tgz"
-    out = invoke(rt, ["release", "assets", "--digest"])
-    assert out.exit_code == 0 and out.stdout.strip() == "ASSETS: BAD 1/3 (gitleaks:darwin-arm64)"  # the digest only reports, as before
-    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout=0: Reply())
-    out, found = doc(rt, area.ReleaseAssets, "release", "assets", "--stable", "2", "--interval", "7")
-    assert out.exit_code == 0 and found.stable is True and rt.providers.clock.slept == [7] and "stable streak 2/2" in out.stderr
-
-
-def test_the_assets_cache_is_replaced_atomically(tmp_path, monkeypatch):
-    from steuermaschine_heinzel.native.release_read_lib import assets
-
-    cache = tmp_path / "cache" / "assets.json"
-    assets.save([("a", "u", True, 206)], str(cache))
-    replaced = []
-    real_replace = os.replace
-    monkeypatch.setattr(assets.os, "replace", lambda src, dst: replaced.append((src, dst)) or real_replace(src, dst))
-    assets.save([("b", "u", False, 504)], str(cache))
-    assert len(replaced) == 1 and replaced[0][1] == str(cache) and os.path.dirname(replaced[0][0]) == str(cache.parent)
-    assert json.loads(cache.read_text())["results"][0]["name"] == "b" and os.listdir(cache.parent) == ["assets.json"]
-
-    def broken(src, dst):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(assets.os, "replace", broken)
-    with pytest.raises(OSError):
-        assets.save([("c", "u", True, 200)], str(cache))
-    assert json.loads(cache.read_text())["results"][0]["name"] == "b" and os.listdir(cache.parent) == ["assets.json"]
-
-
-@pytest.mark.parametrize("argv", [["release", "assets"]])
-def test_without_the_core_checkout_setting_assets_refuses_and_names_the_key(tmp_path, monkeypatch, gh, argv):
-    """No machine path is a default: unset, the command refuses (usage error) and probes or reads nothing."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    settings, _ = stack_of(plugin).validate({"heinzel": {"release_assets_cache": str(tmp_path / "assets.json")}}, Path("."))
-    assert settings.of("heinzel")["release_core_checkout"] is None
-    runtime = Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack_of(plugin), settings,
-                      _providers=fake_providers(commands=gh))
-    out = invoke(runtime, argv)
-    assert out.exit_code == 2 and "release_core_checkout" in out.stderr and out.stdout == "", out
-    assert gh.calls == [] and not (tmp_path / "assets.json").exists()
 
 
 def test_status_reads_the_freeze_from_the_queue_source_not_only_the_gate_hold(rt, gh, monkeypatch):

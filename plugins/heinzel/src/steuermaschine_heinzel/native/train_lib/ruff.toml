@@ -4,7 +4,4 @@
 line-length = 160
 
 [lint.per-file-ignores]
-"batch_next.py" = ["ALL"]
-"digest.py" = ["ALL"]
-"plan.py" = ["ALL"]
 "train.py" = ["ALL"]

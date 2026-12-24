@@ -1,31 +1,10 @@
-"""The candidate table's check classification and the registry of KNOWN failures (train_lib/digest.py)."""
+"""The registry of KNOWN failures (queue_lib/known_failures.py)."""
 
 from datetime import date, datetime
 
 import pytest
 
-from steuermaschine_heinzel.native.train_lib import digest as d
-
-
-def check(name, conclusion=None, status="COMPLETED"):
-    return {"name": name, "conclusion": conclusion, "status": status}
-
-
-@pytest.mark.parametrize(("roll", "want"), [
-    (None, ("pending", [])),
-    ([check("Focused web-1", "FAILURE")], ("pending", [])),
-    ([check("lint", None, "IN_PROGRESS")], ("pending", [])),
-    ([check("lint", "SUCCESS"), check("Focused x", "FAILURE")], ("ready", [])),
-    ([check("lint", "CANCELLED"), check("CI OK", "FAILURE")], ("deferred", [])),
-    ([check("lint", "FAILURE"), check("CI OK", "FAILURE"), check("e2e", "TIMED_OUT")], ("failing", ["e2e", "lint"])),
-    ([check("CI OK", "FAILURE"), check("coverage-floor", "FAILURE")], ("failing", ["CI OK", "coverage-floor"])),
-])
-def test_classify_pr(roll, want):
-    assert d.classify_pr(roll) == want
-
-
-def test_is_focused_tolerates_no_name():
-    assert not d.is_focused(None) and d.is_focused("Focused unit")
+from steuermaschine_heinzel.native.queue_lib import known_failures as d
 
 
 def write(tmp_path, text):

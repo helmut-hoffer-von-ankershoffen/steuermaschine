@@ -18,14 +18,12 @@ SPECIAL: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"hz-chores post-publish\b"), "sm release after"),
     (re.compile(r"hz-ci-resume-after-tag\b"), "sm release train resume-ci"),
     (re.compile(r"hz-verify-mini\b"), "sm release verify --mini"),
-    (re.compile(r"hz-assets-health\b"), "sm release assets"),
     (re.compile(r"hz-release-status\b"), "sm release status"),
     (re.compile(r"~/\.cache/hz-release/(v[0-9.]+\.json)"), r"the tail receipt \1"),
     (re.compile(r"~/\.cache/hz-release/"), "the tail receipts directory"),
     (re.compile(r"~/\.cache/hz-release\.json"), "the release receipt"),
     (re.compile(r"~/\.cache/hz-train/(v[0-9.]+\.(?:json|log))"), r"the train's \1"),
     (re.compile(r"~/\.cache/hz-train/"), "the train's state directory"),
-    (re.compile(r"~/\.cache/hz-assets-health\.json"), "the probe cache"),
     (re.compile(r"tools/release_candidate_policy\.py"), "Core's scripts/release_policy.json (regenerate it in Core)"),
 )
 BY_TOOL = sorted(((row.tool, row.path) for row in ROWS if row.path), key=lambda item: -len(item[0]))

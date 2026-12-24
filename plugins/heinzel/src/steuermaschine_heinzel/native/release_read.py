@@ -8,8 +8,6 @@ result models. Nothing here starts an old script, and nothing here reaches a wri
 
 from __future__ import annotations
 
-import contextlib
-import io
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +27,7 @@ from steuermaschine.native import native, runtime
 from .. import state as statedir  # the plugin's state paths
 from .queue_lib import hzlib
 from .release_lib import ios
-from .release_lib.binding import assets_cache, captured, conf, core_repo, moved, release_dir, required_core_checkout, train_state_dir
+from .release_lib.binding import captured, conf, core_repo, moved, release_dir, train_state_dir
 from .release_lib.names import translate, translated
 
 if TYPE_CHECKING:
@@ -658,60 +656,6 @@ def release_notes_audit(base: str = typer.Option("origin/main", "--base", metava
     absent = moved("release_lib.notes_audit").audit(work, base)
     problem = absent[0] if absent and not absent[0].isdigit() else ""
     return NotesAudit(checkout=work, base=base, missing=[] if problem else absent, problem=problem)
-
-
-# ----------------------------------------------------------------------------- release assets
-class AssetProbe(Model):
-    name: str
-    url: str
-    ok: bool
-    status: str
-
-
-class ReleaseAssets(Model):
-    """A real GET of every external asset that hooks and CI download."""
-
-    results: list[AssetProbe] = []
-    stable: bool | None = Field(None, description="With --stable: whether N all-OK rounds in a row were reached.")
-    digest: str
-    lines: list[str] = []
-
-    def render(self) -> list[str]:
-        return self.lines
-
-    @property
-    def exit_code(self) -> int:
-        return 0 if all(r.ok for r in self.results) and self.stable is not False else 1
-
-
-@native("release assets", writes=True, replaces=("hz-assets-health",), help=H(
-    "Probe with a real GET every external asset that hooks and CI download; 200 or 206 is OK.",
-    "Use before a release is cut and when CI fails on a download.",
-    "the probe cache file (setting release_assets_cache); nothing else.",
-    "sm release assets", "sm release resume VERSION",
-    "The URLs are parsed from the core checkout (setting release_core_checkout), not hardcoded. Exit 1 on any BAD."))
-def release_assets(stable: int = typer.Option(0, "--stable", metavar="N", min=0, help="Wait for N all-OK rounds in a row; at most 240 rounds."),
-                   interval: int = typer.Option(30, "--interval", metavar="SECONDS", min=1, help="Seconds between rounds with --stable."),
-                   digest: bool = typer.Option(False, "--digest", help="Print the cached digest line only; probe nothing.")) -> ReleaseAssets:
-    rt = runtime()
-    assets, cache = moved("release_read_lib.assets"), str(assets_cache())
-    if digest:
-        text = translate(assets.digest_line(cache))
-        return ReleaseAssets(digest=text, lines=[text])
-    items = assets.assets(str(required_core_checkout("release assets")))
-    reached = None
-    if stable:
-        with contextlib.redirect_stderr(io.StringIO()) as progress:
-            reached, found = assets.wait_stable(stable, interval, lambda: assets.check(items), sleep=rt.providers.clock.sleep, report=True)
-        for text in progress.getvalue().splitlines():
-            rt.say(text)
-    else:
-        found = assets.check(items)
-    assets.save(found, cache)
-    text = translate(assets.digest_line(cache))
-    lines = [f"{'ok ' if ok else 'BAD'} {status!s:<8} {name:<32} {url[:70]}" for name, url, ok, status in found] + [text]
-    return ReleaseAssets(results=[AssetProbe(name=name, url=url, ok=bool(ok), status=str(status)) for name, url, ok, status in found],
-                         stable=reached, digest=text, lines=lines)
 
 
 class UnpublishedRecoveryProof(Model):

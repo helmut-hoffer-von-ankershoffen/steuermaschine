@@ -1,9 +1,9 @@
-"""The release train: the dispatcher tick a service manager calls, the detached runner of one release, status, clear,
-the N+1 batch view at the cut (next), the candidate table (plan) and the selective resume of deferred CI after a tag.
+"""The release train: the dispatcher tick a service manager calls, the detached runner of one release, status, clear
+and the selective resume of deferred CI after a tag.
 
 The logic is the moved train in `train_lib/` (see `port/move.py verify`): its conditions for a cut, its state files
 and locks, its phases are unchanged, and so are the files in its state directory (one JSON file, lock and log per
-version, the cadence file train.json, the batch records next-vX.json). One release is `sm release resume X --intro ...
+version, the cadence file train.json). One release is `sm release resume X --intro ...
 --snapshot-acceptance --candidate-gate` as a child process whose lines the train reads, as before. Nothing here starts
 an old script.
 
@@ -378,74 +378,6 @@ def release_train_unblock(version: str = typer.Argument(..., metavar="X.Y.Z", he
     code, lines = capture(lambda: module.locked("unblock", set(), version, reason), module.STATE_DIR)
     done = any(line.startswith(f"train v{version} unblocked to phase ") for line in lines)
     return TrainUnblocked(version=version, unblocked=done, exit=code, lines=lines)
-
-
-# ----------------------------------------------------------------------------- the N+1 batch, the candidate table
-class TrainNext(Model):
-    """The N+1 batch at the cut: merged since the cut, queued PRs and whether they are green on current main,
-    blockers, builders to nudge. With --start also: the green PRs queued and the batch recorded."""
-
-    version: str = Field("", description="The cut train the batch follows (N); empty when no train has been cut.")
-    next_version: str = Field("", description="The version the batch goes into (N+1).")
-    started: bool = Field(description="--start was given: green PRs queued and the record next-vX.json written.")
-    exit: int
-    lines: list[str] = []
-
-    def render(self) -> list[str]:
-        return self.lines
-
-    @property
-    def exit_code(self) -> int:
-        return self.exit
-
-
-@native("release train next", writes=True, replaces=("hz-train",), help=H(
-    "The N+1 batch at the cut: what merged since train N was cut, which queued PRs are green on current main, blockers, builders to nudge.",
-    "Use after a cut, in the same tick; with --start to queue the green PRs and record the batch.",
-    "without --start nothing; with --start queues the green PRs (`sm queue add`) and writes the batch record next-vX.json in the train's state directory.",
-    "sm release train next", "sm release train next --start   (queue the green PRs, record the batch)",
-    "Without a version: the newest train that has been cut. It never touches a train's state file or the release.\n"
-    "Blockers come from `sm next --view tick`; when that gives nothing the view lists an UNKNOWN blocker. The GO messages of\n"
-    "the old view are retired."))
-def release_train_next(version: str | None = typer.Argument(None, metavar="[X.Y.Z]", help="The cut train; default: the newest one."),
-                       start: bool = typer.Option(False, "--start", help="Queue the green PRs and record the batch.")) -> TrainNext:
-    if version is not None and not VERSION.fullmatch(version):
-        raise Refuse(f"{version!r} is not a version X.Y.Z", "sm release train next --help", code=2)
-    code, lines = run(train(), ["next", *(["--start"] if start else []), *([version] if version else [])])
-    found = next((m for line in lines if (m := re.match(r"sm release train next: v(\S+) is cut; v(\S+) batch is OPEN", line))), None)
-    return TrainNext(version=found[1] if found else "", next_version=found[2] if found else "", started=start and found is not None, exit=code, lines=lines)
-
-
-class TrainPlan(Model):
-    """The release candidate list as one table: per PR its state, merge state, CI, CI minutes and the next action."""
-
-    exit: int = Field(description="0 the table, 2 no PRs given and none listed.")
-    lines: list[str] = []
-
-    def render(self) -> list[str]:
-        return self.lines
-
-    @property
-    def exit_code(self) -> int:
-        return self.exit
-
-
-@native("release train plan", replaces=("hz-train",), help=H(
-    "The release candidate list as one table: state, merge state, CI, CI minutes and the next action per PR.",
-    "Use when a release should take a known set of PRs and you need to see which are ready.",
-    "nothing (read-only).",
-    "sm release train plan 701 702", "sm queue list   (what the queue holds)",
-    "Without PR numbers: the list research/release-a.txt in the records checkout (setting queue_records_dir).\n"
-    "Exit 2: no PR given and none listed."))
-def release_train_plan(prs: list[str] | None = typer.Argument(None, metavar="[PR...]", help="PR numbers, with or without #.")) -> TrainPlan:
-    words = [str(pr) for pr in prs or []]
-    bad = [pr for pr in words if not pr.lstrip("#").isdigit()]
-    if bad:
-        raise Refuse(f"not a PR number: {', '.join(bad)}", "sm release train plan --help", code=2)
-    base.configure(conf().get("queue_records_dir"))
-    table = base.fresh(f"{base.PACKAGE}.train_lib.plan")  # the moved table alone: it reads GitHub and the queue file, nothing else
-    code, lines = capture(lambda: table.plan(words))
-    return TrainPlan(exit=code, lines=lines)
 
 
 # ----------------------------------------------------------------------------- resume deferred CI after a tag
