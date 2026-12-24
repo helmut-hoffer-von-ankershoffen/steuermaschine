@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from coord_kit import NOW, app_runtime, native_runtime, ok
 from test_native_bead_schema import P, good
+from test_native_coord_tasks import FULL
 from test_native_tracker_sync import needs_bd, real, two_macs  # noqa: F401 - the fixture
 
 from steuermaschine.defaults import Subprocess
@@ -426,6 +427,15 @@ def test_a_read_finds_what_was_written_after_the_export_by_whatever_program(tmp_
     rt.providers.clock.t += 7200
     commands.calls.clear()
     assert "Written by bd, by hand" in invoke(rt, ["work", "show", "abc"]).stdout and commands.calls == []  # nothing was written: it is true whatever its age
+
+
+def test_a_command_that_writes_reads_the_tracker_itself(tmp_path):
+    """The export does not have the open bead of the same title yet: somebody filed it a moment ago."""
+    title = "Logo is cut off on phones"
+    taken(tmp_path, [good()], NOW - 1)
+    commands = Bd([good(), good(id=P + "new", title=title)])
+    refused = invoke(app_runtime(tmp_path, commands), ["work", "add", title, *FULL, "--via", "work", "--source", "#1"])
+    assert refused.exit_code != 0 and "new" in refused.stderr and "create" not in commands.verbs(), refused
 
 
 def test_an_export_without_a_state_is_renewed_where_the_database_has_one(tmp_path):

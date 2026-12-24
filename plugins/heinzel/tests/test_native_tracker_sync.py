@@ -281,6 +281,9 @@ def test_a_tracker_that_does_not_answer_once_is_no_lost_remote_and_a_waiting_tim
     with pytest.raises(Wait) as held, syncer(rt).write(patience=0):  # and a write says what bd said, before it writes anything
         pytest.fail("it wrote")
     assert "another program (bd: Error: workspace gate held by another process)" in held.value.message
+    c.on(["bd", "dolt", "remote", "list"], Result(127, "", "bd: command not found"))
+    said = invoke(rt, ["work", "note", "abc", "x"])  # broken, not held: nothing to wait for, the write itself shows it
+    assert said.exit_code == 0 and "waiting" not in said.stderr and rt.providers.clock.slept == [] and state_of(rt).queued == 0
     c.on(["bd", "dolt", "remote", "list"], ok("origin\tfile:///remote\n"))
     rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pulled_at=NOW - 4000, attempted_at=NOW - 4000, pushed_at=NOW - 60, queued_since=NOW - 3900).model_dump())
     assert syncer(rt).stuck()

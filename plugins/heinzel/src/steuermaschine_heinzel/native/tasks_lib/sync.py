@@ -64,6 +64,7 @@ UNSENT_SECONDS = 3600.0  # a write that has waited this long is one too, whateve
 BOOKKEEPING = frozenset({"row_lock", "content_hash", "updated_at"})  # differ on every copy that touched a row; not content
 HASH = re.compile(r"[a-v0-9]{32}")  # a Dolt commit hash
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # a table or column name that may go into a query
+HELD_WORDS = ("locked", "workspace gate", "held by")  # bd, about a tracker that another program has open
 CONFLICT_WORDS = ("conflict", "cannot merge", "merge failed", "unmerged")
 BEHIND_WORDS = ("non-fast-forward", "fast forward", "fast-forward", "rejected", "fetch first", "pull first")
 WHY_WORDS = ("remote: error:", "fatal:", "remote rejected", "error:", "remote:")  # the line of a failure that says why, the best first
@@ -180,7 +181,7 @@ class TrackerSync:
         self.push_minutes, self.read_seconds = push_minutes, read_seconds
         self.say = say or (lambda text: None)
         self._enabled: bool | None = None
-        self._silent = ""  # what bd said when it did not answer
+        self._silent, self._held = "", False  # what bd said when it did not answer, and whether another program holds the tracker
 
     @classmethod
     def of(cls, rt: Any) -> TrackerSync:
@@ -223,6 +224,7 @@ class TrackerSync:
                 rc, text = self.bd("dolt", "remote", "list", timeout=limit)
                 if rc != 0:
                     self._silent = "" if rc == 124 else cause(text)
+                    self._held = rc == 124 or any(word in text.lower() for word in HELD_WORDS)
                     return None
                 self._enabled = any(line.split()[:1] == [self.remote] for line in text.splitlines())
         return self._enabled
@@ -508,16 +510,17 @@ class TrackerSync:
 
     def reach(self, until: float, patience: float) -> bool:
         """Whether this copy syncs. A tracker that another program holds (a `bd dolt push` by hand) is waited for like a push of
-        sm, until UNTIL, before anything is written: a write cut off halfway leaves nobody knowing what is in it."""
+        sm, until UNTIL, before anything is written: a write cut off halfway leaves nobody knowing what is in it. Any other failure
+        is not waited for: the write itself shows it."""
         told = False
-        while (found := self.answers(PROBE_SECONDS)) is None:
+        while (found := self.answers(PROBE_SECONDS)) is None and self._held:
             if self.clock.now() >= until:
                 raise self.busy(f"another program{f' (bd: {self._silent})' if self._silent else ''}", patience)
             if not told:
                 told = True
                 self.say(f"tracker: waiting at most {minutes(patience)} for another program that holds the tracker")
             self.clock.sleep(1.0)
-        return found
+        return found is True
 
     def unsent(self, state: SyncState) -> int:
         """The writes the remote lacks: the saved count, or the commits, when a crash or a bd call by hand left some uncounted."""
