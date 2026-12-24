@@ -236,3 +236,15 @@ def test_the_records_checkout_has_no_default_and_refuses_naming_the_key():
         assert refusing() == Path("/r")
     finally:
         wire._records[:] = saved
+
+
+def test_a_pause_is_the_clocks_inside_a_command_and_real_outside(monkeypatch):
+    real = []
+    monkeypatch.setattr(time, "sleep", real.append)
+    providers = fake_providers(commands=FakeGh())
+    with using(NativeRuntime(providers, {}, None)):
+        wire.sleep(4)
+        hzlib.sleep(2)
+    assert (providers.clock.slept, real) == ([4, 2], [])
+    wire.sleep(1)
+    assert (providers.clock.slept, real) == ([4, 2], [1])

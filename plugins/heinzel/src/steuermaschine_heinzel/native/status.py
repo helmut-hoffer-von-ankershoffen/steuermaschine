@@ -219,7 +219,7 @@ def collect_stats(w: probes.World, repo: str | None = None) -> prstats.PrStats:
     now = w.now()
     with ThreadPoolExecutor(max_workers=2) as pool:
         searched = pool.submit(prstats.fetch, w.gh, names, now)
-        runs = pool.submit(probes.main_runs, w, 1) if w.repo.lower() in {n.lower() for n in names} else None
+        runs = pool.submit(contextvars.copy_context().run, probes.main_runs, w, 1) if w.repo.lower() in {n.lower() for n in names} else None
         nodes, whys = searched.result()
         data = legacy.queue_state(w.state_dir)
         main_ok = {w.repo.lower(): why.main_green(why.main_run(runs.result()), str(data.get("blocked") or ""))} if runs else {}
@@ -488,13 +488,14 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     with ThreadPoolExecutor(max_workers=8) as pool:
         listed = pool.map(lambda repo: fetch_prs(w.gh, owner, repo), prefixes)
         advisory = pool.map(lambda repo: gate.advisory_checks(w.gh, f"{owner}/{repo}"), prefixes)
-        gates = pool.map(lambda repo: gate.gate_row(Sonar(f"{owner}_{repo}", fetch=fetch, clock=w.clock), fetch, w.gh, owner, repo), gate_repos)
+        gates = [pool.submit(contextvars.copy_context().run, gate.gate_row, Sonar(f"{owner}_{repo}", fetch=fetch, clock=w.clock), fetch, w.gh, owner, repo)
+                 for repo in gate_repos]
         prs = {}
         for repo, (items, why) in zip(prefixes, listed, strict=True):
             prs[repo] = items
             unknown += [why] if why else []
         ignored = dict(zip(prefixes, advisory, strict=True))
-        read = list(gates)
+        read = [row.result() for row in gates]
         unknown += [row.pop("unknown") for row in read if row["unknown"]]
         gate_rows = [StatusGate(**{k: v for k, v in row.items() if k != "unknown"}) for row in read] + [StatusGate(repo=repo, note=note) for repo, note in notes.items()]
     try:

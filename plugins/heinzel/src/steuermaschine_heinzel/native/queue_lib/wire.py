@@ -141,6 +141,18 @@ ProcessError = subprocess.SubprocessError
 ProcessTimeout = subprocess.TimeoutExpired
 
 
+def sleep(seconds: float) -> None:
+    """A pause of the moved code: inside a native command on its clock provider, so a test's clock makes it instant."""
+    from steuermaschine.native import runtime
+
+    try:
+        clock = runtime().providers.clock
+    except RuntimeError:
+        time.sleep(seconds)
+        return
+    clock.sleep(seconds)
+
+
 def run(argv, *args, **kwargs) -> subprocess.CompletedProcess:
     """`subprocess.run` for the moved code. Inside a native command a call that captures text goes through the core's
     one process runner (`providers.commands`), so tests fake it and record it; the moved code keeps its result shape

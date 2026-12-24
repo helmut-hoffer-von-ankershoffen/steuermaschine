@@ -446,7 +446,7 @@ HEAD_SETTLE_SECONDS = 60  # `sm queue add` reads a PR head again this long while
 
 
 def sleep(seconds: float) -> None:
-    time.sleep(seconds)
+    wire.sleep(seconds)
 
 
 def split_key(tokens: list[str] | str) -> tuple[str, str, str]:

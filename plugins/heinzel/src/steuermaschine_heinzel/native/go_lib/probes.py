@@ -7,6 +7,7 @@ A `World` carries the providers (the runtime of a native call does not cross int
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import re
 import threading
@@ -640,7 +641,9 @@ def collect(w: World, live: bool = False, budget: float | None = None) -> dict[s
         except Exception as exc:
             done[name] = unknown(exc if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}")
 
-    threads = {name: threading.Thread(target=work, args=(name, fn), daemon=True, name=f"go-{name}") for name, fn in probes.items()}
+    # with the command's context: without it a probe reads GitHub past the providers, on a process and a clock of its own
+    threads = {name: threading.Thread(target=work, args=(name, fn), daemon=True, name=f"go-{name}", context=contextvars.copy_context())
+               for name, fn in probes.items()}
     for thread in threads.values():
         thread.start()
     deadline = _Deadline(budget)
