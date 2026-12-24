@@ -159,6 +159,7 @@ def test_the_numbers_come_from_the_steps(day):
 
 def test_the_text_has_a_line_per_station_then_what_is_held_up_the_slowest_and_the_gaps(tmp_path, state):
     flow_kit.fill(state, tmp_path)
+    record.append([row for pr in range(40, 45) for row in (core(pr, "review", 30), core(pr, "checks", 20), core(pr, "queue", 19.9))])
     text = run(tmp_path, "flow")
     lines = text.splitlines()
     assert [row.split("  ")[0] for row in lines[1:9]] == [picture.TITLES[name] for name in IDS]
@@ -171,6 +172,16 @@ def test_a_candidate_with_no_verdict_yet_is_published_and_in_the_text_being_test
     record.append([line("cut", 2, repo="core", version="1.0.0rc1", tagged=ago(1.9), holds=[]), line("published", 1, repo="core", version="1.0.0rc1")])
     assert json.loads(run(tmp_path, "flow", "--format", "json"))["candidates"][0]["state"] == "published"
     assert "Newest release candidate: 1.0.0rc1, being tested since " in run(tmp_path, "flow")
+
+
+def test_a_station_is_the_slowest_only_with_enough_changes_that_went_on():
+    def went(prs, first, then, hours):
+        return [row for pr in prs for row in (core(pr, first, 3 + hours), core(pr, then, 3))]
+
+    few = went(range(1, picture.ENOUGH_FOR_SLOWEST), "review", "checks", 9)
+    assert picture.ENOUGH_FOR_SLOWEST == 5 and draw(few).slowest is None
+    enough = draw([*few, *went(range(10, 15), "checks", "queue", 1)])
+    assert (enough.slowest.station, enough.slowest.share) == ("checks", 0.1)  # its share of all the usual times
 
 
 # -- the rules behind it

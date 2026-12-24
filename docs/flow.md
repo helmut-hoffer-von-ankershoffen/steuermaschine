@@ -73,7 +73,8 @@ Fields may be added. None changes its meaning; a change that breaks a reader get
 - `hours[]`: `at`, `merged`, `candidates`, `bugs_opened`, `bugs_closed`.
 - `measures`: each `{now, before, target, unit}`: `lead_time` and `ask_to_candidate` (`min`), `candidates_per_hour` (`per hour`), `first_try_green`
   (`share`), `reruns_per_merge` (`per merge`), `bugs_open` and `bugs_found_by_owner` (`bugs`), `agents_busy` (`agents`), `vms_busy` (`VMs`).
-- `slowest`: `station` and its `share` of the usual time. `gaps[]`: what is not known, one sentence each.
+- `slowest`: `station` and its `share` of the usual time. Only a station that at least 5 changes left in the window can be named; with none, `slowest` is
+  empty and the text has no such line. `gaps[]`: what is not known, one sentence each.
 
 ## What it cannot know
 
