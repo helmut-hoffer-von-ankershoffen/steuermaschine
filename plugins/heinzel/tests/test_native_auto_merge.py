@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_native_auto_review import BASE, HEAD, said, view
-from test_native_ci_triage import REPO, runtime_for
+from test_native_merge_ready import REPO, runtime_for
 
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.native import NativeRuntime, using

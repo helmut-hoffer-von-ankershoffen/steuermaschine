@@ -5,7 +5,7 @@ fixtures/tick/watch-ignore.toml: the noise rules as they were on 2026-11-12 (the
 checkout's research/watch-ignore.toml, comments removed).
 
 Moved tests keep their assertions. Changed where an assertion named an old command: the cancellation INFO line says
-`sm ci triage deadline`. `load_cfg` takes the rules file (it was a module default). In the detector test the
+`sm why NUMBER`. `load_cfg` takes the rules file (it was a module default). In the detector test the
 acknowledgement marker is written by the test: acknowledging is the core's `sm alarm ack tick:venv` now."""
 
 import json
@@ -67,7 +67,7 @@ def test_legacy_cancellation_hints_become_one_informational_line(home):
     lines.append("RERUN command for all of them: hz-rerun-batch (--dry-run first)")
     out, info = w.summarize(lines, cfg)
     assert out == ["INFO: legacy cancellation hints for #595 #596 #654 #657 #658; "
-                   "use sm ci triage deadline for exact-head status and cancellation evidence"]
+                   "use sm why NUMBER for the checks of its head"]
     assert info == 0
     assert not any("ACTION:" in line or "RERUN" in line or "hz-rerun" in line for line in out)
 
@@ -87,7 +87,7 @@ def test_cancellation_summary_preserves_failure_starvation_and_crash_alerts(home
 
 def test_legacy_cancellation_command_alone_does_not_instruct_a_rerun(home):
     out, info = w.summarize(["RERUN command for all of them: hz-rerun-batch"], w.load_cfg(RULES))
-    assert out == ["INFO: legacy cancellation hints; use sm ci triage deadline for exact-head status and cancellation evidence"]
+    assert out == ["INFO: legacy cancellation hints; use sm why NUMBER for the checks of its head"]
     assert info == 0
 
 
@@ -160,7 +160,7 @@ def test_the_adopted_markers_are_read_and_never_written(tmp_path):
 
 # ----------------------------------------------------------------------------- the command, through the tree
 QUIET = "OK: no new crash report, tool environment unchanged (alarms and the ship path: sm go)"
-NOT_READ = "NOT READ: anomaly digest: not read here (PR lines: sm go and sm ci triage prs; alarms: sm alarm check)"
+NOT_READ = "NOT READ: anomaly digest: not read here (PR lines: sm go and sm status; alarms: sm alarm check)"
 
 
 def report(tmp_path, name, age_seconds=0.0):
@@ -311,7 +311,7 @@ def test_digest_lines_go_through_the_reviewed_filter_and_the_noise_rules(tmp_pat
     done = invoke(rt, ["tick"])
     assert done.exit_code == 0 and done.stdout.splitlines() == [
         f"ACTION: FLAG #6 bar [owner: {LIVE}]", "ACTION: FLAG #9 merged, so listed", "ACTION: READY #12 green",
-        "INFO: legacy cancellation hints for #654; use sm ci triage deadline for exact-head status and cancellation evidence",
+        "INFO: legacy cancellation hints for #654; use sm why NUMBER for the checks of its head",
         "INFO: 1 stale/flagged PRs have no live agent (not actionable here; sm tick --raw)"]
     result = tick.Tick.model_validate(json.loads(invoke(rt, ["--format", "json", "tick"]).stdout))
     assert (result.status, len(result.actions), len(result.notes), result.unreachable, result.not_read) == ("action", 3, 2, 1, [])

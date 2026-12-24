@@ -262,7 +262,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - An alarm goes to `alarm_notify`, else to a notification on this Mac. The setting `release_train_notify` is gone.
 - Commands that had a second name keep one: `sm review next` (was also `review list`), `sm release build` (`release rc`), `sm review sonar`
   (`ci sonar-close`), `sm why main` (`ci main`), `sm self runners apply` (`runners apply`). `sm` answers an old name with the new one.
-- Commands that nobody and nothing called for 30 days are gone: `sm timing gate`, `hosted` and `stages`.
+- Commands that nobody and nothing called for 30 days are gone: `sm timing gate`, `hosted` and `stages`, `sm ci classify`,
+  `sm ci import-hosted`, `sm ci triage`, `sm ci quarantine`.
 
 ### Fixed
 

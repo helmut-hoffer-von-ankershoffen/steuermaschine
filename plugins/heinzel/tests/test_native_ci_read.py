@@ -209,14 +209,11 @@ def test_faillog_without_a_failing_check_and_with_an_unreadable_log(tmp_path):
     assert out.stdout.splitlines()[1].startswith("UNKNOWN  ")
 
 
-def test_the_reads_never_reach_the_classifier_or_the_keychain(tmp_path):
-    import steuermaschine_heinzel.native.ci_lib as lib
-
+def test_the_reads_call_only_gh(tmp_path):
     fake = recorded(pr=585)
     for args in (["ci", "faillog", str(WEB)], ["ci", "why", "585"]):
         assert invoke(runtime_for(tmp_path, fake), args).exit_code == 0
-    assert {argv[0] for argv in fake.calls} == {"gh"} and "classifier" not in ci_read.CiSettings.model_fields
-    assert not (Path(lib.__file__).parent / "jev.py").exists() and "jev" not in Path(ci_read.__file__).read_text().replace("ci classify", "")
+    assert {argv[0] for argv in fake.calls} == {"gh"}
 
 
 # ------------------------------------------------------------------ the libraries (the assertions of the old tools' tests)

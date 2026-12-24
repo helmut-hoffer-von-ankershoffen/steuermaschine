@@ -3,8 +3,7 @@
 `ci why PR|RUN` is the one answer: the cause line, the failed jobs with their class (DOWNLOAD, BROWSER_SETUP_TIMEOUT,
 TEST, UNKNOWN), the failing tests, the first error lines, whether the failure is a KNOWN one, and the next command.
 For a pull request it starts from `why.explain` (required checks, queue entry, holds). `ci faillog` is the longer
-condensed log, or with --raw the failed-step log itself. Neither command ever calls the outside classifier: that is
-`sm ci classify`, a reviewed write command of its own (ci_classify.py).
+condensed log, or with --raw the failed-step log itself.
 
 Heinzelmännchen knowledge kept here: the aggregate job of the CI run repeats its real failures;
 `merge-gate` (Sonar) and `coverage-floor` come from their own workflow and are not jobs of the CI run; a cancelled job

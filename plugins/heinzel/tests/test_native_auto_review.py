@@ -2,7 +2,7 @@
 its verdict posted as a comment bound to the exact head. No test starts a process: `claude` and `gh` are one scripted fake."""
 
 import pytest
-from test_native_ci_triage import HEAD, runtime_for
+from test_native_merge_ready import HEAD, runtime_for
 
 from steuermaschine.engine import Refuse
 from steuermaschine.github.testing import FakeGh

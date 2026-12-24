@@ -108,7 +108,7 @@ def summarize(lines: list[str], cfg: dict[str, Any], starved_age: int | None = N
         out.append("ACTION: " + l)
     if cancellation_hint:
         prs = " for " + " ".join(f"#{number}" for number in sorted(cancelled)) if cancelled else ""
-        out.append(f"INFO: legacy cancellation hints{prs}; use sm ci triage deadline for exact-head status and cancellation evidence")
+        out.append(f"INFO: legacy cancellation hints{prs}; use sm why NUMBER for the checks of its head")
     return out or ["OK"], info
 
 
