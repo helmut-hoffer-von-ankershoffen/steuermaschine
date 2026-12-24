@@ -60,7 +60,7 @@ def test_full_pr_refuses_missing_or_incomplete_run_inventory(monkeypatch, tmp_pa
         return bad
 
     monkeypatch.setattr(full_pr.hzlib, "ghj", api)
-    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", lambda _: pytest.fail("incomplete inventory"))
+    monkeypatch.setattr(full_pr, "isolated_reader", lambda _: pytest.fail("incomplete inventory"))
     with pytest.raises(ValueError, match="complete PR CI run inventory"):
         full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
 
@@ -83,7 +83,7 @@ def test_full_pr_refuses_unbound_identity_before_reader(monkeypatch, tmp_path, f
                 "status": "completed", "conclusion": "success", "run_attempt": 1}]}
 
     monkeypatch.setattr(full_pr.hzlib, "ghj", api)
-    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", lambda _: pytest.fail("unbound identity"))
+    monkeypatch.setattr(full_pr, "isolated_reader", lambda _: pytest.fail("unbound identity"))
     with pytest.raises(ValueError):
         full_pr.verify("bad" if failure == "invalid-pr" else "42", "bad" if failure == "invalid-head" else HEAD,
                        {"worktree": "relative" if failure == "missing-worktree" else str(tmp_path)})
@@ -118,7 +118,7 @@ def test_a_green_rerun_is_handed_to_protected_mains_judge_with_its_attempt(monke
         return {"type": "full-pr/v1", "head": HEAD, "base": BASE, "tree": TREE, "run": request["run"], "attempt": request["attempt"]}
 
     monkeypatch.setattr(full_pr.hzlib, "ghj", api)
-    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", judge)
+    monkeypatch.setattr(full_pr, "isolated_reader", judge)
     if chosen is None:
         with pytest.raises(ValueError, match="no successful full PR CI run"):
             full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
@@ -126,7 +126,7 @@ def test_a_green_rerun_is_handed_to_protected_mains_judge_with_its_attempt(monke
         return
     proof = full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
     assert asked == [chosen] and (proof["run"], proof["attempt"]) == chosen
-    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", lambda _: {**proof, "attempt": chosen[1] + 1})
+    monkeypatch.setattr(full_pr, "isolated_reader", lambda _: {**proof, "attempt": chosen[1] + 1})
     with pytest.raises(ValueError, match="differs"):  # another attempt than the one that was asked about
         full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
 
@@ -161,13 +161,13 @@ def test_full_proof_binds_run_head_current_base_and_tree(monkeypatch, tmp_path):
     def reader(request):
         calls.append(request)
         return {"type": "full-pr/v1", "head": HEAD, "base": BASE, "tree": TREE, "run": 123, "attempt": 1}
-    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", reader)
+    monkeypatch.setattr(full_pr, "isolated_reader", reader)
     proof = full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
     assert proof["run"] == 123
     assert policy_reads == [BASE]
-    assert calls == [{"mode": "full-pr", "core_repo": str(tmp_path), "reader_head": BASE,
+    assert calls == [{"core_repo": str(tmp_path), "reader_head": BASE,
                       "head": HEAD, "tree": TREE, "pr": 42, "run": 123, "attempt": 1}]
-    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", lambda _: {**proof, "base": "e" * 40})
+    monkeypatch.setattr(full_pr, "isolated_reader", lambda _: {**proof, "base": "e" * 40})
     with pytest.raises(ValueError, match="differs"):
         full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
 
@@ -189,7 +189,7 @@ def test_missing_or_stale_ci_never_supplies_full_proof(monkeypatch, tmp_path):
                  "status": "completed", "conclusion": "failure", "run_attempt": 1}]}
 
     monkeypatch.setattr(full_pr.hzlib, "ghj", api)
-    monkeypatch.setattr(full_pr.main_checkpoint, "isolated_reader", lambda _: pytest.fail("failed CI cannot be proof"))
+    monkeypatch.setattr(full_pr, "isolated_reader", lambda _: pytest.fail("failed CI cannot be proof"))
     with pytest.raises(ValueError, match="no successful"):
         full_pr.verify("42", HEAD, {"worktree": str(tmp_path)})
 
@@ -312,3 +312,30 @@ def test_auto_guard_rechecks_new_queue_hold_and_entire_exception_inventory(monke
                         update=lambda *_args, **_kwargs: None, load=lambda: {"items": [item]})
     auto_arm.one(q, item, [item])
     assert guards == [True, expected]
+
+
+def test_the_isolated_reader_gets_the_request_and_refuses_what_it_cannot_read(monkeypatch):
+    seen = []
+
+    def answer(returncode=0, stdout=b'{"a": 1}', stderr=b""):
+        monkeypatch.setattr(full_pr.wire, "run", lambda argv, **kw: seen.append((argv, kw)) or SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr))
+
+    answer()
+    assert full_pr.isolated_reader({"x": 1}) == {"a": 1} and seen[0][1]["input"] == b'{"x":1}' and "-I" in seen[0][0]
+    answer(returncode=1, stderr=b"x" * 3000 + b"bad\xff")
+    with pytest.raises(ValueError, match=r"protected full PR reader refused: .*bad"):
+        full_pr.isolated_reader({})
+    answer(stdout=b"x" * (5 * 1024 * 1024 + 1))
+    with pytest.raises(ValueError):
+        full_pr.isolated_reader({})
+    answer(stdout=b'{"a": 1, "a": 2}')
+    with pytest.raises(ValueError):
+        full_pr.isolated_reader({})
+
+
+def test_a_reader_refusal_is_one_line_without_the_traceback():
+    trace = (b"Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    main()\n"
+             b"scripts.release_candidate.CandidateError: full PR execution inputs differ from protected main\n\n")
+    assert full_pr.refusal_line(trace) == "full PR execution inputs differ from protected main"
+    assert full_pr.refusal_line(b"") == "no reason given"
+    assert full_pr.refusal_line(b"plain words\n") == "plain words"

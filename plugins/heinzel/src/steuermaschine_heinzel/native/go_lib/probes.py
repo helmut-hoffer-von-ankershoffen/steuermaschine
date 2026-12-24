@@ -27,7 +27,6 @@ from ..release_lib.versions import RC_SUFFIX
 from . import legacy
 from .decide import unknown
 
-SLOT_VARS = ("FOCUSED_CI_PLANS", *(f"FOCUSED_CI_PLANS_V2_{i}" for i in range(4)))
 VALUE_OPTIONS = ("--out", "--core-repo", "--core-repos", "--review-root", "--nonconsumers", "--prepared", "--max-wait", "--approved-sha256",
                  "--pr", "--expected-remote-head", "--packet-dir", "--sel", "--junit", "--title", "--reason", "--approved", "--format")
 SM_HEAD = re.compile(r"(?:^|[/\s])(?:sm|steuermaschine|sm-dev)\s+(?:--format[= ]\S+\s+)?head\s+(prepare|admit)\s+(.*)$")
@@ -149,12 +148,6 @@ def probe_builders(w: World) -> dict[str, Any]:
     except Refuse:  # no tracker is configured: no builders to count (a project without agents)
         return {}
     return {"working": working, "cap": cap}
-
-
-def probe_slots(w: World) -> dict[str, Any]:
-    """Bytes used per focused-plan variable (values are never printed). One read."""
-    rows = (w.gh_json(["api", f"repos/{w.repo}/actions/variables?per_page=100"]) or {})["variables"]
-    return {r["name"]: len(str(r.get("value", "")).encode()) for r in rows if r["name"] in SLOT_VARS}
 
 
 def probe_since_tag(w: World, main_sha: str, latest: str) -> dict[str, Any]:
@@ -619,7 +612,7 @@ def collect(w: World, live: bool = False, budget: float | None = None) -> dict[s
     budget = float(budget or setting(w, "go_budget_seconds", 18))
     probes = {"main": probe_main, "remote_heads": probe_remote_heads, "runs": probe_runs, "active_runs": probe_active_runs, "prs": probe_prs, "releases": probe_releases,
               "queue": probe_queue, "train": probe_train, "release": probe_release, "holds": probe_holds, "procs": probe_procs,
-              "receipts": probe_receipts, "slots": probe_slots, "mini": lambda world: probe_mini(world, live),
+              "receipts": probe_receipts, "mini": lambda world: probe_mini(world, live),
               "tools": probe_tools, "alarms": probe_alarms, "rehearse": probe_rehearse, "focus": probe_focus, "builders": probe_builders,
               "pipelines": probe_pipelines}
     state: dict = {}

@@ -11,12 +11,8 @@ from ..release_lib import ios
 REQUIRED = core_facts.CONTEXTS  # contexts main requires (Core's release policy); the caller drops what the rules do not demand
 GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
 STALL_MIN = 15
-ADMISSION_MIN = 20
 RELEASE_MIN = 30
 IOS_MISSING_MIN = 30
-SLOT_FREE_MIN = 4000
-SLOT_NAMES = ("FOCUSED_CI_PLANS", *(f"FOCUSED_CI_PLANS_V2_{i}" for i in range(4)))
-SLOT_LIMITS = {"FOCUSED_CI_PLANS": 48 * 1024, **{f"FOCUSED_CI_PLANS_V2_{i}": 40000 for i in range(4)}}
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 BAD_JOB = ("failure", "cancelled", "timed_out", "startup_failure")
 CANDIDATE_HOURS = 12
@@ -157,55 +153,6 @@ def candidate_alarms(runs: list[dict], jobs_of, now: float, hours: int = CANDIDA
         out.append(alarm("ALERT", f"candidate:{rid}:{len(failed)}", f"CANDIDATE {branch} {workflow} run {rid}{going}: "
                          f"{len(failed)} failed or cancelled job(s): {named(failed)}; sm ci faillog {rid}"))
     return out
-
-
-def admission_alarms(runs: list[dict], covered_heads: set[str], now: float, limit: int = ADMISSION_MIN, waiting: bool = False) -> list[dict]:
-    """Focused admission needs a window with no active run it cannot account for: an active run whose head has no
-    admission receipt and that is older than `limit` minutes. WARN only while an admission is `waiting` (a prepare
-    or apply is running); otherwise an INFO line, because an ordinary main push CI run blocks nobody."""
-    rows = []
-    for run in runs:
-        created = stamp(run.get("createdAt"))
-        if run.get("status") not in ACTIVE or not created or (run.get("headSha") or "") in covered_heads:
-            continue
-        age = minutes(created, now)
-        if age > limit:
-            rows.append((age, f"{run.get('databaseId')} {run.get('workflowName')} on {run.get('headBranch')} {run.get('status')} {age} min"))
-    if not rows:
-        return []
-    rows.sort(reverse=True)
-    head = "ADMISSION blocked by" if waiting else "ADMISSION idle; a prepare/apply now would wait for"
-    return [alarm("WARN" if waiting else "INFO", "admission-blocked", f"{head} {len(rows)} active uncovered run(s) > {limit} min: "
-                  + "; ".join(text for _, text in rows[:4]) + (f"; +{len(rows) - 4} more" if len(rows) > 4 else "")
-                  + ("; cancel the rehearsal/* runs of the retired rehearsal" if waiting and any(" on rehearsal/" in text for _, text in rows) else ""))]
-
-
-def slot_free(sizes: dict) -> int:
-    return sum(max(SLOT_LIMITS[n] - int(sizes.get(n, 0)), 0) for n in SLOT_NAMES)
-
-
-def slot_alarm(sizes: dict | None, floor: int = SLOT_FREE_MIN) -> dict | None:
-    """Total free bytes over the five focused registry variables below `floor`: the next admission may not fit."""
-    if not isinstance(sizes, dict):
-        return None
-    free = slot_free(sizes)
-    if free >= floor:
-        return None
-    return alarm("WARN", "registry-slots", f"REGISTRY focused slots have {free} B free (< {floor}): retire heads before the next admission; sm status slots")
-
-
-SLOT_FILL_PERCENT = 85
-
-
-def slot_fill_alarm(sizes: dict[str, int] | None, percent: int = SLOT_FILL_PERCENT) -> dict[str, str] | None:
-    """One focused registry variable above `percent` of its limit: collect it before the next admission lands in it."""
-    if not isinstance(sizes, dict):
-        return None
-    full = sorted(((int(sizes.get(n, 0)) * 100 // SLOT_LIMITS[n], n) for n in SLOT_NAMES), reverse=True)
-    over = [f"{n.replace('FOCUSED_CI_PLANS', 'PLANS')} {used}%" for used, n in full if used > percent]
-    if not over:
-        return None
-    return alarm("WARN", "registry-slot-fill", f"REGISTRY focused slot over {percent}%: {', '.join(over)}; the registry only grows and no command lists its entries any more")
 
 
 def release_alarm(receipt: dict | None, changed_at: float | None, active_release_runs: int, now: float, limit: int = RELEASE_MIN) -> dict | None:

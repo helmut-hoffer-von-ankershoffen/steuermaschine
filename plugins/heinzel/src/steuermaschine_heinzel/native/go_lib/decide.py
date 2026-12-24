@@ -13,7 +13,6 @@ from .words import Words, q
 
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
 BAD = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
-MAX_VAR = 48 * 1024  # the size limit of one focused-plan variable
 SONAR_CHECK = "SonarCloud Code Analysis"
 RANK = ["candidate-failed", "candidate-running", "main-red", "published-held", "published-not-live", "pipeline-failed", "apply-running", "pipeline-running",
         "pr-queued-stalled", "pr-queued", "pr-green", "admitted-not-pushed", "apply-refused", "pipeline-interrupted", "pipeline-stale",
@@ -557,9 +556,6 @@ def facts(s: dict, ci: dict, cand: dict | None, active_runs: list[dict]) -> list
     if known(builders) and isinstance(builders, dict) and "cap" in builders:
         at = builders["working"] >= builders["cap"]
         out.append(f"builders: {builders['working']} of {builders['cap']} working" + (": at the cap, brief no new builder until one ends" if at else ""))
-    slots = s.get("slots")
-    if known(slots) and slots:
-        out.append("focused slots: " + ", ".join(f"{k.replace('FOCUSED_CI_PLANS', 'PLANS')} {v * 100 // MAX_VAR}%" for k, v in slots.items()))
     return out
 
 

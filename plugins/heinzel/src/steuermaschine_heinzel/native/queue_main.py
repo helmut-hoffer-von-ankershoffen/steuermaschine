@@ -1,15 +1,12 @@
-"""The queue and a red main: rerun, checkpoint and macOS capacity recovery.
+"""The queue and a red main: the rerun of KNOWN failures and the recovery of a lost macOS runner.
 
-Both are the moved queue code (`queue_lib/queue_daemon.py`: `main_rerun`, and `main_checkpoint.establish`), reached
-through the queue's own argument parser; this module only gives them typed options and a result model. A separate
-module so that a change here does not touch the reviewed queue commands; its review unit names what it executes.
+The rerun is `queue_lib/queue_daemon.py: main_rerun`, reached through the queue's own argument parser. A separate module
+so that a change here does not touch the reviewed queue commands; its review unit names what it executes.
 """
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -22,16 +19,16 @@ from steuermaschine.native import native, runtime
 
 from . import queue as area
 from . import queue_hold
-from .queue_lib import hzlib, main_capacity, main_capacity_recovery, main_checkpoint
+from .queue_lib import hzlib, main_capacity, main_capacity_recovery, main_runs
 
 
 class QueueMain(Model):
-    """What `main-rerun` or `checkpoint` printed, and for a checkpoint its proof."""
+    """What `main-rerun` printed, or the proof of `main-capacity`."""
 
     action: str
     lines: list[str] = []
     errors: list[str] = Field([], description="What the command wrote to stderr (a refusal names its reason here).")
-    proof: dict | None = Field(None, description="checkpoint: the verified continuity proof (head, anchor, segments, incident).")
+    proof: dict | None = Field(None, description="main-capacity: the lost jobs of the original run, or the replacement run.")
     exit: int = 0
 
     def render(self) -> list[str]:
@@ -51,13 +48,7 @@ def _call(action: str, argv: list[str]) -> QueueMain:
     errors = area._translate(errors)
     for line in errors:
         runtime().say(line)
-    proof = None
-    if action == "checkpoint" and code == 0 and lines:
-        try:
-            proof = json.loads(lines[-1])
-        except ValueError:
-            proof = None
-    return QueueMain(action=action, lines=area._translate(lines), errors=errors, proof=proof, exit=code)
+    return QueueMain(action=action, lines=area._translate(lines), errors=errors, exit=code)
 
 
 @native("queue main-rerun", writes=True, replaces=("hz-queue",), help=H(
@@ -74,24 +65,6 @@ def _call(action: str, argv: list[str]) -> QueueMain:
 def queue_main_rerun(dry_run: bool = typer.Option(False, "--dry-run", help="Print what would be rerun, start nothing.")) -> QueueMain:
     return _call("main-rerun", ["main-rerun", *(["--dry-run"] if dry_run else [])])
 
-
-@native("queue checkpoint", writes=True, replaces=("hz-queue",), help=H(
-    "Verify merged-release and focused-main continuity past a pinned main failure; with --apply record the evidence.",
-    "Use when main's failure is pinned and a merged release plus focused main proofs cover everything since.",
-    "nothing without --apply (it downloads evidence into temporary files). With --apply: the checkpoint file beside the queue state.",
-    "sm queue checkpoint --pr 795 --run 43195668437 --core-repo ~/Code/heinzel", "sm queue why",
-    "Runs while no tick does: beside a running loop it waits for the next idle window (--wait seconds, then exit 1) and\n"
-    "holds the loop's next tick until it is done; the loop is never stopped for it. Merges only; pins are unchanged, and every gate of\n"
-    "the loop revalidates the recorded identities. A refusal names the evidence it could not accept."))
-def queue_checkpoint(
-    pr: int = typer.Option(..., "--pr", metavar="PR", help="The merged release PR."),
-    run: int = typer.Option(..., "--run", metavar="RUN", help="The CI run that proved it."),
-    core_repo: Path = typer.Option(..., "--core-repo", metavar="DIR", help="A checkout of the core repository to read commits from."),
-    apply: bool = typer.Option(False, "--apply", help="Record the evidence identities after verification."),
-    wait: float = typer.Option(480.0, "--wait", metavar="SECONDS", min=0.0, help="How long to wait for the loop's next idle window (a tick takes 1 to 5 minutes)."),
-) -> QueueMain:
-    return _call("checkpoint", ["checkpoint", "--pr", str(pr), "--run", str(run), "--core-repo", str(core_repo), "--wait", str(wait),
-                                *(["--apply"] if apply else [])])
 
 @native("queue main-capacity", writes=True, help=H(
     "Verify a macOS runner capacity failure and optionally dispatch fresh main CI.",
@@ -126,7 +99,7 @@ def queue_main_capacity(
         )
 
     try:
-        args = {"api": main_checkpoint.get, "read_log": main_capacity.read_aggregate_log}
+        args = {"api": main_runs.get, "read_log": main_capacity.read_aggregate_log}
         dispatch_args = {**args, "now": lambda: datetime.fromtimestamp(rt.providers.clock.now(), UTC),
                          "authorize": authorize, "post": post}
         if scheduled_run is not None:

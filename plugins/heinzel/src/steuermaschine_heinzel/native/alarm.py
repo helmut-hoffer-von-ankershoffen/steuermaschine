@@ -96,8 +96,7 @@ def recorded_alarms(providers: Any, settings: Any) -> list[Any]:
     "From the queue tick: a release workflow of Core broken (release-workflow:FILE); steuermaschine's own main red (sm-main-red:FILE, names the jobs);\n"
     "GitHub takes no noreply address from the account, so nothing is merged (merge-author, names the setting).\n"
     "From the performance samples: an hz process whose memory keeps growing (memory-leak:HOST:SERVICE), no samples at all (memory-watch-blind).\n"
-    "WARN: admission blocked over 20 min by an uncovered run; focused registry slots under 4,000 B free, or one slot over 85 % (the registry only grows); a check that\n"
-    "could not be read (`ALARM CHECK ... unavailable`). Alarms another source recorded are listed too."))
+    "WARN: a check that could not be read (`ALARM CHECK ... unavailable`). Alarms another source recorded are listed too."))
 def alarm_check() -> Alarms:
     w = world()
     now = w.now()

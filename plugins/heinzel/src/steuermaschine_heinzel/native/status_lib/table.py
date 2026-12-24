@@ -17,9 +17,6 @@ from ..queue_lib.ruleset import ADVISORY_REVIEW as REVIEW
 STALE_HOURS = 6
 GROUPS = ("ready", "needs work", "pending", "held", "draft")
 HEAD = ["PR", "Summary", "State", "Failing", "Head age", "Action", "Owner"]
-SLOT_NAMES = ("FOCUSED_CI_PLANS", *(f"FOCUSED_CI_PLANS_V2_{i}" for i in range(4)))
-SLOT_LIMITS = {"FOCUSED_CI_PLANS": 48 * 1024, **{f"FOCUSED_CI_PLANS_V2_{i}": 40000 for i in range(4)}}  # the plan and slot maximum of the Core focused plan
-HEAD_BYTES = 1900  # estimated registry bytes per admitted head (measured about 1.9 KB; an estimate, not a guarantee)
 PREFIX = re.compile(r"^[a-z]+(\([^)]*\))?!?:\s*")
 IGNORE = frozenset({"review"})
 
@@ -111,17 +108,6 @@ def render(table: list[dict[str, Any]], markdown: bool) -> str:
             out += ["  ".join(c[: widths[i]].ljust(widths[i]) for i, c in enumerate(row)).rstrip() for row in [HEAD, *cells]]
         out.append("")
     return "\n".join(out)
-
-
-def slot_free(sizes: dict[str, int]) -> int:
-    return sum(max(SLOT_LIMITS[n] - sizes.get(n, 0), 0) for n in SLOT_NAMES)
-
-
-def slot_line(sizes: dict[str, int]) -> str:
-    """`Focused slots: 47970/49152 legacy, V2_0 39935/40000, ...; ~N heads left` from the variable byte sizes."""
-    free = slot_free(sizes)
-    parts = [f"{'legacy' if n == SLOT_NAMES[0] else n.removeprefix('FOCUSED_CI_PLANS_')} {sizes.get(n, 0)}/{SLOT_LIMITS[n]}" for n in SLOT_NAMES]
-    return f"Focused slots: {', '.join(parts)}; {free} B free, ~{free // HEAD_BYTES} heads left (at ~1.9 KB per head)"
 
 
 def normalise(node: dict[str, Any]) -> dict[str, Any]:

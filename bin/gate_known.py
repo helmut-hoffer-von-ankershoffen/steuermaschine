@@ -12,7 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FILE = ROOT / "tests" / "gate_known.json"
 # a __main__ block that is not a hole: it stays listed, with the reason it cannot write
-PERMANENT = {"native/admission_lib/focused_replay.py": "run as a script by focused_resulting.replay_original (its bytes are copied into a driver); it only replays and prints"}
+PERMANENT = {"native/admission_lib/focused_replay.py": "run as a script by focused_resulting.replay_original (its bytes are copied into a driver); it only replays and prints",
+             "native/queue_lib/full_pr_reader.py": "started as a program of its own by full_pr.isolated_reader, isolated from this package; it only reads and prints"}
 
 
 def key(finding: str) -> str:

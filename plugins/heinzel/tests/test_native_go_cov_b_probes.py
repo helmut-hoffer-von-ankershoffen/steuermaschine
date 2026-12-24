@@ -108,13 +108,11 @@ def test_git_probes(tmp_path):
 def test_gh_probes(tmp_path):
     rows = [{"tagName": f"v0.9.1rc{n}", "isLatest": False} for n in range(10, 5, -1)]
     w = world(tmp_path, gh={"release list": rows, "run list": [1], "pr list": [2],
-                            "api repos/o/r/releases/latest": {"tag_name": "v0.9.0", "published_at": "t1"},
-                            "variables": {"variables": [{"name": "FOCUSED_CI_PLANS", "value": "abc"}, {"name": "OTHER", "value": "x"}]}})
+                            "api repos/o/r/releases/latest": {"tag_name": "v0.9.0", "published_at": "t1"}})
     assert probes.probe_releases(w) == {"latest": "0.9.0", "published": "t1"}
     w.gh_table["api repos/o/r/releases/latest"] = {}
     assert probes.probe_releases(w) == {"latest": "", "published": ""}
     assert probes.probe_runs(w) == [1] and probes.probe_prs(w) == [2]
-    assert probes.probe_slots(w) == {"FOCUSED_CI_PLANS": 3}
 
 
 def test_queue_waits_and_verdict():
@@ -313,7 +311,7 @@ def test_focus(tmp_path, monkeypatch):
 
 def test_collect_and_deadline(tmp_path, monkeypatch):
     names = ["probe_main", "probe_remote_heads", "probe_runs", "probe_prs", "probe_releases", "probe_queue", "probe_train",
-             "probe_release", "probe_holds", "probe_receipts", "probe_slots", "probe_tools", "probe_alarms", "probe_rehearse", "probe_focus"]
+             "probe_release", "probe_holds", "probe_receipts", "probe_tools", "probe_alarms", "probe_rehearse", "probe_focus"]
     for name in names:
         monkeypatch.setattr(probes, name, lambda w, n=name: {"name": n})
     monkeypatch.setattr(probes, "probe_main", lambda w: {"sha": "s"})

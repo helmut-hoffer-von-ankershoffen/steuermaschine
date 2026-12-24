@@ -115,7 +115,7 @@ def cli(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "gh", lambda *_a, **_kw: pytest.fail("unexpected GitHub call"))
     # The SHA guard has its own tests below; here the tip is used by nothing else.
     monkeypatch.setattr(mod, "remote_tip", lambda _branch: "a" * 40)
-    monkeypatch.setattr(mod, "attachment_facts", lambda _sha: ([], set(), []))
+    monkeypatch.setattr(mod, "attachment_facts", lambda _sha: ([], []))
     return mod
 
 
@@ -568,20 +568,17 @@ NEW = "d" * 40
 
 
 def test_sha_refusal_names_each_use_of_the_sha():
-    assert c.sha_refusal(TIP, "validation/x", [(790, "e" * 40)], {"pull_request:" + "e" * 40}, ["validation/x"]) == []
-    assert c.sha_refusal(TIP, "bisect/web-3", [], set(), ["bisect/web-3", "validation/y"]) == []
+    assert c.sha_refusal(TIP, "validation/x", [(790, "e" * 40)], ["validation/x"]) == []
+    assert c.sha_refusal(TIP, "bisect/web-3", [], ["bisect/web-3", "validation/y"]) == []
     lanes = ["rehearsal/aaaaaaaaaa-cli-ubuntu", "rehearsal/aaaaaaaaaa-web-2-macos"]  # the rehearsal: one commit, many lanes
-    assert c.sha_refusal(TIP, lanes[0], [], set(), lanes) == []
-    assert c.sha_refusal(TIP, lanes[0], [(790, TIP)], set(), lanes) == ["it is the head of open PR #790"]
-    assert len(c.sha_refusal(TIP, lanes[0], [], set(), [*lanes, "main"])) == 1  # main's own tip is never a rehearsal
-    pr = c.sha_refusal(TIP, "validation/x", [(790, TIP), (12, "e" * 40)], set(), [])
+    assert c.sha_refusal(TIP, lanes[0], [], lanes) == []
+    assert c.sha_refusal(TIP, lanes[0], [(790, TIP)], lanes) == ["it is the head of open PR #790"]
+    assert len(c.sha_refusal(TIP, lanes[0], [], [*lanes, "main"])) == 1  # main's own tip is never a rehearsal
+    pr = c.sha_refusal(TIP, "validation/x", [(790, TIP), (12, "e" * 40)], [])
     assert pr == ["it is the head of open PR #790"]
-    plan = c.sha_refusal(TIP, "validation/x", [], {"pull_request:" + TIP, "push-tree:" + TIP}, [])
-    assert len(plan) == 1 and "pull_request:cccccccc" in plan[0]
-    assert c.sha_refusal(TIP, "validation/x", [], {"push-tree:" + TIP}, []) == []  # a tree key is not a PR head
-    own = c.sha_refusal(TIP, "fix/clock", [], set(), [])
+    own = c.sha_refusal(TIP, "fix/clock", [], [])
     assert own == ["it is the tip of the non-validation branch fix/clock"]  # the API need not list it
-    other = c.sha_refusal(TIP, "validation/x", [], set(), ["validation/x", "feat/chat-head"])
+    other = c.sha_refusal(TIP, "validation/x", [], ["validation/x", "feat/chat-head"])
     assert other == ["it is the tip of the non-validation branch feat/chat-head"]
     text = c.sha_refusal_text(TIP, "fix/clock", own)
     assert "merge-gate and coverage-floor" in text and "--throwaway" in text and "fix/clock @ cccccccc" in text
@@ -607,13 +604,13 @@ def dispatch_args(**changes):
 @pytest.fixture
 def guarded(cli, monkeypatch):
     """Dispatch with the real guard decision over fake remote facts; records every write."""
-    facts = {"prs": [], "keys": set(), "tips": {}, "refs": {"fix/clock": TIP, "validation/clock": TIP}}
+    facts = {"prs": [], "tips": {}, "refs": {"fix/clock": TIP, "validation/clock": TIP}}
     posts, deletes = [], []
     monkeypatch.setattr(cli, "verify_dispatch_target", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cli, "_capacity", lambda *_: "")
     monkeypatch.setattr(cli, "gh", lambda *params, **_kw: deletes.append(params) or "" if "DELETE" in params else "a" * 40)
     monkeypatch.setattr(cli, "remote_tip", lambda branch: facts["refs"][branch])
-    monkeypatch.setattr(cli, "attachment_facts", lambda sha: (facts["prs"], facts["keys"], facts["tips"].get(sha, [])))
+    monkeypatch.setattr(cli, "attachment_facts", lambda sha: (facts["prs"], facts["tips"].get(sha, [])))
 
     def github(*params, **_kw):
         if params[1:3] == ("--method", "POST"):
@@ -628,7 +625,6 @@ def guarded(cli, monkeypatch):
 
 @pytest.mark.parametrize("case, branch, expected", [
     ("pr", "validation/clock", "head of open PR #790"),
-    ("plan", "validation/clock", "focused plan registry holds pull_request:cccccccc"),
     ("other-tip", "validation/clock", "non-validation branch feat/chat-head"),
     ("own-tip", "fix/clock", "non-validation branch fix/clock"),
 ])
@@ -636,8 +632,6 @@ def test_dispatch_refuses_a_sha_that_is_or_will_be_a_pr_head(cli, guarded, capsy
     facts, posts, _ = guarded
     if case == "pr":
         facts["prs"] = [(790, TIP)]
-    elif case == "plan":
-        facts["keys"] = {"pull_request:" + TIP}
     elif case == "other-tip":
         facts["tips"] = {TIP: ["validation/clock", "feat/chat-head"]}
     with pytest.raises(SystemExit) as stop:
@@ -649,7 +643,7 @@ def test_dispatch_refuses_a_sha_that_is_or_will_be_a_pr_head(cli, guarded, capsy
 
 def test_dispatch_on_an_unused_validation_sha_starts(cli, guarded):
     facts, posts, _ = guarded
-    facts["prs"], facts["keys"] = [(790, "e" * 40)], {"pull_request:" + "e" * 40}
+    facts["prs"] = [(790, "e" * 40)]
     facts["tips"] = {TIP: ["validation/clock"]}
     assert cli.cmd_dispatch(dispatch_args(branch="validation/clock")) == 0
     assert len(posts) == 1 and "ref=refs/heads/validation/clock" in posts[0]
@@ -751,26 +745,14 @@ def test_throwaway_option_shapes_are_rejected_before_any_remote_call(cli, monkey
         cli.cmd_dispatch(dispatch_args(**changes))
 
 
-def slot(registry):
-    raw = json.dumps(registry).encode()
-    import gzip
-    return json.dumps({"codec": "gzip+base64", "bytes": len(raw), "data": base64.b64encode(gzip.compress(raw)).decode()})
-
-
-def test_guard_reads_use_the_admission_decoder_and_fail_closed(tmp_path, monkeypatch):
-    pytest.importorskip("steuermaschine_heinzel.native.admission_lib.focused_slots", reason="the admission area's decoder is not merged yet")
+def test_guard_reads_fail_closed(tmp_path, monkeypatch):
     cli = load()
     replies = {
         f"repos/{cli.R}/pulls?state=open&per_page=100": [[{"number": 790, "head": {"sha": TIP}}], [{"number": 7, "head": {"sha": NEW}}]],
-        f"repos/{cli.R}/actions/variables?per_page=30": [{"total_count": 3, "variables": [
-            {"name": "FOCUSED_CI_PLANS", "value": json.dumps({"pull_request:" + TIP: {}})},
-            {"name": "FOCUSED_CI_PLANS_V2_1", "value": slot({"pull_request:" + NEW: {}, "push-tree:" + TIP: {}})},
-            {"name": "SONAR_HOST", "value": "x"}]}],
         f"repos/{cli.R}/commits/{TIP}/branches-where-head": [{"name": "fix/clock"}, {"name": "validation/clock"}],
     }
     monkeypatch.setattr(cli, "ghj", lambda *params, **_kw: replies[params[-1]])
-    assert cli.attachment_facts(TIP) == (
-        [(790, TIP), (7, NEW)], {"pull_request:" + TIP, "pull_request:" + NEW, "push-tree:" + TIP}, ["fix/clock", "validation/clock"])
+    assert cli.attachment_facts(TIP) == ([(790, TIP), (7, NEW)], ["fix/clock", "validation/clock"])
     with pytest.raises(SystemExit) as stop:
         cli.attachment_guard("validation/clock", TIP)
     assert stop.value.code == 2
@@ -778,12 +760,6 @@ def test_guard_reads_use_the_admission_decoder_and_fail_closed(tmp_path, monkeyp
     for key, bad, reason in [
         (f"repos/{cli.R}/pulls?state=open&per_page=100", None, "cannot read the open PRs"),
         (f"repos/{cli.R}/pulls?state=open&per_page=100", [[{"number": 1, "head": {"sha": "main"}}]], "malformed open PR list"),
-        (f"repos/{cli.R}/actions/variables?per_page=30", None, "cannot read the focused plan registry"),
-        (f"repos/{cli.R}/actions/variables?per_page=30", [{"total_count": 9, "variables": []}], "incomplete focused plan registry"),
-        (f"repos/{cli.R}/actions/variables?per_page=30",
-         [{"total_count": 1, "variables": [{"name": "FOCUSED_CI_PLANS_V2_0", "value": "{\"codec\": \"none\"}"}]}], "undecodable"),
-        (f"repos/{cli.R}/actions/variables?per_page=30",
-         [{"total_count": 1, "variables": [{"name": "FOCUSED_CI_PLANS", "value": None}]}], "undecodable"),
         (f"repos/{cli.R}/commits/{TIP}/branches-where-head", {"message": "No commit found"}, "cannot read the branches"),
     ]:
         good = replies[key]

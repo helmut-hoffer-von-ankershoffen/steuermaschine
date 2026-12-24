@@ -80,7 +80,6 @@ from . import gh_budget  # noqa: E402
 from . import hzlib  # noqa: E402
 from . import known_main_infra  # noqa: E402
 from . import main_batch  # noqa: E402
-from . import main_checkpoint  # noqa: E402
 from . import main_lanes  # noqa: E402
 from . import release_candidate as rc  # noqa: E402
 from . import core_facts  # noqa: E402
@@ -180,14 +179,13 @@ def load() -> dict:
             "fix_forward_runs": data.get("fix_forward_runs", {}), "main_reruns": data.get("main_reruns", {}),
             "main_restored": data.get("main_restored", {}), "main_rerun_last": data.get("main_rerun_last", ""),
             **({"pin_hold": data["pin_hold"]} if data.get("pin_hold") else {}),
-            **({"main_proof": data["main_proof"]} if data.get("main_proof") else {}),
             **({"main_flaky_alarm": data["main_flaky_alarm"]} if data.get("main_flaky_alarm") else {}),
             # main_tip's record of a main run green on a later attempt (rule 12-02): dropped here before, so every
             # tick and every `sm why` recorded it again (state file rewritten, a queue.log line, the loop woken)
             **({"main_rerun_green": data["main_rerun_green"]} if isinstance(data.get("main_rerun_green"), dict) and data["main_rerun_green"] else {}),
             **({"batch_stop": data["batch_stop"]} if data.get("batch_stop") else {}),  # batch_queue.STOP_STATE: red batches in a row
             # auto_revert's record of the runs it handled: dropped here before, so every tick handled the run again
-            **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),  # the tick's main-proof attempt
+            **({"auto_reverts": data["auto_reverts"]} if isinstance(data.get("auto_reverts"), dict) and data["auto_reverts"] else {}),
             **({unacquired.STATE: data[unacquired.STATE]} if data.get(unacquired.STATE) else {}),
             **({held_main.STATE: data[held_main.STATE]} if data.get(held_main.STATE) else {}),
             **({standstill.STATE: data[standstill.STATE]} if data.get(standstill.STATE) else {}),
@@ -256,74 +254,6 @@ def acquire_lock(block: bool = True):
         handle.close()
         return None
     return handle
-
-
-TICK_LOCK = "tick-lock"  # second word of the lock file: the loop that holds it takes the tick lock around every tick
-
-
-def tick_lock_path() -> Path:
-    return statedir.path("queue.tick.lock")
-
-
-def announce_loop(handle: Any) -> None:
-    """Write this loop's pid into the lock file it holds. The loop keeps that lock for its whole life, so a command that
-    must not overlap a tick (`checkpoint`) could never run beside it; such a command takes the tick lock instead, and
-    only when the pid named here is alive: a loop of an older release wrote nothing and takes no tick lock."""
-    handle.seek(0)
-    handle.truncate()
-    handle.write(f"{os.getpid()} {TICK_LOCK}\n")
-    handle.flush()
-
-
-def loop_takes_tick_lock() -> bool:
-    try:
-        words = lock_path().read_text().split()
-        if len(words) != 2 or words[1] != TICK_LOCK or int(words[0]) <= 1:
-            return False
-        os.kill(int(words[0]), 0)  # signal 0: only asks whether the process exists
-    except (OSError, ValueError):
-        return False
-    return True
-
-
-@contextlib.contextmanager
-def tick_lock() -> Any:
-    """Held by the loop around one tick, and by a command that needs the loop idle for as long as it works."""
-    tick_lock_path().parent.mkdir(parents=True, exist_ok=True)
-    with tick_lock_path().open("a+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
-
-
-def locked_tick() -> None:
-    """One tick of the loop, under the tick lock: it waits while a command holds the loop idle."""
-    with tick_lock():
-        tick()
-
-
-def acquire_idle(wait: float) -> tuple[Any, str]:
-    """(handle, "") of a lock under which no tick runs, or (None, why). No loop: the loop lock itself, as ever. A running
-    loop that announced the tick lock: that lock, taken in the loop's next idle window, at most WAIT seconds from now."""
-    if (held := acquire_lock(block=False)) is not None:
-        return held, ""
-    if not loop_takes_tick_lock():
-        return None, ("the running loop takes no tick lock (an sm release before this command could wait, or a hand-run tick): "
-                      "let it finish, or run this again once the loop runs the installed release (sm mini loops)")
-    tick_lock_path().parent.mkdir(parents=True, exist_ok=True)
-    handle = tick_lock_path().open("a+")
-    deadline = time.monotonic() + max(0.0, wait)
-    while True:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return handle, ""
-        except OSError:
-            if time.monotonic() >= deadline:
-                handle.close()
-                return None, f"a tick of the loop ran for the whole {int(wait)} seconds; run it again, or raise --wait"
-            hzlib.sleep(1.0)
 
 
 def stuck_or_merged(item: dict, status: str, detail: str) -> None:
@@ -512,7 +442,7 @@ def superseded_by_pending(runs, found, done) -> bool:
 def full_dispatch_template_timeout(policy: core_policy.Policy, jobs: list[dict[str, Any]], aggregate_job: dict[str, Any],
                                    run: int, sha: str) -> bool:
     """Prove the full dispatch inventory and its aggregate's exact template cancellation verdict."""
-    from . import main_capacity, main_checkpoint
+    from . import main_capacity, main_runs
 
     template = "Plugin template"
     source = "Release candidate source"
@@ -527,7 +457,7 @@ def full_dispatch_template_timeout(policy: core_policy.Policy, jobs: list[dict[s
         expected.update({template: "cancelled", policy.aggregate: "failure", source: "skipped"})
         if {job["name"]: job["conclusion"] for job in ordinary} != expected:
             return False
-        workflow = rc.source_bytes(main_checkpoint.get, policy.workflow, sha, (policy.workflow,)).decode()
+        workflow = rc.source_bytes(main_runs.get, policy.workflow, sha, (policy.workflow,)).decode()
         body = main_capacity.workflow_jobs(workflow).get("template", "")
         lines = body.splitlines()
         for line in ("    name: Plugin template", "    runs-on: ubuntu-24.04", "    timeout-minutes: 10"):
@@ -537,7 +467,7 @@ def full_dispatch_template_timeout(policy: core_policy.Policy, jobs: list[dict[s
         steps = re.split(r"^      - ", steps_text, flags=re.MULTILINE)[1:]
         if not separator or sum(step.strip() == "run: make template-test AUDIT=1" for step in steps) != 1:
             return False
-        dependency = main_capacity.dependency_check(main_checkpoint.get, policy, sha, workflow=workflow)
+        dependency = main_capacity.dependency_check(main_runs.get, policy, sha, workflow=workflow)
         label = dependency.names.get("template")
         if label is None or not label.fullmatch(template):
             return False
@@ -692,13 +622,13 @@ def cancelled_dependency(job: dict[str, Any]) -> str:
 
 def reviewed_push_timeout(policy: core_policy.Policy, sha: str, name: str, limit: int, aggregate: dict[str, Any]) -> bool:
     """Bind the log's required job key, its displayed matrix cell and its timeout to the workflow at SHA."""
-    from . import main_capacity, main_checkpoint
+    from . import main_capacity, main_runs
 
     key = cancelled_dependency(aggregate)
     if not key:
         return False
     try:
-        workflow = rc.source_bytes(main_checkpoint.get, policy.workflow, sha, (policy.workflow,)).decode()
+        workflow = rc.source_bytes(main_runs.get, policy.workflow, sha, (policy.workflow,)).decode()
         blocks = main_capacity.workflow_jobs(workflow)
         _, names = main_capacity.dependency_layout(blocks, policy.aggregate)
         if [k for k, label in names.items() if label.fullmatch(name)] != [key]:
@@ -1426,8 +1356,7 @@ def gate(ready: list[dict], now: float, data: dict) -> str:
         state = main_state()
         if state == "red" and strict_red_recovery():
             return "main CI evidence is unknown"  # the retired serial train never dispatches this recovery
-        if state == "red" and (main_tip.unproven() or not main_checkpoint.permits(state_path(), data.get("main_failure", {}))
-                               and not later_main_passes() and not restored_by_rerun()):
+        if state == "red" and (main_tip.unproven() or not later_main_passes() and not restored_by_rerun()):
             return "main's latest run is not green"
         if state not in ("green", "red"):
             return "main CI evidence is unknown"
@@ -1755,7 +1684,7 @@ def progress_anchor_unchanged(anchor: dict) -> bool:
 
 
 def strict_red_recovery() -> bool:
-    """This pin does not grant checkpoint, descendant, or rerun waivers."""
+    """This pin does not grant descendant or rerun waivers."""
     return bool(load().get("main_failure", {}).get("cancelled_schedule"))
 
 
@@ -2140,8 +2069,8 @@ def record_pin_hold(now: float) -> None:
     known = data.get("pin_hold") or {}
     if known.get("run") == run and now - known.get("at", 0) < PIN_HOLD_SECONDS:
         return
-    # a cancelled scheduled run's pin grants no checkpoint, descendant or rerun waiver: arming stays held, so say so
-    holds = strict_red_recovery() or not (main_checkpoint.permits(state_path(), data["main_failure"]) or later_main_passes() or restored_by_rerun())
+    # a cancelled scheduled run's pin grants no descendant or rerun waiver: arming stays held, so say so
+    holds = strict_red_recovery() or not (later_main_passes() or restored_by_rerun())
     update(pin_hold={"run": run, "holds": holds, "at": int(now)})
 
 
@@ -3195,13 +3124,9 @@ def main(argv: list[str]) -> int:
         print(f"sm queue: REFUSED: {error}", file=sys.stderr)
         return 1
     except core_facts.CoreUnreadable as error:
-        if argv[:1] == ["checkpoint"]:
-            raise
         print(f"sm queue: WAIT: {error}", file=sys.stderr)
         return 75  # transient: run the same command again
     except rc.CandidateError as error:
-        if argv[:1] == ["checkpoint"]:
-            raise  # the checkpoint command reports its own refusal (sm queue checkpoint)
         print(f"sm queue: REFUSED: {error}", file=sys.stderr)
         return 1
 
@@ -3238,12 +3163,6 @@ def _main(argv: list[str]) -> int:
     p.add_argument("pr", nargs="+")
     p = sub.add_parser("main-rerun", help="rerun main's failed jobs once when every failing job is KNOWN (merges only)")
     p.add_argument("--dry-run", action="store_true", help="print what would be rerun, start nothing")
-    p = sub.add_parser("checkpoint", help="verify merged-release and focused-main continuity; merges only, pins unchanged")
-    p.add_argument("--pr", type=int, required=True)
-    p.add_argument("--run", type=int, required=True)
-    p.add_argument("--core-repo", type=Path, required=True)
-    p.add_argument("--apply", action="store_true", help="record evidence identities after verification; each gate revalidates them")
-    p.add_argument("--wait", type=float, default=480.0, help="seconds to wait for the loop's next idle window")
     p = sub.add_parser("list")
     p.add_argument("--active", action="store_true", help="hide merged and needs-work rows (stale history); prints how many were hidden")
     sub.add_parser("why", help="read-only one-call diagnosis of why the queue is not merging")
@@ -3260,18 +3179,6 @@ def _main(argv: list[str]) -> int:
         return add(args)
     elif args.cmd == "main-rerun":
         return main_rerun(dry_run=args.dry_run)
-    elif args.cmd == "checkpoint":
-        held, busy = acquire_idle(args.wait)
-        if held is None:
-            print(f"sm queue: checkpoint requires the idle queue lock: {busy}", file=sys.stderr)
-            return 1
-        try:
-            proof = main_checkpoint.establish(state_path(), load().get("main_failure", {}),
-                                              args.pr, args.run, args.core_repo, apply=args.apply)
-            print(json.dumps(proof, sort_keys=True))
-            return 0
-        finally:
-            held.close()
     elif args.cmd == "list":
         listing(args.active)
     elif args.cmd == "why":
@@ -3293,7 +3200,6 @@ def _main(argv: list[str]) -> int:
         if held is None:
             print("sm queue: cannot acquire queue lock", file=sys.stderr)
             return 1
-        announce_loop(held)
         log(f"sm daemon queue started, pid {os.getpid()}")
         started = tools_changed_at()
         while True:
@@ -3302,7 +3208,7 @@ def _main(argv: list[str]) -> int:
             tick_started = time.monotonic()
             log("tick started")
             try:
-                locked_tick()
+                tick()
             except Exception as error:  # a bad tick must not end the loop
                 log(f"tick failed: {error!r}")
             finally:

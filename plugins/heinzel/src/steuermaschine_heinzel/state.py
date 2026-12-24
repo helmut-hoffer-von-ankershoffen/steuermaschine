@@ -34,7 +34,7 @@ NAMES: tuple[str, ...] = (
     "flakes", "ci-deferred.txt", "assets-health.json",
     "focused-pr-registry.lock", "focused-admission-receipts", "focused-release-admission-attempts", "focused-admission-work",
     "focused-validator",
-    "go-focus.json", "governor.json", "status-slots.json", "next-claims.json", "next.json", "rehearse.json", "live-uv.log", "crash-ack.ts", "uv-ack.ts",
+    "go-focus.json", "governor.json", "next-claims.json", "next.json", "rehearse.json", "live-uv.log", "crash-ack.ts", "uv-ack.ts",
 )
 # Old paths outside CACHE (relative to the home directory) -> new name.
 ELSEWHERE: dict[str, str] = {

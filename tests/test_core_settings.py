@@ -58,7 +58,7 @@ def test_native_modules_read_no_environment_beyond_the_known_list():
 PLUGIN = NATIVE.parent
 # The plugin files that may touch os.environ, each a program of its own or a pinned copy:
 STANDALONE = {
-    "main_checkpoint_reader.py",  # run as `python -I FILE`: clears the git variables of its own process (a write)
+    "full_pr_reader.py",  # run as `python -I FILE`: clears the git variables of its own process (a write)
     "collect_cases.py",  # run as `python -I FILE` without the package: hands its environment on to git and pytest
 }
 

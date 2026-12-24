@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from . import core_policy, hzlib, main_capacity, main_checkpoint, main_lanes
+from . import core_policy, hzlib, main_capacity, main_lanes, main_runs
 from .release_candidate import CandidateError, require, valid_sha
 
 MAX_SCHEDULE_ATTEMPTS = 4
@@ -63,7 +63,7 @@ def recovered_schedule(jobs: dict[str, dict[str, Any]], final: dict[str, dict[st
 
 def after_capacity_rerun(pin: dict[str, Any], schedule: dict[str, Any], observations: list[dict[str, Any]],
                          read_jobs: Callable[[int, int], Any], compare: Callable[[str, str], Any],
-                         api: Callable[..., Any] = main_checkpoint.get,
+                         api: Callable[..., Any] = main_runs.get,
                          read_log: Callable[..., Any] = main_capacity.read_aggregate_log) -> bool:
     """Accept one bounded scheduled-run history over an exact first-attempt main pair.
 
@@ -93,7 +93,7 @@ def after_capacity_rerun(pin: dict[str, Any], schedule: dict[str, Any], observat
             "missing or competing main lane observations",
         )
         push_id, mac_id = push["databaseId"], mac["databaseId"]
-        snapshot = main_checkpoint.actual_main_ci(api, head, push_id)
+        snapshot = main_runs.actual_main_ci(api, head, push_id)
         require(
             set(snapshot) == {push_id, mac_id, schedule_id}
             and snapshot[mac_id][1:5] == ("workflow_dispatch", *ORIGINAL_GREEN)
@@ -135,7 +135,7 @@ def after_capacity_rerun(pin: dict[str, Any], schedule: dict[str, Any], observat
                     dependency = main_capacity.dependency_check(api, policy, head)
                 main_capacity.check_aggregate(jobs[policy.aggregate], dependency, cancelled, read_log)
         return (
-            main_checkpoint.actual_main_ci(api, head, push_id) == snapshot
+            main_runs.actual_main_ci(api, head, push_id) == snapshot
             and api("git/ref/heads/main")["object"]["sha"] == head
         )
     except (CandidateError, AttributeError, KeyError, TypeError, ValueError):

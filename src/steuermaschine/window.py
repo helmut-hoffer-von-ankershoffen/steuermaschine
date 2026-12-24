@@ -126,18 +126,13 @@ class WindowStatus(Model):
         return lines
 
 
-def sha_uses(sha: str, branch: str, open_prs: Iterable[tuple[int, str]], reserved_keys: Iterable[str], tip_branches: Iterable[str],
-             throwaway_prefixes: Sequence[str] = ("validation/",), reserved_key: str = "pull_request:{sha}",
-             reserved_text: str = "a plan registry holds {key} (an admitted or pre-open pull request head)") -> list[str]:
+def sha_uses(sha: str, branch: str, open_prs: Iterable[tuple[int, str]], tip_branches: Iterable[str],
+             throwaway_prefixes: Sequence[str] = ("validation/",)) -> list[str]:
     """Why a validation run must not start on `sha`: every other use of that commit, empty when there is none.
 
-    open_prs: (number, head sha) of the open pull requests; reserved_keys: keys of a registry that reserves commits
-    for pull requests that are not open yet; tip_branches: remote branches whose tip is `sha` (the branch the run
+    open_prs: (number, head sha) of the open pull requests; tip_branches: remote branches whose tip is `sha` (the branch the run
     would start on always counts: a work branch can become a pull request head)."""
     reasons = [f"it is the head of open PR #{number}" for number, head in sorted(open_prs) if head == sha]
-    key = reserved_key.format(sha=sha)
-    if key in set(reserved_keys):
-        reasons.append(reserved_text.format(key=reserved_key.format(sha=sha[:8])))
     reasons += [f"it is the tip of the non-validation branch {name}"
                 for name in sorted({branch, *tip_branches}) if not name.startswith(tuple(throwaway_prefixes))]
     return reasons

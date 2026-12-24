@@ -295,7 +295,7 @@ def test_native_dispatch_uses_versioned_gh_arguments_and_binds_only_a_real_reply
     monkeypatch.setattr(queue_main.hzlib, "gh", lambda *args: (sent.append(args) or 0, stdout))
     monkeypatch.setattr(queue_main.hzlib, "merge_frozen", lambda: False)
     monkeypatch.setattr(queue_main.queue_hold, "current", lambda _rt: None)
-    monkeypatch.setattr(queue_main.main_checkpoint, "get", responses.__getitem__)
+    monkeypatch.setattr(queue_main.main_runs, "get", responses.__getitem__)
     log = "\n".join(f"2026-11-25T12:45:00.0000000Z {line}" for line in lines).encode()
     monkeypatch.setattr(queue_main.main_capacity, "read_aggregate_log", lambda _job: log)
     with using(NativeRuntime(fake_providers(), {}, None)):
@@ -458,7 +458,7 @@ def test_native_scheduled_option_dispatches_all_and_rejects_mixed_ids(scheduled_
     monkeypatch.setattr(queue_main.hzlib, "gh", post)
     monkeypatch.setattr(queue_main.hzlib, "merge_frozen", lambda: False)
     monkeypatch.setattr(queue_main.queue_hold, "current", lambda _rt: None)
-    monkeypatch.setattr(queue_main.main_checkpoint, "get", args["api"])
+    monkeypatch.setattr(queue_main.main_runs, "get", args["api"])
     monkeypatch.setattr(queue_main.main_capacity, "read_aggregate_log", args["read_log"])
     with using(NativeRuntime(fake_providers(), {}, None)):
         with pytest.raises(Refuse, match="supply --scheduled-run or both"):

@@ -48,10 +48,10 @@ def test_a_state_file_that_is_no_queue_is_never_read_as_empty(text):
 
 
 def test_load_keeps_an_optional_key_only_when_it_is_set():
-    qd.save({"pin_hold": {"run": 1}, "main_proof": {}, "auto_reverts": []})
+    qd.save({"pin_hold": {"run": 1}, "main_flaky_alarm": {}, "auto_reverts": []})
     data = qd.load()
     assert data["pin_hold"] == {"run": 1}
-    assert "main_proof" not in data and "auto_reverts" not in data
+    assert "main_flaky_alarm" not in data and "auto_reverts" not in data
 
 
 def test_log_and_lock(capsys, tmp_path):
@@ -202,7 +202,6 @@ def test_gate_and_red_main_fixes(monkeypatch):
     monkeypatch.setattr(qd, "main_state", lambda: "green")
     assert qd.gate(core, 1000.0, {"last_batch": 0}) == ""
     monkeypatch.setattr(qd, "main_state", lambda: "red")
-    monkeypatch.setattr(qd.main_checkpoint, "permits", lambda *a: False)
     monkeypatch.setattr(qd, "later_main_passes", lambda: False)
     monkeypatch.setattr(qd, "restored_by_rerun", lambda: False)
     assert "not green" in qd.gate(core, 1000.0, {"last_batch": 0, "main_failure": {}})
@@ -216,7 +215,6 @@ def test_gate_and_red_main_fixes(monkeypatch):
 def test_the_tick_records_whether_the_pinned_failure_holds_merges(monkeypatch, home):
     qd.save({"items": [], "main_failure": {"databaseId": 7}})
     asked = []
-    monkeypatch.setattr(qd.main_checkpoint, "permits", lambda *a: False)
     monkeypatch.setattr(qd, "restored_by_rerun", lambda: False)
     monkeypatch.setattr(qd, "later_main_passes", lambda: asked.append(1) or True)
     qd.record_pin_hold(1000.0)

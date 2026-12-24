@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from coord_kit import app_runtime, ok  # noqa: F401  (fixtures)
+from coord_kit import app_runtime, ok
 from test_native_coord_tasks import FULL, bd, world
 
 from steuermaschine.app import command_tree

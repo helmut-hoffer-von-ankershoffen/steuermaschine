@@ -15,10 +15,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from ..release_admit_lib.release_scope import SCOPE as RELEASE_FILES
 from . import release_candidate as rc
 from .candidate_main import release_subject
-from .release_candidate import CandidateError, require
+from .release_candidate import RELEASE_FILES, CandidateError, require
 
 CLASSIFIED = frozenset({*rc.BUMP_LINES, rc.ACCEPTANCE, "CHANGELOG.md"})
 """The files bump_only has a rule for: the scope while Core's policy names none; a policy's focused_scope narrows it."""

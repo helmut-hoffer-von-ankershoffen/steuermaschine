@@ -182,7 +182,7 @@ def state(**over):
     base = {"main": {"sha": MAIN}, "remote_heads": {"main": MAIN}, "runs": [run_row(1)], "prs": [], "releases": {"latest": "0.9.39"},
             "queue": {"queued": [], "freeze": False, "verdict": "nothing queued", "main_runs": [], "added": {}}, "train": {"trains": [], "tails": []},
             "release": {"active": None, "dropped": []}, "holds": {"files": [], "prs": {}}, "procs": [], "receipts": [], "packets": [],
-            "slots": {}, "mini": {"cli": "0.9.39", "live": None, "live_ok": None}, "tools": {}, "since_tag": {"count": 0}}
+            "mini": {"cli": "0.9.39", "live": None, "live_ok": None}, "tools": {}, "since_tag": {"count": 0}}
     result = {**base, **over}
     recent = result["runs"]
     result.setdefault("active_runs", {"complete": isinstance(recent, list), "runs": [r for r in recent if r.get("status") in rules.ACTIVE] if isinstance(recent, list) else []})
@@ -358,7 +358,7 @@ def scripted(tmp_path) -> FakeCommands:
     c.on(["git", "-C", "/core", "rev-list"], Result(0, "3\n"))
     c.on(["gh", "run", "list"], Result(0, json.dumps([run_row(1)])))
     c.on(["gh", "pr", "list"], Result(0, "[]"))
-    c.on(["gh", "api"], Result(0, json.dumps({"variables": [{"name": "FOCUSED_CI_PLANS", "value": "x" * 4915}]})))
+    c.on(["gh", "api"], Result(0, "{}"))
     c.on(["gh", "api", "repos/o/core/releases/latest"], Result(0, json.dumps({"tag_name": "v0.9.39", "published_at": "x"})))
     c.on(["ps"], Result(0, "  1 01:00 /sbin/launchd\n"))
     c.on(["hz", "--version"], Result(0, "hz 0.9.39\n"))
@@ -381,7 +381,7 @@ def test_go_in_text_through_the_command_tree(tmp_path):
     lines = out.stdout.splitlines()
     assert lines[0] == "ALERT    STALL #801 BLOCKED; sm queue why  (silence: sm alarm ack stall:801)"
     assert lines[1] == f"PHASE    main {MAIN[:8]} green, 3 commits since v0.9.39, no candidate" and lines[2] == "NEXT     sm release 0.9.40"
-    assert "         focused slots: PLANS 9%" in lines and lines[-1].endswith("s, read-only)") and not OLD.search(out.stdout)
+    assert lines[-1].endswith("s, read-only)") and not OLD.search(out.stdout)
     assert not [argv for argv in commands.calls if argv[0] not in ("git", "gh", "ps", "hz")]
 
 

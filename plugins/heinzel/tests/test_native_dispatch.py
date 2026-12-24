@@ -56,12 +56,6 @@ def rt(tmp_path):
     return build
 
 
-@pytest.fixture
-def registry(monkeypatch):
-    """The plan registry read, answered empty: its decoder belongs to the admission area and has its own tests."""
-    monkeypatch.setattr(focused, "plan_registry_keys", lambda: set())
-
-
 def idle_github(gh: FakeGh) -> FakeGh:
     """A repository with the workflow on main and on the branch, nothing running, no PR on the tip."""
     gh.on(f"contents/.github/workflows/{WORKFLOW}", "a" * 40 + "\n")
@@ -96,7 +90,7 @@ def test_status_without_runs_and_with_a_paused_admission(rt, tmp_path):
 
 
 
-def test_one_dispatch_makes_exactly_these_github_calls_in_this_order(rt, registry, monkeypatch):
+def test_one_dispatch_makes_exactly_these_github_calls_in_this_order(rt, monkeypatch):
     import base64
     import hashlib
 
@@ -127,7 +121,7 @@ def test_one_dispatch_makes_exactly_these_github_calls_in_this_order(rt, registr
                for line in runtime.providers.store.load("heinzel.journal", page)["lines"])
 
 
-def test_the_sha_guard_refuses_a_pr_head_with_exit_2_and_makes_no_write(rt, registry):
+def test_the_sha_guard_refuses_a_pr_head_with_exit_2_and_makes_no_write(rt):
     gh = idle_github(Commands())
     gh.on("pulls?state=open", [[{"number": 790, "head": {"sha": TIP}}]])
     done = invoke(rt(commands=gh), ["ci", "one", "dispatch", "validation/clock", "--suite", "web-2"])
@@ -138,21 +132,13 @@ def test_the_sha_guard_refuses_a_pr_head_with_exit_2_and_makes_no_write(rt, regi
     assert invoke(rt(commands=gh), ["ci", "one", "dispatch", "x", "--suite", "web-2", "--os", "windows"]).exit_code == 2
 
 
-@pytest.mark.parametrize("use, needle", [
-    ("admitted", f"the focused plan registry holds pull_request:{TIP[:8]}"),
-    ("pr-branch", "fix/clock"),
-])
-def test_the_sha_guard_refuses_an_admitted_head_even_with_force(rt, use, needle):
-    """w7z1 (#790): an admitted head (a registry key, its PR not listed open yet) or the tip of a PR branch refuses, --force too.
-    The registry is read for real here (no `registry` fixture): the decoder of the admission area finds the key."""
+def test_the_sha_guard_refuses_the_tip_of_a_pr_branch_even_with_force(rt):
+    """w7z1 (#790): the tip of a branch that is or can become a PR head refuses, --force too."""
     gh = idle_github(Commands())
-    if use == "admitted":
-        gh.on("actions/variables", [{"total_count": 1, "variables": [{"name": "FOCUSED_CI_PLANS", "value": json.dumps({f"pull_request:{TIP}": {}})}]}])
-    else:
-        gh.on(f"commits/{TIP}/branches-where-head", [{"name": "validation/clock"}, {"name": "fix/clock"}])
+    gh.on(f"commits/{TIP}/branches-where-head", [{"name": "validation/clock"}, {"name": "fix/clock"}])
     for extra in ([], ["--force"]):
         done = invoke(rt(commands=gh), ["ci", "one", "dispatch", "validation/clock", "--suite", "web-2", *extra])
-        assert done.exit_code == 2 and "is or will be a PR head" in done.stderr and needle in done.stderr, done
+        assert done.exit_code == 2 and "is or will be a PR head" in done.stderr and "fix/clock" in done.stderr, done
     assert not [call for call in gh.calls if "POST" in call]
 
 
@@ -285,26 +271,6 @@ def test_a_log_that_cannot_be_read_in_time_does_not_fail_a_finished_run(monkeypa
 
     monkeypatch.setattr(focused, "gh", timed_out)
     assert focused.tally_of(123) == ""
-
-
-def test_without_the_registry_decoder_a_dispatch_fails_closed(rt, monkeypatch):
-    import builtins
-
-    real = builtins.__import__
-
-    def no_decoder(name, globals=None, locals=None, fromlist=(), level=0):
-        if "admission_lib" in name or (fromlist and "focused_slots" in fromlist):
-            raise ImportError(name)
-        return real(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(builtins, "__import__", no_decoder)
-    gh = idle_github(Commands())
-    done = invoke(rt(commands=gh), ["ci", "one", "dispatch", "validation/clock", "--suite", "web-2"])
-    assert done.exit_code == 1 and "the SHA guard cannot be decided" in done.stderr and not [call for call in gh.calls if "POST" in call]
-
-
-
-
 
 
 def _term_here():

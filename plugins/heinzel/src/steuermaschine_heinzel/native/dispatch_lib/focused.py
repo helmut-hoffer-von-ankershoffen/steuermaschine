@@ -611,31 +611,6 @@ def open_pr_heads():
     return heads
 
 
-def plan_registry_keys():
-    """Keys of the focused plan registry, decoded by the admission tool's own decoder; undecodable refuses."""
-    try:
-        from ..admission_lib import focused_slots as slots  # the admission area's decoder: one reading of the registry
-    except ImportError as err:  # fail closed: without the decoder the guard cannot know the reserved heads
-        raise SystemExit("refusing: the focused plan registry decoder is not installed; the SHA guard cannot be decided") from err
-
-    pages = ghj("api", "--paginate", "--slurp", f"repos/{R}/actions/variables?per_page=30")
-    if not isinstance(pages, list) or not pages or any(
-            not isinstance(page, dict) or type(page.get("total_count")) is not int
-            or not isinstance(page.get("variables"), list) for page in pages):
-        raise SystemExit("refusing: cannot read the focused plan registry; the SHA guard cannot be decided")
-    found = [item for page in pages for item in page["variables"]]
-    if any(page["total_count"] != len(found) for page in pages) or any(
-            not isinstance(item, dict) or not isinstance(item.get("name"), str) for item in found):
-        raise SystemExit("refusing: incomplete focused plan registry listing; the SHA guard cannot be decided")
-    values = {name: "" for name in slots.NAMES} | {
-        item["name"]: item.get("value") for item in found if item["name"] in slots.NAMES}
-    try:
-        text = slots.registry_text(values)
-    except slots.a.AdmissionError as err:
-        raise SystemExit(f"refusing: focused plan registry is undecodable ({err}); the SHA guard cannot be decided") from err
-    return {key for line in text.split("\n") for key in json.loads(line)}
-
-
 def tip_branches(sha):
     found = ghj("api", f"repos/{R}/commits/{sha}/branches-where-head")
     if not isinstance(found, list) or any(
@@ -645,8 +620,8 @@ def tip_branches(sha):
 
 
 def attachment_facts(sha):
-    """The three remote reads of the SHA guard; tests replace this boundary."""
-    return open_pr_heads(), plan_registry_keys(), tip_branches(sha)
+    """The two remote reads of the SHA guard; tests replace this boundary."""
+    return open_pr_heads(), tip_branches(sha)
 
 
 def attachment_guard(branch, sha):

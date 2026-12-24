@@ -7,5 +7,4 @@ STATE    main 437bb247 CI green (run 1, workload unknown)
          candidate: none
          queue: empty; freeze off; nothing queued
          active runs: none (idle window open)
-         focused slots: PLANS 9%
          (Ns, read-only)

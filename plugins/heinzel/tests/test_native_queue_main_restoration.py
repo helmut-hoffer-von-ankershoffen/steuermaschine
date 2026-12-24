@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import main_checkpoint, main_lanes, main_restoration, queue_daemon
+from steuermaschine_heinzel.native.queue_lib import main_lanes, main_restoration, main_runs, queue_daemon
 
 OLD, TIP = "a" * 40, "b" * 40
 PIN, PUSH, MAC, SCHEDULE = 20, 21, 22, 23
@@ -108,7 +108,7 @@ def evidence(monkeypatch):
 
     observations = [schedule, mac, push]
     heads = iter((TIP, TIP))
-    monkeypatch.setattr(main_checkpoint, "actual_main_ci", lambda *_: dict(snapshot))
+    monkeypatch.setattr(main_runs, "actual_main_ci", lambda *_: dict(snapshot))
     monkeypatch.setattr(main_restoration.core_policy, "at_commit_api",
                         lambda _api, _head: SimpleNamespace(aggregate=CI, test_jobs=frozenset((LINUX, MACOS)),
                                                             workflow=".github/workflows/ci.yml"))
@@ -209,7 +209,7 @@ def test_refuses_unproven_restoration(evidence, mutation):
 
 def test_refuses_when_history_changes_during_verification(evidence, monkeypatch):
     observations = iter((evidence.snapshot, {**evidence.snapshot, 24: ("new",)}))
-    monkeypatch.setattr(main_checkpoint, "actual_main_ci", lambda *_: next(observations))
+    monkeypatch.setattr(main_runs, "actual_main_ci", lambda *_: next(observations))
     assert not evidence.verify()
 
 

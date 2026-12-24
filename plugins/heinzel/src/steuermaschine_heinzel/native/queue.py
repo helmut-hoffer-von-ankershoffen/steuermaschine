@@ -9,7 +9,6 @@ so the switch from the old loop loses nothing.
 from __future__ import annotations
 
 import contextlib
-import importlib
 import io
 import json
 import os
@@ -25,7 +24,7 @@ from pydantic import BaseModel, Field
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import Group, call, native, runtime
+from steuermaschine.native import Group, native, runtime
 from steuermaschine.plugins import old_variable
 
 from .. import environment
@@ -550,54 +549,6 @@ class QueueTick(Model):
         return self.lines
 
 
-DETACH = "import os, sys\ntry:\n    os.setsid()\nexcept OSError:\n    pass\nos.execv(sys.argv[1], sys.argv[1:])"  # its own session: it outlives this loop
-
-
-def _main_proof(module: Any) -> None:
-    """With the merge tier at main (the queue's own check, hzlib.merge_tier), give the newest green main commit its
-    hz/main-proof without a manual call, and never let the tick wait for the judge.
-
-    Once per tick: `sm queue main-proof --check` (a few reads) says whether the judge's inputs are complete: main's push
-    run finished green with the aggregate and its commit is in the Core clone. Not complete, already proven, or no main proof at
-    this Core: a log line, and a later tick looks again. Complete: ONE attempt per main commit, recorded in the queue state (`main_proof`) before
-    `sm queue main-proof --sha SHA` starts detached in its own session (its own judge lock, its own review gate, output
-    in main-proof.log next to the queue state); the tick returns at once. A judge that fails is not started again for
-    that commit by the tick (by hand: `sm queue main-proof`); the next green main commit gets its own attempt. An older
-    Core, or merge_tier_mode off: nothing runs.
-
-    The command is looked up in the registry by path, not imported: it is its own review unit and its own gate decides
-    (`native.call`). A refusal or a wait is a log line; it never ends the queue's tick."""
-    try:
-        if not module.hzlib.merge_tier():
-            return
-        registry = importlib.import_module(__package__ or "steuermaschine_heinzel.native")
-        command = next(c for c in registry.commands() if getattr(c, "path", None) == "queue main-proof")
-        ready = call(command, check=True)
-        if ready.state != "ready":
-            module.log(f"main proof {ready.sha[:9] or '-'}: {ready.state}" + (f": {ready.reason}" if ready.reason else ""))
-            return
-        if module.load().get("main_proof", {}).get("sha") == ready.sha:
-            module.log(f"main proof {ready.sha[:9]}: attempted already (run {ready.run}); not repeated")
-            return
-        rt = runtime()
-        module.update(main_proof={"sha": ready.sha, "run": ready.run, "at": str(rt.providers.clock.now())})
-        log = module.state_path().with_name("main-proof.log")
-        child = [sys.executable, *sys.argv[: _program_words()], "queue", "main-proof", "--sha", ready.sha]
-        started = rt.providers.commands.run(["sh", "-c", 'nohup "$@" >>"$0" 2>&1 </dev/null &', str(log), sys.executable, "-c", DETACH, *child], timeout=30)
-        if started.rc != 0:  # nothing ran: no attempt was made, a later tick tries again
-            with module.state_lock():
-                data = module.load()
-                data.pop("main_proof", None)
-                module.save(data)
-            module.log(f"main proof {ready.sha[:9]}: could not start the judge (exit {started.rc}); a later tick tries again")
-            return
-        module.log(f"main proof {ready.sha[:9]}: judge started detached (run {ready.run}; log {log.name})")
-    except (Refuse, Wait) as error:
-        module.log(f"main proof: {error}")
-    except Exception as error:  # as the tick: a failed proof must not end the loop
-        module.log(f"main proof failed: {error!r}")
-
-
 def _program_words() -> int:
     """How many words of this process's argv name the program and its root options (everything before `daemon`)."""
     return sys.argv.index("daemon") if "daemon" in sys.argv else 1
@@ -636,7 +587,6 @@ def _finish_tick(module: Any, interval: float, out: io.StringIO) -> None:
     "arms or disarms auto-merge (squash, pinned head), may rerun main's KNOWN failed jobs once, opens a revert PR when main turned red "
     "on a merge with an unknown failure, writes queue state, log, notes, alarms; "
     "may cancel the exact CI run of a confirmed closed, unmerged synthetic batch PR; "
-    "with the merge tier at main starts `sm queue main-proof` detached, once per green main commit (posts hz/main-proof); "
     "starts `sm performance measure --due` detached every performance_interval_minutes (appends one sample per host).",
     "sm daemon queue --loop 1 --interval 300", "sm queue why"))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
@@ -658,7 +608,6 @@ def daemon_queue(
         held = module.acquire_lock(block=False)
         if held is None:
             raise Wait(f"another queue loop holds {module.lock_path()}", "that loop to exit (the service manager starts this one again)")
-        module.announce_loop(held)  # this loop takes the tick lock around every tick: `sm queue checkpoint` may wait for an idle window
         _LOOP.update(module=module, lock=held, started=module.tools_changed_at(), due=None, stamp=None, frozen=False)
     module = _LOOP["module"]
     if module.tools_changed_at() != _LOOP["started"]:  # as before: stale code in a running loop broke a batch once
@@ -699,10 +648,9 @@ def daemon_queue(
         try:
             with kept.kept():  # finished runs are read from disk; a tick writes, so there is no memo here
                 try:
-                    module.locked_tick()
+                    module.tick()
                 except Exception as error:
                     module.log(f"tick failed: {error!r}")
-                _main_proof(module)
         finally:
             seconds = module.time.monotonic() - started
             module.log(f"tick finished in {seconds:.1f}s")

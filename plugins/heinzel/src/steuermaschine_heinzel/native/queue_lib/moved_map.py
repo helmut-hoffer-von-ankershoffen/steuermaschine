@@ -9,18 +9,11 @@ MOVED: dict[str, str] = {
     "hz_combine_notes.py": "combine_notes",
     "known_main_infra.py": "known_main_infra",
     "main_batch.py": "main_batch",
-    "main_checkpoint.py": "main_checkpoint",
-    "main_checkpoint_reader.py": "main_checkpoint_reader",
     "release_flow.py": "release_flow",
     "release_candidate.py": "release_candidate",
     "hz-merge-train": "merge_train",
     "hz-merge-gate": "merge_gate",
     "hz-diff-guard": "diff_guard",
-}
-# Moved files that are also started as a program of their own (`python -I FILE`, no package around them): no line of
-# them may be changed, or they stop at their first import. old file -> who starts it.
-STANDALONE: dict[str, str] = {
-    "main_checkpoint_reader.py": "main_checkpoint.isolated_reader runs it with `uv run --no-project ... python -I`, isolated from this package",
 }
 # Parts of files other slices own: the named top-level definitions and everything they refer to, verbatim, in source
 # order, under the source's own imports. old file -> (module, one-line purpose, root names).

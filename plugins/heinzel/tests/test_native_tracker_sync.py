@@ -99,7 +99,7 @@ def test_a_write_neither_pulls_nor_pushes_and_the_tick_does_both_once(tmp_path):
 
 def test_no_work_write_syncs_on_its_own(tmp_path):
     for args in (["add", "Logo is cut off on phones", *FULL, "--via", "work", "--source", "#1"], ["done", "abc", "verified live"],
-                 ["tasks", "claim", "abc", "builder"], ["tasks", "pr", "abc", "12", "closed"], ["tasks", "due-set", "abc", "10:30"]):
+                 ["claim", "abc", "builder"], ["pr", "abc", "12", "closed"], ["set", "abc", "due=10:30"]):
         c = world()
         rt = app_runtime(tmp_path / args[0], c)
         done = invoke(rt, ["work", *args])

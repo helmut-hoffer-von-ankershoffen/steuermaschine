@@ -35,14 +35,6 @@ CASES = [
     ["candidate_alarms", [[run(5, "release/v0.9.40", conclusion="failure"), run(6, "release/v0.9.40", status="in_progress", conclusion=None, workflow="Acceptance"),
                            run(7, "release/v0.9.41"), run(8, "release/v0.9.30", conclusion="failure", created=NOW - 20 * 3600), run(9, "fix/x", conclusion="failure")], JOBS, NOW], {}],
     ["candidate_alarms", [[run(5, "release/v0.9.40", conclusion="failure")], JOBS, NOW], {"dropped": ["release/v0.9.40"]}],
-    ["admission_alarms", [[run(11, "fix/a", status="in_progress", conclusion=None, created=NOW - 50 * 60), run(12, "rehearsal/x", status="queued", conclusion=None, created=NOW - 30 * 60),
-                           run(13, "fix/b", status="queued", conclusion=None, created=NOW - 60), run(14, "fix/c", status="queued", conclusion=None, created=NOW - 90 * 60, sha="c" * 40)],
-                          ["c" * 40], NOW], {"waiting": True}],
-    ["admission_alarms", [[run(11, "main", status="in_progress", conclusion=None, created=NOW - 50 * 60)], [], NOW], {"waiting": False}],
-    ["admission_alarms", [[run(11, "main")], [], NOW], {"waiting": True}],
-    ["slot_alarm", [{"FOCUSED_CI_PLANS": 48000, "FOCUSED_CI_PLANS_V2_0": 39900, "FOCUSED_CI_PLANS_V2_1": 39900, "FOCUSED_CI_PLANS_V2_2": 39900, "FOCUSED_CI_PLANS_V2_3": 39000}], {}],
-    ["slot_alarm", [{"FOCUSED_CI_PLANS": 1000}], {}],
-    ["slot_alarm", [None], {}],
     ["release_alarm", [{"version": "0.9.40", "hold_events": [{"action": "pause", "at": "2027-01-15T06:00:00Z"}]}, NOW - 60, 0, NOW], {}],
     ["release_alarm", [{"version": "0.9.40"}, NOW - 45 * 60, 0, NOW], {}],
     ["release_alarm", [{"version": "0.9.40"}, NOW - 45 * 60, 2, NOW], {}],
@@ -62,6 +54,4 @@ def call(module, name, args, kwargs):
         if "dropped" in kwargs:
             gone = set(kwargs["dropped"])
             kwargs["dropped"] = lambda branch: branch in gone
-    if name == "admission_alarms":
-        args[1] = set(args[1])
     return getattr(module, name)(*args, **kwargs)

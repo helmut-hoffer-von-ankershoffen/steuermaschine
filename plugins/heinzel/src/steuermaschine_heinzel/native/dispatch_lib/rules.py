@@ -67,16 +67,15 @@ THROWAWAY_PREFIXES = ("validation/", "bisect/", "rehearsal/")
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
-def sha_refusal(sha, branch, open_prs, plan_keys, tip_branches):
+def sha_refusal(sha, branch, open_prs, tip_branches):
     """Why a focused run must not start on `sha`: reasons, empty when the SHA is used by nothing else.
 
     GitHub attaches `merge-gate` and `coverage-floor` by SHA to the OLDEST github-actions check suite of that commit.
     A dispatch on a SHA that is, or becomes, a PR head makes that suite the dispatch's, and the PR stays BLOCKED with
-    every check green (core #790, three hours on 2026-11-12). open_prs: (number, head sha); plan_keys: keys of the
-    focused plan registry; tip_branches: remote branches whose tip is `sha` (the dispatched branch always counts).
+    every check green (core #790, three hours on 2026-11-12). open_prs: (number, head sha);
+    tip_branches: remote branches whose tip is `sha` (the dispatched branch always counts).
     The rule itself is the core's (`steuermaschine.window.sha_uses`)."""
-    return window.sha_uses(sha, branch, open_prs, plan_keys, tip_branches, THROWAWAY_PREFIXES,
-                           reserved_text="the focused plan registry holds {key} (an admitted or pre-open PR head)")
+    return window.sha_uses(sha, branch, open_prs, tip_branches, THROWAWAY_PREFIXES)
 
 
 def sha_refusal_text(sha, branch, reasons):
