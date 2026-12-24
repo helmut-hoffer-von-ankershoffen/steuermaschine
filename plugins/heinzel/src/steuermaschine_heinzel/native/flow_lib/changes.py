@@ -24,7 +24,7 @@ MERGED_LABEL = re.compile(r"^merged-(\d+)$")
 MERGED_NOTE = re.compile(r"\bmerged_in: PR #(\d+) sha=([0-9a-f]{7,40})")
 TITLES = {"feat": "feature", "fix": "bug"}  # what a pull request without an issue says it is
 CHORES = {"chore", "ci", "test", "docs", "refactor", "perf", "build", "style", "revert"}
-SUBJECT = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?:\s*(.+)$")
+SUBJECT = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?:\s*(\S.*)$")
 
 
 @dataclass

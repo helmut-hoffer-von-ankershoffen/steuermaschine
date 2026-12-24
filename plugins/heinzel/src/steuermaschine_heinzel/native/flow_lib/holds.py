@@ -13,13 +13,12 @@ from pathlib import Path
 from typing import Any
 
 NUL = "\x00"
-NUMBER = re.compile(r"\s*\(#(\d+)\)\s*$")
+NUMBER = re.compile(r"\(#(\d+)\)$")
 RELEASE = re.compile(r"^chore\(release\)")
 COMBINED = re.compile(r"\bcombine of \d+ queued changes?\b(.*)$", re.IGNORECASE)
-MEMBER = re.compile(r"^Combines #(\d+) (.+?)(?=^Combines #|\n\n|\Z)", re.MULTILINE | re.DOTALL)
+MEMBER = re.compile(r"Combines #(\d+) (.+)")
 PLAIN = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?$")
 PLUGIN = re.compile(r"^(?P<name>[a-z0-9-]+)/v(?P<version>\d+(?:\.\d+)+\w*)$")
-ORIGIN = re.compile(r'^\s*\[remote "origin"\]\s*$(.*?)(?=^\s*\[|\Z)', re.MULTILINE | re.DOTALL)
 GIT_SECONDS = 20.0  # for one answer of git
 MOST = 400  # commits of one version: more than that is a mistake in the numbers, not a release
 
@@ -61,10 +60,38 @@ class Tag:
 
 def commit(sha: str, at: str, subject: str) -> Commit:
     """A commit of main; the subject ends with the number of its pull request."""
-    number = NUMBER.search(subject)
-    title = NUMBER.sub("", subject).strip()
+    number = NUMBER.search(subject.strip())
+    title = NUMBER.sub("", subject.strip()).strip()
     named = COMBINED.search(title)
     return Commit(sha, float(at), title, int(number[1]) if number else None, tuple(int(n) for n in re.findall(r"#(\d+)", named[1])) if named else ())
+
+
+def members(text: str) -> dict[str, str]:
+    """{number: title} from the lines "Combines #N title"; a title goes on until the next member or an empty line."""
+    titles: dict[str, str] = {}
+    number = ""
+    for line in text.splitlines():
+        if (found := MEMBER.match(line)) is not None:
+            number = found[1]
+            titles[number] = found[2]
+        elif number and line.strip():
+            titles[number] += f" {line}"
+        else:
+            number = ""
+    return {number: " ".join(title.split()) for number, title in titles.items()}
+
+
+def origin_slug(config: str) -> str:
+    """OWNER/NAME of the remote "origin" in the text of a git config file; "" when it is no repository of GitHub."""
+    inside = False
+    for line in config.splitlines():
+        name, _, value = line.strip().partition("=")
+        if name.startswith("["):
+            inside = name == '[remote "origin"]'
+        elif inside and name.strip() == "url":
+            slug = value.strip().partition("github.com")[2].strip(":/").removesuffix(".git").lower()
+            return slug if slug.count("/") == 1 else ""
+    return ""
 
 
 class Clone:
@@ -87,11 +114,9 @@ class Clone:
         """OWNER/NAME of origin, lower case, read from the copy's config file; "" for a folder that is no copy of a GitHub repository."""
         for config in (self.path / ".git" / "config", self.path / "config"):
             try:
-                origin = ORIGIN.search(config.read_text(encoding="utf-8", errors="replace"))
+                return origin_slug(config.read_text(encoding="utf-8", errors="replace"))
             except OSError:
                 continue
-            found = re.search(r"^\s*url\s*=.*github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?\s*$", origin[1] if origin else "", re.MULTILINE)
-            return found[1].lower() if found else ""
         return ""
 
     def tags(self) -> list[Tag]:
@@ -122,7 +147,7 @@ class Clone:
     def titles(self, combined: Commit) -> dict[str, str]:
         """{number: title} of the members of a COMBINED pull request, from the text of its commit."""
         text = (self.git("log", "-1", "--format=%b", combined.sha) or "") if combined.members else ""
-        return {number: " ".join(title.split()) for number, title in MEMBER.findall(text)}
+        return members(text)
 
     def held(self, tag: Tag, before: Tag | None) -> list[Commit] | None:
         """What TAG has that BEFORE had not; None when git cannot say."""
