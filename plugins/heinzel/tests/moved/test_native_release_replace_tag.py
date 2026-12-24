@@ -752,7 +752,8 @@ def test_a_failing_git_command_stops_with_its_output(rel, capsys, monkeypatch):
     assert replace(rel) == 1 and "release checkout preparation failed (git fetch); nothing was cut: cannot lock ref" in capsys.readouterr().err
 
 
-def test_a_replacement_without_an_answer_is_told_when_it_leaves_main_frozen(rel, home, monkeypatch):
+@pytest.mark.parametrize("verb", ["drive", "resume"])
+def test_a_replacement_without_an_answer_is_told_when_it_leaves_main_frozen(rel, home, monkeypatch, verb):
     """Review B1: it takes the freeze before it fetches main, so 75 ("the same command later", no gap note) would leave main frozen."""
     plain, reads = rel.world.run, []
 
@@ -764,9 +765,9 @@ def test_a_replacement_without_an_answer_is_told_when_it_leaves_main_frozen(rel,
 
     monkeypatch.setattr(fetching, "PAUSE", 0)
     monkeypatch.setattr(rel.wire, "run", silent)
-    code, notes = through_sm(rel, monkeypatch, home, V, "--replace-tag", "--reason", REASON, "--candidate-gate")
+    code, notes = through_sm(rel, monkeypatch, home, V, "--replace-tag", "--reason", REASON, "--candidate-gate", verb=verb)
     assert (code, reads, freeze(rel).exists(), rel.hzlib.merge_frozen()) == (1, [40, 40, 300], True, True)
-    assert len(notes) == 1 and notes[0].startswith(f"sm gap: `sm release drive {V}` exited 1: release checkout preparation failed (git fetch); nothing was cut: GitHub did not answer")
+    assert len(notes) == 1 and notes[0].startswith(f"sm gap: `sm release {verb} {V}` exited 1: release checkout preparation failed (git fetch); nothing was cut: GitHub did not answer")
 
 
 # ----------------------------------------------------------------------------- the native command

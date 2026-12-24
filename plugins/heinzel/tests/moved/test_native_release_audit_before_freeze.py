@@ -189,10 +189,11 @@ def silent_after_the_freeze(rel, monkeypatch, version):
     return order
 
 
+@pytest.mark.parametrize("verb", ["drive", "resume"])  # each writes one note, under the name that was typed
 @pytest.mark.parametrize(("version", "flags", "before"), [
     ("0.9.17", [], ""), ("0.9.17", ["--candidate-gate"], ""), ("0.9.17rc1", ["--candidate-gate"], ""),
     ("0.9.17rc1", [], "its own hold"), ("0.9.17rc1", [], "the hold of another"), ("0.9.17rc1", [], "GitHub stays silent")])
-def test_a_release_without_an_answer_is_told_when_it_leaves_main_frozen(tool, home, repos, monkeypatch, version, flags, before):
+def test_a_release_without_an_answer_is_told_when_it_leaves_main_frozen(tool, home, repos, monkeypatch, version, flags, before, verb):
     """Review B1: 75 is "the same command later". It writes no gap note and raises no ALERT, so nobody would hear of the frozen main."""
     rel = tool(RELEASE)
     order = silent_after_the_freeze(rel, monkeypatch, version)
@@ -205,15 +206,16 @@ def test_a_release_without_an_answer_is_told_when_it_leaves_main_frozen(tool, ho
     elif before:
         monkeypatch.setattr(rel.wire, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 128, "", "fatal: the remote end hung up"))
         monkeypatch.setattr(fetching, "PAUSE", 0)
-    code, notes = through_sm(rel, monkeypatch, home, version, "--intro", "Intro", *flags)
+    code, notes = through_sm(rel, monkeypatch, home, version, "--intro", "Intro", *flags, verb=verb)
     assert (code, order, rel.hzlib.merge_frozen()) == (1, [True], True)
-    assert notes == [f"sm gap: `sm release drive {version}` exited 1: GitHub did not answer. Run the same command again to continue; freeze state is preserved."]
+    assert notes == [f"sm gap: `sm release {verb} {version}` exited 1: GitHub did not answer. Run the same command again to continue; freeze state is preserved."]
 
 
-def test_a_candidate_without_an_answer_ends_with_75_when_main_is_open_again(tool, home, repos, monkeypatch):
+@pytest.mark.parametrize("verb", ["drive", "resume"])
+def test_a_candidate_without_an_answer_ends_with_75_when_main_is_open_again(tool, home, repos, monkeypatch, verb):
     rel = tool(RELEASE)
     order = silent_after_the_freeze(rel, monkeypatch, "0.9.17rc1")
-    assert through_sm(rel, monkeypatch, home, "0.9.17rc1", "--intro", "Intro") == (75, [])
+    assert through_sm(rel, monkeypatch, home, "0.9.17rc1", "--intro", "Intro", verb=verb) == (75, [])
     assert order == [True] and not rel.hzlib.merge_frozen()
 
 

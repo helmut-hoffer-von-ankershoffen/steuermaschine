@@ -7,7 +7,6 @@ After a run the subject journals follow the working files (journal_view.mirrored
 
 from __future__ import annotations
 
-import contextlib
 import inspect
 import re
 from collections.abc import Callable
@@ -19,14 +18,12 @@ from steuermaschine.native import native
 
 from .. import state as statedir
 from . import release_ios
-from .coord_lib import journal
 from .go import world
 from .journal_view import mirrored
-from .release import IOS_AT_PUBLISH, ReleaseRun, release_resume
+from .release import IOS_AT_PUBLISH, ReleaseRun, gap_noted, release_resume
 
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 RC = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)rc([1-9][0-9]*)")  # one spelling only: never rc0, RC1, rc01, X.Yrc1, .devN
-GAP_EXITS = (1, 70)  # a refusal or a tool error: the driver writes the `sm gap` note itself
 WORDS = ("patch",)  # the unfinished release, else the next patch: the runner resolves it
 
 
@@ -182,30 +179,14 @@ def release_drive(**options: Any) -> ReleaseRun:
             journals.append("version", version, "requested", {"version": version}, requested)
     at_publish = IOS_AT_PUBLISH.set(True)  # the iOS build starts when the release is published, beside the tail
     try:
-        done = release_resume(**options)
-    except Refuse as refusal:
-        if refusal.code in GAP_EXITS:
-            gap_note(version, refusal.code, refusal.message)
-        raise
-    except Exception as error:  # a tool error ends with exit 70: the gap is written before it propagates
-        gap_note(version, 70, f"{type(error).__name__}: {str(error)[:200]}")
-        raise
+        done = gap_noted("release drive")(release_resume)(**options)
     finally:
         IOS_AT_PUBLISH.reset(at_publish)
     if not isinstance(done, ReleaseRun):  # the train's stand-ins and tests hand back other shapes: nothing to add
         return done
     if done.exit == 0 and done.finished and done.accepted and not done.ios:  # a candidate too: TestFlight X.Y.Z, the next build
         done.ios = release_ios.stage(world(), done.version)  # not started at publish by this call: still a stage of an accepted release
-    if done.exit in GAP_EXITS:
-        gap_note(version, done.exit, done.stopped or next((line for line in reversed(done.lines) if line.strip()), "no reason shown"))
     return done
-
-
-def gap_note(version: str, code: int, reason: str) -> None:
-    """What `sm note` does: one line `sm gap: ...` in the log of the day. It never raises: the run's own exit stays."""
-    text = " ".join(f"sm gap: `sm release drive {version}` exited {code}: {reason}".split())
-    with contextlib.suppress(Exception):
-        journal.note(text)
 
 
 release_drive.__signature__ = inspect.signature(release_resume, eval_str=True)  # type: ignore[attr-defined]  # every option of `release resume`

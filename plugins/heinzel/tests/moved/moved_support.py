@@ -32,8 +32,8 @@ def load(name: str):
     return module
 
 
-def through_sm(rel, monkeypatch, home, *words):
-    """`sm release drive WORDS` with REL as its step runner: (its exit code, the gap notes it wrote)."""
+def through_sm(rel, monkeypatch, home, *words, verb="drive"):
+    """`sm release VERB WORDS` with REL as its step runner: (its exit code, the gap notes it wrote)."""
     from steuermaschine.app import Runtime
     from steuermaschine.config import Project
     from steuermaschine.github.testing import FakeGh
@@ -49,11 +49,11 @@ def through_sm(rel, monkeypatch, home, *words):
     monkeypatch.setattr(release_drive, "release_history", lambda repo, read: [])
     monkeypatch.setattr(release_drive, "guard", lambda *_: None)  # the version is the test's own
     monkeypatch.setattr(release_read, "release_status", lambda line=False: release_read.ReleaseStatus(active=False))
-    monkeypatch.setattr(release_drive.journal, "note", notes.append)
+    monkeypatch.setattr(release.journal, "note", notes.append)
     stack = stack_of(plugin)
     settings, _ = stack.validate({"heinzel": {"release_dir": str(home / "release-work"), "rc_path": "main"}}, Path("."))
     project = Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True)
-    done = invoke(Runtime(project, stack, settings, _providers=fake_providers(commands=FakeGh())), ["release", "drive", *words])
+    done = invoke(Runtime(project, stack, settings, _providers=fake_providers(commands=FakeGh())), ["release", verb, *words])
     return done.exit_code, notes
 
 

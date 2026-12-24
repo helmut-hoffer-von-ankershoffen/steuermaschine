@@ -2,6 +2,7 @@
 worktree of another repository, `sm review sonar [PR]`, `sm alarm list [--check]`. The reads themselves are the old
 commands' functions; here they are replaced, so only the routing is tested."""
 
+import contextlib
 import inspect
 import json
 from pathlib import Path
@@ -376,12 +377,12 @@ def test_note_goes_to_the_log_of_the_day_not_the_tracking_document(tmp_path):
 
 
 def test_the_driver_writes_its_own_gap_note_for_exit_1_and_70_and_runs_the_ios_stage_after_accepted(tmp_path, monkeypatch):
-    from steuermaschine_heinzel.native import release_drive, release_read
+    from steuermaschine_heinzel.native import release, release_drive, release_read
     from steuermaschine_heinzel.native.release import ReleaseRun
 
     notes, stages = [], []
     monkeypatch.setattr(release_read, "release_status", lambda line=False: ReleaseStatus(active=False))
-    monkeypatch.setattr(release_drive.journal, "note", lambda text: notes.append(text))
+    monkeypatch.setattr(release.journal, "note", lambda text: notes.append(text))
     monkeypatch.setattr(release_drive, "world", lambda: SimpleNamespace(repo="o/r", gh_json=lambda argv: [{"tagName": "v0.9.53"}]))
     monkeypatch.setattr(release_drive.release_ios, "stage", lambda w, v: stages.append(v) or ["IOS-OK"])
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: ReleaseRun(action="resume", version="0.9.54", exit=1, stopped="compose failed"))
@@ -403,6 +404,35 @@ def test_the_driver_writes_its_own_gap_note_for_exit_1_and_70_and_runs_the_ios_s
     monkeypatch.setattr(release_drive, "release_resume", lambda **kw: asked.append(release_drive.IOS_AT_PUBLISH.get()) or built)
     assert release_drive.release_drive(version="0.9.54", absorb=False).ios == ["IOS-OK at publish"] and stages == ["0.9.54"]
     assert asked == [True] and release_drive.IOS_AT_PUBLISH.get() is False
+
+
+def test_a_resume_that_was_typed_writes_its_own_gap_note(monkeypatch):
+    """A final or a tag replacement leaves main frozen when it stops: nobody heard of it when `sm release resume` was typed."""
+    from steuermaschine_heinzel.native import release
+    from steuermaschine_heinzel.native.release import ReleaseRun
+
+    notes, ends = [], []
+
+    @release.gap_noted("release resume")
+    def resume(version, **options):
+        end = ends[0]
+        if isinstance(end, Exception):
+            raise end
+        return ReleaseRun(action="resume", version=version, **end)
+
+    monkeypatch.setattr(release.journal, "note", notes.append)
+    for end, note in (({"exit": 0}, ""), ({"exit": 75, "stopped": "WAITING"}, ""), (Refuse("no such release", "", code=2), ""),
+                      ({"exit": 1, "stopped": "compose failed"}, "exited 1: compose failed"),
+                      ({"exit": 1, "lines": ["ok   tag"], "live": ["NOT-LIVE: 0.9.53 runs", " "]}, "exited 1: NOT-LIVE: 0.9.53 runs"),
+                      ({"exit": 1}, "exited 1: no reason shown"), (Refuse("the records checkout is unset", "", code=1), "exited 1: the records checkout is unset"),
+                      (RuntimeError("boom"), "exited 70: RuntimeError: boom")):
+        ends[:], notes[:] = [end], []
+        with pytest.raises(type(end)) if isinstance(end, Exception) else contextlib.nullcontext():
+            resume("0.9.54")
+        assert notes == ([f"sm gap: `sm release resume 0.9.54` {note}"] if note else [])
+    monkeypatch.setattr(release.journal, "note", lambda text: (_ for _ in ()).throw(OSError("full")))
+    ends[:] = [{"exit": 1}]
+    assert resume("0.9.54").exit == 1  # a log that cannot be written changes nothing
 
 
 def test_status_waits_for_a_promote_only_when_it_writes():

@@ -23,7 +23,7 @@ AFTER = re.compile(r"(?:^|[;:(]\s*|\d\. |\bthen |\brun )" + WORDS, re.M)  # a co
 # Deliberate: text that names no live command, each with its reason.
 DELIBERATE = {
     ("native/packet_lib/admit_wave.py", "sm head packet predicted"): "the message of a predicted squash commit (part of its SHA), no command",
-    ("native/release_drive.py", "sm gap"): "the label of a gap note line (`sm gap: ...`), no command",
+    ("native/release.py", "sm gap"): "the label of a gap note line (`sm gap: ...`), no command",
 }
 
 
