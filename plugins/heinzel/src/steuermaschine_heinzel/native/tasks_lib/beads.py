@@ -247,7 +247,8 @@ class Tracker:
         return time.strftime("%H:%M", time.localtime(self.clock.now()))
 
     def jl(self, status: str | None = None, ready: bool = False, strict: bool = False) -> list[dict[str, Any]]:
-        return self.read(lambda found: found.startable() if ready else found.select(status), lambda: self._listed(status, ready, strict))
+        found = self.read(lambda found: found.startable() if ready else found.select(status), lambda: self._listed(status, ready, strict))
+        return schema.work_order(found) if ready else found
 
     def everything(self) -> list[dict[str, Any]]:
         """Every bead, closed and pinned ones included."""

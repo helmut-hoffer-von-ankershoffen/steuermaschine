@@ -16,6 +16,7 @@ from steuermaschine.native import runtime
 from ..coord_lib.base import child_env
 from ..mini_lib import host as mini_host
 from ..release_lib import stage
+from ..tasks_lib import schema
 from ..tasks_lib.beads import Tracker
 
 STOP = set("the a an of to for and in on with from is are be not no add fix make when after before new use uses via per all any".split())  # noqa: SIM905  (moved as it was)
@@ -90,7 +91,8 @@ def build(beads: Any, prs: Any, mini: Any, only_prs: Any = None, stale_hours: An
     rows = []
     for b in beads:
         d = days_since(b.get("updated_at", ""), now)
-        if stale_hours and (d is None or d * 24 < stale_hours):
+        hz = schema.from_hz(b)  # sent from hz by the owner: never stale, never closed by a sweep
+        if stale_hours and (hz or d is None or d * 24 < stale_hours):
             continue
         ev = []
         for n, why in sorted(match_prs(b, prs).items()):
@@ -100,7 +102,7 @@ def build(beads: Any, prs: Any, mini: Any, only_prs: Any = None, stale_hours: An
         if only_prs and not {e["pr"] for e in ev} & only_prs:
             continue
         due = next((l for l in b.get("labels") or [] if l.startswith("due-")), "")  # noqa: E741
-        row = {"id": b["id"], "prio": b.get("priority"), "title": b["title"][:70], "days": d, "assignee": b.get("assignee") or "", "due": due, "prs": ev}
+        row = {"id": b["id"], "prio": b.get("priority"), "title": b["title"][:70], "days": d, "assignee": b.get("assignee") or "", "due": due, "prs": ev, "hz": hz}
         row["hint"] = classify_hint(row, mini)
         rows.append(row)
     return rows
@@ -120,7 +122,7 @@ def propose_close(rows: Any, verified_version: Any = None, only_prs: Any = None)
         return []
     cmds = []
     for r in rows:
-        if r["hint"] == "A?":
+        if r["hint"] == "A?" and not r.get("hz"):
             ev = next((p for p in r["prs"] if p["state"] == "MERGED" and p["why"] in ("noted", "id")
                        and (not only_prs or p["pr"] in only_prs)
                        and re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", p["release"] or "")
@@ -134,7 +136,7 @@ def propose_close(rows: Any, verified_version: Any = None, only_prs: Any = None)
 def summary(rows: Any, mini: Any) -> Any:
     p0 = sum(1 for r in rows if r["prio"] == 0)
     rel = sum(1 for r in rows if r["hint"] in ("A?", "B?") and any(p["release"] for p in r["prs"] if p["why"] in ("noted", "id")))
-    stale = sum(1 for r in rows if r["days"] is not None and r["days"] > 2)
+    stale = sum(1 for r in rows if r["days"] is not None and r["days"] > 2 and not r.get("hz"))
     return f"beads: {len(rows)} open ({p0} P0), {rel} have merged+released PRs, {stale} untouched >48h", rel
 
 

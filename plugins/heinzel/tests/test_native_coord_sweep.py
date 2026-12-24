@@ -45,6 +45,14 @@ def test_propose_close_only_class_a():
     assert hs.propose_close(rows, "0.9.32")[0].startswith("bd close heinzel-management-qqq1")
 
 
+def test_what_the_owner_sent_from_hz_is_never_stale_and_never_proposed_for_closing():
+    his = {**BEAD, "labels": ["from-hz"]}
+    rows = hs.build([his], PRS, "0.9.32", release_of=old)
+    assert rows[0]["hint"] == "A?" and hs.propose_close(rows, "0.9.32") == []
+    assert hs.build([his], PRS, "0.9.32", stale_hours=1, release_of=old) == [] and hs.build([BEAD], PRS, "0.9.32", stale_hours=1, release_of=old)
+    assert hs.summary(rows, "0.9.32")[0] != hs.summary(hs.build([BEAD], PRS, "0.9.32", release_of=old), "0.9.32")[0]  # not "untouched" either
+
+
 def test_stale_filter_and_summary():
     assert hs.build([BEAD], PRS, "0.9.32", stale_hours=100000, release_of=old) == []
     line, rel = hs.summary(hs.build([BEAD], PRS, "0.9.32", release_of=old), "0.9.32")

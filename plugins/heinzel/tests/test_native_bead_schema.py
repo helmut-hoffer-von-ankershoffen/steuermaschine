@@ -146,6 +146,60 @@ def test_warnings_and_beads_before_the_cut_over():
     assert rules(good(created_by="Somebody")) == ["origin"]
 
 
+# -- the owner's board in hz
+
+BOARD = {"labels": ["from-hz", "wish"], "comment_count": 0, "issue_type": "feature", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+         "metadata": {"schema": "1", "by": "claude", "via": "hz-issues", "found_in": "0.9.58"}}
+
+
+def test_what_the_owner_sent_from_hz_is_never_stale_and_its_gaps_are_one_warning_for_all():
+    old = good(id=P + "one", **BOARD)
+    bug = good(id=P + "two", **{**BOARD, "issue_type": "bug", "labels": ["from-hz", "bug", "phase:idea", "core", "needs-device"], "description": "It does not play"})
+    late = schema.Context(now=NOW + 90 * schema.DAY, rows={r["id"]: r for r in (old, bug)}, cutover=schema.stamp("2026-11-30T00:00:00Z") or 0, prefix=P)
+    assert [f.line() for row in (old, bug) for f in schema.lint(row, V, late)] == []
+    line = schema.gap_line([old, bug, good()], V, P)
+    assert line and line.level == "warn" and line.message == (
+        "2 from the owner's board lack a field: one kind, phase, size, repo, area; two size, area, severity, ## Steps to Reproduce, ## Expected, ## Actual")
+    assert schema.gap_line([good(), good(**{**BOARD, "status": "closed"})], V, P) is None
+    same = {**BOARD, "labels": ["phase:idea", "feature", "size:s", "core", "ui"]}
+    assert "unclear" in {f.rule for f in schema.lint(good(id=P + "ours", **same), V, late)}  # a bead of ours is asked for after 7 days
+
+
+def test_lint_says_the_gaps_once_and_never_as_an_error(tmp_path):
+    rows = [good(id=P + n, **BOARD) for n in ("one", "two", "six")]
+    out = run(tmp_path, world(rows), ["work", "lint"])
+    assert out.exit_code == 0 and len(out.stdout.splitlines()) == 1 and "3 from the owner's board lack a field" in out.stdout, out
+    assert run(tmp_path, world(rows), ["work", "lint", "--errors"]).stdout == ""
+
+
+def test_next_goes_first_within_its_priority_the_oldest_wish_first():
+    def row(name, priority, at=None):
+        return good(id=name, priority=priority, labels=["next"] if at is not None else [], metadata={"next_at": at} if at else {})
+
+    rows = [row("b", 1), row("a", 2), row("c", 2, "2026-12-24T15:00:00Z"), row("d", 2, "2026-12-24T15:00:00+01:00"), row("e", 2, ""), row("f", None), row("g", None, "")]
+    assert [r["id"] for r in schema.work_order(rows)] == ["b", "d", "c", "e", "a", "g", "f"]
+    assert [r["id"] for r in schema.work_order([row("low", 3), row("old", 1)])] == ["low", "old"]  # without a wish the tracker's own order stands
+
+
+def test_work_list_ready_follows_the_owners_order(tmp_path):
+    rows = [good(id=P + "top", priority=0), good(id=P + "old"), good(id=P + "his", labels=[*good()["labels"], "next"], metadata={**good()["metadata"], "next_at": "2026-12-24T15:00:00Z"})]
+    c = world(rows)
+    c.on(["bd", "ready"], ok(rows))
+    assert [line.split()[0] for line in run(tmp_path, c, ["work", "list", "ready"]).stdout.splitlines()] == ["top", "his", "old"]
+
+
+def test_set_next_writes_when_and_takes_it_away_again(tmp_path):
+    c = world([good()])
+    assert run(tmp_path, c, ["work", "set", "abc", "+next"]).exit_code == 0
+    (call,) = bd(c, "update")
+    assert "next" in call and any(x.startswith("next_at=20") and x.endswith("Z") for x in call)
+    c = world([good(labels=[*good()["labels"], "next"], metadata={**good()["metadata"], "next_at": "2026-12-24T15:00:00Z"})])
+    assert run(tmp_path, c, ["work", "set", "abc", "--", "-next"]).exit_code == 0
+    (call,) = bd(c, "update")
+    assert call[call.index("--unset-metadata") + 1] == "next_at"
+    assert "not a time with its zone" in run(tmp_path, world([good()]), ["work", "set", "abc", "next_at=tomorrow"]).stderr
+
+
 # -- add
 
 def test_add_refuses_with_every_missing_field_at_once_and_creates_nothing(tmp_path):

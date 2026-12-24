@@ -62,9 +62,10 @@ area = ["cli", "ui", "web", "ios", "macos", "electron", "widget", "player", "aud
 trait = ["flaky", "confirmed", "regression", "security", "privacy", "a11y", "perf", "i18n", "breaking"]
 waiting = ["needs-owner", "needs-design", "needs-device", "needs-screenshot", "blocked"]
 phase = ["phase:idea", "phase:clarified", "phase:ready", "phase:building", "phase:review", "phase:shipped"]
-# Labels outside the groups that are still allowed: the Issues plugin's own label, and the merge and release stamps
-# `sm work stamp` writes (patterns, full match).
-extra = ["heinzel-issues"]
+# Labels outside the groups that are still allowed: the Issues plugin's own label, the three of the owner's board in hz, and
+# the merge and release stamps `sm work stamp` writes (patterns, full match). `from-hz`: sent from hz; never stale, never
+# closed by a sweep. `wish`: a wish of the owner, not a bug. `next`: the owner wants it next (metadata `next_at`).
+extra = ["heinzel-issues", "from-hz", "wish", "next"]
 patterns = ['merged-\d+', 'released-v\d+\.\d+\.\d+']
 
 [counts]
@@ -92,10 +93,11 @@ shipped = "in_progress"
 by = ["human", "claude", "codex", "heinzel", "script"]
 via = ["owner", "hz-issues", "work", "review", "sweep", "ci"]
 versions = ["found_in", "confirmed_in", "target", "fixed_in", "verified_in"]
-keys = ["schema", "by", "via", "source", "found_in", "confirmed_in", "target", "fixed_in", "verified_in", "inferred", "worktree"]
+keys = ["schema", "by", "via", "source", "found_in", "confirmed_in", "target", "fixed_in", "verified_in", "inferred", "worktree", "next_at"]
 source_optional_via = ["hz-issues"]
 person_via = ["owner", "hz-issues"]  # a person met it, so its version says what that person had
 # sm alone writes `named_in`: the `found_in` that somebody named (--found-in, set found_in=V), not the newest release it filled in.
+# Optional `next_at` = when the owner asked for it next (UTC, 2026-12-24T15:40:00Z): the oldest goes first within a priority.
 # Optional `worktree` = `<host>:<absolute path>` (short hostname): where the bead is being built. Written by brief, claim
 # --worktree and ship; cleared when the bead leaves the phases below, so it never goes stale.
 worktree_phases = ["building", "review"]

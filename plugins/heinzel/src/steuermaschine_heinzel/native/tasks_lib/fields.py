@@ -16,6 +16,7 @@ import socket
 import sys
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -334,6 +335,8 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
             raise Refuse(f"{key}={value} is not a version (0.9.58, 0.9.58+37, main@sha7)", "sm work schema", code=USAGE)
         if key in ("by", "via") and value not in v.meta(key):
             raise Refuse(f"{key} is one of {', '.join(v.meta(key))}", "sm work schema", code=USAGE)
+        if key == "next_at" and value and not schema.MOMENT.fullmatch(value):
+            raise Refuse(f"next_at={value} is not a time with its zone (2026-12-24T15:40:00Z)", "sm work schema", code=USAGE)
         if key == "worktree" and value and not schema.WHERE.fullmatch(value):
             raise Refuse(f"worktree={value} is not <host>:<absolute path>", f"sm work set ID worktree={where('.')}", code=USAGE)
         if key == "priority":
@@ -358,6 +361,10 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
         else:
             unset.append(key)
         changes.append(f"{key}={value}")
+    if schema.NEXT in patch.add and not (patch.meta.get("next_at") or meta.get("next_at")):
+        patch.meta["next_at"] = datetime.fromtimestamp(t.clock.now(), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if schema.NEXT in patch.remove and meta.get("next_at") and "next_at" not in e.keys:
+        unset.append("next_at")
     if patch.meta.get("found_in"):
         patch.meta["named_in"] = patch.meta["found_in"]
     if "worktree" in patch.meta:
@@ -626,6 +633,8 @@ def lint(s: Schema, ids: list[str], rules: list[str], since: str = "", summary: 
         chosen = [r for r in rows if any(r.get("id") == c.get("id") for c in chosen)]
     ctx = s.context(rows)
     found = [f for row in chosen for f in schema.lint(row, s.v, ctx) if (not rules or f.rule in rules) and (warnings or f.level == "error")]
+    if warnings and (not rules or "labels" in rules) and (line := schema.gap_line(chosen, s.v, s.t.prefix)):
+        found.append(line)
     counts: dict[str, int] = {}
     per: dict[str, int] = {}
     for f in found:

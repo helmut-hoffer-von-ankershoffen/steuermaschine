@@ -32,6 +32,7 @@ from steuermaschine.github.author import masked
 from steuermaschine.protocols import Busy
 
 from ... import state as statedir
+from . import schema
 
 FILE = "tracker.json"
 FORMAT = 1
@@ -197,13 +198,13 @@ def _write(sync: Any, limit: float) -> str:
 
 
 def _ready(sync: Any, limit: float) -> list[str] | None:
-    """The ids `bd ready` names. Which bead waits for another is the tracker's own rule, so it is asked, not computed."""
+    """The ids `bd ready` names, in the order we work in. Which bead waits for another is the tracker's own rule, so it is asked."""
     done = sync.commands.run(["bd", "ready", "--json", "--limit", "0"], cwd=sync.root, env=sync.env, timeout=limit)
     try:
         rows = json.loads(done.out) if done.rc == 0 else None
     except ValueError:
         return None
-    return [str(row["id"]) for row in rows if isinstance(row, dict) and row.get("id")] if isinstance(rows, list) else None
+    return [str(row["id"]) for row in schema.work_order([row for row in rows if isinstance(row, dict) and row.get("id")])] if isinstance(rows, list) else None
 
 
 def retry(sync: Any, limit: float) -> None:
