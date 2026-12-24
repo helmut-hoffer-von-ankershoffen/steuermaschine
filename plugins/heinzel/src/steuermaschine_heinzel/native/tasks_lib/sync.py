@@ -9,7 +9,8 @@ copies on its own. This module gives `sm work` that missing sync:
 - One place pulls and pushes: the service's tick (`sm daemon tick`, `TrackerSync.tick`), on every Mac. It pulls at most once
   every `coord_tracker_sync_read_minutes` and pushes, when something changed, at most once every
   `coord_tracker_push_minutes`. When a write or another push has the lock it does nothing; the next tick comes. The push holds the
-  tracker itself, so the export is renewed right before it. `sm work sync` does the same by hand.
+  tracker itself, so the export is renewed right before it. `sm work sync` does the same by hand. Where no tick comes, a write says
+  that it is only here (`tell`).
 - A write that meets a push says so once, waits at most LOCK_WAIT_SECONDS, then exit 75.
 - A push stamps this Mac's sync time in the tracker (`bd kv set sm.sync.<mac> <utc>`) first. Its commits name the
   owner's noreply address: GitHub refuses a private one (GH007).
@@ -179,6 +180,7 @@ class TrackerSync:
         self.push_minutes, self.read_seconds = push_minutes, read_seconds
         self.say = say or (lambda text: None)
         self._enabled: bool | None = None
+        self._silent = ""  # what bd said when it did not answer
 
     @classmethod
     def of(cls, rt: Any) -> TrackerSync:
@@ -212,16 +214,17 @@ class TrackerSync:
         return self.answers() is True
 
     def answers(self, limit: float = 30) -> bool | None:
-        """Whether this copy has the remote, asked once per instance (one bd call); None: the tracker did not answer, some
-        program holds it."""
+        """Whether this copy has the remote, asked once per instance (one bd call); None: the tracker did not answer. bd fails at once
+        while another program holds it, so a failure is no answer either."""
         if self._enabled is None:
             if not self.wanted:
                 self._enabled = False
             else:
                 rc, text = self.bd("dolt", "remote", "list", timeout=limit)
-                if rc == 124:
+                if rc != 0:
+                    self._silent = "" if rc == 124 else cause(text)
                     return None
-                self._enabled = rc == 0 and any(line.split()[:1] == [self.remote] for line in text.splitlines())
+                self._enabled = any(line.split()[:1] == [self.remote] for line in text.splitlines())
         return self._enabled
 
     def fix(self) -> str:
@@ -303,15 +306,9 @@ class TrackerSync:
         done = self.commands.run(["dolt", *args], cwd=str(self.database()), env=self.env, timeout=timeout)
         return int(done.rc), str(done.out or "").strip() if done.rc == 0 else str((done.out or "") + (done.err or "")).strip()
 
-    def rows(self, query: str) -> list[dict[str, Any]] | None:
-        rc, text = self.dolt("sql", "-r", "json", "-q", query)
-        if rc != 0:
-            return None
-        try:
-            found = json.loads(text or "{}")
-        except ValueError:
-            return None
-        return [r for r in (found.get("rows") or []) if isinstance(r, dict)] if isinstance(found, dict) else None
+    def rows(self, query: str, timeout: float = 120) -> list[dict[str, Any]] | None:
+        rc, text = self.dolt("sql", "-r", "json", "-q", query, timeout=timeout)
+        return sql_rows(text) if rc == 0 else None
 
     def heads(self) -> dict[str, str] | None:
         """This copy's head, the fetched remote head and their merge base (commit hashes); None when unreadable."""
@@ -320,11 +317,11 @@ class TrackerSync:
         heads = {k: str(v) for k, v in (found or [{}])[0].items()}
         return heads if set(heads) == {"ours", "theirs", "base"} and all(HASH.fullmatch(v) for v in heads.values()) else None
 
-    def ahead(self) -> int | None:
+    def ahead(self, limit: float = 120) -> int | None:
         """Commits of this copy the fetched remote lacks: writes not pushed, even when a crash lost the queue count."""
         if self.database() is None:
             return None
-        found = self.rows(f"select count(*) as n from dolt_log('main', '--not', '{self.remote}/main')")
+        found = self.rows(f"select count(*) as n from dolt_log('main', '--not', '{self.remote}/main')", limit)
         return int(found[0]["n"]) if found and str(found[0].get("n", "")).isdigit() else None
 
     def changed_on_both(self, ours: tuple[str, str], theirs: tuple[str, str]) -> list[str] | None:
@@ -484,7 +481,7 @@ class TrackerSync:
     def renew(self, limit: float = export.LIMIT_SECONDS) -> None:
         """A new export after a write or a pull: the caller's next read shows what it wrote. A failure is said, never raised."""
         if why := export.take(self, after=self.clock.now(), wait=min(limit, export.WAIT_SECONDS), limit=limit):
-            self.say(f"tracker: reads show what just changed only after the next tick: the export was not renewed ({why})")
+            self.say(f"tracker: the export was not renewed ({why}); the next read or tick tries again")
 
     # -- the entry points
     @contextlib.contextmanager
@@ -507,6 +504,7 @@ class TrackerSync:
                 yield
             finally:
                 self.renew()
+            self.tell(wrote=self.enabled())
 
     def reach(self, until: float, patience: float) -> bool:
         """Whether this copy syncs. A tracker that another program holds (a `bd dolt push` by hand) is waited for like a push of
@@ -514,7 +512,7 @@ class TrackerSync:
         told = False
         while (found := self.answers(PROBE_SECONDS)) is None:
             if self.clock.now() >= until:
-                raise self.busy("another program", patience)
+                raise self.busy(f"another program{f' (bd: {self._silent})' if self._silent else ''}", patience)
             if not told:
                 told = True
                 self.say(f"tracker: waiting at most {minutes(patience)} for another program that holds the tracker")
@@ -563,12 +561,21 @@ class TrackerSync:
         if push:
             got = self.push(state)
             self.save(state)
+            self.renew()  # the push changed the database too: it knows what the remote has now
+        elif state.queued_since and not state.queued and self.ahead() == 0:  # nothing waits any more: no alarm about it
+            state.queued_since = 0.0
+            self.save(state)
         return got
 
-    def tell(self) -> None:
-        """One line of a read when this Mac's copy and the remote drift apart (`stuck`)."""
+    def tell(self, wrote: bool = False) -> None:
+        """One line when this Mac's copy and the remote drift apart (`stuck`), and after a write (WROTE) when no tick syncs this Mac."""
+        state = self.state()
+        tried = max(state.attempted_at, state.pulled_at)
         if found := self.stuck():
             self.say(f"tracker: {found[0]}; fix: {found[1]}")
+        elif wrote and self.clock.now() - tried > max(export.LEFT_SECONDS, 180 * self.read_minutes):  # three times over
+            since = f"since {when(tried, self.clock.now())}" if tried else "yet"
+            self.say(f"tracker: no tick has synced this Mac {since}: this write is only here; fix: sm work sync --now, then sm daemon tick")
 
     def sync(self, now: bool = False) -> Synced:
         """`sm work sync`: the tick's work at once. NOW: push without waiting for the ten minutes. A conflict refuses."""
@@ -589,7 +596,7 @@ class TrackerSync:
         count and the commits the remote lacks) and conflict. From the export; without one, from the tracker itself."""
         now, state = self.clock.now(), self.state()
         found = export.load(self.root) if self.wanted else None  # whatever its age: the lines below say how old each sync is
-        if not (found.remote if found else self.enabled()):
+        if (found.remote if found else self.answers()) is False:  # no answer is no "off": what is known is shown, a conflict above all
             return SyncView(enabled=False)
         rows = (found.kv if found else self.kv()) or {}
         if found and state.pushed_at:  # the push stamps this Mac's row first, and may be newer than the export
@@ -661,6 +668,15 @@ def utc_seconds(value: str) -> float | None:
         return datetime.strptime(str(value).strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
     except ValueError:
         return None
+
+
+def sql_rows(text: str) -> list[dict[str, Any]] | None:
+    """The rows `dolt sql -r json` printed; None when the text is not that."""
+    try:
+        found = json.loads(text or "{}")
+    except ValueError:
+        return None
+    return [r for r in (found.get("rows") or []) if isinstance(r, dict)] if isinstance(found, dict) else None
 
 
 def kv_rows(text: str) -> dict[str, str]:

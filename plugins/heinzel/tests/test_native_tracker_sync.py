@@ -22,7 +22,7 @@ from steuermaschine.native import NativeRuntime, using
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeClock, FakeCommands, MemoryStore, invoke
 from steuermaschine_heinzel.native.alarm_lib import trackersync
-from steuermaschine_heinzel.native.tasks_lib import sync
+from steuermaschine_heinzel.native.tasks_lib import mirror, sync
 
 NOW = 1_800_000_000.0
 
@@ -87,7 +87,8 @@ def test_a_write_neither_pulls_nor_pushes_and_the_tick_does_both_once(tmp_path):
     c.calls.clear()
     syncer(rt).tick()
     assert verbs(c)[:5] == ["remote", "pull", "kv set", "commit", "export"]
-    assert verbs(c)[-1] == "push" and state_of(rt).queued == 0  # the export is new right before the push, which holds the tracker
+    # the export is new right before the push, which holds the tracker, and after it, for the push changes the database too
+    assert [v for v in verbs(c) if v in ("export", "push")] == ["export", "push", "export"] and state_of(rt).queued == 0
     stamp = next(call for call in c.calls if call[:3] == ["bd", "kv", "set"])
     assert stamp[3].startswith(sync.KV_PREFIX) and stamp[4].endswith("Z")
     assert not any("--strategy" in call or "--force" in call for call in c.calls)
@@ -185,9 +186,10 @@ def test_offline_the_writes_stay_queued_and_the_next_tick_pushes_them(tmp_path):
     down = fail("fatal: could not resolve host")
     c = world(pull=down, push=down)
     rt = app_runtime(tmp_path, c)
-    assert invoke(rt, ["work", "note", "abc", "x"]).stderr == ""
+    assert "no tick has synced this Mac yet: this write is only here" in invoke(rt, ["work", "note", "abc", "x"]).stderr
     syncer(rt).tick()
-    assert verbs(c).count("pull") == 1 and "push" not in verbs(c) and state_of(rt).queued == 1 and state_of(rt).error.startswith("pull: fatal:")
+    assert invoke(rt, ["work", "note", "abc", "y"]).stderr == ""  # a tick comes, whether it reaches the remote or not
+    assert verbs(c).count("pull") == 1 and "push" not in verbs(c) and state_of(rt).queued == 2 and state_of(rt).error.startswith("pull: fatal:")
     syncer(rt).tick()
     assert verbs(c).count("pull") == 1  # a failed attempt counts: it backs off
     c.on(["bd", "dolt", "pull"], ok("Pulled\n"))
@@ -255,6 +257,37 @@ def test_a_write_that_waits_an_hour_is_an_alarm_whatever_the_reason(tmp_path):
     assert "the service's tick has not pushed" in str(syncer(rt).stuck())
 
 
+def test_a_write_on_a_mac_without_a_tick_says_that_it_is_only_here(tmp_path):
+    rt = app_runtime(tmp_path, world())
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pulled_at=NOW - 3 * 86400, pushed_at=NOW - 3 * 86400, attempted_at=NOW - 3 * 86400).model_dump())
+    said = invoke(rt, ["work", "note", "abc", "x"])
+    assert said.exit_code == 0 and "tracker: no tick has synced this Mac since " in said.stderr and "fix: sm work sync --now" in said.stderr
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pulled_at=NOW - 600, attempted_at=NOW - 600).model_dump())
+    assert invoke(rt, ["work", "note", "abc", "x"]).stderr == ""
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pulled_at=NOW, attempted_at=NOW, queued=1, queued_since=NOW - 3700).model_dump())
+    assert "The tracker has not reached GitHub yet" in invoke(rt, ["work", "note", "abc", "x"]).stderr  # a write says it too, not only a read
+
+
+def test_a_tracker_that_does_not_answer_once_is_no_lost_remote_and_a_waiting_time_ends_with_nothing_to_send(tmp_path):
+    c = world()
+    rt = app_runtime(tmp_path, c)
+    embedded(tmp_path)
+    c.on(["dolt"], ok({"rows": []}))
+    c.on(["dolt", "sql"], lambda argv: ok({"rows": [{"n": 0}] if "count(*)" in argv[-1] else [H] if "hashof" in argv[-1] else []}))
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pulled_at=NOW - 60, attempted_at=NOW - 60, pushed_at=NOW - 60).model_dump())
+    c.on(["bd", "dolt", "remote", "list"], fail("Error: workspace gate held by another process"))
+    syncer(rt).tick()
+    assert state_of(rt).queued_since == 0
+    with pytest.raises(Wait) as held, syncer(rt).write(patience=0):  # and a write says what bd said, before it writes anything
+        pytest.fail("it wrote")
+    assert "another program (bd: Error: workspace gate held by another process)" in held.value.message
+    c.on(["bd", "dolt", "remote", "list"], ok("origin\tfile:///remote\n"))
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pulled_at=NOW - 4000, attempted_at=NOW - 4000, pushed_at=NOW - 60, queued_since=NOW - 3900).model_dump())
+    assert syncer(rt).stuck()
+    syncer(rt).tick()
+    assert state_of(rt).queued_since == 0 and syncer(rt).stuck() is None
+
+
 def test_a_tracker_that_lost_its_remote_is_an_alarm_and_one_that_never_had_one_is_not(tmp_path):
     rt = app_runtime(tmp_path, world(remotes=""))
     syncer(rt).tick()
@@ -310,7 +343,7 @@ def test_reads_never_sync(tmp_path):
 def test_a_push_behind_the_remote_pulls_and_pushes_once_more(tmp_path):
     c = world(push=sequence(fail("rejected: non-fast-forward"), ok("Pushed")))
     assert invoke(app_runtime(tmp_path, c), ["work", "sync", "--now"]).exit_code == 0
-    assert [v for v in verbs(c) if v in ("pull", "push", "export")] == ["pull", "export", "push", "pull", "export", "push"]
+    assert [v for v in verbs(c) if v in ("pull", "push", "export")] == ["pull", "export", "push", "pull", "export", "push", "export"]
 
 
 def test_no_remote_or_switched_off_means_no_sync(tmp_path):
@@ -342,7 +375,7 @@ def test_the_sync_command_pulls_and_pushes_what_changed_or_refuses(tmp_path):
     assert done.exit_code == 0 and done.stdout.startswith("tracker synced: ") and "last push never" in done.stdout
     assert verbs(c)[:3] == ["remote", "pull", "export"] and "push" not in verbs(c)  # nothing changed here
     c.calls.clear()
-    assert invoke(rt, ["work", "sync", "--now"]).exit_code == 0 and verbs(c)[-1] == "push"
+    assert invoke(rt, ["work", "sync", "--now"]).exit_code == 0 and verbs(c).count("push") == 1
     invoke(rt, ["work", "note", "abc", "x"])
     done = invoke(rt, ["work", "sync"])  # pushed a moment ago: the tick's next push takes it
     assert "1 write(s) go with the tick's next push" in done.stdout and verbs(c).count("push") == 1
@@ -474,6 +507,58 @@ def test_real_edits_of_different_beads_on_both_macs_merge_without_a_stop(two_mac
     pro.sync()
     listed = bd(a, "list", "--json", "--limit", "0")
     assert second in listed and "pro note" in bd(a, "show", first, "--json")
+
+
+class Near(Subprocess):
+    """ssh and rsync to the other Mac end in its folder here."""
+
+    def __init__(self, here: Path, there: Path):
+        super().__init__()
+        self.here, self.there = str(here), there
+
+    def run(self, argv, **options):
+        if argv[0] == "ssh":
+            return super().run(["/bin/sh", "-c", argv[-1].replace(self.here, str(self.there))], cwd=str(self.there), env=bd_env(self.there), timeout=60)
+        if argv[0] == "rsync":
+            return super().run(["rsync", "-a", *[x for x in argv if x.startswith("--exclude")], argv[-2], f"{self.there}/.beads/"], timeout=60)
+        return super().run(argv, **options)
+
+
+@needs_bd
+@pytest.mark.parametrize("newer", ["the same bead", "another bead"])
+def test_real_the_mirror_never_overwrites_a_write_that_waits_for_its_push(two_macs, newer):
+    a, b, first = two_macs
+    second = json.loads(bd(a, "create", "A second bead of the test", "--json"))["id"]
+    pro = sync.TrackerSync(Near(a, b), FakeClock(NOW), a, bd_env(a), MemoryStore(), mac="pro", backoff=0.0)
+    mini = real(b, "mini")
+    pro.sync(now=True)
+    mini.sync()
+    look = lambda later=0.0: mirror.Mirror(pro, ["mini"], time.time() + later).run()["mini"]  # noqa: E731
+    with mini.write():
+        bd(b, "comment", first, "written on the Mini") if newer == "another bead" else bd(b, "update", first, "--append-notes", "written on the Mini")
+    time.sleep(1.1)  # bd's times have whole seconds
+    with pro.write():
+        bd(a, "update", second if newer == "another bead" else first, "--priority", "1")
+    state, line = look()
+    assert (state, "holds writes that are not on the driver yet" in line) == ("waiting", True), line
+    assert "written on the Mini" in bd(b, "export")
+    state, line = look(later=mirror.GRACE_SECONDS + 60)
+    assert state == "alarm" and " UTC that the driver has not got; nothing was copied over them; on mini: sm work sync --now" in line
+    mini.sync(now=True)
+    if newer == "the same bead":
+        with pytest.raises(Refuse, match="changed on both sides"):  # a person decides; both writes are still there
+            pro.sync()
+        assert look()[0] == "waiting" and "written on the Mini" in bd(b, "export")
+        return
+    pro.sync()  # different rows merge: the driver has both writes now, and the copy may go
+    with pro.write():
+        bd(a, "update", second, "--append-notes", "only on the Pro")
+    assert look()[0] == "copied"
+    assert "written on the Mini" in (there := bd(b, "export")) and "only on the Pro" in there
+    bd(b, "kv", "set", "a", "word")  # bd leaves it without a commit
+    with pro.write():
+        bd(a, "update", second, "--append-notes", "again")
+    assert look()[0] == "alarm" and '"a"' in bd(b, "kv", "list", "--json")
 
 
 def embedded(tmp_path: Path) -> Path:

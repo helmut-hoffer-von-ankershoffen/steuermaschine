@@ -10,6 +10,9 @@ its own sync (`TrackerSync.tick`, the only place that pushes):
    - the follower has a bead the driver lacks, or a bead edited later than the driver's: nothing is copied (the follower
      holds work the driver would overwrite). It is an ALARM once such an edit is older than GRACE_SECONDS: until then it is on
      its way, with the follower's next push and the driver's next pull;
+   - the follower holds writes that the driver has not got (`unsent`: commits, or changes not committed yet; a comment or a label
+     does not show in the list): nothing is copied, and the line says that they wait. An ALARM once the oldest is older than
+     GRACE_SECONDS, or when the follower does not say;
    - otherwise copies the driver's `.beads` directory to the follower (`rsync -a`, without lock files and daemon files);
 2. lists the follower again and raises an ALARM when the counts still differ.
 
@@ -22,11 +25,13 @@ import json
 import shlex
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+
+from . import sync
 
 LIST = ("list", "--all", "--json", "--limit", "0")
 SKIP = ("*.lock", "daemon.*")
 GRACE_SECONDS = 1800.0
+LOOK_BACK = 200  # commits of the follower: when the driver has the newest, it has all of them
 REMOTE_PATH = 'PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"'  # bd is not on a non-interactive ssh PATH
 
 
@@ -72,8 +77,9 @@ def remote_dir(root: Path) -> str:
 
 
 class Mirror:
-    def __init__(self, commands: Any, root: str | Path, env: dict[str, str], followers: list[str], now: float):
-        self.commands, self.root, self.env, self.followers, self.now = commands, Path(root), env, followers, now
+    def __init__(self, tracker: sync.TrackerSync, followers: list[str], now: float):
+        self.tracker, self.followers, self.now = tracker, followers, now
+        self.commands, self.root, self.env = tracker.commands, Path(tracker.root), tracker.env
 
     def local(self, *args: str, timeout: float = 120) -> tuple[int, str]:
         done = self.commands.run(["bd", *args], cwd=str(self.root), env=self.env, timeout=timeout)
@@ -83,6 +89,29 @@ class Mirror:
         cmd = f'{REMOTE_PATH}; cd "{remote_dir(self.root)}" && bd {" ".join(LIST)}'
         done = self.commands.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd], timeout=120)
         return rows_of(str(done.out or "")) if done.rc == 0 else None
+
+    def unsent(self, host: str) -> tuple[str, str] | None:
+        """(state, line) when the copy would overwrite a write of the follower: a commit the driver has not got, pushed or not, or a
+        change without a commit. None when all the follower has is in the driver's tracker. No answer is no permission."""
+        db, theirs = self.tracker.database(), None
+        if db is not None:
+            query = f"(select commit_hash as h, cast(date as char) as at from dolt_log('main') limit {LOOK_BACK}) union all select table_name, '' from dolt_status"
+            done = self.commands.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+                                      f'{REMOTE_PATH}; cd "{remote_dir(db)}" && dolt sql -r json -q {shlex.quote(query)}'], timeout=120)
+            theirs = sync.sql_rows(str(done.out or "").strip()) if done.rc == 0 else None
+        if not theirs:  # a tracker has at least its first commit: an empty answer is none
+            return "alarm", f"ALARM    tracker mirror: {host} did not say what it has written; nothing was copied"
+        written = {str(row.get("h")): str(row.get("at") or "") for row in theirs}
+        commits = ", ".join(f"'{h}'" for h in written if sync.HASH.fullmatch(h))
+        here = self.tracker.rows(f"select commit_hash as h from dolt_log('main') where commit_hash in ({commits})") if commits else []
+        missing = set(written) - {str(row.get("h")) for row in here or []}
+        if not missing:
+            return None
+        oldest = min(written[h] for h in missing)[:19]
+        if recent(f"{oldest}Z", self.now):
+            return "waiting", f"tracker mirror: {host} holds writes that are not on the driver yet; they are on their way, nothing was copied over them"
+        return "alarm", (f"ALARM    tracker mirror: {host} holds writes {f'since {oldest} UTC ' if oldest else ''}that the driver has not got; nothing was copied over them; "
+                         f"on {host}: sm work sync --now")
 
     def copy(self, host: str) -> tuple[bool, str]:
         argv = ["rsync", "-a", *(f"--exclude={x}" for x in SKIP), "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10",
@@ -105,6 +134,8 @@ class Mirror:
             shown = ", ".join(extra[:5]) + (f" and {len(extra) - 5} more" if len(extra) > 5 else "")
             return "alarm", (f"ALARM    tracker mirror: {host} holds {len(extra)} bead(s) the driver lacks or has older ({shown}); "
                              f"nothing was copied; compare both trackers by hand, then copy")
+        if waits := self.unsent(host):
+            return waits
         copied, why = self.copy(host)
         if not copied:
             return "alarm", f"ALARM    tracker mirror: the copy to {host} failed: {why}"
