@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from steuermaschine.github import GitHub, ProviderError
-from steuermaschine.github.author import SETTING, checked, explained
+from steuermaschine.github.author import SETTING, checked, explained, masked
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.protocols import Result
 
@@ -244,6 +244,26 @@ def test_a_refused_address_names_the_setting(words):
 def test_other_words_stay_and_no_private_address_is_repeated():
     assert explained("Base branch was modified") == "Base branch was modified"
     assert explained(f"no user {PRIVATE}, but {NOREPLY}") == "no user [address], but [address]"
+
+
+@pytest.mark.parametrize("address", ["someone%40example.com", "someone@localhost", r"someone\u0040mail.example.com"])
+def test_an_address_in_another_form_is_not_repeated_either(address):
+    """Review S12: as a link writes it, without a domain, and as it stands in an answer that is no readable JSON."""
+    assert explained(f"no user {address}.") == "no user [address]."
+
+
+@pytest.mark.parametrize("words", ["heinzel@localhosts", "o/r#7@main", "100%4", "@someone may not merge this"])
+def test_what_is_no_address_stays(words):
+    assert masked(words) == words
+
+
+def test_the_forge_shows_no_half_address():
+    """Review S11: the reason is cut at 240 characters, here at each character of the address."""
+    for before in range(235 - len(PRIVATE), 241):
+        fake = FakeGh().on("config user.email", f"{NOREPLY}\n").on("pr merge", Result(1, "", f"{'0' * before} {PRIVATE} may not merge"))
+        with pytest.raises(ProviderError) as refused:
+            GitHub(fake, "o/r").merge(12, "a" * 40)
+        assert not any(part in str(refused.value) for part in ("@", "some", "example")), before
 
 
 def test_the_forge_says_what_to_switch_on_when_github_refuses_the_address():

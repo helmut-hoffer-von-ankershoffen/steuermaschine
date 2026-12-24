@@ -59,6 +59,14 @@ def test_merge_diagnostic_redacts_and_bounds(monkeypatch):
     assert long.endswith("...") and len(long.encode()) <= mt.MAX_MERGE_DIAGNOSTIC_BYTES
 
 
+def test_a_merge_diagnostic_never_cuts_an_address_in_two():
+    """Review S11: half an address was not known as one, and the mask that came after the cut let it through."""
+    limit, address = mt.MAX_MERGE_DIAGNOSTIC_BYTES, "private.person@mail.example.com"
+    for before in range(limit - len(address) - 5, limit + 2):  # the cut before it, at each of its characters, and after it
+        whole = f"{'0' * before} [address] {'1' * limit}"
+        assert mt.merge_diagnostic(f"{'0' * before} {address} {'1' * limit}") == whole[:limit - 3] + "...", before
+
+
 def test_view_handles_failures_and_bad_json(monkeypatch):
     monkeypatch.setattr(mt, "gh", lambda *a: (1, "{}"))
     assert mt.view("o/r", "1", "state") == {}
@@ -211,14 +219,15 @@ def test_a_merge_refused_for_its_address_names_the_setting(monkeypatch, immediat
 
 
 @pytest.mark.parametrize("immediate", [True, False])
-def test_a_merge_refused_in_other_words_shows_no_address(monkeypatch, capsys, immediate):
-    said = "GraphQL: someone@example.com may not author this (mergePullRequest)"
+@pytest.mark.parametrize("before", [0, *range(486, 510)])  # the diagnostic ends after 509 bytes: the cut at each character of the address
+def test_a_merge_refused_in_other_words_shows_no_address(monkeypatch, capsys, immediate, before):
+    said = f"{'0' * before}GraphQL: someone@example.com may not author this (mergePullRequest)"
     refusal = (1, json.dumps({"data": None, "errors": [{"message": said}]})) if immediate else (1, said + "\n")
     Script(monkeypatch, [open_pr()], merge=refusal, api=refusal)
     merged, detail = mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)
     printed = capsys.readouterr()
-    assert not merged and "GraphQL: [address] may not author this (mergePullRequest)" in detail
-    assert "@" not in detail + printed.out + printed.err
+    assert not merged and ("GraphQL: [address] may not author this (mergePullRequest)" in detail or before)
+    assert not any(part in detail + printed.out + printed.err for part in ("@", "some", "example"))
 
 
 def test_an_update_that_fails_once_is_tried_again(monkeypatch):

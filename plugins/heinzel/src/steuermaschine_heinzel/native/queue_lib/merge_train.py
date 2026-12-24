@@ -33,6 +33,7 @@ from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from ... import environment  # moved: the process context is a typed model
 from . import direct, hzlib, main_plan, merge_author  # noqa: E402
 from steuermaschine.config import child_environment
+from steuermaschine.github.author import masked
 from ... import state as statedir  # the plugin's state paths
 
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
@@ -71,12 +72,12 @@ def gh(*args: str) -> tuple[int, str]:
 
 
 def merge_diagnostic(text: str) -> str:
-    """Keep a bounded single-line failure reason for the queue and intervention log."""
+    """Keep a bounded single-line failure reason, without a credential or an address, for the queue and intervention log."""
     text = TERMINAL_ESCAPE.sub("", text)
     for token in environment.tokens().values():
         text = text.replace(token, "[redacted]")
     text = " ".join("".join(char if char.isprintable() else " " for char in text).split())
-    safe = MERGE_CREDENTIAL.sub("[redacted]", text).encode("utf-8")
+    safe = masked(MERGE_CREDENTIAL.sub("[redacted]", text)).encode("utf-8")
     if len(safe) > MAX_MERGE_DIAGNOSTIC_BYTES:
         return safe[:MAX_MERGE_DIAGNOSTIC_BYTES - 3].decode("utf-8", errors="ignore") + "..."
     return safe.decode("utf-8")
