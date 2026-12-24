@@ -189,10 +189,11 @@ def silent_after_the_freeze(rel, monkeypatch, version):
     return order
 
 
+@pytest.mark.parametrize("verb", ["drive", "resume"])  # each writes one note, under the name that was typed
 @pytest.mark.parametrize(("version", "flags", "before"), [
     ("0.9.17", [], ""), ("0.9.17", ["--candidate-gate"], ""), ("0.9.17rc1", ["--candidate-gate"], ""),
     ("0.9.17rc1", [], "its own hold"), ("0.9.17rc1", [], "the hold of another"), ("0.9.17rc1", [], "GitHub stays silent")])
-def test_a_release_without_an_answer_is_told_when_it_leaves_main_frozen(tool, home, repos, monkeypatch, version, flags, before):
+def test_a_release_without_an_answer_is_told_when_it_leaves_main_frozen(tool, home, repos, monkeypatch, version, flags, before, verb):
     """Review B1: 75 is "the same command later". It writes no gap note and raises no ALERT, so nobody would hear of the frozen main."""
     rel = tool(RELEASE)
     order = silent_after_the_freeze(rel, monkeypatch, version)
@@ -205,15 +206,16 @@ def test_a_release_without_an_answer_is_told_when_it_leaves_main_frozen(tool, ho
     elif before:
         monkeypatch.setattr(rel.wire, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 128, "", "fatal: the remote end hung up"))
         monkeypatch.setattr(fetching, "PAUSE", 0)
-    code, notes = through_sm(rel, monkeypatch, home, version, "--intro", "Intro", *flags)
+    code, notes = through_sm(rel, monkeypatch, home, version, "--intro", "Intro", *flags, verb=verb)
     assert (code, order, rel.hzlib.merge_frozen()) == (1, [True], True)
-    assert notes == [f"sm gap: `sm release drive {version}` exited 1: GitHub did not answer. Run the same command again to continue; freeze state is preserved."]
+    assert notes == [f"sm gap: `sm release {verb} {version}` exited 1: GitHub did not answer. Run the same command again to continue; freeze state is preserved."]
 
 
-def test_a_candidate_without_an_answer_ends_with_75_when_main_is_open_again(tool, home, repos, monkeypatch):
+@pytest.mark.parametrize("verb", ["drive", "resume"])
+def test_a_candidate_without_an_answer_ends_with_75_when_main_is_open_again(tool, home, repos, monkeypatch, verb):
     rel = tool(RELEASE)
     order = silent_after_the_freeze(rel, monkeypatch, "0.9.17rc1")
-    assert through_sm(rel, monkeypatch, home, "0.9.17rc1", "--intro", "Intro") == (75, [])
+    assert through_sm(rel, monkeypatch, home, "0.9.17rc1", "--intro", "Intro", verb=verb) == (75, [])
     assert order == [True] and not rel.hzlib.merge_frozen()
 
 
@@ -242,6 +244,34 @@ def test_a_cut_ends_when_main_cannot_be_fetched(tool, home, repos, monkeypatch):
     monkeypatch.setattr(rel.wire, "run", plain)
     rel.cut_release_branch(str(work), "v0.9.17rc1", "patch", "Intro")
     assert runs and git(work, "rev-parse", "main", "app-v1").split() == [git(seed, "rev-parse", "main")] * 2, "main and its tags, as `git pull` brought them"
+
+
+ASKED = "error: git fetch failed, asked 3 times: {}; nothing was changed, run the same command later\n"
+SILENT, LOCKED = ASKED.format("timed out after 300 s"), ASKED.format("error: cannot lock ref 'refs/tags/v0.9.16': Unable to create '/c/.git/refs/tags/v0.9.16.lock': File exists.")
+
+
+@pytest.mark.parametrize(("code", "err", "held", "ends"), [
+    (75, f"sm gate: acquired after 0s\n{SILENT}", False, 75), (75, SILENT, True, 1),  # the freeze of another command stands: that has to be heard
+    (75, ASKED.format("Connection to github.com closed by remote host."), False, 75), (75, ASKED.format("client_loop: send disconnect: Broken pipe"), False, 75),
+    (75, LOCKED, False, 1), (75, f"sm gate: timed out\n{LOCKED}", False, 1),  # it stays until somebody removes the lock
+    (75, "sm gate: no slot\n", False, 1), (1, SILENT, False, 1)])
+def test_a_release_script_without_an_answer_ends_with_75_only_when_main_is_open(tool, home, repos, monkeypatch, code, err, held, ends):
+    """Core's release.sh fetches the tags before it changes anything, and gives up with 75."""
+    rel = tool(RELEASE)
+    rel.precut_release_pr = rel.real_precut_release_pr
+    wire(rel, monkeypatch, ["- feat: one (#12)"], tag="v0.9.17")
+    driven(rel, monkeypatch, "0.9.17", [], lambda *a: pytest.fail("a PR of nothing"))
+    monkeypatch.setattr(rel.wire, "run", subprocess.run)
+    monkeypatch.setattr(rel, "run_release_script", lambda work, bump, intro: subprocess.CompletedProcess([], code, "", err))
+    if held:
+        rel.paths()[0].parent.mkdir(parents=True, exist_ok=True)
+        rel.paths()[0].touch()
+    done, notes = through_sm(rel, monkeypatch, home, "0.9.17", "--intro", "Intro")
+    assert (done, rel.hzlib.merge_frozen(), len(notes)) == (ends, held, ends == 1)
+    assert git(repos[2], "for-each-ref", "--format=%(refname:short)", "refs/heads") == "main"
+    if notes:  # any other failure can have left a branch
+        said = next((line for line in err.splitlines() if line.startswith("error: ")), "").removeprefix("error: ")
+        assert (f"nothing was cut: {said}" if code == 75 and said else "local branch and files were preserved") in notes[0]
 
 
 def test_a_cut_ends_when_main_of_the_checkout_went_its_own_way(tool, home, repos, monkeypatch):

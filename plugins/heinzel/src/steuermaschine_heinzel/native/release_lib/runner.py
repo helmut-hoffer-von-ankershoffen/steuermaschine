@@ -1296,6 +1296,13 @@ def cut_release_branch(work: str, tag: str, bump: str, intro: str) -> str:
         hzlib.say("release.sh preparation failed; stderr tail:")
         for line in tail:
             hzlib.say("  " + line)
+        # release.sh ends with 75 when it cannot read the remote, before it changes anything. So does the run lock in front of it, and
+        # a lock file that a git left is still there later: only the script's own words about a silent GitHub mean "later".
+        said = next((line for line in tail if line.startswith("error: git fetch failed, asked ")), "")
+        if done.returncode == NoAnswer.code and said:
+            words = said.partition(" times: ")[2]  # alone, as ssh said them: some count only at the start of a line
+            silent = fetching.unanswered(["git", "fetch"], fetching.Fetched(done.returncode, "", words))
+            raise (NoAnswer if silent else Stop)(f"release.sh preparation failed; nothing was cut: {said.removeprefix('error: ')}")
         raise Stop("release.sh preparation failed; local branch and files were preserved")
     output_tag = next((line.strip() for line in reversed(done.stdout.splitlines()) if line.strip()), "")
     if output_tag != tag:

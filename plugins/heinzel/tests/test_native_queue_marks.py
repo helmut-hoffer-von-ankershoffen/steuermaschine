@@ -10,8 +10,9 @@ import subprocess
 import pytest
 from test_native_queue_rebind import Repo
 
+from steuermaschine.testing import fake_providers
 from steuermaschine_heinzel.native import pr_update
-from steuermaschine_heinzel.native.queue_lib import auto_arm, hzlib, main_plan, main_red, own_diff, revert_recovery, sonar_main
+from steuermaschine_heinzel.native.queue_lib import auto_arm, direct, hzlib, main_plan, main_red, own_diff, revert_recovery, sonar_main
 from steuermaschine_heinzel.native.queue_lib import queue_daemon as qd
 
 HEAD, NEXT, BASE = "a" * 40, "b" * 40, "c" * 40
@@ -450,6 +451,44 @@ def test_a_review_without_a_head_does_not_replace_an_authorization_that_went_awa
     monkeypatch.setattr(main_plan, "queue_gap", lambda pr, head: qd.save({**qd.load(), "items": []}) or "")
     assert add("--reviewed", "looked at it") == 1
     assert not qd.load()["items"] and "went away while the diff was read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("how", [["--updated-from", HEAD], ["--by-hand", "a hand-made merge"]])
+def test_an_update_of_an_entry_that_was_dropped_meanwhile_queues_nothing(world, monkeypatch, capsys, how):
+    """Review S9: `sm queue drop` while the new head is read, the last moment before the entry is written."""
+    world["found"] = []
+    assert add(*AUTHORIZED) == 0
+    world["head"] = NEXT
+
+    def base(repo, number):
+        assert qd.main(["drop", "812"]) == 0
+        return BASE
+
+    monkeypatch.setattr(qd, "guard_base", base)
+    assert add("--expected-head", NEXT, *how, "--authorize-guard", "diff read") == 1
+    said = capsys.readouterr()
+    assert not qd.load()["items"] and f"queued 812 at {NEXT[:8]}" not in said.out
+    assert "refused 812: it left the queue while its new head was read; nothing queued. To queue it: sm queue add 812\n" in said.err
+
+
+@pytest.mark.parametrize(("released", "how", "merges"), [
+    (False, ["--updated-from", HEAD], False), (False, ["--by-hand", "a hand-made merge"], False),
+    (True, ["--updated-from", HEAD], True), (True, ["--by-hand", "a hand-made merge"], False)])
+def test_an_update_releases_no_pr_that_was_held_after_it_was_queued(world, monkeypatch, capsys, released, how, merges):
+    """`sm ship --hold` stops a queued PR too. An update moves a release that a person gave for the old head, and gives none."""
+    world["found"] = []
+    store, clock = fake_providers().store, fake_providers().clock
+    monkeypatch.setattr(direct, "running", lambda: (store, clock))
+    monkeypatch.setattr(direct, "read", lambda repo, number: {"labels": [], "headRefName": "fix/x", "headRefOid": world["head"]})
+    assert qd.main(["add", *AUTHORIZED, "sm", "9"]) == 0
+    direct.hold(store, clock, hzlib.SM, HEAD, number=9)
+    if released:
+        direct.release(store, clock, hzlib.SM, 9, HEAD)
+    world["head"] = NEXT
+    assert qd.main(["add", "--expected-head", NEXT, *how, "--authorize-guard", "diff read", "sm", "9"]) == 0
+    assert (direct.refusal(store, hzlib.SM, 9) == "") is merges
+    assert ("; not merged: held by sm ship --hold" in capsys.readouterr().out) is not merges
+    assert row()["guarded_head"] == NEXT
 
 
 def test_a_dropped_pr_and_a_merged_one_give_nothing_on(world):

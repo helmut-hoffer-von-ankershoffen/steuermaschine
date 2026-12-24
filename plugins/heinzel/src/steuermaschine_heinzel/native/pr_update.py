@@ -205,6 +205,7 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     if not push:
         out.note = f"not pushed (--no-push); push it with: git -C {where} push --no-follow-tags origin {out.after}:refs/heads/{branch}"
         return out
+    from .queue_lib import auto_arm
     from .queue_lib.branch_update import PROMOTE_WAIT
     from .ship_lib import deps, push_failure
 
@@ -227,7 +228,11 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
                      f"fix the cause, then run sm pr update {number} again: it pushes this merge commit and merges nothing twice", code=1)
     out.pushed = True
     if entry is not None:
-        requeue(out, entry, word, main)
+        if now := queue_row(entry["key"]):
+            requeue(out, now, word, main)
+        else:
+            out.requeue_refused = ("it left the queue during the push (sm queue drop), and nothing it was queued with comes back; "
+                                   f"to queue it: {auto_arm.queue_command({'key': entry['key']})}")
     return out
 
 
@@ -242,6 +247,16 @@ def queued_entry(repo: str, number: int) -> dict[str, Any] | None:
 
     module = queue._queue()
     return next((i for i in queue._load(module)["items"] if i.get("repo") == repo and str(i.get("pr")) == str(number) and auto_arm.watched(i)), None)
+
+
+def queue_row(key: str) -> dict[str, Any]:
+    """The PR's entry as it stands now, whatever the loop wrote about its moved head; {} when it left the queue. The push can take
+    an hour: what was taken back or given meanwhile counts, not what the entry held before."""
+    from . import queue
+
+    module = queue._queue()
+    row: dict[str, Any] = module.entry_of(queue._load(module), key)
+    return row
 
 
 def repair_flag(entry: dict[str, Any]) -> str:
@@ -356,7 +371,8 @@ def own_merges(git: Any, head: str, local: str, main: str) -> bool:
     "--authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged; an\n"
     "authorization without that digest is dropped); the\n"
     "queue's gates run again. An independent review or a main-failure lane is bound to its head: it is not carried, and\n"
-    "the output says what to run. --no-requeue leaves the entry at the old head."))
+    "the output says what to run. An entry that `sm queue drop` took out during the push stays out. --no-requeue leaves the\n"
+    "entry at the old head."))
 def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pull request number."),
               repo: str | None = typer.Option(None, "--repo", metavar="REPO", help="The repository: core, plugins, acme, sf, sm or OWNER/NAME (default: Core)."),
               worktree: str | None = typer.Option(None, "--worktree", metavar="PATH", help="The worktree with the PR's branch checked out; default: found or added beside the main clone."),

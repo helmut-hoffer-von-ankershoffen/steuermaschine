@@ -72,6 +72,7 @@ import os
 import re
 import shlex
 import statistics
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -468,9 +469,24 @@ def stricter(value: object, default: int) -> int:
 def alive(pid: str) -> bool:
     try:
         os.kill(int(pid), 0)
+    except PermissionError:
+        return True  # it exists: this process may only not signal it (another user's, or from inside a sandbox)
     except (OSError, ValueError):
         return False
     return True
+
+
+START_SLACK_SECONDS = 2.0
+"""`ps` tells whole seconds, and so may a file system."""
+
+
+def elapsed_seconds(text: str) -> float | None:
+    """`ps -o etime=` (`[[DD-]HH:]MM:SS`) as seconds; None when it is not that form."""
+    found = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", text.strip())
+    if found is None:
+        return None
+    days, hours, minutes, seconds = (int(part or 0) for part in found.groups())
+    return float(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
 
 
 def _try_lock(path: Path) -> IO[str] | None:
@@ -736,14 +752,25 @@ class RunLock:
             markers = list(directory.iterdir())
         except OSError:
             return False  # nobody has waited here yet
-        for marker in markers:
-            if alive(marker.name):
-                return True
-            marker.unlink(missing_ok=True)
-        return False
+        return any([self._still_waits(marker, marker.name) for marker in markers])
 
     def _count_waiting(self, directory: Path) -> int:
         return sum(1 for marker in directory.iterdir() if alive(marker.name))
+
+    def _still_waits(self, marker: Path, pid: str) -> bool:
+        """Whether the process that wrote MARKER lives. A killed one leaves it behind, and once its number is given again, perhaps to a
+        service that runs until the next restart, it would hold everybody back for ever: a process that started after its marker did
+        not write it. Such a marker is removed. When the start cannot be read the marker counts."""
+        if alive(pid):
+            done = self.commands.run(["ps", "-o", "etime=", "-p", pid])
+            runs_for = elapsed_seconds(done.out) if done.rc == 0 else None
+            try:
+                if runs_for is None or time.time() - runs_for <= marker.stat().st_mtime + START_SLACK_SECONDS:
+                    return True
+            except OSError:
+                return False  # its owner took it away this moment
+        marker.unlink(missing_ok=True)
+        return False
 
     # ------------------------------------------------------------------ a holder among the ancestors
     def _parent_of(self, pid: int) -> int:
@@ -943,14 +970,11 @@ class RunLock:
         return (f"all {cap} fast slot(s) are taken" + (f" (the cap is {cap} of {self.p.fast_slots}{waits})" if cap < self.p.fast_slots else "")
                 + f": {'; '.join(self._fast_holders())[:200] or 'held by other checks'}")
 
-    @staticmethod
-    def _ahead(waiting: Path, level: int) -> bool:
+    def _ahead(self, waiting: Path, level: int) -> bool:
         """Whether a request of a higher priority waits in this lane: it goes first."""
         for marker in waiting.iterdir():
             theirs, _, pid = marker.name.partition("-")
-            if not alive(pid):
-                marker.unlink(missing_ok=True)
-            elif theirs.isdigit() and int(theirs) > level:
+            if theirs.isdigit() and int(theirs) > level and self._still_waits(marker, pid):
                 return True
         return False
 

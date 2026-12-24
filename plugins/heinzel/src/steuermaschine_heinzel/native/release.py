@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import io
 import json
 import re
@@ -34,6 +35,7 @@ from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Busy
 
 from . import mini, release_ios, release_stages, release_window
+from .coord_lib import journal
 from .go import world
 from .queue_lib import hzlib, overrides, wire
 from .release_lib.binding import moved
@@ -43,6 +45,8 @@ from .release_lib.tag_plugin import TagRelease
 EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?")  # a final X.Y.Z or a release candidate X.Y.ZrcN
 IOS_AT_PUBLISH: contextvars.ContextVar[bool] = contextvars.ContextVar("release_ios_at_publish", default=False)
 """Set by `sm release drive VERSION` (release_drive): start the TestFlight step at publish without --live too."""
+GAP_EXITS = (1, 70)  # a stop or a tool error, which can leave main frozen
+_NOTED: contextvars.ContextVar[bool] = contextvars.ContextVar("release_gap_noted", default=False)
 STEP = re.compile(r"^ok {3}(?P<name>.+?)(?P<already> \(already\))?$")
 
 
@@ -213,6 +217,41 @@ def outcome(module, action: str, version: str, code: int, lines: list[str], erro
                       lines=lines + [line for line in errors if not line.startswith("STOPPED: ")])
 
 
+def gap_noted(command: str) -> Callable[[Callable[..., ReleaseRun]], Callable[..., ReleaseRun]]:
+    """For a command that runs a release: one line `sm gap: ...` in the log of the day (what `sm note` does) when it ends with 1
+    or 70. The command that was typed writes it: `sm release drive` runs the resume, which then writes none of its own."""
+    def wrap(fn: Callable[..., ReleaseRun]) -> Callable[..., ReleaseRun]:
+        @functools.wraps(fn)
+        def run(version: str, **options: Any) -> ReleaseRun:
+            if _NOTED.get():
+                return fn(version=version, **options)
+            outer = _NOTED.set(True)
+            try:
+                done = fn(version=version, **options)
+            except Refuse as refusal:
+                gap_note(command, version, refusal.code, refusal.message)
+                raise
+            except Exception as error:  # a tool error ends with exit 70: the gap is written before it propagates
+                gap_note(command, version, 70, f"{type(error).__name__}: {str(error)[:200]}")
+                raise
+            finally:
+                _NOTED.reset(outer)
+            if isinstance(done, ReleaseRun):  # the train's stand-ins and tests hand back other shapes: nothing to add
+                gap_note(command, version, done.exit, done.stopped or next((line for line in reversed(done.lines + done.live) if line.strip()), "no reason shown"))
+            return done
+
+        return run
+
+    return wrap
+
+
+def gap_note(command: str, version: str, code: int, reason: str) -> None:
+    """It never raises: the run's own exit stays."""
+    if code in GAP_EXITS:
+        with contextlib.suppress(Exception):
+            journal.note(" ".join(f"sm gap: `sm {command} {version}` exited {code}: {reason}".split()))
+
+
 def tell_ios_runs(testflight: release_ios.Stage) -> None:
     """The release call ends with an error while the TestFlight step it started still runs: a step still waiting for
     the publish stops; say so, and never let saying it replace the error."""
@@ -268,7 +307,9 @@ def tell_ios_runs(testflight: release_ios.Stage) -> None:
     "or a tag, GitHub release or PyPI release exists.\n"
     "The candidate gate needs the candidate's first attempt green: never rerun a failed candidate job to pass it.\n"
     "A failed compose run is replaced once by a fresh compose (same inputs) when plugins main moved past it and a plugin\n"
-    "version changed since is on PyPI; the receipt keeps the failed run under compose_replaced. Otherwise it stops."))
+    "version changed since is on PyPI; the receipt keeps the failed run under compose_replaced. Otherwise it stops.\n"
+    "Every exit 1 or 70 writes its own gap note into the log of the day."))
+@gap_noted("release resume")
 def release_resume(
     version: str = typer.Argument(..., metavar="VERSION", help="X.Y.Z, `patch`, or `migrate-legacy`."),
     intro: str = typer.Option("", "--intro", help="What changed for users, for the release PR; default: drafted from the commit subjects since the latest release."),
