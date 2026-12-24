@@ -4,6 +4,7 @@ embedded self-test and the argument router. No process is started, nothing leave
 import json
 import subprocess
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -153,7 +154,7 @@ def test_real_say_now_sleep(capsys, monkeypatch):
     assert capsys.readouterr().out == "hello\n"
     assert real.now() > 0
     slept = []
-    monkeypatch.setattr(train.time, "sleep", slept.append)
+    monkeypatch.setattr(train, "time", SimpleNamespace(**vars(time) | {"sleep": slept.append}))
     real.sleep(3)
     assert slept == [3]
 

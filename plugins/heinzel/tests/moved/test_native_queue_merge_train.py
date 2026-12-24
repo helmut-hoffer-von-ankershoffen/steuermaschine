@@ -1,6 +1,8 @@
 import json
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,7 +48,7 @@ def check(name, conclusion="SUCCESS", status="COMPLETED"):
 def train(tool, monkeypatch, fake, repo=CORE, queue_core=False):
     module = tool("hz-merge-train")
     monkeypatch.setattr(module, "gh", fake)
-    monkeypatch.setattr(module.time, "sleep", lambda s: fake.calls.append(("sleep", s)))
+    monkeypatch.setattr(module, "time", SimpleNamespace(**vars(time) | {"sleep": lambda s: fake.calls.append(("sleep", s))}))
     monkeypatch.setattr(module, "FREEZE", module.Path("/nonexistent/freeze"))
     module.train(repo, "7", queue_core=queue_core)
     return module
@@ -314,7 +316,7 @@ def test_diagnostic_train_pins_the_merge_and_honors_release_hold(tool, monkeypat
     held = [True]
     monkeypatch.setattr(module, "gh", fake)
     monkeypatch.setattr(hzlib, "merge_frozen", lambda *a: held[0])
-    monkeypatch.setattr(module.time, "sleep", lambda s: (fake.calls.append(("sleep", s)), held.__setitem__(0, False)))
+    monkeypatch.setattr(module, "time", SimpleNamespace(**vars(time) | {"sleep": lambda s: (fake.calls.append(("sleep", s)), held.__setitem__(0, False))}))
     result, _ = module.train(CORE, "7", queue_core=True, expected_head="abcdef123456")
     assert result
     assert ("sleep", 60) in fake.calls

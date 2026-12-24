@@ -1,6 +1,7 @@
 """queue_lib.merge_train: the diagnostics, the release waiver and the train, with a scripted gh and no sleeping."""
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ class Script:
         self.fork, self.api = fork, api
         self.views, self.merge, self.calls, self.sleeps, self.merged = list(views), merge, [], [], []
         monkeypatch.setattr(mt, "gh", self.gh)
-        monkeypatch.setattr(mt.time, "sleep", self.sleeps.append)
+        monkeypatch.setattr(mt, "time", SimpleNamespace(**vars(time) | {"sleep": self.sleeps.append}))
         monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: {"review"})
         monkeypatch.setattr(hzlib, "tool_required_checks", lambda repo: set())
         monkeypatch.setattr(hzlib, "merge_frozen", lambda legacy=None: False)
