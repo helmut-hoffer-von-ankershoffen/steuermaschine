@@ -1319,3 +1319,55 @@ def test_the_pypi_job_retries_only_after_the_wait_step_and_fails_unless_the_uplo
         outcomes = "${{ steps.KEY_up.outcome }} ${{ steps.KEY_retry1.outcome }} ${{ steps.KEY_retry2.outcome }}"
         assert outcomes.replace("KEY", key) in pypi
     assert pypi.count('bash -c "$SIGSTORE_WAIT"') == 4 and "actions/checkout" not in pypi
+
+
+def noting_sm(stable: Path, rel: str, body: str) -> Path:
+    """A release whose `steuermaschine` notes its arguments and release, then does BODY."""
+    exe = stable / "releases" / rel / "venv" / "bin" / "steuermaschine"
+    exe.parent.mkdir(parents=True)
+    exe.write_text(f'#!/bin/sh\necho "{rel} $* $STEUERMASCHINE_PINNED" >> "{stable}/calls"\n{body}\n')
+    exe.chmod(0o755)
+    return exe.parents[2]
+
+
+def follow_main(tmp_path, monkeypatch, capsys, body: str, outcome=None) -> tuple[int, str, str, list[str]]:
+    stable = tmp_path / "stable"
+    live = noting_sm(stable, "v0.0.2", body)
+    noting_sm(stable, "v0.0.3", "exit 0")  # the canary: never used
+    (stable / "current").symlink_to("releases/v0.0.2")
+    (stable / "canary").symlink_to("releases/v0.0.3")
+    monkeypatch.setenv("SM_STABLE", str(stable))
+
+    def answer(*args):
+        if outcome:
+            raise outcome
+        return "v0.0.2 is live"
+
+    monkeypatch.setattr(rc, "follow", answer)
+    code = rc.main(["follow"])
+    said = capsys.readouterr()
+    calls = (stable / "calls").read_text().splitlines()
+    assert calls == [f"v0.0.2 work sync --unsent {live.resolve()}"]  # once, the live release
+    return code, said.out, said.err, calls
+
+
+@pytest.mark.parametrize("outcome, code", [(None, 0), (rc.Wait("w"), 75), (rc.Refused("r"), 1), (rc.Alarm("a"), 1)])
+def test_every_follower_pass_sends_the_unsent_writes_with_the_live_release(tmp_path, monkeypatch, capsys, outcome, code):
+    got, out, err, _ = follow_main(tmp_path, monkeypatch, capsys, "exit 0", outcome)
+    assert got == code and out == ("" if outcome else "release_ci: v0.0.2 is live\n") and "tracker" not in err
+
+
+@pytest.mark.parametrize("body, says", [
+    ("echo 'sm: the push failed for ada@example.org' >&2; echo '  fix: x' >&2; exit 1", "exit 1): sm: the push failed for"),
+    ("sleep 30", "did not end within"),
+    ("echo 'No such option: --unsent' >&2; exit 2", ""),  # a live release from before the option
+])
+def test_a_sync_that_fails_hangs_or_is_unknown_leaves_the_followers_answer(tmp_path, monkeypatch, capsys, body, says):
+    monkeypatch.setattr(rc, "SYNC_SECONDS", 2)
+    code, out, err, _ = follow_main(tmp_path, monkeypatch, capsys, body)
+    assert code == 0 and out == "release_ci: v0.0.2 is live\n" and "@example" not in err
+    assert (says in err and len(err.splitlines()) == 1) if says else err == ""
+
+
+def test_an_install_without_a_wheel_release_sends_nothing(tmp_path):
+    assert rc.send_unsent(tmp_path) == ""

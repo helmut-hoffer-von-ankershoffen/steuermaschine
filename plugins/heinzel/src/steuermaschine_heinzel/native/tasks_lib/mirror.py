@@ -13,7 +13,8 @@ its own sync (`TrackerSync.tick`, the only place that pushes):
    - the follower holds writes that the driver has not got (`unsent`: commits, or changes not committed yet; a comment or a label
      does not show in the list): nothing is copied, and the line says that they wait. An ALARM once the oldest is older than
      GRACE_SECONDS, or when the follower does not say;
-   - otherwise copies the driver's `.beads` directory to the follower (`rsync -a`, without lock files and daemon files);
+   - otherwise copies the driver's `.beads` directory to the follower (`rsync -a`, without lock files and daemon files), with
+     the driver's head noted in it: what came with the copy is not a write of the follower (`sm work sync --unsent`);
 2. lists the follower again and raises an ALARM when the counts still differ.
 
 It never copies anything to a Mac that is not named, never uses `--delete`, and never runs on a Mac that does not drive.
@@ -21,6 +22,7 @@ It never copies anything to a Mac that is not named, never uses `--delete`, and 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shlex
 from datetime import datetime
@@ -113,7 +115,18 @@ class Mirror:
         return "alarm", (f"ALARM    tracker mirror: {host} holds writes {f'since {oldest} UTC ' if oldest else ''}that the driver has not got; nothing was copied over them; "
                          f"on {host}: sm work sync --now")
 
+    def mark(self) -> None:
+        """Note the driver's head in its database, before the copy takes it along (sync.MIRRORED). Without it the follower takes
+        the driver's unpushed commits for its own and pushes them: no write is lost, so a failure is not one of the copy."""
+        db = self.tracker.database()
+        found = self.tracker.rows("select hashof('main') as h") if db is not None else None
+        head = str(found[0].get("h")) if found else ""
+        if db is not None and sync.HASH.fullmatch(head):
+            with contextlib.suppress(OSError):
+                (db / ".dolt" / sync.MIRRORED).write_text(head + "\n", encoding="utf-8")
+
     def copy(self, host: str) -> tuple[bool, str]:
+        self.mark()
         argv = ["rsync", "-a", *(f"--exclude={x}" for x in SKIP), "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10",
                 f"{self.root}/.beads/", f"{host}:{remote_dir(self.root).replace('$HOME', '~', 1)}/.beads/"]
         done = self.commands.run(argv, timeout=900)

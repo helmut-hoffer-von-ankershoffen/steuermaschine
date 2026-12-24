@@ -179,6 +179,9 @@ def beads_tasks_show(bead: str = ID) -> beads.TaskShown:
     "sm work sync --now",
     "sm status",
     "Writes (add, note, done, set, ...) change this Mac's copy and return; the tick pulls every coord_tracker_sync_read_minutes\n"
-    "and pushes at most every coord_tracker_push_minutes. A push holds the tracker, so --now makes every other command wait."))
-def beads_sync(now: bool = typer.Option(False, "--now", help="Push now, without waiting until the last push is ten minutes old.")) -> sync.Synced:
-    return sync.TrackerSync.of(runtime()).sync(now)
+    "and pushes at most every coord_tracker_push_minutes. A push holds the tracker, so --now makes every other command wait.\n"
+    "A Mac without the tick runs --unsent from its follower job: without writes of its own it does and prints nothing."))
+def beads_sync(now: bool = typer.Option(False, "--now", help="Push now, without waiting until the last push is ten minutes old."),
+               unsent: bool = typer.Option(False, "--unsent", help="As --now when this copy holds writes the remote lacks; else nothing at all, not even a pull.")) -> sync.Synced | None:
+    tracker = sync.TrackerSync.of(runtime())
+    return tracker.sync_unsent() if unsent else tracker.sync(now)
