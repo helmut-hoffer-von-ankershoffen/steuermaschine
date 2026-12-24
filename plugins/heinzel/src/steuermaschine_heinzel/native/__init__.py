@@ -1,4 +1,4 @@
-"""The native commands of the plugin, one module per area (docs/INTEGRATION.md, section 1).
+"""The native commands of the plugin, one module per area.
 
 To add an area: import its module here and append it to MODULES. Nothing else belongs in this file.
 """

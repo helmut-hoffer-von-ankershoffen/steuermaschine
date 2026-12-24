@@ -40,8 +40,6 @@ def inside(commands):
 def test_no_module_of_the_package_reaches_a_script_directory_or_loads_a_sibling_from_one():
     package = Path(steuermaschine_heinzel.__file__).parent
     for path in package.rglob("*.py"):
-        if path.name == "moved_map.py":  # holds the old text of the replaced lines, as anchors of the move
-            continue
         text = path.read_text()
         assert "SourceFileLoader" not in text or path.name == "full_pr_reader.py", path
         assert not re.search(r"wire\.(sibling|scripts_dir)|sys\.path\.(insert|append)\(.*(TOOLS|tools)", text), path

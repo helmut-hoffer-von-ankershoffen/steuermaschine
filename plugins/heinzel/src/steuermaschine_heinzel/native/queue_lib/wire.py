@@ -101,7 +101,7 @@ def module_of(tool: str) -> str | None:
     """The dotted module of a moved tool, by the module it moved to (`merge_train`), or by its old file name with or
     without `.py` (the moved tests ask by that)."""
     for lib, table in MAPS.items():
-        for names in (table.MOVED, {k: v[0] for k, v in table.EXTRACTS.items()}):
+        for names in (table.MOVED, table.EXTRACTS):
             if tool in names.values():
                 return f"{PACKAGE}.{lib}.{tool}"
             if module := names.get(tool) or names.get(f"{tool}.py"):

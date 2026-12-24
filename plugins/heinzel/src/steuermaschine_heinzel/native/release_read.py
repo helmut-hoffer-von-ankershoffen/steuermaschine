@@ -1,8 +1,6 @@
-"""Releases, read-only: status, the candidate run, published surfaces, the pins, the checklist after a release, the
-notes audit, asset probes.
+"""Releases, read-only: status, the candidate run, published surfaces, the pins, the checklist after a release.
 
-The logic is moved code in `release_read_lib/` and, for the pins and the notes audit, in `release_lib/` (see
-`port/move.py verify`). This module turns typed options into calls of it, binds its paths to the settings and returns
+The logic is in `release_read_lib/` and, for the pins, in `release_lib/`. This module turns typed options into calls of it, binds its paths to the settings and returns
 result models. Nothing here starts an old script, and nothing here reaches a write on GitHub.
 """
 

@@ -87,7 +87,7 @@ known-first-party = ["steuermaschine", "steuermaschine_heinzel", "steuermaschine
 "plugins/heinzel/src/steuermaschine_heinzel/toolmap.py" = ["E501"]  # a table: one row per line
 # The validator of a generated release commit: moved from the reviewed operator copy; unstyled.
 "plugins/heinzel/src/steuermaschine_heinzel/native/release_lib/release_scope.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-# Combine (status and plan), the main evidence notes and the go views' moved helpers: moved (tests/views_verbatim.py prints every changed line); unstyled.
+# Combine (status and plan), the main evidence notes and the go views' helpers came over from the old tools; unstyled.
 "plugins/heinzel/src/steuermaschine_heinzel/native/combine_lib/combine.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 "plugins/heinzel/src/steuermaschine_heinzel/native/ci_evidence_lib/main_evidence.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 "plugins/heinzel/src/steuermaschine_heinzel/native/go_lib/views_moved.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]

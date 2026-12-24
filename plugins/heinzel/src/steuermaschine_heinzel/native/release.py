@@ -1,7 +1,6 @@
 """Releases, the write commands: the resumable step runner, dropping a failed candidate, releasing a plugin.
 
-The logic is the moved step runner in `release_lib/runner.py` (see `port/move.py verify`): its argument checks, its
-locks, its receipts and its steps are unchanged. This module turns typed options into the runner's argument list,
+The logic is the step runner in `release_lib/runner.py`. This module turns typed options into the runner's argument list,
 runs it in process, shows its progress and returns a result model. Nothing here starts an old script.
 
 Review unit of every command here: this file, `release_lib/`, and `queue_lib/` (the runner merges through the queue's

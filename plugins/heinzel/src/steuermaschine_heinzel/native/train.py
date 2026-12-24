@@ -1,8 +1,7 @@
 """The release train: the dispatcher tick a service manager calls, the detached runner of one release, status, clear
 and the selective resume of deferred CI after a tag.
 
-The logic is the moved train in `train_lib/` (see `port/move.py verify`): its conditions for a cut, its state files
-and locks, its phases are unchanged, and so are the files in its state directory (one JSON file, lock and log per
+The logic is the train in `train_lib/`: its conditions for a cut, its locks, its phases and the files in its state directory (one JSON file, lock and log per
 version, the cadence file train.json). One release is `sm release resume X --intro ...
 --snapshot-acceptance --candidate-gate` as a child process whose lines the train reads, as before. Nothing here starts
 an old script.

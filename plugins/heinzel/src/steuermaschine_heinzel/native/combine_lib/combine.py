@@ -2,9 +2,8 @@
 the caps, the plan and the status lines. Building, publishing, shipping, rebasing and bisecting are not moved (they
 push, open and close PRs: write commands of their own, on top of `sm head ship` and `sm head pr` once those exist).
 
-Verbatim, except: the pinned files come from Core's reviewed release policy at Core's main (the tool parsed the release
-policy file next to it), and the Combiner class carries only its read methods. tests/views_verbatim.py prints every
-differing line. IO goes through the injected context (`gh`, `now`, `say`, `repo`, `plugins`) of sm head combine.
+The pinned files come from Core's reviewed release policy at Core's main (the tool parsed the release
+policy file next to it), and the Combiner class carries only its read methods. IO goes through the injected context (`gh`, `now`, `say`, `repo`, `plugins`) of sm head combine.
 """
 from __future__ import annotations
 

@@ -1,8 +1,7 @@
 """Shipping one head, native: `sm head push | pr | ship | guard`.
 
-The logic is in `ship_lib/`: the moved push gate (verbatim; `port/move.py verify`), and `ship_lib/ship.py`, the
-port of the former ship shell script. This module is the command layer:
-typed options, a result model, the plugin's settings. What a moved tool printed stays on its stream; hints name `sm`.
+The logic is in `ship_lib/`: the push gate, and `ship_lib/ship.py`, which ships a pushed head. This module is the
+command layer: typed options, a result model, the plugin's settings. What a moved tool printed stays on its stream; hints name `sm`.
 """
 
 from __future__ import annotations

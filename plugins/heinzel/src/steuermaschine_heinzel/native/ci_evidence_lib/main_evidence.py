@@ -1,6 +1,5 @@
 """Moved from the former main-evidence tool: the note lines that say what makes main's CI evidence unknown, or what
-is ignored and why. Verbatim, except that the queue module is a parameter (the tool loaded it as a global);
-tests/views_verbatim.py prints every differing line."""
+is ignored and why. The queue module is a parameter."""
 
 
 def explain(runs, queue):

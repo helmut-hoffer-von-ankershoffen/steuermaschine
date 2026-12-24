@@ -2,8 +2,7 @@
 the owner's order, the ask and paused-work rows of the tracking document, the hourly-update clock, the item list
 renderer, the latest checkpoint and the timer rows.
 
-Verbatim where tests/views_verbatim.py says so. The differences are meant and listed there: the tracking document's
-lines, the clock and the adopted state are parameters (the tools read files under the home directory themselves), and
+The tracking document's lines, the clock and the adopted state are parameters (the tools read files under the home directory themselves), and
 the commands they name are sm commands.
 """
 
