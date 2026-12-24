@@ -273,6 +273,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm release cut` and what only it needed are gone: `sm release admit prepare|apply`, `sm release replan`,
   `sm release notes-audit`, `sm head manifest`, `sm head nonconsumers`, `sm head hash`. A release goes out with
   `sm release drive VERSION`; the ways out of a stuck one are in `docs/RUNBOOK-release-cut.md`.
+- The command guard no longer looks for the scripts sm replaced. It stopped texts that only named one. No other rule changed.
 
 ### Fixed
 

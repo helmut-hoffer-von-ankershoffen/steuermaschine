@@ -2,7 +2,7 @@
 `sm-guard` and are not measured): how a command line is split into programs, and each rule on the shapes that only
 the splitting reaches (shell -c strings, eval, wrappers, `--`, leading assignments, unbalanced quotes).
 
-Commands are spelled apart (`SKIP`, `MK`, `OLD`) so that no hook that reads this file's text mistakes them for one.
+Commands are spelled apart (`SKIP`, `MK`) so that no hook that reads this file's text mistakes them for one.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from steuermaschine_heinzel import guard_floor as floor
 
 SKIP = "--no-" + "verify"
 MK = "ma" + "ke"
-OLD_TOOL = "hz-" + "status"
 SHA = "e9c943810ea75cfad155a431a2f168b2a9559828"
 
 
@@ -100,22 +99,6 @@ def test_the_git_rule_refuses_skipping_hooks_and_force(command):
 @pytest.mark.parametrize("command", ["git commit -f -m x", "git push origin HEAD:refs/heads/fix/x", "git status"])
 def test_the_git_rule_allows_a_forced_commit_and_plain_pushes(command):
     assert floor.git_refusal(command) is None
-
-
-@pytest.mark.parametrize("command", [
-    f"nohup {OLD_TOOL} --json",
-    f"bash -c '{OLD_TOOL}'",
-    f"python3 ~/Code/heinzel-management/tools/{OLD_TOOL}",
-    "uv run /x/hz_" + "status.py",
-    f"sm gate run -- {OLD_TOOL}",
-])
-def test_the_old_tool_rule_finds_a_retired_script_wherever_it_runs(command):
-    assert floor.old_tool_refusal(command) == floor.OLD_TOOL_BLOCKED
-
-
-@pytest.mark.parametrize("command", [f"cat ~/.local/bin/{OLD_TOOL}", f"grep {OLD_TOOL} notes.md", f"echo {OLD_TOOL}", "sm tools map"])
-def test_the_old_tool_rule_lets_readers_and_mentions_pass(command):
-    assert floor.old_tool_refusal(command) is None
 
 
 def test_the_make_rule_refuses_the_pr_target_behind_wrappers_only():

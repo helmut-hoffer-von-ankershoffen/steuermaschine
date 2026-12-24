@@ -125,7 +125,7 @@ def read_hook(input_file: str) -> str:
     "echo '{\"tool_input\": {\"command\": \"git push --no-verify\"}}' | sm guard git",
     "sm guard heavy",
     "Refuses (exit 2, the reason on stderr, which blocks the call): --no-verify, --force, --force-with-lease, -f and -n on a git push\n"
-    "or commit (-f on a commit is allowed); and the rest of the floor: a script of the retired tools directory run by hand, `make pr`,\n"
+    "or commit (-f on a commit is allowed); and the rest of the floor: `make pr`,\n"
     "a workflow dispatch on a PR head SHA, a raw `bd create|new|q|create-form|todo add` (file beads with `sm work add`) and a removed\n"
     "size, severity or phase label with no other of its group. Fails CLOSED: input that is not the hook JSON blocks the call too (exit 2). For the hook\n"
     "itself use the console script sm-guard (standard library only, the same rules, safe when sm cannot load)."))
