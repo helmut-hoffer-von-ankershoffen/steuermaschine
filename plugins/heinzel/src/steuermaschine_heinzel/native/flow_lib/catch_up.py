@@ -224,7 +224,7 @@ class Sources:
         receipt = read(self.state / "release" / f"{tag.name}.json")
         cut = next((at for text in (asked.get("at"), sample.get("start"), (receipt.get("release_pr_opened") or {}).get("at")) if (at := epoch(text)) and at <= tag.at + SAME), None)
         found = {"cut": cut, "published": self.released("core").get(tag.name) or epoch(sample.get("published"))}
-        last = next((r for r in reversed(_rows(kept.get("requests"))) if r.get("version") == tag.version), {})  # a later try may have worked
+        last: Line = next((r for r in reversed(_rows(kept.get("requests"))) if r.get("version") == tag.version), {})  # a later try may have worked
         if last.get("state") == "failed" and not found["published"]:
             found["rejected"] = found["failed_cut"] = last.get("ended")
         verdict = read(record.verdict_file(tag.name))
