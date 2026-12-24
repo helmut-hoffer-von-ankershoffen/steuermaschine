@@ -12,6 +12,7 @@ Exported for the read slice (no command here): `loadguard_paused` and `governor_
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import sys
@@ -33,6 +34,7 @@ from steuermaschine.protocols import Busy
 
 from .. import guard_floor
 from .. import state as statedir  # the plugin's state paths
+from .flow_lib import seen
 from .guards_lib import governor, hooks, legacy, loadguard, uvguard
 
 LOADGUARD_KIND = "heinzel.guards.loadguard"
@@ -119,7 +121,7 @@ def read_hook(input_file: str) -> str:
 @native("guard git", writes=False, replaces=("hz-guard",), help=H(
     "The agent host's command hook on Bash: refuse git push or commit that skips hooks or forces.",
     "Use for the command of the agent host's hook that runs before each Bash call; it reads the hook JSON on stdin.",
-    "nothing (read-only).",
+    "nothing another command acts on; for `sm flow` it notes at most once a minute which agent works in which folder, never the command.",
     "echo '{\"tool_input\": {\"command\": \"git push --no-verify\"}}' | sm guard git",
     "sm guard heavy",
     "Refuses (exit 2, the reason on stderr, which blocks the call): --no-verify, --force, --force-with-lease, -f and -n on a git push\n"
@@ -129,10 +131,12 @@ def read_hook(input_file: str) -> str:
     "itself use the console script sm-guard (standard library only, the same rules, safe when sm cannot load)."))
 def guard_git(input_file: str = typer.Option("-", "--input", metavar="FILE", help="The hook JSON; - reads stdin.")) -> HookVerdict:
     try:
-        command = hooks.read_command(read_hook(input_file))
+        text = read_hook(input_file)
+        command = hooks.read_command(text)
     except (hooks.Unreadable, OSError) as err:
         raise Refuse(f"Blocked: the hook input could not be read ({err}).", code=2) from None
     why = hooks.git_refusal(command) or guard_floor.refusal(command)
+    seen.note(json.loads(text))  # who works where, for `sm flow`; it changes no answer
     if why:
         raise Refuse(why, code=2)
     return HookVerdict()

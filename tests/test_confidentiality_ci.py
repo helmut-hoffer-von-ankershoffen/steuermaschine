@@ -3,8 +3,10 @@
 import importlib.util
 import json
 import subprocess
+import time
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -352,7 +354,7 @@ def test_one_lost_answer_is_asked_again(monkeypatch):
         return answer
 
     monkeypatch.setattr(module.subprocess, "run", run)
-    monkeypatch.setattr(module.time, "sleep", waits.append)
+    monkeypatch.setattr(module, "time", SimpleNamespace(**vars(time) | {"sleep": waits.append}))
     assert module._github_api("x") == {"id": 1} and waits == [2]
     answers[:] = [subprocess.TimeoutExpired("gh", 30)] * 3
     with pytest.raises(module.GithubUnavailable):

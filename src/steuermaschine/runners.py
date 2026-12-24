@@ -303,6 +303,7 @@ class RunnersView(Model):
     runners: list[Runner] = []
     self_hosted_mac: str | None = None  # the repository variable SELF_HOSTED_MAC; None when not read
     jobs_now: list[JobNow] = []
+    jobs_waiting: list[JobNow] = []  # queued for a runner of ours, the oldest first: not `started`, `elapsed_minutes` is the wait so far
     jobs_24h: Jobs24h = Jobs24h()
     hosted_macos: HostedMacos = HostedMacos()
     waits: Waits = Waits()
@@ -661,6 +662,7 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: 
     waits: dict[bool, list[float]] = {True: [], False: []}
     green: list[tuple[str, bool, float, float | None]] = []  # name, hosted, minutes, wait of a green job of 7 days
     queue_waits: list[float] = []
+    waiting: list[tuple[str, JobNow]] = []  # since when, the job
     for run, jobs in runs:
         for job in jobs:
             label = label_of(job, profile.labels)
@@ -668,11 +670,16 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: 
             status, started = str(job.get("status") or ""), job.get("started_at")
             if status == "queued" and hosted:
                 view.hosted_macos.queued += 1
-            if status == "in_progress" and not hosted:
-                view.jobs_now.append(JobNow(run=int(run["id"]), job=str(job.get("name") or ""), repo=repo, label=label, started=str(started or ""),
-                                            workflow=str(run.get("name") or ""), branch=str(run.get("head_branch") or ""), pr=run.get("pr"),
-                                            actor=str(run.get("actor") or ""), elapsed_minutes=minutes(started, iso(now)),
-                                            runner=str(job.get("runner_name") or ""), host=host_of(job.get("runner_name"))))
+            if status in ("in_progress", "queued") and not hosted:
+                runs_now, since = status == "in_progress", started if status == "in_progress" else job.get("created_at") or started
+                open_job = JobNow(run=int(run["id"]), job=str(job.get("name") or ""), repo=repo, label=label, started=str(started or "") if runs_now else "",
+                                  workflow=str(run.get("name") or ""), branch=str(run.get("head_branch") or ""), pr=run.get("pr"),
+                                  actor=str(run.get("actor") or ""), elapsed_minutes=minutes(since, iso(now)),
+                                  runner=str(job.get("runner_name") or ""), host=host_of(job.get("runner_name")))
+                if runs_now:
+                    view.jobs_now.append(open_job)
+                else:
+                    waiting.append((str(since or ""), open_job))
             if job.get("conclusion") == "skipped":  # it never ran: not a job, and its zero wait would pull the medians down
                 continue
             s = epoch(started)
@@ -693,6 +700,7 @@ def collect(gh: Any, repo: str, now: float, cache: Path | None = None, profile: 
                                    runner=str(job.get("runner_name") or ""), hosted=hosted, run=int(run["id"]),
                                    workflow=str(run.get("name") or ""), branch=str(run.get("head_branch") or ""), host=host_of(job.get("runner_name"))))
     view.jobs_now.sort(key=lambda j: j.started)
+    view.jobs_waiting = [job for _, job in sorted(waiting, key=lambda pair: pair[0])]
     done = sorted(day, key=lambda j: j.started, reverse=True)
     own = [j for j in done if not j.hosted]
     view.jobs_24h = Jobs24h(total=len(own), succeeded=sum(j.conclusion == "success" for j in own), failed=sum(j.conclusion == "failure" for j in own),

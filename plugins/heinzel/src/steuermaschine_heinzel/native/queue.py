@@ -707,6 +707,8 @@ def daemon_queue(
             seconds = module.time.monotonic() - started
             module.log(f"tick finished in {seconds:.1f}s")
     _finish_tick(module, interval, out)
+    with contextlib.redirect_stdout(out):  # after the stamp of the tick was taken: an entry that comes in meanwhile ends it and wakes the loop
+        module.catch_up_flow(lambda: module.queue_stamp() != _LOOP["stamp"] or module.hzlib.merge_frozen() != _LOOP["frozen"])
     data = _load(module)
     return QueueTick(ran=True, wake=wake, seconds=round(seconds, 1), queued=[i["key"] for i in data["items"] if i["status"] == "queued"],
                      blocked=data.get("blocked") or "", red_main=_red_main(data), lines=_translate(out.getvalue().splitlines()))

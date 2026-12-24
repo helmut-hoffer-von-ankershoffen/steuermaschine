@@ -207,6 +207,7 @@ def save(data: dict) -> None:
 
 def update(key: str | None = None, **fields) -> None:
     """Change one entry (or the top level when key is None) against the freshest file, so `add` during a tick isn't lost."""
+    moved: list[Any] = []
     with state_lock():
         data = load()
         if key is None:
@@ -214,8 +215,23 @@ def update(key: str | None = None, **fields) -> None:
         else:
             for item in data["items"]:
                 if item["key"] == key:
+                    moved.append((dict(item), item))
                     item.update(fields)
         save(data)
+    note_flow(moved)
+
+
+def note_flow(moved: list[Any]) -> None:
+    """The steps of the entries, each (before, after), in the flow record (`flow_lib/queue_steps.py`); a failure is logged, never stops the queue."""
+    try:
+        import importlib
+
+        # by name, as the ask alarm: what only notes a step is no part of the review digest of every queue writer
+        steps = importlib.import_module("steuermaschine_heinzel.native.flow_lib.queue_steps")
+        for before, after in moved:
+            steps.moved(before, after)
+    except Exception as error:  # noqa: BLE001 - a note about a step never stops the step
+        log(f"flow record failed: {error!r}")
 
 
 def log(text: str) -> None:
@@ -1961,6 +1977,19 @@ def renew_beads() -> None:
         log(f"tracker export failed: {error!r}")
 
 
+def catch_up_flow(waits: Callable[[], bool] = lambda: False) -> None:
+    """Every two minutes: what git and the answers kept of GitHub say and the flow record does not (`flow_lib/catch_up.py`).
+    The loop calls it after a tick, not in it, and it ends when WAITS says that the queue has work: it never delays a merge."""
+    try:
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        importlib.import_module("steuermaschine_heinzel.native.flow_lib.catch_up").tick(runtime(), waits)  # by name, as the ask alarm
+    except Exception as error:  # noqa: BLE001 - a picture for people; it must not stop merges
+        log(f"flow record failed: {error!r}")
+
+
 def record_beadlint(now: float) -> None:
     """The net under the bead schema (`alarm_lib/beadlint.py`): lint and repair the beads created since the setting
     alarm_lint_since, one WARN for those still failing. Lints only when the beads changed; a failure is logged, never
@@ -2930,8 +2959,10 @@ def add(args) -> int:
                 revert_recovery.follow(data, item, updated_from)
             if queued:
                 keys = {i["key"] for i in queued}
+                known = {i["key"]: i for i in data["items"] if i["key"] in keys}
                 data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
                 save(data)
+                note_flow([(known.get(i["key"]), i) for i in queued])
         for item in left:
             print(f"refused {item['key']}: it left the queue while its new head was read; nothing queued. To queue it: {auto_arm.queue_command({'key': item['key']})}", file=sys.stderr)
             refused += 1

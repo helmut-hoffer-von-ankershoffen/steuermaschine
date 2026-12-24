@@ -37,6 +37,7 @@ are partial then. A macOS job is self-hosted when it asked for `heinzel-mac`, `h
 | `runners[]` | every self-hosted runner: `name`, `labels`, `status` (`online` or `offline`), `busy`, `host` (from the name, else empty) |
 | `self_hosted_mac` | the repository variable `SELF_HOSTED_MAC` (null when not read) |
 | `jobs_now[]` | self-hosted jobs running now: `run`, `job`, `repo`, `label`, `started`, `workflow`, `branch`, `pr` (or null), `actor`, `elapsed_minutes`, `runner`, `host` |
+| `jobs_waiting[]` | self-hosted jobs that wait for a runner, the oldest first, with the fields of `jobs_now[]`: `started`, `runner` and `host` are empty, `elapsed_minutes` is the wait so far |
 | `jobs_24h` | `total`, `succeeded`, `failed`, `cancelled` count the self-hosted jobs finished in the last 24 h; `jobs[]` lists them and the hosted macOS ones, newest first: `job`, `repo`, `label`, `conclusion`, `started`, `minutes`, `wait_minutes` (created to started), `runner`, `hosted`, `run`, `workflow`, `branch`, `host` |
 | `hosted_macos` | hosted macOS: `queued` now, `wait_minutes_median` and `wait_minutes_max` over 24 h (null without a job) |
 | `waits` | `hosted` and `self_hosted`, macOS jobs started in 7 days: `median_minutes`, `p90_minutes`, `jobs` |
@@ -63,6 +64,10 @@ are partial then. A macOS job is self-hosted when it asked for `heinzel-mac`, `h
     {"run": 48390000001, "job": "macOS smoke", "repo": "OWNER/heinzel", "label": "heinzel-mac", "started": "2026-12-09T22:16:02Z",
      "workflow": "CI", "branch": "feat/example", "pr": 1150, "actor": "OWNER", "elapsed_minutes": 4.2,
      "runner": "ghr-mini-pro-1-20261209-231500", "host": "mini-pro"}
+  ],
+  "jobs_waiting": [
+    {"run": 48390000004, "job": "macOS smoke", "repo": "OWNER/heinzel", "label": "heinzel-mac", "started": "",
+     "workflow": "CI", "branch": "fix/example", "pr": 1152, "actor": "OWNER", "elapsed_minutes": 7.5, "runner": "", "host": ""}
   ],
   "jobs_24h": {
     "total": 1, "succeeded": 0, "failed": 1, "cancelled": 0,

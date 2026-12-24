@@ -14,6 +14,7 @@ from steuermaschine import runners
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import status as heinzel_status
+from steuermaschine_heinzel.native.flow_lib import record as flow_record
 
 NOW = float(FIXTURE["now"])
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
@@ -78,7 +79,7 @@ def test_json_is_the_documented_contract(tmp_path):
     out, fake = run(tmp_path, "--format", "json", "status", "--runners")
     assert out.exit_code == 0, out.stdout
     data = json.loads(out.stdout)
-    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread", "rate_limit",
+    assert set(data) == {"runners", "self_hosted_mac", "jobs_now", "jobs_waiting", "jobs_24h", "hosted_macos", "waits", "speed_7d", "unread", "rate_limit",
                          "golden_latest"}  # no host without --host
     assert data["runners"][0] == {"name": PRO_VM, "labels": ["self-hosted", "macOS", "ARM64", SHARED, "mini-pro"], "status": "online", "busy": True,
                                   "host": "mini-pro"}
@@ -106,6 +107,20 @@ def test_json_is_the_documented_contract(tmp_path):
     assert data["unread"] == []
     assert fake.writes() == []
     assert not any(c[0] in ("ssh", "/bin/sh") for c in fake.calls)
+
+
+def test_what_was_read_is_kept_for_sm_flow_and_a_failure_to_keep_it_is_none_of_the_command(tmp_path, capsys):
+    run(tmp_path, "status", "--runners")
+    kept = json.loads((flow_record.folder() / "machines.json").read_text())
+    assert [(job["job"], job["repo"], job["host"], job["runner"]) for job in kept["jobs"]] == [("Unit tests (macos-latest, 3.15)", "core", "mini-pro", PRO_VM)]
+    assert set(kept) == {"at", "hosts", "jobs"} and (flow_record.folder() / "machines.json").stat().st_mode & 0o777 == 0o600
+    (flow_record.folder() / "machines.json").unlink()
+    run(tmp_path, "status", "--runners", "--host", "mini-pro")  # a look at one machine is no picture of all
+    assert not (flow_record.folder() / "machines.json").exists()
+    flow_record.folder().rmdir()
+    flow_record.folder().write_text("in the way")
+    out, _ = run(tmp_path, "status", "--runners")
+    assert out.exit_code == 0 and "the machines were not kept for sm flow" in out.stderr
 
 
 def test_finished_runs_come_from_the_cache(tmp_path):

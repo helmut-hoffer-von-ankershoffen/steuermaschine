@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +21,8 @@ HUNG = Result(124, "", "timed out after 40s: git")
 @pytest.fixture(autouse=True)
 def slept(monkeypatch):
     pauses = []
-    monkeypatch.setattr(fetching.time, "sleep", pauses.append)
+    # a time of its own: the shared `time.sleep` is also what `subprocess` waits with
+    monkeypatch.setattr(fetching, "time", SimpleNamespace(**vars(time) | {"sleep": pauses.append}))
     return pauses
 
 
@@ -45,6 +47,14 @@ def test_a_fetch_that_hangs_is_asked_again_with_a_short_limit_and_at_last_with_t
     assert (done.rc, done.out, done.err, done.lost) == (0, "x", "y", "")
     assert limits == [(40, {"env": {"A": "b"}}), (40, {"env": {"A": "b"}}), (300, {"env": {"A": "b"}})]
     assert slept == [fetching.PAUSE] * 2
+
+
+def test_only_the_pauses_between_two_tries_are_counted(slept, monkeypatch):
+    """Python's `subprocess` can wait in tiny sleeps for a process that ends a moment after its output closes. It does so
+    where the system's own wait gives no answer, which is rare: once in a run on a busy Mac."""
+    for wait in ("_wait_pidfd", "_wait_kqueue"):
+        monkeypatch.setattr(subprocess.Popen, wait, lambda self, timeout: False)
+    assert defaults.Subprocess().run(["/bin/sh", "-c", "exec >&- 2>&-; exec sleep 0.2"], timeout=5).rc == 0 and slept == []
 
 
 def test_no_try_gets_more_time_than_the_caller_gave():

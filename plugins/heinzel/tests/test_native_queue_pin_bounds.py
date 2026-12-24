@@ -3,6 +3,7 @@
 and the in-flight run count carry a timeout. GitHub is monkeypatched at hzlib and the wiring; the state lives in tmp_path."""
 
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -88,7 +89,7 @@ def test_freeze_wait_is_bounded(monkeypatch, capsys):
     monkeypatch.setattr(hzlib, "merge_frozen", lambda *a: True)
     monkeypatch.setattr(merge_train, "release_acceptance_waiver", lambda *a: set())
     sleeps = []
-    monkeypatch.setattr(merge_train.time, "sleep", sleeps.append)
+    monkeypatch.setattr(merge_train, "time", SimpleNamespace(**vars(time) | {"sleep": sleeps.append}))
     merges = []
     monkeypatch.setattr(merge_train, "gh", lambda *a: merges.append(a) or (0, ""))
     merged, detail = merge_train.train(merge_train.CORE, "7", queue_core=True, expected_head=head)

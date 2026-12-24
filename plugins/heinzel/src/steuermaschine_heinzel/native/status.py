@@ -223,6 +223,10 @@ def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = 
                           spare=not_the_driver(),
                           golden_config=Path(str(records)).expanduser() / GOLDEN_CONFIG if records else None)
     view.markdown, view.jobs = md, jobs
+    if not hosts:
+        from .flow_lib import machines as flow_machines  # here: the guard of every agent's command loads this file
+
+        flow_machines.keep(view, w.now())  # for `sm flow`, which asks nobody
     return view
 
 

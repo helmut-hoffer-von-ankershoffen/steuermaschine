@@ -48,6 +48,8 @@ from steuermaschine.protocols import Store
 from ... import dropped_release
 from ... import state as statedir
 from .. import pr_owned
+from ..flow_lib import names as flow_names
+from ..flow_lib import record as flow_record
 from ..queue_lib import auto_arm, direct, hzlib
 from . import deps, push_failure, push_gate, repos
 from .deps import Done
@@ -371,6 +373,7 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
                 pr_owned.save_pending(store, repo, branch, head, pending)
             view = confirmed_pr(forge, git, repo, number, branch, head, adopted=made.state != "created")
             pr_owned.record(repo, number, branch, head, "created" if made.state == "created" else "adopted")  # m598: a later head may update it
+            flow_record.write("review", repo=flow_names.word(repo), pr=number, branch=branch, sha=head, bead=bead, title=title, folder=str(worktree))
             got = str(view.get("title") or "")
             if made.state == "created":
                 say(f"PR #{number} opened: {made.pr.url}")

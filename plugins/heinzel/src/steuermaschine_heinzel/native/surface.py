@@ -23,6 +23,7 @@ SURFACE = Surface(
         ("release drive VERSION", "release a version and follow it until it is accepted; `release plugin NAME`"),
         ("why [SUBJECT]", "why something does not move: a PR number, a version, a run id, `main`, a branch, an issue"),
         ("status", "every open pull request with its action and owner; --write: the hourly update (--live: push it)"),
+        ("flow", "where every change stands from the ask to the release, who works on it and where the time goes; read from this Mac only"),
         ("work add|list|show|note|done", "the issues (beads tracker); `work set|triage|confirm|verify|lint|stats|schema` keep them true; `work brief|refill|sweep` hand out work"),
         ("mini verify|update", "prove what runs on the Mini; repair it (it updates itself)"),
         ("alarm list|ack", "what needs someone now (--check: read GitHub now); acknowledge one"),
@@ -30,7 +31,7 @@ SURFACE = Surface(
         ("self config|tree|stats|lint|tokens|doc|runners apply", "the tool itself: settings, all commands, use counts, help lint, a reference; roll the runner scripts to the hosts"),
     ),
     visible=(
-        "next", "check", "ship", "why", "status", "note",
+        "next", "check", "ship", "why", "status", "flow", "note",
         "review", "review next", "review verdict", "review sonar", "review approve-gate",
         "release", "release plugin", "release drive", "release build",
         "work", "work add", "work list", "work show", "work note", "work done", "work done-batch", "work brief", "work refill", "work sweep",

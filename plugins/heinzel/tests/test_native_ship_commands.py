@@ -24,6 +24,7 @@ from steuermaschine_heinzel.native import pr_owned
 from steuermaschine_heinzel.native import preflight as preflight_area
 from steuermaschine_heinzel.native import queue as queue_area
 from steuermaschine_heinzel.native import ship as area
+from steuermaschine_heinzel.native.flow_lib import record as flow_record
 from steuermaschine_heinzel.native.queue_lib import direct, hzlib
 from steuermaschine_heinzel.native.ship_lib import deps, push_failure, push_gate
 from steuermaschine_heinzel.pipelines import head_admit
@@ -442,6 +443,15 @@ def test_pr_no_queue_pushes_opens_and_guards_the_pr_but_queues_nothing(rt, gh, w
     assert out.exit_code == 0 and out.stdout.splitlines()[-3:] == ["head pr: guard 801 (--no-queue: the PR is not queued)", "PASS 801", "801"], out
     assert keys(rt) == [] and len([c for c in gh.calls if "git push" in " ".join(c)]) == 1
     assert not any(c[:3] == ["gh", "pr", "merge"] or "--auto" in c for c in gh.calls)
+
+
+def test_a_shipped_pr_is_in_the_flow_record_with_its_issue_branch_and_head_and_then_in_the_queue(rt, gh, worktree):
+    live_pr(gh)
+    assert invoke(rt, ["head", "pr", "abc", "fix(web): keep the draft", "--body-file", str(worktree), "--live"]).exit_code == 0
+    review, checks = flow_record.lines()
+    assert {k: review.get(k) for k in ("step", "repo", "pr", "bead", "branch", "sha", "title")} == {
+        "step": "review", "repo": "core", "pr": 801, "bead": "abc", "branch": "fix/x", "sha": HEAD, "title": "fix(web): keep the draft"}
+    assert (checks["step"], checks["repo"], checks["pr"]) == ("checks", "core", 801)
 
 
 def test_pr_with_an_operator_authorization_queues_a_flagged_diff_pinned_to_the_pushed_head(rt, gh, worktree):
