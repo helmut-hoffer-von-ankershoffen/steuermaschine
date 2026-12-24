@@ -13,23 +13,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from steuermaschine import API_VERSION
 from steuermaschine.hookspecs import hookimpl
 
-from .native.admission import AdmissionSettings
 from .native.affected import SelectSettings
 from .native.agents import AgentsSettings
-from .native.alarm_asks import AskAlarmSettings
+from .native.alarm_lib.asks import AskAlarmSettings
 from .native.asks import AsksSettings
 from .native.auto_review import AutoReviewSettings
 from .native.backfill import BackfillSettings
 from .native.briefs import BriefSettings
 from .native.check import CheckSettings
-from .native.ci_classify import ClassifySettings
 from .native.ci_ops import CiOpsSettings
 from .native.ci_read import CiSettings
 from .native.combine import CombineSettings
 from .native.coord import CoordSettings
 from .native.daemon import DaemonSettings
 from .native.dispatch import DispatchSettings
-from .native.docs import DocsSettings
 from .native.flakes import FlakesSettings
 from .native.go import GoSettings
 from .native.guards import GuardsSettings
@@ -61,24 +58,28 @@ from .native.suite import SuiteSettings
 from .native.tick import TickSettings
 from .native.train import TrainSettings
 from .native.updater_hold import UpdaterHoldSettings
-from .native.velocity import VelocitySettings
 from .native.why import WhySettings
-from .native.window import WindowSettings
 
 
-class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, ClassifySettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, DocsSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MeasureSettings, MergeTierSettings, MiniSettings, PerformanceSettings, PreflightSettings, QueueSettings, RcTimerSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, ReleaseWatchSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StallWakeSettings, StatusSettings, SuiteSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, VelocitySettings, WhySettings, BaseModel):
+# Settings of an older sm -> the setting that does it today ("": nothing does). A file that names one still loads.
+_RETIRED = {"release_train_notify": "alarm_notify"} | dict.fromkeys((
+    "admission_nonconsumers_dir", "admission_nonconsumers_file", "admission_wait_max_minutes", "admission_wait_poll_seconds",
+    "ci_classifier", "ci_classifier_dir", "ci_classifier_key", "ci_classifier_keychain_item", "ci_ops_bead_prefix", "ci_ops_beads_dir",
+    "doc_checkpoint_end", "doc_checkpoint_lines", "doc_checkpoint_section", "preflight_output_dir", "preflight_plugins_repo",
+    "go_packet_globs", "go_packet_hours", "queue_service_label", "release_assets_cache", "release_window_minutes", "skills_link_dirs", "skills_reference",
+    "tick_bead_prefix", "tick_beads_dir", "velocity_cache_dir", "window_lease_minutes", "window_waiting_minutes"), "")
+
+
+class HeinzelSettings(AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MeasureSettings, MergeTierSettings, MiniSettings, PerformanceSettings, PreflightSettings, QueueSettings, RcTimerSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, ReleaseWatchSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StallWakeSettings, StatusSettings, SuiteSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, WhySettings, BaseModel):
     """The table [heinzel]. Every field can also be set as SM_HEINZEL__<FIELD> in the environment.
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 
     model_config = ConfigDict(extra="forbid")
-    RETIRED: ClassVar[dict[str, str]] = {"release_train_notify": "alarm_notify"}  # settings of an older sm -> what does it today
+    RETIRED: ClassVar[dict[str, str]] = _RETIRED
     repo: str = Field("helmut-hoffer-von-ankershoffen/heinzel", description="The core repository as OWNER/NAME.")
     sonar_project: str = Field("helmut-hoffer-von-ankershoffen_heinzel", description="The Sonar project key of the core repository.")
     sonar_projects: dict[str, str] = Field({}, description="The Sonar project key of each other repository, by OWNER/NAME "
                                            "(`sm head sonar PR --repo OWNER/NAME`); a repository not listed has no Sonar reading.")
-
-
-CORE_SERVED = frozenset({"doc section", "gate run", "gate status", "lim"})  # command paths the core's own commands serve now
 
 
 class Heinzel:
@@ -146,13 +147,13 @@ class Heinzel:
 
     @hookimpl
     def sm_provider_extras(self, settings: Any) -> Any:
-        """What this project adds to the core's generic commands: the Mini's run lock policy (`sm gate`), the tracking
-        document as the default of `sm doc section` and the directory of `sm lim`'s full outputs."""
-        from steuermaschine.commands import doc, gate, lim
+        """What this project adds to the core's generic commands: the Mini's run lock policy (`sm gate`) and
+        the directory of `sm lim`'s full outputs."""
+        from steuermaschine.commands import gate, lim
 
-        from .native import docs, lock
+        from .native import lock
 
-        return {gate.POLICY: lock.policy, doc.DOCUMENT: lambda: docs.default_document(settings), lim.DIRECTORY: settings.get("guards_lim_dir")}
+        return {gate.POLICY: lock.policy, lim.DIRECTORY: settings.get("guards_lim_dir")}
 
     @hookimpl
     def sm_provided_units(self, settings: Any) -> Any:

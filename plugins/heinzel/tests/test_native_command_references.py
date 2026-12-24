@@ -4,7 +4,7 @@ Collected: the help text of every command and group of the tree (references in b
 Example:/Next: lines), and every string literal of the plugin's modules where `sm ...` starts the text or a line,
 follows a separator (`;`, `:`, `(`), a step number, "then" or "run", or stands in backticks. Docstrings are not
 hints. A reference resolves when its words walk the tree to a command (what follows is its arguments) or end at a
-group. Pipeline paths (`head admit`, `release cut`) are in the tree like every command."""
+group. Pipeline paths (`head admit`) are in the tree like every command."""
 
 import ast
 import json
@@ -55,7 +55,7 @@ def references(text: str, lead: bool) -> list[list[str]]:
 
 def test_every_command_a_help_or_hint_names_exists(tmp_path):
     paths = tree(tmp_path)
-    assert {"head admit", "release cut", "ci rerun"} <= set(paths)
+    assert {"head admit", "ci rerun"} <= set(paths)
     missing = []
     rows = json.loads(invoke(app_runtime(tmp_path), ["--format", "json", "self", "tree", "--all"]).stdout)
     for row in rows:

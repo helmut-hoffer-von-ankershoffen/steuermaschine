@@ -15,6 +15,7 @@ from steuermaschine.protocols import Result
 from steuermaschine.testing import fake_providers, invoke
 from steuermaschine_heinzel.native import dispatch
 from steuermaschine_heinzel.native.dispatch_lib import focused
+from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.plugin import plugin
 
 REPO = "example/core"
@@ -151,6 +152,71 @@ def test_rerun_refuses_a_job_outside_the_required_contexts_before_any_write(rt):
     done = invoke(rt(commands=gh), ["ci", "one", "rerun", "123456"])
     assert done.exit_code == 1 and "is not a required check" in done.stderr, done
     assert not [call for call in gh.calls if "rerun" in call or "POST" in call]
+
+
+OTHER = hzlib.PLUGINS
+RED = {"id": 71, "name": "tests (audio)", "status": "completed", "conclusion": "failure", "labels": ["ubuntu-24.04"]}
+
+
+def other_repo(jobs, *, branch="fix/x", event="pull_request", active=()) -> Commands:
+    """A finished red run in another repository than Core, whose rules require `All green`; `active`: Core's queued jobs."""
+    gh = Commands()
+    gh.on(f"repos/{OTHER}/rules/branches/main", [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "All green"}]}}])
+    gh.on(f"repos/{OTHER}/actions/runs/123456/jobs", [{"total_count": len(jobs), "jobs": jobs}])
+    gh.on(f"repos/{OTHER}/actions/runs/123456/artifacts", [])
+    gh.on(f"repos/{OTHER}/actions/runs/123456", {"id": 123456, "status": "completed", "conclusion": "failure", "run_attempt": 1, "head_branch": branch,
+                                                 "head_sha": TIP, "path": ".github/workflows/ci.yml", "event": event})
+    run = {"id": 9, "status": "queued", "head_branch": "main", "path": ".github/workflows/ci.yml"}
+    gh.on(f"repos/{REPO}/actions/runs/9/jobs", [{"total_count": len(active), "jobs": list(active)}])
+    gh.on(f"repos/{REPO}/actions/runs?status=queued", [{"total_count": 1, "workflow_runs": [run]}] if active else [{"total_count": 0, "workflow_runs": []}])
+    gh.on(f"repos/{REPO}/actions/runs?status=", [{"total_count": 0, "workflow_runs": []}])
+    gh.on("run rerun", "")
+    return gh
+
+
+def test_a_red_run_of_another_repository_is_rerun_there_and_watched_there(rt, tmp_path):
+    gh = other_repo([RED, {**RED, "id": 72, "name": "All green"}])
+    runtime = rt(commands=gh)
+    done = invoke(runtime, ["ci", "one", "rerun", "123456", "--repo", "plugins"])
+    assert done.exit_code == 0 and "of run 123456 (fix/x): tests (audio), All green" in done.stdout, done
+    (start,) = [call for call in gh.calls if "rerun" in call]
+    assert start[start.index("-R") + 1] == OTHER and "--failed" in start
+    (row,) = [json.loads(line) for line in (tmp_path / "runs.jsonl").read_text().splitlines()]
+    assert row["repo"] == OTHER and row["run"] == 123456
+    gh.on("run view", {"status": "completed", "conclusion": "success", "url": "u", "attempt": 2})
+    assert invoke(runtime, ["ci", "one", "watch", "123456"]).exit_code == 0
+    assert all(call[call.index("-R") + 1] == OTHER for call in gh.calls if call[1:3] == ["run", "view"])
+
+
+@pytest.mark.parametrize(("branch", "event", "name", "code"), [
+    ("fix/x", "pull_request", "lint", 0),  # the queue holds a PR on any red check
+    ("fix/x", "pull_request", "review", 1),  # but not on the advisory review
+    ("main", "push", "publish", 1),  # a workflow without a required check: a release, a publish
+])
+def test_in_another_repository_only_what_holds_a_merge_is_rerun(rt, branch, event, name, code):
+    gh = other_repo([{**RED, "name": name}], branch=branch, event=event)
+    done = invoke(rt(commands=gh), ["ci", "one", "rerun", "123456", "--repo", "plugins", "--force"])
+    assert done.exit_code == code, done
+    assert bool([call for call in gh.calls if "rerun" in call]) == (code == 0)
+    assert code == 0 or "not of a workflow with a required check" in done.stderr
+
+
+@pytest.mark.parametrize(("branch", "code"), [("main", 0), ("fix/x", 1)])
+def test_a_red_main_is_rerun_beside_a_full_ceiling_and_a_pull_request_is_not(rt, branch, code):
+    full = [{**RED, "id": n, "status": "queued", "conclusion": None} for n in range(1, 21)]
+    gh = other_repo([RED, {**RED, "id": 72, "name": "All green"}], branch=branch, event="push", active=full)
+    done = invoke(rt(commands=gh), ["ci", "one", "rerun", "123456", "--repo", "plugins", "--force"])
+    assert done.exit_code == code and ("main first" in done.stderr) == (code == 1), done
+
+
+def test_a_pull_request_of_another_repository_names_its_ci_by_the_file(rt):
+    gh = other_repo([RED, {**RED, "id": 72, "name": "All green"}])
+    gh.on("pr view 38", {"headRefName": "fix/x", "headRefOid": TIP})
+    gh.on("run list", [{"databaseId": 123456, "headSha": TIP, "workflowName": "Plugin CI", "createdAt": "2026-12-24T10:00:00Z", "status": "completed"}])
+    done = invoke(rt(commands=gh), ["ci", "one", "rerun", "38", "--repo", "plugins"])
+    assert done.exit_code == 0 and "of run 123456 (fix/x)" in done.stdout, done
+    (listed,) = [call for call in gh.calls if call[1:3] == ["run", "list"]]
+    assert listed[listed.index("--workflow") + 1] == "ci.yml" and listed[listed.index("-R") + 1] == OTHER
 
 
 VBRANCH = "validation/feat-x-web-1-aaaaaaaa"  # one throwaway ref per lane

@@ -1,8 +1,7 @@
 """The agent load governor: the former tool's tests moved onto the library, and `sm mini governor` (read) and
 `sm daemon governor` (write) through the command tree on fakes.
 
-Changed in the moved tests: `digest_line` takes the state dict instead of a path (the state lives in the Store now), the
-two tests that sent a real signal to a vanished pid are not here (signals go through `kill` on the Commands provider; the
+Changed in the moved tests: the two tests that sent a real signal to a vanished pid are not here (signals go through `kill` on the Commands provider; the
 command test below asserts a failing `kill` is ignored), and `NEVER` also names the new commands (extra cases).
 """
 
@@ -90,11 +89,6 @@ def test_kill_switch_resumes_all_and_dead_pids_dropped():
     assert acts == [("CONT", 10)] and st["stopped"] == {}
 
 
-def test_digest_line():
-    assert gv.digest_line({"stopped": {"1": {"t": 1, "args": "x"}}, "last_resume": 0}, load=50) == "GOV: stopped 1 pids, load 50"
-    assert gv.digest_line({"stopped": {}, "last_resume": 0}, load=5) == ""
-
-
 @pytest.mark.parametrize("args", [
     "python /Users/<user>/Code/heinzel-management/tools/hz-queue run",
     "python /Users/<user>/Code/hz-x/tools/hz-train 0.9.32",
@@ -150,8 +144,6 @@ def test_one_governor_tick_makes_exactly_these_calls_in_this_order(cmd):
     assert [p.pid for p in doc.stopped] == [10, 11] and doc.high == 45.0 and doc.low == 25.0 and doc.off is False
     text = invoke(runtime, ["mini", "governor"]).stdout.splitlines()
     assert text[0] == "load 60.0 high=45 low=25 off=False stopped=2" and text[1].startswith("  10 /usr/bin/python")
-    assert guards.governor_digest(runtime.providers.store, 60.0) == "GOV: stopped 2 pids, load 60"
-    assert "ALARM 2 held > 30 min" in guards.governor_digest(runtime.providers.store, 60.0, now=runtime.providers.clock.now() + 3600)
 
 
 def test_the_kill_switch_file_continues_everything_and_dry_run_records_nothing(cmd, tmp_path):
@@ -251,8 +243,6 @@ def test_a_pid_held_stopped_for_more_than_half_an_hour_raises_an_alarm():
     logs = []
     gv.step(35, st, TABLE, lambda p, s: None, 1000, logf=logs.append)
     assert logs == ["ALARM: pid 10 held stopped for 32 min (load never fell below 25); continue it with the off file or kill -CONT 10"]
-    assert gv.digest_line(st, 35, now=1000) == "GOV: stopped 2 pids, load 35; ALARM 1 held > 30 min (longest pid 10, 32 min)"
-    assert gv.digest_line(st, 35) == "GOV: stopped 2 pids, load 35"
 
 
 def test_a_changed_pid_of_another_uid_is_not_signalled_but_raises_an_alarm():

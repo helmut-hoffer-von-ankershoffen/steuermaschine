@@ -1,7 +1,5 @@
 """go probes on a fake World: git and gh reads, the process list, packets on disk, focus, and the collect deadline."""
 
-import json
-import os
 from types import SimpleNamespace
 
 import pytest
@@ -92,10 +90,8 @@ def test_setting():
 def test_git_probes(tmp_path):
     sha = "a" * 40
     w = world(tmp_path, {"ls-remote origin refs": res(f"{sha}\trefs/heads/main\n"),
-                         "ls-remote --heads": res(f"{sha}\trefs/heads/main\n{'b' * 40}\trefs/heads/fix/x\nnoise\n"),
                          "rev-list": res("7\n")})
     assert probes.probe_main(w) == {"sha": sha}
-    assert probes.probe_remote_heads(w) == {"main": sha, "fix/x": "b" * 40}
     assert probes.probe_since_tag(w, sha, "1.2.3") == {"count": 7}
     with pytest.raises(RuntimeError, match="needs main"):
         probes.probe_since_tag(w, "", "1")
@@ -178,11 +174,7 @@ def test_probe_queue_train_release_holds(tmp_path, monkeypatch):
     w.settings = {"go_pr_actions_file": "~/x.toml"}
     assert "unreadable: bad toml" in probes.probe_holds(w)["files"][-1]
     monkeypatch.setattr(L, "alarm_state", lambda d: {"alarms": 1})
-    monkeypatch.setattr(L, "admission_receipt_heads", lambda d: ["r"])
-    assert probes.probe_alarms(w) == {"alarms": 1} and probes.probe_receipts(w) == []
-    assert probes.probe_tools(w) == {"rehearse": False, "drop_candidate": True}
-
-
+    assert probes.probe_alarms(w) == {"alarms": 1}
 
 
 def test_probe_mini(tmp_path):
@@ -196,103 +188,7 @@ def test_probe_mini(tmp_path):
     assert probes.probe_mini(w)["cli"] is None
 
 
-def test_packet_argument_and_option_value():
-    assert probes.packet_argument(["--out", "x", "-v", "/pkt"]) == "/pkt"
-    assert probes.packet_argument(["--out", "x"]) is None
-    assert probes.option_value(["--core-repo", "a"], "--core-repo") == "a"
-    assert probes.option_value(["--core-repo=b"], "--core-repo") == "b"
-    assert probes.option_value(["--core-repo"], "--core-repo") is None
-
-
-def test_parse_process():
-    old = probes.parse_process(1, "1:00", "py /x/hz-focused-admit prepare /p/wave")
-    assert old["kind"] == "prepare" and old["packet"] == "/p/wave"
-    row = probes.parse_process(2, "1:00", "sm head prepare /tmp/p --core-repo ~/core --wait")
-    assert row["kind"] == "prepare" and row["waits"] and row["core_repo"].endswith("/core")
-    row = probes.parse_process(2, "1:00", "sm head prepare /tmp/p")
-    assert row["core_repo"] is None
-    row = probes.parse_process(3, "1:00", "sm --format json head admit ~/wt")
-    assert row["kind"] == "admit" and row["packet"] is None and "~" not in row["worktree"]
-    assert probes.parse_process(3, "1", "sm head admit --wait") is None
-    assert probes.parse_process(4, "1", "/x/hz-release 0.9.1")["kind"] == "release"
-    assert probes.parse_process(5, "1", "vim") is None
-
-
-def test_probe_procs(tmp_path):
-    w = world(tmp_path, {"ps": res(f"{os.getpid()} 1 sm head admit /a\n7 1 sm go --view tick\n8 1 sm head admit /b\n9 1 vim\n")})
-    rows = probes.probe_procs(w)
-    assert [r["pid"] for r in rows] == [8]
-
-
-def write_packet(root, *, name="m-1", prepared=None, review=None, err=None, args=None, extra=None):
-    d = root / "admit-x" / "y" / name
-    d.mkdir(parents=True)
-    (d / "wave.json").write_text(json.dumps({"branch": "fix/x", "head": "h" * 40, "main": "m" * 40, "worktree": str(root)}))
-    if prepared is not None:
-        (d / "prepare.out").write_text(prepared if isinstance(prepared, str) else json.dumps(prepared))
-    if review is not None:
-        (d / "APPLY-REVIEW.md").write_text(review)
-    if err is not None:
-        (d / "apply.err").write_text(err)
-    if args is not None:
-        (d / "prepare.args").write_text(args if isinstance(args, str) else json.dumps(args))
-    for fname, text in (extra or {}).items():
-        (d / fname).write_text(text)
-    return d
-
-
-def test_read_packet_full(tmp_path):
-    receipts = [{"id": 1}]
-    d = write_packet(tmp_path, prepared={"pr": 5, "protected_producer": True, "resulting_main": 1,
-                                         "pr_update": {"old": "c" * 40}, "nonconsumers": receipts},
-                     review="x\nVERDICT: APPROVE sha256=" + "a" * 64 + "\n",
-                     err='not json\n{"event": "apply.outcome", "operation": "apply", "result": "refused", "reason": "why"}\n[1]\n',
-                     args={"argv": ["--core-repo", "core", "--nonconsumers", "nc.json"], "cwd": str(tmp_path)},
-                     extra={"PR-BODY.md": "body"})
-    (d / "nc.json").write_text("{}")
-    (d.parent / "other.json").write_text(json.dumps({"receipts": receipts}))
-    w = world(tmp_path, {"git": res("subject line\n")})
-    p = probes.read_packet(w, d / "wave.json")
-    assert p["pr"] == 5 and p["protected_producer"] and p["resulting_main_only"] and p["expected_remote_head"] == "c" * 40
-    assert p["approved_sha256"] == "a" * 64 and p["apply_refused"] == "why" and p["subject"] == "subject line"
-    assert p["nonconsumers"].endswith("other.json") and p["body"].endswith("PR-BODY.md")
-    assert p["core_repo"] == str(tmp_path / "core")
-    # success outcome clears the refusal; git failure leaves subject
-    (d / "apply.err").write_text('{"event": "apply.outcome", "operation": "apply", "result": "success"}\n')
-    w2 = world(tmp_path, {"git": res("", 1, "x")})
-    p = probes.read_packet(w2, d / "wave.json")
-    assert p["apply_refused"] is None and p["subject"] is None
-
-
-def test_prepare_arguments_variants(tmp_path):
-    d = write_packet(tmp_path, prepared={"members": []}, args="{bad")
-    out = probes.prepare_arguments(d, {})
-    assert any("unreadable" in u for u in out["unknown_args"]) and any("batch transaction" in u for u in out["unknown_args"])
-    d = write_packet(tmp_path, name="m-2", prepared={"pr": "x", "pr_update": {"old": "nope"}, "nonconsumers": [{"id": 9}]})
-    out = probes.prepare_arguments(d, {})
-    assert out["pr"] is None and any("pr_update" in u for u in out["unknown_args"]) and any("--nonconsumers" in u for u in out["unknown_args"])
-    d = write_packet(tmp_path, name="m-3", prepared={"nonconsumers": []})
-    assert "nonconsumers" not in probes.prepare_arguments(d, {})
-    d = write_packet(tmp_path, name="m-4", prepared="not json", extra={
-        "notes.md": "RECEIPTS=$HOME_X/n.json\nsm head prepare --nonconsumers $RECEIPTS\nand --nonconsumers /abs/z.json",
-        "run.sh": "--nonconsumers ~/q.json"})
-    (d.parent / "prepare-loop.sh").write_text("--nonconsumers ${V}/l.json")
-    out = probes.prepare_arguments(d, {})
-    assert out["nonconsumers"].endswith("n.json") or out["nonconsumers"].endswith("l.json") or out["nonconsumers"].endswith("z.json") or out["nonconsumers"]
-    assert probes._loop_scripts(d, str(tmp_path)) == [d.parent / "prepare-loop.sh"]
-    big = tmp_path / "big.json"
-    big.write_text("x")
-    assert probes._receipts(big) is None
-    assert probes._receipts(tmp_path / "missing.json") is None
-    big.write_text('{"receipts": [1]}')
-    assert probes._receipts(big) == [1]
-    big.write_text("[1]")
-    assert probes._receipts(big) is None
-
-
-
-
-def test_focus(tmp_path, monkeypatch):
+def test_focus(tmp_path):
     sha = "d" * 40
     w = world(tmp_path, {"rev-parse HEAD": res(sha + "\n"), "abbrev-ref": res("feat/x\n"), "log": res("subj\n"), "status": res(" M f\n")},
               gh={"pr list": [{"number": 1}]})
@@ -305,31 +201,27 @@ def test_focus(tmp_path, monkeypatch):
     row = probes.probe_focus(w)[0]
     assert row["head"] is None and "no commit" in row["error"]
     w.focus_list = None
-    monkeypatch.setattr(probes.legacy, "focus_entries", lambda d: [{"worktree": "/old"}])
-    assert probes.declared_focus(w) == []  # the scripted era's focus file is not read
+    assert probes.declared_focus(w) == []
 
 
 def test_collect_and_deadline(tmp_path, monkeypatch):
-    names = ["probe_main", "probe_remote_heads", "probe_runs", "probe_prs", "probe_releases", "probe_queue", "probe_train",
-             "probe_release", "probe_holds", "probe_receipts", "probe_tools", "probe_alarms", "probe_rehearse", "probe_focus"]
+    names = ["probe_main", "probe_runs", "probe_prs", "probe_releases", "probe_queue", "probe_train", "probe_release", "probe_holds",
+             "probe_alarms", "probe_focus"]
     for name in names:
         monkeypatch.setattr(probes, name, lambda w, n=name: {"name": n})
     monkeypatch.setattr(probes, "probe_main", lambda w: {"sha": "s"})
     monkeypatch.setattr(probes, "probe_releases", lambda w: {"latest": "1.0.0"})
-    monkeypatch.setattr(probes, "probe_procs", lambda w: [{"kind": "prepare", "packet": "/p/x"}])
     monkeypatch.setattr(probes, "probe_mini", lambda w, live=False: {"live": live})
     monkeypatch.setattr(probes, "probe_runs", lambda w: (_ for _ in ()).throw(RuntimeError("gh down")))
     monkeypatch.setattr(probes, "probe_prs", lambda w: 1 / 0)
-    monkeypatch.setattr(probes, "probe_packets", lambda w, extra=None: [extra])
     monkeypatch.setattr(probes, "probe_since_tag", lambda w, sha, latest: {"count": 3})
     state = probes.collect(world(tmp_path), live=True, budget=5)
     assert state["main"] == {"sha": "s"} and state["mini"] == {"live": True}
     assert "gh down" in str(state["runs"]) and "ZeroDivisionError" in str(state["prs"])
-    assert state["packets"] == [["/p/x"]] and state["since_tag"] == {"count": 3}
-    monkeypatch.setattr(probes, "probe_packets", lambda w, extra=None: 1 / 0)
+    assert state["since_tag"] == {"count": 3}
     monkeypatch.setattr(probes, "probe_since_tag", lambda w, sha, latest: 1 / 0)
     state = probes.collect(world(tmp_path))
-    assert "ZeroDivisionError" in str(state["packets"]) and "unknown" in state["since_tag"]
+    assert "unknown" in state["since_tag"]
     assert probes._Deadline(0).left() == 0.1
 
 

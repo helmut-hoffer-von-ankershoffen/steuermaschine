@@ -1,6 +1,5 @@
-"""alarm, native. Parity fixture fixtures/alarm/rules.json: recorded 2026-11-12 with
-`python plugins/heinzel/tests/record_alarm_fixtures.py OLD_TOOLS_DIRECTORY` (the old tool's pure rules on
-alarm_cases.CASES). Old texts name old tools; the native ones name sm commands, so the old text is compared after the
+"""alarm, native. Parity fixture fixtures/alarm/rules.json: recorded 2026-11-12 from
+the old tool, which is gone (its pure rules on alarm_cases.CASES). Old texts name old tools; the native ones name sm commands, so the old text is compared after the
 tool-map sweep. No test starts a process or reads the network."""
 
 import json
@@ -98,8 +97,8 @@ def scripted(runs=(), main_runs=()):
 def test_check_with_nothing_wrong_prints_ok_and_reads_only(tmp_path):
     commands = scripted()
     state, rt = world_for(tmp_path, commands)
-    out = invoke(rt, ["alarm", "check"])
-    assert out.exit_code == 0 and out.stdout.strip() == "OK", out
+    out = invoke(rt, ["alarm", "list", "--check"])
+    assert out.exit_code == 0 and out.stdout.splitlines()[0] == "OK", out
     assert {argv[0] for argv in commands.calls} <= {"gh", "ps"}
     assert not [a for a in commands.calls if a[0] == "gh" and a[1] not in ("run", "api", "pr") and a[1:3] != ["release", "download"]]  # reads only
     assert list(state.iterdir()) == []  # nothing was written
@@ -109,12 +108,12 @@ def test_check_names_a_red_main_exits_3_and_lists_what_others_recorded(tmp_path)
     commands = scripted(main_runs=[{"databaseId": 5, "headSha": "f19a3782232cb24b", "conclusion": "failure"}])
     state, rt = world_for(tmp_path, commands)
     (state / "alarm.json").write_text(json.dumps({"stall:801": {"cls": "ALERT", "text": "STALL #801 unmerged; hz-queue why", "first": NOW - 600, "acked": True, "sources": ["queue"]}}))
-    out = invoke(rt, ["alarm", "check"])
+    out = invoke(rt, ["alarm", "list", "--check"])
     lines = out.stdout.splitlines()
     assert out.exit_code == 3, out
     assert lines[0] == "ALERT MAIN RED run 5 at f19a3782: web-2 (ubuntu-24.04); sm why 5 [new; key main-red:5]"
     assert lines[1].startswith("ACKED STALL #801 unmerged; sm why [since ") and lines[1].endswith("; key stall:801]")
-    doc = alarm_mod.Alarms.model_validate_json(invoke(rt, ["--format", "json", "alarm", "check"]).stdout)
+    doc = alarm_mod.Alarms.model_validate_json(invoke(rt, ["--format", "json", "alarm", "list", "--check"]).stdout)
     assert doc.checked and [a.key for a in doc.alarms] == ["main-red:5", "stall:801"] and doc.alarms[1].first_seen.startswith("20")
 
 
@@ -122,7 +121,7 @@ def test_a_blind_check_is_a_warning_never_silence(tmp_path):
     commands = scripted()
     commands.on(["gh", "run", "list", "-R", "helmut-hoffer-von-ankershoffen/heinzel", "-L", "100"], Result(1, "", "gh: HTTP 502"))
     _, rt = world_for(tmp_path, commands)
-    out = invoke(rt, ["alarm", "check"])
+    out = invoke(rt, ["alarm", "list", "--check"])
     assert "WARN ALARM CHECK candidate unavailable: recent runs unreadable" in out.stdout and out.exit_code == 0
 
 
@@ -140,9 +139,9 @@ def test_list_prints_the_recorded_alarms_without_any_process(tmp_path):
 def test_an_alarm_acknowledged_with_sm_alarm_ack_prints_as_acked_and_does_not_exit_3(tmp_path):
     commands = scripted(main_runs=[{"databaseId": 5, "headSha": "f19a3782232cb24b", "conclusion": "failure"}])
     state, rt = world_for(tmp_path, commands)
-    assert invoke(rt, ["alarm", "check"]).exit_code == 3
+    assert invoke(rt, ["alarm", "list", "--check"]).exit_code == 3
     rt.providers.store.save("alarms", "acks", {"main-red:5": NOW})
-    out = invoke(rt, ["alarm", "check"])
+    out = invoke(rt, ["alarm", "list", "--check"])
     assert out.exit_code == 0 and out.stdout.startswith("ACKED MAIN RED run 5"), out
     assert list(state.iterdir()) == []
 
@@ -152,11 +151,11 @@ def test_sm_alarm_ack_accepts_a_recorded_key_through_the_hook_and_the_old_file_i
     state, rt = world_for(tmp_path, commands)
     text = json.dumps({"stall:801": {"cls": "ALERT", "text": "STALL #801 unmerged; hz-queue why", "first": NOW - 600, "sources": ["queue"]}})
     (state / "alarm.json").write_text(text)
-    assert invoke(rt, ["alarm", "check"]).exit_code == 3
+    assert invoke(rt, ["alarm", "list", "--check"]).exit_code == 3
     acked = invoke(rt, ["alarm", "ack", "stall:801"])
     assert acked.exit_code == 0 and "acknowledged: stall:801" in acked.stdout, acked
     assert invoke(rt, ["alarm", "ack", "nope"]).exit_code == 2
-    after = invoke(rt, ["alarm", "check"])
+    after = invoke(rt, ["alarm", "list", "--check"])
     assert after.exit_code == 0 and after.stdout.startswith("ACKED STALL #801 unmerged; sm why"), after
     assert (state / "alarm.json").read_text() == text
 

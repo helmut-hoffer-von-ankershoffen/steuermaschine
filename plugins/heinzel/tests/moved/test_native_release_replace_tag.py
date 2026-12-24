@@ -783,13 +783,6 @@ def test_the_native_command_passes_the_route_under_the_cut_lock_and_allows_live(
     options |= {"replace_tag": True, "reason": REASON, "candidate_gate": True}
     seen = []
 
-    class Store:
-        @contextlib.contextmanager
-        def lock(self, name):
-            seen.append(f"lock {name}")
-            yield
-
-    monkeypatch.setattr(release, "runtime", lambda: type("R", (), {"providers": type("P", (), {"store": Store()})()})())
     monkeypatch.setattr(queue_wire, "require_records", lambda: seen.append("records"))
     monkeypatch.setattr(release, "runner", lambda: type("Runner", (), {})())
     monkeypatch.setattr(release, "run", lambda module, argv, *, before_actions: seen.append(" ".join(argv)) or (1, [], ["STOPPED: waiting"]))
@@ -797,7 +790,7 @@ def test_the_native_command_passes_the_route_under_the_cut_lock_and_allows_live(
     monkeypatch.setattr(release, "world", lambda: type("W", (), {"commands": FakeCommands()})())
     monkeypatch.setattr(release.mini, "held_back", lambda gh, version: "")  # a release, not a candidate
     done = release.release_resume(V, **options, live=True)
-    assert seen == ["records", "lock release.cut.1.2.3", f"1.2.3 --candidate-gate --replace-tag --reason {REASON}"]
+    assert seen == ["records", f"1.2.3 --candidate-gate --replace-tag --reason {REASON}"]
     assert done.action == "replace-tag" and done.stopped == "waiting"
 
 

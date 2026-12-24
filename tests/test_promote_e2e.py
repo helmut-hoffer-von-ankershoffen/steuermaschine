@@ -23,7 +23,7 @@ echo "{name} $*" >> "$HOME/calls.log"
 case "$*" in
   "self migrate-state --help") exit 0 ;;
   "--format json self migrate-state --list") cat "$(dirname "$STEUERMASCHINE_USER_CONFIG")/moves.json" ;;
-  ship) read -r go; echo "$(cat "$STEUERMASCHINE_PINNED/words") $go" ;;
+  ship) echo started; read -r go; echo "$(cat "$STEUERMASCHINE_PINNED/words") $go" ;;
   "self config") echo "user file $STEUERMASCHINE_USER_CONFIG pinned $STEUERMASCHINE_PINNED" ;;
   "--format json self config") [ -f "$STEUERMASCHINE_PINNED/broken" ] && exit 70; echo '{{"plugin_loaded": true}}' ;;
 esac
@@ -141,6 +141,7 @@ def test_two_releases_that_read_the_same_state_switch_at_once_and_a_running_comm
     env, stable = three_releases(tmp_path)
     (stable / "releases" / "r3" / "words").write_text("from r3")  # `ship` reads it only when it is told to go on, after the switch
     running = subprocess.Popen([str(Path(env["HOME"]) / ".local" / "bin" / "sm"), "ship"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+    assert running.stdout is not None and running.stdout.readline() == "started\n"  # on a busy machine it is else not yet in r3 when the switch comes
     (tmp_path / "fakebin" / "ps").write_text("#!/bin/sh\necho '4242 /x/python /x/steuermaschine head apply prepare.out'\n")
     done = rollback(env, "--to", "r1")  # a step that writes runs, and nobody waits for it
     assert done.returncode == 0, done.stderr

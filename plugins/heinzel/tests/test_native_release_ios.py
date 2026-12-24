@@ -787,7 +787,6 @@ def test_summary_and_latest_receipt(tmp_path):
     assert rules.ios_alarm(running, start + 3600 + 1800, confirm_minutes=30)["key"] == "ios:0.9.9:stuck"  # it follows ios_wait_minutes
     assert ios.summary(running) == "ios: v0.9.9 TestFlight step running since 2026-11-21T10:00:00+00:00"
     assert ios.parse_status("garbage\n" + row("None", 3)) == [{"short": "None", "build": "3", "state": "VALID", "expired": False, "in_group": True, "id": "x3"}]
-    assert ios.next_build([]) == "1"
 
 
 def test_beta_waits_for_in_beta_testing(tmp_path):

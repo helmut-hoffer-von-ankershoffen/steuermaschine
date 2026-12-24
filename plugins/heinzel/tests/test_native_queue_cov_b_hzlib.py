@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -176,7 +175,7 @@ def test_failed_runs_and_helpers(capsys, monkeypatch):
     with pytest.raises(SystemExit):
         hzlib.fail("boom")
     slept = []
-    monkeypatch.setattr(hzlib, "time", SimpleNamespace(**vars(time) | {"sleep": slept.append}))
+    monkeypatch.setattr(hzlib.wire, "sleep", slept.append)
     hzlib.sleep(2)
     assert slept == [2]
     notes = []

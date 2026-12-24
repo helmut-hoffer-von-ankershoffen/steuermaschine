@@ -4,7 +4,6 @@ the old tool set."""
 
 from __future__ import annotations
 
-import shlex
 from typing import Any
 
 from ..queue_lib import wire as _base
@@ -13,9 +12,6 @@ from ..release_lib.wire import sm
 from . import moved_map
 
 _base.MAPS.setdefault("train_lib", moved_map)  # a test asks for the moved train by its old file name
-
-DIGEST = "sm go --view tick"  # the tick digest the batch view scans for blockers
-
 
 def gate() -> list[str]:
     """The run lock in front of the train's own heavy command (the version probe in the release checkout): a release
@@ -26,21 +22,6 @@ def gate() -> list[str]:
 def train_run(version: str) -> list[str]:
     """The detached runner of one release: `sm daemon train --run X.Y.Z`."""
     return [*sm(), "daemon", "train", "--run", version]
-
-
-def argv(command: str) -> list[str]:
-    """A command line of the batch view as an argument list; a leading `sm` is this program."""
-    words = shlex.split(command)
-    return [*sm(), *words[1:]] if words[:1] == ["sm"] else words
-
-
-def digest(sh) -> str:
-    """The tick digest through the view's own runner `sh`. Nothing at all (the view is not native yet, or it failed)
-    is an UNKNOWN blocker line, so the batch view never says `blockers: none` without having read them."""
-    text = sh(DIGEST, timeout=180)
-    if text.strip() and not text.lstrip().startswith(("Usage:", "Error")):
-        return text
-    return f"UNKNOWN: the tick digest could not be read (`{DIGEST}` gave {'nothing' if not text.strip() else 'an error'})"
 
 
 def notify_owner(text: str) -> bool:

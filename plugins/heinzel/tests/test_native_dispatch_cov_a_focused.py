@@ -77,8 +77,8 @@ def test_note_and_stamp(f):
 def test_wait_polls_until_the_attempt_completes_and_reports(f, monkeypatch):
     views = iter([{"status": "in_progress", "attempt": 1}, {"status": "completed", "attempt": 1, "conclusion": "success", "url": "https://x"}])
     monkeypatch.setattr(f, "ghj", lambda *a, ok=False: next(views) if a[0] == "run" else [{"name": "dump"}])
-    monkeypatch.setattr(f, "jobs_of", lambda rid: [job("tests", "success"), job("other", "success")])
-    monkeypatch.setattr(f, "tally_of", lambda rid: "FOCUSED TALLY 3/3 green")
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: [job("tests", "success"), job("other", "success")])
+    monkeypatch.setattr(f, "tally_of", lambda rid, *_: "FOCUSED TALLY 3/3 green")
     assert f.wait(5, ["tests"], False, "label") == 0
     text = "\n".join(f.lines)
     assert "run 5 attempt 1: completed/success" in text and "tally: FOCUSED TALLY 3/3 green" in text and "artifacts: dump" in text and "gh run download 5" in text
@@ -87,9 +87,9 @@ def test_wait_polls_until_the_attempt_completes_and_reports(f, monkeypatch):
 
 def test_wait_failure_prints_the_log_and_json_mode(f, monkeypatch):
     monkeypatch.setattr(f, "ghj", lambda *a, ok=False: {"status": "completed", "attempt": 2, "conclusion": "failure", "url": "u"} if a[0] == "run" else None)
-    monkeypatch.setattr(f, "jobs_of", lambda rid: [job("tests")])
-    monkeypatch.setattr(f, "tally_of", lambda rid: "")
-    monkeypatch.setattr(f, "fail_log", lambda rid: "LOG TAIL\n")
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: [job("tests")])
+    monkeypatch.setattr(f, "tally_of", lambda rid, *_: "")
+    monkeypatch.setattr(f, "fail_log", lambda rid, *_: "LOG TAIL\n")
     assert f.wait(5, None, False, "label", attempt=2) == 1
     assert "LOG TAIL" in f.lines and f.WIRE.result["faillog"] == "LOG TAIL\n" and "(no matching jobs)" not in f.lines
     f.lines.clear()
@@ -99,8 +99,8 @@ def test_wait_failure_prints_the_log_and_json_mode(f, monkeypatch):
 
 def test_wait_without_matching_jobs_and_timeout(f, monkeypatch):
     monkeypatch.setattr(f, "ghj", lambda *a, ok=False: {"status": "completed", "attempt": 1, "conclusion": "success"} if a[0] == "run" else None)
-    monkeypatch.setattr(f, "jobs_of", lambda rid: [])
-    monkeypatch.setattr(f, "tally_of", lambda rid: "")
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: [])
+    monkeypatch.setattr(f, "tally_of", lambda rid, *_: "")
     assert f.wait(5, ["x"], False, "l") == 0 and "(no matching jobs)" in f.lines
     monkeypatch.setattr(f, "ghj", lambda *a, ok=False: {"status": "in_progress", "attempt": 1})
     with pytest.raises(SystemExit, match="did not complete within the wait limit"):
@@ -109,7 +109,7 @@ def test_wait_without_matching_jobs_and_timeout(f, monkeypatch):
 
 def start_world(f, monkeypatch, current=None, admitted=True):
     calls = []
-    monkeypatch.setattr(f, "run_state", lambda rid: current or run_row())
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: current or run_row())
     monkeypatch.setattr(f, "gh", lambda *a, ok=False, timeout=60: calls.append(a) or "")
     monkeypatch.setattr(f, "admit", lambda start, arm, wait, **kw: calls.append(("admit", arm, wait, kw)) or start(f.STATE.with_suffix(".pending")))
     return calls
@@ -120,7 +120,7 @@ def test_start_rerun_records_the_attempt(f, monkeypatch):
     targets = [job("tests", id=11, labels=("macos-latest",)), job("lint", id=12)]
     assert f.start_rerun(run_row(), targets, False, True) == 2
     assert ("run", "rerun", "5", "-R", "example/core", "--failed") in calls
-    assert calls[0][3] == {"new_jobs": 2, "new_arm_jobs": 1, "rerun_id": 5}
+    assert calls[0][3] == {"new_jobs": 2, "new_arm_jobs": 1, "rerun_id": 5, "for_main": False}
     row = json.loads(f.STATE.read_text())
     assert row["kind"] == "rerun" and row["attempt"] == 2 and row["what"] == "tests, lint" and row["arm_jobs"] == 1
     assert not f.STATE.with_suffix(".pending").exists()
@@ -137,30 +137,26 @@ def test_start_rerun_refuses_a_changed_run(f, monkeypatch, change):
 
 def test_rerun_repeat_rounds_and_tally(f, monkeypatch):
     attempts = iter([2, 3])
-    monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait: next(attempts))
+    monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait, *_: next(attempts))
     states = iter([run_row(status="in_progress", conclusion=None, attempt=2), run_row(attempt=2), run_row(attempt=3)])
-    monkeypatch.setattr(f, "run_state", lambda rid: next(states))
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: next(states))
     results = iter([[job("tests", "success")], [job("tests", "failure")]])
-    monkeypatch.setattr(f, "jobs_of", lambda rid: next(results))
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: next(results))
     assert f.rerun_repeat(run_row(), job("tests"), 2, False) == 1
     assert "round 1/2: success" in f.lines and "round 2/2: failure" in f.lines
 
 
 def test_rerun_repeat_json_all_green_and_unknown_job_and_timeout(f, monkeypatch):
     monkeypatch.setattr(f, "start_rerun", lambda *a: 2)
-    monkeypatch.setattr(f, "run_state", lambda rid: run_row(attempt=2))
-    monkeypatch.setattr(f, "jobs_of", lambda rid: [job("tests", "success")])
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: run_row(attempt=2))
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: [job("tests", "success")])
     assert f.rerun_repeat(run_row(), job("tests"), 1, True) == 0
     assert json.loads(f.lines[-1])["results"] == ["success"]
-    monkeypatch.setattr(f, "jobs_of", lambda rid: [])
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: [])
     assert f.rerun_repeat(run_row(), job("tests"), 1, False) == 1 and "round 1/1: unknown" in f.lines
-    monkeypatch.setattr(f, "run_state", lambda rid: run_row(status="in_progress", conclusion=None, attempt=2))
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: run_row(status="in_progress", conclusion=None, attempt=2))
     with pytest.raises(SystemExit, match="did not complete"):
         f.rerun_repeat(run_row(), job("tests"), 1, False)
-
-
-def test_cmd_repeats(f):
-    assert f.cmd_repeats(SimpleNamespace(fail_rate="10%")) == 0 and f.lines
 
 
 def args(**more):
@@ -175,11 +171,11 @@ def rerun_world(f, monkeypatch, run=None, jobs=None):
         return pr if a[0] == "pr" else run_list
 
     monkeypatch.setattr(f, "ghj", ghj)
-    monkeypatch.setattr(f, "run_state", lambda rid: run or run_row())
-    monkeypatch.setattr(f, "jobs_of", lambda rid: jobs if jobs is not None else [job("tests"), job("lint", "success")])
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: run or run_row())
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: jobs if jobs is not None else [job("tests"), job("lint", "success")])
     started = []
-    monkeypatch.setattr(f, "start_rerun", lambda r, targets, one, wait: started.append((targets, one, wait)) or 2)
-    monkeypatch.setattr(f, "wait", lambda rid, names, as_json, label, attempt: ("waited", rid, names, attempt))
+    monkeypatch.setattr(f, "start_rerun", lambda r, targets, one, wait, *_: started.append((targets, one, wait)) or 2)
+    monkeypatch.setattr(f, "wait", lambda rid, names, as_json, label, attempt, *_: ("waited", rid, names, attempt))
     return started
 
 
@@ -198,7 +194,7 @@ def test_cmd_rerun_by_run_id_waits_for_a_named_job(f, monkeypatch):
 
 def test_cmd_rerun_repeat_paths(f, monkeypatch):
     rerun_world(f, monkeypatch)
-    monkeypatch.setattr(f, "rerun_repeat", lambda run, job, n, as_json: ("repeat", job["name"], n))
+    monkeypatch.setattr(f, "rerun_repeat", lambda run, job, n, as_json, *_: ("repeat", job["name"], n))
     assert f.cmd_rerun(args(job="tests", repeat=3)) == ("repeat", "tests", 3)
     with pytest.raises(SystemExit, match="--repeat needs --job"):
         f.cmd_rerun(args(repeat=3))
@@ -238,20 +234,12 @@ class Store:
         return contextlib.nullcontext()
 
 
-def test_cmd_status_and_watch(f, monkeypatch):
+def test_cmd_watch(f, monkeypatch):
     f.WIRE.store = Store()
     done = {"run": 5, "kind": "rerun", "what": "w", "branch": "fix/x", "attempt": 2, "jobs": 1, "arm_jobs": 0, "at": "t", "t": f.WIRE.clock.now(), "result": "success", "status": "completed"}
     f.STATE.write_text(json.dumps(done) + "\n" + json.dumps({**done, "run": 6, "branch": "other"}) + "\n")
-    f.STATE.with_suffix(".pending").write_text("x")
-    assert f.cmd_status(args(branch=None, json=False)) == 0
-    assert any("reconcile the uncertain focused start" in line for line in f.lines)
-    f.lines.clear()
-    assert f.cmd_status(args(branch="fix/x", json=True)) == 0
-    assert [r["run"] for r in json.loads(f.lines[-1])] == [5]
-    f.lines.clear()
-    assert f.cmd_status(args(branch="nobody", json=False)) == 0 and f.lines[-1].startswith("no focused run in the last 24 h")
     seen = []
-    monkeypatch.setattr(f, "wait", lambda rid, names, as_json, label, attempt: seen.append((rid, attempt)) or 0)
+    monkeypatch.setattr(f, "wait", lambda rid, names, as_json, label, attempt, *_: seen.append((rid, attempt)) or 0)
     assert f.cmd_watch(SimpleNamespace(run=5, json=False)) == 0 and seen == [(5, 2)]
     assert f.cmd_watch(SimpleNamespace(run=99, json=False)) == 0 and seen[-1] == (99, 1)
 
@@ -282,7 +270,7 @@ def test_cmd_rerun_by_pr_picks_the_named_workflow(f, monkeypatch, docs_required)
     runs = [{"databaseId": 5, "headSha": HEAD, "workflowName": "CI", "createdAt": "2026-11-13T10:00:00Z"},
             {"databaseId": 7, "headSha": HEAD, "workflowName": "Docs", "createdAt": "2026-11-13T09:00:00Z"}]
     monkeypatch.setattr(f, "ghj", lambda *a, ok=False: {"headRefName": "fix/x", "headRefOid": HEAD} if a[0] == "pr" else runs)
-    monkeypatch.setattr(f, "run_state", lambda rid: seen.append(rid) or run_row(rid=rid, path=f"{DOCS}@fix/x"))
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: seen.append(rid) or run_row(rid=rid, path=f"{DOCS}@fix/x"))
     assert f.cmd_rerun(args(workflow="Docs")) == 0 and seen == [7]
 
 
@@ -361,9 +349,9 @@ def test_rerun_receipt_names_the_workflow_and_status_accepts_it(f, monkeypatch, 
     monkeypatch.setattr(f, "admit", lambda start, *a, **k: start(f.SCRATCH / "pending"))
     f.SCRATCH.mkdir()
     monkeypatch.setattr(f, "gh", lambda *a, **k: "")
-    monkeypatch.setattr(f, "run_state", lambda rid: run_row(path=f"{DOCS}@fix/x"))
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: run_row(path=f"{DOCS}@fix/x"))
     f.start_rerun(run_row(path=f"{DOCS}@fix/x"), [job("Build the site")], False, False)
     row = json.loads(f.STATE.read_text())
     assert row["workflow"] == DOCS
-    monkeypatch.setattr(f, "run_state", lambda rid: run_row(path=f"{DOCS}@fix/x", attempt=2))
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: run_row(path=f"{DOCS}@fix/x", attempt=2))
     assert f.rows()[0]["result"] == "failure"

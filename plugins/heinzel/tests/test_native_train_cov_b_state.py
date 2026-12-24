@@ -540,13 +540,6 @@ def test_main_routing(monkeypatch, capsys):
     assert train.main(["tick"]) == 7
     monkeypatch.setattr(train, "run_version", lambda w, v: 9)
     assert train.main(["run", "1.2.3"]) == 9
-    from steuermaschine_heinzel.native.train_lib import batch_next, plan
-    monkeypatch.setattr(plan, "plan", lambda words: 11)
-    assert train.main(["plan"]) == 11
-    monkeypatch.setattr(batch_next, "run", lambda *a, **k: 13)
-    assert train.main(["next"]) == 13
-    monkeypatch.setattr(batch_next, "__doc__", "docs")
-    assert train.main(["next", "-h"]) == 0
     assert capsys.readouterr().out
 
 

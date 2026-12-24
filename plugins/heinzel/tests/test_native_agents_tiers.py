@@ -2,7 +2,7 @@
 
 import pytest
 from test_native_auto_review import DIFF, gated, view  # noqa: F401  (gated is a fixture)
-from test_native_ci_triage import runtime_for
+from test_native_merge_ready import runtime_for
 
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.testing import invoke

@@ -1,4 +1,4 @@
-# slots.py moved from the old tools (plugins/heinzel/tests/coord_verbatim.py proves it); it is not relinted.
+# slots.py moved unchanged from the old tools; it is not relinted.
 line-length = 200
 
 [lint.per-file-ignores]

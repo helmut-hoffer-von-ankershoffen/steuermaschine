@@ -20,11 +20,10 @@ REPO = "example/core"
 def build(tmp_path, monkeypatch, commands=None, clock=None, **tick_settings):
     """A runtime whose every path is under tmp_path. `tick_settings` are fields of TickSettings."""
     monkeypatch.setattr(native_pkg, "MODULES", [*[m for m in native_pkg.MODULES if m is not tick], tick])
-    for name in ("state", "diagnostics", "research", "beads"):
+    for name in ("state", "diagnostics", "research"):
         (tmp_path / name).mkdir(exist_ok=True)
-    table = {"repo": REPO, "legacy_state_dir": str(tmp_path / "state"), "lock_history": str(tmp_path / "gate.jsonl")}
-    values = {"tick_diagnostics_dir": tmp_path / "diagnostics", "tick_tool_venv": tmp_path / "venv", "tick_research_dir": tmp_path / "research",
-              "tick_beads_dir": tmp_path / "beads", "tick_bead_prefix": "tracker-", **tick_settings}
+    table = {"repo": REPO, "legacy_state_dir": str(tmp_path / "state")}
+    values = {"tick_diagnostics_dir": tmp_path / "diagnostics", "tick_tool_venv": tmp_path / "venv", "tick_research_dir": tmp_path / "research", **tick_settings}
     for name, value in values.items():
         if value is None:
             continue

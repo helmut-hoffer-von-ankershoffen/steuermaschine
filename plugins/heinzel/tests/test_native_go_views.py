@@ -56,7 +56,7 @@ def scripted(prs=(), runs=None, main_runs=None) -> FakeCommands:
 def runtime_for(tmp_path, commands, **settings):
     state_dir = tmp_path / "state"
     (state_dir / "focused-admission-receipts").mkdir(parents=True, exist_ok=True)
-    table = {"legacy_state_dir": str(state_dir), "core_repo_dir": "/core", "go_packet_globs": [str(tmp_path / "no/*.json")], "repo": "o/core",
+    table = {"legacy_state_dir": str(state_dir), "core_repo_dir": "/core", "repo": "o/core",
              "status_repos": {"core": ""}, "status_gate_repos": [], **settings}
     stack = stack_of(plugin)
     validated, _ = stack.validate({"heinzel": table}, Path("."))
@@ -199,7 +199,7 @@ def test_wait_names_the_biggest_wait_and_the_buckets(tmp_path):
     out = view(tmp_path, commands, "wait")
     lines = out.stdout.splitlines()
     assert lines[0] == "BIGGEST WAIT  1 PRs fail CI for real"
-    assert lines[1] == "UNBLOCKS      triage the first failing job per PR: sm ci triage prs, then sm ci faillog PR"
+    assert lines[1] == "UNBLOCKS      triage the first failing job per PR: sm status, then sm ci faillog PR"
     assert "PRs           cancelled 1: #5; draft 1: #4; failing 1: #1; pending 1: #3; ready 1: #2" in lines
     doc = go_mod.Go.model_validate_json(view(tmp_path, scripted(prs=prs), "wait", fmt="json").stdout)
     assert doc.view.buckets == {"cancelled": [5], "draft": [4], "failing": [1], "pending": [3], "ready": [2]}
@@ -254,7 +254,7 @@ def test_tick_lists_anomalies_and_never_cancels(tmp_path):
     lines = out.stdout.splitlines()
     assert lines[0].startswith("RULES: run `sm` first")
     assert "MAIN RED ffffffff run 9 failure: sm why main, then sm ci why 9" in lines
-    assert "#1 FAIL web-2 (t): sm ci why 1" in lines and "DEFERRED CI 1: #5 (cancelled checks; sm ci triage prs)" in lines
+    assert "#1 FAIL web-2 (t): sm ci why 1" in lines and "DEFERRED CI 1: #5 (cancelled checks; sm status)" in lines
     assert "#2 green, not queued (CLEAN): sm head merge-ready 2 or sm queue add 2" in lines
     assert "PR CI runs in flight 5/5: hold new pushes" in lines and any(line.startswith("MAIN CI STARVED: queued 30 min") for line in lines)
     no_writes(commands)

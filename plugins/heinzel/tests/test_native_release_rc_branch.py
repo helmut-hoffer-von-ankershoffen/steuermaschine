@@ -889,17 +889,17 @@ def test_the_detached_follower_is_this_interpreter(tmp_path, monkeypatch):
     assert calls[0][0][1:] == ["-m", "steuermaschine.app", "release", "rc-follow"] and calls[0][1] == tmp_path / "rc-follow.log"
 
 
-# ----------------------------------------------------------------------------- sm release rc
+# ----------------------------------------------------------------------------- sm release build
 def test_a_dispatched_cut_is_open_followed_and_holds_the_next_one_until_its_tag(rt, gh):
     ready(gh)
-    out = invoke(rt, ["release", "rc"])
+    out = invoke(rt, ["release", "build"])
     assert out.exit_code == 0 and stored(rt)["state"] == rc.CUTTING and rt.started == [1] and "sm release rc-follow" in out.stdout
-    out = invoke(rt, ["release", "rc"])
+    out = invoke(rt, ["release", "build"])
     assert out.exit_code == 75 and "has no tag yet" in out.stdout + out.stderr and len([c for c in gh.calls if c[1:3] == ["workflow", "run"]]) == 1
     rows = rt.providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY)
     rows["requests"][0]["state"] = rc.TAGGED  # published from its tag: the next one may be cut beside it
     rt.providers.store.save(rc.REQUEST_KIND, rc.REQUEST_KEY, rows)
-    assert invoke(rt, ["release", "rc"]).exit_code == 0 and rt.started == [1, 1]
+    assert invoke(rt, ["release", "build"]).exit_code == 0 and rt.started == [1, 1]
 
 
 @pytest.mark.parametrize(("state", "tagged", "alarmed"), [(rc.NOTHING, False, True), (rc.FAILED, False, True), (rc.FAILED, True, False), (rc.PUBLISHED, True, False)])
@@ -914,7 +914,7 @@ def test_without_readable_tags_nothing_is_dispatched(rt, gh):
     """A request without a version could never be followed: every start of its follower crashed."""
     ready(gh)
     gh.on("git/matching-refs/tags/v", 502)
-    out = invoke(rt, ["release", "rc"])
+    out = invoke(rt, ["release", "build"])
     assert out.exit_code == 75 and "nothing dispatched" in out.stdout + out.stderr and rt.started == []
     assert not [c for c in gh.calls if c[1:3] == ["workflow", "run"]]
 
@@ -922,7 +922,7 @@ def test_without_readable_tags_nothing_is_dispatched(rt, gh):
 def test_a_follower_that_cannot_start_is_said_and_left_to_the_tick(rt, gh, monkeypatch):
     ready(gh)
     monkeypatch.setattr(rc_follow, "start", lambda: (_ for _ in ()).throw(OSError("no fork")))
-    out = invoke(rt, ["release", "rc"])
+    out = invoke(rt, ["release", "build"])
     assert out.exit_code == 0 and "the queue tick starts it" in out.stdout and stored(rt)["state"] == rc.CUTTING
 
 
@@ -937,7 +937,7 @@ def test_a_ruleset_without_every_rule_or_with_an_exclude_is_missing(rt, gh, rule
     full = {1: (rc.RELEASE_BRANCHES, ("creation", "update", "deletion", "non_fast_forward")), 2: (rc.RC_TAGS, ("creation", "deletion")), 3: (rc.TAGS, ("update",))}
     pattern, rules = full[ruleset]
     gh.on(f"repos/{REPO}/rulesets/{ruleset}", {"conditions": {"ref_name": {"include": [pattern], "exclude": []}}, "rules": [{"type": r} for r in rules], **change})
-    out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
+    out = invoke(rt, ["--format", "json", "release", "build", "--dry-run"])
     assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == missing.split(", ")
 
 
@@ -945,7 +945,7 @@ def test_a_ruleset_without_every_rule_or_with_an_exclude_is_missing(rt, gh, rule
 def test_the_signing_environment_admits_candidate_tags_and_no_wider_pattern(rt, gh, names):
     ready(gh)
     gh.on("deployment-branch-policies", {"branch_policies": [{"name": "main", "type": "branch"}, *({"name": n, "type": "tag"} for n in names)]})
-    out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
+    out = invoke(rt, ["--format", "json", "release", "build", "--dry-run"])
     assert out.exit_code == 75 and [c["name"] for c in json.loads(out.stdout)["checks"] if c["state"] == rc.MISSING] == ["environment macos-developer-id admits tag v*rc*"]
 
 
@@ -990,7 +990,7 @@ def test_with_beta_the_timer_would_cut_the_next_plain_number_and_never_on_the_ol
 
 
 def test_the_timer_starts_no_drive_of_a_release():
-    assert rc_timer.drive_argv("0.9.101", "", "branch")[-1] == "rc" and rc_timer.cuttable("0.9.99rc1", "main")
+    assert rc_timer.drive_argv("0.9.101", "", "branch")[-1] == "build" and rc_timer.cuttable("0.9.99rc1", "main")
     for version, path in (("0.9.101", "main"), ("0.9.101.dev1", "branch"), ("patch", "branch")):
         with pytest.raises(ValueError, match="never cuts a release"):
             rc_timer.drive_argv(version, "", path)
@@ -1029,7 +1029,7 @@ def test_the_live_timer_starts_the_cut_instead_of_the_drive_and_wakes_a_stopped_
     facts(gh, None, [run(3, SHA), lane(4, SHA)])
     with using(rt):
         got = rc_timer.slot(rt, NOW, {}, "ci.yml", logs.append, lambda line: None)
-        assert got.action == "cut" and spawned[0][-3:] == ["steuermaschine.app", "release", "rc"] and started == [1]
+        assert got.action == "cut" and spawned[0][-3:] == ["steuermaschine.app", "release", "build"] and started == [1]
         assert "on its release branch" in got.line() and logs[0].startswith("rc follow: started again")
         monkeypatch.setattr(rc_follow, "start", lambda: (_ for _ in ()).throw(OSError("no fork")))
         rc_timer.slot(rt, NOW, {}, "ci.yml", logs.append, lambda line: None)

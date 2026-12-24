@@ -260,7 +260,7 @@ def test_json_format_errors_are_one_object_with_error_code_hint():
 def test_every_core_read_command_prints_exactly_one_json_document():
     r = rt(Native())
     invoke(r, ["head", "ship", "abc"])
-    for args in (["go"], ["head", "status"], ["release", "status"], ["review", "list"], ["focus", "list"], ["alarm", "list"], ["self", "gates"], ["tools", "map"],
+    for args in (["go"], ["head", "status"], ["release", "status"], ["review", "next"], ["focus", "list"], ["alarm", "list"], ["self", "gates"], ["tools", "map"],
                  ["self", "config"], ["self", "tree"], ["self", "lint"], ["self", "schema"], ["self", "schema", "GoReport"], ["head", "ship", "abc"]):
         out = invoke(r, ["--format", "json", *args])
         json.loads(out.stdout)  # one document, nothing else on stdout
@@ -403,7 +403,7 @@ def test_a_mistaken_reject_is_superseded_by_its_reviewer_and_a_fresh_verdict_cou
     assert done.exit_code == 0, done.stdout + done.stderr
     assert store.get_receipt("verdicts", digest)["verdict"] == "reject"  # the receipt stays: the audit trail
     assert verdicts.digest_verdict(store, digest) is None
-    listed = invoke(r, ["review", "list"]).stdout
+    listed = invoke(r, ["review", "next"]).stdout
     assert "verdict reject (superseded: rejected the wrong digest)" in listed
     fresh = invoke(r, ["review", "verdict", digest, "--approve", "--reviewer", "reviewer-1"])
     assert fresh.exit_code == 0, fresh.stdout + fresh.stderr

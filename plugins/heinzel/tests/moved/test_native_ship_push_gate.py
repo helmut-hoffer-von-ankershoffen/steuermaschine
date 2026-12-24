@@ -49,15 +49,3 @@ def test_gh_error_allows():
         assert ns["release_check"](5, None) == (0, "")
     assert ns["subprocess"].run is not boom
     assert release_run_active([{"databaseId": 1, "headBranch": "release/v1", "status": "queued", "createdAt": "2026-11-08T15:40:00Z"}], "HEAD") is None
-
-
-def test_auto_defer_cooldown_30_min_and_special_runs():
-    from steuermaschine_heinzel.native.ship_lib import push_gate_rules as g
-    assert g.auto_defer_plan(20, 15, set(), 1000.0, 1000.0 + 29 * 60) is None
-    assert g.auto_defer_plan(20, 15, set(), 1000.0, 1000.0 + 31 * 60)
-    assert g.auto_defer_plan(20, 15, set(), None, 5000.0, special_active=True) is None
-    assert g.auto_defer_plan(20, 15, set(), None, 5000.0)
-    assert g.special_run_active([{"workflowName": "Acceptance", "headBranch": "main", "status": "in_progress"}])
-    for w in ("Release tag", "Publish", "Standard app composition", "Release one plugin", "Release bumped plugins"):
-        assert g.special_run_active([{"workflowName": w, "headBranch": "main", "event": "workflow_dispatch", "status": "queued"}]), w
-    assert not g.special_run_active([{"workflowName": "Acceptance", "headBranch": "main", "status": "completed"}, {"workflowName": "CI", "headBranch": "feat/x", "status": "queued"}])

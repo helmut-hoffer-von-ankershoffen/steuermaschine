@@ -38,7 +38,8 @@ This installs the core. A project needs a plugin and a `steuermaschine.toml` tha
 
 ## Try it
 
-The toy plugin simulates a forge and CI in one JSON file, so this needs no account. It lives in this repository:
+The toy plugin simulates a forge and CI in one JSON file, so this needs no account. Its pipeline is called `head ship`, and it merges
+by itself instead of using a queue. It lives in this repository:
 
 ```sh
 git clone https://github.com/helmut-hoffer-von-ankershoffen/steuermaschine && cd steuermaschine
@@ -55,32 +56,46 @@ sm sim ci green .          # play the outside world: CI turns green
 sm head ship . --live      # continues: merge, tag, finished
 ```
 
-## The core verbs
+## The commands
+
+What you type on a working day, in the order of `sm -h`. This is the set of the Heinzelmännchen project (`plugins/heinzel`); another
+plugin brings its own.
 
 | Command | What it answers or does |
 |---|---|
-| `sm next` / `sm go` | Where the project stands and the one next command. Read-only. Bare `sm` lists the commands |
-| `sm head ...` | Take one head through the project's pipeline |
-| `sm release ...` | Take one version through the release pipeline |
-| `sm review verdict` / `list` | Record or list an independent verdict on an exact digest |
-| `sm review paid status\|on\|off` | Show or switch the paid model review on CI (repository variable `CLAUDE_REVIEW`; dry unless `--live`) |
+| `sm` | The commands, grouped, and which machine this is |
+| `sm next` | Where things stand and the one next command. Read-only |
+| `sm check WORKTREE` | The cheap checks of a change before it goes out: READY, or every failure with its fix |
+| `sm ship WORKTREE` or `PR` | Push the change, open its pull request and queue it for merge (`--live`) |
+| `sm review next`, `sm review verdict` | What waits for an independent review; record a verdict on an exact digest |
+| `sm release drive VERSION` | Release a version and follow it until it is accepted |
+| `sm why SUBJECT` | Why something does not move: a pull request, a version, a run, `main`, a branch, an issue |
+| `sm status` | Every open pull request with its action and owner; `--releases`, `--runners` and others show one subject |
+| `sm flow` | Where every change stands from the ask to the release, and which station is slow |
+| `sm work add`, `list`, `show`, `note`, `done` | The issues |
+| `sm alarm list`, `ack` | Stalls and failures that need someone now |
+| `sm self ...` | The tool itself: settings, all commands, use counts, help lint |
+
+The core alone, or with a small plugin like the toy, has the generic part:
+
+| Command | What it answers or does |
+|---|---|
+| `sm next` | As above, from the runs, the review stops and the alarms |
+| `sm head ...`, `sm release ...` | Take one head or one version through the pipeline the plugin defines |
+| `sm review ...`, `sm focus ...`, `sm alarm ...` | Verdicts, the declared critical path, what needs someone now |
 | `sm pr ...`, `sm ci ...` | One pull request, the CI runs, and why something does not merge |
-| `sm focus ...` | The heads or versions the owner declared the critical path |
-| `sm alarm ...` | Stalls and failures that need someone now |
-| `sm gate run -- CMD` | Run a heavy local command under the machine's run lock; `--bg` starts it in the background, `sm gate wait ID` returns its exit code |
-| `sm gate status` | Who holds the run lock, who waits for it and why, the load and the background runs |
+| `sm gate run -- CMD` | Run a heavy local command under the machine's run lock; `--bg` starts it in the background, `sm gate wait ID` returns its exit code, `sm gate status` shows who holds the lock |
 | `sm lim CMD` | Run a command and print only what matters |
-| `sm self ...` | Configuration, plugins, help lint, the command tree, JSON schemas |
 
-Every command explains itself with `--help`: purpose, when to use it, what it changes, an example, what comes next. `sm self tree` prints the whole tree.
+Every command explains itself with `--help`: purpose, when to use it, what it changes, an example, what comes next. `sm self tree --all` prints the whole tree, also the hidden commands that jobs, hooks and repairs call.
 
-`sm next` (the same as `sm go`) prints `PHASE`, `NEXT` and `TRAP`, and `WAITING` when the run waits on CI or a reviewer.
+`sm next` prints `PHASE`, `NEXT` and `TRAP`, and `WAITING` when the run waits on CI or a reviewer.
 
 Exit codes: 0 done or a planned stop, 1 refused, 2 usage, 3 alarm, 70 tool error or plugin not loaded, 75 waiting (run the same command again).
 
 ## Heinzelmännchen
 
-`sm` was built to run the delivery of Heinzelmännchen (`heinzel` on PyPI): admission of heads, a merge queue, release candidates and the checks after a release. That logic is the plugin in `plugins/heinzel`. It is the reference for a large plugin and is not published as a package of its own.
+`sm` was built to run the delivery of Heinzelmännchen (`heinzel` on PyPI): the check of a change, a merge queue, release candidates and the checks after a release. That logic is the plugin in `plugins/heinzel`. It is the reference for a large plugin and is not published as a package of its own.
 
 ### One sm per Mac
 
@@ -110,7 +125,7 @@ Start from `examples/toy` (a whole plugin in one file) and `examples/layer` (a s
 
 ## Links
 
-- [docs/DESIGN.md](docs/DESIGN.md): pipelines as state machines, providers, plugins, the help contract, output.
+- [docs/README.md](docs/README.md): the documents; start with [docs/DESIGN.md](docs/DESIGN.md) for why it is built this way.
 - [AGENTS.md](AGENTS.md): how to work on this repository.
 - [CHANGELOG.md](CHANGELOG.md)
 - [LICENSE](LICENSE): MIT.

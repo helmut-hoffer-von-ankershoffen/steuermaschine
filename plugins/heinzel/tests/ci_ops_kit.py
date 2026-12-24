@@ -104,7 +104,7 @@ def runtime(tmp_path, monkeypatch, commands, reviewed=True, **over):
     settings, _ = stack.validate({"heinzel": {"repo": REPO}}, tmp_path)
     # the area's settings, set directly: they work the same before and after the mixin is in the plugin's table
     settings.update({"ci_ops_legacy_deferred_file": str(tmp_path / "former-deferred.txt"), "ci_ops_queue_state_file": str(tmp_path / "queue.json"),
-                     "ci_ops_sonar_closures_file": str(tmp_path / "closures.toml"), "ci_ops_beads_dir": str(tmp_path / "beads"),
-                     "ci_ops_bead_prefix": "tracker-", "ci_ops_starved_minutes": 15, "ci_ops_rejudge_after_close": False, **over})
+                     "ci_ops_sonar_closures_file": str(tmp_path / "closures.toml"),
+                     "ci_ops_starved_minutes": 15, "ci_ops_rejudge_after_close": False, **over})
     providers = fake_providers(commands=commands, tracker=None)
     return Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=reviewed), stack, settings, _providers=providers)

@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -42,6 +44,33 @@ def test_a_heavy_run_takes_slot_zero_records_itself_caps_workers_and_logs(tmp_pa
     assert env["WORKERS"] == "8" and env["KEEP"] == "1" and env["SM_GATE_HELD"] == "4242" and timeout is None
     assert (tmp_path / "runlock.lock").read_text() == "4242 /w pytest tests/x.py\n"
     assert json.loads((tmp_path / "history.jsonl").read_text())["exit"] == 7 and "acquired after 0s" in said[0]
+
+
+def test_each_command_has_a_temporary_folder_of_its_own_that_goes_with_a_green_run(tmp_path, monkeypatch):
+    temp = tmp_path / "temp"
+    (temp / "smg-old").mkdir(parents=True)
+    (temp / "other-old").mkdir()
+    for old in temp.iterdir():
+        os.utime(old, (1, 1))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+
+    class Tests(Commands):
+        def passthrough(self, argv, cwd=None, env=None, timeout=None):
+            if argv[0] == "pytest":
+                Path(env["PYTEST_DEBUG_TEMPROOT"], "pytest-of-x").mkdir()
+            return super().passthrough(argv, cwd, env, timeout)
+
+    def ran(code, argv, **environ):
+        rl, _ = lock(tmp_path / "lock", commands=Tests(code=code))
+        rl.run(Request(argv=argv, environ=environ))
+        return Path(rl.commands.ran[0][1]["PYTEST_DEBUG_TEMPROOT"])
+
+    green, red, plain = ran(0, ["pytest", "a.py"]), ran(1, ["pytest", "b.py"]), ran(1, ["false"])
+    assert {p.parent for p in (green, red, plain)} == {temp} and len({green, red, plain}) == 3
+    assert sorted(p.name for p in temp.iterdir()) == sorted(["other-old", red.name])  # the green one is gone, so is what a day-old run left
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    assert ran(0, ["pytest", "c.py"], PYTEST_DEBUG_TEMPROOT=str(mine)) == mine and mine.is_dir()  # the caller's choice stays, and stays there
 
 
 def test_it_gives_up_at_the_load_bar_under_a_hold_and_when_every_slot_is_taken(tmp_path):

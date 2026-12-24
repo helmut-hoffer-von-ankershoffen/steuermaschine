@@ -46,15 +46,6 @@ def test_git_reader_uses_commit_objects_never_the_working_tree(tmp_path):
     (repo / kit.WORKFLOW).write_bytes(b"tampered\n")
     policy = core_policy.at_commit_git(repo, commit)
     assert len(policy.test_jobs) == 4
-    tree = __import__("subprocess").run(["git", "-C", str(repo), "rev-parse", f"{commit}^{{tree}}"], capture_output=True, text=True).stdout.strip()
-    assert core_policy.at_tree_git(repo, commit[:12]).commit == tree
-    assert core_policy.collected_kind(repo, commit, "browser") == "e2e"
-    with pytest.raises(CandidateError, match="cannot list"):
-        core_policy.collected_kind(repo, commit, "managed")
-    with pytest.raises(CandidateError, match="not a focused lane"):
-        core_policy.collected_kind(repo, commit, "python313")
-    with pytest.raises(CandidateError, match="no Core tree"):
-        core_policy.at_tree_git(repo, "0" * 12)
 
 
 def test_an_inherited_git_dir_cannot_redirect_the_read(tmp_path, monkeypatch):
@@ -62,7 +53,6 @@ def test_an_inherited_git_dir_cannot_redirect_the_read(tmp_path, monkeypatch):
     other, _ = kit.git_repo(tmp_path / "other", {"x": b"x"})
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert len(core_policy.at_commit_git(repo, commit).test_jobs) == 4
-    assert core_policy.at_tree_git(repo, commit).lanes
 
 
 def test_a_commit_without_the_manifest_is_refused(tmp_path):
@@ -188,14 +178,14 @@ def core(tmp_path):
 def test_a_docs_only_change_is_not_ci(core):
     repo, base = core
     head = _commit(repo, {"docs/a.md": b"b\n", "docs/new/b.md": b"n\n"})
-    assert core_policy.ci_changes(repo, base, head) == () and core_policy.ci_changed(repo, base, head) is False
+    assert core_policy.ci_changes(repo, base, head) == ()
 
 
 def test_every_ci_path_is_a_reason(core):
     repo, base = core
     head = _commit(repo, {"src/a.py": b"x = 2\n", "docs/conftest.md": b"except\n", "docs/a.md": b"b\n"})
     reasons = core_policy.ci_changes(repo, base, head)
-    assert [r.split(":")[0] for r in reasons] == ["docs/conftest.md", "src/a.py"] and core_policy.ci_changed(repo, base, head)
+    assert [r.split(":")[0] for r in reasons] == ["docs/conftest.md", "src/a.py"]
 
 
 def test_a_rename_is_a_delete_and_an_add(core):

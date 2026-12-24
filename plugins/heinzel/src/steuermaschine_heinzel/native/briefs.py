@@ -1,9 +1,7 @@
-"""Briefs: `sm work brief` (builder worktree and prompt) and `sm head review-brief` (independent reviewer)."""
+"""`sm work brief`: a builder's worktree and prompt."""
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 
 import typer
 
@@ -12,7 +10,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.native import native, runtime
 
-from .briefs_lib import builder, reviewer, workbrief
+from .briefs_lib import builder, workbrief
 from .briefs_lib.builder import BriefSettings
 
 __all__ = ["BriefSettings"]
@@ -62,21 +60,3 @@ def beads_brief(topic: str = typer.Argument(..., metavar="TOPIC|BEAD", help="Sho
         with s.t.writing():
             fields.move(s, bead, "building", ["--assignee", f"builder-{topic}"], worktree=made.worktree)  # the bead schema: brief writes phase, status, assignee, worktree
     return made
-
-
-@native("head review-brief", writes=False, replaces=("hz-review-brief",), help=H(
-    "A ready-to-paste brief for the independent reviewer of a pull request the diff guard flagged.",
-    "Use when the diff guard flags a pull request, before dispatching a reviewer.",
-    "nothing (read-only: the pull request's title and body, existing verdict files).",
-    "sm head review-brief 796 --flags guard.txt",
-    "start an independent reviewer with the printed brief; it writes research/review-prN.md.",
-    "--flags is what the diff guard printed for the pull request (`-` reads standard input). An empty file means the\n"
-    "guard passed: the command says so and prints no brief. Member pull requests of a combine are read from the body."))
-def head_review_brief(pull_request: int = typer.Argument(..., metavar="PR", help="The pull request number."),
-                      flags: Path = typer.Option(..., "--flags", metavar="FILE", help="The diff guard's output for this pull request; `-` for standard input."),
-                      repo: str | None = typer.Option(None, "-R", "--repo", metavar="OWNER/NAME", help="Repository; default: the core repository.")) -> reviewer.ReviewBrief:
-    try:
-        text = sys.stdin.read() if str(flags) == "-" else flags.read_text()
-    except OSError as exc:
-        raise Refuse(f"cannot read the guard output: {exc}", "sm head review-brief PR --flags FILE", code=USAGE) from None
-    return reviewer.build(pull_request, text, repo or "")

@@ -1,4 +1,4 @@
-"""`sm work brief` and `sm head review-brief`. The assertions of the former brief tests moved here; git, ps and lsof
+"""`sm work brief`. The assertions of the former brief tests moved here; git, ps and lsof
 are the fake process runner's."""
 
 import json
@@ -9,7 +9,6 @@ from steuermaschine.native import using
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native.briefs_lib import builder as brief
-from steuermaschine_heinzel.native.briefs_lib import reviewer
 
 
 def world(tmp_path, agents=0, worktree_fails=""):
@@ -121,51 +120,6 @@ def test_the_load_can_be_given_by_the_caller(tmp_path):
             assert "load 99.0" in str(stop)
 
 
-# ----------------------------------------------------------------------------- the reviewer brief
-def test_review_brief_lists_flags_members_and_verdict_files(tmp_path):
-    (tmp_path / "research").mkdir()
-    (tmp_path / "research/review-pr796.md").write_text("APPROVE\n")
-    flags = tmp_path / "flags.txt"
-    flags.write_text("tests/e2e/x.py:12 timeout raised 30 -> 90\n")
-    c = FakeCommands()
-    c.on(["gh", "pr", "view"], ok({"title": "combine: details", "body": "combines #790 and #791; member #796"}))
-    done = invoke(app_runtime(tmp_path, c), ["head", "review-brief", "796", "--flags", str(flags)])
-    out = done.stdout.splitlines()
-    assert done.exit_code == 0 and out[0] == "Independent review of PR #796 (combine: details) in helmut-hoffer-von-ankershoffen/heinzel. You did not write it."
-    assert out[2] == "  tests/e2e/x.py:12 timeout raised 30 -> 90"
-    assert "Member PRs of this combine (check each flagged hunk against its origin): #790, #791" in out
-    assert "Existing verdict files (do not repeat): review-pr796.md" in out and "research/review-pr796.md" in out[-1]
-    assert "hz-" not in done.stdout
-    doc = reviewer.ReviewBrief.model_validate(json.loads(invoke(app_runtime(tmp_path, c), ["--format", "json", "head", "review-brief", "796", "--flags", str(flags), "-R", "o/r"]).stdout))
-    assert doc.flagged and doc.members == [790, 791] and doc.repository == "o/r"
-
-
-def test_review_brief_for_a_passing_guard_an_unreadable_file_and_a_plain_pull_request(tmp_path):
-    empty = tmp_path / "empty.txt"
-    empty.write_text("\n")
-    c = FakeCommands()
-    done = invoke(app_runtime(tmp_path, c), ["head", "review-brief", "5", "--flags", str(empty)])
-    assert done.stdout == "PR #5: guard PASS, no independent review needed\n" and not c.calls
-    done = invoke(app_runtime(tmp_path, c), ["head", "review-brief", "5", "--flags", str(tmp_path / "missing.txt")])
-    assert done.exit_code == 2 and "cannot read the guard output" in done.stderr
-    flags = tmp_path / "f.txt"
-    flags.write_text("a.py:1 skip added")
-    done = invoke(app_runtime(tmp_path, c), ["head", "review-brief", "5", "--flags", str(flags)])  # gh fails: no title, no members
-    assert "Not a combine." in done.stdout and "No verdict file yet." in done.stdout
-    assert reviewer.brief(5, "", {}, [], "o/r").splitlines()[2] == "  (guard printed nothing)"
-
-
-def test_review_brief_reads_the_guard_output_from_standard_input(tmp_path, monkeypatch):
-    import io
-
-    monkeypatch.setattr("sys.stdin", io.StringIO("a.py:1 skip added\n"))
-    with using(native_runtime(tmp_path)):
-        from steuermaschine_heinzel.native import briefs
-
-        assert briefs.head_review_brief(5, briefs.Path("-"), None).flagged
-
-
-# ----------------------------------------------------------------------------- a real git repository in the sandbox
 def test_brief_adds_a_real_worktree_on_a_new_branch_from_origin_main(tmp_path):
     """As the former test did: a real `git worktree add` in a scratch repository whose origin is itself."""
     import subprocess

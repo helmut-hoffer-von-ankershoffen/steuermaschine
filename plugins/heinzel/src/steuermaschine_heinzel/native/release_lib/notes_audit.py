@@ -1,7 +1,6 @@
 """Fail a release cut whose notes drop a combine's members (0.9.39 listed #770 and lost #732, #737, #742, #745, #746, #757)."""
 
 import re
-import subprocess
 from . import wire  # moved: records, processes and what used to be separate scripts
 
 MEMBERS = re.compile(r"^(?:Combines #(\d+)\b.*|Merged via this PR:\s*(.*))$", re.M)

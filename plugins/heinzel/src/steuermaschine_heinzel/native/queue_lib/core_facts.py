@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
-from . import core_policy, gh_budget
+from . import core_policy, gh_budget, wire
 from .release_candidate import REPOSITORY, CandidateError, require
 
 GH_DIRS = "/opt/homebrew/bin:/usr/local/bin:/usr/bin"
@@ -48,11 +48,10 @@ def _gh_json(path: str) -> Any:
     why = ""
     for attempt in range(ATTEMPTS):
         if attempt:
-            time.sleep(BACKOFF * 2 ** (attempt - 1))
+            wire.sleep(BACKOFF * 2 ** (attempt - 1))
         gh_budget.count()
         try:
-            done = subprocess.run([gh, "api", "-i", f"repos/{REPOSITORY}/{path}"], capture_output=True, text=True,
-                                  timeout=60, check=False)
+            done = wire.run([gh, "api", "-i", f"repos/{REPOSITORY}/{path}"], capture_output=True, text=True, timeout=60, check=False)
         except (OSError, subprocess.SubprocessError) as exc:
             why = f"{type(exc).__name__}: {exc}"
             continue

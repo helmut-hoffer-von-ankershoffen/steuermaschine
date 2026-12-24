@@ -23,7 +23,6 @@ from steuermaschine_heinzel import guard_floor
 SM_GUARD = Path(sys.executable).parent / "sm-guard"
 FLOOR = "steuermaschine_heinzel.guard_floor"
 SKIP = "--no-" + "verify"
-OLD = "heinzel-management" + "/tools"
 MK = "ma" + "ke"
 
 
@@ -73,40 +72,6 @@ def test_fails_closed_on_input_it_cannot_read():
 
 
 # --- the new floor rules --------------------------------------------------------------------------------------------------
-
-@pytest.mark.parametrize("command", [
-    f"~/Code/{OLD}/hz-queue run",
-    f"python3 /Users/x/Code/{OLD}/hz_digest.py",
-    "cd ~/Code/heinzel-management && python3 tools/hz_next.py",
-    "hz-queue list",
-    "~/.local/bin/hz-release status",
-    "FOO=1 hz-gate pytest tests/x_test.py",
-    "sm gate run -- hz-preflight-head 12",
-    "nohup hz-tick >/dev/null &",
-    "bash -c 'hz-train 0.9.32'",
-    f"sh {OLD}/hz-alarm",
-    "./hz-status",
-])
-def test_refuses_a_script_of_the_retired_tools_directory_run_by_hand(command):
-    done = hook(command)
-    assert done.returncode == 2 and "retired tools directory" in done.stderr and "hz-" not in done.stderr
-
-
-@pytest.mark.parametrize("command", [
-    f"cat ~/Code/{OLD}/hz-guard",
-    f"grep -n tick ~/Code/{OLD}/hz-tick",
-    "git -C ~/Code/heinzel-management log -- tools/hz-queue",
-    "sm tools where hz-queue",
-    "ls ~/.local/bin/ | grep hz-",
-    "git checkout -b hz-fix",
-    "hz status",
-    f"sm gate run -- pytest ~/Code/{OLD}/tests/test_loadguard.py",
-    "mkdir research/hz-arch-critique-2026-11",  # heinzel-management-rtw0: a path segment named hz-... is no tool run
-    "mkdir -p ~/Code/heinzel-management/research/hz-arch-critique",
-])
-def test_reading_or_naming_an_old_tool_is_allowed(command):
-    assert hook(command).returncode == 0
-
 
 @pytest.mark.parametrize("command", [
     f"{MK} pr",
@@ -187,7 +152,7 @@ def test_the_floor_alone_decides_when_the_full_rules_cannot_load(tmp_path):
     assert source != Path(guard_floor.__file__).read_text()
     (pkg / "floor.py").write_text(source)
     env = {**os.environ, "PYTHONPATH": str(tmp_path / "lib")}
-    for command in [*GIT_REFUSED, f"{MK} pr", "hz-queue run"]:
+    for command in [*GIT_REFUSED, f"{MK} pr", "git stash pop"]:
         assert hook(command, floor="brokenfull.floor", env=env).returncode == 2, command
     for command in GIT_ALLOWED:
         done = hook(command, floor="brokenfull.floor", env=env)
@@ -212,7 +177,7 @@ def test_sm_guard_git_applies_the_same_floor(monkeypatch, tmp_path):
     import io
 
     g.register(monkeypatch)
-    for command, code in ((f"{MK} pr", 2), ("hz-queue run", 2), ("gh workflow run ci.yml --ref 3f2a9c1", 2), ("ls", 0), (GIT_REFUSED[0], 2)):
+    for command, code in ((f"{MK} pr", 2), ("git stash pop", 2), ("gh workflow run ci.yml --ref 3f2a9c1", 2), ("ls", 0), (GIT_REFUSED[0], 2)):
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_input": {"command": command}})))
         assert invoke(g.runtime_of(tmp_path), ["guard", "git"]).exit_code == code, command
 
@@ -249,7 +214,7 @@ def test_the_floor_is_standard_library_only_and_names_no_old_tool_in_its_texts()
     text = Path(guard_floor.__file__).read_text()
     imports = {line.split()[1].split(".")[0] for line in text.splitlines() if line.startswith(("import ", "from "))}
     assert imports <= {"__future__", "os", "pathlib", "re", "shlex"}, imports
-    for message in (guard_floor.GIT_BLOCKED, guard_floor.OLD_TOOL_BLOCKED, guard_floor.MAKE_PR_BLOCKED, guard_floor.STASH_BLOCKED,
+    for message in (guard_floor.GIT_BLOCKED, guard_floor.MAKE_PR_BLOCKED, guard_floor.STASH_BLOCKED,
                     guard_floor.DISPATCH_BLOCKED, guard_floor.SWITCH_BLOCKED):
         assert "hz-" not in message
 

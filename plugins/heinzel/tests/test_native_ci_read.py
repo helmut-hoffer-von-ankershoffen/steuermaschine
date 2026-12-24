@@ -1,7 +1,6 @@
-"""ci why and ci faillog, native. Fixtures in fixtures/ci: recorded 2026-11-12 23:08 with
-`.venv/bin/python plugins/heinzel/tests/record_ci_fixtures.py 784 43186264208` and `... 585 42398276348` (the real run,
-its failed-step log cut down to the error places, the check rollup of the pull request, and what the old cause and
-log tools print for exactly these answers). No test here starts a process or reads the network."""
+"""ci why and ci faillog, native. Fixtures in fixtures/ci: recorded 2026-11-12 23:08 for
+PR 784, run 43186264208 and PR 585, run 42398276348 (the real run, its failed-step log cut down to the error places, the
+check rollup of the pull request, and what the old cause and log tools, now gone, printed for exactly these answers). No test here starts a process or reads the network."""
 
 import json
 import re
@@ -209,14 +208,11 @@ def test_faillog_without_a_failing_check_and_with_an_unreadable_log(tmp_path):
     assert out.stdout.splitlines()[1].startswith("UNKNOWN  ")
 
 
-def test_the_reads_never_reach_the_classifier_or_the_keychain(tmp_path):
-    import steuermaschine_heinzel.native.ci_lib as lib
-
+def test_the_reads_call_only_gh(tmp_path):
     fake = recorded(pr=585)
     for args in (["ci", "faillog", str(WEB)], ["ci", "why", "585"]):
         assert invoke(runtime_for(tmp_path, fake), args).exit_code == 0
-    assert {argv[0] for argv in fake.calls} == {"gh"} and "classifier" not in ci_read.CiSettings.model_fields
-    assert not (Path(lib.__file__).parent / "jev.py").exists() and "jev" not in Path(ci_read.__file__).read_text().replace("ci classify", "")
+    assert {argv[0] for argv in fake.calls} == {"gh"}
 
 
 # ------------------------------------------------------------------ the libraries (the assertions of the old tools' tests)
@@ -343,14 +339,11 @@ def test_a_log_signature_never_hides_a_failing_test(tmp_path):
 def test_signature_entries_are_valid_and_leave_name_entries_intact(tmp_path):
     from datetime import date
 
-    from steuermaschine_heinzel.native.train_lib import digest
-
     path = tmp_path / "k.toml"
     path.write_text(SIGNATURE + "\n" + '[[known]]\nmatch = "Web-2"\nbead = "9kk"\nadded = 2026-11-08\n')
     today = date(2026, 11, 12)
     assert len(known_failures.known_entries(str(path), strict=True)) == 2
-    for reader in (known_failures, digest):
-        assert reader.load_known(str(path), today) == [("web-2", "9kk", "")]
+    assert known_failures.load_known(str(path), today) == [("web-2", "9kk", "")]
     signatures = known_failures.load_signatures(str(path), today)
     assert signatures == [("pr scoped coverage below the 90% report threshold", "et9a", "")]
     assert known_failures.signature_bead("x PR scoped coverage below the 90% report threshold y", signatures) == "et9a"

@@ -11,7 +11,6 @@ from typing import Any
 
 MACOS_TITLE = "CI macOS main"
 DISPATCH_JOB = "Dispatch the coalesced macOS main run"  # the push run's job that queues the lane: its presence means a split main
-LANE_CONCLUSIONS = {"success", "failure", "timed_out", "startup_failure"}
 SHA = re.compile(r"[0-9a-f]{40}")
 
 

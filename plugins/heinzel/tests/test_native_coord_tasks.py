@@ -9,7 +9,7 @@ from coord_kit import NOW, app_runtime, ok
 
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
-from steuermaschine_heinzel.native import docs, refill
+from steuermaschine_heinzel.native import refill
 from steuermaschine_heinzel.native.flow_lib import record as flow_record
 from steuermaschine_heinzel.native.refill_lib import slots as r
 from steuermaschine_heinzel.native.tasks_lib import beads
@@ -236,7 +236,6 @@ def test_slots_and_load():
     assert r.free_slots([b("a", "x")] * 5, 10) == 7
     assert r.free_slots([b("a", "x")] * 5, 26) == 0
     assert r.free_slots([b("a", "x")] * 15, 1) == 0
-    assert r.refill_line(0, 9) == "" and r.refill_line(3, 9) == "REFILL: 3 free slots, 9 ready"
 
 
 def test_start_lines_skip_busy_and_limit():
@@ -274,61 +273,3 @@ def test_refill_command_counts_slots_names_dead_owners_and_start_lines(tmp_path)
     (tmp_path / "research" / "agent-ids.md").unlink()
     out = invoke(rt, ["work", "refill"]).stdout.splitlines()
     assert out[0].startswith("2 in progress, 10 free slots, 0 ready") and "resume no agent id" in out[1] and len(out) == 3  # both owners look dead without PR evidence
-
-
-# ----------------------------------------------------------------------------- checkpoint
-DOC = "# T\n\n## 5. State, checkpoints\n\n### Checkpoint 2026-11-12 22:36 (docs)\nline a\nline b\n\n### Checkpoint 2026-11-12 22:10\nolder\n\n## 6. Work instructions\n### not a checkpoint\n"
-
-
-def test_checkpoint_is_the_first_block_of_the_state_section(tmp_path):
-    (tmp_path / "AGENTS.md").write_text(DOC)
-    out = invoke(app_runtime(tmp_path), ["doc", "checkpoint"]).stdout.splitlines()
-    assert out == ["Latest checkpoint (historical; reconcile with `sm go` before acting):", "Checkpoint 2026-11-12 22:36 (docs)", "line a", "line b"]
-    doc = docs.Checkpoint.model_validate(json.loads(invoke(app_runtime(tmp_path, doc_checkpoint_lines=2), ["--format", "json", "doc", "checkpoint"]).stdout))
-    assert doc.found and doc.lines == ["Checkpoint 2026-11-12 22:36 (docs)", "line a"]
-    other = invoke(app_runtime(tmp_path, doc_checkpoint_section="## 6.", doc_checkpoint_end="## 7."), ["doc", "checkpoint"]).stdout
-    assert "not a checkpoint" in other
-
-
-def test_checkpoint_says_so_when_there_is_none_or_the_document_is_unreadable(tmp_path):
-    (tmp_path / "AGENTS.md").write_text("# T\n\n## 5. State\nnothing dated\n\n## 6. Work\n")
-    assert invoke(app_runtime(tmp_path), ["doc", "checkpoint"]).stdout.startswith("No dated checkpoint found.")
-    (tmp_path / "AGENTS.md").unlink()
-    done = invoke(app_runtime(tmp_path), ["doc", "checkpoint"])
-    assert done.exit_code == 0 and done.stdout.startswith("Checkpoint unavailable")
-
-
-def test_refill_reads_the_attributed_load_of_our_trees_not_the_machine(tmp_path, monkeypatch):
-    """7is8: refill's start bar reads start_load: Spotlight at 80 cores does not stop builders; `raw` restores the old bar."""
-    from steuermaschine_heinzel.native import startload
-
-    c = FakeCommands()
-    c.on(["bd"], ok([]))
-    c.on(["gh"], ok([]))
-    c.on(["ps", "-A"], ok("  100     1 8000.0 /System/Library/mds_stores\n  201     1 300.0 " + str(tmp_path) + "/Code/wt/.venv/bin/python -m pytest\n"))
-    monkeypatch.setattr(startload, "raw_load", lambda: 80.0)
-    out = invoke(app_runtime(tmp_path, c, lock_load_root=str(tmp_path / "Code")), ["work", "refill"]).stdout.splitlines()
-    assert out[0].endswith("load 3.0") or out[0].endswith("load 3"), out
-    out = invoke(app_runtime(tmp_path, c, lock_load_root=str(tmp_path / "Code"), lock_load_source="raw"), ["work", "refill"]).stdout.splitlines()
-    assert "0 free slots" in out[0] and "load 80" in out[0], out
-
-
-def test_work_list_rows_carry_kind_status_phase_repo_area_times_description_and_notes(tmp_path):
-    rows = [{"id": "heinzel-management-ab1", "title": "Widgets flicker", "status": "open", "priority": 1, "issue_type": "task",
-             "labels": ["bug", "phase:build", "core", "apple", "widget", "ui", "sev:major", "size:s"], "created_at": "2026-01-09T08:12:00Z",
-             "updated_at": "2026-01-15T07:00:00Z", "description": "After the Mac wakes, each widget blinks.",
-             "notes": "10:00 Seen on two Macs.\nstill there\n11:30 2026-01-12 PR #5 open"},
-            {"id": "heinzel-management-ab3", "title": "Old note", "status": "deferred", "priority": 3, "labels": [], "notes": "no stamp\n\nsecond line"},
-            {"id": "heinzel-management-ab2", "title": "Rename stages", "status": "closed", "priority": 2, "issue_type": "chore", "labels": [],
-             "created_at": "2026-01-05T10:00:00Z", "closed_at": "2026-01-10T10:00:00Z", "close_reason": "live in 1.4.2"}]
-    rt = app_runtime(tmp_path, world(rows * 40))
-    listed = json.loads(invoke(rt, ["--format", "json", "work", "list", "all"]).stdout)
-    assert listed["rows"][1]["notes"] == [{"at": "", "text": "no stamp\nsecond line"}] and listed["rows"][1]["kind"] == ""
-    assert len(listed["rows"]) == 120  # json: every row; the text view shows 60 and says how many more
-    first, closed = listed["rows"][0], listed["rows"][2]
-    assert (first["kind"], first["status"], first["phase"], first["repo"], first["area"]) == ("bug", "open", "build", ["core", "apple"], ["widget", "ui"])
-    assert (first["created"], first["updated"], first["description"]) == ("2026-01-09T08:12:00Z", "2026-01-15T07:00:00Z", "After the Mac wakes, each widget blinks.")
-    assert first["notes"] == [{"at": "10:00", "text": "Seen on two Macs.\nstill there"}, {"at": "11:30 2026-01-12", "text": "PR #5 open"}]
-    assert (closed["kind"], closed["phase"], closed["notes"]) == ("chore", "", [{"at": "2026-01-10T10:00:00Z", "text": "Closed: live in 1.4.2"}])
-    text = invoke(rt, ["work", "list", "all"]).stdout.splitlines()
-    assert len(text) == 61 and text[-1] == "... 60 more (sm --format json work list all has every row)"

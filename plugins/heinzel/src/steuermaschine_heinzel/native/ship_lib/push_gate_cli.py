@@ -19,9 +19,6 @@ from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from .push_gate_rules import decide, queue_age_min, release_hold, release_run_active
 
 R = "helmut-hoffer-von-ankershoffen/heinzel"
-HOME = wire.records_dir()
-
-
 def gh(*a):
     return json.loads(wire.run(["gh", *a], capture_output=True, text=True, check=True, timeout=60).stdout or "[]")
 

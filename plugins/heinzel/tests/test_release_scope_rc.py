@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from steuermaschine_heinzel.native.release_admit_lib import release_scope
+from steuermaschine_heinzel.native.release_lib import release_scope
 
 MODE = b":100644 100644 " + b"1" * 40 + b" " + b"2" * 40 + b" M\0"
 
@@ -75,16 +75,13 @@ def test_validate_refuses_a_junk_version_on_main(junk):
 
 
 def test_release_path_version_patterns_agree_with_core():
-    """`sm release candidate VERSION`, the reviewed release state and the tick timing read an rc like Core does."""
+    """`sm release candidate VERSION`, and the reviewed release state read an rc like Core does."""
     from steuermaschine_heinzel.native import release_read
     from steuermaschine_heinzel.native.release_lib import snapshot
-    from steuermaschine_heinzel.native.tick_lib import timing
 
     for pattern in (release_scope.VERSION, release_read.VERSION, snapshot.VERSION):
         assert all(pattern.fullmatch(v) for v in ("0.9.98", "0.9.99rc1", "1.10.0rc12"))
         assert not any(pattern.fullmatch(v) for v in ("0.9.99rc0", "0.9.99rc01", "0.9.99-rc1", "0.9.99a1", "0.9"))
-    # tick timing stays final-only: it counts a publication only when it is not a pre-release
-    assert timing.VERSION.fullmatch("0.9.98") and not timing.VERSION.fullmatch("0.9.99rc1")
 
 
 @pytest.mark.parametrize(("old", "new"), [

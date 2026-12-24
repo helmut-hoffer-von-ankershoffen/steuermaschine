@@ -94,7 +94,7 @@ def gather(core: Path, commands: Any, gh: Any, repo: str, ref: str = "", pr: str
         subjects = [str(row["commit"]["message"]).split("\n", 1)[0] for page in pages for row in page]
     else:
         branch = ref or run(commands, ["git", "rev-parse", "--abbrev-ref", "HEAD"], core)
-        if branch == "HEAD":  # detached: the commit stands for the branch, as the head preflight passes it
+        if branch == "HEAD":  # detached: the commit stands for the branch
             branch = run(commands, ["git", "rev-parse", "HEAD"], core)
         since = run(commands, ["git", "merge-base", base, branch], core) or base
         subjects = [s for s in run(commands, ["git", "log", "--format=%s", f"{since}..{branch}"], core).splitlines() if s]

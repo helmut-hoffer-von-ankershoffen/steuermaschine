@@ -1,5 +1,5 @@
 """Pure helpers of the refill: free builder slots, dead owners, suggested model per ready bead. Moved from the former
-refill helpers unchanged (check: plugins/heinzel/tests/coord_verbatim.py); `BEAD` and `bead_of` come from the former
+refill helpers unchanged; `BEAD` and `bead_of` come from the former
 digest module."""
 # mypy: disable-error-code="no-untyped-def,no-untyped-call"
 import re
@@ -81,7 +81,3 @@ def start_lines(ready, in_progress, slots):
     busy = {b["id"] for b in in_progress}
     pick = [b for b in sorted(ready, key=lambda b: b.get("priority", 9)) if b["id"] not in busy and not (b.get("metadata") or {}).get("merged_in")]
     return [f"START {short(b['id'])} P{b.get('priority', '?')} {suggest_tier(b)}: {b['title'][:80]}" for b in pick[:slots]]
-
-
-def refill_line(slots, ready_n):
-    return f"REFILL: {slots} free slots, {ready_n} ready" if slots > 0 else ""

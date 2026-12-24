@@ -1,4 +1,4 @@
-"""ci merge-gate and ci main, native. The answers are written by hand in the shape GitHub, Sonar and the coverage badge
+"""ci merge-gate and why main, native. The answers are written by hand in the shape GitHub, Sonar and the coverage badge
 give (the shapes of the moved queue modules' own tests); no test here starts a process or reads the network."""
 
 import json
@@ -83,7 +83,7 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(merge_gate.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("no network in tests")))
 
 
-# ------------------------------------------------------------------ ci main
+# ------------------------------------------------------------------ why main
 RED, GREEN, PENDING = "a" * 40, "b" * 40, "c" * 40
 
 
@@ -173,3 +173,31 @@ def test_ci_main_has_no_rerun_next_when_a_test_failed_or_main_is_not_unknown(tmp
     assert "NEXT" not in out.stdout
     out = invoke(runtime_for(tmp_path, main_commands([run_row(12, RED, conclusion="failure"), run_row(11, GREEN)])), ["why", "main"])
     assert "NEXT" not in out.stdout
+
+
+@pytest.mark.parametrize(("open_run", "said"), [
+    ("lane", "not judged yet, Linux is green, the macOS run 600 is still going; until then the queue holds as for red"),
+    ("push", "not judged yet, the run 500 is still going; until then the queue holds as for red"),
+    ("none", "not judged, the queue holds as for red: run 500 at 11111111 proves Linux only"),
+    ("failed", "red")])
+def test_why_main_says_not_judged_yet_while_a_run_is_going_and_red_only_for_a_failure(tmp_path, real_main_tip, open_run, said):
+    """24 December: Linux was green, the macOS run was still going, and a person read "red"."""
+    from test_native_queue_main_tip_tick import LINUX, MAIN, jobs, lane_run, push_run
+
+    going = {**push_run(), "status": "in_progress", "conclusion": None}
+    below = {**push_run(), "databaseId": 400, "headSha": "2" * 40, "displayTitle": "feat: y (#699)"}
+    runs = {"lane": [lane_run("in_progress"), push_run(), below], "push": [going, below], "none": [push_run(), below],
+            "failed": [lane_run("in_progress"), push_run("failure"), below]}[open_run]
+    commands = FakeCommands()
+    commands.on(["gh", "run", "list"], Result(0, json.dumps(runs)))
+    commands.on(["gh", "api"], Result(1, "", "HTTP 404"))
+    commands.on(["gh", "api", f"repos/{OWNER}/heinzel/git/ref/heads/main"], Result(0, json.dumps({"object": {"sha": MAIN, "type": "commit"}})))
+    commands.on(["gh", "api", f"repos/{OWNER}/heinzel/actions/runs/500/attempts/1/jobs?per_page=100"],
+                Result(0, json.dumps(jobs(500, LINUX, LINUX[0] if open_run == "failed" else ""))))
+    out = invoke(runtime_for(tmp_path, commands), ["why", "main"])
+    assert out.exit_code == 0, out
+    (line,) = [line for line in out.stdout.splitlines() if line.startswith("merge queue main_state: ")]
+    assert line == f"merge queue main_state: {said}" or open_run == "none" and line.startswith(f"merge queue main_state: {said}")
+    doc = json.loads(invoke(runtime_for(tmp_path, commands), ["--format", "json", "why", "main"]).stdout)
+    assert doc["queue_state"] == "red" and doc["not_judged"].startswith("" if said == "red" else said)  # the gate stays as strict
+    assert (doc["not_judged"] == "") is (open_run == "failed")

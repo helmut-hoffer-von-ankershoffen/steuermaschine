@@ -103,9 +103,9 @@ def test_the_batch_run_may_be_a_rerun_only_in_the_merge_tier():
 
 def test_a_main_rerun_needs_no_force_only_in_the_merge_tier(monkeypatch):
     run = {"id": 9, "head_branch": "main", "status": "completed", "path": ".github/workflows/ci.yml"}
-    monkeypatch.setattr(focused, "run_state", lambda rid: run)
+    monkeypatch.setattr(focused, "run_state", lambda rid, *_: run)
     monkeypatch.setattr(focused, "workflow_path", lambda r: ".github/workflows/ci.yml")
-    monkeypatch.setattr(focused, "jobs_of", lambda rid: [])
+    monkeypatch.setattr(focused, "jobs_of", lambda rid, *_: [])
     from types import SimpleNamespace
 
     args = SimpleNamespace(target="200000", job=None, repeat=1, wait=False, json=False, force=False, merge_tier=lambda: False)

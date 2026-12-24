@@ -35,8 +35,6 @@ class GoSettings(BaseModel):
 
     legacy_state_dir: Path | None = Field(None, description="Where the read-only views read the queue, release and train state files; none: the project's state directory.")
     core_repo_dir: Path | None = Field(None, description="The Core repository on this machine, for git reads of main and tags. Unset: those reads report it, the commands that need a Core refuse.")
-    go_packet_globs: list[str] = Field([], description="Globs of admission wave.json files (direct and predict/bound route). Empty: no packet is listed.")
-    go_packet_hours: float = Field(30.0, description="How old an admission packet may be to be listed.")
     go_stall_minutes: int = Field(15, description="A green queued PR unmerged for this long is STALLED.")
     go_history_days: float = Field(2.0, description="A pipeline run not updated for this many days is history: it stays in its journal and is never a NEXT.")
     go_budget_seconds: float = Field(18.0, description="Deadline for all probes of `go` together.")
@@ -65,7 +63,7 @@ class Go(Model):
 
     schema_version: int = 1
     phase: str
-    kind: str  # the rank name of the phase, for programs: candidate-failed, apply-running, prepare-running, idle ...
+    kind: str  # the rank name of the phase, for programs: candidate-failed, pipeline-running, idle ...
     next: str = ""  # ONE command that can be run now; empty: nothing runnable
     next_for: str = ""  # the item NEXT belongs to, when it is not the phase
     waiting_on: str = ""
@@ -119,10 +117,9 @@ def world_of(providers: Any, settings: Any) -> probes.World:
     s = settings or {}
     focus_list = providers.store.load("focus", "list")  # written by `sm focus add|done`
     acks = providers.store.load("alarms", "acks") or {}  # written by `sm alarm ack`
-    rehearsal = providers.store.load(probes.REHEARSAL_KIND, probes.REHEARSAL_KEY)  # written by `sm release rehearse` and its daemon
-    runs = [state for kind in probes.PIPELINE_KINDS for state in states(providers.store, kind) if state]  # `sm head admit`, `sm release cut`
+    runs = [state for kind in probes.PIPELINE_KINDS for state in states(providers.store, kind) if state]  # `sm head admit`
     return probes.World(commands=providers.commands, clock=providers.clock, focus_list=focus_list if isinstance(focus_list, dict) else None, acks=dict(acks),
-                        rehearsal=rehearsal, runs=runs, requests=(providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [],
+                        runs=runs, requests=(providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [],
                         journals=getattr(providers.store, "journals", None),
                         state_dir=statedir.dashboard_dir(s),
                         core=str(Path(str(s["core_repo_dir"])).expanduser()) if s.get("core_repo_dir") else "", repo=str(s.get("repo") or ""), settings=dict(s))
@@ -203,7 +200,7 @@ def _report(state: dict[str, Any], now: float, seconds: float = 0.0, show: int =
         d = {"phase": f"unknown: go could not decide ({type(exc).__name__}: {exc})", "kind": "unknown", "next": SmWords().undecided(),
              "next_for": None, "then": None, "trap": "", "waiting": None, "also_items": [], "side": [],
              "unknown": [f"{k}: {v['unknown']}" for k, v in state.items() if not rules.known(v)], "facts": []}
-    slim = {k: v for k, v in state.items() if k not in ("runs", "prs", "remote_heads", "receipts", "alarms")}
+    slim = {k: v for k, v in state.items() if k not in ("runs", "prs", "alarms")}
     slim["prs"] = [rules.classify_pr(p) for p in state["prs"]] if rules.known(state.get("prs")) and state.get("prs") is not None else state.get("prs")
     return Go(phase=d["phase"], kind=d["kind"], next=d["next"] or "", next_for=d["next_for"] or "", waiting_on=d["waiting"] or "",
               then=d["then"] or "", trap=d["trap"] or "", also=[GoAlso(**i) for i in d["also_items"]], aside=d["side"],
@@ -226,7 +223,7 @@ def _plain(value: Any) -> Any:
     "Prints PHASE, NEXT, WAITING, THEN, TRAP, ALSO (the other things in flight), ASIDE (not on the ship path), STATE and\n"
     "UNKNOWN (probes that failed: the decision is made on what is left). Unacknowledged ALERTs come first.\n"
     "A change the owner declared the critical path is followed through its steps, including the merge queue's preparation\n"
-    "while it still runs; no rehearsal and no cut is offered while it is unmerged.\n"
+    "while it still runs; no release is offered while it is unmerged.\n"
     "--view start|next|prs|wait|tick prints one read-only view from the same probes: the cold-start route with the latest\n"
     "checkpoint and timers; the ranked next actions (owner's order; claims of the scripted era are shown, never written);\n"
     "the pull request table of sm status; the biggest wait and what unblocks it; the anomaly digest of a tick (it never\n"

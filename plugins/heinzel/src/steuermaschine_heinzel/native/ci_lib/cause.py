@@ -20,9 +20,6 @@ PLAYWRIGHT_DEPS_TIMEOUT = re.compile(
     r"'chromium', 'webkit', '--with-deps'\]' timed out after \d+ seconds"
 )
 APT_FETCH_STALL = re.compile(r"(?:^|[ \t])(?:Ign|Err):\d+ https?://", re.M)
-HARD = ("failure", "timed_out", "startup_failure")
-
-
 def tool_of(text: str) -> str | None:
     low = text.lower()
     return next((t for t in TOOLS if re.search(r"\b" + re.escape(t) + r"\b", low)), None)
@@ -72,7 +69,7 @@ def split_log(text: str) -> dict[tuple[str, str], list[str]]:
 PART = "Coverage tests"  # the jobs the Coverage and Coverage floor jobs repeat
 UNNAMED_STEP = "UNKNOWN STEP"  # what the step column of a failed-step log says when the log does not name the steps
 HOSTED_ONLY = (
-    (re.compile(r"scoped coverage below the \d+% report threshold"), "scoped coverage under the floor (a hosted-only gate): cover the changed lines; sm head preflight shows it before admission"),
+    (re.compile(r"scoped coverage below the \d+% report threshold"), "scoped coverage under the floor (a hosted-only gate): cover the changed lines"),
 )
 
 

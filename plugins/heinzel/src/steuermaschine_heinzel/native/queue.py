@@ -1,6 +1,6 @@
 """The merge queue, native: `sm queue add | list | why | drop`.
 
-The queue's logic is the moved module `queue_lib/queue_daemon.py` (verbatim; `port/move.py verify` proves it). This
+The queue's logic is the module `queue_lib/queue_daemon.py`. This
 module is its command layer: typed options instead of the argument parser, a result model instead of printed lines, and the
 plugin's settings instead of fixed paths. The state file stays the one the running loop writes, in its exact format,
 so the switch from the old loop loses nothing.

@@ -925,9 +925,9 @@ def test_extended_budget_runs_selected_guards_without_the_whole_suite(core, rt, 
     calls = []
     original = check._preflight.gated
 
-    def observe(allow_full, full, timeout, force_rerun="", **more):
+    def observe(allow_full, full, timeout, **more):
         calls.append((allow_full, full, timeout))
-        return original(allow_full, full, timeout, force_rerun, **more)
+        return original(allow_full, full, timeout, **more)
 
     monkeypatch.setattr(check._preflight, "gated", observe)
     machine.on("uv run typos", slow_docs)
@@ -1528,8 +1528,8 @@ def test_the_whole_vitest_suite_runs_in_the_heavy_lane_never_in_a_fast_slot(core
     lanes: list[tuple[bool, str]] = []
     original = check._preflight.gated
 
-    def observe(allow_full, full, timeout, force_rerun="", **more):
-        gate = original(allow_full, full, timeout, force_rerun, **more)
+    def observe(allow_full, full, timeout, **more):
+        gate = original(allow_full, full, timeout, **more)
 
         def run(cmd, cwd=None, env=None):
             lanes.append((full, " ".join(str(word) for word in cmd)))

@@ -6,7 +6,6 @@ file by its path (the package's `__init__` is not run), on every Bash call of an
 The floor is:
 - every refusal of the former git hook, unchanged (`git_refusal`): a git push or commit with --no-verify, --force,
   --force-with-lease, -f or -n (-f on a commit is allowed);
-- never run a script of the retired tools directory by hand (`old_tool_refusal`);
 - never `make pr` (`make_pr_refusal`), gated or not;
 - never `git stash` except its reads `list` and `show` (`stash_refusal`): the stash stack is shared by every worktree
   of a repository, and two builders swapped their uncommitted work through it (bead cwjn);
@@ -40,8 +39,6 @@ from pathlib import Path
 FULL = "steuermaschine_heinzel.native.guards_lib.hooks:git_refusal"
 
 GIT_BLOCKED = "Blocked: no --no-verify or force push. If pre-push fails, wait for lower load or report it."
-OLD_TOOL_BLOCKED = ("Blocked: the scripts of the retired tools directory are not run by hand; run the sm command that replaced it "
-                    "(`sm tools map` lists them).")
 MAKE_PR_BLOCKED = ("Blocked: never `make pr` on this machine; run focused tests with `sm gate run -- pytest PATH` and let hosted CI "
                    "run the full gate.")
 DISPATCH_BLOCKED = "Blocked: never dispatch a workflow on a PR head SHA; dispatch on a branch, or use the sm command that validates a head."
@@ -71,44 +68,6 @@ GIT = re.compile(r"\bgit\b[^;&|\n]*?\b(push|commit)\b[^;&|\n]*")
 SKIPPING = re.compile(r"(^|\s)(--no-verify|--force|--force-with-lease|-f|-n)(\s|$|=)")
 COMMIT_F = re.compile(r"\s-f\b")
 
-# A word that is a script of the retired tools directory: a file directly in it (the management checkout's tools/), a
-# path to an old tool anywhere (`hz-` + name, as linked into ~/.local/bin, or hz_*.py), or the bare name of one.
-# (The directory is spelled with `/+` so that no line of this file is mistaken for a call of it.)
-OLD_DIR = re.compile(r"heinzel-management/+tools/+[^/\s]+$")
-OLD_PREFIX = re.compile(r"(^|/)(hz-[a-z][a-z0-9-]*|hz_[a-z0-9_]+\.py)$")  # the broad shape: only the fail-closed fallback below
-OLD_MODULE = re.compile(r"^hz_[a-z0-9_]+\.py$")  # a module file of the old tools directory; not all of them are rows of the table
-TOOL_ROW = re.compile(r'\btool="(hz-[^"]+)"')  # a row of the tool table (toolmap.py), the one `sm tools map` prints
-_NAMES: list[frozenset[str] | None] = []  # the table is read once
-
-
-def retired_names() -> frozenset[str] | None:
-    """The names of the retired tools, read from the table `sm tools map` prints (toolmap.py next to this file), so that
-    the list cannot drift from it. The package is not imported (the floor loads without it); the file is read as text.
-    None when the table cannot be read: the callers then fall back to the broad prefix shape (fail closed)."""
-    if not _NAMES:
-        try:
-            names = frozenset(TOOL_ROW.findall(Path(__file__).with_name("toolmap.py").read_text()))
-        except OSError:
-            names = frozenset()
-        _NAMES.append(names or None)
-    return _NAMES[0]
-
-
-def is_old_path(word: str) -> bool:
-    """A path word that names a retired tool by its last part: a name of the table, or a `hz_*.py` module file."""
-    names = retired_names()
-    last = base(word)
-    if names is None:
-        return bool(OLD_PREFIX.search(word))
-    return last in names or bool(OLD_MODULE.match(last))
-
-
-def is_old_name(word: str) -> bool:
-    names = retired_names()
-    return word in names if names is not None else bool(OLD_PREFIX.fullmatch(word))
-READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep", "rg", "wc", "diff", "cmp", "git", "ls", "file", "stat",
-           "bat", "vim", "vi", "nano", "code", "open", "echo", "printf", "cd", "pushd", "readlink", "realpath", "which", "type", "find",
-           "cp", "mv", "rm", "ln", "chmod", "touch", "mkdir", "rmdir", "shasum", "sha256sum", "md5", "jq", "sort", "uniq", "tee", "test", "["}
 WRAPPERS = {"env", "exec", "nohup", "time", "nice", "command", "builtin", "sudo", "xargs", "caffeinate", "timeout", "gtimeout"}
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -314,17 +273,6 @@ def git_refusal(command: str) -> str | None:
     for match in GIT.finditer(command):
         if SKIPPING.search(match.group(0)) and not (match.group(1) == "commit" and COMMIT_F.search(match.group(0))):
             return GIT_BLOCKED
-    return None
-
-
-def old_tool_refusal(command: str) -> str | None:
-    for words in segments(command):
-        if base(words[0]) in READERS:
-            continue
-        if any(OLD_DIR.search(w) or ("/" in w and is_old_path(w)) for w in words):
-            return OLD_TOOL_BLOCKED
-        if any(is_old_name(words[i]) for i in programs(words)):
-            return OLD_TOOL_BLOCKED
     return None
 
 
@@ -555,7 +503,7 @@ def switch_refusal(command: str) -> str | None:
     return SWITCH_BLOCKED.format(pid=pid) if pid is not None else None
 
 
-RULES = (git_refusal, old_tool_refusal, make_pr_refusal, stash_refusal, kill_refusal, dispatch_refusal, update_branch_refusal,
+RULES = (git_refusal, make_pr_refusal, stash_refusal, kill_refusal, dispatch_refusal, update_branch_refusal,
          bead_refusal, switch_refusal)
 
 

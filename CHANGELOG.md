@@ -264,6 +264,30 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm status --runners` calls a runner slot busy whichever repository its job is from, and names the job.
 - An alarm goes to `alarm_notify`, else to a notification on this Mac. The setting `release_train_notify` is read and
   ignored; `sm self config` says so.
+- `sm why main` says "not judged yet, the macOS run N is still going" where it said "red" although nothing had failed. The queue holds as before;
+  with `--format json` the reason is in the new field `not_judged`.
+- Commands that had a second name keep one: `sm review next` (was also `review list`), `sm release build` (`release rc`), `sm review sonar`
+  (`ci sonar-close`), `sm why main` (`ci main`), `sm self runners apply` (`runners apply`). `sm` answers an old name with the new one.
+- Commands that no person, agent or program uses are gone: `sm timing gate`, `hosted` and `stages`, `sm ci classify`,
+  `sm ci import-hosted`, `sm ci triage`, `sm ci quarantine`, `sm doc skills generate` and `link` (`sm self doc` prints every command
+  with its help; no file stores it a second time), `sm doc section`, `sm doc checkpoint`, `sm doc velocity` and `velocity-record`,
+  `sm head preflight` (`sm check` is the local check), `sm head coverage`, `sm head junit`, `sm head review-brief`,
+  `sm alarm check` (`sm alarm list --check`), `sm alarm asks` (the queue tick records that alarm),
+  `sm release train next`, `sm release train plan`, `sm release assets`. Who types one reads which command does it today, if one does.
+- `sm release cut` and what only it needed are gone: `sm release admit prepare|apply`, `sm release replan`,
+  `sm release notes-audit`, `sm head manifest`, `sm head nonconsumers`, `sm head hash`. A release goes out with
+  `sm release drive VERSION`; the ways out of a stuck one are in `docs/RUNBOOK-release-cut.md`.
+- The command guard no longer looks for the scripts sm replaced: they are deleted. The rule stopped texts that only named one. No other rule changed.
+- `sm ci one rerun` works in every repository of the project (`--repo plugins`, `--repo sm`), for the runs that hold a merge; a release
+  is never repeated from there. A red run on main is repeated also when all job slots are taken: GitHub queues it.
+- `sm gate run` gives each command a temporary folder of its own for pytest. All runs of a user shared one, and a run that cleared it made
+  another fail after all its tests had passed. The folder of a red run stays a day.
+- The README shows the commands of `sm -h`, `docs/README.md` lists the documents, and a page that nothing needed is gone.
+- `sm next` sees a `sm ship` that runs its suite or waits for the review of protected files. It took such a run for one of the old
+  admission and left it out.
+- `sm next` no longer looks for admission packets, receipts, rehearsals and the processes of the old tools, and its traps no longer warn of
+  them. A focus head that is only local gets `sm ship WORKTREE` as its next command. One GitHub read less each time.
+- The settings of these commands are read and ignored, such as `queue_service_label`; `sm self config` lists the ones a file still names.
 
 ### Fixed
 

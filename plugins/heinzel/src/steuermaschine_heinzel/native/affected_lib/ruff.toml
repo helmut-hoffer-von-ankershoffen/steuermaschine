@@ -1,5 +1,4 @@
-# The module listed here moved from the old tools (plugins/heinzel/tests/coord_verbatim.py proves it). It is not
-# reformatted or relinted: a changed line would break the move verifier and hide a real change from review.
+# The module listed here moved unchanged from the old tools. It is not reformatted or relinted.
 line-length = 200
 
 [lint.per-file-ignores]

@@ -18,7 +18,7 @@ __all__ = ["AsksSettings"]
 
 
 DOC = Group("doc", H(
-    "doc: the tracking document and what is written from it: asks, sections, handoff, hourly update, velocity.",
+    "doc: the tracking document and what is written from it: asks, handoff, hourly update.",
     "Use when an owner ask must be recorded or reviewed, or the tracking document is read or handed over.",
     "nothing by itself; see each command.",
     "sm doc asks",

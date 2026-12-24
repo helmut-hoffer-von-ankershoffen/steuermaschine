@@ -1,10 +1,9 @@
-"""CI write operations: `sm ci defer`, `sm ci deferred`, `sm ci rerun`, `sm ci quarantine ...`, `sm review sonar`.
+"""CI write operations: `sm ci defer`, `sm ci deferred`, `sm ci rerun`, `sm review sonar`.
 
 The logic is in `ci_ops_lib/` (moved from the former tools, one module each). This module is the command layer: typed options,
 the result models, and the binding of the library to the providers and settings of one call.
 
-Other areas call the plain functions here inside their own command: `defer(...)`, `rerun(...)`, `deferred_ids()`,
-`deferred_runs()`, `quarantine_digest(...)`, `quarantine_release_line()`.
+Other areas call the plain functions here inside their own command: `defer(...)`, `rerun(...)`, `deferred_runs()`.
 """
 
 from __future__ import annotations
@@ -23,13 +22,12 @@ from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import GhError
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import Group, NativeRuntime, native, runtime
+from steuermaschine.native import NativeRuntime, native, runtime
 from steuermaschine.protocols import Busy, Providers
 
 from . import rejudge as rejudge_lib
 from .ci_ops_lib import defer as defer_lib
 from .ci_ops_lib import deferred, legacy, sonar_close
-from .ci_ops_lib import quarantine as quarantine_lib
 from .ci_ops_lib import rerun as rerun_lib
 
 JOURNAL = "heinzel.journal"  # the project's journal in the store, one document per day (the same kind other areas write)
@@ -45,9 +43,7 @@ class CiOpsSettings(BaseModel):
                                                                   "PR counts as queued.")
     ci_ops_sonar_closures_file: Path | None = Field(None, description="The reviewed manifest of Sonar closures: project, and one [[closure]] row per reviewed finding; "
                                                                      "none: `sm review sonar` needs --config.")
-    ci_ops_beads_dir: Path | None = Field(None, description="The directory the `bd` CLI runs in when a bead gets a note; none: `sm ci quarantine flag` needs a tracker provider.")
-    ci_ops_bead_prefix: str = Field("", description="Prefix that turns the short bead id of a quarantine entry into the full id; an id that carries it already is kept.")
-    ci_ops_rejudge_after_close: bool = Field(True, description="`ci sonar-close --pull-request N --apply` ends with `ci merge-gate rejudge N` once something was closed.")
+    ci_ops_rejudge_after_close: bool = Field(True, description="`review sonar N --apply` ends with `ci merge-gate rejudge N` once something was closed.")
     ci_ops_keep_file: Path | None = Field(None, description="PRs whose CI `sm ci defer` always leaves alone (fix PRs), one number per line, `#` starts a comment; "
                                                            "none: only --keep of the call.")
 
@@ -264,12 +260,6 @@ def deferred_runs() -> list[dict[str, str]]:
     return deferred.runs(providers_of(rt).store, path_of(rt, "ci_ops_legacy_deferred_file"))
 
 
-def deferred_ids() -> set[str]:
-    """The ids of the deferred runs. For the merge queue: a cancelled check of one of them is not a failure."""
-    rt = runtime()
-    return deferred.ids(providers_of(rt).store, path_of(rt, "ci_ops_legacy_deferred_file"))
-
-
 @native("ci defer", writes=True, replaces=("hz-ci-defer",), help=H(
     "Free hosted runners: cancel queued and running CI of PR branches and record each run for its re-run.",
     "Use when main CI or a release candidate waits behind PR runs at the 20-job ceiling; never to stop a red run.",
@@ -412,134 +402,6 @@ def ci_rerun(n: int | None = typer.Option(None, "--n", metavar="N", min=0, help=
     return rerun(n, dry_run, all_runs, force)
 
 
-# ============================================================================= quarantine
-class QuarantineEntry(Model):
-    """One entry of the quarantine registry on main (tests/quarantine.toml of the core repository)."""
-
-    test: str
-    bead: str
-    added: str
-    until: str
-    reason: str = ""
-    age_days: int
-    days_left: int
-    last_lane: str = ""  # the newest lane result per OS, when a report exists
-
-
-class QuarantineList(Model):
-    """The quarantine registry as read from main, in one of three views."""
-
-    view: str  # status | line | digest
-    code: int = 0
-    max_entries: int = quarantine_lib.MAX_ENTRIES
-    entries: list[QuarantineEntry] = []
-    lines: list[str] = []
-
-    @property
-    def exit_code(self) -> int:
-        return self.code
-
-    def render(self) -> list[str]:
-        return self.lines
-
-
-class BeadNote(Model):
-    bead: str
-    test: str
-    day: str
-
-
-class QuarantineFlag(Model):
-    """The digest lines, and the bead notes written (or, in a dry run, due) for tests failing three days in a row."""
-
-    live: bool
-    lines: list[str] = []
-    notes: list[BeadNote] = []
-    failed: list[str] = []  # notes the tracker refused (bead, test, day, what it said), and a registry that could not be read
-
-    @property
-    def exit_code(self) -> int:
-        return 1 if self.failed else 0
-
-    def render(self) -> list[str]:
-        word = "bead note written" if self.live else "bead note due (dry run, nothing written)"
-        return self.lines + [f"{word}: {note.bead} {note.test}" for note in self.notes] + [f"bead note NOT written: {row}" for row in self.failed
-                                                                                          if not row.startswith("QUARANTINE-")]
-
-
-def bind_quarantine(rt: NativeRuntime) -> None:
-    quarantine_lib.bind(quarantine_lib.Wire(commands=providers_of(rt).commands, clock=providers_of(rt).clock, store=providers_of(rt).store, tracker=providers_of(rt).tracker,
-                                            repo=repo_of(rt), beads_dir=path_of(rt, "ci_ops_beads_dir"), bead_prefix=str(setting(rt, "ci_ops_bead_prefix"))))
-
-
-def quarantine_digest() -> list[str]:
-    """The quarantine digest lines, for a read command's digest. Never writes a note: notes are `sm ci quarantine flag` only."""
-    bind_quarantine(runtime())
-    return quarantine_lib.digest(flag=False)[0]
-
-
-def quarantine_release_line() -> str:
-    """One line for the release status: count and ages from main's registry only."""
-    bind_quarantine(runtime())
-    return quarantine_lib.release_line()
-
-
-CI_QUARANTINE = Group("ci quarantine", H(
-    "ci quarantine: the quarantine lane of the core repository, seen from the coordinator's side.",
-    "Use when a quarantined test nears its date or keeps failing in the lane.",
-    "list only reads; flag writes one note a day on the bead of a test that failed three days in a row.",
-    "sm ci quarantine list",
-    "sm ci quarantine flag --dry-run",
-    "The registry is tests/quarantine.toml on main of the core repository. An entry is added or removed there, by a\n"
-    "reviewed pull request; no command here changes it."))
-
-
-@native("ci quarantine list", writes=False, replaces=("hz-quarantine",), help=H(
-    "Every quarantined test on main: bead, age, days left and the last lane result per OS.",
-    "Use when CI names the `Quarantine registry` job, or before a release, to see what expires.",
-    "nothing outside this machine; remembers the lane reports of main's CI runs in the store.",
-    "sm ci quarantine list",
-    "sm ci quarantine flag --dry-run",
-    "--line prints one line (the count and ages); --digest prints the anomaly lines: QUARANTINE n/8, QUARANTINE-EXPIRING (at most\n"
-    "1 day left), QUARANTINE-OVERDUE (the required `Quarantine registry` job fails now), QUARANTINE-STREAK (failed 3+ days in a row).\n"
-    "Exit 1 when the registry on main cannot be parsed."))
-def ci_quarantine_list(line: bool = typer.Option(False, "--line", help="One line: the count and ages."),
-                       digest: bool = typer.Option(False, "--digest", help="The anomaly lines of the digest (writes no bead note).")) -> QuarantineList:
-    rt = runtime()
-    bind_quarantine(rt)
-    if line or digest:
-        lines = quarantine_lib.digest_lines()
-        bad = bool(lines) and lines[0].startswith(("QUARANTINE-INVALID", "QUARANTINE-UNREADABLE"))
-        return QuarantineList(view="line" if line else "digest", code=1 if bad else 0, lines=lines[:1] if line else lines)
-    code, lines, entries, last, today = quarantine_lib.status()
-    rows = [QuarantineEntry(test=str(e["test"]), bead=str(e["bead"]), added=str(e["added"]), until=str(e["until"]), reason=str(e["reason"] or ""),
-                            age_days=(today - e["added"]).days, days_left=(e["until"] - today).days, last_lane=last.get(e["test"], "")) for e in entries]
-    return QuarantineList(view="status", code=code, entries=rows, lines=lines)
-
-
-@native("ci quarantine flag", writes=True, replaces=("hz-quarantine",), help=H(
-    "The quarantine digest, and one note on the bead of every test that failed in the lane three days in a row.",
-    "Use at every tick, as part of the digest; a bead and test are noted at most once a day.",
-    "appends a note to the bead of each streaking test (tracker) and remembers it for the day; --dry-run writes nothing.",
-    "sm ci quarantine flag --dry-run",
-    "fix the cause of the test the QUARANTINE-STREAK line names, before its `until` date",
-    "A note the tracker refuses is reported as NOT written (exit 1), is not remembered and is tried again at the next call.\n"
-    "A full bead id is used as it is; a short one gets the setting ci_ops_bead_prefix."))
-def ci_quarantine_flag(dry_run: bool = typer.Option(False, "--dry-run", help="Print the digest and the notes that are due, write nothing.")) -> QuarantineFlag:
-    rt = runtime()
-    if not dry_run and providers_of(rt).tracker is None and path_of(rt, "ci_ops_beads_dir") is None:
-        raise Refuse("no tracker provider and no setting ci_ops_beads_dir: there is nowhere to write a bead note", "sm ci quarantine flag --dry-run")
-    bind_quarantine(rt)
-    failed: list[str] = []
-    lines, noted = quarantine_lib.digest(flag=True, dry=dry_run, failed=failed)
-    notes = []
-    for key in noted:
-        bead, _, rest = key.partition(" ")
-        test, _, day = rest.rpartition(" ")
-        notes.append(BeadNote(bead=bead, test=test, day=day))
-    return QuarantineFlag(live=not dry_run, lines=lines, notes=notes, failed=failed)
-
-
 # ============================================================================= sonar
 class Closure(Model):
     """One reviewed finding and what happened to it."""
@@ -605,22 +467,7 @@ def rejudge_after(rt: NativeRuntime, pr: int, project: str) -> tuple[list[str], 
         return [f"re-judge: FAILED: {type(error).__name__}: {error}", f"re-judge: NEXT sm ci merge-gate rejudge {pr}"], True
 
 
-@native("ci sonar-close", writes=True, replaces=("hz-sonar-close",), help=H(
-    "Close reviewed Sonar findings with their written reason: main's file/rule rows, or exact reviewed issues of one PR.",
-    "Use after a finding was reviewed as a false positive or accepted and its row is in the reviewed manifest.",
-    "nothing without --apply (a preview); with --apply it comments the reason on each planned issue and transitions it in Sonar.",
-    "sm review sonar --pull-request 485 --issue AZexample1",
-    "sm review sonar --pull-request 485 --issue AZexample1 --apply   (after reading the preview)",
-    "Only bugs and vulnerabilities; a code smell needs a new head. The manifest (setting ci_ops_sonar_closures_file, or --config)\n"
-    "names the project and one [[closure]] row per finding: file, rule, reason, and for a PR issue also pull_request, issue,\n"
-    "the full rule (python:S5332) and transition (falsepositive or accept). The whole plan is checked before the first write:\n"
-    "every requested key must be open, in that PR, in that project, file and rule. Any mismatch refuses (exit 1) with no write.\n"
-    "The `sonar` CLI must be signed in; no token passes through this command. After a live closure on a PR it runs\n"
-    "`sm ci merge-gate rejudge PR` for the configured Sonar project only (setting ci_ops_rejudge_after_close)."))
-def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar="FILE", help="Another reviewed manifest (default: setting ci_ops_sonar_closures_file)."),
-                   apply: bool = typer.Option(False, "--apply", help="Change Sonar. Without it the command only shows what it would close."),
-                   pull_request: int | None = typer.Option(None, "--pull-request", metavar="NUMBER", help="Close exact reviewed issues of this pull request."),
-                   issue: list[str] | None = typer.Option(None, "--issue", metavar="KEY[,KEY...]", help="An exact issue key; needs --pull-request.")) -> SonarClose:
+def close_reviewed(config: Path | None, apply: bool, pull_request: int | None, issue: list[str] | None) -> SonarClose:
     rt = runtime()
     lines: list[str] = []
     wire = sonar_close.Wire(commands=providers_of(rt).commands, out=lines.append)
@@ -658,4 +505,4 @@ def review_sonar(pr: int | None = typer.Argument(None, metavar="[PR]", help="The
                  issue: list[str] | None = typer.Option(None, "--issue", metavar="KEY[,KEY...]", help="An exact issue key; needs a PR."),
                  apply: bool = typer.Option(False, "--apply", help="Change Sonar. Without it the command only shows what it would close."),
                  config: Path | None = typer.Option(None, "--config", metavar="FILE", help="Another reviewed manifest (default: setting ci_ops_sonar_closures_file).")) -> SonarClose:
-    return ci_sonar_close(config=config, apply=apply, pull_request=pr if pr is not None else pull_request, issue=issue)
+    return close_reviewed(config, apply, pr if pr is not None else pull_request, issue)

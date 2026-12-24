@@ -1,15 +1,11 @@
-"""Releases, read-only: status, the candidate run, published surfaces, the pins, the checklist after a release, the
-notes audit, asset probes.
+"""Releases, read-only: status, the candidate run, published surfaces, the pins, the checklist after a release.
 
-The logic is moved code in `release_read_lib/` and, for the pins and the notes audit, in `release_lib/` (see
-`port/move.py verify`). This module turns typed options into calls of it, binds its paths to the settings and returns
+The logic is in `release_read_lib/` and, for the pins, in `release_lib/`. This module turns typed options into calls of it, binds its paths to the settings and returns
 result models. Nothing here starts an old script, and nothing here reaches a write on GitHub.
 """
 
 from __future__ import annotations
 
-import contextlib
-import io
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +25,7 @@ from steuermaschine.native import native, runtime
 from .. import state as statedir  # the plugin's state paths
 from .queue_lib import hzlib
 from .release_lib import ios
-from .release_lib.binding import assets_cache, captured, conf, core_repo, moved, release_dir, required_core_checkout, train_state_dir
+from .release_lib.binding import captured, conf, core_repo, moved, release_dir, train_state_dir
 from .release_lib.names import translate, translated
 
 if TYPE_CHECKING:
@@ -483,15 +479,14 @@ def prepare_protected(
 ) -> ProtectedRegistration:
     from steuermaschine import verdicts
 
-    from ..pipelines import full_ci
     from . import protected
     from .queue_lib import main_plan
-    from .release_lib import exact_queue
+    from .release_lib import exact_queue, release_scope
 
     proof = release_candidate_proof(pr, head, base, tree)
     try:
         version, producers = exact_queue.source_producers(head, base, tree, pr, proof.run_id)
-        full_ci.validate_generated_release(str(release_dir()), base, head, version)
+        release_scope.validate_generated_release(str(release_dir()), base, head, version)
         blobs = main_plan.protected_blobs(str(pr), head, base)
     except Exception as error:
         raise Refuse(f"cannot identify protected sources: {error}") from error
@@ -623,95 +618,6 @@ def release_after(version: str = typer.Argument(..., metavar="VERSION", help="Th
     if code:
         raise Refuse(lines[0], f"sm why {version}")
     return ReleaseAfter(version=version, steps=[text.strip() for text in lines[1:]], lines=lines)
-
-
-# ----------------------------------------------------------------------------- release notes-audit
-class NotesAudit(Model):
-    """Members of combined PRs that the newest changelog section of the release checkout does not name."""
-
-    checkout: str
-    base: str
-    missing: list[str] = Field(description="PR numbers named by commit bodies since the last tag but absent from the newest changelog section.")
-    problem: str = Field("", description="Why the audit could not read the changelog.")
-
-    def render(self) -> list[str]:
-        if self.problem:
-            return [f"notes audit: {self.problem} in {self.checkout}"]
-        if self.missing:
-            return ["notes audit: the release notes drop combine members " + ", ".join("#" + n for n in self.missing),
-                    "fix the combine PR body lines (Combines #N type: title), then cut again"]
-        return [f"notes audit: ok (every combine member since the last tag up to {self.base} is in the newest changelog section)"]
-
-    @property
-    def exit_code(self) -> int:
-        return 1 if self.missing or self.problem else 0
-
-
-@native("release notes-audit", help=H(
-    "Check that the release notes name every member of a combined PR merged since the last tag.",
-    "Use before a release PR is pushed, when the cut stopped on dropped combine members.",
-    "nothing (read-only); it reads the release checkout with git.",
-    "sm release notes-audit", "sm release resume VERSION"))
-def release_notes_audit(base: str = typer.Option("origin/main", "--base", metavar="REF", help="Commits since the last tag up to this ref are audited."),
-                        checkout: Path | None = typer.Option(None, "--checkout", metavar="DIR", help="The release checkout; default: the setting release_dir.")) -> NotesAudit:
-    work = str(checkout.expanduser() if checkout else release_dir())
-    absent = moved("release_lib.notes_audit").audit(work, base)
-    problem = absent[0] if absent and not absent[0].isdigit() else ""
-    return NotesAudit(checkout=work, base=base, missing=[] if problem else absent, problem=problem)
-
-
-# ----------------------------------------------------------------------------- release assets
-class AssetProbe(Model):
-    name: str
-    url: str
-    ok: bool
-    status: str
-
-
-class ReleaseAssets(Model):
-    """A real GET of every external asset that hooks and CI download."""
-
-    results: list[AssetProbe] = []
-    stable: bool | None = Field(None, description="With --stable: whether N all-OK rounds in a row were reached.")
-    digest: str
-    lines: list[str] = []
-
-    def render(self) -> list[str]:
-        return self.lines
-
-    @property
-    def exit_code(self) -> int:
-        return 0 if all(r.ok for r in self.results) and self.stable is not False else 1
-
-
-@native("release assets", writes=True, replaces=("hz-assets-health",), help=H(
-    "Probe with a real GET every external asset that hooks and CI download; 200 or 206 is OK.",
-    "Use before a release is cut and when CI fails on a download.",
-    "the probe cache file (setting release_assets_cache); nothing else.",
-    "sm release assets", "sm release resume VERSION",
-    "The URLs are parsed from the core checkout (setting release_core_checkout), not hardcoded. Exit 1 on any BAD."))
-def release_assets(stable: int = typer.Option(0, "--stable", metavar="N", min=0, help="Wait for N all-OK rounds in a row; at most 240 rounds."),
-                   interval: int = typer.Option(30, "--interval", metavar="SECONDS", min=1, help="Seconds between rounds with --stable."),
-                   digest: bool = typer.Option(False, "--digest", help="Print the cached digest line only; probe nothing.")) -> ReleaseAssets:
-    rt = runtime()
-    assets, cache = moved("release_read_lib.assets"), str(assets_cache())
-    if digest:
-        text = translate(assets.digest_line(cache))
-        return ReleaseAssets(digest=text, lines=[text])
-    items = assets.assets(str(required_core_checkout("release assets")))
-    reached = None
-    if stable:
-        with contextlib.redirect_stderr(io.StringIO()) as progress:
-            reached, found = assets.wait_stable(stable, interval, lambda: assets.check(items), sleep=rt.providers.clock.sleep, report=True)
-        for text in progress.getvalue().splitlines():
-            rt.say(text)
-    else:
-        found = assets.check(items)
-    assets.save(found, cache)
-    text = translate(assets.digest_line(cache))
-    lines = [f"{'ok ' if ok else 'BAD'} {status!s:<8} {name:<32} {url[:70]}" for name, url, ok, status in found] + [text]
-    return ReleaseAssets(results=[AssetProbe(name=name, url=url, ok=bool(ok), status=str(status)) for name, url, ok, status in found],
-                         stable=reached, digest=text, lines=lines)
 
 
 class UnpublishedRecoveryProof(Model):

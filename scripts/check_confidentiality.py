@@ -14,7 +14,7 @@ Matching is case-insensitive after Unicode normalization (NFKC, invisible charac
 more match anywhere, also inside identifiers (`term_cli`, `termdb`); shorter ones, typically first names, only where
 no letter touches them, so they don't fire inside ordinary words. The words of a phrase may be joined by anything
 that isn't a letter or digit, line breaks included, or by nothing. Binary files are scanned through their printable
-strings, as `strings` would show them.
+strings, as `strings` would show them; of a PNG everything but its compressed pixels is read.
 
 `--identity` also refuses an email git made up from the machine's name (`name@Some-MacBook-Air.local`), with or
 without terms: it names a machine, not a mailbox, and would be published with every commit.
@@ -43,6 +43,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -57,6 +58,8 @@ from steuermaschine_heinzel.confidentiality import (
     text_bytes,
 )
 
+PNG = b"\x89PNG\r\n\x1a\n"
+STEP = 1024 * 1024
 # Reviewed public baseline for the unchanged author-email exception. The address itself is never stored here.
 APPROVED_EMAIL_BASELINE = "686250077c0568d4787da1b48a6db23084c2b324"
 API_WAITS = (2, 10)
@@ -201,7 +204,56 @@ def _read(path: Path) -> str | None:
         data = path.read_bytes()
     except OSError:
         return None
+    if data.startswith(PNG):
+        data = _without_pixels(data)
     return text_bytes(data)
+
+
+def _without_pixels(data: bytes) -> bytes:
+    """A PNG's chunks without the compressed pixels, its compressed texts unpacked, with whatever follows the picture.
+
+    Anything unusual (a broken chunk, pixels that do not unpack or carry more behind them) comes back whole.
+    """
+    kept, pixels, at = [], [], len(PNG)
+    while at < len(data):
+        size, kind = int.from_bytes(data[at : at + 4], "big"), data[at + 4 : at + 8]
+        body, at = data[at + 8 : at + 8 + size], at + 12 + size
+        if at > len(data):
+            return data
+        if kind == b"IDAT":
+            pixels.append(body)
+        else:
+            kept += [kind, body, _unpacked(kind, body)]
+        if kind == b"IEND":
+            break
+    return b"\0".join([*kept, data[at:]]) if _is_one_stream(b"".join(pixels)) else data
+
+
+def _is_one_stream(packed: bytes) -> bool:
+    """Whether the bytes are one whole zlib stream and nothing else."""
+    stream = zlib.decompressobj()
+    try:
+        while not stream.eof:
+            if not stream.decompress(packed, STEP) and not stream.unconsumed_tail:
+                break  # the end is missing
+            packed = stream.unconsumed_tail
+    except zlib.error:
+        return False
+    return stream.eof and not stream.unused_data
+
+
+def _unpacked(kind: bytes, body: bytes) -> bytes:
+    """The text of a compressed text chunk (zTXt, iTXt), at most a megabyte of it; else nothing."""
+    _, _, rest = body.partition(b"\0")
+    if kind == b"iTXt" and rest[:1] == b"\1":  # flag, method, language, translated keyword, text
+        rest = rest[2:].split(b"\0", 2)[-1]
+    elif kind == b"zTXt":
+        rest = rest[1:]
+    else:
+        return b""
+    with contextlib.suppress(zlib.error):
+        return zlib.decompressobj().decompress(rest, STEP)
+    return b""
 
 
 def identity_problems() -> list[str]:

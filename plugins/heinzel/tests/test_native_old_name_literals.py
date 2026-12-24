@@ -12,7 +12,6 @@ import steuermaschine_heinzel
 ROOT = Path(steuermaschine_heinzel.__file__).parent
 OLD = re.compile(r"hz-[\w.-]*")
 KNOWN = {
-    ("guard_floor.py", "hz-"): "the guard's patterns that recognise an old tool word",
     ("plugin_gallery.py", "hz-plugin"): "the plugins repository's own tooling command, not an old sm tool",
     ("skills.py", "hz-builder"): "an agent type that looks like an old tool name",
     ("skills.py", "hz-chore"): "an agent type that looks like an old tool name",

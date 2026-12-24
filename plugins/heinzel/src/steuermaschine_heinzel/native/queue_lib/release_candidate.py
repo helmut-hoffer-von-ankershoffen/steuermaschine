@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from ..release_admit_lib.release_scope import SCOPE as RELEASE_FILES
+from ..release_lib.release_scope import SCOPE as RELEASE_FILES
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -415,11 +415,6 @@ def nonblocking_lane(
                 f"non-blocking job {name} changed or reran",
             )
     return [job for job in jobs if job.get("name") not in wanted]
-
-
-def browser_journey_lane(jobs: list[dict[str, Any]], run_id: object, head: str) -> list[dict[str, Any]]:
-    """The browser journey alone as a non-blocking lane (sm #117; kept for callers of the older name)."""
-    return nonblocking_lane(jobs, run_id, head, (BROWSER_JOURNEY,))
 
 
 def job_inventory(get: Callable[[str], Any], run_id: int, attempt: int = 1) -> list[dict[str, Any]]:

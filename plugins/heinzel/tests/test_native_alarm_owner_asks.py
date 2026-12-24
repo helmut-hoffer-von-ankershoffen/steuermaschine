@@ -8,11 +8,13 @@ from test_native_go import scripted
 
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
+from steuermaschine.native import NativeRuntime, using
 from steuermaschine.plugins import stack_of
 from steuermaschine.protocols import Result
 from steuermaschine.testing import fake_providers, invoke
 from steuermaschine_heinzel.native import go as go_mod
 from steuermaschine_heinzel.native.alarm_lib import asks
+from steuermaschine_heinzel.native.queue_lib import queue_daemon
 from steuermaschine_heinzel.plugin import plugin
 
 NOW = 1_800_000_000.0
@@ -33,7 +35,7 @@ def runtime(tmp_path, beads, labels=None):
     (state / "focused-admission-receipts").mkdir(parents=True, exist_ok=True)
     commands = scripted(tmp_path)
     commands.on(["bd", "list"], Result(0, json.dumps(beads)))
-    table = {"legacy_state_dir": str(state), "core_repo_dir": "/core", "go_packet_globs": [str(tmp_path / "no/*.json")], "coord_tracker_dir": str(tmp_path), "alarm_state_file": str(state / "alarm.json"),
+    table = {"legacy_state_dir": str(state), "core_repo_dir": "/core", "coord_tracker_dir": str(tmp_path), "alarm_state_file": str(state / "alarm.json"),
              "alarm_notify": "off",  # not a test of delivery: no "alarms are not delivered" row beside the one under test
              **({"alarm_ask_labels": labels} if labels else {})}
     stack = stack_of(plugin)
@@ -41,6 +43,13 @@ def runtime(tmp_path, beads, labels=None):
     providers = fake_providers(commands=commands)
     providers.clock.t = NOW
     return Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings, _providers=providers), commands
+
+
+def tick(rt):
+    """The queue tick's read of the ask beads: it records the one alarm."""
+    with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
+        queue_daemon._asks_read = 0.0
+        queue_daemon.record_asks(rt.providers.clock.now())
 
 
 def alerts(rt):
@@ -52,53 +61,56 @@ def alerts(rt):
 def test_one_combined_alarm_is_recorded_shown_by_bare_sm_and_acknowledged_as_a_baseline(tmp_path):
     beads = [bead(str(i), NOW - 5000 + i) for i in range(41)]  # the labels come from the setting's default, not the code
     rt, _ = runtime(tmp_path, [*beads, bead("other", NOW, "ui")])
-    out = invoke(rt, ["alarm", "asks"])
-    assert out.exit_code == 0 and "41 open owner-ask/heinzel-issues beads, 41 new since the last ack" in out.stdout, out
+    tick(rt)
     shown = alerts(rt)  # bare `sm` is `go`: it shows the recorded alarm, once for all 41 beads
-    assert len(shown) == 1 and "41 open" in shown[0] and "sm alarm ack asks:open" in shown[0]
+    assert len(shown) == 1 and "41 open owner-ask/heinzel-issues beads, 41 new since the last ack" in shown[0] and "sm alarm ack asks:open" in shown[0]
     assert invoke(rt, ["alarm", "ack", asks.KEY]).exit_code == 0  # a recorded key: the ack is accepted
     assert alerts(rt) == []  # acknowledged: no ALERT, and it persists (the ack is in the store)
     assert rt.providers.store.load("alarms", "acks")[asks.KEY] == NOW
-    invoke(rt, ["alarm", "asks"])  # the loop runs again with nothing new: still acknowledged
+    tick(rt)  # the loop runs again with nothing new: still acknowledged
     assert alerts(rt) == []
 
 
 def test_only_beads_created_after_the_ack_raise_it_again(tmp_path):
     rt, commands = runtime(tmp_path, [bead("old", NOW - 100)])
-    invoke(rt, ["alarm", "asks"])
+    tick(rt)
     invoke(rt, ["alarm", "ack", asks.KEY])
     commands.on(["bd", "list"], Result(0, json.dumps([bead("old", NOW - 100), bead("report", NOW + 60, "heinzel-issues")])))
-    out = invoke(rt, ["alarm", "asks"])
-    assert "2 open owner-ask/heinzel-issues beads, 1 new since the last ack" in out.stdout
+    tick(rt)
     assert asks.KEY not in (rt.providers.store.load("alarms", "acks") or {})  # the ack was dropped
-    assert len(alerts(rt)) == 1
+    (shown,) = alerts(rt)
+    assert "2 open owner-ask/heinzel-issues beads, 1 new since the last ack" in shown
 
 
 def test_the_alarm_goes_when_no_ask_bead_is_open_and_the_labels_are_a_setting(tmp_path):
     rt, commands = runtime(tmp_path, [bead("a", NOW - 10, "needs-human"), bead("b", NOW - 10)], labels=["needs-human"])
-    assert "1 open needs-human beads" in invoke(rt, ["alarm", "asks"]).stdout
+    tick(rt)
+    assert "1 open needs-human beads" in alerts(rt)[0]
     commands.on(["bd", "list"], Result(0, "[]"))
-    assert invoke(rt, ["alarm", "asks"]).stdout.strip() == "no open ask bead" and alerts(rt) == []
+    tick(rt)
+    assert alerts(rt) == []
 
 
-def test_an_unreadable_tracker_refuses_and_records_nothing(tmp_path):
+def test_an_unreadable_tracker_is_logged_and_records_nothing(tmp_path, monkeypatch):
     rt, commands = runtime(tmp_path, [])
     commands.on(["bd", "list"], Result(1, "", "boom"))
-    out = invoke(rt, ["alarm", "asks"])
-    assert out.exit_code != 0 and "tracker cannot be read" in out.stderr and alerts(rt) == []
+    said = []
+    monkeypatch.setattr(queue_daemon, "log", said.append)
+    tick(rt)
+    assert "ask alarm failed" in said[0] and "boom" in said[0] and alerts(rt) == []
 
 
 def test_an_old_bead_labelled_after_the_ack_raises_it_again(tmp_path):
     rt, commands = runtime(tmp_path, [bead("old", NOW - 100)])
-    invoke(rt, ["alarm", "asks"])
+    tick(rt)
     invoke(rt, ["alarm", "ack", asks.KEY])
     commands.on(["bd", "list"], Result(0, json.dumps([bead("old", NOW - 100), bead("relabelled", NOW - 9000)])))
-    out = invoke(rt, ["alarm", "asks"])
-    assert "2 open owner-ask/heinzel-issues beads, 1 new since the last ack" in out.stdout, out
+    tick(rt)
     assert asks.KEY not in (rt.providers.store.load("alarms", "acks") or {})
-    assert len(alerts(rt)) == 1
+    (shown,) = alerts(rt)
+    assert "2 open owner-ask/heinzel-issues beads, 1 new since the last ack" in shown
     invoke(rt, ["alarm", "ack", asks.KEY])  # acknowledged again: both are now in the baseline
-    invoke(rt, ["alarm", "asks"])
+    tick(rt)
     assert alerts(rt) == []
 
 
@@ -113,5 +125,5 @@ def test_beads_with_via_owner_count_too_and_each_bead_once(tmp_path):
     """The bead schema moves the owner-ask label to the metadata via=owner: both count, a bead with both once."""
     labelled, moved = bead("labelled", NOW - 100), {**bead("moved", NOW - 50), "labels": [], "metadata": {"via": "owner"}}
     rt, _ = runtime(tmp_path, [{**labelled, "metadata": {"via": "owner"}}, moved])
-    out = invoke(rt, ["alarm", "asks"])
-    assert out.exit_code == 0 and "2 open owner-ask/heinzel-issues beads" in out.stdout, out
+    tick(rt)
+    assert "2 open owner-ask/heinzel-issues beads" in alerts(rt)[0]

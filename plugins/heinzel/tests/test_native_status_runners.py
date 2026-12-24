@@ -20,7 +20,7 @@ NOW = float(FIXTURE["now"])
 REPO = "helmut-hoffer-von-ankershoffen/heinzel"
 M = 60
 SHARED = heinzel_status.RUNNER_LABELS[0]
-HOST_COMMAND = runners.host_command(heinzel_status.RUNNER_PROFILE)
+HOST_COMMAND = runners.host_command(runners.Profile(labels=heinzel_status.RUNNER_LABELS, gate_variable=heinzel_status.RUNNER_GATE))
 GATE = heinzel_status.RUNNER_GATE
 
 

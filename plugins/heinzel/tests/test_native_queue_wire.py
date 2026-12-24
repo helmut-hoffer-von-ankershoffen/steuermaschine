@@ -40,8 +40,6 @@ def inside(commands):
 def test_no_module_of_the_package_reaches_a_script_directory_or_loads_a_sibling_from_one():
     package = Path(steuermaschine_heinzel.__file__).parent
     for path in package.rglob("*.py"):
-        if path.name == "moved_map.py":  # holds the old text of the replaced lines, as anchors of the move
-            continue
         text = path.read_text()
         assert "SourceFileLoader" not in text or path.name == "full_pr_reader.py", path
         assert not re.search(r"wire\.(sibling|scripts_dir)|sys\.path\.(insert|append)\(.*(TOOLS|tools)", text), path
@@ -236,3 +234,15 @@ def test_the_records_checkout_has_no_default_and_refuses_naming_the_key():
         assert refusing() == Path("/r")
     finally:
         wire._records[:] = saved
+
+
+def test_a_pause_is_the_clocks_inside_a_command_and_real_outside(monkeypatch):
+    real = []
+    monkeypatch.setattr(time, "sleep", real.append)
+    providers = fake_providers(commands=FakeGh())
+    with using(NativeRuntime(providers, {}, None)):
+        wire.sleep(4)
+        hzlib.sleep(2)
+    assert (providers.clock.slept, real) == ([4, 2], [])
+    wire.sleep(1)
+    assert (providers.clock.slept, real) == ([4, 2], [1])

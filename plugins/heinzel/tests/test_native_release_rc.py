@@ -73,7 +73,7 @@ def rt(tmp_path, monkeypatch, gh):
 
 
 def plan(rt, *args):
-    out = invoke(rt, ["--format", "json", "release", "rc", *args])
+    out = invoke(rt, ["--format", "json", "release", "build", *args])
     return out, (rc.RcPlan.model_validate(json.loads(out.stdout)) if out.exit_code in (0, 75) else None)
 
 
@@ -110,7 +110,7 @@ def test_not_ready_prints_the_plan_names_every_missing_piece_and_dispatches_noth
     assert not any("HEINZEL_IOS_TESTFLIGHT" in line or "app-store-connect" in line for line in gh.lines())
     assert found.lines[-1].startswith("NOT-READY: Core's cut job is not built") and "RELEASE_CHANNELS" in found.lines[-1]
     assert not any("workflow" in line and "run" in line.split() for line in gh.lines()) and gh.writes() == []
-    text = invoke(rt, ["release", "rc"]).stdout
+    text = invoke(rt, ["release", "build"]).stdout
     assert text.startswith("BUILD PLAN") and "MISSING  variable RELEASE_CHANNELS: unset -> owner setting" in text and "no setting is changed here" in text
 
 
@@ -646,11 +646,11 @@ def test_with_beta_the_plan_has_the_next_plain_number_no_pypi_and_asks_the_rules
     checks, _ = rc.readiness(client(gh), REPO)
     assert [c.line() for c in checks if c.state != rc.OK] == []
     assert {"ruleset refs/heads/release/v*", "ruleset refs/tags/v*", "environment macos-developer-id admits tag v*"} <= {c.name for c in checks}
-    out = invoke(rt, ["--format", "json", "release", "rc", "--dry-run"])
+    out = invoke(rt, ["--format", "json", "release", "build", "--dry-run"])
     plan = json.loads(out.stdout)
     assert plan["version"] == "0.9.101" and plan["plain"] is True and not [p for p in plan["publishes"] if "PyPI" in p] and out.exit_code == 0
     gh.on("git/matching-refs/tags/v", "refs/tags/v0.9.99rc33\nrefs/tags/v0.9.98\n")
-    out = invoke(rt, ["release", "rc"])
+    out = invoke(rt, ["release", "build"])
     assert out.exit_code == 75 and "no final release yet" in out.stdout and not [c for c in gh.calls if c[1:3] == ["workflow", "run"]]
 
 

@@ -1,9 +1,8 @@
-import argparse, json, os, re, subprocess
+import argparse, json, re
 from . import wire  # moved: records, processes and what used to be separate scripts
 from ..release_lib import stage
 from ..tasks_lib import schema
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
-CORE_DIR = wire.core_checkout()  # moved: the read-only core checkout, from the plugin's settings
 PR_RE = re.compile(r"(?:#|PR\s*|pull/)(\d{3,4})\b")
 
 
@@ -79,4 +78,3 @@ def main(argv=None):
     s.add_parser("overdue-triage", help="list overdue beads whose referenced PRs are merged").set_defaults(f=cmd_triage)
     r = s.add_parser("post-publish", help="print the release-post-publish checklist"); r.add_argument("version"); r.set_defaults(f=cmd_post)
     a = p.parse_args(argv); return a.f(a) or 0
-

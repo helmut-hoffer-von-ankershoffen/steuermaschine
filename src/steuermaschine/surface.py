@@ -282,7 +282,7 @@ def apply(root: Any, items: Iterable[Any], writes: dict[str, bool], fail: Callab
         _group(root, parents).commands[name] = stub
     for default in defaults:  # 3. a group that runs a default subcommand
         if (group := find(root, default.group)) is not None:
-            route(group, default)
+            route(group, default, {r.old.split()[-1] for r in renames if r.old.split()[:-1] == default.group.split()})
     if surface is not None:  # 4. hide what is not visible
         for path, text in surface.helps:
             if (group := find(root, path)) is not None:
@@ -303,7 +303,8 @@ def leading_format(args: list[str]) -> tuple[list[str], list[str]]:
     return lead, rest
 
 
-def route(group: Any, default: Default) -> None:
+def route(group: Any, default: Default, renamed: set[str]) -> None:
+    """`renamed`: the old names below the group. One that is gone is no argument of the default: the resolver answers it."""
     parse = group.parse_args
     group.no_args_is_help, group.sm_default = False, default.target
     if default.metavar:
@@ -313,7 +314,7 @@ def route(group: Any, default: Default) -> None:
         lead, args = leading_format(args)  # `sm release --format json`: the format goes to the command the words choose
         if not args and default.empty:
             args = default.empty.split()
-        elif args and args[0] not in group.commands and not args[0].startswith("-"):
+        elif args and args[0] not in group.commands and args[0] not in renamed and not args[0].startswith("-"):
             args = [default.target, *args]
         return parse(ctx, [*args, *lead] if lead and args else lead + args)  # type: ignore[no-any-return]
 

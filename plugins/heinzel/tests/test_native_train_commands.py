@@ -1,4 +1,4 @@
-"""`sm daemon train`, `sm release train status | next | clear | plan | resume-ci` through the command tree.
+"""`sm daemon train`, `sm release train status | clear | unblock | resume-ci` through the command tree.
 
 fixtures/release/train/ and fixtures/release/tails/: real state files of the release train and real tail receipts,
 copied 2026-11-12 with `cp` (read only); on 2026-11-13 the three train files were still byte-identical to the live
@@ -361,11 +361,10 @@ def test_the_former_deferred_list_is_read_only_and_tolerant(tmp_path):
 
 
 # ----------------------------------------------------------------------------- gates
-def test_status_and_plan_only_read(tmp_path, monkeypatch):
+def test_status_only_reads(tmp_path, monkeypatch):
     gh = FakeGh()
     rt = make(tmp_path, monkeypatch, gh, reviewed=False)
     assert invoke(rt, ["release", "train", "status"]).exit_code == 0 and not gh.writes() and [c[1:3] for c in gh.calls] == [["release", "view"], ["--version"]]
-    assert invoke(rt, ["release", "train", "plan", "1"]).exit_code == 0
 
 
 def test_the_version_probe_runs_under_the_run_lock_with_priority_and_hold_exemption(rt, monkeypatch):
@@ -433,81 +432,6 @@ def test_the_live_state_files_are_read_and_written_in_their_own_format(rt, gh):
         assert (rt.home / "train" / name).read_bytes() == (REAL / "train" / name).read_bytes()
     _out, status = doc(rt, area.TrainStatus, "release", "train", "status")
     assert status.trains == [] and status.train_state == json.loads((REAL / "train" / "train.json").read_text()) | {"phase": "idle"}
-
-
-# ----------------------------------------------------------------------------- next and plan
-MERGED = [{"number": 1, "title": "chore(release): v0.9.36", "mergedAt": "2026-11-11T03:00:00Z"},
-          {"number": 2, "title": "fix: after", "mergedAt": "2026-11-11T04:00:00Z"},
-          {"number": 3, "title": "fix: before", "mergedAt": "2026-11-11T02:00:00Z"}]
-GREEN = {"statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS", "name": "a"}], "mergeStateStatus": "CLEAN"}
-
-
-def batch(rt, gh):
-    (rt.home / "train" / "v0.9.36.json").write_text(json.dumps(json.loads((REAL / "train" / "v0.9.36.json").read_text()) | {"phase": "release"}))
-    gh.on("pr list", MERGED)
-    gh.on("pr view", GREEN)
-    gh.on("queue list", "7 queued\n12 needs work\n")
-    gh.on("go", "MAIN RED after batch\nquiet\n")
-    gh.on("work refill", "DEAD builder-a idle\n")
-    gh.on("queue add", "queued 7\n")
-
-
-def test_next_shows_the_batch_and_writes_nothing(rt, gh):
-    batch(rt, gh)
-    before = sorted(p.name for p in (rt.home / "train").iterdir())
-    out, view = doc(rt, area.TrainNext, "release", "train", "next")
-    assert out.exit_code == 0 and view.version == "0.9.36" and view.next_version == "0.9.37" and not view.started
-    text = "\n".join(view.lines)
-    assert "sm release train next: v0.9.36 is cut; v0.9.37 batch is OPEN" in text and "#2" in text and "#3" not in text
-    assert "1 of 1 queued PRs are green with CI on current main" in text and "MAIN RED after batch" in text and "DEAD builder-a idle" in text
-    assert "`sm release train next --start`" in text and "hz-" not in out.stdout
-    assert sorted(p.name for p in (rt.home / "train").iterdir()) == before and not any("add" in call for call in gh.calls)
-    assert [call[-2:] for call in gh.calls if "queue" in call] == [["list", "--active"]]
-
-
-def test_next_start_queues_the_green_prs_and_records_the_batch_in_the_old_format(rt, gh):
-    batch(rt, gh)
-    out, view = doc(rt, area.TrainNext, "release", "train", "next", "--start")
-    assert out.exit_code == 0 and view.started
-    assert [call[-3:] for call in gh.calls if "add" in call] == [["queue", "add", "7"]]
-    record = rt.home / "train" / "next-v0.9.37.json"
-    data = json.loads(record.read_text())
-    assert record.read_text() == json.dumps(data, indent=1, sort_keys=True)
-    assert data["cut"] == "0.9.36" and data["green"] == [7] and data["started"] is True and data["opened_at"] == data["updated_at"]
-    assert "recorded the train's next-v0.9.37.json" in view.lines and json.loads((rt.home / "train" / "v0.9.36.json").read_text())["phase"] == "release"
-
-
-def test_next_lists_an_unknown_blocker_when_the_digest_gives_nothing(rt, gh):
-    batch(rt, gh)
-    gh.on("go", "")
-    _out, view = doc(rt, area.TrainNext, "release", "train", "next")
-    assert "blockers: 1" in view.lines and any(line.strip().startswith("UNKNOWN: the tick digest could not be read") for line in view.lines)
-
-
-def test_next_without_a_cut_train_and_with_a_bad_version(rt, gh):
-    (rt.home / "train" / "v0.9.35.json").unlink()  # done counts as cut; 0.9.36 is cleared
-    out, view = doc(rt, area.TrainNext, "release", "train", "next")
-    assert out.exit_code == 0 and view.version == "" and view.lines == ["sm release train next: no train has been cut; nothing to open"]
-    assert invoke(rt, ["release", "train", "next", "latest"]).exit_code == 2
-
-
-def test_plan_prints_the_candidate_table(rt, gh):
-    (rt.home / "records" / "research").mkdir()
-    (rt.home / "records" / "research" / "release-a.txt").write_text("# candidates\n701 #702\n")
-    gh.on("pr view 701", {"number": 701, "state": "MERGED"})
-    gh.on("pr view 702", {"number": 702, "state": "OPEN", "isDraft": False, "mergeStateStatus": "CLEAN", "statusCheckRollup": GREEN["statusCheckRollup"]})
-    out, table = doc(rt, area.TrainPlan, "release", "train", "plan")
-    assert out.exit_code == 0 and table.lines[0].split() == ["PR", "state", "merge", "CI", "min", "action"]
-    assert table.lines[1].split() == ["701", "MERGED", "-", "-", "none"] and table.lines[2].split() == ["702", "OPEN", "CLEAN", "green", "sm", "head", "ship", "702"]
-    assert table.lines[-1].startswith("merged 1/2, green-open 1") and gh.writes() == [] and "hz-" not in out.stdout
-    text = invoke(rt, ["release", "train", "plan", "#702"]).stdout
-    assert "702" in text and "701" not in text
-
-
-def test_plan_without_prs_names_the_list_and_refuses_words(rt, gh):
-    out, table = doc(rt, area.TrainPlan, "release", "train", "plan")
-    assert out.exit_code == 2 and table.lines == [f"no PRs: pass numbers or list them in {rt.home / 'records' / 'research' / 'release-a.txt'}"]
-    assert invoke(rt, ["release", "train", "plan", "abc"]).exit_code == 2 and gh.calls == []
 
 
 def test_the_launchd_job_runs_one_tick_with_settings_that_exist():

@@ -26,7 +26,6 @@ from typing import Any
 
 from . import bump_gain, hzlib
 
-SETTING = "queue_core_repo"  # kept: the setting still exists, nothing reads a Core checkout for this rule any more
 PREFIX = "merge rule"
 FULL_PR_MARK = "Core accepts that PR run as evidence only with a reviewed full-PR record, which sm does not write"
 _core: list[Path] = []

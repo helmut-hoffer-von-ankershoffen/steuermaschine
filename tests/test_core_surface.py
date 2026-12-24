@@ -150,8 +150,9 @@ def test_the_resolver_names_one_match_several_or_a_close_one_and_never_runs():
 
 
 def test_a_name_that_is_gone_answers_with_the_command_that_does_it_today(monkeypatch):
-    monkeypatch.setattr(area, "RENAMES", [Renamed("crate", "stuff", stub=False), Renamed("stuff fill", "stuff put", stub=False)])
-    for typed, says in ((["crate", "list"], "No such command 'crate'. Did you mean: sm stuff\n"), (["stuff", "fill", "x"], "'fill'. Did you mean: sm stuff put ITEM\n")):
+    monkeypatch.setattr(area, "RENAMES", [Renamed("crate", "stuff", stub=False), Renamed("stuff fill", "stuff put", stub=False), Renamed("box fill", "stuff put", stub=False)])
+    for typed, says in ((["crate", "list"], "No such command 'crate'. Did you mean: sm stuff\n"), (["stuff", "fill", "x"], "'fill'. Did you mean: sm stuff put ITEM\n"),
+                        (["box", "fill"], "'fill'. Did you mean: sm stuff put ITEM\n")):  # no VERSION of the group's default either
         out = invoke(rt(), typed)
         assert out.exit_code == 2 and out.stdout == "" and says in out.stderr
     assert "stuff put" not in invoke(rt(), ["fill"]).stderr  # only below its own group

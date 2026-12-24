@@ -1,0 +1,2243 @@
+{
+ "now": 1794519186.712281,
+ "state": {
+  "alarms": {},
+  "focus": [
+   {
+    "added": 1794515344,
+    "branch": "fix/e2e-daemon-restart-race",
+    "dirty": false,
+    "for": "0.9.40",
+    "head": "5e409527037b01f4fd7ad525bbfc13a39f37b7ae",
+    "head_at_add": "7dc85604ba06bbb9154313d9883ced6b62cf9bdd",
+    "note": "e2e details journeys fix; blocks the 0.9.40 cut",
+    "prs": [],
+    "subject": "test(web): wait for the expert answer before counting the command",
+    "worktree": "~/Code/heinzel-e2e-details"
+   }
+  ],
+  "holds": {
+   "files": [],
+   "prs": {
+    "370": "Held by design until the Dev builds are proven. DIRTY and 5d stale: rebase on main, reconcile with merged #523, Opus/Fable workflow review; bead 67g (hygiene 11-07)",
+    "652": "Original 6f29b2b2 stays open while source-equivalent published behavior of merged successor #718 is verified. Its own first focused proof 42828710176 remains. Track delivery on vmpb. Do not duplicate admission or merge.",
+    "669": "HOLD original4443529f until corrected source admission. Reviewed credential/install race repair plus already-installed UI recovery published normally at1df847f30f373448ad8bdcc6b5ef6758f9d95ad6 on validation/669-reviewed-1df847f30; root remote verified. Independent Astra source GO and fictional-key/install/schema/UI focused checks by owner. Fresh hosted source-bound evidence and protected admission remain; real credentials/keychain/OAuth not exercised.",
+    "680": "HOLD original remote 535f92ea: delayed Add receipt can redirect Remove confirmation. Repaired 27537a4e independently reviewed, normal focused Mini hook passed and verified on non-PR validation/pr680-27537a4e; 274 Vitest and isolated delayed-receipt browser proof passed. Reconcile current main and obtain coordinator admission, required hosted CI and product acceptance before clearing hold.",
+    "682": "CLOSED superseded by697 at SAME53dbc source after independently verified stale GitHubbase metadata. OriginalfailedCI42810543415 preserved; no source/gate weakening and no deliveredbead claim. Countreplacementonce.",
+    "689": "HOLD original377f07bd. Current reviewed623/689composition31de4792a96c68fccd19e710009cf4c1ff59772c verified remote test/validate-623-689 with normal hooks,272Vitest and11browser cases incl JoinChromium/WebKit. RequiredCI and signednative navigation acceptance remain."
+   }
+  },
+  "main": {
+   "sha": "f19a3782232cb24b682b3e0f5b094abb96da18fd"
+  },
+  "mini": {
+   "cli": "0.9.39",
+   "live": null,
+   "live_ok": null
+  },
+  "prs": [
+   {
+    "headRefName": "feat/py-bundle-0912b",
+    "headRefOid": "45654064efc85abd720fe12be016b848d118affb",
+    "isDraft": false,
+    "mergeStateStatus": "BLOCKED",
+    "number": 784,
+    "statusCheckRollup": [
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:50:50Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074064889",
+      "name": "Main batch admission",
+      "startedAt": "2026-11-12T08:50:40Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:29Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264057/job/131074062496",
+      "name": "attempt",
+      "startedAt": "2026-11-12T08:50:39Z",
+      "status": "COMPLETED",
+      "workflowName": "Claude review"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:52:39Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264022/job/131074061800",
+      "name": "Analyze (python)",
+      "startedAt": "2026-11-12T08:50:37Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:22Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264022/job/131074061346",
+      "name": "Analyze (actions)",
+      "startedAt": "2026-11-12T08:50:35Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:30Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264057/job/131074505884",
+      "name": "review",
+      "startedAt": "2026-11-12T08:51:30Z",
+      "status": "COMPLETED",
+      "workflowName": "Claude review"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:50:51Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074065222",
+      "name": "Dependency review",
+      "startedAt": "2026-11-12T08:50:43Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:20Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074065338",
+      "name": "Conventional commits",
+      "startedAt": "2026-11-12T08:50:42Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:50:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074194779",
+      "name": "Main batch delegated to ${{ needs.admission.outputs.run }}",
+      "startedAt": "2026-11-12T08:50:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074192580",
+      "name": "Changed paths",
+      "startedAt": "2026-11-12T08:51:21Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:53:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074192572",
+      "name": "Secret scan",
+      "startedAt": "2026-11-12T08:51:19Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:30Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074192691",
+      "name": "Quarantine registry",
+      "startedAt": "2026-11-12T08:51:22Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:50:51Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074208569",
+      "name": "Stop after dependency-review failure",
+      "startedAt": "2026-11-12T08:50:52Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:21Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074437025",
+      "name": "Stop after commits failure",
+      "startedAt": "2026-11-12T08:51:21Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074614186",
+      "name": "Main batch focused scope (${{ needs.admission.outputs.base }})",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:53:05Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074612817",
+      "name": "Lint, contracts and types",
+      "startedAt": "2026-11-12T08:51:46Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615418",
+      "name": "make setup (${{ matrix.os }})",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:52:00Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074612572",
+      "name": "Dependency audit",
+      "startedAt": "2026-11-12T08:51:45Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615269",
+      "name": "Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074614788",
+      "name": "Coverage",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615995",
+      "name": "Performance tests",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615280",
+      "name": "Site tests",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615310",
+      "name": "End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074614392",
+      "name": "Heinzel Notifier (macOS app)",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615012",
+      "name": "macOS-specific tests",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074616039",
+      "name": "macOS smoke",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615041",
+      "name": "Electron (${{ matrix.os }})",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074614784",
+      "name": "Plugin SDK candidate",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074614249",
+      "name": "Optional source plugins",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615063",
+      "name": "Release candidate source",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074615686",
+      "name": "Quarantine plan",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:52:36Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074612925",
+      "name": "Focused tests (python)",
+      "startedAt": "2026-11-12T08:51:46Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:53:59Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131075661652",
+      "name": "Stop after secrets failure",
+      "startedAt": "2026-11-12T08:54:00Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:53:05Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131075245265",
+      "name": "Plugin template",
+      "startedAt": "2026-11-12T08:53:06Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:53:05Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131075244894",
+      "name": "Stop after lint failure",
+      "startedAt": "2026-11-12T08:53:06Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074616460",
+      "name": "Stop after setup failure",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:52:00Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074735956",
+      "name": "Stop after audit failure",
+      "startedAt": "2026-11-12T08:52:00Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074616998",
+      "name": "Build",
+      "startedAt": "2026-11-12T08:51:45Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074616266",
+      "name": "Public contract consumers",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074616209",
+      "name": "Source plugin (${{ matrix.name }})",
+      "startedAt": "2026-11-12T08:51:44Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074616932",
+      "name": "Quarantine (${{ matrix.os }})",
+      "startedAt": "2026-11-12T08:51:45Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131074617577",
+      "name": "Consumer (${{ matrix.name }})",
+      "startedAt": "2026-11-12T08:51:45Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:54:05Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/43186264208/job/131075659300",
+      "name": "CI OK",
+      "startedAt": "2026-11-12T08:54:02Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:54:42Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/131075933689",
+      "name": "coverage-floor",
+      "startedAt": "2026-11-12T08:54:34Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:26Z",
+      "conclusion": "NEUTRAL",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/131074475812",
+      "name": "Claude review",
+      "startedAt": "2026-11-12T08:51:26Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/131074369633",
+      "name": "CodeQL",
+      "startedAt": "2026-11-12T08:51:13Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:54:42Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/131075929868",
+      "name": "merge-gate",
+      "startedAt": "2026-11-12T08:54:34Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-12T08:51:53Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://sonarcloud.io/dashboard?id=helmut-hoffer-von-ankershoffen_heinzel&pullRequest=784",
+      "name": "SonarCloud Code Analysis",
+      "startedAt": "2026-11-12T08:50:40Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+     }
+    ],
+    "title": "fix(system): make the doctor calmer and point to hz ai access"
+   },
+   {
+    "headRefName": "fix/cgdn-prerelease-hold",
+    "headRefOid": "cb15803c6b0871c755a9f831c4e8dba36eb1620b",
+    "isDraft": false,
+    "mergeStateStatus": "BLOCKED",
+    "number": 690,
+    "statusCheckRollup": [
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T20:38:35Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://sonarcloud.io/dashboard?id=helmut-hoffer-von-ankershoffen_heinzel&pullRequest=690",
+      "name": "SonarCloud Code Analysis",
+      "startedAt": "2026-11-11T20:37:51Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+     }
+    ],
+    "title": "fix(release): hold stable releases as pre-releases until acceptance"
+   },
+   {
+    "headRefName": "feat/audio-halo-swarm",
+    "headRefOid": "a18d5f62ef8f52cf917e61a78dd255a1144ddcb1",
+    "isDraft": false,
+    "mergeStateStatus": "DIRTY",
+    "number": 630,
+    "statusCheckRollup": [
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:17Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315799969",
+      "name": "Main batch admission",
+      "startedAt": "2026-11-11T04:10:09Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:44Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449207/job/130315798289",
+      "name": "attempt",
+      "startedAt": "2026-11-11T04:10:09Z",
+      "status": "COMPLETED",
+      "workflowName": "Claude review"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:13:11Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449113/job/130315797874",
+      "name": "Analyze (python)",
+      "startedAt": "2026-11-11T04:10:09Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:46Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449113/job/130315798293",
+      "name": "Analyze (actions)",
+      "startedAt": "2026-11-11T04:10:09Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:44Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449207/job/130316027743",
+      "name": "review",
+      "startedAt": "2026-11-11T04:10:45Z",
+      "status": "COMPLETED",
+      "workflowName": "Claude review"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315799492",
+      "name": "Dependency review",
+      "startedAt": "2026-11-11T04:10:09Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:41Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315800459",
+      "name": "Conventional commits",
+      "startedAt": "2026-11-11T04:10:10Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:17Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315859284",
+      "name": "Main batch delegated to ${{ needs.admission.outputs.run }}",
+      "startedAt": "2026-11-11T04:10:17Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315857427",
+      "name": "Changed paths",
+      "startedAt": "2026-11-11T04:10:19Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:12:54Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315857403",
+      "name": "Secret scan",
+      "startedAt": "2026-11-11T04:10:19Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315857280",
+      "name": "Quarantine registry",
+      "startedAt": "2026-11-11T04:10:19Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:18Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130315868007",
+      "name": "Stop after dependency-review failure",
+      "startedAt": "2026-11-11T04:10:19Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:41Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316010068",
+      "name": "Stop after commits failure",
+      "startedAt": "2026-11-11T04:10:42Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316058618",
+      "name": "Main batch focused scope (${{ needs.admission.outputs.base }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:12:02Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316057282",
+      "name": "Lint, contracts and types",
+      "startedAt": "2026-11-11T04:10:51Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059191",
+      "name": "make setup (${{ matrix.os }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:11:09Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316057194",
+      "name": "Dependency audit",
+      "startedAt": "2026-11-11T04:10:53Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316058467",
+      "name": "Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ ((matrix.levels && format(', {0}', matrix.levels)) || '') }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059324",
+      "name": "Coverage",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059442",
+      "name": "Performance tests",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059251",
+      "name": "Site tests",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316058551",
+      "name": "End-to-end ${{ matrix.suite }} (${{ matrix.os }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059108",
+      "name": "Heinzel Notifier (macOS app)",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:49Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316058672",
+      "name": "macOS-specific tests",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059116",
+      "name": "macOS smoke",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316058924",
+      "name": "Electron (${{ matrix.os }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059259",
+      "name": "Plugin SDK candidate",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059019",
+      "name": "Optional source plugins",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059460",
+      "name": "Release candidate source",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059177",
+      "name": "Quarantine plan",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:12:05Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316057342",
+      "name": "Focused tests (browser)",
+      "startedAt": "2026-11-11T04:10:51Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:11:33Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316057321",
+      "name": "Focused tests (web)",
+      "startedAt": "2026-11-11T04:10:51Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:12:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316795730",
+      "name": "Stop after secrets failure",
+      "startedAt": "2026-11-11T04:12:55Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:12:03Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316492074",
+      "name": "Plugin template",
+      "startedAt": "2026-11-11T04:12:03Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:12:03Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316492525",
+      "name": "Stop after lint failure",
+      "startedAt": "2026-11-11T04:12:03Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316060718",
+      "name": "Stop after setup failure",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:11:09Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316174853",
+      "name": "Stop after audit failure",
+      "startedAt": "2026-11-11T04:11:09Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316059973",
+      "name": "Build",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316060052",
+      "name": "Public contract consumers",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316060275",
+      "name": "Source plugin (${{ matrix.name }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316060095",
+      "name": "Quarantine (${{ matrix.os }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:50Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316060753",
+      "name": "Consumer (${{ matrix.name }})",
+      "startedAt": "2026-11-11T04:10:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:12:59Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42957449158/job/130316793692",
+      "name": "CI OK",
+      "startedAt": "2026-11-11T04:12:56Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:13:37Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/130316975058",
+      "name": "coverage-floor",
+      "startedAt": "2026-11-11T04:13:26Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:42Z",
+      "conclusion": "NEUTRAL",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/130316008091",
+      "name": "Claude review",
+      "startedAt": "2026-11-11T04:10:42Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:10:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/130315973756",
+      "name": "CodeQL",
+      "startedAt": "2026-11-11T04:10:36Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:13:36Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/130316972103",
+      "name": "merge-gate",
+      "startedAt": "2026-11-11T04:13:26Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-11T04:11:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://sonarcloud.io/dashboard?id=helmut-hoffer-von-ankershoffen_heinzel&pullRequest=630",
+      "name": "SonarCloud Code Analysis",
+      "startedAt": "2026-11-11T04:10:12Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+     }
+    ],
+    "title": "feat(web): Halo and Heinzel swarm audio visualizations"
+   },
+   {
+    "headRefName": "ci/affected-selector",
+    "headRefOid": "017a00b0b93bdb059d407b7849ac07767d5dcc24",
+    "isDraft": false,
+    "mergeStateStatus": "DIRTY",
+    "number": 585,
+    "statusCheckRollup": [
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:45Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128480277708",
+      "name": "Main batch admission",
+      "startedAt": "2026-11-07T17:53:36Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:54:00Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276478/job/128480277277",
+      "name": "attempt",
+      "startedAt": "2026-11-07T17:53:20Z",
+      "status": "COMPLETED",
+      "workflowName": "Claude review"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:56:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276494/job/128480277522",
+      "name": "Analyze (python)",
+      "startedAt": "2026-11-07T17:53:37Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:54:19Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276494/job/128480277303",
+      "name": "Analyze (actions)",
+      "startedAt": "2026-11-07T17:53:34Z",
+      "status": "COMPLETED",
+      "workflowName": "CodeQL"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:54:00Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276478/job/128481161760",
+      "name": "review",
+      "startedAt": "2026-11-07T17:54:01Z",
+      "status": "COMPLETED",
+      "workflowName": "Claude review"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:32Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128480277445",
+      "name": "Dependency review",
+      "startedAt": "2026-11-07T17:53:24Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128480277673",
+      "name": "Conventional commits",
+      "startedAt": "2026-11-07T17:53:27Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:45Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481100844",
+      "name": "Main batch full suite (${{ needs.admission.outputs.base }})",
+      "startedAt": "2026-11-07T17:53:45Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:45Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481100883",
+      "name": "Main batch delegated to ${{ needs.admission.outputs.run }}",
+      "startedAt": "2026-11-07T17:53:45Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:55:24Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481099662",
+      "name": "Changed paths",
+      "startedAt": "2026-11-07T17:54:57Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:56:57Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481099643",
+      "name": "Secret scan",
+      "startedAt": "2026-11-07T17:55:08Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:33Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481050419",
+      "name": "Stop after dependency-review failure",
+      "startedAt": "2026-11-07T17:53:33Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:59Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481156586",
+      "name": "Stop after commits failure",
+      "startedAt": "2026-11-07T17:53:59Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:02:13Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504287",
+      "name": "Lint, contracts and types",
+      "startedAt": "2026-11-07T17:58:38Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:05:13Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504427",
+      "name": "make setup (ubuntu-24.04)",
+      "startedAt": "2026-11-07T18:04:34Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:58:01Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504405",
+      "name": "make setup (ubuntu-24.04-arm)",
+      "startedAt": "2026-11-07T17:57:43Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:02:09Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504383",
+      "name": "make setup (macos-latest)",
+      "startedAt": "2026-11-07T18:01:16Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:58:08Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504278",
+      "name": "Dependency audit",
+      "startedAt": "2026-11-07T17:57:48Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:08:43Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504399",
+      "name": "Test (ubuntu-24.04, Python 3.12)",
+      "startedAt": "2026-11-07T18:01:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:04:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504375",
+      "name": "Test (ubuntu-24.04, Python 3.15)",
+      "startedAt": "2026-11-07T17:58:09Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:04:47Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504332",
+      "name": "Coverage",
+      "startedAt": "2026-11-07T17:58:00Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:02:22Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504389",
+      "name": "Performance tests",
+      "startedAt": "2026-11-07T18:01:39Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:55:24Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481505814",
+      "name": "Site tests",
+      "startedAt": "2026-11-07T17:55:25Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:02:35Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504440",
+      "name": "End-to-end cli (ubuntu-24.04)",
+      "startedAt": "2026-11-07T17:59:09Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:06:31Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504468",
+      "name": "End-to-end supervised (ubuntu-24.04)",
+      "startedAt": "2026-11-07T18:01:27Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:07:12Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504478",
+      "name": "End-to-end web-1 (ubuntu-24.04)",
+      "startedAt": "2026-11-07T18:02:48Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:08:32Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504451",
+      "name": "End-to-end web-2 (ubuntu-24.04)",
+      "startedAt": "2026-11-07T18:04:28Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:17:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504466",
+      "name": "End-to-end cli (macos-latest)",
+      "startedAt": "2026-11-07T18:08:51Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:15:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504450",
+      "name": "End-to-end supervised (macos-latest)",
+      "startedAt": "2026-11-07T18:07:22Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:09:21Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504507",
+      "name": "End-to-end web-1 (macos-latest)",
+      "startedAt": "2026-11-07T18:03:58Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:07:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504550",
+      "name": "End-to-end web-2 (macos-latest)",
+      "startedAt": "2026-11-07T17:59:57Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:55:24Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481505826",
+      "name": "Heinzel Notifier (macOS app)",
+      "startedAt": "2026-11-07T17:55:25Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:55:24Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481506213",
+      "name": "macOS-specific tests",
+      "startedAt": "2026-11-07T17:55:25Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:10:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504445",
+      "name": "macOS smoke",
+      "startedAt": "2026-11-07T18:09:25Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:05:57Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504416",
+      "name": "Electron (ubuntu-24.04)",
+      "startedAt": "2026-11-07T18:05:21Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:58:51Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504299",
+      "name": "Electron (macos-latest)",
+      "startedAt": "2026-11-07T17:57:41Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:00:45Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481504398",
+      "name": "Plugin SDK candidate",
+      "startedAt": "2026-11-07T18:00:21Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:55:24Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481505819",
+      "name": "Optional source plugins",
+      "startedAt": "2026-11-07T17:55:25Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:55:24Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481505391",
+      "name": "Release candidate source",
+      "startedAt": "2026-11-07T17:55:25Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:56:57Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128481889979",
+      "name": "Stop after secrets failure",
+      "startedAt": "2026-11-07T17:56:58Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:11:48Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128483202743",
+      "name": "Plugin template",
+      "startedAt": "2026-11-07T18:06:32Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:02:13Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128483204416",
+      "name": "Stop after lint failure",
+      "startedAt": "2026-11-07T18:02:14Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:05:13Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128483973226",
+      "name": "Stop after setup failure",
+      "startedAt": "2026-11-07T18:05:13Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:58:08Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128482166280",
+      "name": "Stop after audit failure",
+      "startedAt": "2026-11-07T17:58:08Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:11:47Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128485451777",
+      "name": "Build",
+      "startedAt": "2026-11-07T18:11:23Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:00:45Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128482819435",
+      "name": "Public contract consumers",
+      "startedAt": "2026-11-07T18:00:45Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:00:45Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128482820221",
+      "name": "Source plugin (${{ matrix.name }})",
+      "startedAt": "2026-11-07T18:00:46Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:00:45Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128482820311",
+      "name": "Consumer (${{ matrix.name }})",
+      "startedAt": "2026-11-07T18:00:46Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:17:50Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/42398276348/job/128487154132",
+      "name": "CI OK",
+      "startedAt": "2026-11-07T18:17:46Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:53:57Z",
+      "conclusion": "NEUTRAL",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/128481146063",
+      "name": "Claude review",
+      "startedAt": "2026-11-07T17:53:57Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:19:19Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/128487568382",
+      "name": "coverage-floor",
+      "startedAt": "2026-11-07T18:19:12Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T18:19:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/128487566671",
+      "name": "merge-gate",
+      "startedAt": "2026-11-07T18:19:12Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:54:13Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/helmut-hoffer-von-ankershoffen/heinzel/runs/128481202355",
+      "name": "CodeQL",
+      "startedAt": "2026-11-07T17:54:11Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+     },
+     {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-07T17:51:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://sonarcloud.io/dashboard?id=helmut-hoffer-von-ankershoffen_heinzel&pullRequest=585",
+      "name": "SonarCloud Code Analysis",
+      "startedAt": "2026-11-07T17:50:30Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+     }
+    ],
+    "title": "ci: run the affected-tests selector in shadow mode"
+   }
+  ],
+  "queue": {
+   "added": {},
+   "freeze": false,
+   "main_runs": [
+    {
+     "conclusion": "success",
+     "databaseId": 43307443399,
+     "headSha": "f19a3782",
+     "status": "completed"
+    },
+    {
+     "conclusion": "success",
+     "databaseId": 43279619746,
+     "headSha": "437bb247",
+     "status": "completed"
+    },
+    {
+     "conclusion": "success",
+     "databaseId": 43255549046,
+     "headSha": "38676849",
+     "status": "completed"
+    },
+    {
+     "conclusion": "success",
+     "databaseId": 43231587277,
+     "headSha": "e60922e5",
+     "status": "completed"
+    },
+    {
+     "conclusion": "success",
+     "databaseId": 43202435375,
+     "headSha": "e60922e5",
+     "status": "completed"
+    }
+   ],
+   "queued": [],
+   "verdict": "nothing queued"
+  },
+  "release": {
+   "active": null,
+   "dropped": [
+    "0940-candidate",
+    "0940b-candidate"
+   ],
+   "latest_accepted": "0.9.39"
+  },
+  "releases": {
+   "latest": "0.9.39",
+   "published": "2026-11-12T04:51:47Z"
+  },
+  "runs": [
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T21:21:51Z",
+    "databaseId": 43309518186,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T21:21:51Z",
+    "databaseId": 43309518073,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
+    "status": "completed",
+    "workflowName": "Dev build"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T21:09:36Z",
+    "databaseId": 43307443399,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T21:09:36Z",
+    "databaseId": 43307443131,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
+    "status": "completed",
+    "workflowName": "Release tag"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T21:09:36Z",
+    "databaseId": 43307443092,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
+    "status": "completed",
+    "workflowName": "Scorecard"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T21:09:36Z",
+    "databaseId": 43307443077,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
+    "status": "completed",
+    "workflowName": "Update pull requests"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T21:09:36Z",
+    "databaseId": 43307443066,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "f19a3782232cb24b682b3e0f5b094abb96da18fd",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T21:06:20Z",
+    "databaseId": 43306897711,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "failure",
+    "createdAt": "2026-11-12T20:57:38Z",
+    "databaseId": 43305436883,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/feat-audio-complete-0941-de655ee8",
+    "headSha": "7310be87d670ee915416cfc91d695933fb618b45",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:54:42Z",
+    "databaseId": 43304958269,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/update-all-5a4ee34-cli2",
+    "headSha": "2228d3c2a9c80f9e663e92cbb0c10a4a35828aea",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:52:41Z",
+    "databaseId": 43304628525,
+    "event": "pull_request",
+    "headBranch": "fix/e2e-details-journeys-2",
+    "headSha": "7dc85604ba06bbb9154313d9883ced6b62cf9bdd",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:52:41Z",
+    "databaseId": 43304628424,
+    "event": "pull_request",
+    "headBranch": "fix/e2e-details-journeys-2",
+    "headSha": "7dc85604ba06bbb9154313d9883ced6b62cf9bdd",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:52:41Z",
+    "databaseId": 43304628271,
+    "event": "pull_request",
+    "headBranch": "fix/e2e-details-journeys-2",
+    "headSha": "7dc85604ba06bbb9154313d9883ced6b62cf9bdd",
+    "status": "completed",
+    "workflowName": "Claude review"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:38:17Z",
+    "databaseId": 43302281394,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/e2e-daemon-race-5e409527",
+    "headSha": "e2b96a7e82e6918a2b66cae2d3ac0f2defb9ccad",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:25:23Z",
+    "databaseId": 43300149267,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/update-all-5a4ee34-web2",
+    "headSha": "0e3e54b0c74a276811449bedd7e7d613508aca16",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:21:08Z",
+    "databaseId": 43299434084,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/e2e-details-7dc85604",
+    "headSha": "e8f5eda38830e7f9c2c8c909c05a2466e22d910b",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:19:08Z",
+    "databaseId": 43299098260,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/e2e-details-7dc85604",
+    "headSha": "e8f5eda38830e7f9c2c8c909c05a2466e22d910b",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T20:17:16Z",
+    "databaseId": 43298786319,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:16:30Z",
+    "databaseId": 43298661988,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/audio-de655ee88",
+    "headSha": "b14b5b359036a09700fdfbb8b418cd9eb797c85d",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "failure",
+    "createdAt": "2026-11-12T20:15:48Z",
+    "databaseId": 43298540056,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/web-wave-3-bb80668",
+    "headSha": "3b701632031515c15c58ffe3a39644b50dd8fd42",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:14:44Z",
+    "databaseId": 43298355213,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/update-all-5a4ee34",
+    "headSha": "0e3e54b0c74a276811449bedd7e7d613508aca16",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "cancelled",
+    "createdAt": "2026-11-12T20:13:59Z",
+    "databaseId": 43298223205,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/update-all-5a4ee34",
+    "headSha": "0e3e54b0c74a276811449bedd7e7d613508aca16",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:13:20Z",
+    "databaseId": 43298113013,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/web-wave-3-bb80668",
+    "headSha": "3b701632031515c15c58ffe3a39644b50dd8fd42",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "cancelled",
+    "createdAt": "2026-11-12T20:12:43Z",
+    "databaseId": 43298006081,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/update-all-5a4ee34",
+    "headSha": "0e3e54b0c74a276811449bedd7e7d613508aca16",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:12:02Z",
+    "databaseId": 43297888622,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/update-all-5a4ee34",
+    "headSha": "0e3e54b0c74a276811449bedd7e7d613508aca16",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "cancelled",
+    "createdAt": "2026-11-12T20:09:20Z",
+    "databaseId": 43297432934,
+    "event": "pull_request",
+    "headBranch": "fix/e2e-details-journeys",
+    "headSha": "e9c943810ea75cfad155a431a2f168b2a9559828",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:09:20Z",
+    "databaseId": 43297432837,
+    "event": "pull_request",
+    "headBranch": "fix/e2e-details-journeys",
+    "headSha": "e9c943810ea75cfad155a431a2f168b2a9559828",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T20:09:20Z",
+    "databaseId": 43297432636,
+    "event": "pull_request",
+    "headBranch": "fix/e2e-details-journeys",
+    "headSha": "e9c943810ea75cfad155a431a2f168b2a9559828",
+    "status": "completed",
+    "workflowName": "Claude review"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T19:41:42Z",
+    "databaseId": 43292775377,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/e2e-details-e9c943810",
+    "headSha": "461520ac121193ff3d7b83718855f190247c7fff",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T19:41:05Z",
+    "databaseId": 43292667290,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/e2e-details-e9c943810",
+    "headSha": "461520ac121193ff3d7b83718855f190247c7fff",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T19:40:14Z",
+    "databaseId": 43292524197,
+    "event": "workflow_dispatch",
+    "headBranch": "validation/e2e-details-fix-60b547a9",
+    "headSha": "60b547a9fd44c2c1f2a065f83e26ef9b1d849762",
+    "status": "completed",
+    "workflowName": "Focused job"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T19:27:42Z",
+    "databaseId": 43290386062,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:57:39Z",
+    "databaseId": 43285201851,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "4f9884cb6d45c2092ec7730725884614281378a2",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "cancelled",
+    "createdAt": "2026-11-12T18:57:38Z",
+    "databaseId": 43285201065,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "4f9884cb6d45c2092ec7730725884614281378a2",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:57:38Z",
+    "databaseId": 43285200975,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "4f9884cb6d45c2092ec7730725884614281378a2",
+    "status": "completed",
+    "workflowName": "Claude review"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:57:38Z",
+    "databaseId": 43285200951,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "4f9884cb6d45c2092ec7730725884614281378a2",
+    "status": "completed",
+    "workflowName": "Acceptance"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:54:32Z",
+    "databaseId": 43284680197,
+    "event": "schedule",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Docs"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T18:28:17Z",
+    "databaseId": 43280160072,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:28:17Z",
+    "databaseId": 43280159825,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Dev build"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T18:25:09Z",
+    "databaseId": 43279620087,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Release tag"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:25:09Z",
+    "databaseId": 43279619746,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:25:09Z",
+    "databaseId": 43279619693,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Update pull requests"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:25:09Z",
+    "databaseId": 43279619641,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:25:09Z",
+    "databaseId": 43279619577,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "437bb247d164d5c5140e5acab1518ba6ea54bb3e",
+    "status": "completed",
+    "workflowName": "Scorecard"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:22:06Z",
+    "databaseId": 43279082378,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:19:02Z",
+    "databaseId": 43278547081,
+    "event": "pull_request",
+    "headBranch": "ci/consumer-pin-0940",
+    "headSha": "1f53d8f7e2ea5ba5929096cb8dcfc849976886c3",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:19:02Z",
+    "databaseId": 43278546813,
+    "event": "pull_request",
+    "headBranch": "ci/consumer-pin-0940",
+    "headSha": "1f53d8f7e2ea5ba5929096cb8dcfc849976886c3",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T18:19:02Z",
+    "databaseId": 43278546628,
+    "event": "pull_request",
+    "headBranch": "ci/consumer-pin-0940",
+    "headSha": "1f53d8f7e2ea5ba5929096cb8dcfc849976886c3",
+    "status": "completed",
+    "workflowName": "Claude review"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T17:19:37Z",
+    "databaseId": 43268227361,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T17:06:45Z",
+    "databaseId": 43265931922,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "35412996c214f305feaaeca40c26f9bf21090a93",
+    "status": "completed",
+    "workflowName": "Claude review"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T17:06:45Z",
+    "databaseId": 43265931790,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "35412996c214f305feaaeca40c26f9bf21090a93",
+    "status": "completed",
+    "workflowName": "Acceptance"
+   },
+   {
+    "conclusion": "cancelled",
+    "createdAt": "2026-11-12T17:06:44Z",
+    "databaseId": 43265931621,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "35412996c214f305feaaeca40c26f9bf21090a93",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T17:06:44Z",
+    "databaseId": 43265931601,
+    "event": "pull_request",
+    "headBranch": "release/v0.9.40",
+    "headSha": "35412996c214f305feaaeca40c26f9bf21090a93",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T16:22:23Z",
+    "databaseId": 43257928418,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "Merge gate"
+   },
+   {
+    "conclusion": "failure",
+    "createdAt": "2026-11-12T16:22:23Z",
+    "databaseId": 43257928270,
+    "event": "workflow_run",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "Dev build"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T16:09:21Z",
+    "databaseId": 43255549393,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "Scorecard"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T16:09:21Z",
+    "databaseId": 43255549046,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "CI"
+   },
+   {
+    "conclusion": "skipped",
+    "createdAt": "2026-11-12T16:09:21Z",
+    "databaseId": 43255548971,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "Release tag"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T16:09:21Z",
+    "databaseId": 43255548900,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "CodeQL"
+   },
+   {
+    "conclusion": "success",
+    "createdAt": "2026-11-12T16:09:21Z",
+    "databaseId": 43255548605,
+    "event": "push",
+    "headBranch": "main",
+    "headSha": "38676849f2a6bee35c6663984a68afcc7b88892d",
+    "status": "completed",
+    "workflowName": "Update pull requests"
+   }
+  ],
+  "since_tag": {
+   "count": 12
+  },
+  "train": {
+   "tails": [
+    "0.9.38 tail: ACCEPTED, acceptance run 43137708342",
+    "0.9.39 tail: ACCEPTED, acceptance run 43158281029"
+   ],
+   "trains": []
+  }
+ }
+}

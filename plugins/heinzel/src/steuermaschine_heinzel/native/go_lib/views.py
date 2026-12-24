@@ -364,7 +364,7 @@ def biggest_wait(buckets: dict[str, list[int]], hold_minutes: int | None, merge_
     if merge_blocked:
         return f"Merges blocked: {merge_blocked}", "the release owner resolves owned holds; incident freezes stay; sm queue why"
     if buckets.get("failing"):
-        return f"{len(buckets['failing'])} PRs fail CI for real", "triage the first failing job per PR: sm ci triage prs, then sm ci faillog PR"
+        return f"{len(buckets['failing'])} PRs fail CI for real", "triage the first failing job per PR: sm status, then sm ci faillog PR"
     if buckets.get("ready"):
         return f"{len(buckets['ready'])} PRs are check-ready; merge readiness unverified", "sm queue why for holds, mergeability and review"
     if load is not None and load > LOAD_HIGH:
@@ -372,7 +372,7 @@ def biggest_wait(buckets: dict[str, list[int]], hold_minutes: int | None, merge_
     if buckets.get("pending"):
         return f"{len(buckets['pending'])} PRs pending hosted CI", "runner capacity; predeclared studies can use idle slots"
     if buckets.get("cancelled"):
-        return f"{len(buckets['cancelled'])} PRs with cancelled CI", "sm ci triage prs for current check evidence"
+        return f"{len(buckets['cancelled'])} PRs with cancelled CI", "sm status for the current checks"
     return "No non-draft PRs in the check snapshot", "check the draft queue if needed"
 
 
@@ -426,7 +426,7 @@ def tick(w: probes.World, state: dict, go: Any) -> GoView:
         elif kind == "ready" and str(verdict["number"]) not in queued:
             found.append(f"#{verdict['number']} green, not queued ({verdict['merge'] or 'merge state unknown'}): sm head merge-ready {verdict['number']} or sm queue add {verdict['number']}")
     if cancelled:
-        found.append(f"DEFERRED CI {len(cancelled)}: {' '.join(cancelled)} (cancelled checks; sm ci triage prs)")
+        found.append(f"DEFERRED CI {len(cancelled)}: {' '.join(cancelled)} (cancelled checks; sm status)")
     runs = state.get("runs") if known(state.get("runs")) and isinstance(state.get("runs"), list) else []
     active = [r for r in runs if r.get("event") == "pull_request" and r.get("status") in ("queued", "in_progress", "waiting", "pending", "requested")]
     if len(active) >= RUNNER_CAP:

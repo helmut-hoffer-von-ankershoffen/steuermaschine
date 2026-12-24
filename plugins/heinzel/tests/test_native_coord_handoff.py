@@ -129,12 +129,12 @@ def test_a_failed_step_after_the_checks_stops_the_handoff_and_names_the_step(tmp
 
 def test_hour_without_handoff_gathers_facts_drafts_and_writes_nothing(tmp_path):
     c, repo = world(tmp_path)
-    done = invoke(rt_of(tmp_path, c, repo, hour_facts=["doc asks", "ci nothing-here", "note", "doc velocity-record"]), ["doc", "hour", "--no-handoff"])
+    done = invoke(rt_of(tmp_path, c, repo, hour_facts=["doc asks", "ci nothing-here", "note", "work show"]), ["doc", "hour", "--no-handoff"])
     out = done.stdout
     assert done.exit_code == 0 and out.startswith("FACTS ")
     assert "sm doc asks:   [refused]\n  no session transcript found" in out  # the source is down: shown, the update goes on
     assert "sm ci nothing-here:   [missing]\n  not available in this version" in out
-    assert "sm note:   [skipped]" in out and "sm doc velocity-record:   [skipped]" in out  # never a write command, never one that needs an argument
+    assert "sm note:   [skipped]" in out and "sm work show:   [skipped]" in out  # never a write command, never one that needs an argument
     assert "Main CI (newest first):\n  7dc8560 success, e9c9438 in_progress" in out and "  heinzel: v0.9.39 (latest)" in out and "Handoff: skipped" in out
     assert "1. Live now (only what is verified; write the URL next to each)" in out and "| #796 | fix: details / retry |" in out
     assert out.rstrip().endswith('4. Decisions for you, ranked, with recommendation, or "none"\n  <write>')
@@ -168,7 +168,6 @@ def test_hour_cuts_a_long_fact_and_shows_unknown_sources(tmp_path):
 
     got = hour.build(NativeRuntime(rt.providers, {**rt.settings, "hour_facts": ["x long"]}, rt.project), [cmd], True, load=lambda: (1.0, 2.0, 3.0))
     assert got.facts[0].lines[-1] == "... 5 more: sm x long" and got.main_ci == "unknown" and got.releases == ["heinzel: unknown"] and got.load == "1.00 2.00 3.00"
-    assert hour.indent("") == "  -" and hour.indent("a\nb") == "  a\n  b"
 
 
 # ----------------------------------------------------------------------------- the core's digest

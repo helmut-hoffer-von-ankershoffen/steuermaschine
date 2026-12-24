@@ -38,7 +38,7 @@ class HandoffSettings(BaseModel):
     handoff_worktree_prefix: str = Field("heinzel", description="Directories next to the tracker's repository whose name starts with this are looked at for unpushed work.")
     handoff_recent_days: int = Field(3, description="Only worktrees changed within this many days are listed as local work.")
     handoff_commit_message: str = Field("docs: refresh the tracking document", description="The commit message of a handoff.")
-    hour_facts: list[str] = Field(["doc asks", "go", "queue list", "ci flakes", "ci main", "release status", "alarm list", "gate status"],
+    hour_facts: list[str] = Field(["doc asks", "go", "queue list", "ci flakes", "why main", "release status", "alarm list", "gate status"],
                                   description="Command paths whose text the hourly update shows as facts; only read-only commands without arguments are run.")
 
 

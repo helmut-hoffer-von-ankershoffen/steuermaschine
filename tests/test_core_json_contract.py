@@ -6,7 +6,8 @@ A command a plugin adds as a plain Typer app has no contract and fails the test.
 
 Every command, native ones too, is then run in json format with a filler value for each required argument and option
 (fake providers): stdout must be one JSON document that its own result model parses (a native command's annotated
-models, the model a core command hands to `emit`), or `Error` when the exit code is non-zero.
+models, the model a core command hands to `emit`), or `Error` when the exit code is non-zero. None of them may wait or
+start a process of its own: what a command waits for or runs goes through the providers, also in a thread it starts.
 """
 
 import copy
@@ -14,7 +15,9 @@ import enum
 import inspect
 import io
 import json
+import subprocess
 import sys
+import time
 import typing
 from pathlib import Path
 
@@ -44,6 +47,27 @@ def leaves(rt):
     for path, command, is_group in helpdoc.walk(command_tree(rt), PROG):
         if not is_group:
             yield path, command
+
+
+@pytest.fixture(autouse=True)
+def one_tree(monkeypatch):
+    """The command tree of a runtime is built once per test, not once per command: hundreds run here."""
+    trees: dict[int, object] = {}
+    monkeypatch.setattr(app, "command_tree", lambda rt: trees.get(id(rt)) or trees.setdefault(id(rt), command_tree(rt)))
+
+
+@pytest.fixture
+def past_the_providers(monkeypatch):
+    """What a command waited for or started without the providers: nothing of it happens, all of it is listed."""
+    found: list[str] = []
+
+    def start(self, args, *_rest, **_options):
+        found.append(f"started {args}")
+        raise FileNotFoundError("a command started a process past the providers")
+
+    monkeypatch.setattr(time, "sleep", lambda seconds: found.append(f"slept {seconds} s"))
+    monkeypatch.setattr(subprocess.Popen, "__init__", start)
+    return found
 
 
 def native_of(command):
@@ -146,7 +170,7 @@ def module_state():
 
 
 @pytest.mark.parametrize("name", sorted(STACKS))
-def test_every_command_prints_one_document_its_model_parses(name, monkeypatch, module_state):
+def test_every_command_prints_one_document_its_model_parses(name, monkeypatch, module_state, past_the_providers):
     rt = runtime(name)
     monkeypatch.setattr("sys.stdin", io.StringIO(""))  # the hook commands read stdin; never wait for a terminal
     handed: list[type] = []
@@ -156,6 +180,8 @@ def test_every_command_prints_one_document_its_model_parses(name, monkeypatch, m
     for path, command in leaves(rt):
         handed.clear()
         out = invoke(rt, ["--format", "json", *path.split()[1:], *filler(command)])
+        bad += [f"{path}: {what}" for what in past_the_providers]
+        past_the_providers.clear()
         cmd = native_of(command)
         wanted = (cmd.models or [models.Nothing]) if cmd is not None else handed[-1:]
         try:

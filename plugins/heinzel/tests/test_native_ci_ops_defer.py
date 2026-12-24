@@ -55,8 +55,12 @@ def run(env, *args):
     return p, list(world.cancelled), log
 
 
+def audit_lines(store) -> list[str]:
+    return [line for day in store.keys(deferred.AUDIT) for line in store.load(deferred.AUDIT, day)["lines"]]
+
+
 def audit(env) -> str:
-    return "\n".join(deferred.audit_lines(env[1].providers.store))
+    return "\n".join(audit_lines(env[1].providers.store))
 
 
 # ----------------------------------------------------------------------------- moved tests
@@ -151,7 +155,7 @@ def test_allowlist_protects_release_runs(tmp_path, monkeypatch):
     ]
     cancelled, rt = _run_with(tmp_path, monkeypatch, runs)
     assert cancelled == ["8", "16", "17"]
-    assert "attempt id=8 workflow=CI event=pull_request branch=feat/normal caller=" in "\n".join(deferred.audit_lines(rt.providers.store))
+    assert "attempt id=8 workflow=CI event=pull_request branch=feat/normal caller=" in "\n".join(audit_lines(rt.providers.store))
 
 
 def test_run_with_running_macos_job_is_spared_and_logged(env):
@@ -176,7 +180,7 @@ def test_the_release_train_can_call_the_deferral_with_force_release(env):
         done = ci_ops.defer(cancel=True, force_release=True)
     assert done.live and done.force_release and done.cancelled == 4 and world.cancelled == ["1", "2", "5", "6"]
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
-        assert ci_ops.deferred_ids() == {"1", "2", "5", "6"} and [row["branch"] for row in ci_ops.deferred_runs()] == ["fix/603", "feat/x", "fix/598", "feat/y"]
+        assert [(row["id"], row["branch"]) for row in ci_ops.deferred_runs()] == [("1", "fix/603"), ("2", "feat/x"), ("5", "fix/598"), ("6", "feat/y")]
 
 
 # ----------------------------------------------------------------------------- through the command tree
@@ -213,7 +217,7 @@ def test_a_live_deferral_makes_exactly_these_calls_in_this_order(env):
         f"{api}/2/jobs?per_page=100", "ps", f"{api}/2", f"api -X POST repos/{REPO}/actions/runs/2/cancel",
         f"{api}/5/jobs?per_page=100", f"{api}/5", f"api -X POST repos/{REPO}/actions/runs/5/cancel",
         f"{api}/6/jobs?per_page=100"]  # run 1 is kept without a call; run 6 is spared after its jobs were read; `ps` (who called) once
-    assert [line.split(" ", 1)[1].split(" caller=")[0] for line in deferred.audit_lines(rt.providers.store)] == [
+    assert [line.split(" ", 1)[1].split(" caller=")[0] for line in audit_lines(rt.providers.store)] == [
         "attempt id=2 workflow=CI event=pull_request branch=feat/x", "cancelled id=2",
         "attempt id=5 workflow=Merge gate event=pull_request branch=fix/598", "cancelled id=5",
         "spared id=6 branch=feat/y workflow=CodeQL reason=macos-started n=1"]
@@ -239,7 +243,7 @@ def test_no_call_follows_a_refusal(env):
 def test_without_a_repository_setting_nothing_is_asked(env):
     world, rt = env
     rt.settings["repo"] = ""
-    for argv in (["ci", "defer", "--cancel"], ["ci", "rerun"], ["ci", "quarantine", "list"]):
+    for argv in (["ci", "defer", "--cancel"], ["ci", "rerun"]):
         refused = invoke(rt, argv)
         assert refused.exit_code == 1 and "setting `repo`" in refused.stderr, argv
     assert world.calls == []
@@ -337,15 +341,15 @@ def test_every_command_of_the_area_has_contract_help_a_model_and_no_former_name(
     from steuermaschine.native import NativeCommand, collect
 
     found = collect(ci_ops)
-    assert sorted(c.path for c in found) == ["ci defer", "ci deferred", "ci quarantine", "ci quarantine flag", "ci quarantine list", "ci rerun", "ci sonar-close", "review sonar"]
+    assert sorted(c.path for c in found) == ["ci defer", "ci deferred", "ci rerun", "review sonar"]
     commands = [c for c in found if isinstance(c, NativeCommand)]
-    assert {c.path for c in commands if c.writes} == {"ci defer", "ci rerun", "ci quarantine flag", "ci sonar-close", "review sonar"}
+    assert {c.path for c in commands if c.writes} == {"ci defer", "ci rerun", "review sonar"}
     for c in found:
         assert missing(c.help) == "" and "hz-" not in c.help and "hz_" not in c.help, c.path
     for c in commands:
         assert issubclass(c.model, Model) and c.replaces, c.path
     _, rt = env
-    for argv in (["ci", "defer", "--help"], ["ci", "rerun", "--help"], ["ci", "quarantine", "--help"], ["review", "sonar", "--help"], ["ci", "deferred", "--help"]):
+    for argv in (["ci", "defer", "--help"], ["ci", "rerun", "--help"], ["review", "sonar", "--help"], ["ci", "deferred", "--help"]):
         shown = invoke(rt, argv)
         assert shown.exit_code == 0 and "hz-" not in shown.stdout, argv
     for name, info in ci_ops.CiOpsSettings.model_fields.items():
@@ -424,7 +428,7 @@ def test_supersede_main_cancels_older_queued_main_runs_and_keeps_the_newest_two(
     assert done.exit_code == 0 and world.cancelled == ["11"] and result.cancelled == 1  # 12 started meanwhile: spared
     assert [(r.run, r.action) for r in result.runs] == [("14", "kept"), ("13", "kept"), ("12", "spared"), ("11", "cancelled")]
     assert deferred.runs(rt.providers.store) == []  # superseded, not deferred: nothing to re-run
-    lines = [line.split(" ", 1)[1].split(" caller=")[0] for line in deferred.audit_lines(rt.providers.store)]
+    lines = [line.split(" ", 1)[1].split(" caller=")[0] for line in audit_lines(rt.providers.store)]
     assert lines == ["spared id=12 branch=main workflow=CI reason=started status=in_progress",
                      "attempt id=11 workflow=CI event=push branch=main", "superseded id=11"]
 
@@ -472,7 +476,7 @@ def test_cancel_closed_dry_run_cancels_nothing_and_names_what_it_would(tmp_path,
     assert done.exit_code == 0 and world.cancelled == [] and result.state == "dry_run"
     actions = {r.run: r.action for r in result.runs}
     assert actions == {"1": "would_cancel", "2": "would_cancel", "3": "spared", "4": "spared", "7": "spared", "8": "spared"}
-    assert deferred.audit_lines(rt.providers.store) == []
+    assert audit_lines(rt.providers.store) == []
     assert "`sm ci defer --cancel-closed --cancel` cancels the 2 run(s)" in invoke(rt, ["ci", "defer", "--cancel-closed"]).stdout
 
 
@@ -481,7 +485,7 @@ def test_cancel_closed_cancels_only_runs_of_closed_or_merged_prs_and_logs_each(t
     done = invoke(rt, ["ci", "defer", "--cancel-closed", "--cancel"])
     assert done.exit_code == 0 and sorted(world.cancelled) == ["1", "2"], done
     assert deferred.runs(rt.providers.store) == []  # nothing to re-run: the PR is closed
-    lines = [line.split(" ", 1)[1].split(" caller=")[0] for line in deferred.audit_lines(rt.providers.store)]
+    lines = [line.split(" ", 1)[1].split(" caller=")[0] for line in audit_lines(rt.providers.store)]
     assert "cancelled-closed id=1 pr=10 state=MERGED" in lines and "cancelled-closed id=2 pr=11 state=CLOSED" in lines
     assert not any("pr list" in line and "main" in line.split("--head ")[-1].split()[0] for line in world.gh_lines())
 

@@ -108,7 +108,7 @@ def problems(now: dict[str, float | int | None], before: dict[str, float | int],
 
 def env_reads() -> int:
     """Lines of plugin code that use os.environ / os.getenv (hand-ons to a child process included: they go through
-    steuermaschine.config.child_environment). Code only: the old text a moved_map quotes is a string, not a read.
+    steuermaschine.config.child_environment).
     tests/test_core_settings.py names the ones that may stay."""
     lines = set()
     for path in (ROOT / "plugins" / "heinzel" / "src").rglob("*.py"):

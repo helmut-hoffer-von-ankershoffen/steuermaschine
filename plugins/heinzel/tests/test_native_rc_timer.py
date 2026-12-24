@@ -176,7 +176,7 @@ def test_a_window_may_run_over_midnight():
 def test_daylight_saving_days_have_every_slot_once(day, hours, count):
     start = datetime(*day, tzinfo=t.TZ).timestamp()
     end = datetime(day[0], day[1], day[2] + 1, tzinfo=t.TZ).timestamp() if day[1] == 3 else datetime(2027, 11, 1, tzinfo=t.TZ).timestamp()
-    slots = [s for s in (t.slot_of(now, hours) for now in range(int(start), int(end), t.SLOT_SECONDS)) if s]
+    slots = [s for s in (t.slot_of(now, hours) for now in range(int(start), int(end), 15 * 60)) if s]
     assert len(slots) == len(set(slots)) == count
 
 
@@ -442,7 +442,7 @@ def test_no_load_holds_a_cut_on_a_release_branch_but_a_red_main_does(drive, gh, 
     red = drive.tick(at(15, 15))
     assert red.action == "skipped" and "main is red" in red.reason and not red.busy and drive.spawned == []
     facts_for(gh, [run(3, A), lane(4, A)])
-    assert drive.tick(at(15, 30)).action == "cut" and drive.spawned[0][-1] == "rc"
+    assert drive.tick(at(15, 30)).action == "cut" and drive.spawned[0][-1] == "build"
     assert t.rerun(drive.rt, {"version": "0.9.99rc4", "sha": A, "count": 1}, at(15, 45), load=500.0).reason.find("load") == -1
 
 

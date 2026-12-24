@@ -232,11 +232,11 @@ def test_ship_of_another_repository_needs_a_title(tmp_path, monkeypatch):
     assert ship_driver.other_repo(SimpleNamespace(providers=SimpleNamespace(commands=c)), "/elsewhere") is None
 
 
-def test_review_sonar_is_the_old_closure_for_one_pr(tmp_path, monkeypatch):
+def test_review_sonar_takes_one_pr_and_its_issues(tmp_path, monkeypatch):
     seen = []
-    monkeypatch.setattr(ci_ops, "ci_sonar_close", lambda **kw: seen.append(kw) or ci_ops.SonarClose(live=False, project="p", pull_request=kw["pull_request"], open_before=0))
+    monkeypatch.setattr(ci_ops, "close_reviewed", lambda *args: seen.append(args) or ci_ops.SonarClose(live=False, project="p", pull_request=args[2], open_before=0))
     out = invoke(app_runtime(tmp_path), ["review", "sonar", "485", "--issue", "A,B", "--issue", "C"])
-    assert out.exit_code == 0 and seen == [{"config": None, "apply": False, "pull_request": 485, "issue": ["A", "B", "C"]}]
+    assert out.exit_code == 0 and seen == [(None, False, 485, ["A", "B", "C"])]
 
 
 def test_alarm_list_adds_the_asks_and_with_check_the_deadlines(tmp_path, monkeypatch):
@@ -352,7 +352,7 @@ def test_go_reads_the_queue_from_the_journals(tmp_path):
     j.append("branch", "main", "queue", {"keys": ["801"], "blocked": ""}, 1.0)
     w = SimpleNamespace(journals=j, state_dir=tmp_path / "nothing", now=lambda: 10.0, settings={}, gh_json=lambda *a, **k: [], repo="o/r", requests=[])
     assert isinstance(journal_view.source(w), journal_view.View)
-    assert probes.probe_alarms(w) == {} and probes.probe_receipts(w) == [] and probes.probe_holds(w)["files"] == []
+    assert probes.probe_alarms(w) == {} and probes.probe_holds(w)["files"] == []
     assert probes.probe_release(w) == {"active": None, "latest_accepted": None, "dropped": [], "build": {}}
 
 

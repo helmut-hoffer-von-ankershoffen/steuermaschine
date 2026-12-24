@@ -231,7 +231,7 @@ class Superseded(Model):
 
 
 class ReviewWait(Model):
-    """One run step with a review digest and the verdict recorded for it (`review list`)."""
+    """One run step with a review digest and the verdict recorded for it (`review next`)."""
 
     label: str | None = None
     step: str

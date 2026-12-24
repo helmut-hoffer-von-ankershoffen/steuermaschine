@@ -6,8 +6,7 @@ tick (`sm daemon loadguard`), the agent load governor (`sm mini governor`, `sm d
 The logic is `guards_lib/` (moved, decisions unchanged). This module is the command layer: typed options, result models, and the
 binding of the library to the providers (processes, clock, store) and the settings of the call.
 
-Exported for the read slice (no command here): `loadguard_paused` and `governor_digest` below, and
-`guards_lib.legacy` (the former files, read-only).
+Exported for the read slice (no command here): `loadguard_paused` below, and `guards_lib.legacy` (the former files, read-only).
 """
 
 from __future__ import annotations
@@ -125,7 +124,7 @@ def read_hook(input_file: str) -> str:
     "echo '{\"tool_input\": {\"command\": \"git push --no-verify\"}}' | sm guard git",
     "sm guard heavy",
     "Refuses (exit 2, the reason on stderr, which blocks the call): --no-verify, --force, --force-with-lease, -f and -n on a git push\n"
-    "or commit (-f on a commit is allowed); and the rest of the floor: a script of the retired tools directory run by hand, `make pr`,\n"
+    "or commit (-f on a commit is allowed); and the rest of the floor: `make pr`,\n"
     "a workflow dispatch on a PR head SHA, a raw `bd create|new|q|create-form|todo add` (file beads with `sm work add`) and a removed\n"
     "size, severity or phase label with no other of its group. Fails CLOSED: input that is not the hook JSON blocks the call too (exit 2). For the hook\n"
     "itself use the console script sm-guard (standard library only, the same rules, safe when sm cannot load)."))
@@ -317,12 +316,6 @@ def governor_state(store: Any) -> dict[str, Any]:
     if record is not None:
         return record
     return legacy.governor_state(statedir.dashboard_dir(runtime().settings or {}))
-
-
-def governor_digest(store: Any, load: float, now: float | None = None) -> str:
-    """`GOV: stopped N pids, load L` for the digest, or nothing; with `now`, plus an ALARM for pids held stopped > 30 min. For the coordinator's digest."""
-    governor.bind(float(setting("guards_governor_high")), float(setting("guards_governor_low")))
-    return governor.digest_line(governor_state(store), load, now)
 
 
 @native("mini governor", writes=False, replaces=("hz-governor",), help=H(

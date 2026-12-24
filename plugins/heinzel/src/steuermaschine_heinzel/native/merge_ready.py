@@ -16,12 +16,17 @@ from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native
 
-from .ci_triage import research_dir
 from .go import world
 from .go_lib import legacy, probes
 
 ACTIONS = "pr-actions.toml"
 WORKFLOWS = ".github/workflows/"  # a repository without a release policy: any workflow change is a CI change (GitHub's layout)
+
+
+def research_dir(w: probes.World) -> Path | None:
+    """The directory of the review files, or None when the setting ci_research_dir is not set."""
+    path = w.settings.get("ci_research_dir")
+    return Path(str(path)).expanduser() if path else None
 
 
 class MergeReady(Model):

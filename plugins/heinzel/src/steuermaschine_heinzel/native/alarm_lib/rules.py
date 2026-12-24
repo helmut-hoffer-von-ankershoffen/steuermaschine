@@ -18,10 +18,6 @@ BAD_JOB = ("failure", "cancelled", "timed_out", "startup_failure")
 CANDIDATE_HOURS = 12
 QUEUE_GATES = ("merge freeze", "main's latest run is not green", "main CI evidence is unknown", "batch cadence", "release")
 TRAP = "see RCA trap: checks attached to another suite"
-REHEARSAL_OPEN_MIN = 240
-SUSPECT_CAP = 8
-
-
 def alarm(cls: str, key: str, text: str) -> dict:
     return {"cls": cls, "key": key, "text": " ".join(str(text).split())}
 

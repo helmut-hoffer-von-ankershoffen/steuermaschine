@@ -4045,12 +4045,6 @@ def open_bump_pr(version: str, bump_kind: str, intro: str, refresh: bool) -> Non
     raise Stop("tag-on-green-main bump PR creation is blocked until its --open-pr push is release-scoped")
 
 
-def checkout_branch(work: str) -> str:
-    """release.sh leaves the release checkout on the branch it pushed."""
-    return wire.run(["git", "-C", work, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True,
-                          check=False).stdout.strip()
-
-
 def bump_runs(sha: str) -> list[dict] | None:
     listing = hzlib.ghj("api", f"repos/{CORE}/" + BUMP_RUN_LISTING.format(workflow=core_facts.ci_file(), sha=sha), default=None)
     rows = listing.get("workflow_runs") if isinstance(listing, dict) else None
@@ -4947,4 +4941,3 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
             print(f"STOPPED: {stop}. Run the same command again to continue; freeze state is preserved.", file=sys.stderr)
         # Never "later" while main is frozen: 75 writes no gap note and no ALERT, and the next run of the timer would wait for that freeze.
         return 1 if hzlib.merge_frozen() else stop.code
-

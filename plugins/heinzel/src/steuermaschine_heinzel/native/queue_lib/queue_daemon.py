@@ -1868,7 +1868,7 @@ _asks_read = 0.0
 
 
 def record_asks(now: float) -> None:
-    """The combined ask alarm (`sm alarm asks`), at most every ASKS_EVERY seconds; a failure is logged, never stops merges."""
+    """The one alarm for open beads that ask for a human look (alarm_lib/asks.py), at most every ASKS_EVERY seconds; a failure is logged, never stops merges."""
     global _asks_read
     if now - _asks_read < ASKS_EVERY:
         return

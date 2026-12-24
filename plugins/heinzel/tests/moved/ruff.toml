@@ -1,4 +1,4 @@
-# Moved tests keep their text (port/move.py verify); only their import lines changed. Not relinted.
+# These tests came over from the old tools with their text. Not relinted.
 line-length = 160
 
 [lint.per-file-ignores]

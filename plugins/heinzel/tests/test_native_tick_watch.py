@@ -272,3 +272,8 @@ def test_merged_shows_the_merge_commit_only_when_github_gives_one(tmp_path, monk
     merged = pr_view(state="MERGED") | {"mergeCommit": {"oid": "0123456789abcdef"}}
     gh = FakeGh().on("pr view 8", merged)
     assert invoke(build(tmp_path, monkeypatch, gh), ["ci", "watch", "8"]).stdout == "PR #8: merged (012345678)\n"
+
+
+def test_every_setting_of_the_area_has_a_description_and_its_prefix():
+    for name, field in tick.TickSettings.model_fields.items():
+        assert name.startswith("tick_") and field.description, name

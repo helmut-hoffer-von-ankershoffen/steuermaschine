@@ -1,5 +1,5 @@
-# The modules listed here moved verbatim from the old tools (port/move.py verify proves it). They are not
-# reformatted or relinted: a changed line would break the move verifier and hide a real change from review.
+# The modules listed here came over from the old tools. They are not reformatted or relinted: that would hide a
+# real change from review.
 # wire.py and every other file in this directory are checked normally.
 line-length = 160
 

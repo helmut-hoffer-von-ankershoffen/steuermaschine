@@ -1,9 +1,6 @@
-"""The repository identity the admission is bound to, and the PR key shape of the PR actions file.
+"""The repository identities, and the PR key shape of the PR actions file.
 
-`CORE` is a reviewed constant, on purpose not a setting: an admission needs three values to agree (this constant, the
-origin of the checkout, the repository literal in trusted main), and only this one is out of the operator's hands.
-The moved code refers to this module as `hzlib`, the name it had, so its lines stay as they were. The values and
-`split_key` are those of the former module of that name (pinned by tests/test_native_admission_ops.py).
+`CORE` is a reviewed constant, on purpose not a setting: it is out of the operator's hands.
 """
 
 from __future__ import annotations

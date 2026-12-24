@@ -1,7 +1,5 @@
 """Shared by the hz-* tools (imported, never run): gh calls, tool loading, PR keys, flakes, notes."""
 
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -9,15 +7,12 @@ import stat
 import subprocess
 import sys
 import time
-import tomllib
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
 from . import wire  # moved: records, processes and what used to be separate scripts
 from . import gh_budget, ruleset
 from ... import state as statedir  # the plugin's state paths
 
-TOOLS = Path(__file__).resolve().parent
 OWNER = "helmut-hoffer-von-ankershoffen"
 OWNER_EMAIL = f"1826050+{OWNER}@users.noreply.github.com"
 CORE = f"{OWNER}/heinzel"
@@ -54,24 +49,6 @@ def queue_repos() -> dict[str, str]:
 RUN_URL = re.compile(r"/runs/(\d+)")
 
 
-class _GateChecks:
-    """The merge-gate workflow's checks (Core's release policy at main), read on use: hzlib is imported by core_facts."""
-
-    def _names(self) -> tuple[str, ...]:
-        from . import core_facts
-
-        return core_facts.api_checks()
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._names())
-
-    def __contains__(self, name: object) -> bool:
-        return name in self._names()
-
-
-GATE_CHECKS = _GateChecks()
-
-
 def _aggregate() -> str:
     from . import core_facts
 
@@ -82,9 +59,6 @@ def _ci_file() -> str:
     from . import core_facts
 
     return core_facts.ci_file()
-
-
-ADVISORY_REVIEW = set(ruleset.ADVISORY_REVIEW)  # advisory only where no ruleset requires checks (queue_lib/ruleset.py)
 
 
 def release_holds() -> Path:
@@ -446,7 +420,7 @@ HEAD_SETTLE_SECONDS = 60  # `sm queue add` reads a PR head again this long while
 
 
 def sleep(seconds: float) -> None:
-    time.sleep(seconds)
+    wire.sleep(seconds)
 
 
 def split_key(tokens: list[str] | str) -> tuple[str, str, str]:

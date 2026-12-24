@@ -24,6 +24,7 @@ from steuermaschine.native import Group, native, runtime
 from . import merge_tier
 from .dispatch_lib import focused
 from .dispatch_lib import rules as c
+from .pr_update import resolve_repo
 
 JOURNAL = "heinzel.journal"
 
@@ -220,22 +221,28 @@ def ci_one_dispatch(branch: str = typer.Argument(..., metavar="BRANCH", help="Th
     "--job takes the exact name or a unique part of it. --repeat N (at most 10, needs --job) re-runs that job N times one after\n"
     "another and prints the tally; for a flaky TEST prefer `sm ci one dispatch --test ... --repeat N` (one job, one setup).\n"
     "Runs of the CI workflow, or of another workflow when every job re-run is a required check of Core's policy (never the\n"
-    "merge-gate); the run must be finished and the receipt names the workflow. The same capacity guards as dispatch apply. With Core's merge tier at\n"
+    "merge-gate); the run must be finished and the receipt names the workflow. The same capacity guards as dispatch apply, except that a\n"
+    "full job ceiling never refuses a run on main. In another repository (--repo): a run that reports one of its required checks, on a PR\n"
+    "also any other check the queue holds the PR on; its releases are never repeated here. With Core's merge tier at\n"
     "main (ADR 0149) a rerun of a red PR or main run is a valid repair (a pass is filed as a flake): main needs no --force;\n"
     "release/* always does. A main run whose every failed job lost its self-hosted runner (runner-lost: GitHub's annotation,\n"
     "`sm why RUN`) needs no --force either, at attempt 1 only (--job then takes the exact name); a second loss needs it."))
 def ci_one_rerun(target: int = typer.Argument(..., metavar="PR|RUN", help="A PR number, or a run id."),
                  job: str | None = typer.Option(None, "--job", metavar="NAME", help="Only this job: its exact name or a unique part."),
+                 repo: str | None = typer.Option(None, "--repo", metavar="REPO", help="The repository: core, plugins, acme, sf, sm or OWNER/NAME (default: Core)."),
                  workflow: str = typer.Option("CI", "--workflow", metavar="NAME", help="For a PR: the workflow whose newest run is re-run (default CI)."),
                  repeat: int = typer.Option(1, "--repeat", metavar="N", help="Sequential re-runs of that one job, 1 to 10."),
                  wait: bool = typer.Option(False, "--wait", help="Wait for a slot, then for the result, and print it."),
                  force: bool = typer.Option(False, "--force", help="Allow a run on main or release/*; no guard is lifted.")) -> FocusedRun:
     rt = runtime()
 
-    def tier() -> bool:
-        return merge_tier.active_at_main(Gh(rt.providers.commands, repo=str(rt.settings.get("repo") or "")), rt.settings)
+    core = str(rt.settings.get("repo") or "")
+    other = resolve_repo(repo)[0] if repo else core
 
-    args = SimpleNamespace(target=str(target), job=job, workflow=workflow, repeat=repeat, wait=wait, json=False, force=force,
+    def tier() -> bool:
+        return merge_tier.active_at_main(Gh(rt.providers.commands, repo=core), rt.settings)
+
+    args = SimpleNamespace(target=str(target), repo="" if other.lower() == core.lower() else other, job=job, workflow=workflow, repeat=repeat, wait=wait, json=False, force=force,
                            merge_tier=tier)
     return call("rerun", focused.cmd_rerun, args, "sm ci one status")
 

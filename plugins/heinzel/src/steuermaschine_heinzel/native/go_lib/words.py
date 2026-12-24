@@ -8,12 +8,7 @@ import shlex
 TRAPS = {
     "sha": "Validation SHA trap: never dispatch a validation run on the exact SHA that is or will be a PR head; "
            "merge-gate and coverage-floor attach to the oldest suite of that SHA and the PR sits BLOCKED with every check green.",
-    "batch": "Batch plan trap: pre-open plans prepared at one main are valid for the FIRST merge only; "
-             "after any merge every other prepared packet is stale and must be rebuilt on the new main.",
-    "truncated": "Truncated inventory: `prepare`/`apply` can refuse with 'truncated inventory' right after a run ends; "
-                 "that is a retry of the identical command, not a new packet.",
-    "idle": "Idle window: apply needs zero active Actions runs and takes the queue, train and release locks; "
-            "start nothing (push, dispatch, rerun) until it reports success.",
+    "batch": "One at a time: each merge moves main, and the queue brings every other PR up to date before it merges it; push nothing for that.",
     "first_attempt": "First-attempt rule: a failed candidate job is never rerun; read ALL failures first "
                      "(e2e lanes stop at the first one and hide the rest), fix forward, drop the candidate, cut again.",
     "consumer": "Consumer pin: a Core change to pyproject dependencies or extras breaks the ten plugin Consumer jobs "
@@ -25,23 +20,17 @@ TRAPS = {
     "held": "Held is not broken: the updater installs a release only once its acceptance.json marker says accepted; the release tail "
             "uploads it at the verdict and only then marks it Latest. Never install by hand to make it live.",
     "red": "Red main: read the failing job first, a rerun is never the fix; nothing merges and nothing is cut onto a red main.",
-    "cycle": "Every correction costs a full cycle (new head, new packet, review, apply, 25 min CI): "
+    "cycle": "Every correction costs a full cycle (new head, local check, 25 min CI): "
              "read every failing check before changing the head, and change it once.",
-    "review": "The apply review binds the exact bytes: the verdict line must carry the sha256 of the canonical prepared JSON; "
-              "any re-prepare changes it and needs a new verdict.",
-    "rehearsal": "A red rehearsal is the candidate failing in advance: lanes stop at the first failure and hide the rest; "
-                 "fix forward on main and rehearse again, never cut onto it.",
-    "focus": "A declared focus head blocks the cut: no rehearsal and no train until it is merged (or `sm focus done`); "
+    "review": "A verdict counts for exactly the bytes it names: whatever changes them needs a new verdict.",
+    "focus": "A declared focus head blocks the next release until it is merged (or `sm focus done`); "
              "validate it on a validation/* commit of its own, never on the SHA that becomes the PR head.",
     "sonar": "sm review sonar handles bugs and vulnerabilities only; code smells need a new head.",
-    "plan_stale": "A plan binds one head and one main: the same command voids packet, reviews and prepare and builds them again on the new "
-                  "main; the old verdicts do not carry over. Never apply a plan prepared at an older main.",
+    "plan_stale": "A run binds one head and one main: the same command starts again on the new main; the old verdicts do not carry over.",
     "new_head": "A new head is a new run and a whole new cycle: run the command on the worktree, it supersedes this run; never reuse "
                 "a verdict of the old head.",
     "interrupted": "The process of that step is gone: the same command continues from the saved state and adopts what the step already did; "
                    "do not redo the step by hand.",
-    "compose": "A failed compose is re-adopted by every resume until a fresh compose runs: read why it failed, fix and publish the fix, then "
-               "resume. Never rerun the failed run and never drop a release past its tag.",
 }
 
 
@@ -53,8 +42,8 @@ class Words:
     def trap(self, key: str | None) -> str:
         return TRAPS.get(key or "", "")
 
-    def drop(self, version: str, has_drop: bool) -> str:
-        return f"sm release drop {version}" if has_drop else f"sm release resume {version} --pause"
+    def drop(self, version: str) -> str:
+        return f"sm release drop {version}"
 
     def ci_why(self, run: object) -> str:
         return f"sm ci why {run}"
@@ -64,9 +53,6 @@ class Words:
 
     def release_why(self, version: str) -> str:
         return f"sm why {q(version)}"
-
-    def release_finishing(self, version: str) -> str:
-        return f"the release runner finishing v{version}"
 
     def main_evidence(self) -> str:
         return "sm why main"
@@ -92,14 +78,9 @@ class Words:
     def ship(self, number: object) -> str:
         return f"sm head ship {number}"  # go writes it as `sm ship N --live` (surface.RENAMES)
 
-    def pr_open(self, worktree: str, bead: str, subject: str, body: str | None = None) -> str:
-        return f"sm ship {q(worktree)} --live --set bead={q(bead)} --set title={q(subject)}" + (f" --set body={q(body)}" if body else "")
-
-    def apply_head(self) -> list[str]:
-        return ["sm", "head", "apply"]
-
-    def preopen_help(self) -> str:
-        return "sm ship --help"
+    def ship_worktree(self, worktree: str) -> str:
+        """The plan for a head that is only local; it names the call that goes on."""
+        return f"sm ship {q(worktree)}"
 
     def focus(self, verb: str, worktree: object = None, entry: dict | None = None) -> str:
         """`sm focus list|done`. An entry that only the old focus file holds cannot be taken off with `done`: the
@@ -110,12 +91,9 @@ class Words:
             return f"sm focus add {q(worktree)} --for {entry.get('for')} && sm focus done {q(worktree)}"
         return f"sm focus {verb}" + (f" {q(worktree)}" if worktree is not None else "")
 
-    def rehearse(self, rest: str, typed: bool = True) -> str:
-        return "sm release cut --help"  # no rehearsal any more
-
     def cut(self, version: str = "") -> str:
-        """The cut of the next version: `sm release cut VERSION` (the pipeline needs the exact version)."""
-        return f"sm release cut {version or 'VERSION'}"
+        """The next release, by its exact version."""
+        return f"sm release drive {version or 'VERSION'}"
 
     def pipeline(self, subject: str, verb: str, arg: str) -> str:
         return f"sm {subject} {verb} {q(arg)}"

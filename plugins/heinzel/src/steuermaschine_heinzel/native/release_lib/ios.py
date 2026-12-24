@@ -456,10 +456,6 @@ def parse_status(text: str) -> list[dict[str, Any]]:
     return rows
 
 
-def next_build(rows: list[dict[str, Any]]) -> str:
-    return str(max((int(r["build"]) for r in rows), default=0) + 1)
-
-
 def internal_group_refusal(text: str) -> bool:
     """Match the exact relationship POST and single Apple error observed during automatic assignment."""
     match = re.match(r"^POST /v1/betaGroups/[^/\s]+/relationships/builds: HTTP 422\s+", text)

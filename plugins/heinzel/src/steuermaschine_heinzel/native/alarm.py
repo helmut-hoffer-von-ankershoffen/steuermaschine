@@ -1,4 +1,4 @@
-"""alarm: stall and failure alarms. `check` reads the world now, `list` prints what is recorded. Both read only:
+"""alarm: stall and failure alarms. `list` prints what is recorded, `list --check` reads the world now. Both read only:
 nothing is written and nobody is notified (the loop that owns the alarm state records and notifies)."""
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def recorded(w: Any) -> dict[str, Any]:
 
 def recorded_alarms(providers: Any, settings: Any) -> list[Any]:
     """For the hook `sm_alarms`: the recorded ALERT and WARN alarms, without any network read. This is what makes
-    `sm alarm ack KEY` accept the keys `go` and `alarm check` print."""
+    `sm alarm ack KEY` accept the keys `go` and `alarm list` print."""
     from steuermaschine.plugins import Alarm
 
     from .go import world_of
@@ -84,20 +84,8 @@ def recorded_alarms(providers: Any, settings: Any) -> list[Any]:
     return [Alarm(row.key, row.level.lower(), row.text, "") for row in rows(watch.recorded_rows(recorded(w))) if row.level in ("ALERT", "WARN")]
 
 
-@native("alarm check", writes=False, replaces=("hz-alarm",), help=H(
-    "Read GitHub, the queue and the release receipt now; print ALERT and WARN lines, or OK.",
-    "Use at every tick; exit 3 means an unacknowledged ALERT holds.",
-    "nothing (read-only; it records nothing and notifies nobody: the alarm loop does both).",
-    "sm alarm check", "act on each ALERT, then sm alarm ack KEY",
-    "ALERT: a queued PR green and unmerged over 15 min (names the cause); main's latest CI run failed (names the jobs); a\n"
-    "release candidate run with a failed or cancelled job; a release paused or stuck over 30 min; a fleet Mac that answers on the LAN\n"
-    "but not over its ssh alias (Tailscale stopped; the line names the Mac and the `ssh NAME.local` fallback).\n"
-    "Core's signed channel file missing or over 48 h old while CHANNEL_FILE is on (channel-file): after 7 days Beta and Dev Macs stop updating.\n"
-    "From the queue tick: a release workflow of Core broken (release-workflow:FILE); steuermaschine's own main red (sm-main-red:FILE, names the jobs);\n"
-    "GitHub takes no noreply address from the account, so nothing is merged (merge-author, names the setting).\n"
-    "From the performance samples: an hz process whose memory keeps growing (memory-leak:HOST:SERVICE), no samples at all (memory-watch-blind).\n"
-    "WARN: a check that could not be read (`ALARM CHECK ... unavailable`). Alarms another source recorded are listed too."))
 def alarm_check() -> Alarms:
+    """What GitHub, the queue and the release receipt say now, beside the recorded alarms."""
     w = world()
     now = w.now()
     found = watch.merged(watch.collect(w, now), recorded(w), now)
@@ -109,9 +97,16 @@ def alarm_check() -> Alarms:
     "Use at every tick, and whenever you want the alarm keys or to see what is acknowledged.",
     "nothing (read-only; without --check local reads only: the alarm state, the session transcript, the tracking document).",
     "sm alarm list            (every tick: sm alarm list --check)", "sm alarm ack KEY once you act on an alarm",
-    "--check reads GitHub, the queue and the release receipt now (the old `sm alarm check`) and adds the deadline watch (the old\n"
-    "`sm tick`: new crash reports, a changed tool environment). ASKS lists owner messages nobody reviewed yet (the old `sm doc asks`).\n"
-    "Exit 3 while an unacknowledged ALERT holds."))
+    "--check reads GitHub, the queue and the release receipt now and adds the deadline watch (new crash reports, a changed tool\n"
+    "environment). ASKS lists owner messages nobody reviewed yet. Exit 3 while an unacknowledged ALERT holds.\n"
+    "ALERT: a queued PR green and unmerged over 15 min (names the cause); main's latest CI run failed (names the jobs); a\n"
+    "release candidate run with a failed or cancelled job; a release paused or stuck over 30 min; a fleet Mac that answers on the LAN\n"
+    "but not over its ssh alias (Tailscale stopped; the line names the host and the `ssh NAME.local` fallback).\n"
+    "Core's signed channel file missing or over 48 h old while CHANNEL_FILE is on (channel-file): after 7 days Beta and Dev hosts stop updating.\n"
+    "From the queue tick: a release workflow of Core broken (release-workflow:FILE); steuermaschine's own main red (sm-main-red:FILE, names the jobs);\n"
+    "GitHub takes no noreply address from the account, so nothing is merged (merge-author, names the setting).\n"
+    "From the performance samples: an hz process whose memory keeps growing (memory-leak:HOST:SERVICE), no samples at all (memory-watch-blind).\n"
+    "WARN: a check that could not be read (`ALARM CHECK ... unavailable`). Alarms another source recorded are listed too."))
 def alarm_list(check: bool = typer.Option(False, "--check", help="Also read GitHub, the queue and the release receipt now, and run the deadline watch.")) -> Alarms:
     found = alarm_check() if check else Alarms(checked=False, alarms=rows(watch.recorded_rows(recorded(world()))))
     found.asks = owner_asks()

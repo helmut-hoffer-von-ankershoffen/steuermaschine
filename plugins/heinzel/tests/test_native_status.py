@@ -1,6 +1,6 @@
-"""status, native. Parity fixture fixtures/status/status-20261112.json: recorded 2026-11-12 23:05 with
-`.venv/bin/python plugins/heinzel/tests/record_status_fixtures.py 20261112` (real read-only GitHub, Sonar and badge
-answers, and what the old status tool's rows(), render(), slot_line() and the old gate audit print for them).
+"""status, native. Parity fixture fixtures/status/status-20261112.json: recorded 2026-11-12 23:05
+(real read-only GitHub, Sonar and badge answers, and what the old status tool's rows(), render(), slot_line() and the old
+gate audit, all gone now, printed for them).
 No test here starts a process or reads the network."""
 
 import json

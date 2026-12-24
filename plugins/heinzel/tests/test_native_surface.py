@@ -22,7 +22,7 @@ VERBS = ("next", "check", "ship", "review", "release", "why", "status", "flow", 
 # what launchd jobs, hooks and the release train run as child processes: hidden, never stubs
 CALLED = ("daemon queue", "daemon train", "daemon loadguard", "mini leakwatch sample", "guard git", "guard heavy", "guard uv", "gate run", "go",
           "release resume", "head ship", "queue add", "queue list", "ci defer", "ci deferred", "ci rerun", "release train resume-ci", "mini update",
-          "release verify", "release train status", "alarm asks")
+          "release verify", "release train status")
 
 
 def rows(tmp_path):
@@ -67,7 +67,7 @@ def test_every_next_is_a_visible_command_that_parses(tmp_path):
     root = command_tree(app_runtime(tmp_path))
     words = Words()
     texts = [getattr(words, name)(*sample(getattr(words, name))) for name, _ in inspect.getmembers(words, inspect.ismethod) if name not in SKIP]
-    texts += [words.pipeline("head", "admit", "/tmp/wt"), words.pipeline("release", "cut", "0.9.55"), words.drop("0.9.55", False), words.focus("list")]
+    texts += [words.pipeline("head", "admit", "/tmp/wt"), words.pipeline("release", "cut", "0.9.55"), words.drop("0.9.55"), words.focus("list")]
     texts += [f"{r.old} --help" for r in RENAMES if r.new]  # every old name, translated, is a visible command
     problems = []
     for text in texts:
@@ -90,11 +90,32 @@ def test_the_cold_help_table_names_visible_commands(tmp_path):
         assert " ".join(line).startswith(case["expect"]), case
 
 
-def test_the_resolver_answers_an_old_name(tmp_path):
-    out = invoke(app_runtime(tmp_path), ["sonar-close"])
-    assert out.exit_code == 2 and "Did you mean: sm review sonar [PR]" in out.stderr
-    out = invoke(app_runtime(tmp_path), ["ci", "sonar-close", "--pull-request", "1"])
-    assert out.exit_code == 2 and "Renamed: sm review sonar (was: sm ci sonar-close)" in out.stderr and out.stdout == ""
+@pytest.mark.parametrize(("old", "says"), [
+    (["ci", "sonar-close", "--pull-request", "1"], "'sonar-close'. Did you mean: sm review sonar [PR]"), (["ci", "main"], "'main'. Did you mean: sm why main"),
+    (["review", "list"], "'list'. Did you mean: sm review next"), (["release", "rc", "--dry-run"], "'rc'. Did you mean: sm release build [COMMIT]"),
+    (["runners", "apply"], "'runners'. Did you mean: sm self runners apply")])
+def test_the_resolver_answers_an_old_name(tmp_path, old, says):
+    out = invoke(app_runtime(tmp_path), old)
+    assert out.exit_code == 2 and f"No such command {says}" in out.stderr and out.stdout == ""
+
+
+GONE = {
+    "head preflight": "sm check", "head coverage": "sm check", "head junit": "sm check", "head review-brief": "sm review next",
+    "doc skills generate": "sm self doc", "alarm check": "sm alarm list --check", "alarm asks": "sm alarm list", "timing gate": "sm status --metrics", "timing hosted": "sm status --metrics",
+    "timing stages": "sm status --metrics", "ci classify": "sm why", "ci triage prs": "sm why", "ci triage deadline": "sm why", "ci triage review": "sm why",
+    "release cut": "sm release drive VERSION", "release admit prepare": "sm release drive VERSION", "release admit apply": "sm release drive VERSION",
+    "release assets": "sm why", "release train next": "sm why", "release train plan": "sm why",
+    **dict.fromkeys(("release replan", "release notes-audit", "head manifest", "head nonconsumers", "head hash", "ci import-hosted", "ci quarantine flag",
+                     "ci quarantine list", "doc skills link", "doc section", "doc checkpoint", "doc velocity", "doc velocity-record"), "")}
+
+
+def test_a_command_that_is_gone_answers_with_its_successor_and_never_with_the_next_release(tmp_path):
+    rt = app_runtime(tmp_path)
+    for old, today in GONE.items():
+        out = invoke(rt, [*old.split(), "0.9.99"])
+        assert out.exit_code == 2 and out.stdout == "" and "No such command" in out.stderr, (old, out.stderr)
+        assert "drive patch" not in out.stderr, old
+        assert (f"Did you mean: {today}" in out.stderr) if today else ("Did you mean" not in out.stderr), (old, out.stderr)
 
 
 def test_why_picks_the_subject_kind():

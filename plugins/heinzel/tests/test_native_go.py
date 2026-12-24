@@ -1,10 +1,10 @@
-"""go, native. Parity fixture fixtures/go/go-apply-running.json: recorded 2026-11-12 22:33 with
-`python plugins/heinzel/tests/record_go_fixtures.py go apply-running` (the old tool's collect(), decide() and render()
-on the real state, while an apply ran on a predict/bound packet). No test here starts a process or reads the network."""
+"""go, native. fixtures/go/go-real-state.json is a real state recorded on 2026-11-12, go-matrix.json what the old tool
+decided on made-up ones. No test here starts a process or reads the network."""
 
 import json
 import re
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -31,22 +31,26 @@ OLD = re.compile(r"(?<![\w./-])hz-[a-z]")  # an old tool name as a word (a state
 class OldWords(Words):
     """The spelling of the old tool, for byte-for-byte parity of the decision."""
 
+    TRAPS: ClassVar = {  # texts that say today what is true today; the choice of the trap is what the recording proves
+        "batch": "Batch plan trap: pre-open plans prepared at one main are valid for the FIRST merge only; "
+                 "after any merge every other prepared packet is stale and must be rebuilt on the new main.",
+        "cycle": "Every correction costs a full cycle (new head, new packet, review, apply, 25 min CI): "
+                 "read every failing check before changing the head, and change it once.",
+    }
+
     def trap(self, key):
-        text = super().trap(key)
+        text = self.TRAPS.get(key) or super().trap(key)
         return (text.replace("`sm queue why`", "`hz-queue why`").replace("only sm mini verify proves", "only hz-verify-mini proves")
                 .replace("`sm focus done`", "`hz-go focus done`").replace("sm review sonar handles", "hz-sonar-close handles"))
 
-    def drop(self, version, has_drop):
-        return f"hz-release {version} " + ("--drop-candidate" if has_drop else "--pause")
+    def drop(self, version):
+        return f"hz-release {version} --drop-candidate"
 
     def ci_why(self, run):
         return f"hz-ci-cause {run}"
 
     def release_status(self):
         return "hz-release-status"
-
-    def release_finishing(self, version):
-        return f"hz-release finishing v{version}"
 
     def main_evidence(self):
         return "hz-main-evidence"
@@ -73,23 +77,8 @@ class OldWords(Words):
     def ship(self, number):
         return f"hz-ship {number}"
 
-    def pr_open(self, worktree, bead, subject, body=None):
-        return f"cd {q(worktree)} && hz-pr-open {q(bead)} {q(subject)}" + (f" --body-file {q(body)}" if body else "")
-
-    def apply_head(self):
-        return ["hz-focused-admit", "apply"]
-
-    def prepare(self, packet, core_repo, review_root, out_file):
-        return f"hz-focused-admit prepare {q(packet)} --core-repo {q(core_repo)} --review-root {q(review_root)} > {q(out_file)}"
-
-    def preopen_help(self):
-        return "hz-admit-wave preopen --help"
-
     def focus(self, verb, worktree=None, entry=None):
         return f"hz-go focus {verb}" + (f" {q(worktree)}" if worktree is not None else "")
-
-    def rehearse(self, rest, typed=True):
-        return f"hz-rehearse {rest}"
 
     def cut(self, version=""):
         return "hz-train tick --now"
@@ -103,9 +92,6 @@ def renamed(doc):
     # Legacy fixtures model complete inventories; make that premise explicit.
     recent = doc["state"].get("runs")
     doc["state"]["active_runs"] = {"complete": isinstance(recent, list), "runs": [r for r in recent if r.get("status") in rules.ACTIVE] if isinstance(recent, list) else []}
-    tools = doc["state"].get("tools")
-    if isinstance(tools, dict) and "unknown" not in tools:
-        doc["state"]["tools"] = {"rehearse": tools.get("hz-rehearse"), "drop_candidate": tools.get("drop_candidate")}
     return doc
 
 
@@ -123,21 +109,12 @@ def old_lines(decision):
 
 
 # ------------------------------------------------------------------ parity with the old tool
-def test_the_decision_on_the_recorded_real_state_equals_the_old_tools_byte_for_byte():
-    doc = recorded("go-apply-running.json")
-    mine = rules.decide(doc["state"], doc["now"], OldWords())
-    assert old_shape(mine) == old_shape(doc["decision"]) and old_lines(mine) == old_lines(doc["decision"])
-
-
-def test_all_62_decisions_of_the_old_tools_own_test_file_are_reproduced_byte_for_byte():
-    # fixtures/go/go-matrix.json: recorded 2026-11-12 with `record_go_fixtures.py matrix OLD/tests/test_go.py`: every
-    # decide() call of the old tool's 48 tests, with its state, time, decision and text.
+def test_the_decisions_of_the_old_tools_own_test_file_are_reproduced_byte_for_byte():
+    # Recorded 2026-11-12: every decide() call of the old tool's tests, with its state, time, decision and text. The cases
+    # that needed a packet, a receipt, a process, a rehearsal or the old way to drop a candidate went with that code.
     matrix = [renamed(doc) for doc in json.loads((FIXTURES / "go-matrix.json").read_text())]
-    assert len(matrix) == 62 and len({doc["decision"]["kind"] for doc in matrix}) >= 20
-    retired = lambda doc: (doc["state"].get("tools") or {}).get("rehearse") or (doc["state"].get("rehearse") or {}).get("last") or (doc["state"].get("rehearse") or {}).get("current")  # noqa: E731
+    assert len(matrix) == 17 and len({doc["decision"]["kind"] for doc in matrix}) >= 10
     for n, doc in enumerate(matrix):
-        if retired(doc):  # the old tool's rehearsal decisions: `sm release rehearse` is deleted
-            continue
         mine = rules.decide(doc["state"], doc["now"], OldWords())
         assert ("active runs unknown" in mine["facts"][0]) is not doc["state"]["active_runs"]["complete"], n
         assert old_shape(mine) == old_shape(doc["decision"]) and old_lines(mine) == old_lines(doc["decision"]), (n, doc["decision"]["kind"])
@@ -149,16 +126,15 @@ def test_no_decision_of_the_matrix_names_an_old_tool_in_sm_words():
         assert not OLD.search(text), (n, OLD.search(text), text)
 
 
-def test_in_sm_words_no_line_names_an_old_tool_and_the_information_is_the_same():
-    doc = recorded("go-apply-running.json")
+def test_a_real_state_is_decided_in_sm_words():
+    doc = renamed(json.loads((FIXTURES / "go-real-state.json").read_text()))
     report = go_mod.report(doc["state"], doc["now"])
     text = "\n".join(report.render())
     assert not OLD.search(text), OLD.search(text)
-    assert report.kind == doc["decision"]["kind"] == "apply-running" and report.next == ""
-    assert report.waiting_on == doc["decision"]["waiting"].replace("hz-go", "sm go")
-    assert report.aside == doc["decision"]["side"]
-    assert [a.phase for a in report.also][1:] == ["backlog: PR #690 (fix/cgdn-prerelease-hold cb15803c6) every check green but BLOCKED -> sm why 690",
-                                                 "backlog: PR #784 (feat/py-bundle-0912b 45654064e) red: Focused tests (python), CI OK, coverage-floor -> sm why 784"]
+    assert report.kind == "focus-local" and report.next == "sm ship '~/Code/heinzel-e2e-details'"
+    assert report.aside == ["PR #630 (feat/audio-halo-swarm a18d5f62e) conflicts with main", "PR #585 (ci/affected-selector 017a00b0b) conflicts with main"]
+    assert [a.phase for a in report.also] == ["backlog: PR #690 (fix/cgdn-prerelease-hold cb15803c6) every check green but BLOCKED -> sm why 690",
+                                              "backlog: PR #784 (feat/py-bundle-0912b 45654064e) red: Focused tests (python), CI OK, coverage-floor -> sm why 784"]
 
 
 # ------------------------------------------------------------------ pure decisions
@@ -171,18 +147,11 @@ def pr_row(number, branch="fix/x", head="a" * 40, merge="CLEAN", checks=(("CI OK
             "statusCheckRollup": [{"name": n, "status": s, "conclusion": c} for n, s, c in checks]}
 
 
-def packet(**over):
-    base = {"dir": "/p", "packet": "/p/packet.json", "branch": "fix/e2e", "head": HEAD, "main": MAIN, "core_repo": "/wt", "worktree": "/wt",
-            "review_root": "/root", "prepared": "/p/prepare.out", "prepared_sha256": "9a" * 32, "approved_sha256": None, "apply_refused": None,
-            "nonconsumers": "/n/STUCK.json", "body": "/p/PR-BODY.md", "subject": "test(web): fix", "bead": None}
-    return {**base, **over}
-
-
 def state(**over):
-    base = {"main": {"sha": MAIN}, "remote_heads": {"main": MAIN}, "runs": [run_row(1)], "prs": [], "releases": {"latest": "0.9.39"},
+    base = {"main": {"sha": MAIN}, "runs": [run_row(1)], "prs": [], "releases": {"latest": "0.9.39"},
             "queue": {"queued": [], "freeze": False, "verdict": "nothing queued", "main_runs": [], "added": {}}, "train": {"trains": [], "tails": []},
-            "release": {"active": None, "dropped": []}, "holds": {"files": [], "prs": {}}, "procs": [], "receipts": [], "packets": [],
-            "mini": {"cli": "0.9.39", "live": None, "live_ok": None}, "tools": {}, "since_tag": {"count": 0}}
+            "release": {"active": None, "dropped": []}, "holds": {"files": [], "prs": {}},
+            "mini": {"cli": "0.9.39", "live": None, "live_ok": None}, "since_tag": {"count": 0}}
     result = {**base, **over}
     recent = result["runs"]
     result.setdefault("active_runs", {"complete": isinstance(recent, list), "runs": [r for r in recent if r.get("status") in rules.ACTIVE] if isinstance(recent, list) else []})
@@ -197,7 +166,6 @@ def test_go_shows_the_installed_candidate_when_its_final_is_published():
     report = rules.decide(state(mini={"cli": "0.9.39rc2"}), NOW)
     assert report["kind"] == "published-not-live" and "Mini still on 0.9.39rc2" in report["phase"]
     assert rules.decide(state(mini={"cli": "0.9.40rc1"}), NOW)["kind"] == "idle"
-    assert not rules.released({"pipeline": "release.cut", "arg": "0.9.39"}, "0.9.39rc2")
 
 
 def test_go_version_order_keeps_normalized_tags_and_missing_focus_targets():
@@ -206,27 +174,14 @@ def test_go_version_order_keeps_normalized_tags_and_missing_focus_targets():
     assert key("0.9.38") < key("v0.9.39rc2") < key("0.9.39rc10") < key("0.9.39") == key("v0.9.39")
 
 
-def test_idle_cut_ready_and_the_review_wait():
+def test_idle_and_cut_ready():
     assert rules.decide(state(), NOW)["kind"] == "idle"
     cut = rules.decide(state(since_tag={"count": 3}), NOW)
-    assert cut["kind"] == "cut-ready" and cut["next"] == "sm release cut 0.9.40" and "Consumer pin" in cut["trap"]
-    assert rules.decide(state(since_tag={"count": 3}, tools={"rehearse": True}), NOW)["next"] == "sm release cut 0.9.40"
-    review = rules.decide(state(packets=[packet()]), NOW)
-    assert review["kind"] == "packet-prepared" and review["next"] is None and "9a" * 32 in review["waiting"] and review["then"].startswith("after the verdict")
-
-
-def test_an_approved_packet_names_the_whole_apply_command_only_in_an_idle_window():
-    approved = packet(approved_sha256="9a" * 32)
-    idle = rules.decide(state(packets=[approved]), NOW)
-    assert idle["kind"] == "packet-approved" and idle["next"].startswith("sm head apply /p/packet.json --core-repo /wt --review-root /root")
-    assert idle["next"].endswith("--approved-sha256 " + "9a" * 32) and "--nonconsumers /n/STUCK.json" in idle["next"]
-    busy = rules.decide(state(packets=[approved], runs=[run_row(1), run_row(7, branch="fix/y", status="in_progress", conclusion=None)]), NOW)
-    assert busy["next"] is None and busy["waiting"].startswith("idle window: active runs 7 fix/y") and busy["then"].startswith("sm head apply")
+    assert cut["kind"] == "cut-ready" and cut["next"] == "sm release drive 0.9.40" and "Consumer pin" in cut["trap"]
 
 
 def test_candidate_main_and_queue_phases():
-    failed = rules.decide(state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[run_row(1), run_row(5, branch="release/v0.9.40", conclusion="failure")],
-                                tools={"drop_candidate": True}), NOW)
+    failed = rules.decide(state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[run_row(1), run_row(5, branch="release/v0.9.40", conclusion="failure")]), NOW)
     assert failed["kind"] == "candidate-failed" and failed["next"] == "sm ci why 5" and failed["then"].endswith("sm release drop 0.9.40")
     red = rules.decide(state(runs=[run_row(2, conclusion="failure")]), NOW)
     assert red["kind"] == "main-red" and red["next"] == "sm why main"
@@ -235,7 +190,7 @@ def test_candidate_main_and_queue_phases():
     assert stalled["kind"] == "pr-queued-stalled" and stalled["next"] == "sm queue why 12"
     fresh = rules.decide(state(prs=[pr_row(12)], queue={**queue, "added": {"12": NOW - 60}}), NOW)
     assert fresh["kind"] == "pr-queued" and fresh["waiting"] == "the queue tick (launchd, every 5 min) to merge #12"
-    sonar = rules.decide(state(prs=[pr_row(13, head=HEAD, checks=(("SonarCloud Code Analysis", "COMPLETED", "FAILURE"),))], packets=[packet()]), NOW)
+    sonar = rules.decide(state(prs=[pr_row(13, head=HEAD, checks=(("SonarCloud Code Analysis", "COMPLETED", "FAILURE"),))]), NOW)
     assert "sm head sonar 13" in [sonar["next"], *sonar["also"]] or sonar["next"] == "sm head sonar 13"
 
 
@@ -274,44 +229,14 @@ def test_an_unknown_probe_is_named_and_the_decision_is_made_on_the_rest():
     assert d["unknown"] == ["prs: gh exited 1: rate limit"] and d["kind"] == "idle"
 
 
-# ------------------------------------------------------------------ the defect: 'no packet' while one exists or is in the making
-def test_a_focus_head_without_packet_or_process_still_says_no_packet():
+def test_a_focus_head_that_is_only_local_is_shipped_next_and_a_running_ship_carries_it():
     d = rules.decide(state(focus=[focus()]), NOW)
-    assert d["kind"] == "focus-local" and "no packet" in d["phase"]
-
-
-def test_a_packet_of_the_predict_bind_route_carries_the_focus_head():
-    bound = packet(dir="/r/topic/predict/bound-437bb247d164", packet="/r/topic/predict/bound-437bb247d164/packet.json", route="bound")
-    d = rules.decide(state(focus=[focus()], packets=[bound]), NOW)
-    assert d["kind"] == "packet-prepared" and "no packet" not in json.dumps(d)
-
-
-
-
-def test_a_running_prepare_or_admission_for_the_focus_worktree_without_a_readable_packet_is_not_no_packet():
-    for proc in ({"pid": 9, "etime": "00:40", "kind": "prepare", "packet": "m-1/packet.json", "core_repo": "/wt"},
-                 {"pid": 9, "etime": "00:40", "kind": "admit", "worktree": "/wt", "packet": None}):
-        d = rules.decide(state(focus=[focus()], procs=[proc]), NOW)
-        assert d["kind"] == "prepare-running" and "no packet" not in d["phase"] and d["waiting"] == "pid 9 to finish; then run sm go again"
-
-
-def test_process_lines_of_both_eras_are_recognised():
-    old = probes.parse_process(1, "00:29", "/usr/bin/python3 /t/tools/hz-focused-admit apply /r/bound-1/packet.json --core-repo /c")
-    assert old == {"pid": 1, "etime": "00:29", "kind": "apply", "packet": "/r/bound-1/packet.json"}
-    new = probes.parse_process(2, "01:00", "/v/bin/python /v/bin/sm head prepare /r/m-1/packet.json --core-repo /wt --review-root /r --wait --out /r/m-1/prepare.out")
-    assert new["kind"] == "prepare" and new["packet"] == "/r/m-1/packet.json" and new["core_repo"] == "/wt" and new["waits"]
-    opts_first = probes.parse_process(3, "01:00", "python /v/bin/steuermaschine --format json head prepare --wait --out o.json m-1/packet.json")
-    assert opts_first["packet"] == "m-1/packet.json"
-    admit = probes.parse_process(4, "02:00", "/v/bin/python /v/bin/sm head admit /wt --approved abc")
-    assert admit["kind"] == "admit" and admit["worktree"] == "/wt"
-    assert probes.parse_process(5, "1", "vim notes.md") is None
-
-
-def wave(directory: Path, **over):
-    directory.mkdir(parents=True)
-    data = {"branch": "fix/e2e", "head": HEAD, "main": MAIN, "core_repo": "/scratch", "worktree": "/wt", "review_root": str(directory.parent), "kind": "preopen", **over}
-    (directory / "wave.json").write_text(json.dumps(data))
-    return directory
+    assert d["kind"] == "focus-local" and d["next"] == "sm ship /wt" and "local, unpushed (no validation run" in d["phase"]
+    run = {"pipeline": "head.admit", "key": HEAD, "label": "fix/e2e", "arg": "/wt", "status": "running", "running": "check", "pid": 9, "phase": "the local check runs"}
+    going = rules.decide(state(focus=[focus()], pipelines=[{**run, "alive": True}]), NOW)
+    assert going["kind"] == "pipeline-running" and going["next"] is None and not going["also"]
+    stopped = rules.decide(state(focus=[focus()], pipelines=[{**run, "alive": False}]), NOW)
+    assert stopped["kind"] == "pipeline-interrupted" and "local, unpushed" in stopped["also"][0]
 
 
 def make_world(tmp_path, commands=None, **settings):
@@ -325,8 +250,8 @@ def make_world(tmp_path, commands=None, **settings):
 
 # ------------------------------------------------------------------ adopted state files and the sweep
 def test_legacy_readers_fill_defaults_and_fail_closed_on_holds(tmp_path):
-    assert legacy.queue_state(tmp_path)["items"] == [] and legacy.alarm_state(tmp_path) == {} and legacy.focus_entries(tmp_path) == []
-    assert not legacy.merge_frozen(tmp_path) and legacy.rehearsal_state(tmp_path) is None and legacy.release_receipt(tmp_path) is None
+    assert legacy.queue_state(tmp_path)["items"] == [] and legacy.alarm_state(tmp_path) == {}
+    assert not legacy.merge_frozen(tmp_path) and legacy.release_receipt(tmp_path) is None
     (tmp_path / "release-holds").write_text("not a directory")
     assert legacy.merge_frozen(tmp_path)  # a malformed hold blocks like an owned one
     (tmp_path / "queue.json").write_text(json.dumps({"items": [{"key": "7", "status": "queued", "added": 5}], "blocked": "merge freeze is on"}))
@@ -370,7 +295,7 @@ def runtime_for(tmp_path, commands):
     (state_dir / "focused-admission-receipts").mkdir(parents=True)
     (state_dir / "alarm.json").write_text(json.dumps({"stall:801": {"cls": "ALERT", "text": "STALL #801 BLOCKED; hz-queue why", "first": 5, "acked": False}}))
     stack = stack_of(plugin)
-    settings, _ = stack.validate({"heinzel": {"repo": "o/core", "legacy_state_dir": str(state_dir), "core_repo_dir": "/core", "go_packet_globs": [str(tmp_path / "no/*.json")]}}, Path("."))
+    settings, _ = stack.validate({"heinzel": {"repo": "o/core", "legacy_state_dir": str(state_dir), "core_repo_dir": "/core", }}, Path("."))
     return Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"]), stack, settings, _providers=fake_providers(commands=commands))
 
 
@@ -380,7 +305,7 @@ def test_go_in_text_through_the_command_tree(tmp_path):
     assert out.exit_code == 0, out
     lines = out.stdout.splitlines()
     assert lines[0] == "ALERT    STALL #801 BLOCKED; sm queue why  (silence: sm alarm ack stall:801)"
-    assert lines[1] == f"PHASE    main {MAIN[:8]} green, 3 commits since v0.9.39, no candidate" and lines[2] == "NEXT     sm release 0.9.40"
+    assert lines[1] == f"PHASE    main {MAIN[:8]} green, 3 commits since v0.9.39, no candidate" and lines[2] == "NEXT     sm release drive 0.9.40"
     assert lines[-1].endswith("s, read-only)") and not OLD.search(out.stdout)
     assert not [argv for argv in commands.calls if argv[0] not in ("git", "gh", "ps", "hz")]
 
@@ -429,7 +354,7 @@ def test_an_alert_acknowledged_with_sm_alarm_ack_no_longer_leads_go():
 def test_go_items_for_the_core_frame_carry_phase_next_and_the_rest(tmp_path):
     rt = runtime_for(tmp_path, scripted(tmp_path))
     items = go_mod.go_items(rt.providers, rt.settings)
-    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release 0.9.40"  # the visible verb, as sm go prints it
+    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release drive 0.9.40"  # the visible verb, as sm go prints it
 
 
 # ------------------------------------------------------------------ the rehearsal verdict: the store document first, the old file only without one
