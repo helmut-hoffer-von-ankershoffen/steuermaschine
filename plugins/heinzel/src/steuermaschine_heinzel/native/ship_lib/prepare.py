@@ -15,8 +15,9 @@ and a second `sm ship`. This module runs first and does three things:
   refuse    what cannot be derived (no title, an origin that is none of the four, a work branch that is main, a
             dirty tree, a conflict) is listed in ONE refusal, each with the exact `--set` or command that fixes it
 
-A command that fails (no network, a scripted machine) leaves its part out and never refuses by itself: the steps
-after this one check the same things and say so.
+A command that fails (a scripted machine) leaves its part out and never refuses by itself: the steps after this one check the
+same things and say so. But when GitHub does not answer the fetch of main, the run ends here (exit 75), and so it does when a
+lock file in the clone stops every fetch: the checks would take minutes on an old main, and the push would then find out.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from steuermaschine import fetching
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 
 from ... import dropped_release
 from ... import state as statedir
@@ -65,8 +66,11 @@ def merge_main(commands: Any, worktree: str, branch: str = "", live: bool = True
     """(merged, problem): bring origin/main into a branch that is behind it. Only a definite answer acts; a clean tree is needed.
     A release/* or bump/* branch is never merged (its head must stay on the candidate base): behind means refused. Without
     `live` nothing is written: a dry run only says that it would merge."""
-    if fetching.fetch(["git", "-C", worktree, "fetch", "--quiet", "origin", "main"], run=commands.run).rc:
-        return False, ""  # offline or scripted: the push step fetches again and says so
+    fetched = fetching.fetch(["git", "-C", worktree, "fetch", "--quiet", "origin", "main"], run=commands.run)
+    if fetched.lost:
+        raise Wait(f"cannot fetch origin/main: {fetched.lost}; nothing was checked or pushed. Run the same command again later", "GitHub")
+    if fetched.rc:
+        return False, fetched.locked  # any other no: the push step fetches again and says so
     if git(commands, worktree, "merge-base", "--is-ancestor", "origin/main", "HEAD")[0] != 1:
         return False, ""  # contained already (0), or not answerable
     if branch.startswith(PROTECTED_BRANCHES):

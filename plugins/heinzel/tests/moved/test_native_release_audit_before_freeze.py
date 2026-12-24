@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from steuermaschine import fetching
+
 RELEASE = "hz-" + "release"
 A = "a" * 40
 
@@ -166,6 +168,63 @@ def test_an_rc_stop_keeps_the_freeze_once_a_branch_pr_or_tag_is_pushed(tool, hom
         rel.release_core("0.9.17rc1", "Intro", 60)
     assert frozen(), "the candidate's base must not move once anything is on GitHub"
     assert any(line.startswith("note: merge freeze kept: release/v0.9.17rc1") for line in said)
+
+
+@pytest.mark.parametrize("silent", ["once", "still"])
+def test_an_rc_that_github_did_not_answer_ends_with_75_only_when_main_is_open(tool, home, repos, monkeypatch, silent):
+    """75 is "the same command later": the next run of the timer would wait for a freeze that stays, and nobody would hear of it."""
+    rel = tool(RELEASE)
+    monkeypatch.setattr(rel, "has_tag", lambda repo, tag: False)
+    monkeypatch.setattr(rel, "release_pr", lambda tag: None)
+    monkeypatch.setattr(rel.hzlib, "gh", lambda *a, **k: (0, "[]"))
+
+    def stop(*_):
+        if silent == "still":
+            git(repos[2], "remote", "set-url", "origin", str(repos[1]) + "-gone")
+        raise rel.NoAnswer("GitHub did not answer")
+
+    frozen = driven(rel, monkeypatch, "0.9.17rc1", [], stop)
+    assert (rel.main(["0.9.17rc1", "--intro", "Intro"]), frozen()) == ((1, True) if silent == "still" else (75, False))
+
+
+def test_a_cut_ends_when_main_cannot_be_fetched(tool, home, repos, monkeypatch):
+    rel = tool(RELEASE)
+    seed, origin, work = repos
+    runs, limits, plain = [], [], rel.wire.run
+    wire(rel, monkeypatch, ["- feat: one (#12)"], runs)
+    old = git(work, "rev-parse", "main")
+    git(seed, "commit", "-q", "--allow-empty", "-m", "fix: two (#21)")
+    git(seed, "tag", "app-v1")
+    git(seed, "push", "-q", str(origin), "main", "app-v1")
+
+    def hangs(argv, *args, **options):
+        if argv[3:4] == ["fetch"]:
+            limits.append(options["timeout"])
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        return plain(argv, *args, **options)
+
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    monkeypatch.setattr(rel.wire, "run", hangs)
+    with pytest.raises(rel.NoAnswer, match=r"preparation failed \(git fetch\); nothing was cut: GitHub did not answer, asked 3 times"):
+        rel.cut_release_branch(str(work), "v0.9.17rc1", "patch", "Intro")
+    assert limits == [40, 40, 300] and not runs and not rel.cut_record("v0.9.17rc1").exists()
+    assert git(work, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads") == f"main {old}"
+    monkeypatch.setattr(rel.wire, "run", plain)
+    rel.cut_release_branch(str(work), "v0.9.17rc1", "patch", "Intro")
+    assert runs and git(work, "rev-parse", "main", "app-v1").split() == [git(seed, "rev-parse", "main")] * 2, "main and its tags, as `git pull` brought them"
+
+
+def test_a_cut_ends_when_main_of_the_checkout_went_its_own_way(tool, home, repos, monkeypatch):
+    rel = tool(RELEASE)
+    seed, origin, work = repos
+    runs = []
+    wire(rel, monkeypatch, ["- feat: one (#12)"], runs)
+    git(work, "commit", "-q", "--allow-empty", "-m", "fix: here")
+    git(seed, "commit", "-q", "--allow-empty", "-m", "fix: there (#21)")
+    git(seed, "push", "-q", str(origin), "main")
+    with pytest.raises(rel.Stop, match=r"preparation failed \(git merge\); nothing was cut: .*fast-forward") as stopped:
+        rel.cut_release_branch(str(work), "v0.9.17rc1", "patch", "Intro")
+    assert stopped.value.code == 1 and not runs
 
 
 def test_a_final_stop_after_the_freeze_keeps_it(tool, home, repos, monkeypatch):

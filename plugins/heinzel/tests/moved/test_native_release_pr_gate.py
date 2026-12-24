@@ -71,7 +71,8 @@ def test_release_pr_prepares_locally_then_uses_scoped_normal_push(tool, monkeypa
     assert push_call[0] == [*gate, "git", "push", "--quiet", "origin", f"{checked}:refs/heads/release/v0.9.17"]
     assert {name: push_call[1]["env"][name] for name in release.RELEASE_PR_PUSH_ENV} == release.RELEASE_PR_PUSH_ENV
     assert not any("--open-pr" in command for command, _ in calls)
-    assert ["git", "-C", work, "pull", "--ff-only", "-q"] in [command for command, _ in calls]
+    assert [command[3:] for command, _ in calls if command[3:4] in (["switch"], ["fetch"], ["merge"])] == [
+        ["switch", "-q", "main"], ["fetch", "-q", "origin"], ["merge", "--ff-only", "-q", "refs/remotes/origin/main"]]
     assert any(command[:3] == ["gh", "pr", "create"] for command, _ in calls)
     commands = [command for command, _ in calls]
     assert max(i for i, command in enumerate(commands) if "ls-remote" in command) < next(

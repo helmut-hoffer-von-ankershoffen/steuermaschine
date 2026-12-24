@@ -55,7 +55,7 @@ QUARANTINE_WIRING = core_facts.Names(lambda: ("Makefile", core_facts.ci_path(), 
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)|^\s*(?:it|test)(?:\.each\([^)]*\))?\(\s*[\"'`]([^\"'`]+)[\"'`]|^\s*func\s+(Test\w+)\(")
 SHA = re.compile(r"[0-9a-f]{40}")
 DIFF_LIMIT_ERROR = "HTTP 406: Sorry, the diff exceeded the maximum number of "  # "files (300)" or "lines (20000)"
-FETCH_TIMEOUT = 300
+FETCH_TIMEOUT = 120  # of the last try: the queue's tick waits for it, and arms nothing meanwhile
 
 
 @dataclass(frozen=True)

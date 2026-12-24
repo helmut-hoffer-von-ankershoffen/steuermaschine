@@ -363,8 +363,7 @@ def prepare(r: Any, version: str) -> dict[str, Any]:
         raise r.Stop(f"replace-tag refused: the remote {branch} exists; it is preserved for review")
     if r.git_ref(work, "status", "--porcelain"):
         raise r.Stop("replace-tag refused: the release checkout is dirty")
-    git(r, work, "switch", "-q", "main")
-    git(r, work, "pull", "--ff-only", "-q")
+    r.update_main(work)
     base = git(r, work, "rev-parse", "HEAD")
     tip = r.hzlib.gh("api", f"repos/{r.CORE}/commits/main", "--jq", ".sha")[1].strip()
     if base != tip or base == original["commit"] or r.git_run(work, "merge-base", "--is-ancestor", original["commit"], base).returncode:

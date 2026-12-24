@@ -128,7 +128,7 @@ class World:
             out = self.local_tag[1] if args[3].endswith("^{commit}") else self.local_tag[0]
         elif args[:3] == ["rev-parse", "--verify", "-q"]:
             out, code = (self.local, 0) if self.local else ("", 1)
-        elif args[0] == "fetch":
+        elif args[0] == "fetch" and args != ["fetch", "-q", "origin"]:
             assert args == ["fetch", "--no-tags", "origin", f"+refs/tags/{TAG}:refs/tags/{TAG}"]
             self.local_tag = self.tag_fetch or (self.tag_now()[0], self.tag_now()[2])
         elif args[:2] == ["rev-parse", "--abbrev-ref"]:
@@ -745,8 +745,8 @@ def test_a_receipt_with_a_broken_record_is_preserved(rel, capsys):
 def test_a_failing_git_command_stops_with_its_output(rel, capsys, monkeypatch):
     plain = rel.world.run
     monkeypatch.setattr(rel.wire, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout="", stderr="cannot lock ref")
-                        if argv[3:4] == ["pull"] else plain(argv, **k))
-    assert replace(rel) == 1 and "git pull failed in the release checkout: cannot lock ref" in capsys.readouterr().err
+                        if argv[3:4] == ["fetch"] else plain(argv, **k))
+    assert replace(rel) == 1 and "release checkout preparation failed (git fetch); nothing was cut: cannot lock ref" in capsys.readouterr().err
 
 
 # ----------------------------------------------------------------------------- the native command

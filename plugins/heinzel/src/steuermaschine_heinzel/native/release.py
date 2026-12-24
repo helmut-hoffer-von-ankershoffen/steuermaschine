@@ -230,6 +230,7 @@ def tell_ios_runs(testflight: release_ios.Stage) -> None:
     "sm release status   (after ACCEPTED: sm release verify VERSION, then sm release after VERSION)",
     "Steps: freeze, main gate, release PR open, previous release accepted, release PR merged, tag, freeze lifted, release\n"
     "published, PyPI, compose, acceptance, verdict. Exit 0: ACCEPTED. Exit 1: stopped (the line says why) or NOT ACCEPTED.\n"
+    "Exit 75: GitHub did not answer before the release branch was pushed; the same command later goes on.\n"
     "VERSION is X.Y.Z, X.Y.ZrcN, `patch` (the unfinished release, else the next patch) or `migrate-legacy`. A release\n"
     "candidate X.Y.ZrcN stays a pre-release: never promoted, never Latest, and never with --live (the Mini follows stable).\n"
     "--live: after ACCEPTED, `sm mini update --minimum VERSION` too; exit 0 only at LIVE-OK (the release train's runs use it).\n"
