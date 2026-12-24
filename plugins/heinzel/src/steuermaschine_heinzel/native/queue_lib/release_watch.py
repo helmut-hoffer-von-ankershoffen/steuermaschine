@@ -9,18 +9,21 @@ limit, and the kept rows are used). For every release workflow (setting release_
 - failure, startup_failure or timed_out: the ALERT `release-workflow:FILE` names the workflow, the run URL and the
   conclusion;
 - success: the alarm is cleared;
-- cancelled: skipped over (a newer push replaced it);
+- cancelled: skipped over (a newer push replaced it), except in a workflow of `WITHOUT` (below);
 - skipped: skipped over, but it proves the workflow file started, so an older `startup_failure` behind it no longer
   holds (an older `failure` does: a skipped push run after a failed tag says nothing about that tag).
 Runs whose head branch is a candidate's tag (`vX.Y.ZrcN`, or a plain `vX.Y.Z`: candidates publish this way) count like runs on main: they are
 read in a second conditional list read (`event=push`, kept as tag_etag/tag_runs), and an unreadable one changes nothing.
 promote.yml also ends as failed when it refuses a candidate and names the missing proof, its normal answer, always in its
-first job and also in a dry run. Such a run is no verdict and is passed over (`refusals`): only a promotion that failed
+first job and also in a dry run. Such a run is no verdict and is passed over (`no_verdict`): only a promotion that failed
 after its proofs were judged is an ALERT.
 candidate.yml: a failed run that the follower of its request (`rc_follow.py`) has not judged yet, or that GitHub ended and not our
 code, is passed over (`followed`): there is nothing to fix on main, and the follower and the build timer say what is next.
 moved-clock.yml (daily): a test that will fail on a later day is a warning and an issue of Core's own, and the run is a success.
 It ends as failed only when it could not look. No release waits for it or for release-page.yml, and their ALERT says so (`WITHOUT`).
+GitHub ends a run at its time limit as cancelled, and no newer run cancels one of these two while it works: so a cancelled one
+that had a machine is an ALERT too. One that never got a machine waited in its queue, and another run took its place: passed
+over (`no_verdict`). While a newer run of the workflow waits or works, a cancelled one raises nothing and ends no ALERT.
 A workflow without a run in the listed window keeps its last verdict. A failing run newer than the one an ALERT was
 acknowledged for raises it again. An unreadable list changes nothing (it is logged): no verdict from a missing answer.
 
@@ -74,7 +77,8 @@ class ReleaseWatchSettings(BaseModel):
 
     release_watch_workflows: list[str] = Field(list(WORKFLOWS), description="Core's release workflow files the queue tick watches "
                                                "on main: the newest completed run of each that ended failure, startup_failure or "
-                                               "timed_out raises the ALERT release-workflow:FILE; an empty list turns the watch off.")
+                                               "timed_out (moved-clock.yml and release-page.yml: also cancelled at the time limit) raises "
+                                               "the ALERT release-workflow:FILE; an empty list turns the watch off.")
     release_watch_sm_workflows: list[str] | None = Field(None, description="steuermaschine's own workflow files whose push runs on its main the queue tick watches: "
                                                          "the newest completed one that ended failure, startup_failure or timed_out raises the "
                                                          "ALERT sm-main-red:FILE with the failed jobs. None: every workflow a push to its main "
@@ -97,12 +101,17 @@ def workflow_of(run: dict[str, Any]) -> str:
 
 
 def verdict(rows: list[dict[str, Any]], workflow: str) -> dict[str, Any] | None:
-    """The run that breaks WORKFLOW now, None when its newest completed run is fine, {} when RUNS has no verdict for it."""
-    seen_skip = False
-    mine = [r for r in rows if workflow_of(r) == workflow and r.get("status") == "completed" and is_release_ref(r.get("head_branch"))]
+    """The run that breaks WORKFLOW now, None when its newest completed run is fine, {} when ROWS has no verdict for it."""
+    seen_skip = under_way = False
+    mine = [r for r in rows if workflow_of(r) == workflow and is_release_ref(r.get("head_branch"))]
     for run in sorted(mine, key=lambda r: int(r.get("id") or 0), reverse=True):
+        if run.get("status") != "completed":
+            under_way = True
+            continue
         conclusion = run.get("conclusion")
         if conclusion in PASSED_OVER:
+            if workflow in WITHOUT:
+                return {} if under_way else run
             continue
         if conclusion == "skipped":
             seen_skip = True
@@ -127,17 +136,18 @@ def text(workflow: str, run: dict[str, Any], streak: int) -> str:
     name = run.get("name") or workflow
     on = "main" if run.get("head_branch") == "main" else f"tag {run.get('head_branch')}"
     more = f" ({streak} runs in a row)" if streak > 1 else ""
-    return (f"RELEASE WORKFLOW BROKEN: {name} ({workflow}) on Core {on} ended {run.get('conclusion')}{more}: {run.get('html_url')} "
+    how = " at its time limit, or somebody stopped it" if run.get("conclusion") in PASSED_OVER else ""
+    return (f"RELEASE WORKFLOW BROKEN: {name} ({workflow}) on Core {on} ended {run.get('conclusion')}{how}{more}: {run.get('html_url')} "
             f"(commit {str(run.get('head_sha') or '')[:8]}, {run.get('created_at')}); {WITHOUT.get(workflow, 'no release can pass it')}: fix it on main, "
             f"then sm why {run.get('id')}")
 
 
 def streak(rows: list[dict[str, Any]], workflow: str, conclusion: str) -> int:
-    """How many of WORKFLOW's newest completed runs in a row ended CONCLUSION (cancelled passed over, skipped not)."""
+    """How many of WORKFLOW's newest completed runs in a row ended CONCLUSION (another that is cancelled passed over, skipped not)."""
     count = 0
     mine = [r for r in rows if workflow_of(r) == workflow and r.get("status") == "completed"]
     for run in sorted(mine, key=lambda r: int(r.get("id") or 0), reverse=True):
-        if run.get("conclusion") in PASSED_OVER:
+        if run.get("conclusion") in PASSED_OVER and conclusion not in PASSED_OVER:
             continue
         if run.get("conclusion") != conclusion:
             break
@@ -219,23 +229,31 @@ def attempt(run: dict[str, Any]) -> str:
     return f"{run.get('id')}/{run.get('run_attempt') or 1}"
 
 
-def refusals(rows: list[dict[str, Any]], kept: dict[str, Any], log: Callable[[str], None]) -> dict[str, bool | None]:
-    """Per failed run of promote.yml (`ID/ATTEMPT`): True, it refused a candidate or was a dry run; False, it failed as a
-    promotion; None, its jobs cannot be read, so it is no verdict now and is asked again. KEPT is what was read before."""
+def no_verdict(rows: list[dict[str, Any]], kept: dict[str, Any], watched: tuple[str, ...], log: Callable[[str], None]) -> dict[str, bool | None]:
+    """Per run (`ID/ATTEMPT`) of a WATCHED workflow whose jobs decide whether it counts. True, it is no verdict: a failed run of
+    promote.yml that refused a candidate or was a dry run, a cancelled run of `WITHOUT` that never had a machine. False, it counts.
+    None, its jobs cannot be read, so it is no verdict now and is asked again. KEPT is what was read before."""
     found: dict[str, bool | None] = {}
     for run in rows:
-        if workflow_of(run) != PROMOTE or run.get("conclusion") not in BAD:
+        workflow, conclusion = workflow_of(run), run.get("conclusion")
+        refusal = workflow == PROMOTE and conclusion in BAD
+        if workflow not in watched or not (refusal or (workflow in WITHOUT and conclusion in PASSED_OVER)):
             continue
         name = attempt(run)
         if isinstance(kept.get(name), bool):
             found[name] = kept[name]
-        elif str(run.get("display_title") or "").endswith(DRY_RUN):
+        elif refusal and str(run.get("display_title") or "").endswith(DRY_RUN):
             found[name] = True
         else:
-            jobs = failed_jobs(run, hzlib.CORE)
-            found[name] = None if jobs is None else bool(jobs) and all(job.startswith(JUDGING) for job in jobs)
+            jobs = jobs_of(run, hzlib.CORE)
             if jobs is None:
-                log(f"release workflows: the jobs of promotion run {run.get('id')} are unreadable; asked again")
+                found[name] = None
+                log(f"release workflows: the jobs of {workflow} run {run.get('id')} are unreadable; asked again")
+            elif refusal:
+                bad = failed_names(jobs)
+                found[name] = bool(bad) and all(job.startswith(JUDGING) for job in bad)
+            else:
+                found[name] = not any(job.get("runner_id") for job in jobs)
     return found
 
 
@@ -281,7 +299,7 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
         tag_rows, tag_etag = [r for r in known.get("tag_runs") or [] if isinstance(r, dict)], str(known.get("tag_etag") or "")
     rows = [*rows, *(r for r in tag_rows if r.get("id") not in {m.get("id") for m in rows})]
     alarmed = {str(k): int(v) for k, v in (known.get("alarmed") or {}).items() if isinstance(v, int)}
-    refused = refusals(rows, known.get("refused") or {}, log) if PROMOTE in watched else {}
+    refused = no_verdict(rows, known.get("refused") or {}, watched, log)
     passed = followed(rows, log) if CUT in watched else set()
     raise_, clear, after = judge([r for r in rows if refused.get(attempt(r), False) is False and r.get("id") not in passed], alarmed, watched)
     for name in clear:
@@ -301,14 +319,24 @@ def tick(log: Callable[[str], None]) -> dict[str, str]:
 
 
 # ----------------------------------------------------------------------------- steuermaschine's own main
-def failed_jobs(run: dict[str, Any], repo: str = hzlib.SM) -> list[str] | None:
-    """The names of RUN's failed jobs (its newest attempt); None when they cannot be read. A run that never started has none."""
+def jobs_of(run: dict[str, Any], repo: str) -> list[dict[str, Any]] | None:
+    """RUN's jobs (its newest attempt); None when they cannot be read."""
     code, out = hzlib.gh("api", f"repos/{repo}/actions/runs/{run.get('id')}/jobs?filter=latest&per_page=100")
     try:
         jobs = json.loads(out)["jobs"] if code == 0 else None
-        return None if jobs is None else [str(j["name"]) for j in jobs if j.get("conclusion") in BAD]
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError):
         return None
+    return jobs if isinstance(jobs, list) and all(isinstance(job, dict) and "name" in job for job in jobs) else None
+
+
+def failed_names(jobs: list[dict[str, Any]]) -> list[str]:
+    return [str(job["name"]) for job in jobs if job.get("conclusion") in BAD]
+
+
+def failed_jobs(run: dict[str, Any], repo: str = hzlib.SM) -> list[str] | None:
+    """The names of RUN's failed jobs (its newest attempt); None when they cannot be read. A run that never started has none."""
+    jobs = jobs_of(run, repo)
+    return None if jobs is None else failed_names(jobs)
 
 
 def sm_text(workflow: str, run: dict[str, Any], streak_: int, jobs: list[str] | None) -> str:

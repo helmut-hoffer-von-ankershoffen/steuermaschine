@@ -364,3 +364,80 @@ def test_unreadable_jobs_are_no_verdict_and_are_asked_again(world):
     assert world.tick() == {} and any("are unreadable; asked again" in line for line in world.logs)
     world.answers += [(0, answer([promotion(8)])), failed(MAKE)]
     assert list(world.tick()) == [PROMOTION]
+
+
+# ------------------------------------------------------------------ a run at its time limit ends as cancelled (review S8)
+WITHOUT = ["moved-clock.yml", "release-page.yml"]
+
+
+def ended(*machines):
+    """The jobs of a cancelled run: the number of the machine each had, None or 0 for none (both occur)."""
+    return 0, json.dumps({"jobs": [{"name": f"job {i}", "conclusion": "cancelled" if i == 0 else "skipped", "runner_id": number} for i, number in enumerate(machines)]})
+
+
+def asked(world):
+    return len([call for call in world.calls if "/jobs?" in call[1]])
+
+
+@pytest.mark.parametrize("workflow", WITHOUT)
+def test_a_run_at_its_time_limit_alerts(world, workflow):
+    """GitHub says cancelled, and the job that writes the report is skipped with it."""
+    name = f"release-workflow:{workflow}"
+    rows = [run(9, workflow, "cancelled"), run(8, workflow, "success")]
+    world.answers += [(0, answer(rows)), ended(1000202417, None), (0, answer(rows))]
+    assert list(world.tick()) == [name] == list(world.tick()) and asked(world) == 1  # read once per run
+    assert "ended cancelled at its time limit, or somebody stopped it: https://example.invalid/runs/9" in world.raised[name]
+    assert "releases go on, but" in world.raised[name]
+    world.answers += [(0, answer([run(10, workflow, "cancelled"), *rows])), ended(7)]
+    assert list(world.tick()) == [name] and "or somebody stopped it (2 runs in a row): https://example.invalid/runs/10" in world.raised[name]
+    assert world.cleared == [name]  # a newer one: the ack of the older does not cover it
+    world.answers.append((0, answer([run(11, workflow, None, status="queued"), run(10, workflow, "cancelled"), *rows])))
+    world.tick()
+    assert name in world.raised and world.cleared == [name]  # the newer one has not said anything yet
+    world.answers.append((0, answer([run(11, workflow, "success"), run(10, workflow, "cancelled"), *rows])))
+    assert world.tick() == {} == world.raised
+
+
+@pytest.mark.parametrize("workflow", WITHOUT)
+@pytest.mark.parametrize("status", ["queued", "in_progress", "pending"])
+def test_a_cancelled_run_with_a_newer_one_under_way_is_silent(world, workflow, status):
+    world.answers += [(0, answer([run(9, workflow, None, status=status), run(8, workflow, "cancelled"), run(7, workflow, "success")])), ended(5)]
+    assert world.tick() == {} == world.raised
+
+
+@pytest.mark.parametrize("machines", [(None, None), (0, None), ()])
+def test_a_run_that_waited_and_lost_its_place_is_silent(world, machines):
+    """release-page.yml waits in one queue with promote.yml and the release: GitHub keeps only the newest that waits."""
+    rows = [run(9, "promote.yml", "success"), run(8, "release-page.yml", "cancelled"), run(7, "release-page.yml", "success")]
+    world.answers += [(0, answer(rows)), ended(*machines), (0, answer(rows))]
+    assert world.tick() == {} == world.tick() and world.raised == {} and asked(world) == 1
+    broken = [run(9, "promote.yml", "success"), run(8, "release-page.yml", "cancelled"), run(6, "release-page.yml", "failure")]
+    world.answers.append((0, answer(broken)))
+    assert list(world.tick()) == ["release-workflow:release-page.yml"] and "runs/6" in world.raised["release-workflow:release-page.yml"]
+
+
+def test_a_cancelled_run_whose_jobs_are_unreadable_is_asked_again(world):
+    rows = [run(9, "moved-clock.yml", "cancelled"), run(8, "moved-clock.yml", "success")]
+    world.answers += [(0, answer(rows)), (1, "")]
+    assert world.tick() == {} and "release workflows: the jobs of moved-clock.yml run 9 are unreadable; asked again" in world.logs
+    world.answers += [(0, answer(rows)), ended(5)]
+    assert list(world.tick()) == ["release-workflow:moved-clock.yml"]
+
+
+@pytest.mark.parametrize("workflow", [w for w in rw.WORKFLOWS if w not in WITHOUT])
+def test_a_cancelled_run_of_every_other_workflow_stays_silent_and_unread(world, workflow):
+    world.answers.append((0, answer([run(9, workflow, "cancelled"), run(8, workflow, "success")])))
+    assert world.tick() == {} and asked(world) == 0
+
+
+def test_a_workflow_that_nobody_watches_is_not_read(world):
+    world.settings["release_watch_workflows"] = ["publish.yml"]
+    world.answers.append((0, answer([run(9, "moved-clock.yml", "cancelled"), promotion(8)])))
+    assert world.tick() == {} and asked(world) == 0
+
+
+def test_cancelled_runs_between_two_failures_do_not_count_among_them(world):
+    rows = [run(9, "moved-clock.yml", "failure"), run(8, "moved-clock.yml", "cancelled"), run(7, "moved-clock.yml", "failure"), run(6, "moved-clock.yml", "success")]
+    world.answers += [(0, answer(rows)), ended(5)]
+    world.tick()
+    assert "ended failure (2 runs in a row)" in world.raised["release-workflow:moved-clock.yml"]
