@@ -15,6 +15,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from steuermaschine.engine import Refuse
+
 from ... import state as statedir  # the plugin's state paths
 from . import moved_map
 
@@ -203,6 +205,33 @@ def note(text: str) -> bool:
     except OSError:  # the queue never failed on a note it could not write
         return False
     return True
+
+
+def _tasks(name: str) -> Any:
+    """A module of the tracker by name: an import statement would put its code into the review digest of every queue writer."""
+    return importlib.import_module(f"{PACKAGE}.tasks_lib.{name}")
+
+
+def beads() -> list[dict[str, Any]] | None:
+    """Every bead, from the export of the tracker: the queue's tick does not wait for the tracker's lock. None without one, and
+    when no tick has renewed it: the queue decides on these."""
+    try:
+        from steuermaschine.native import runtime
+
+        found = _tasks("beads").Tracker(runtime()).export(within=_tasks("export").LEFT_SECONDS)
+    except (RuntimeError, Refuse):  # outside a command, or no tracker is configured
+        return None
+    return list(found.beads) if found else None
+
+
+def renew_beads() -> None:
+    """A new export of the tracker after the queue wrote to a bead; without a runtime or a tracker, nothing."""
+    try:
+        from steuermaschine.native import runtime
+
+        _tasks("sync").TrackerSync.of(runtime()).renew(limit=20.0)
+    except (RuntimeError, Refuse):
+        return
 
 
 def stamp_merged(bead: str, pr: str) -> int | None:

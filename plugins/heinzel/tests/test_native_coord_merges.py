@@ -50,8 +50,8 @@ def test_apply_closes_open_members_with_the_comment_and_notes_the_beads(tmp_path
     doc = combine_close.CombineClose.model_validate(json.loads(done.stdout))
     assert doc.message == "merged via #717 at 045d3a30a" and [m.closed for m in doc.members] == [True, False, True] and doc.members[0].noted == ["management-ab12"]
     assert writes(c) == [["gh", "pr", "close", "701", "-R", "o/r", "--comment", "merged via #717 at 045d3a30a"],
-                         ["bd", "note", "management-ab12", "merged via #717 at 045d3a30a; merged via, not yet released"],
-                         ["gh", "pr", "close", "703", "-R", "o/r", "--comment", "merged via #717 at 045d3a30a"]]
+                         ["gh", "pr", "close", "703", "-R", "o/r", "--comment", "merged via #717 at 045d3a30a"],
+                         ["bd", "note", "management-ab12", "merged via #717 at 045d3a30a; merged via, not yet released"]]
 
 
 def test_an_unmerged_or_unreadable_combine_is_refused_and_nothing_is_written(tmp_path):

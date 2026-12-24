@@ -13,8 +13,9 @@ from steuermaschine.engine import Refuse
 from steuermaschine.github import Gh
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.protocols import Result
-from steuermaschine.testing import invoke
+from steuermaschine.testing import FakeClock, invoke
 from steuermaschine_heinzel.native import release_promote as area
+from steuermaschine_heinzel.native.tasks_lib import beads
 
 V, RUN = "0.9.100", 77
 
@@ -51,7 +52,7 @@ def hub(tmp_path, monkeypatch):
     gh.on("actions/jobs/5/logs", lambda argv: w.log)
     gh.on("releases/latest", {"tag_name": "v0.9.98"})
     gh.on("list --type bug", lambda argv: w.bugs if isinstance(w.bugs, Result) else json.dumps(w.bugs))
-    monkeypatch.setattr(area, "tracker_dir", lambda settings: tmp_path)
+    monkeypatch.setattr(beads, "tracker_dir", lambda settings: tmp_path)
     rt = make(tmp_path, monkeypatch, gh)
     rt.providers.clock.t = NOW
 
@@ -140,8 +141,8 @@ def test_what_can_never_be_promoted_and_what_nobody_knows_start_nothing(hub, ver
 
 
 def judged(monkeypatch, tmp_path, gh, *bugs):
-    monkeypatch.setattr(area, "tracker_dir", lambda settings: tmp_path)
-    rt = SimpleNamespace(settings={}, providers=SimpleNamespace(commands=gh.on("list --type bug", list(bugs))))
+    monkeypatch.setattr(beads, "tracker_dir", lambda settings: tmp_path)
+    rt = SimpleNamespace(settings={}, providers=SimpleNamespace(commands=gh.on("list --type bug", list(bugs)), clock=FakeClock(NOW)))
     return area.open_bugs(rt, Gh(gh, repo="o/core"), V, "0.9.98")
 
 

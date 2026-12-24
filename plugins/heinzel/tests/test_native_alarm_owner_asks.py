@@ -50,12 +50,10 @@ def alerts(rt):
 
 
 def test_one_combined_alarm_is_recorded_shown_by_bare_sm_and_acknowledged_as_a_baseline(tmp_path):
-    beads = [bead(str(i), NOW - 5000 + i) for i in range(41)]
-    rt, commands = runtime(tmp_path, beads)
+    beads = [bead(str(i), NOW - 5000 + i) for i in range(41)]  # the labels come from the setting's default, not the code
+    rt, _ = runtime(tmp_path, [*beads, bead("other", NOW, "ui")])
     out = invoke(rt, ["alarm", "asks"])
     assert out.exit_code == 0 and "41 open owner-ask/heinzel-issues beads, 41 new since the last ack" in out.stdout, out
-    argv = next(a for a in commands.calls if a[:2] == ["bd", "list"])
-    assert "owner-ask,heinzel-issues" in argv  # the labels come from the setting's default, not the code
     shown = alerts(rt)  # bare `sm` is `go`: it shows the recorded alarm, once for all 41 beads
     assert len(shown) == 1 and "41 open" in shown[0] and "sm alarm ack asks:open" in shown[0]
     assert invoke(rt, ["alarm", "ack", asks.KEY]).exit_code == 0  # a recorded key: the ack is accepted
@@ -77,9 +75,8 @@ def test_only_beads_created_after_the_ack_raise_it_again(tmp_path):
 
 
 def test_the_alarm_goes_when_no_ask_bead_is_open_and_the_labels_are_a_setting(tmp_path):
-    rt, commands = runtime(tmp_path, [bead("a", NOW - 10)], labels=["needs-human"])
-    assert "needs-human" in invoke(rt, ["alarm", "asks"]).stdout
-    assert "needs-human" in " ".join(next(a for a in commands.calls if a[:2] == ["bd", "list"]))
+    rt, commands = runtime(tmp_path, [bead("a", NOW - 10, "needs-human"), bead("b", NOW - 10)], labels=["needs-human"])
+    assert "1 open needs-human beads" in invoke(rt, ["alarm", "asks"]).stdout
     commands.on(["bd", "list"], Result(0, "[]"))
     assert invoke(rt, ["alarm", "asks"]).stdout.strip() == "no open ask bead" and alerts(rt) == []
 
@@ -113,10 +110,8 @@ def test_without_a_recorded_baseline_the_creation_time_decides():
 
 
 def test_beads_with_via_owner_count_too_and_each_bead_once(tmp_path):
-    """The bead schema moves the owner-ask label to the metadata via=owner: both queries count, a bead in both once."""
-    rt, commands = runtime(tmp_path, [])
+    """The bead schema moves the owner-ask label to the metadata via=owner: both count, a bead with both once."""
     labelled, moved = bead("labelled", NOW - 100), {**bead("moved", NOW - 50), "labels": [], "metadata": {"via": "owner"}}
-    commands.on(["bd", "list"], lambda argv: Result(0, json.dumps([labelled, moved] if "--metadata-field" in argv else [labelled])))
+    rt, _ = runtime(tmp_path, [{**labelled, "metadata": {"via": "owner"}}, moved])
     out = invoke(rt, ["alarm", "asks"])
     assert out.exit_code == 0 and "2 open owner-ask/heinzel-issues beads" in out.stdout, out
-    assert any(a[:2] == ["bd", "list"] and "via=owner" in a for a in commands.calls)

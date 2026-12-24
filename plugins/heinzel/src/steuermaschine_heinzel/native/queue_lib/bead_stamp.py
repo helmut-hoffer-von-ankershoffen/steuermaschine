@@ -54,6 +54,7 @@ def stamp(bead, line, label, dry=False):
         return 0
     c1, _ = run("bd", "update", bid(bead), "--append-notes", f"{time.strftime('%H:%M')} {line}")
     c2, _ = run("bd", "label", "add", bid(bead), label)
+    wire.renew_beads()
     log("stamp.outcome", bead=bead, label=label, outcome="ok" if c1 == c2 == 0 else "failed")
     print(f"{bead}: {line}")
     return 0 if c1 == c2 == 0 else 1

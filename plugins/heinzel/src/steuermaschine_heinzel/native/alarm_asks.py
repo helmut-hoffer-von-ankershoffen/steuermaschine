@@ -32,7 +32,7 @@ def alarm_asks() -> AskAlarm:
     rt = runtime()
     labels = list(rt.settings.get("alarm_ask_labels") or AskAlarmSettings.model_fields["alarm_ask_labels"].default)
     try:
-        found = asks.record(rt.providers.commands, rt.providers.store, rt.settings, labels, rt.providers.clock.now())
-    except RuntimeError as error:
-        raise Refuse(f"the tracker cannot be read: {error}", "sm self config   (settings coord_tracker_dir, coord_document)") from None
+        found = asks.record(rt, labels, rt.providers.clock.now())
+    except Refuse as error:
+        raise Refuse(f"the tracker cannot be read: {error.message}", "sm self config   (settings coord_tracker_dir, coord_document)", code=error.code) from None
     return AskAlarm(holds=found is not None, text=found["text"] if found else "")

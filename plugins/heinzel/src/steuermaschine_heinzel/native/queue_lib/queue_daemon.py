@@ -1463,8 +1463,10 @@ def pr_facts(number: str) -> dict:
 
 
 def bead_info(bead: str) -> dict:
-    """The bead from Beads (`bd show --json`), {} when unknown."""
+    """The bead from the export of the tracker, else from Beads (`bd show --json`); {} when unknown."""
     import subprocess
+    if known := next((row for row in wire.beads() or [] if row.get("id") == bead), None):
+        return known
     try:
         out = wire.run(["bd", "show", bead, "--json"], capture_output=True, text=True, timeout=30,
                              cwd=wire.records_dir()).stdout
@@ -1935,14 +1937,32 @@ def record_asks(now: float) -> None:
         asks = importlib.import_module("steuermaschine_heinzel.native.alarm_lib.asks")
         rt = runtime()
         labels = list(rt.settings.get("alarm_ask_labels") or asks.AskAlarmSettings.model_fields["alarm_ask_labels"].default)
-        asks.record(rt.providers.commands, rt.providers.store, rt.settings, labels, now)
+        asks.record(rt, labels, now)
     except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
         log(f"ask alarm failed: {error!r}")
 
 
+def renew_beads() -> None:
+    """A new export of the tracker when the last is older than two minutes (`tasks_lib/export.py`), before the alarms that
+    read it, and the alarm of a tracker that does not reach GitHub (`alarm_lib/trackersync.py`). A held tracker costs this tick at most the limit; a failure is logged, never stops merges."""
+    try:
+        import importlib
+
+        from steuermaschine.native import runtime
+
+        # by name, as the ask alarm: an import statement would put the tracker code into the review digest of every queue writer
+        export = importlib.import_module("steuermaschine_heinzel.native.tasks_lib.export")
+        sync = importlib.import_module("steuermaschine_heinzel.native.tasks_lib.sync")
+        if why := export.refresh(sync.TrackerSync.of(runtime())):
+            log(f"tracker export not renewed: {why}")
+        importlib.import_module("steuermaschine_heinzel.native.alarm_lib.trackersync").record(runtime(), time.time())
+    except Exception as error:  # noqa: BLE001 - the alarms read the last export; it must not stop merges
+        log(f"tracker export failed: {error!r}")
+
+
 def record_beadlint(now: float) -> None:
     """The net under the bead schema (`alarm_lib/beadlint.py`): lint and repair the beads created since the setting
-    alarm_lint_since, one ALERT per bead still failing. Reads bd only when it was touched; a failure is logged, never
+    alarm_lint_since, one ALERT per bead still failing. Lints only when the beads changed; a failure is logged, never
     stops merges."""
     try:
         import importlib
@@ -1955,6 +1975,8 @@ def record_beadlint(now: float) -> None:
         done = beadlint.record(rt, now, str(rt.settings.get("alarm_lint_since") or beadlint.SINCE))
         for line in (done or {}).get("fixed", []):
             log(f"bead lint fixed {line}")
+        if waiting := (done or {}).get("waiting"):
+            log(f"bead lint: a repair waits for the next tick: {waiting}")
     except Exception as error:  # noqa: BLE001 - an alarm read must not stop merges
         log(f"bead lint alarm failed: {error!r}")
 
@@ -2148,7 +2170,8 @@ def tick(now: float | None = None) -> None:
     except Exception as error:  # noqa: BLE001 - an alarm never stops merges
         log(f"main-sonar alarm failed: {error!r}")
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
-    record_asks(now)  # after the timer: they read the tracker, and a slow one cost it a decision (23 Dec 2026)
+    renew_beads()  # after the timer: a held tracker cost it a decision (23 Dec 2026)
+    record_asks(now)
     record_beadlint(now)
     record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 

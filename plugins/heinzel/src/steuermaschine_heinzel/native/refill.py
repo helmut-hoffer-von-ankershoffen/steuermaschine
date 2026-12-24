@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,9 +15,9 @@ from steuermaschine.native import native, runtime
 from steuermaschine.runlock import sandbox_load
 
 from .agents_lib import table
-from .coord_lib.base import child_env, tracker_dir
 from .refill_lib import slots as r
 from .startload import start_load
+from .tasks_lib.beads import Tracker
 
 
 class RefillSettings(BaseModel):
@@ -57,17 +56,8 @@ class Refill(Model):
 def beads_refill() -> Refill:
     rt: Any = runtime()
     s = rt.settings or {}
-    commands, env, root = rt.providers.commands, child_env(s), str(tracker_dir(s))
-
-    def bd(*args: str) -> list[dict[str, Any]]:
-        out = commands.run(["bd", *args, "--json"], cwd=root, env=env, timeout=60).out
-        try:
-            found = json.loads(out[out.index("["):]) if "[" in out else []
-        except ValueError:
-            return []
-        return found if isinstance(found, list) else []
-
-    ready, prog = bd("ready", "--limit", "0"), bd("list", "--status", "in_progress", "--limit", "0")
+    commands, tracker = rt.providers.commands, Tracker(rt)
+    ready, prog = tracker.jl(ready=True), tracker.jl("in_progress")
     repo = str(s.get("repo") or "")
     prs, _why = Gh(commands, repo, clock=rt.providers.clock).try_json(["pr", "list", "-R", repo, "--state", "open", "--limit", "60", "--json", "headRefName,title,updatedAt"])
     upd: dict[str, str] = {}

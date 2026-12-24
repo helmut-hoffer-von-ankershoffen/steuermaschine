@@ -27,12 +27,13 @@ from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 
 from . import driver
-from .coord_lib.base import child_env, tracker_dir
 from .release_ci import EXACT, chain_model, client, read_run, start, watch
 from .release_lib import rc, stage
 from .release_lib.binding import core_repo
-from .tasks_lib import schema
+from .tasks_lib import export, schema
+from .tasks_lib.beads import Tracker, rows_of
 
+OPEN = "open,in_progress,blocked"  # the states of a bug that is not done
 WORKFLOW, STABLE_UPDATE = "promote.yml", "stable-update.yml"
 JUDGED = re.compile(r"^(?:\S+Z )?(ok  |MISSING|dry |refused:|error:) ?(.*)$", re.MULTILINE)
 PRODUCT = frozenset({"core", "plugin", "desktop", "apple"})  # what a candidate ships; a bug of sm or of the site is none of it
@@ -132,13 +133,13 @@ def open_bugs(rt: Any, gh: Gh, version: str, stable: str) -> Bugs:
     """Every open P0 and P1 bug of the product, from the tracker (coordinator, 23 Dec 2026): it blocks when Stable does not have it,
     found above STABLE, on main, or nowhere anybody named (`placed`); a P0 blocks always, unless the candidate has the fix
     (`has_fix`). Raises Wait when the tracker cannot be read: an unread list is never an empty one."""
-    done = rt.providers.commands.run(["bd", "list", "--type", "bug", "--status", "open,in_progress,blocked", "--json", "--limit", "0"],
-                                     cwd=str(tracker_dir(rt.settings)), env=child_env(rt.settings), timeout=60)
-    try:
-        rows = json.loads(done.out[done.out.index("["):]) if done.rc == 0 else None
-    except ValueError:
-        rows = None
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+    tracker = Tracker(rt)
+    if found := tracker.export(within=export.KEEP_SECONDS):  # a promotion is decided on what is known now, never on an old list
+        rows: Any = [row for row in found.select(OPEN) if row.get("issue_type") == "bug"]
+    else:
+        done = tracker.commands.run(["bd", "list", "--type", "bug", "--status", OPEN, "--json", "--limit", "0"], cwd=tracker.root, env=tracker.env, timeout=60)
+        rows = rows_of(done.out) if done.rc == 0 else None
+    if rows is None:
         raise Wait("the open bugs cannot be read from the tracker, so nobody can say that no P0 or P1 is open", "the issue tracker")
     bugs, last, people = Bugs(stable=stable), vkey(stable) or (), schema.load().meta("person_via")
     for row in sorted(rows, key=lambda row: str(row.get("id"))):
