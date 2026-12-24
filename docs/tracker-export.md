@@ -46,7 +46,9 @@ reads the file: it asks the tracker for the open bugs, or refuses.
 
 ## The sync with GitHub
 
-Only `sm daemon tick` pulls and pushes, on every Mac (`tasks_lib/sync.py`); `sm work sync` is the same by hand.
+The Mac that drives pulls and pushes by `sm daemon tick` (`tasks_lib/sync.py`); `sm work sync` is the same by hand. Every other
+Mac sends its writes from the follower job (`bin/release_ci.py follow`, every five minutes): it runs `sm work sync --unsent`, which
+does nothing at all, not even a pull, unless that copy holds writes the remote lacks.
 
 - It pulls every `coord_tracker_sync_read_minutes` (5) and pushes what changed at most every `coord_tracker_push_minutes` (10). So a
   write is on another Mac after a quarter of an hour at the latest. Before you go on at another Mac: `sm work sync --now`.

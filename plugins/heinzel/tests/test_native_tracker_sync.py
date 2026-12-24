@@ -390,6 +390,53 @@ def test_the_sync_command_pulls_and_pushes_what_changed_or_refuses(tmp_path):
     assert "sync is off" in invoke(app_runtime(tmp_path / "n", world(remotes="")), ["work", "sync"]).stderr
 
 
+def test_sync_unsent_does_nothing_at_all_when_nothing_waits(tmp_path):
+    c = world()
+    rt = app_runtime(tmp_path, c)
+    embedded(tmp_path)
+    c.on(["dolt"], lambda argv: ok({"rows": [{"n": 0}]}))
+    rt.providers.store.held.add(sync.LOCK_NAME)  # a lock it asked for would be waited for
+    done = invoke(rt, ["work", "sync", "--unsent"])
+    assert done.exit_code == 0 and done.stdout == "" and done.stderr == "", done.stderr
+    assert not [call for call in c.calls if call[0] == "bd" or call[1] != "sql"] and not rt.providers.clock.slept
+
+
+@pytest.mark.parametrize("queued, ahead", [(1, 0), (0, 2)])
+def test_sync_unsent_pushes_what_waits_without_the_ten_minutes(tmp_path, queued, ahead):
+    c = world()
+    rt = app_runtime(tmp_path, c)
+    embedded(tmp_path)
+    c.on(["dolt"], ok({"rows": []}))
+    c.on(["dolt", "sql"], lambda argv: ok({"rows": [{"n": ahead}] if "count(*)" in argv[-1] else [H] if "hashof" in argv[-1] else []}))
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(pushed_at=NOW - 60, queued=queued).model_dump())
+    done = invoke(rt, ["work", "sync", "--unsent"])
+    assert done.exit_code == 0 and done.stdout.startswith("tracker synced: "), done.stderr
+    assert [v for v in verbs(c) if v in ("pull", "push")] == ["pull", "push"] and state_of(rt).queued == 0
+
+
+def test_sync_unsent_backs_off_like_the_tick_after_a_refused_push(tmp_path):
+    c = world()
+    rt = app_runtime(tmp_path, c)
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(push_tried_at=NOW - 300, failed=1, queued=1).model_dump())
+    assert invoke(rt, ["work", "sync", "--unsent"]).exit_code == 0 and c.calls == []
+    rt.providers.clock.t += 3600
+    assert invoke(rt, ["work", "sync", "--unsent"]).exit_code == 0 and "push" in verbs(c)
+
+
+def test_a_tracker_that_another_program_holds_is_not_sync_off(tmp_path):
+    c = world()
+    rt = app_runtime(tmp_path, c)
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(queued=1).model_dump())
+    c.on(["bd", "dolt", "remote", "list"], fail("Error: workspace gate held by another process"))
+    done = invoke(rt, ["work", "sync", "--now"])
+    assert done.exit_code == 75 and "held by another program" in done.stderr and "sync is off" not in done.stderr, done.stderr
+    done = invoke(rt, ["work", "sync", "--unsent"])
+    assert done.exit_code == 0 and done.stdout == "" and done.stderr == "" and not {"pull", "push"} & set(verbs(c))
+    c.calls.clear()
+    rt.providers.store.held.add(sync.LOCK_NAME)  # the tick's push: not waited for
+    assert invoke(rt, ["work", "sync", "--unsent"]).exit_code == 0 and c.calls == [] and not rt.providers.clock.slept
+
+
 def test_the_view_shows_each_macs_age_and_alarms_past_the_limit():
     c = world()
     c.on(["bd", "kv", "list"], ok({"sm.sync.pro": "2027-01-15T08:00:00Z", "sm.sync.mini": "2027-01-15T07:00:00Z", "other": "x"}))
@@ -800,3 +847,20 @@ def test_two_holders_of_the_real_file_lock(tmp_path):
     finally:
         release.set()
         t.join()
+
+
+@needs_bd
+def test_real_what_the_driver_copied_over_does_not_wait_on_the_follower_its_own_write_does(two_macs, tmp_path):
+    a, b, first = two_macs
+    pro = real(a, "pro")
+    real(b, "mini").sync()
+    bd(a, "update", first, "--append-notes", "pro, not pushed yet")
+    mirror.Mirror(pro, [], NOW).mark()
+    shutil.rmtree(b / ".beads")
+    shutil.copytree(a / ".beads", b / ".beads", ignore=shutil.ignore_patterns(*mirror.SKIP))
+    mini = real(b, "mini")
+    assert mini.ahead() and mini.sync_unsent() is None
+    bd(b, "update", first, "--append-notes", "written by hand on the Mini")
+    assert mini.sync_unsent() is not None
+    pro.sync()
+    assert "written by hand on the Mini" in bd(a, "show", first, "--json")

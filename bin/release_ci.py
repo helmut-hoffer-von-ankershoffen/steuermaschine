@@ -26,6 +26,10 @@ waits; alarm after 6 h or when it cannot tell). For 15 minutes after a swap the 
 alarm (two exit 70 within 10 minutes) rolls `current` back to `previous` by bin/rollback and rejects the release. Its own code is the clone ($SM_FOLLOW_CLONE, default ~/Code/steuermaschine-follow)
 checked out at the tag. It never goes forward to a rejected release. bin/rollback (by hand: the fallback, as bin/promote)
 switches to the previous release. Exit 0: live, canary or nothing to do; 1: refused or ALARM (the line says why); 75: wait.
+
+Every pass of `follow` ends with the live release's `sm work sync --unsent` (send_unsent): only the signed-in session can read
+GitHub's login, so this job is how the tracker writes of a Mac without the service's tick reach GitHub. Its failure is one
+line and changes neither the pass's line nor its exit code.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ import math
 import os
 import re
 import shlex
+import signal
 import stat
 import struct
 import subprocess
@@ -990,6 +995,40 @@ def watch_swap(stable: Path, clone: Path, home: Path, run: Run, at: float) -> st
                 f"restarted {restart_loops(home, run)} loop(s); {marked}")
 
 
+SYNC_SECONDS = 300
+
+
+def send_unsent(stable: Path) -> str:
+    """Run `sm work sync --unsent` of the LIVE release, never the canary: the line for the log when it failed, else "". Exit 2
+    is a release from before the option. Never raises."""
+    live = (stable / "current").resolve()
+    exe = live / "venv" / "bin" / "steuermaschine"
+    if not exe.exists():
+        return ""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "STEUERMASCHINE_PINNED": str(live), "STEUERMASCHINE_LIVE": str(live),
+           "STEUERMASCHINE_RELEASE": str(stable / "current")}  # as STABLE/bin/sm sets them
+    if (live / "user-config.toml").is_file():
+        env["STEUERMASCHINE_USER_CONFIG"] = str(live / "user-config.toml")
+    what = "the tracker's unsent writes may not be on GitHub"
+    try:
+        with tempfile.TemporaryFile() as said:  # a file, not a pipe: a grandchild that lives on holds nothing up
+            child = subprocess.Popen([str(exe), "work", "sync", "--unsent"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=said, env=env, cwd=Path.home(), start_new_session=True)
+            try:
+                code = child.wait(timeout=SYNC_SECONDS)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)  # the group of the child started here, bd and dolt included
+                child.wait()
+                return f"{what}: sm work sync --unsent did not end within {SYNC_SECONDS}s"
+            said.seek(0)
+            lines = [line.strip() for line in said.read().decode(errors="replace").splitlines() if line.strip()]
+    except OSError as exc:
+        return f"{what}: {exe} did not run ({exc.strerror or exc})"
+    if code in (0, 2):
+        return ""
+    return f"{what} (exit {code}): {re.sub(r'[^ <>()]+@[^ <>()]+', '<address>', ' | '.join(lines))[:300]}"
+
+
 def outputs(lines: list[str]) -> None:
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
@@ -1027,7 +1066,11 @@ def main(argv: list[str]) -> int:
             print(f"release_ci: PyPI and the release v{args.version} carry the same files: " + ", ".join(w["filename"] for w in wheels))
         else:
             stable = Path(os.environ.get("SM_STABLE", Path.home() / "Code" / "steuermaschine-stable"))
-            print("release_ci: " + follow(stable, Path(os.environ.get("SM_FOLLOW_CLONE", Path.home() / "Code" / "steuermaschine-follow")), Path.home()))
+            try:
+                print("release_ci: " + follow(stable, Path(os.environ.get("SM_FOLLOW_CLONE", Path.home() / "Code" / "steuermaschine-follow")), Path.home()), flush=True)
+            finally:  # whatever the pass said
+                if line := send_unsent(stable):
+                    print(f"release_ci: {line}", file=sys.stderr)
     except Wait as exc:
         print(f"release_ci: WAIT: {exc}", file=sys.stderr)
         return 75
