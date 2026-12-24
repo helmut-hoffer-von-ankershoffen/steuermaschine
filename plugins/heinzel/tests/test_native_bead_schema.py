@@ -249,6 +249,8 @@ def test_add_refuses_a_duplicate_title_unless_new_and_dry_run_creates_nothing(tm
     command = json.loads(dry.stdout)
     assert dry.exit_code == 0 and not bd(c, "create") and command[:2] == ["bd", "create"] and f"discovered-from:{P}abc" in command
     assert json.loads(command[command.index("--metadata") + 1]) == {"schema": "1", "by": "claude", "via": "work", "source": P + "abc", "found_in": "0.9.58"}
+    child = json.loads(run(tmp_path, c, [*args, "--new", "--dry-run", "--parent", "abc"]).stdout)
+    assert child[child.index("--parent"):][:3] == ["--parent", P + "abc", "--no-inherit-labels"]  # bd would add the epic's kind and size
     made = run(tmp_path, c, [*args, "--new", "--found-in", "main"])
     assert made.exit_code == 0 and "found in main@abcdef1" in made.stdout
 
@@ -431,6 +433,38 @@ def test_backfill_is_a_dry_run_unless_apply_and_rereads_each_bead_before_writing
     applied = invoke(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")), ["work", "backfill", "--apply"])
     assert applied.exit_code == 0 and bd(c, "backup") and len(bd(c, "update")) == 2
     assert "phase:shipped" not in bd(c, "update")[1]
+
+
+def test_backfill_plans_without_the_trackers_lock_and_reads_again_only_what_changes(tmp_path):
+    """186 beads were read one by one under the lock to change 6 of them; a `sm ship` waited five minutes (24 December 2026)."""
+    from steuermaschine_heinzel.native.tasks_lib import sync
+
+    fine, held = {**good(), "metadata": {**good()["metadata"]}}, []
+    c = world([fine, OLD, SIZED], export=[])
+    answer = c.run
+
+    def run_(argv, **kwargs):
+        if argv[0] == "bd" and argv[1] in ("list", "export", "backup", "show", "update"):
+            held.append((argv[1], sync.writing()))
+        return answer(argv, **kwargs)
+
+    c.run = run_
+    applied = invoke(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")), ["work", "backfill", "--apply"])
+    assert applied.exit_code == 0 and "wrote 2 of 3 beads" in applied.stdout
+    first = held.index(("backup", True))
+    assert {name for name, _ in held[:first]} == {"list", "export"} and not any(locked for _, locked in held[:first])
+    assert [x for x in held[first:] if x[0] in ("backup", "show", "update")] == [("backup", True), *[("show", True), ("update", True)] * 2]
+    c = world([fine])
+    assert "wrote 0 of 1 beads" in invoke(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")), ["work", "backfill", "--apply"]).stdout and not bd(c, "backup")
+
+
+@pytest.mark.parametrize(("said", "told"), [
+    ("Error: no backup destination configured. Run 'bd backup init <path>' first", "bd backup init FOLDER"), ("Error: disk full", "disk full")])
+def test_backfill_writes_nothing_without_a_backup(tmp_path, said, told):
+    c = world([OLD])
+    c.on(["bd", "backup"], Result(1, "", said))
+    done = run(tmp_path, c, ["work", "backfill", "--apply"])
+    assert done.exit_code == 1 and told in done.stderr and not bd(c, "update")
 
 
 def test_a_tracker_failure_during_backfill_refuses(tmp_path):

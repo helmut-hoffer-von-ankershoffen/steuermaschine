@@ -692,27 +692,40 @@ def counted(patch: repair.Patch) -> list[str]:
 
 
 def backfill(s: Schema, apply: bool = False, ids: list[str] | None = None) -> Backfill:
+    """What a script can know, on the beads that lack it. The plan needs no lock; only the beads it names are read again and
+    written, under the tracker's lock."""
     rows = [r for r in s.rows() if r.get("status") != "closed" and (not ids or r.get("id") in {s.t.bid(i) for i in ids})]
-    comments = exported(s)
-    releases = s.releases()
+    comments, releases = exported(s), s.releases()
+
+    def patch_of(row: dict[str, Any]) -> repair.Patch:
+        return due_iso(repair.backfill(row, s.v, releases, comments.get(str(row["id"])), s.t.prefix))
+
+    found = [(str(row["id"]), patch) for row in rows if not (patch := patch_of(row)).empty()]
+    if apply and found:
+        planned, found = found, []
+        with s.t.writing():
+            back_up(s)
+            for full, _ in planned:
+                row = s.t.exact_record(full)  # checkers write with plain bd meanwhile: the bead as it is now
+                if not (patch := patch_of(row)).empty():
+                    s.bd(*patch.args(row)[1:])
+                    found.append((full, patch))
     counts: dict[str, int] = {}
-    changed, samples = 0, list[str]()
-    if apply and rows:
-        s.t.run("bd", "backup", "sync")
-    for row in rows:
-        if apply:
-            row = s.fresh(str(row["id"]))  # checkers write with plain bd meanwhile: plan on the bead as it is now
-        patch = due_iso(repair.backfill(row, s.v, releases, comments.get(str(row["id"])), s.t.prefix))
-        if patch.empty():
-            continue
-        changed += 1
+    for _, patch in found:
         for name in counted(patch):
             counts[name] = counts.get(name, 0) + 1
-        if len(samples) < 5:
-            samples.append(f"  e.g. {suffix(str(row['id']), s.t.prefix)}: {' '.join(counted(patch))[:160]}")
-        if apply:
-            s.bd(*patch.args(row)[1:])
-    return Backfill(applied=apply, beads=len(rows), changed=changed, counts=counts, samples=samples)
+    samples = [f"  e.g. {suffix(full, s.t.prefix)}: {' '.join(counted(patch))[:160]}" for full, patch in found[:5]]
+    return Backfill(applied=apply, beads=len(rows), changed=len(found), counts=counts, samples=samples)
+
+
+def back_up(s: Schema) -> None:
+    """`bd backup sync` before many beads are written. A tracker without a backup folder refuses with the command that sets one."""
+    try:
+        s.t.run("bd", "backup", "sync")
+    except Refuse as refusal:
+        if "backup destination" not in str(refusal):
+            raise
+        raise Refuse("the tracker has no backup folder yet, and this writes many beads: nothing was written", "bd backup init FOLDER   (in the tracker's directory)") from None
 
 
 # -- stats

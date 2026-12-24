@@ -4,6 +4,7 @@ No real ssh, git or gh: the management checkout and GitHub are scripted. A fake 
 directory under a temporary HOME and runs every write step (stage, switch, finish, rollback, cleanup) with /bin/sh
 there, so the scripts themselves are tested; only the probe (launchctl, tart) and the supervisor are simulated."""
 
+import fcntl
 import hashlib
 import json
 import shlex
@@ -306,6 +307,26 @@ def test_a_long_running_script_that_changes_is_named_as_not_restarted(tmp_path):
     assert "not restarted by this verb: air-broker.sh" in w.run().stdout
     out = w.apply()
     assert out.exit_code == 0 and next(iter(w.receipts().values()))["not_restarted"] == ["air-broker.sh"]
+
+
+def lock_free(rt):
+    """Whether a switch of the live sm would get the writers' lock now."""
+    with (Path(rt.project.home) / "writers.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def test_a_drain_is_waited_for_without_the_writers_lock(tmp_path):
+    """The hosts drain for as long as their jobs run; on 24 December 2026 no switch of the live sm found a gap."""
+    w = World(tmp_path, [Host(tmp_path, "small", vms=2, jobs=3)])
+    seen, sleep, answer = [], w.providers.clock.sleep, w.hosts["small"].answer
+    w.providers.clock.sleep = lambda seconds: (seen.append(("wait", lock_free(w.rt))), sleep(seconds))[1]
+    w.hosts["small"].answer = lambda script: (seen.append((Host.step(script), lock_free(w.rt))), answer(script))[1]
+    assert w.apply().exit_code == 0 and w.hosts["small"].bin() == FILES
+    assert {free for step, free in seen if step == "wait"} == {True} and {free for step, free in seen if step != "wait"} == {False}
 
 
 # ----------------------------------------------------------------------------- the source

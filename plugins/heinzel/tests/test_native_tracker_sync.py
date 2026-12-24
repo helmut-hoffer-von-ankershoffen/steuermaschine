@@ -709,7 +709,7 @@ def test_commits_the_remote_lacks_count_as_queued_even_without_a_saved_count(tmp
 def test_stamp_lint_fix_and_backfill_apply_are_synced_their_dry_runs_are_not(tmp_path):
     from steuermaschine_heinzel.native import coord, tasks_schema
 
-    for fn in (coord.beads_stamp, coord.beads_stamp_released, tasks_schema.beads_lint, tasks_schema.beads_backfill):
+    for fn in (coord.beads_stamp, coord.beads_stamp_released, tasks_schema.beads_lint):  # backfill takes the lock itself, once its plan stands
         assert fn.__wrapped__ is not None  # wrapped by the sync session
     c = world()
     assert invoke(app_runtime(tmp_path, c), ["work", "lint", "--fix"]) and "remote" in verbs(c)  # the lock is taken, the count goes up
@@ -717,7 +717,9 @@ def test_stamp_lint_fix_and_backfill_apply_are_synced_their_dry_runs_are_not(tmp
         c = world()
         invoke(app_runtime(tmp_path / args[1], c), args)
         assert "remote" not in verbs(c), args
-    c = world()
+    c, old = world(), json.dumps([{"id": "heinzel-management-old", "title": "An old bead", "status": "open", "issue_type": "task"}])
+    c.on(["bd", "list"], ok(old))
+    c.on(["bd", "show"], ok(old))
     invoke(app_runtime(tmp_path / "bf", c), ["work", "backfill", "--apply"])
     assert "remote" in verbs(c)
     c = world()

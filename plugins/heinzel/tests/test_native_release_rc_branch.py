@@ -541,8 +541,8 @@ def lock_free(rt):
         return True
 
 
-def test_the_follower_gives_the_writers_lock_back_until_its_testflight_step_begins(rt, gh, monkeypatch):
-    """The step's thread writes receipts under the lock of this very command."""
+def test_the_follower_waits_without_the_writers_lock_also_beside_its_testflight_step(rt, gh, monkeypatch):
+    """For half an hour per candidate no switch of the live sm found a gap (24 December 2026)."""
     request(rt)
     seen = []
     rt.waits = lambda: seen.append(("base rule", lock_free(rt)))
@@ -550,8 +550,22 @@ def test_the_follower_gives_the_writers_lock_back_until_its_testflight_step_begi
         on_github(gh, monkeypatch, [{"cut": RUNNING}, {"tagged": True}, {"tagged": True}, {"tagged": True, "release": PUBLIC}])
         sleep = rt.providers.clock.sleep
         monkeypatch.setattr(rt.providers.clock, "sleep", lambda s: (seen.append((TestflightStep.made[0].started, lock_free(rt))), sleep(s)))
+        monkeypatch.setattr(TestflightStep, "lines", lambda self: seen.append(("processing", lock_free(rt))) or ["IOS-OK"])
         assert followed(rt)[1] == 0
-    assert seen == [(False, True), (False, True), ("base rule", True), (True, False)]
+    assert seen == [(False, True), (False, True), ("base rule", True), (True, True), ("processing", True)]
+
+
+def test_a_follower_with_a_running_testflight_step_goes_on_after_a_switch(rt, gh, monkeypatch):
+    """The archive ends with its process: the version that began it follows the candidate to its publication."""
+    request(rt)
+    live = ["/releases/a"]
+    monkeypatch.setattr(native_mod, "_release", lambda: live[-1])
+    with using(rt):
+        on_github(gh, monkeypatch, [{"tagged": True}, {"tagged": True}, {"tagged": True, "release": PUBLIC}])
+        sleep = rt.providers.clock.sleep
+        monkeypatch.setattr(rt.providers.clock, "sleep", lambda s: (live.append("/releases/b") if TestflightStep.made[0].started else None, sleep(s)))
+        assert followed(rt)[1] == 0
+    assert live[-1] == "/releases/b" and [c[0] for c in TestflightStep.made[0].calls] == ["start", "published"]
 
 
 @pytest.mark.parametrize("while_", ["cutting", "base rule", "refusal"])

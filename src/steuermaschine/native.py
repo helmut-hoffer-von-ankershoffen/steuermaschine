@@ -316,6 +316,8 @@ def _group_command(run: Callable[..., Any]) -> Callable[..., Any]:
 WRITERS_LOCK = "writers.lock"  # in the project's state directory
 _WRITERS_HELD: contextvars.ContextVar[tuple[Any, ...]] = contextvars.ContextVar("steuermaschine_writers_lock", default=())
 """The open lock files this run holds, outermost first; None in the place of one that `writers_done` gave back."""
+_WRITERS_FILE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("steuermaschine_writers_file", default=None)
+"""The writers' lock of the write command that runs, also while it gave the lock back; None outside one."""
 _WRITERS_RUN: contextvars.ContextVar[tuple[Any, str] | None] = contextvars.ContextVar("steuermaschine_writers_run", default=None)
 """The providers of this write run, and the release that was live when its process started."""
 
@@ -335,10 +337,11 @@ def writers_lock(rt: Any, cmd: Any, exclusive: bool = False) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        token = _WRITERS_HELD.set((*_WRITERS_HELD.get(), handle))
+        token, file = _WRITERS_HELD.set((*_WRITERS_HELD.get(), handle)), _WRITERS_FILE.set(None if exclusive else path)
         try:
             yield
         finally:
+            _WRITERS_FILE.reset(file)
             _WRITERS_HELD.reset(token)
 
 
@@ -374,6 +377,28 @@ def writers_paused() -> Iterator[None]:
     finally:
         _WRITERS_HELD.reset(token)
         _take_back(held)
+
+
+def writers_beside() -> contextvars.Context:
+    """The context for a thread beside a write command that lives on while the command waits (`writers_paused`): it holds
+    nothing of the command's lock, so what it writes goes through `writers_turn`."""
+    context = contextvars.copy_context()
+    context.run(_WRITERS_HELD.set, ())
+    return context
+
+
+@contextlib.contextmanager
+def writers_turn() -> Iterator[None]:
+    """The writers' lock for one write, for code that runs for minutes without it: in a pause, or in a thread with the
+    context of `writers_beside`. It waits while a switch is announced. Nothing to do where the lock is held already, and
+    outside a write command."""
+    path = _WRITERS_FILE.get()
+    if path is None or any(handle is not None for handle in _WRITERS_HELD.get()):
+        yield
+        return
+    with path.open("a") as handle:  # closing it gives the lock back
+        _take_back([handle])
+        yield
 
 
 def _take_back(handles: list[Any]) -> None:

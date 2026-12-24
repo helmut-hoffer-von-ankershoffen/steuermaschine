@@ -28,6 +28,7 @@ from typing import Any
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github.client import Gh
 from steuermaschine.models import Model
+from steuermaschine.native import writers_paused
 from steuermaschine.runners import HostEntry, is_this_mac
 
 from . import host as remote
@@ -299,7 +300,8 @@ class Rollout:
                 raise Wait(f"{plan.name} drains: {'?' if now.vms is None else now.vms} runner VM(s) finish their jobs (none is cancelled); "
                            f"origin/main {self.src.sha[:12]} is installed and starts with the restart. The next host waits for it. {self.so_far(done)}",
                            f"{plan.name}'s drain", next_cmd=self.command)
-            self.clock.sleep(POLL)
+            with writers_paused():  # a drain takes as long as the jobs that run: a switch of the live sm does not wait for it
+                self.clock.sleep(POLL)
 
 
 def selected(src: Source, names: list[str] | None) -> list[HostEntry]:

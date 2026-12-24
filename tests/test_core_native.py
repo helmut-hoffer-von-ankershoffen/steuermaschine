@@ -321,6 +321,53 @@ def test_a_paused_write_command_lets_a_switch_in_and_takes_every_lock_again(tmp_
     assert free()
 
 
+def test_a_thread_beside_a_waiting_write_command_takes_the_lock_for_each_write(tmp_path):
+    import fcntl
+    import threading
+    from types import SimpleNamespace
+
+    from steuermaschine import native as native_mod
+
+    r = SimpleNamespace(project=SimpleNamespace(home=tmp_path))
+
+    def free():
+        with (tmp_path / native_mod.WRITERS_LOCK).open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    def write():
+        with native_mod.writers_turn():
+            seen.append(free())
+        seen.append(free())
+
+    def beside():
+        thread = threading.Thread(target=native_mod.writers_beside().run, args=(write,))
+        thread.start()
+        thread.join()
+
+    seen = []
+    write()  # outside a write command: nothing to take
+    assert seen == [True, True]
+    with native_mod.writers_lock(r, SimpleNamespace(path="release rc-follow", writes=True)):
+        seen.clear()
+        write()
+        beside()
+        assert seen == [False] * 4  # the command holds it all the time
+        with native_mod.writers_paused():
+            seen.clear()
+            write()
+            beside()
+            assert seen == [False, True] * 2  # only for the write itself
+        assert not free()
+    with native_mod.writers_lock(r, SimpleNamespace(path="self migrate-state", writes=True), exclusive=True), native_mod.writers_paused():
+        seen.clear()
+        write()
+        assert seen == [True, True]  # the switch itself has no turns
+
+
 def test_a_check_keeps_a_switch_waiting_also_while_it_gave_the_writers_lock_back(tmp_path):
     import fcntl
 

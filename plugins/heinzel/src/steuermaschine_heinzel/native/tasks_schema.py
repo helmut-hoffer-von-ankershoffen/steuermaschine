@@ -78,13 +78,13 @@ def beads_lint(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", h
 @native("work backfill", writes=True, help=H(
     "Fill the schema fields a script can know on the beads that are not closed; a dry run unless --apply.",
     "Use at the cut-over, once (docs/bead-schema.md section 6), then `sm work lint --fix`.",
-    "nothing; with --apply first `bd backup sync`, then one bd update per bead. It fills only what is absent: a set\n"
-    "key, a label group with a value or a phase is never changed, and each bead is read again right before it is written.",
+    "nothing; with --apply first `bd backup sync`, then one bd update per bead that changes. It fills only what is absent:\n"
+    "a set key, a label group with a value or a phase is never changed. The plan is made without the tracker's lock; each\n"
+    "bead that changes is read again right before it is written.",
     "sm work backfill",
     "sm work backfill --apply; then sm work lint --summary",
     "Prints how many beads would change and the count per field (+label, -label, key, inferred:key). Guessed values are\n"
     "named in the metadata key `inferred`. Description and priority are never changed."))
-@sync.synced_write_if("apply")
 def beads_backfill(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", help="Only these beads."),
                    apply: bool = typer.Option(False, "--apply", help="Write.")) -> fields.Backfill:
     return fields.backfill(fields.Schema(runtime()), apply, list(ids or []))

@@ -14,7 +14,6 @@ Mini update, and none of those stops it.
 from __future__ import annotations
 
 import contextlib
-import contextvars
 import threading
 import time
 from pathlib import Path
@@ -25,7 +24,7 @@ from pydantic import BaseModel, Field
 from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import native
+from steuermaschine.native import native, writers_beside, writers_paused
 
 from .go import world
 from .go_lib import probes
@@ -72,7 +71,8 @@ def run(w: probes.World, version: str, *, supersede: str = "", expected_revision
         done = ios.IosResult(version=version, reason="`sm release ios` checks out the release tag: set ios_core_repo (or queue_core_repo) in [heinzel]")
         ios.write_initial_failure(w.state_dir, done, w.now())  # started and ended now: nothing ran
         return ReleaseIos(version=version, clean=False, uploaded=done.uploaded, state=done.state, reason=done.reason, lines=done.lines())
-    done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or ios.CONFIRM_WAIT_MINUTES) * 60,
+    with writers_paused():  # an archive, an upload and Apple's processing take an hour: the lock is taken for each receipt
+        done = ios.publish(w, version, Path(str(repo)).expanduser(), ios.receipt_dir(w.state_dir) / "work", int(s.get("ios_wait_minutes") or ios.CONFIRM_WAIT_MINUTES) * 60,
                        supersede=supersede, expected_revision=expected_revision, gate=gate, proven=proven)
     return ReleaseIos(version=done.version, clean=done.clean, build=done.build, revision=done.revision, uploaded=done.uploaded, state=done.state,
                       in_group=done.in_group, reason=done.reason, lines=done.lines())
@@ -191,7 +191,7 @@ class Stage:
         if self.thread is not None:
             return
         try:  # the hook must never stop the release (the tag hook runs before the merge freeze lifts): any error is said
-            w, context = world(), contextvars.copy_context()
+            w, context = world(), writers_beside()  # the caller may give the writers' lock back while the step runs
             limit = 60.0 * int((getattr(w, "settings", None) or {}).get("ios_publish_wait_minutes") or PUBLISH_WAIT_MINUTES)
             until = time.monotonic() + limit  # counted from the tag
 
