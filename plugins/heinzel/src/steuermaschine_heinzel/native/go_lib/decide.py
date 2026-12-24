@@ -5,22 +5,20 @@ what is left.
 
 from __future__ import annotations
 
-import re
-
 from ..release_lib import versions
 from ..updater_hold import HELD, REJECTED, recovery
-from .words import Words, q
+from .words import Words
 
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
 BAD = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 SONAR_CHECK = "SonarCloud Code Analysis"
-RANK = ["candidate-failed", "candidate-running", "main-red", "published-held", "published-not-live", "pipeline-failed", "apply-running", "pipeline-running",
-        "pr-queued-stalled", "pr-queued", "pr-green", "admitted-not-pushed", "apply-refused", "pipeline-interrupted", "pipeline-stale",
-        "pipeline-refused", "pipeline-ready", "pipeline-review", "pipeline-waiting", "prepare-running", "packet-approved", "packet-prepared", "packet-new",
-        "focus-failed", "focus-local", "focus-validating", "pr-blocked-green", "pr-red", "pr-pending", "main-pending", "packet-stale",
-        "focus-blocked", "rehearsal-red", "rehearsal-running", "cut-ready", "release-tail", "idle"]
-BLOCKING = {"candidate-failed", "candidate-running", "main-red", "apply-running"}
-QUIET = ("idle", "release-tail", "cut-ready", "rehearsal-red", "rehearsal-running", "packet-stale", "focus-blocked")
+RANK = ["candidate-failed", "candidate-running", "main-red", "published-held", "published-not-live", "pipeline-failed", "pipeline-running",
+        "pr-queued-stalled", "pr-queued", "pr-green", "pipeline-interrupted", "pipeline-stale",
+        "pipeline-refused", "pipeline-ready", "pipeline-review", "pipeline-waiting",
+        "focus-failed", "focus-local", "focus-validating", "pr-blocked-green", "pr-red", "pr-pending", "main-pending",
+        "focus-blocked", "cut-ready", "release-tail", "idle"]
+BLOCKING = {"candidate-failed", "candidate-running", "main-red"}
+QUIET = ("idle", "release-tail", "cut-ready", "focus-blocked")
 
 
 def unknown(why: object) -> dict:
@@ -117,52 +115,6 @@ def candidate(runs: list[dict], prs: list[dict], active_receipt: dict | None) ->
             "run": latest.get("databaseId") if latest else None, "conclusion": latest.get("conclusion") if latest else None}
 
 
-def packet_state(p: dict, main_sha: str, remote_heads: dict | None, pr_heads: set[str], receipts: set[str]) -> str:
-    """Where one admission packet stands. Order matters: what already happened wins over what the files say."""
-    head = p.get("head", "")
-    pushed = head in pr_heads or (remote_heads is not None and remote_heads.get(p.get("branch", "")) == head)
-    if pushed:
-        return "pushed"
-    if main_sha and p.get("main") and p["main"] != main_sha:  # a plan binds one main: at any other main it is history
-        return "admitted-old-main" if head in receipts else "packet-stale"
-    if head in receipts:
-        return "admitted-not-pushed"
-    if p.get("apply_refused"):
-        return "apply-refused"
-    if not p.get("prepared_sha256"):
-        return "packet-new"
-    if p.get("approved_sha256") == p["prepared_sha256"]:
-        return "packet-approved"
-    return "packet-prepared"
-
-
-def apply_command(p: dict, w: Words) -> str:
-    """The whole apply command for one prepared packet. An argument that could not be established is printed as
-    `UNKNOWN`; `apply_unknown` names each one, and the command is then never offered as NEXT."""
-    missing = {u.split(":", 1)[0] for u in p.get("unknown_args") or []}
-    cmd = [*w.apply_head(), p["packet"], "--core-repo", p.get("core_repo") or "UNKNOWN", "--review-root", p.get("review_root") or "UNKNOWN"]
-    if p.get("pr"):
-        cmd += ["--pr", str(p["pr"])]
-    if p.get("expected_remote_head"):
-        cmd += ["--expected-remote-head", p["expected_remote_head"]]
-    if p.get("resulting_main_only"):
-        cmd.append("--resulting-main-only")
-    if p.get("protected_producer"):
-        cmd.append("--reviewed-protected-producer")
-    if p.get("nonconsumers") or "--nonconsumers" in missing:
-        cmd += ["--nonconsumers", p.get("nonconsumers") or "UNKNOWN"]
-    cmd += ["--prepared", p["prepared"], "--approved-sha256", p["prepared_sha256"]]
-    return " ".join(q(c) for c in cmd)
-
-
-def apply_unknown(p: dict) -> str | None:
-    """None when the apply command is complete, else one line that names every argument that is not known."""
-    rows = list(p.get("unknown_args") or [])
-    rows += [f"{flag}: not in wave.json or prepare.args" for flag, key in (("--core-repo", "core_repo"), ("--review-root", "review_root"))
-             if not p.get(key) and not any(r.startswith(flag) for r in rows)]
-    return ("the apply command is not complete, unknown " + "; ".join(rows)) if rows else None
-
-
 def open_alerts(alarms: object, w: Words) -> list[str]:
     """The unacknowledged ALERT lines of the alarm state, oldest first."""
     return [f"{w.alarm_text(e.get('text') or key)}  (silence: {w.alarm_ack(key)})" for key, e in open_alert_rows(alarms)]
@@ -177,23 +129,6 @@ def open_alert_rows(alarms: object) -> list[tuple[str, dict]]:
 
 def focus_merged(f: dict) -> bool:
     return any(isinstance(pr, dict) and pr.get("state") == "MERGED" and pr.get("headRefOid") == f.get("head") for pr in f.get("prs") or [])
-
-
-def same_packet(packet: str | None, named: str | None) -> bool:
-    """Does a process argument name this packet file? A relative argument matches by its trailing path."""
-    if not packet or not named:
-        return False
-    return packet == named or (not named.startswith("/") and packet.endswith("/" + named.removeprefix("./")))
-
-
-def working_on(p: dict, procs: list[dict], main_sha: str) -> dict | None:
-    """The running prepare or admission of this packet, if any (the fix for 'no packet' while one is in the making)."""
-    for proc in procs:
-        if proc.get("kind") == "prepare" and same_packet(p.get("packet"), proc.get("packet")):
-            return proc
-        if proc.get("kind") == "admit" and proc.get("worktree") and proc.get("worktree") == p.get("worktree") and p.get("main") == main_sha:
-            return proc
-    return None
 
 
 def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15) -> dict:
@@ -212,10 +147,7 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
     runs, raw_prs = get("runs", []), get("prs", [])
     prs = [classify_pr(p) for p in raw_prs]
     queue, rel, holds = get("queue", {}), get("release", {}), get("holds", {})
-    inventory = get("active_runs", {})
-    active_runs = inventory.get("runs", [])
-    runs_known = inventory.get("complete") is True
-    procs = [p for p in get("procs", []) if isinstance(p, dict)]
+    active_runs = get("active_runs", {}).get("runs", [])
 
     # 1. candidate
     latest = get("releases", {}).get("latest", "")
@@ -233,7 +165,7 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
         v = cand["version"]
         if cand["state"] == "failed":
             items.append(item("candidate-failed", f"candidate v{v} FAILED (CI run {cand['run']}: {cand['conclusion']})", w.ci_why(cand["run"]), "first_attempt"))
-            items[-1]["then"] = f"after the cause is fixed forward on main: {w.drop(v, bool(get('tools', {}).get('drop_candidate')))}"
+            items[-1]["then"] = f"after the cause is fixed forward on main: {w.drop(v)}"
         elif cand["state"] == "green":
             phase = (f"candidate v{v} CI green; PR #{cand['pr']} awaits review or merge" if cand["pr"] is not None else
                      f"candidate v{v} CI green; merge or tag not verified")
@@ -270,25 +202,18 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
     elif latest and mini.get("live_ok") is False:
         items.append(item("published-not-live", f"v{latest} published, live proof missing: {mini.get('live', '')[:80]}", w.verify_mini(latest), "live"))
 
-    # 4. admission processes
-    for proc in procs:
-        if proc["kind"] == "apply":
-            items.append(item("apply-running", f"admission apply running (pid {proc['pid']}, {proc['etime']}) for {proc.get('packet', '?')}",
-                              None, "idle", f"apply pid {proc['pid']} to print its receipt path; then run {w.go()} again"))
-
-    # 4b. engine pipeline runs (sm head admit): their own state says where they stand
-    for run in get("pipelines", []):
+    # 4. engine pipeline runs (sm ship WORKTREE): their own state says where they stand
+    pipelines = get("pipelines", [])
+    for run in pipelines:
         items.extend(pipeline_items(run, main_sha, w, item))
 
     # 5. pull requests
     queued = set(queue.get("queued", []))
     added = queue.get("added", {})
     held = holds.get("prs", {})
-    packets = get("packets", [])
-    path_heads = {p.get("head") for p in packets if p.get("main") == main_sha}  # heads prepared for this main
     focus = [f for f in get("focus", []) if isinstance(f, dict)]
     focus_open = [f for f in focus if f.get("head") and not focus_merged(f) and (not latest or version_key(str(f.get("for"))) > version_key(latest))]
-    path_heads |= {f["head"] for f in focus_open}  # a declared focus head is the ship path, never backlog
+    path_heads = {f["head"] for f in focus_open}  # a declared focus head is the ship path, never backlog
     for pr in prs:
         before = len(items)
         n, key = pr["number"], str(pr["number"])
@@ -316,74 +241,11 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
             items.append(item("pr-blocked-green", f"{label} every check green but BLOCKED", w.queue_why_pr(n), "sha"))
         elif pr["checks"] == "green":
             items.append(item("pr-green", f"{label} green, not queued", w.ship(n), "batch"))
-        for new in items[before:]:  # a PR that is neither queued nor from a packet for this main is backlog, not the ship path
+        for new in items[before:]:  # a PR that is neither queued nor a declared focus head is backlog, not the ship path
             new["backlog"] = key not in queued and pr["head"] not in path_heads
 
-    # 6. admission packets
+    # 6. declared focus heads that no PR covers yet
     pr_heads = {p["head"] for p in prs}
-    remote = get("remote_heads", None)
-    receipts = set(get("receipts", []))
-    applying = {proc.get("packet") for proc in procs if proc["kind"] == "apply"}
-    admitted, old, stale, live_branches = 0, [], [], set()
-    for p in packets:
-        if p.get("packet") in applying:
-            continue
-        state = packet_state(p, main_sha, remote, pr_heads, receipts)
-        label = f"{p.get('branch')} {p.get('head', '')[:9]}"
-        if state not in ("packet-stale", "admitted-old-main"):
-            live_branches.add(p.get("branch"))
-        proc = working_on(p, procs, main_sha) if state in ("packet-new", "packet-prepared", "packet-approved", "apply-refused") else None
-        if proc:
-            what = "admission" if proc["kind"] == "admit" else "prepare"
-            waits = " (it waits for the idle window)" if proc.get("waits") else ""
-            items.append(item("prepare-running", f"{what} running (pid {proc['pid']}, {proc['etime']}){waits} for {label}", None, "truncated",
-                              f"pid {proc['pid']} to write {p.get('dir')}/prepare.out; then run {w.go()} again"))
-        elif state == "admitted-not-pushed":
-            admitted += 1
-            unsure = "" if remote is not None else " (remote heads unknown: confirm it is not pushed)"
-            items.append(item("admitted-not-pushed", f"fix admitted, not pushed: {label}{unsure}",
-                              w.pr_open(p["worktree"], p.get("bead") or "-", p.get("subject") or "TITLE", p.get("body")),
-                              "batch" if admitted > 1 else "sha"))
-        elif state == "admitted-old-main":
-            old.append(p.get("branch", "?"))
-        elif state == "packet-stale":
-            stale.append(p.get("branch", "?"))
-        elif state == "apply-refused":
-            retry = "truncated" in p["apply_refused"]
-            gap = apply_unknown(p) if retry else None
-            items.append(item("apply-refused", f"apply refused for {label}: {p['apply_refused']}",
-                              apply_command(p, w) if retry and not gap else None, "truncated" if retry else "cycle",
-                              gap if retry else "a new packet: the refusal is not a retry case"))
-            if gap:
-                items[-1]["then"] = apply_command(p, w)
-        elif state == "packet-approved":
-            wait = apply_unknown(p)
-            if wait:
-                pass
-            elif not runs_known:
-                wait = "the Actions run inventory (unknown): confirm zero active runs before apply"
-            elif active_runs:
-                wait = "idle window: active runs " + ", ".join(f"{r['databaseId']} {r.get('headBranch', '')}" for r in active_runs[:4])
-            items.append(item("packet-approved", f"packet approved, not applied: {label}", None if wait else apply_command(p, w), "idle", wait))
-            if wait:
-                items[-1]["then"] = apply_command(p, w)
-        elif state == "packet-prepared":
-            items.append(item("packet-prepared", f"packet prepared, awaiting independent review: {label}", None, "review",
-                              f"an independent reviewer (different model) to end {p['dir']}/APPLY-REVIEW.md with "
-                              f"`VERDICT: APPROVE sha256={p['prepared_sha256']}`"))
-            items[-1]["then"] = (f"after the verdict, in an idle window: {apply_command(p, w)}" + (f"  ({gap})" if (gap := apply_unknown(p)) else ""))
-
-    stale = [b for b in dict.fromkeys(stale) if b not in live_branches and b not in old and not re.fullmatch(r"[0-9a-f]{40}", b)]
-    if stale:
-        items.append(item("packet-stale", f"{len(stale)} local heads with a packet for an older main, not admitted (rebuild at main {main_sha[:8]}): "
-                          + ", ".join(stale[:6]) + (" ..." if len(stale) > 6 else ""),
-                          f"{w.preopen_help()}  # one per branch, with --main {main_sha}", "batch"))
-    old = [b for b in dict.fromkeys(old) if b not in live_branches]
-    if old:
-        items.append(item("history", f"{len(old)} packets admitted at an older main and not on the remote (merged and deleted, or abandoned): "
-                          + ", ".join(old[:6]) + (" ..." if len(old) > 6 else "")))
-
-    # 6b. declared focus heads that neither a PR nor a packet for this main covers yet
     for f in focus:
         wt, head, name = f.get("worktree", "?"), f.get("head") or "", f"focus v{f.get('for')}: {f.get('branch') or '?'} {(f.get('head') or '')[:9]}"
         if not head:
@@ -392,43 +254,33 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
             items.append(item("focus-done", f"{name} is merged: {w.focus('done', wt, f)}"))
         elif f not in focus_open:
             items.append(item("focus-done", f"{name} was declared for v{f.get('for')}, which is out (v{latest}): {w.focus('done', wt, f)} or add it again --for the next one"))
-        elif head in pr_heads or any(p.get("head") == head and p.get("main") == main_sha for p in packets):
-            continue  # the PR or packet item above carries this head through its steps
+        elif head in pr_heads or any(r.get("arg") == wt and r.get("status") == "running" and r.get("alive") is not False for r in pipelines):
+            continue  # the item of the PR or of the running `sm ship` above carries this head through its steps
         else:
             dirty = " (worktree has uncommitted changes)" if f.get("dirty") else ""
             older = next((f" (PR #{pr['number']} holds an older head {pr['head'][:9]})" for pr in prs if pr["branch"] == f.get("branch")), "")
             mine = [r for r in runs if str(r.get("headBranch", "")).startswith("validation/") and head[:7] in str(r.get("headBranch"))]
             going = [r for r in mine if r.get("status") in ACTIVE]
             failed = [r for r in mine if r.get("status") not in ACTIVE and r.get("conclusion") not in ("success", "cancelled", "skipped")]
-            packet_cmd = f"{w.preopen_help()}  # build the packet for {f.get('branch')} in {wt} with --main {main_sha}"
-            proc = next((x for x in procs if x.get("kind") in ("prepare", "admit") and wt in (x.get("worktree"), x.get("core_repo"))), None)
-            if head in receipts:
-                items.append(item("admitted-not-pushed", f"{name} admitted, not pushed{dirty}", w.pr_open(wt, "-", f.get("subject") or "TITLE"), "sha"))
-            elif proc:
-                what = "admission" if proc["kind"] == "admit" else "prepare"
-                items.append(item("prepare-running", f"{name} local, unpushed, {what} running (pid {proc['pid']}, {proc['etime']}){dirty}{older}", None,
-                                  "truncated", f"pid {proc['pid']} to finish; then run {w.go()} again"))
-            elif going:
+            if going:
                 shown = ", ".join(f"{r['databaseId']} {r['headBranch']}" for r in going[:6])
                 items.append(item("focus-validating", f"{name} local, unpushed, validating{dirty}{older}", None, "focus",
-                                  f"validation runs {shown}; then the packet: {packet_cmd}"))
+                                  f"validation runs {shown}; then {w.ship_worktree(wt)}"))
             elif failed:
                 items.append(item("focus-failed", f"{name} validation run {failed[0]['databaseId']} on {failed[0]['headBranch']}: {failed[0].get('conclusion')}{dirty}",
                                   w.faillog(failed[0]["databaseId"]), "cycle"))
             else:
                 seen = f"validated by run {mine[0]['databaseId']}" if mine else "no validation run for it among the latest runs"
-                stale_packet = any(p.get("head") == head for p in packets)
-                items.append(item("focus-local", f"{name} local, unpushed, " + ("its packet is for an older main" if stale_packet else "no packet")
-                                  + f" ({seen}){dirty}{older}", packet_cmd, "focus" if not mine else "batch"))
+                items.append(item("focus-local", f"{name} local, unpushed ({seen}){dirty}{older}", w.ship_worktree(wt), "focus" if not mine else None))
 
     # 7. nothing in flight
     busy = [i for i in items if i["kind"] in RANK and i["kind"] != "release-tail" and not i.get("backlog")]
     since = get("since_tag", {}).get("count")
-    if focus_open:  # never a rehearsal or a cut while a declared focus head for the next release is unmerged
+    if focus_open:  # never a cut while a declared focus head for the next release is unmerged
         if not [i for i in items if i["kind"] in RANK and i["kind"] != "release-tail"]:
             f = focus_open[0]
             items.append(item("focus-blocked", f"focus v{f.get('for')}: {f.get('branch')} {f['head'][:9]} is not merged and nothing can move it now "
-                              "(see ASIDE)", None, "focus", f"the focus head to merge; no rehearsal and no cut before ({w.focus('done', f.get('worktree'), f)} lifts it)"))
+                              "(see ASIDE)", None, "focus", f"the focus head to merge; no release before ({w.focus('done', f.get('worktree'), f)} lifts it)"))
     elif not busy and ci["state"] == "green" and since:
         ready = f"main {main_sha[:8]} green, {since} commits since v{latest}, no candidate"
         items.append(item("cut-ready", ready, w.cut(next_patch(latest)), "consumer"))
@@ -527,11 +379,6 @@ def facts(s: dict, ci: dict, cand: dict | None, active_runs: list[dict]) -> list
     train = s.get("train")
     if known(train) and (going := unfinished(train, latest)):
         out.append("train: " + "; ".join(going[:2])[:150])
-    rehearse = s.get("rehearse") if known(s.get("rehearse")) else {}
-    if isinstance(rehearse, dict) and (rehearse.get("last") or rehearse.get("current")):
-        last, current = rehearse.get("last") or {}, rehearse.get("current")
-        out.append("rehearsal: " + (f"running main {str(current.get('main'))[:8]}; " if current else "")
-                   + (f"last {last.get('verdict')} main {str(last.get('main'))[:8]}" if last else "no verdict yet"))
     ready = s.get("ready") if known(s.get("ready")) else None
     if ready and ready.get("count"):
         first = ", ".join(f"{b['bead']} (P{b['priority']}{', the owner wants it next' if b.get('next') else ''})" for b in ready.get("first") or [])

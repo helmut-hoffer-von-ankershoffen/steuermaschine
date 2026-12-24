@@ -56,7 +56,7 @@ def scripted(prs=(), runs=None, main_runs=None) -> FakeCommands:
 def runtime_for(tmp_path, commands, **settings):
     state_dir = tmp_path / "state"
     (state_dir / "focused-admission-receipts").mkdir(parents=True, exist_ok=True)
-    table = {"legacy_state_dir": str(state_dir), "core_repo_dir": "/core", "go_packet_globs": [str(tmp_path / "no/*.json")], "repo": "o/core",
+    table = {"legacy_state_dir": str(state_dir), "core_repo_dir": "/core", "repo": "o/core",
              "status_repos": {"core": ""}, "status_gate_repos": [], **settings}
     stack = stack_of(plugin)
     validated, _ = stack.validate({"heinzel": table}, Path("."))

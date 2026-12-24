@@ -35,7 +35,7 @@ def runtime(tmp_path, beads, labels=None):
     (state / "focused-admission-receipts").mkdir(parents=True, exist_ok=True)
     commands = scripted(tmp_path)
     commands.on(["bd", "list"], Result(0, json.dumps(beads)))
-    table = {"legacy_state_dir": str(state), "core_repo_dir": "/core", "go_packet_globs": [str(tmp_path / "no/*.json")], "coord_tracker_dir": str(tmp_path), "alarm_state_file": str(state / "alarm.json"),
+    table = {"legacy_state_dir": str(state), "core_repo_dir": "/core", "coord_tracker_dir": str(tmp_path), "alarm_state_file": str(state / "alarm.json"),
              "alarm_notify": "off",  # not a test of delivery: no "alarms are not delivered" row beside the one under test
              **({"alarm_ask_labels": labels} if labels else {})}
     stack = stack_of(plugin)

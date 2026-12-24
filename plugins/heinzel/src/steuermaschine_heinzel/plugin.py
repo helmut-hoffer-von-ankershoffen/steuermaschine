@@ -66,7 +66,7 @@ _RETIRED = {"release_train_notify": "alarm_notify"} | dict.fromkeys((
     "admission_nonconsumers_dir", "admission_nonconsumers_file", "admission_wait_max_minutes", "admission_wait_poll_seconds",
     "ci_classifier", "ci_classifier_dir", "ci_classifier_key", "ci_classifier_keychain_item", "ci_ops_bead_prefix", "ci_ops_beads_dir",
     "doc_checkpoint_end", "doc_checkpoint_lines", "doc_checkpoint_section", "preflight_output_dir", "preflight_plugins_repo",
-    "queue_service_label", "release_assets_cache", "release_window_minutes", "skills_link_dirs", "skills_reference",
+    "go_packet_globs", "go_packet_hours", "queue_service_label", "release_assets_cache", "release_window_minutes", "skills_link_dirs", "skills_reference",
     "tick_bead_prefix", "tick_beads_dir", "velocity_cache_dir", "window_lease_minutes", "window_waiting_minutes"), "")
 
 

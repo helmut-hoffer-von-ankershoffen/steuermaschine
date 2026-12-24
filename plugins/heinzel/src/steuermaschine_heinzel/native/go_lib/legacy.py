@@ -8,9 +8,7 @@ by a loop) to the commands of the tool map, so nothing a coordinator reads names
 from __future__ import annotations
 
 import json
-import os
 import re
-import stat
 import tomllib
 from pathlib import Path
 
@@ -44,47 +42,12 @@ def queue_state(root: Path) -> dict:
             "main_rerun_last": data.get("main_rerun_last", ""), "readable": bool(data) or (root / "queue.json").exists()}
 
 
-def queue_log_tail(root: Path, lines: int = 40) -> list[str]:
-    """The last lines of hz-queue.log (what the loop printed)."""
-    try:
-        with (root / "queue.log").open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(handle.tell() - 16384, 0))
-            return handle.read().decode(errors="replace").splitlines()[-lines:]
-    except OSError:
-        return []
-
-
-def deferred_runs(root: Path) -> set[str]:
-    try:
-        return {line.split()[0] for line in (root / "ci-deferred.txt").read_text().splitlines() if line.split()}
-    except OSError:
-        return set()
-
-
 # ------------------------------------------------------------------ holds and the freeze
 def release_holds(root: Path) -> list[str]:
     try:
         return sorted(p.name for p in (root / "release-holds").iterdir())
     except OSError:
         return []
-
-
-def release_holds_present(root: Path) -> bool:
-    """Unknown, unreadable or malformed hold directories block merging just like an owned hold."""
-    holds = root / "release-holds"
-    try:
-        mode = holds.lstat().st_mode
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    if not stat.S_ISDIR(mode):
-        return True
-    try:
-        return any(holds.iterdir())
-    except OSError:
-        return True
 
 
 def incident_frozen(root: Path) -> bool:
@@ -102,13 +65,6 @@ def merge_frozen(root: Path) -> bool:
     from ..queue_lib import hzlib
 
     return hzlib.freeze_scope(root) != "open"
-
-
-def incident_since(root: Path) -> float | None:
-    try:
-        return (root / "merge-freeze").lstat().st_mtime
-    except OSError:
-        return None
 
 
 def hold_files(root: Path) -> list[str]:
@@ -182,18 +138,7 @@ def active_trains(root: Path) -> list[dict]:
     return [t for t in trains if t.get("phase") not in ENDED]
 
 
-def rehearsal_state(root: Path) -> dict | None:
-    """hz-rehearse.json: `current` (an open rehearsal) and `last` (verdict, failures). None when there is none."""
-    path = root / "rehearse.json"
-    if not path.exists():
-        return None
-    data = _json(path)
-    if not isinstance(data, dict):
-        raise ValueError("the rehearsal state is not an object")
-    return data
-
-
-# ------------------------------------------------------------------ alarms, focus, admission
+# ------------------------------------------------------------------ alarms
 def alarm_state(root: Path) -> dict:
     """hz-alarm.json: key -> {cls, text, acked, first, ...}. Missing: no alarms. Raises ValueError when malformed."""
     path = root / "alarm.json"
@@ -203,17 +148,6 @@ def alarm_state(root: Path) -> dict:
     if not isinstance(data, dict):
         raise ValueError("the alarm state is not an object")
     return data
-
-
-def focus_entries(root: Path) -> list[dict]:
-    """hz-go-focus.json: the declared focus heads. Raises ValueError when malformed."""
-    path = root / "go-focus.json"
-    if not path.exists():
-        return []
-    data = _json(path)
-    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
-        raise ValueError("the focus file is not {entries: [...]}")
-    return [e for e in data["entries"] if isinstance(e, dict) and e.get("worktree")]
 
 
 def next_claims(root: Path, now: float) -> dict:
