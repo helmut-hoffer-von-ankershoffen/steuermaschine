@@ -38,6 +38,18 @@ def test_a_crash_in_the_middle_of_a_line_costs_that_line_only(home):
     assert record.lines() == []
 
 
+def test_the_oldest_months_go_when_the_record_is_too_large(home):
+    for month in range(4):
+        record.write("checks", T0 + month * 31 * 86400, repo="core", pr=1)
+    size = record.file_of(T0).stat().st_size
+    record.trim(4 * size + 9)
+    assert len(record.lines()) == 4
+    record.trim(3 * size + 9)
+    assert len(record.lines()) == 3 and not record.file_of(T0).exists()
+    record.trim(1)
+    assert len(record.lines()) == 2
+
+
 def test_a_step_that_cannot_be_noted_goes_on_and_says_so_in_one_line(home, capsys):
     (home / "flow").write_text("a file where the folder should be")
     assert record.write("checks", T0, repo="core", pr=1) is False

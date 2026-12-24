@@ -9,6 +9,11 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Added
 
+- `sm flow` shows where every change stands, from the ask to the release: how many are at each of eight stations and for how long, what is
+  held up and why, who works on what, what each release candidate holds and which station is the slowest. It asks neither GitHub nor the
+  tracker, so it answers at once, offline too, and names what it does not know. The steps are noted where they happen (`sm work`, `sm
+  ship`, the merge queue); an agent is seen through the command guard, its folder and branch only, never a command. `sm flow
+  --backfill` fills in the last 14 days once. `--format json` is a stable contract: docs/flow.md.
 - A command that reads the tracker no longer waits for it. A sync with GitHub holds the tracker's lock for minutes, and every
   `sm work list`, `sm status` and alarm stood behind it. sm now keeps one private file with every bead, `tracker.json` in its state
   directory, renewed after each write, right before each push and by the ticks. All reads use it and say its age when it is older than

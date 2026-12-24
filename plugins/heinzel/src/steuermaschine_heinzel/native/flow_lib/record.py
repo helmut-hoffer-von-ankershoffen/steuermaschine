@@ -27,6 +27,7 @@ FOLDER = "flow"
 #   agent      an agent began in a folder (`seen`)
 STATIONS = ("asked", "building", "review", "checks", "queue", "main", "candidate", "released")
 VERSION_STEPS = ("cut", "published", "accepted", "rejected", "promoted")
+MOST_BYTES = 5_000_000  # about five months of steps
 STEPS = (*STATIONS[:6], "closed", *VERSION_STEPS, "agent")
 PREFIX = re.compile(r"^heinzel-management-")
 
@@ -119,3 +120,14 @@ def _whole(path: Path) -> Iterator[dict[str, Any]]:
             continue
         if isinstance(row, dict) and type(row.get("at")) in (int, float) and row.get("step") in STEPS:
             yield row
+
+
+def trim(most: int = MOST_BYTES) -> None:
+    """Drop the oldest months while the record is larger than MOST; this month and the one before stay."""
+    files = sorted(folder().glob("????-??.jsonl"))
+    sizes = {path: path.stat().st_size for path in files}
+    for path in files[:-2]:
+        if sum(sizes.values()) <= most:
+            return
+        path.unlink()
+        del sizes[path]

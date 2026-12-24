@@ -260,3 +260,4 @@ def tick(rt: Any) -> None:
     record.keep(mark, now, now)
     fill(rt, TICK_DAYS)
     seen.tidy(now)
+    record.trim()
