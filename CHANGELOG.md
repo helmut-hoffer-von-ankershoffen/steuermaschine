@@ -279,6 +279,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   is never repeated from there. A red run on main is repeated also when all job slots are taken: GitHub queues it.
 - `sm gate run` gives each command a temporary folder of its own for pytest. All runs of a user shared one, and a run that cleared it made
   another fail after all its tests had passed. The folder of a red run stays a day.
+- `sm next` sees a `sm ship` that runs its suite or waits for the review of protected files. It took such a run for one of the old
+  admission and left it out.
 - `sm next` no longer looks for admission packets, receipts, rehearsals and the processes of the old tools, and its traps no longer warn of
   them. A focus head that is only local gets `sm ship WORKTREE` as its next command. One GitHub read less each time.
 - The settings of these commands are read and ignored, such as `queue_service_label`; `sm self config` lists the ones a file still names.
