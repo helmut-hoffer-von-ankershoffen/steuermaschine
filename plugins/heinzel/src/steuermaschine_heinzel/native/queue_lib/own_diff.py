@@ -43,16 +43,25 @@ def normalized(patch: str) -> str:
     return "\n".join(out)
 
 
-def _git_in(clone: Path, **extra: str) -> Callable[..., str | None]:
-    """A Git runner on CLONE with no user or system configuration (EXTRA: more environment): stdout, or None on failure."""
+def environment(**extra: str) -> dict[str, str]:
+    """The environment that reads Git objects with no user or system configuration (EXTRA: more of it)."""
     from .diff_guard import object_environment
 
-    env = {**object_environment(), **extra}
+    return {**object_environment(), **extra}
+
+
+def command(clone: Path, *args: str) -> list[str]:
+    """The Git command ARGS on CLONE, as it must run to read the same everywhere."""
+    return ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", "-c", "core.quotePath=false",
+            "-c", "core.attributesFile=/dev/null", "-c", "diff.noprefix=false", "-C", str(clone), *args]
+
+
+def _git_in(clone: Path, **extra: str) -> Callable[..., str | None]:
+    """A Git runner on CLONE with no user or system configuration (EXTRA: more environment): stdout, or None on failure."""
+    env = environment(**extra)
 
     def git(*args: str) -> str | None:
-        argv = ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", "-c", "core.quotePath=false",
-                "-c", "core.attributesFile=/dev/null", "-c", "diff.noprefix=false", "-C", str(clone), *args]
-        done = wire.run(argv, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env, check=False)
+        done = wire.run(command(clone, *args), capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env, check=False)
         return done.stdout if done.returncode == 0 else None
 
     return git
@@ -145,7 +154,7 @@ def main_tip(repo: str) -> str:
     return sha if SHA.fullmatch(sha) else ""
 
 
-def with_clone(repo: str, shas: list[str], read: Callable[[Path, str], str], failed: str) -> str:
+def with_clone[T](repo: str, shas: list[str], read: Callable[[Path, str], T], failed: T) -> T:
     """READ(clone, main) in REPO's clone after one fetch of main's tip and SHAS (module doc: the same clone for every
     caller); FAILED when anything cannot be read."""
     from .diff_guard import fetch_commits, object_environment

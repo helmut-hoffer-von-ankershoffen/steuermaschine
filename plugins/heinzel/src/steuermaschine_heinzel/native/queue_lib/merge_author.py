@@ -1,8 +1,9 @@
 """The commits GitHub makes for sm, each with the owner's noreply address as its author (`steuermaschine.github.author`).
 
-`gh pr merge` takes the address as `--author-email`. GitHub's REST calls for a merge and for a branch take none, and
-neither does its update-branch; the GraphQL calls here do. `mergePullRequest` merges now or refuses, as the REST call
-does: it never enqueues for later. `gh` is the caller's own (`hzlib.gh`, `merge_train.gh`): (exit code, output).
+`gh pr merge` takes the address as `--author-email`, and GraphQL's `mergePullRequest` as `authorEmail`; the REST call for
+a merge takes none. `mergePullRequest` merges now or refuses, as the REST call does: it never enqueues for later. A merge
+into another branch than main is made here (`made_merge`). `gh` is the caller's own (`hzlib.gh`, `merge_train.gh`): (exit
+code, output).
 
 GitHub refuses an address that the account doesn't allow. sm asks before the first merge of a tick whether it does, so
 that a closed setting is one ALERT and not a failed merge of every PR. A yes is kept for a day, a no is asked again.
@@ -22,7 +23,7 @@ from collections.abc import Callable
 from steuermaschine.github import author
 
 from ... import state as statedir
-from . import hzlib, stall_wake, wire
+from . import hzlib, made_merge, stall_wake, wire
 
 Gh = Callable[..., tuple[int, str]]
 SETTING = author.SETTING
@@ -36,9 +37,6 @@ SUBJECT = "chore: merge origin/main"  # as `sm pr update` writes it: GitHub's ow
 MERGE_NOW = """mutation($pr: ID!, $head: GitObjectID!, $email: String!, $subject: String) {
   mergePullRequest(input: {pullRequestId: $pr, expectedHeadOid: $head, mergeMethod: SQUASH, authorEmail: $email, commitHeadline: $subject}) {
     pullRequest { state } } }"""
-MERGE_BRANCH = """mutation($repository: ID!, $base: String!, $head: String!, $message: String!, $email: String!) {
-  mergeBranch(input: {repositoryId: $repository, base: $base, head: $head, commitMessage: $message, authorEmail: $email}) {
-    mergeCommit { oid } } }"""
 
 
 _ANSWERS: dict[str, tuple[float, str]] = {}  # REPO: (when asked, why not), for one tick
@@ -149,27 +147,16 @@ def merge_now(gh: Gh, repo: str, pr: str, head: str, subject: str = "") -> tuple
 
 
 def merge_branch(gh: Gh, repo: str, base: str, head: str, message: str) -> tuple[int, str, str]:
-    """Merge HEAD (a branch or a commit) into the branch BASE: (exit code, output or why not, the merge commit or "")."""
+    """Merge HEAD (a branch or a commit) into the branch BASE: (exit code, output or why not, the merge commit or "").
+
+    GitHub is given the address and never asked about it here (`made_merge`), so this proves nothing for the ALERT."""
     email, why = read(repo)
     if why:
         return 1, why, ""
-    code, node = gh("api", f"repos/{repo}", "--jq", ".node_id")
-    if code or not node.strip():
-        return code or 1, f"the id of {repo} cannot be read; nothing was merged", ""
-    code, out = gh("api", "graphql", "-f", f"query={MERGE_BRANCH}", "-f", f"repository={node.strip()}", "-f", f"base={base}",
-                   "-f", f"head={head}", "-f", f"message={message}", "-f", f"email={email}")
-    if code:
-        return code, refusal(repo, out), ""
-    try:
-        commit = json.loads(out)["data"]["mergeBranch"]["mergeCommit"]["oid"]
-    except (ValueError, KeyError, TypeError):
-        commit = ""  # merged nothing, or an answer nobody can read
-    if not isinstance(commit, str) or not commit:
-        return code, out, ""
-    taken()
-    return code, out, commit
+    code, out, commit = made_merge.merge(gh, repo, base, head, message, email)
+    return code, refusal(repo, out) if code else out, commit
 
 
 def nothing_new(code: int, out: str) -> bool:
     """Whether `merge_branch` made no commit because BASE has all of HEAD."""
-    return '"mergeCommit":null' in out.replace(" ", "") if code == 0 else "already merged" in out.lower()
+    return code == 0 and out == made_merge.NOTHING_NEW

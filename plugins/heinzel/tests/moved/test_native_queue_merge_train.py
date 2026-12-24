@@ -27,8 +27,6 @@ class FakeGh:
 
     def __call__(self, *args):
         self.calls.append(args)
-        if args[-1:] == (".node_id",):
-            return 0, "R_node"
         if args[:2] == ("pr", "view"):
             fields = args[args.index("--json") + 1]
             # only the call that reads mergeStateStatus advances the script; the state and poll calls peek
@@ -36,8 +34,8 @@ class FakeGh:
             return 0, json.dumps({k: v for k, v in view.items() if k in fields.split(",")})
         if args[:2] == ("pr", "merge"):
             return (0 if self.merge_ok else 1), ""
-        if args[:2] == ("api", "graphql"):
-            return 0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": "e" * 40}}}})
+        if args[0] == "into":
+            return 0, "e" * 40
         return 0, ""
 
 
@@ -60,7 +58,7 @@ def merged_calls(fake):
 
 def updates(fake):
     """The branch each update merged main into."""
-    return [next(w for w in c if w.startswith("base=")) for c in fake.calls if c[:2] == ("api", "graphql") and "mergeBranch(" in c[3]]
+    return [c[1] for c in fake.calls if c[0] == "into"]
 
 
 def green(head="abcdef123456", status="CLEAN", extra=()):

@@ -87,6 +87,25 @@ def github_takes_the_author(request, monkeypatch):
         monkeypatch.setattr(merge_author, "closed", lambda repo, email: "")
 
 
+@pytest.fixture(autouse=True)
+def merge_into_a_branch(request, monkeypatch):
+    """A merge into a branch reads no clone: it is one call of the test's own `gh`, `("into", "base=…", "head=…", "message=…",
+    "email=…")`, which answers with the commit or with why not. Its own tests request `real_merge`."""
+    from steuermaschine_heinzel.native.queue_lib import made_merge
+
+    def merge(gh, repo, base, head, message, email):
+        code, out = gh("into", f"base={base}", f"head={head}", f"message={message}", f"email={email}")
+        return code, out, out if code == 0 and made_merge.SHA.fullmatch(out) else ""
+
+    if "real_merge" not in request.fixturenames:
+        monkeypatch.setattr(made_merge, "merge", merge)
+
+
+@pytest.fixture
+def real_merge():
+    """Opt out of the merge without a clone."""
+
+
 @pytest.fixture
 def real_author():
     """Opt out of the taken address: the test scripts GitHub's answer itself."""

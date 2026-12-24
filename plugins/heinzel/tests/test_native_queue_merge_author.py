@@ -19,7 +19,7 @@ class Gh:
 
     def __call__(self, *args):
         self.calls.append(args)
-        return self.answer if args[:2] == ("api", "graphql") else self.node
+        return self.answer if args[0] == "into" or args[:2] == ("api", "graphql") else self.node
 
 
 def variables(call):
@@ -40,24 +40,21 @@ def test_a_merge_now_is_pinned_squashed_and_has_the_author():
     assert "subject" not in variables(gh.calls[3])  # GitHub's default title, as before
 
 
-@pytest.mark.parametrize(("answer", "commit"), [
-    ((0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": HEAD}}}})), HEAD),
-    ((0, json.dumps({"data": {"mergeBranch": {"mergeCommit": None}}})), ""),
-    ((0, "no json"), ""),
-    ((0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": 5}}}})), ""),
-    ((1, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": HEAD}}}})), ""),
+@pytest.mark.parametrize(("answer", "said"), [
+    ((0, HEAD), (0, HEAD, HEAD)), ((0, merge_author.made_merge.NOTHING_NEW), (0, merge_author.made_merge.NOTHING_NEW, "")),
+    ((1, json.dumps({"message": "Update is not a fast forward"})), (1, "Update is not a fast forward", "")),
 ])
-def test_a_branch_merge_returns_its_commit_or_none(answer, commit):
+def test_a_branch_merge_has_the_author_and_returns_its_commit_or_why_not(answer, said):
     gh = Gh(answer=answer)
-    assert merge_author.merge_branch(gh, "o/r", "fix/x", "main", "m") == (*answer, commit)
-    assert variables(gh.calls[1]) == {"repository": "node", "base": "fix/x", "head": "main", "message": "m", "email": hzlib.OWNER_EMAIL}
+    assert merge_author.merge_branch(gh, "o/r", "fix/x", "main", "m") == said
+    assert gh.calls == [("into", "base=fix/x", "head=main", "message=m", f"email={hzlib.OWNER_EMAIL}")]
+    assert merge_author.nothing_new(*said[:2]) == (answer[1] == merge_author.made_merge.NOTHING_NEW)
 
 
 @pytest.mark.parametrize("node", [(1, "HTTP 502"), (0, " \n")])
 def test_an_unread_id_merges_nothing(node):
     gh = Gh(node=node)
     assert merge_author.merge_now(gh, "o/r", "7", HEAD) == (1, "the id of PR 7 cannot be read; nothing was merged")
-    assert merge_author.merge_branch(gh, "o/r", "fix/x", "main", "m") == (1, "the id of o/r cannot be read; nothing was merged", "")
     assert not [call for call in gh.calls if call[:2] == ("api", "graphql")]
 
 
@@ -210,9 +207,9 @@ def test_the_first_refusal_is_the_alert_when_the_question_was_unreadable_or_said
 
 def test_another_yes_does_not_end_the_alert_of_a_refusal_but_a_merge_does(github):
     """Else it would end and come again with every tick, each time as a new push to the owner."""
-    good = Gh(answer=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": HEAD}}}})))
+    good = Gh()
     merge_author.read("o/r")
-    for merge in (lambda: merge_author.merge_now(good, "o/r", "7", HEAD), lambda: merge_author.merge_branch(good, "o/other", "fix/x", "main", "m")):
+    for merge in (lambda: merge_author.merge_now(good, "o/r", "7", HEAD), lambda: merge_author.merge_now(good, "o/other", "7", HEAD)):
         merges()["now"]()
         github.alarms.clear()
         for _ in range(3):
@@ -231,10 +228,11 @@ def test_a_merge_ends_the_alert_of_a_no_that_can_no_longer_be_asked(github):
     assert merge_author.merge_now(Gh(), "o/r", "7", HEAD)[0] == 0 and github.alarms == [("clear", "merge-author")]
 
 
-def test_a_merge_that_made_no_commit_and_another_refusal_prove_nothing(github):
+def test_a_merge_into_a_branch_and_another_refusal_prove_nothing(github):
+    """GitHub takes any address in a commit that is written for it."""
     merges()["now"]()
     github.alarms.clear()
-    merge_author.merge_branch(Gh(answer=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": None}}}))), "o/r", "fix/x", "main", "m")
+    assert merge_author.merge_branch(Gh(answer=(0, HEAD)), "o/r", "fix/x", "main", "m")[2] == HEAD
     assert merges(message="Base branch was modified")["now"]() == "Base branch was modified"
     assert not github.alarms
 

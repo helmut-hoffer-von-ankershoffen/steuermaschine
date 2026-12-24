@@ -27,10 +27,10 @@ class Github(World):
         self.calls.append(args)
         if args[:2] == ("pr", "view") and args[-1] == ".id":
             return 0, "PR_node"
-        if args[-1:] == (".node_id",):
-            return 0, "R_node"
+        if args[0] == "into":
+            return 0, "e" * 40
         if args[:2] == ("api", "graphql") and "query=mutation" in args[3]:
-            return 0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": "e" * 40}}}})
+            return 0, "{}"
         if args[:2] == ("pr", "view"):
             return 0, json.dumps({"state": "OPEN", "isDraft": False, "headRefName": "fix/x", "headRefOid": self.head, "baseRefName": "main", "isCrossRepository": False,
                                   "mergeStateStatus": self.merge_state, "statusCheckRollup": self.rollup})
@@ -40,6 +40,10 @@ class Github(World):
 
     def merges(self):
         return [c for c in self.calls if c[:2] == ("pr", "merge")]
+
+    def updated(self):
+        """Each merge into the PR's branch."""
+        return [c[1:] for c in self.calls if c[0] == "into"]
 
     def sent(self, mutation):
         """The variables of each call of one GraphQL mutation."""
@@ -151,7 +155,7 @@ def test_a_core_head_behind_main_is_updated_by_the_train_and_never_merged(merge)
     merged, detail, refusal = merge(github)
     assert not merged and not github.merges()
     assert "behind main: the branch was updated" in detail
-    assert github.sent("mergeBranch") == [{"repository": "R_node", "base": "fix/x", "head": "main", "message": "chore: merge origin/main", "email": hzlib.OWNER_EMAIL}]
+    assert github.updated() == [("base=fix/x", "head=main", "message=chore: merge origin/main", f"email={hzlib.OWNER_EMAIL}")]
 
 
 def test_deferred_head_behind_main_is_not_updated_or_merged(merge, monkeypatch):
@@ -161,7 +165,7 @@ def test_deferred_head_behind_main_is_not_updated_or_merged(merge, monkeypatch):
     github = Github(merge_state="BEHIND")
     merged, detail, _ = merge(github)
     assert not merged and "pinned head is unchanged" in detail
-    assert not github.merges() and not github.sent("mergeBranch")
+    assert not github.merges() and not github.updated()
 
 
 def test_the_checks_the_rule_needs_are_the_rulesets_not_the_legacy_ones(merge):

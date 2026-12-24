@@ -291,6 +291,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- The queue puts green pull requests of Core into one batch again, and brings a branch up to date again. GitHub refuses a noreply address in its
+  call for a merge into a branch, so every batch failed with "Unverified email address" and each pull request was tested once more alone.
+  sm now works the merge out itself and writes the commit with its author named; a private address can't get into it.
 - A release push waiting for an idle machine (`sm gate run --exclusive`) no longer gives up while gated runs drain:
   its 1800 s limit counts only time no gated run holds a slot (4 h in all at most). `sm ci backfill` holds and cancels
   its runs while such a push waits for this host or holds it: backfill VMs kept the load above the start bar.

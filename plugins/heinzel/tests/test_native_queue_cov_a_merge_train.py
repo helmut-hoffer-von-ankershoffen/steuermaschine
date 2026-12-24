@@ -16,7 +16,7 @@ OK = {"name": "CI OK", "status": "COMPLETED", "conclusion": "SUCCESS"}
 class Script:
     """A fake gh: `views` is a list of answers per view call (the last repeats), merges records the merge call."""
 
-    def __init__(self, monkeypatch, views, merge=(0, ""), fork=False, api=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": "e" * 40}}}}))):
+    def __init__(self, monkeypatch, views, merge=(0, ""), fork=False, api=(0, "e" * 40)):
         self.fork, self.api = fork, api
         self.views, self.merge, self.calls, self.sleeps, self.merged = list(views), merge, [], [], []
         monkeypatch.setattr(mt, "gh", self.gh)
@@ -27,8 +27,6 @@ class Script:
 
     def gh(self, *args):
         self.calls.append(args)
-        if args[-1:] == (".node_id",):
-            return 0, "R_node"
         if args[:2] == ("pr", "view") and args[-1].startswith("headRefName,baseRefName,"):
             return 0, json.dumps({"headRefName": "feat/x", "baseRefName": "main", "isCrossRepository": self.fork})
         if args[:2] == ("pr", "view"):
@@ -37,7 +35,7 @@ class Script:
         if args[:2] == ("pr", "merge"):
             self.merged.append(args)
             return self.merge
-        return self.api if args[:2] == ("api", "graphql") else (0, "")
+        return self.api if args[0] == "into" or args[:2] == ("api", "graphql") else (0, "")
 
 
 def test_gh_wrapper_merge_prefers_stderr(monkeypatch):
@@ -152,13 +150,13 @@ def test_waiver_grants_once_logs_and_withdraws_when_log_unwritable(tmp_path, mon
 
 def updated(s):
     """The variables of each merge of main into a PR's branch."""
-    return [dict(word.split("=", 1) for word in c[5::2]) for c in s.calls if c[:2] == ("api", "graphql") and "mergeBranch(" in c[3]]
+    return [dict(word.split("=", 1) for word in c[1:]) for c in s.calls if c[0] == "into"]
 
 
 def test_update_merges_main_into_the_branch_with_our_subject_and_author_and_sleeps(monkeypatch):
     s = Script(monkeypatch, [{}])
     assert mt.update("o/r", "3") == ""
-    assert updated(s) == [{"repository": "R_node", "base": "feat/x", "head": "main", "message": "chore: merge origin/main", "email": hzlib.OWNER_EMAIL}]
+    assert updated(s) == [{"base": "feat/x", "head": "main", "message": "chore: merge origin/main", "email": hzlib.OWNER_EMAIL}]
     assert s.sleeps == [30]
 
 
@@ -169,8 +167,8 @@ def test_a_forks_branch_is_never_taken_for_one_of_this_repository(monkeypatch, f
     assert not updated(s)
 
 
-INVALID = (1, json.dumps({"data": {"mergeBranch": None}, "errors": [{"type": "UNPROCESSABLE", "path": ["mergeBranch"], "locations": [{"line": 2, "column": 3}],
-                                                                       "message": "Invalid email address"}]}))
+INVALID = (1, json.dumps({"data": {"mergePullRequest": None}, "errors": [{"type": "UNPROCESSABLE", "path": ["mergePullRequest"], "locations": [{"line": 2, "column": 3}],
+                                                                            "message": "Invalid email address"}]}))
 
 
 def test_an_update_that_github_refuses_is_not_called_one(monkeypatch, capsys):
@@ -184,9 +182,9 @@ def test_an_update_that_github_refuses_is_not_called_one(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(("api", "why"), [
-    ((0, json.dumps({"data": {"mergeBranch": {"mergeCommit": None}}})), "it has all of that already"),
-    ((1, json.dumps({"errors": [{"message": 'Failed to merge: "Already merged"'}]})), "it has all of that already"),
-    ((1, json.dumps({"errors": [{"message": 'Failed to merge: "Merge conflict"'}]})), 'Failed to merge: "Merge conflict"'),
+    ((0, mt.merge_author.made_merge.NOTHING_NEW), "it has all of that already"),
+    ((1, "merge conflict in web/app.ts"), "merge conflict in web/app.ts"),
+    ((1, json.dumps({"message": "Update is not a fast forward", "status": "422"})), "Update is not a fast forward"),
     ((1, ""), "gh exit 1"),
 ])
 def test_update_says_why_it_merged_nothing(monkeypatch, capsys, api, why):
@@ -215,7 +213,7 @@ def test_a_merge_refused_for_its_address_names_the_setting(monkeypatch, immediat
     merged, detail = mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)
     assert not merged and "Invalid email address" in detail and mt.merge_author.SETTING in detail
     assert "Invalid email address" in stall.load()["merge-author"]["text"]
-    Script(monkeypatch, [open_pr()], api=(0, json.dumps({"data": {"mergeBranch": {"mergeCommit": None}}})))  # the branch has all of main: only the merge proves it
+    Script(monkeypatch, [open_pr()], api=(0, mt.merge_author.made_merge.NOTHING_NEW))  # the branch has all of main: only the merge proves it
     assert mt.train("o/r", "1", expected_head=HEAD, immediate_merge=immediate)[0] and "merge-author" not in stall.load()
 
 
