@@ -20,7 +20,7 @@ SURFACE = Surface(
         ("check [WORKTREE]", "the cheap checks of a change, before it goes out: READY, or every failure with its fix"),
         ("ship WORKTREE|PR", "push the change, open its pull request and queue it for merge (--live); --wait to see the merge"),
         ("review next|verdict|sonar|approve-gate PR", "what waits for an independent review; record a verdict; close reviewed Sonar findings; approve a routine gate change"),
-        ("release [VERSION]", "release a version in GitHub Actions and watch it (the production host deploys it by itself); `release plugin NAME`"),
+        ("release drive VERSION", "release a version and follow it until it is accepted; `release plugin NAME`"),
         ("why [SUBJECT]", "why something does not move: a PR number, a version, a run id, `main`, a branch, an issue"),
         ("status", "every open pull request with its action and owner; --write: the hourly update (--live: push it)"),
         ("work add|list|show|note|done", "the issues (beads tracker); `work set|triage|confirm|verify|lint|stats|schema` keep them true; `work brief|refill|sweep` hand out work"),
