@@ -32,7 +32,7 @@ DAYS = 14  # how far back --backfill goes
     "It reads only this machine and waits for nothing, neither GitHub nor the tracker (--backfill alone asks GitHub for verdicts). What it cannot know is named under\n"
     "`Not known` and is empty in the JSON, never a guess. `--format json` is a stable contract: docs/flow.md."))
 def flow(hours: float = typer.Option(24, "--hours", min=1, max=336, metavar="HOURS", help="The window for times, counts and finished changes."),
-         backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git, the releases and the candidates' verdicts on GitHub of the last {DAYS} days, and print what was added.")
+         backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git, the releases and the verdicts of release candidates on GitHub of the last {DAYS} days, and print what was added.")
          ) -> Flow | Filled:
     from .flow_lib import catch_up, facts, picture  # here, not above: every sm command, the guard of each agent too, loads this file
 
