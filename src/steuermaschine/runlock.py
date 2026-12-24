@@ -468,6 +468,8 @@ def stricter(value: object, default: int) -> int:
 def alive(pid: str) -> bool:
     try:
         os.kill(int(pid), 0)
+    except PermissionError:
+        return True  # it exists: this process may only not signal it (another user's, or from inside a sandbox)
     except (OSError, ValueError):
         return False
     return True
