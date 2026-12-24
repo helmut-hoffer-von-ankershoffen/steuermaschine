@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from .model import SHOWN_CASES, Case, Channel, DayValue, Measure, TimePart
+from .model import BUILDS_PER_HOUR, SHOWN_CASES, Case, Channel, DayValue, Measure, TimePart
 from .sources import BERLIN, DAY, bounds, day_of, epoch
 
 NUMBERED = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:rc|-?\.?dev\.?)[0-9]+")
@@ -219,7 +219,7 @@ def builds_per_hour(found: Sequence[Version], days: Sequence[str], now: float) -
         values.append(DayValue(date=day, value=round(n / hours, 2) if hours >= 1 else None, n=n))
     today = values[-1]
     newest = next((d for d in reversed(values) if d.value is not None), today)
-    return finish(Measure(key="builds_per_hour", name="Builds per hour", unit="per working hour", better="higher", target=4.0, window="today" if newest is today else "yesterday",
+    return finish(Measure(key="builds_per_hour", name="Builds per hour", unit="per working hour", better="higher", target=BUILDS_PER_HOUR, window="today" if newest is today else "yesterday",
                           value=newest.value, n=newest.n,
                           days=values, cases=[Case(id=v.version, url=v.url, at=_utc(v.published)) for v in builds], gap="" if newest.value is not None else "the working day has just begun",
                           note="07:00 to 23:00, Europe/Berlin", next_step="cut sooner after each merge, and let builds overlap"))

@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from typing import Any, NamedTuple
 
+from steuermaschine.fetching import NO_ANSWER
+
 from ..queue_lib import cut_off, setup_failure
 from .candidate_capacity import NOT_ACQUIRED
 
@@ -29,10 +31,6 @@ SAYS = re.compile(r"(?:tool error|refused|wait|error|fatal|gh|not ready|\w+(?:Er
 REFUSED = re.compile(r"(?:refused|wait): ")
 CLEAR_NO = re.compile(r"(?:\bHTTP|returned error:) 4(?!08|29)\d\d\b", re.IGNORECASE)
 RATE_LIMIT = re.compile(r"rate limit|abuse detection", re.IGNORECASE)
-NO_ANSWER = re.compile(
-    r"(?:\bHTTP|returned error:) (?:408|429|5\d\d)\b|\(50[0234]\)|Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error"
-    r"|timed? ?out|connection (?:was )?(?:reset|refused|closed)|\bE(?:CONNRESET|CONNREFUSED|TIMEDOUT|NOTFOUND|AI_AGAIN)\b|: (?:unexpected )?EOF$"
-    r"|error connecting to|could not resolve host|hung up|unexpected disconnect", re.IGNORECASE)
 ASKED_AGAIN = "GitHub gave no usable answer, asked again"
 """Core's own line before it asks GitHub once more (`scripts/release_candidate.py`)."""
 COMMAND = re.compile(r"Command '?\[(.*)\]'? (?:returned|timed out)")

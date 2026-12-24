@@ -18,7 +18,7 @@ sm --format json status --metrics
 | 3 `green_to_merged` | median minutes from `CI OK` completion to `mergedAt`, merges of 24 h | <= 2 |
 | 4 `ci_runs` | mean CI check suites per merged head, merges of 24 h (a lower bound: a rerun inside one suite is not visible) | <= 1.3 |
 | 5 `merged_per_day` | merged PRs in the last 24 h | >= 30 |
-| 5b `rcs_per_hour` | GitHub publications of stable Core releases (`X.Y.Z`) and RCs (`X.Y.ZrcN`) per working hour: the last 60 minutes of working time (07:00-23:00 Europe/Berlin; the night is skipped). `week` is the week's count over its 112 working hours. `per_day` is the count of the last 24 h, shown as a second figure (`(24 h: N)`) | >= 4 per working hour |
+| 5b `rcs_per_hour` | GitHub publications of stable Core releases (`X.Y.Z`) and RCs (`X.Y.ZrcN`) per working hour: the last 60 minutes of working time (07:00-23:00 Europe/Berlin; the night is skipped). `week` is the week's count over its 112 working hours. `per_day` is the count of the last 24 h, shown as a second figure (`(24 h: N)`) | >= 2 per working hour |
 | 5c `first_try` | percent of Core's PR checks (CI runs) whose first attempt was green, newest UTC day with a run; `week` is the last 7 days; `note` names the causes of the others and the top flaky tests of the local suite | >= 90 |
 | 6 `rc_g1` | G1 of the newest release candidate (`X.Y.ZrcN`): minutes from its recorded request to the last of its five stages, unknown without a start; `stages` per stage; `note` the RC headline (`No release candidates published yet: ...` with what is missing) | <= 30 |
 

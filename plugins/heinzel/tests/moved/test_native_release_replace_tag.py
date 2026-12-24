@@ -6,12 +6,15 @@ then continue the normal tail. A fake GitHub and release checkout drive every re
 
 import io
 import json
+import subprocess
 import zipfile
 from types import SimpleNamespace
 
 import pytest
 import release_rows
+from moved_support import through_sm
 
+from steuermaschine import fetching
 from steuermaschine.engine import Refuse
 from steuermaschine.testing import FakeCommands
 from steuermaschine_heinzel.native.release_lib import replace_tag as rt
@@ -128,7 +131,7 @@ class World:
             out = self.local_tag[1] if args[3].endswith("^{commit}") else self.local_tag[0]
         elif args[:3] == ["rev-parse", "--verify", "-q"]:
             out, code = (self.local, 0) if self.local else ("", 1)
-        elif args[0] == "fetch":
+        elif args[0] == "fetch" and args != ["fetch", "-q", "origin"]:
             assert args == ["fetch", "--no-tags", "origin", f"+refs/tags/{TAG}:refs/tags/{TAG}"]
             self.local_tag = self.tag_fetch or (self.tag_now()[0], self.tag_now()[2])
         elif args[:2] == ["rev-parse", "--abbrev-ref"]:
@@ -745,8 +748,25 @@ def test_a_receipt_with_a_broken_record_is_preserved(rel, capsys):
 def test_a_failing_git_command_stops_with_its_output(rel, capsys, monkeypatch):
     plain = rel.world.run
     monkeypatch.setattr(rel.wire, "run", lambda argv, **k: SimpleNamespace(returncode=1, stdout="", stderr="cannot lock ref")
-                        if argv[3:4] == ["pull"] else plain(argv, **k))
-    assert replace(rel) == 1 and "git pull failed in the release checkout: cannot lock ref" in capsys.readouterr().err
+                        if argv[3:4] == ["fetch"] else plain(argv, **k))
+    assert replace(rel) == 1 and "release checkout preparation failed (git fetch); nothing was cut: cannot lock ref" in capsys.readouterr().err
+
+
+def test_a_replacement_without_an_answer_is_told_when_it_leaves_main_frozen(rel, home, monkeypatch):
+    """Review B1: it takes the freeze before it fetches main, so 75 ("the same command later", no gap note) would leave main frozen."""
+    plain, reads = rel.world.run, []
+
+    def silent(argv, **options):
+        if argv[3:] == ["fetch", "-q", "origin"]:
+            reads.append(options["timeout"])
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        return plain(argv, **options)
+
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    monkeypatch.setattr(rel.wire, "run", silent)
+    code, notes = through_sm(rel, monkeypatch, home, V, "--replace-tag", "--reason", REASON, "--candidate-gate")
+    assert (code, reads, freeze(rel).exists(), rel.hzlib.merge_frozen()) == (1, [40, 40, 300], True, True)
+    assert len(notes) == 1 and notes[0].startswith(f"sm gap: `sm release drive {V}` exited 1: release checkout preparation failed (git fetch); nothing was cut: GitHub did not answer")
 
 
 # ----------------------------------------------------------------------------- the native command

@@ -79,7 +79,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from steuermaschine import pushing
+from steuermaschine import fetching, pushing
 from steuermaschine.config import child_environment
 
 from ... import state as statedir  # the plugin's state paths
@@ -129,7 +129,13 @@ VERDICT = re.compile(r'^(?P<job>[^\t]+)\t[^\t]*\t\S+\s+(?P<json>\{"verdict".*\})
 
 
 class Stop(Exception):
-    pass
+    code = 1
+
+
+class NoAnswer(Stop):
+    """GitHub did not answer a read, and nothing that the read was for has begun: the same command later goes on."""
+
+    code = 75
 
 
 # Pipelined train (research/pipelined-release-train-2026-11-08.md): the global receipt ~/.cache/hz-release.json and
@@ -1269,11 +1275,8 @@ def cut_release_branch(work: str, tag: str, bump: str, intro: str) -> str:
                            capture_output=True, text=True, check=False)
     if local.returncode not in (0, 1):
         raise Stop("cannot verify the existing local release branch; preserving checkout")
-    remote = wire.run(["git", "-C", work, "ls-remote", "--heads", "origin", branch],
-                            capture_output=True, text=True, check=False)
-    if remote.returncode != 0:
-        raise Stop("cannot verify the existing release branch; preserving local and remote state")
-    if remote.stdout.strip() or (local.returncode == 0 and not set_aside_stopped_cut(work, tag, local.stdout.strip())):
+    remote = github(work, "cannot verify the existing release branch; preserving local and remote state", "ls-remote", "--heads", "origin", branch)
+    if remote.strip() or (local.returncode == 0 and not set_aside_stopped_cut(work, tag, local.stdout.strip())):
         raise Stop(
             f"release branch {branch} already exists; it was preserved. Inspect exact heads with "
             f"`git -C {work} rev-parse refs/heads/{branch}` and `git -C {work} ls-remote origin refs/heads/{branch}`. "
@@ -1282,10 +1285,7 @@ def cut_release_branch(work: str, tag: str, bump: str, intro: str) -> str:
             f"origin <reviewed-sha>:refs/heads/{branch}` and the RELEASE_PR_PUSH_ENV selectors. Verify the remote "
             "full SHA equals the reviewed head before PR creation; preserve any existing remote branch."
         )
-    for cmd in (["git", "-C", work, "switch", "-q", "main"], ["git", "-C", work, "pull", "--ff-only", "-q"]):
-        result = wire.run(cmd, check=False, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise Stop(f"release checkout preparation failed ({cmd[-1]}): {(result.stderr or '').strip()[-300:]}")
+    update_main(work)
     base = git_run(work, "rev-parse", "--verify", "HEAD").stdout.strip()
     # Recorded before release.sh creates the branch: a stop anywhere below leaves a branch the next cut can prove is its
     # own (at this base, or at the head recorded below) and set aside instead of stopping.
@@ -1530,10 +1530,8 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
         body.write_text(release_pr_body.release_pr_body(notes.stdout, CORE, tag), encoding="utf-8")
         _verify_checked_release_head(work, branch, checked_head)
         destination = f"refs/heads/{branch}"
-        existing = wire.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
-                                  capture_output=True, text=True, check=False)
-        if existing.returncode != 0 or existing.stdout.strip():
-            raise Stop("remote release branch exists or cannot be checked; preserving it without push")
+        if github(work, "remote release branch cannot be checked; nothing is pushed", "ls-remote", "--heads", "origin", destination).strip():
+            raise Stop("remote release branch exists; preserving it without push")
         lease = []
         if recovery_guard:
             recovery_guard(False)
@@ -1544,9 +1542,10 @@ def publish_release_pr(work: str, tag: str, checked_head: str, *, recovery_guard
         if pushed.rc != 0:
             raise Stop(f"release branch push failed; preserving branch without deletion: {pushed.lost or pushed.err.strip()[-300:]}")
         _verify_checked_release_head(work, branch, checked_head)
-        remote = wire.run(["git", "-C", work, "ls-remote", "--heads", "origin", destination],
-                                capture_output=True, text=True, check=False)
-        if remote.returncode != 0 or remote.stdout.splitlines() != [f"{checked_head}\t{destination}"]:
+        remote = git_run(work, "ls-remote", "--heads", "origin", destination)
+        if remote.returncode != 0:
+            raise Stop(f"remote release branch is pushed but cannot be read back; preserving branch without PR creation: {remote.stderr.strip()[-300:]}")
+        if remote.stdout.splitlines() != [f"{checked_head}\t{destination}"]:
             raise Stop("remote release branch does not match the checked release head; preserving branch without PR creation")
         if recovery_guard:
             recovery_guard(True)
@@ -3198,9 +3197,29 @@ def candidate_first_attempt_failed(head: str) -> int:
 
 
 def git_run(work: str, *args: str) -> subprocess.CompletedProcess[str]:
-    """One git command in the canonical release clone."""
-    done: subprocess.CompletedProcess[str] = wire.run(["git", "-C", work, *args], capture_output=True, text=True, check=False)
+    """One git command in the canonical release clone. One that only reads from GitHub is asked again when it gives no answer."""
+    argv = ["git", "-C", work, *args]
+    if args[0] in ("fetch", "ls-remote"):
+        read = fetching.fetch(argv, run=pushing.completed(wire.run), timeout=300)
+        return subprocess.CompletedProcess(argv, read.rc, read.out, read.lost or read.err)
+    done: subprocess.CompletedProcess[str] = wire.run(argv, capture_output=True, text=True, check=False)
     return done
+
+
+def github(work: str, fault: str, *args: str) -> str:
+    """The output of a git command that reads from GitHub; a Stop with FAULT when it fails."""
+    done = git_run(work, *args)
+    if done.returncode:
+        why = done.stderr.strip()
+        raise (NoAnswer if why.startswith(fetching.NOT_ANSWERED) else Stop)(f"{fault}: {why[-300:]}")
+    return done.stdout
+
+
+def update_main(work: str) -> None:
+    """Bring main of the release checkout to GitHub's, and the tags that came since: what `git pull --ff-only` does, but the
+    read has a limit and is asked again."""
+    for args in (("switch", "-q", "main"), ("fetch", "-q", "origin"), ("merge", "--ff-only", "-q", "refs/remotes/origin/main")):
+        github(work, f"release checkout preparation failed (git {args[0]}); nothing was cut", *args)
 
 
 def git_ref(work: str, *args: str) -> str:
@@ -3664,8 +3683,7 @@ def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], bool]) -> None:
     `tag` is on GitHub (or that cannot be ruled out): then the freeze stays, as the candidate's base must not move.
     `lift` removes only what this run took (its own sentinel or its owned hold) and returns whether it removed a hold;
     another hold stays, and the note then says so."""
-    branch = wire.run(["git", "-C", wire.release_dir(), "ls-remote", "--heads", "origin", f"refs/heads/release/{tag}"],
-                      capture_output=True, text=True, check=False)
+    branch = git_run(wire.release_dir(), "ls-remote", "--heads", "origin", f"refs/heads/release/{tag}")
     try:
         # A PR list gh cannot read rules nothing out: strict call, not release_pr's lenient `default=[]` read.
         code, _ = hzlib.gh("pr", "list", "-R", CORE, "--head", f"release/{tag}", "--state", "all", "--json", "number")
@@ -4920,5 +4938,6 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                   "no other hold or receipt was touched.", file=sys.stderr)
         else:
             print(f"STOPPED: {stop}. Run the same command again to continue; freeze state is preserved.", file=sys.stderr)
-        return 1
+        # Never "later" while main is frozen: 75 writes no gap note and no ALERT, and the next run of the timer would wait for that freeze.
+        return 1 if hzlib.merge_frozen() else stop.code
 

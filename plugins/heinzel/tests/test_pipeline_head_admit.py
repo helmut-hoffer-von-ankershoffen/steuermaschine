@@ -107,6 +107,15 @@ def test_a_head_pr_that_did_not_open_the_pr_waits_or_refuses(tmp_path, exit_code
     assert "pr" not in ctx.data
 
 
+def test_a_head_pr_that_github_never_answered_waits_for_github(tmp_path):
+    rt = runtime(tmp_path)
+    said = "head pr: cannot fetch origin/main: GitHub did not answer, asked 3 times (timed out after 120s: git); this run pushed nothing"
+    common.OVERRIDE["head pr"] = lambda **kw: HeadResult(action="pr", target=kw["bead"], verdict="wait", errors=[said], exit=75)
+    with native(rt), pytest.raises(Wait, match="this run pushed nothing") as wait:
+        head_admit.pr(context(rt, tmp_path / "wt", {"bead": "hz-412", "title": "fix(web): update all"}))
+    assert wait.value.waiting_on == "GitHub"
+
+
 def test_head_pr_flagged_by_the_diff_guard_is_open_but_not_queued(tmp_path):
     gh = FakeGh().on(f"--head {BRANCH}", [{"number": 812, "headRefOid": HEAD}])
     rt = runtime(tmp_path, gh)
@@ -217,6 +226,24 @@ def test_a_pr_that_is_queued_already_is_queued_again_as_the_repair(tmp_path, row
     ctx = context(rt, tmp_path / "wt", {"fixes_main": repair}, {"pr": 812, "guard": "done"})
     with native(rt):
         assert bool(head_admit.queue_probe(ctx)) is adopted
+
+
+@pytest.mark.parametrize(("row", "inputs", "adopted"), [
+    ({}, {"authorize_guard": "read"}, False),
+    ({"authorized_head": HEAD}, {"authorize_guard": "read"}, True),
+    ({"authorized_head": "b" * 40}, {"authorize_guard": "read"}, False),  # given for another head
+    ({"authorized_head": HEAD}, {"authorize_guard": "read", "fixes_main": "yes"}, False),
+    ({"authorized_head": HEAD, "fixes_main": True}, {"authorize_guard": "read", "fixes_main": "yes"}, True),
+    ({"authorized_head": HEAD, "fixes_main": True}, {}, True),
+    ({"reviewed_head": HEAD}, {"authorize_guard": "read", "reviewed": "review: R"}, True),  # a review wins, the authorization is not queued
+    ({"status": "merging"}, {"authorize_guard": "read"}, True)])
+def test_a_pr_that_is_queued_already_is_queued_again_with_its_authorization(tmp_path, row, inputs, adopted):
+    """Else a second `sm ship --authorize-guard` said nothing and gave the queue nothing, and the PR stood there."""
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    entry = QueueEntry(**{"key": "812", "repo": "o/core", "pr": "812", "status": "queued", "guarded_head": HEAD, **row})
+    common.OVERRIDE["queue list"] = lambda **kw: QueueList(entries=[entry])
+    with native(rt):
+        assert bool(head_admit.queue_probe(context(rt, tmp_path / "wt", inputs, {"pr": 812, "guard": "done"}))) is adopted
 
 
 def test_the_queue_probe_adopts_a_pr_already_in_the_queue(tmp_path):

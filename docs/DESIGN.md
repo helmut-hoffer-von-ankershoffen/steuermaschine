@@ -435,7 +435,9 @@ during a release, never a job that ran a step and failed. Each step goes to the 
 `overrides.jsonl` (gate `infra-rerun`); `sm queue why` lists the last day's. A `needs work` row whose checks run again
 (or are green) at its unchanged pinned head is queued again with its flags. `sm pr update N` queues a queued PR again
 at the pushed merge commit with its flags (`--fixes-main`, `--bead`, `--after`, an override, and the operator's guard
-authorization when the guard reads the same findings); an independent review or a main-failure lane is not carried.
+authorization when the guard reads the same findings); an independent review or a main-failure lane is not carried. A
+merge commit that somebody resolved or changed by hand is a new head: there `--fixes-main` and the override end as after
+any other commit, and the output says why.
 `sm queue add` reads a just pushed head again for up to 60 s, and `--expected-head` takes 7 or more leading characters
 of the PR's head (refused when they start more than one of its commits).
 

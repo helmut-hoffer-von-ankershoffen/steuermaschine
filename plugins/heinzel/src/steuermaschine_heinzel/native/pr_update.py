@@ -19,15 +19,15 @@ from typing import Any
 import typer
 from pydantic import Field
 
-from steuermaschine import pushing
+from steuermaschine import fetching, pushing
 from steuermaschine.config import child_environment
-from steuermaschine.engine import Refuse
+from steuermaschine.engine import Refuse, Wait
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
 from steuermaschine.native import native, runtime
 from steuermaschine.protocols import Result
 
-from .queue_lib import hzlib
+from .queue_lib import hzlib, own_diff
 from .ship_lib.public_identity import check_update
 
 SUBJECT = "chore: merge origin/main"
@@ -98,6 +98,15 @@ def verify_origin(rt: Any, worktree: Path, repo: str) -> None:
             raise Refuse("The worktree origin does not uniquely identify the selected GitHub repository for fetch and push.")
 
 
+def fetch(run: Any, where: Path, what: str, *branches: str) -> Any:
+    """BRANCHES of origin in WHERE. GitHub is asked again when it does not answer; when it never does, nothing has begun, and the
+    same command later is the whole repair (the queue reads this: `branch_update.FETCH_WAIT`)."""
+    done = fetching.fetch(["git", "-C", str(where), "fetch", "--quiet", "origin", *branches], run=run, timeout=300)
+    if done.lost:
+        raise Wait(f"cannot fetch {what}: {done.lost}; nothing was merged or pushed", "GitHub")
+    return done
+
+
 def find_worktree(rt: Any, clone: Path, branch: str, number: int, repo: str) -> Path:
     """The worktree of CLONE with BRANCH checked out; one is added beside the clone when there is none."""
     run = rt.providers.commands.run
@@ -112,7 +121,7 @@ def find_worktree(rt: Any, clone: Path, branch: str, number: int, repo: str) -> 
             return Path(path)
     target = clone.parent / f"{clone.name}-update-{number}"
     verify_origin(rt, clone, repo)
-    fetched = run(["git", "-C", str(clone), "fetch", "--quiet", "origin", branch], timeout=300)
+    fetched = fetch(run, clone, f"origin/{branch}", branch)
     if fetched.rc:
         raise Refuse(f"cannot fetch origin/{branch}: {(fetched.err or fetched.out).strip()[:200]}", "pass --worktree PATH", code=1)
     has_local = not run(["git", "-C", str(clone), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], timeout=30).rc
@@ -158,7 +167,7 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
     from .queue_lib.branch_update import main_tip_of
 
     verify_origin(rt, where, repo)
-    need(git("fetch", "--quiet", "origin", "main", branch, timeout=300), "cannot fetch origin")
+    need(fetch(run, where, "origin", "main", branch), "cannot fetch origin")
     main = need(git("rev-parse", "--verify", "FETCH_HEAD^{commit}"), "cannot identify fetched main")
     if not SHA.fullmatch(main) or main != main_tip_of(repo):
         raise Refuse("The fetched main commit could not be verified.")
@@ -218,7 +227,7 @@ def update(rt: Any, repo: str, word: str, number: int, worktree: str | None, pus
                      f"fix the cause, then run sm pr update {number} again: it pushes this merge commit and merges nothing twice", code=1)
     out.pushed = True
     if entry is not None:
-        requeue(out, entry, word)
+        requeue(out, entry, word, main)
     return out
 
 
@@ -235,9 +244,25 @@ def queued_entry(repo: str, number: int) -> dict[str, Any] | None:
     return next((i for i in queue._load(module)["items"] if i.get("repo") == repo and str(i.get("pr")) == str(number) and auto_arm.watched(i)), None)
 
 
-def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool) -> tuple[list[str], str]:
-    """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). HEAD is this command's own
-    merge of origin/main: it adds no change of the PR's own, so the operator's guard authorization moves along when the
+def repair_flag(entry: dict[str, Any]) -> str:
+    """The flag of the PR that makes a red main green, for a command that is printed for a person to type."""
+    return " --fixes-main" if entry.get("fixes_main") else ""
+
+
+def by_hand(out: PrUpdated, main: str) -> str:
+    """Why the head that OUT pushed may hold more than its old head and MAIN; '' when it does not. A merge that this command found
+    in the worktree can be one that somebody made: after a conflict it asks for just that. What Git cannot tell counts as made."""
+    try:
+        return own_diff.beyond_main(Path(out.worktree), main, out.before, out.after)
+    except Exception as error:  # the head is pushed: whatever fails here, the PR must be queued again
+        return f"whether {out.after[:8]} adds only main cannot be read ({type(error).__name__})"
+
+
+def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, authorization_holds: bool, old: str, made: str = "") -> tuple[list[str], str]:
+    """(`sm queue add` words that queue ENTRY again at HEAD with its flags, "") or ([], why not). When HEAD adds nothing but
+    origin/main to OLD, the marks of the entry are not given again: the queue takes them over as they stand, --fixes-main and an
+    override with the red run each was given for (`queue_lib/marks.py`), and says which of them ended. MADE (`by_hand`) says that
+    nobody may have read what HEAD holds: then it is a new head like any other. The operator's guard authorization moves along when the
     guard reads the same findings and the PR's own diff is unchanged (AUTHORIZATION_HOLDS; `requeue` reads both). An independent review or a main-failure lane is bound to its
     reviewed head and never moves."""
     words = [*([word] if word and word != "core" else []), str(number)]
@@ -246,15 +271,10 @@ def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, autho
     auth = entry.get("guard_authorization") or {}
     if auth and not authorization_holds:
         return [], ("the diff guard reads other findings at the new head than the operator authorized; read them, then: "
-                    f'sm queue add {" ".join(words)} --expected-head {head} --authorize-guard "REASON"')
-    override = entry.get("override") or {}
-    argv = ["--expected-head", head] if auth or override or not entry.get("fixes_main") else []
-    if entry.get("fixes_main"):
-        argv.append("--fixes-main")
+                    f'sm queue add {" ".join(words)}{repair_flag(entry)} --expected-head {head} --authorize-guard "REASON"')
+    argv = ["--expected-head", head, *(["--by-hand", made] if made else ["--updated-from", old])]
     if auth:
         argv += ["--authorize-guard", str(auth.get("reason") or "")]
-    if override:
-        argv += ["--override", str(override.get("gate") or ""), "--reason", str(override.get("reason") or "")]
     if entry.get("bead"):
         argv += ["--bead", str(entry["bead"])]
     for after in entry.get("after") or []:
@@ -262,15 +282,15 @@ def requeue_argv(entry: dict[str, Any], word: str, number: int, head: str, autho
     return [*argv, *words], ""
 
 
-def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
-    """Queue ENTRY again at the pushed head with its flags; what the queue said goes into OUT."""
+def requeue(out: PrUpdated, entry: dict[str, Any], word: str, main: str) -> None:
+    """Queue ENTRY again at the pushed head, into which MAIN was merged, with its flags; what the queue said goes into OUT."""
     from . import queue
 
     module = queue._queue()
     holds = True
     if auth := entry.get("guard_authorization"):
         words = " ".join([*([word] if word and word != "core" else []), str(out.number)])
-        again = f'sm queue add {words} --expected-head {out.after} --authorize-guard "REASON"'
+        again = f'sm queue add {words}{repair_flag(entry)} --expected-head {out.after} --authorize-guard "REASON"'
         if not auth.get("own_diff"):  # bound to its old head only (recorded before u4fit, or its diff was unreadable)
             out.requeue_refused = ("the operator's guard authorization is bound to the old head (no digest of the PR's own diff): "
                                    f"it is dropped; read the diff at the new head, then: {again}")
@@ -282,11 +302,11 @@ def requeue(out: PrUpdated, entry: dict[str, Any], word: str) -> None:
             return
         found, _ = module.guard_findings(out.repo, str(out.number))
         holds = found is not None and module.findings_digest(found) == auth.get("digest")
-    argv, why = requeue_argv(entry, word, out.number, out.after, holds)
+    argv, why = requeue_argv(entry, word, out.number, out.after, holds, out.before, by_hand(out, main))
     if why:
         out.requeue_refused = why
         return
-    flags = [w for w in argv if w.startswith("--")]
+    flags = [w for w in argv if w.startswith("--") and w not in ("--updated-from", "--by-hand")]
     if auth:  # the audit line first, as the queue's own carry (rebind.carry): no carried authorization goes unaudited
         from .queue_lib import overrides
 
@@ -330,9 +350,11 @@ def own_merges(git: Any, head: str, local: str, main: str) -> bool:
     "--repo: a short word (core, plugins, acme, sf, sm) or OWNER/NAME; default Core. Never forces, rebases or skips a hook;\n"
     "a conflict aborts the merge and names the files. A PR already containing origin/main is left alone. Stopped after\n"
     "the merge and before the push (a timeout under load)? Run it again: it pushes the merge commit it finds.\n"
-    "A queued PR is queued again at the pushed head with its flags (--fixes-main, --bead, --after, an --override, and the\n"
-    "operator's --authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged;\n"
-    "an authorization without that digest is dropped); the\n"
+    "A queued PR is queued again at the pushed head with its flags (--fixes-main and an --override with the red run each was\n"
+    "given for, --bead, --after; an --override of a red main ends when another run makes main red now, and after a merge\n"
+    "that somebody resolved or changed by hand both flags end as at any new head: the output says why; the operator's\n"
+    "--authorize-guard when the guard reads the same findings and the PR's own diff, read by git, is unchanged; an\n"
+    "authorization without that digest is dropped); the\n"
     "queue's gates run again. An independent review or a main-failure lane is bound to its head: it is not carried, and\n"
     "the output says what to run. --no-requeue leaves the entry at the old head."))
 def pr_update(number: int = typer.Argument(..., metavar="N", min=1, help="The pull request number."),

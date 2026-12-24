@@ -1149,6 +1149,24 @@ def test_a_repair_that_hangs_does_not_keep_the_next_one_from_going_first(tmp_pat
         assert rl.repairing() == ""
 
 
+def test_a_repair_that_starts_this_moment_is_not_taken_for_an_old_one_that_hangs(tmp_path):
+    """It has the lock, and until its line is written the file still names a repair of yesterday."""
+    rl, fix, other, _said = repairs(tmp_path)
+    rl.p.repair.write_text(f"{rl.clock.now() - 86400:.0f} /an/old/one")
+    starts = rl.p.repair.open("a+")
+    fcntl.flock(starts, fcntl.LOCK_EX)
+
+    def sleep(seconds):
+        rl.clock.t += seconds
+        starts.truncate(0)
+        starts.write(f"{rl.clock.now():.0f} {fix.resolve()}")
+        starts.flush()
+
+    rl.clock.sleep = sleep
+    with starts, rl.hold_others(other) as already:
+        assert already == str(fix.resolve()) and rl.repairing() == already
+
+
 def test_the_time_behind_a_repair_does_not_count_for_an_exclusive_run_that_waits(tmp_path):
     """The push of a release step gives up after 30 minutes of its own waiting; with 25 of them gone, a repair must not end it."""
     rl, fix, other, _said = repairs(tmp_path, fast_slots=2)

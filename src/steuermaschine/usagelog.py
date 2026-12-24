@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -118,12 +119,14 @@ def count_call(home: Path, path: str, code: int, now: float) -> None:
         out.write(f"{at:%Y-%m-%d}\t{path}\t{code}\t{caller()}\n")
 
 
-REASONS = {2: "usage", 143: "terminated"}  # the reason of an exit no refusal named: a usage error of the parser, a SIGTERM
+REASONS = {2: "usage", 143: "terminated"}  # the reason of an exit no refusal named: a usage error of the parser, a SIGTERM or SIGHUP
 TERMINATED = 143
 
 
 def terminated(signum: int, frame: Any) -> None:
-    """SIGTERM ends the command as an exit 143 that unwinds, so its log line is still written (SIGKILL cannot be caught)."""
+    """SIGTERM or SIGHUP ends the command as an exit 143 that unwinds, so its log line is still written (SIGKILL cannot be caught)."""
+    if signum == signal.SIGHUP:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)  # the shell of a terminal that closes sends a second one, which would break off the unwinding
     raise SystemExit(TERMINATED)
 
 

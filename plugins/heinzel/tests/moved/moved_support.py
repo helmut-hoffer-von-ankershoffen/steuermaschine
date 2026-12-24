@@ -32,6 +32,31 @@ def load(name: str):
     return module
 
 
+def through_sm(rel, monkeypatch, home, *words):
+    """`sm release drive WORDS` with REL as its step runner: (its exit code, the gap notes it wrote)."""
+    from steuermaschine.app import Runtime
+    from steuermaschine.config import Project
+    from steuermaschine.github.testing import FakeGh
+    from steuermaschine.plugins import stack_of
+    from steuermaschine.testing import fake_providers, invoke
+    from steuermaschine_heinzel.native import driver, release, release_drive, release_read
+    from steuermaschine_heinzel.plugin import plugin
+
+    notes = []
+    monkeypatch.setattr(release, "runner", lambda: rel)
+    monkeypatch.setattr(wire, "require_records", lambda: None)
+    monkeypatch.setattr(driver, "require", lambda what: None)
+    monkeypatch.setattr(release_drive, "release_history", lambda repo, read: [])
+    monkeypatch.setattr(release_drive, "guard", lambda *_: None)  # the version is the test's own
+    monkeypatch.setattr(release_read, "release_status", lambda line=False: release_read.ReleaseStatus(active=False))
+    monkeypatch.setattr(release_drive.journal, "note", notes.append)
+    stack = stack_of(plugin)
+    settings, _ = stack.validate({"heinzel": {"release_dir": str(home / "release-work"), "rc_path": "main"}}, Path("."))
+    project = Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True)
+    done = invoke(Runtime(project, stack, settings, _providers=fake_providers(commands=FakeGh())), ["release", "drive", *words])
+    return done.exit_code, notes
+
+
 def unmoved(module) -> bytes:
     """The source of a moved module as it was before the move: without the wiring import and with the plain process
     call. Used to show that the reader this package runs is, wire lines aside, the reviewed recorder."""

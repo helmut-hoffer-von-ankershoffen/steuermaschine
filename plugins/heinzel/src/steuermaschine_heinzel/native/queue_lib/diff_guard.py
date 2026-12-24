@@ -29,6 +29,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from steuermaschine import fetching, pushing
 from steuermaschine.config import child_environment
 
 from . import wire  # moved: siblings are imported relatively, no sys.path entry
@@ -54,7 +55,7 @@ QUARANTINE_WIRING = core_facts.Names(lambda: ("Makefile", core_facts.ci_path(), 
 TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)|^\s*(?:it|test)(?:\.each\([^)]*\))?\(\s*[\"'`]([^\"'`]+)[\"'`]|^\s*func\s+(Test\w+)\(")
 SHA = re.compile(r"[0-9a-f]{40}")
 DIFF_LIMIT_ERROR = "HTTP 406: Sorry, the diff exceeded the maximum number of "  # "files (300)" or "lines (20000)"
-FETCH_TIMEOUT = 300
+FETCH_TIMEOUT = 120  # of the last try: the queue's tick waits for it, and arms nothing meanwhile
 
 
 @dataclass(frozen=True)
@@ -122,7 +123,7 @@ def fetch_commits(clone: Path, shas: list[str]) -> None:
     argv = ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", str(clone), "fetch", "--quiet", "--no-tags",
             "--no-write-fetch-head", "--no-recurse-submodules", "origin", *shas]
     env = child_environment(drop_prefixes=("GIT_",), GIT_TERMINAL_PROMPT="0")
-    wire.run(argv, capture_output=True, text=True, timeout=FETCH_TIMEOUT, env=env, check=False)
+    fetching.fetch(argv, run=pushing.completed(wire.run), timeout=FETCH_TIMEOUT, env=env)
 
 
 def clone_diff(repo: str, number: str, clone: Path) -> str | None:

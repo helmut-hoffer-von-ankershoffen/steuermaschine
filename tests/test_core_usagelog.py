@@ -213,18 +213,28 @@ def option(name, is_flag=False):
     return types.SimpleNamespace(param_type_name="option", opts=[name], is_flag=is_flag, count=False)
 
 
-def test_sigterm_during_a_command_still_logs_its_line(r, tmp_path, monkeypatch):
+@pytest.mark.parametrize("sign", [signal.SIGTERM, signal.SIGHUP])
+def test_the_end_of_a_command_from_outside_still_logs_its_line(r, tmp_path, monkeypatch, sign):
     seen = {}
 
     def run(root, args, prog, json_mode):
-        seen["handler"] = signal.getsignal(signal.SIGTERM)
-        seen["handler"](signal.SIGTERM, None)  # what the kernel's SIGTERM calls
+        seen["handler"] = signal.getsignal(sign)
+        seen["handler"](sign, None)  # what the kernel's signal calls
         return 0
 
     monkeypatch.setattr(app.dispatch, "run", run)
     with pytest.raises(SystemExit) as stop:
         app.run_logged(r, app.command_tree(r), ["go"])
     assert stop.value.code == 143 and seen["handler"] is usagelog.terminated
-    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    assert signal.getsignal(sign) is signal.SIG_DFL
     (row,) = lines(tmp_path)
     assert row["exit"] == 143 and row["reason"] == "terminated" and row["failure"] == "killed"
+
+
+def test_a_command_under_nohup_goes_on_when_the_terminal_closes(r, monkeypatch):
+    monkeypatch.setattr(app.dispatch, "run", lambda *_: 0 if signal.getsignal(signal.SIGHUP) is signal.SIG_IGN else 1)
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        assert app.run_logged(r, app.command_tree(r), ["go"]) == 0 and signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)

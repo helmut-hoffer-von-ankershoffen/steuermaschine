@@ -57,7 +57,7 @@ def test_the_five_metrics_values_weeks_targets_and_trends():
     assert by["green_to_merged"].value == 2.0 and by["green_to_merged"].met is True and by["green_to_merged"].n == 2
     assert abs(by["ci_runs"].value - 4 / 3) < 1e-9 and by["ci_runs"].met is False and by["ci_runs"].note
     assert (by["merged_per_day"].value, by["merged_per_day"].week, by["merged_per_day"].met) == (3.0, 6 / 7, False)
-    assert by["merged_per_day"].trend == "better" and by["rcs_per_hour"].value == 0.0 and by["rcs_per_hour"].week == 2 / 112 and by["rcs_per_hour"].target == 4.0 and by["rcs_per_hour"].per_day == 0.0
+    assert by["merged_per_day"].trend == "better" and by["rcs_per_hour"].value == 0.0 and by["rcs_per_hour"].week == 2 / 112 and by["rcs_per_hour"].target == 2.0 and by["rcs_per_hour"].per_day == 0.0
 
 
 def test_lead_time_is_the_release_pr_to_the_published_release_with_stages():
@@ -97,7 +97,7 @@ def test_publication_rate_combines_stable_releases_and_candidates_in_its_windows
                 release("v1.4.0", M, repo=f"{OWNER}/other")]
     result = metrics.build([], releases, CORE, int(NOW), gate=GATE, pypi=pypi_none)
     rate = {m.key: m for m in result.metrics}["rcs_per_hour"]
-    assert rate.title.endswith("per working hour (rolling)") and rate.unit == "per working hour" and rate.target == 4.0
+    assert rate.title.endswith("per working hour (rolling)") and rate.unit == "per working hour" and rate.target == 2.0
     assert (rate.value, rate.week, rate.n, rate.per_day) == (1.0, 4 / 112, 1, 2.0)
     assert "rcs_per_day" not in metrics.TARGETS and rate.met is False and "(24 h: 2)" in rate.line()
 

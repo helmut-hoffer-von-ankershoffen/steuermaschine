@@ -11,7 +11,8 @@ machine any more; its steps are done here, in its order, through the core's runn
      nothing written. Nothing the user wrote is printed before this step passed; its lines name positions only.
      The branch and head are read again: moved means refused
   3  not behind origin/main; every commit of the head on origin/main was checked; the remote branch, if it exists,
-     is contained in this head (nothing is rebased or forced)
+     is contained in this head (nothing is rebased or forced). A read that GitHub does not answer is asked again
+     (`steuermaschine.fetching`); when it never answers: exit 75, nothing pushed, the same command later
   4  the push check (main CI starved, release candidate): WAIT ends here with exit 75
   --- without --live the command stops here and prints what it would run ---
   5  ONE push of the checked commit under the run lock: `sm gate run --max-wait N -- git push origin SHA:refs/heads/BRANCH`
@@ -39,7 +40,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from steuermaschine import pushing
+from steuermaschine import fetching, pushing
 from steuermaschine.engine import Refuse
 from steuermaschine.github.models import PullRequest, PullRequestDraft
 from steuermaschine.protocols import Store
@@ -221,6 +222,13 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             raise Stop(code, f"{what}: {(done.err or done.out).strip()[:400]}")
         return str(done.out.strip())
 
+    def asked(what: str, *args: str) -> Any:
+        """A read of origin, asked again when GitHub does not answer. When it never does, the ship waits: the checks are kept."""
+        done = fetching.fetch(["git", "-C", str(worktree), *args], run=commands.run)
+        if done.lost:
+            raise Stop(GAVE_UP, f"{what}: {done.lost}; this run pushed nothing. Run the same command again later")
+        return done
+
     def where() -> tuple[str, str]:
         return (need(git("rev-parse", "--abbrev-ref", "HEAD"), f"{worktree} is not a git worktree", 2),
                 need(git("rev-parse", "HEAD"), "cannot read HEAD"))
@@ -275,14 +283,14 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             say(f"CI meta preflight clean; title and body may be published; branch {branch} at {head[:8]}")
             body_copy = Path(private) / "body.md"  # what gh reads is the checked text, not the user's file
             body_copy.write_text(body)
-            need(git("fetch", "--quiet", "origin", "main"), "cannot fetch origin/main", 2)
+            need(asked("cannot fetch origin/main", "fetch", "--quiet", "origin", "main"), "cannot fetch origin/main", 2)
             if git("merge-base", "--is-ancestor", "origin/main", head).rc:
                 raise Stop(2, "behind origin/main: bring main into the branch first; nothing was pushed")
             ahead = need(git("rev-list", "--count", f"origin/main..{head}"), "cannot count the commits of the head", 2)
             if not ahead.isdigit() or not 0 < int(ahead) <= checked:
                 raise Stop(1, f"the head has {ahead} commits on origin/main, the CI meta preflight checked {checked}: not every commit was checked; nothing was pushed")
             pending = pr_owned.pending_pr(store, repo, branch, head)
-            remote_result = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+            remote_result = asked("cannot read the remote branch", "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
             if pending and remote_result.rc:
                 raise Stop(GAVE_UP, "cannot confirm the pushed branch during pending PR readback; run the same command again")
             remote = need(remote_result, "cannot read the remote branch", 2)
@@ -293,7 +301,7 @@ def open_pr(worktree: Path, bead: str, title: str, body_file: Path | None, reaso
             remote_sha = ref[0] if ref else ""
             if remote_sha:
                 if remote_sha != head:
-                    need(git("fetch", "--quiet", "origin", branch), "cannot fetch the remote branch", 2)
+                    need(asked("cannot fetch the remote branch", "fetch", "--quiet", "origin", branch), "cannot fetch the remote branch", 2)
                     if git("merge-base", "--is-ancestor", remote_sha, head).rc:
                         raise Stop(2, f"origin/{branch} ({remote_sha[:8]}) has commits this head does not contain (rewritten here, or updated there). "
                                       "This command never rebases and never forces. Nothing was pushed. Either bring them in "

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from steuermaschine.pushing import LOST
+from steuermaschine.fetching import LOST
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TELLING = re.compile(r"\.{3,}Failed$|^- hook id: |\bis stale\b|^FAILED \S|^E {2,}\S|^\S+?:\d+(?::\d+)?: (?:error\b|[A-Z]+\d+\b)|^(?:error|ERROR|refused|REFUSED)\b|^make.*: \*\*\*")

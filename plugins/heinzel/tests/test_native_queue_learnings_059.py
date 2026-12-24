@@ -75,7 +75,7 @@ def test_a_green_main_keeps_the_pre_candidate_hold_on_every_pr(rt, gh):  # noqa:
     assert not merges(gh)
 
 
-def test_a_green_pr_held_longer_than_15_minutes_raises_an_alert_naming_the_hold(rt, gh, alarms):  # noqa: F811
+def test_a_green_pr_held_longer_than_15_minutes_raises_an_alert_naming_the_hold(rt, gh, monkeypatch, alarms):  # noqa: F811
     queue_one(rt)
     gh.on("pr list", []).on("pr merge", "")
     release_hold()
@@ -83,6 +83,7 @@ def test_a_green_pr_held_longer_than_15_minutes_raises_an_alert_naming_the_hold(
     row = items(rt)[-1]
     assert row["green_waiting_since"] and not [a for a in alarms if a[0] == "queue-green:801"]
     data = json.loads(rt.state_file.read_text())
+    monkeypatch.setattr(time, "time", lambda now=time.time(): now)  # it stands still: the minutes are exact
     data["items"][-1]["green_waiting_since"] = int(time.time()) - 16 * 60
     rt.state_file.write_text(json.dumps(data))
     assert tick(rt).exit_code == 0
@@ -117,6 +118,13 @@ def test_queue_add_takes_a_steuermaschine_pr(rt, gh, words):  # noqa: F811
     assert out.exit_code == 0 and out.stdout == "queued sm #109\n", out
     row = items(rt)[-1]
     assert (row["key"], row["repo"], row["pr"]) == ("sm #109", SM, "109")
+
+
+def test_queue_add_does_not_know_the_word_of_an_update(rt, gh):  # noqa: F811
+    """`sm pr update` says from which head it merged main; a person who could say it would carry marks over to any change."""
+    out = invoke(rt, ["queue", "add", "801", "--expected-head", HEAD, "--updated-from", "b" * 40])
+    assert out.exit_code == 2 and "No such option" in out.stderr and "--updated-from" in out.stderr, out
+    assert "801" not in [row["key"] for row in items(rt)]
 
 
 def test_a_repository_of_the_setting_status_pr_repos_is_known(rt):  # noqa: F811

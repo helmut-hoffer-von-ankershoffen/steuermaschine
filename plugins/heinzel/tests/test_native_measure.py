@@ -3,6 +3,7 @@
 import json
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,7 @@ from steuermaschine_heinzel.native import measure, status
 from steuermaschine_heinzel.native.check_lib import suite as evidence
 from steuermaschine_heinzel.native.flakes_lib import first_try, ledger
 from steuermaschine_heinzel.native.measure_lib import compute, model, sources
+from steuermaschine_heinzel.native.status_lib import metrics
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=UTC).timestamp()  # 13:00 in Berlin
 DAYS = sources.days("2026-12-13", NOW, 14)
@@ -84,6 +86,15 @@ def test_builds_per_working_hour_count_what_was_cut_from_main():
     early = datetime(2026, 12, 22, 5, 0, tzinfo=UTC).timestamp()  # 06:00: today says nothing yet
     m = compute.builds_per_hour(versions(), DAYS, early)
     assert values(m)["12-22"] is None and m.window == "yesterday"
+
+
+def test_the_goal_of_builds_per_hour_is_one_number_on_every_surface_and_in_the_docs():
+    goal = compute.builds_per_hour(versions(), DAYS, NOW).target
+    assert goal == model.ReleaseMeasurements().builds_target == metrics.TARGETS["rcs_per_hour"] == 2.0
+    docs = Path(__file__).parents[3] / "docs"
+    for page, key in (("status-releases.md", "builds_per_hour"), ("status-metrics.md", "rcs_per_hour")):
+        row = next(line for line in (docs / page).read_text().splitlines() if line.startswith("|") and f"`{key}`" in line)
+        assert row.split("|")[-2].strip().startswith(f">= {goal:g}"), row
 
 
 def test_words_build_candidate_and_release():
@@ -305,7 +316,7 @@ def test_one_answer_with_every_result_and_lever_and_finished_days_are_read_once(
     again = world.gh.lines()[asked:]
     assert sum("run list" in line for line in again) == sum("search(query" in line for line in again) == 2 and not any("object(oid" in line for line in again)  # today and yesterday
     text = invoke(rt, ["status", "--releases"]).stdout
-    assert text.startswith("Builds last hour: 1 (target 4)   Last candidate: none yet   Last release: 0.9.98, 6.0 days ago") and "WHERE THE TIME GOES" in text and "NEXT  Lead time to Dev:" in text
+    assert text.startswith("Builds last hour: 1 (target 2)   Last candidate: none yet   Last release: 0.9.98, 6.0 days ago") and "WHERE THE TIME GOES" in text and "NEXT  Lead time to Dev:" in text
     assert "(sm status --releases)" in measure.headline(next(tmp_path.rglob(measure.ANSWER)).parent)
     assert measure.headline(tmp_path / "nowhere") == ""
 

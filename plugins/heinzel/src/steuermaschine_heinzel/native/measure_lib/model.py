@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from steuermaschine.models import Model
 
+BUILDS_PER_HOUR = 2.0  # the owner's goal per working hour (23 Dec 2026; 4 before): every surface and hz read it from here
+
 SHOWN_CASES = 40
 
 
@@ -144,7 +146,7 @@ class ReleaseMeasurements(Model):
     read_at: str = ""
     since: str = ""
     builds_last_hour: int | None = None
-    builds_target: float = 4.0
+    builds_target: float = BUILDS_PER_HOUR
     channels: list[Channel] = []
     results: list[Measure] = []
     levers: list[Measure] = []

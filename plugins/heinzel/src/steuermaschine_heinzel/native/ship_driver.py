@@ -129,22 +129,36 @@ def _pr(store: Any, pl: Any, key: str) -> int | None:
     return int(str(value)) if str(value or "").isdigit() else None
 
 
-def guard_note(rt: Any, subject: Any, number: int | None, authorized: bool = False) -> list[str]:
+def queued_row(number: int, head: str) -> dict[str, Any]:
+    """The queue's own entry of Core's PR NUMBER at HEAD, or {}."""
+    from .queue import _load, _queue
+
+    items: list[dict[str, Any]] = _load(_queue())["items"]
+    return next((i for i in items if i.get("key") == str(number) and i.get("guarded_head") == head), {})
+
+
+def guard_note(rt: Any, subject: Any, number: int | None, authorized: bool = False, fixes_main: bool = False) -> list[str]:
     """What the merge rule will still ask for when the head of PR NUMBER changes protected paths; [] when nothing or
-    when the operator gave --authorize-guard. It only says so: the authorization is the operator's decision."""
+    when the operator authorized this head. It only says so, with the whole command: the authorization is the operator's decision."""
     if number is None or authorized:
         return []
+    from .queue_lib import auto_arm
+
     ctx: Any = SimpleNamespace(providers=rt.providers, settings=rt.settings, subject=subject)
     try:
+        row = queued_row(number, subject.key)
+        if (row.get("guard_authorization") or {}).get("head") == subject.key:
+            return []
         changed = protected_changes(ctx)
         if not changed or repository_review_required(ctx):
             return []  # nothing protected, or the pipeline's own review stop holds it
     except Refuse as exc:
         return [f"GUARD    not checked whether PR #{number} changes protected paths: {exc.message}"]
+    repair = fixes_main or bool(row.get("fixes_main"))
     return [f"GUARD    PR #{number} changes protected paths ({', '.join(changed[:6])}): CI green is not enough, the merge needs a guard "
             "authorization (an operator decision; again after main moves). Read the diff of these paths, then:",
-            f'         sm queue add {number} --expected-head {subject.key} --authorize-guard "REASON"',
-            '         (or sm ship WORKTREE --live --authorize-guard "REASON" for a head not pushed yet)']
+            f"         {auto_arm.authorize_command({**row, 'pr': number, 'guarded_head': subject.key, 'fixes_main': repair})}",
+            f'         (or sm ship WORKTREE --live{" --fixes-main" if repair else ""} --authorize-guard "REASON" for a head not pushed yet)']
 
 
 def _summary(worktree: str, report: Report, derived: list[str], pr: int | None, merged: bool) -> ShipResult:
@@ -230,7 +244,7 @@ def red_main(rt: Any) -> tuple[bool, str]:
     ratings of Sonar. Then the newest push run and the newest Mac lane that ended. No answer is no refusal: a repair must not hang on that."""
     from .queue import _queue  # the queue module bound to the configured records and state, as `sm queue` builds it
     from .queue_lib import core_facts, sonar_main
-    from .rc_timer import NO_RUNS, read_main
+    from .rc_timer import ended, judge_main, main_runs
 
     queue = _queue()
     pinned = queue.load().get("main_failure") or {}
@@ -239,13 +253,15 @@ def red_main(rt: Any) -> tuple[bool, str]:
     if ratings := sonar_main.red(queue):
         return True, f"main is red: {ratings}"
     policy = core_facts.safe()
-    red, _sha, why = read_main(Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock), core_repo(), policy.workflow_file, None) if policy else (
-        "", "", f"{NO_RUNS}Core's release policy cannot be read)")
-    if red:
-        return True, f"main is red: {red}"
-    if why.startswith(NO_RUNS):
+    rows, why = main_runs(Gh(rt.providers.commands, repo=core_repo(), timeout=20.0, clock=rt.providers.clock), core_repo(), policy.workflow_file) if policy else (
+        [], "Core's release policy cannot be read")
+    if not rows:
         return True, f"GitHub does not say whether main is red ({why}); going on as if it were"
-    return False, "main is not red: no failure is recorded, and its newest push run and its newest Mac lane ended green"
+    if red := judge_main(rows, None)[0]:
+        return True, f"main is red: {red}"
+    going = [f"run {r['databaseId']} at {str(r.get('headSha'))[:8]}" for r in rows if r.get("status") != "completed"]
+    return False, ("main is not red: no failure is recorded, and " + ("the newest push run and the newest Mac lane that ended were green" if ended(rows) else
+                   "none of its newest runs has ended with a result") + (f"; still going: {', '.join(going[:3])}" if going else ""))
 
 
 @contextlib.contextmanager
@@ -379,8 +395,8 @@ def ship(worktree: str = typer.Argument(..., metavar="WORKTREE", help="The clean
     if no_queue and report.status == "refused" and not report.exit_code and number is not None:  # the planned stop before the queue
         result = _summary(worktree, report, plan.derived, number, False)
         return result.model_copy(update={"status": "open", "phase": f"PR #{number} is open and not queued (--no-queue)", "next": f"sm ship {worktree} --live",
-                                         "lines": [*result.lines, *guard_note(rt, subject, number)]})
-    guard = guard_note(rt, subject, number, bool(authorize)) if report.status == "finished" and not report.exit_code else []
+                                         "lines": [*result.lines, *guard_note(rt, subject, number, fixes_main=fixes_main)]})
+    guard = guard_note(rt, subject, number, bool(authorize), fixes_main) if report.status == "finished" and not report.exit_code else []
     if wait is None or report.status != "finished" or report.exit_code:
         result = _summary(worktree, report, plan.derived, number, False)
         return result.model_copy(update={"lines": [*result.lines, *guard]})

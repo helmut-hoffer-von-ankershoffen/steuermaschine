@@ -24,6 +24,7 @@ from typing import Any
 
 from steuermaschine import USAGE, verdicts
 from steuermaschine.engine import Ctx, Pipeline, Refuse, ReviewStop, Step, Subject, Wait, identify_head, need_check
+from steuermaschine.fetching import NOT_ANSWERED
 from steuermaschine.github import Gh
 from steuermaschine.native import live_changed, switch_later, unit
 
@@ -227,7 +228,8 @@ def pr(ctx: Ctx) -> str:
 
             text = "; ".join(done.errors + done.lines)[:500]
             pending = pr_owned.pending_pr(ctx.providers.store, _repo(ctx), ctx.subject.facts["branch"], ctx.subject.key)
-            waiting_on = "the push lock or GitHub PR head readback" if pending else "the push check (main CI or the run lock)"
+            waiting_on = ("GitHub" if NOT_ANSWERED in text else "the push lock or GitHub PR head readback" if pending
+                          else "the push check (main CI or the run lock)")
             raise Wait(f"sm head pr: {text}", waiting_on)
         text = "; ".join(done.errors + done.lines)[:2000]  # the errors come first: a failed push names its hook and tests there
         raise Refuse(f"sm head pr refused: {text}")
@@ -237,6 +239,12 @@ def pr(ctx: Ctx) -> str:
     if ctx.inputs.get("no_queue"):
         return f"PR #{ctx.data['pr']} open, not queued" + ("" if done.verdict == "done" else "; the diff guard flagged it")
     return f"PR #{ctx.data['pr']} open" + (" and queued" if done.verdict == "done" else "; the diff guard flagged it")
+
+
+def _marked(entry: Any, ctx: Ctx) -> bool:
+    """The queued ENTRY has what this run was told to give it; else it is queued once more (what it has already stays)."""
+    authorize = ctx.inputs.get("authorize_guard") and not ctx.inputs.get("reviewed")
+    return (entry.fixes_main or not ctx.inputs.get("fixes_main")) and (entry.authorized_head == ctx.subject.key or not authorize)
 
 
 def queue_probe(ctx: Ctx) -> str | None:
@@ -249,7 +257,7 @@ def queue_probe(ctx: Ctx) -> str | None:
     hit = next((entry for entry in listed.entries if (entry.repo.lower() == repo and str(entry.pr) == str(number)
                 and entry.status in ("queued", "merging") and entry.guarded_head == head
                 and (entry.reviewed_head == head if guard == "needs_review" else entry.reviewed_head in ("", head))
-                and (entry.fixes_main or entry.status == "merging" or not ctx.inputs.get("fixes_main")))), None)  # queued, but not yet as the repair: once more
+                and (entry.status == "merging" or _marked(entry, ctx)))), None)
     return f"PR #{number} is in the queue ({hit.status})" if hit else None
 
 

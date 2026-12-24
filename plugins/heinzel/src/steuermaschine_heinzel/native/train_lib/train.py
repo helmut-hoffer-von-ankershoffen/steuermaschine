@@ -95,6 +95,7 @@ from pathlib import Path
 
 from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from ..queue_lib import hzlib, release_flow  # noqa: E402
+from steuermaschine import fetching, pushing
 from steuermaschine.config import child_environment
 from ... import state as statedir  # the plugin's state paths
 from ..queue_lib import core_facts
@@ -474,7 +475,10 @@ class Real:
         """AGENTS.md 'Preparing the Core release checkout': a clean dedicated checkout on main (never /private/tmp)."""
         if not (CHECKOUT / ".git").exists():
             wire.run(["git", "clone", "-q", f"https://github.com/{CORE}.git", str(CHECKOUT)], check=True)
-        for cmd in (["fetch", "-q", "origin"], ["switch", "-q", "main"], ["merge", "-q", "--ff-only", "origin/main"]):
+        read = fetching.fetch(["git", "-C", str(CHECKOUT), "fetch", "-q", "origin"], run=pushing.completed(wire.run), timeout=300)
+        if read.rc:
+            raise RuntimeError(f"release checkout {CHECKOUT} cannot be brought up to date: {read.lost or read.err.strip()[-300:]}")
+        for cmd in (["switch", "-q", "main"], ["merge", "-q", "--ff-only", "origin/main"]):
             wire.run(["git", "-C", str(CHECKOUT), *cmd], check=True)
         dirty = wire.run(["git", "-C", str(CHECKOUT), "status", "--porcelain"], capture_output=True, text=True).stdout
         if dirty.strip():

@@ -16,20 +16,18 @@ that did not happen (`refused`).
 
 from __future__ import annotations
 
-import re
 import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import leaks
+from . import fetching, leaks
 from .config import child_environment
+from .fetching import LOST
 from .protocols import Result
 
 KEEP_ALIVE = "-o ServerAliveInterval=30 -o ServerAliveCountMax=10"
-LOST = re.compile(r"^(?:Connection to \S+ closed by remote host|Connection (?:closed|reset) by \S+|client_loop: send disconnect"
-                  r"|Timeout, server \S+ not responding|Read from remote host \S+: |fatal: the remote end hung up unexpectedly)", re.MULTILINE)
 PUSH_OF = "SM_PUSH_OF"
 REPORTED = "error: failed to push some refs"  # git's last word after a failed hook or a rejection, never after it died
 DIED = (128, 141, 243, -13)  # git's own fatal exit, and SIGPIPE as a shell, an exit code and Python show it
@@ -90,7 +88,7 @@ def push(argv: list[str], *, run: Callable[..., Any], where: Path | str, sha: st
         text = f"{done.out}\n{done.err}"
         if done.rc == 0 or not LOST.search(text):
             return Pushed(done.rc, done.out, done.err, notes=notes)
-        read = run(["git", "-C", str(where), "ls-remote", "--heads", remote, ref], timeout=120, env=pushing)
+        read = fetching.fetch(["git", "-C", str(where), "ls-remote", "--heads", remote, ref], run=run, env=pushing)
         words = read.out.split()
         now = "" if not words else words[0] if words[1:] == [ref] else None
         if read.rc == 0 and now == sha != before:

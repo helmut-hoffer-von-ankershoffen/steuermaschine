@@ -2,13 +2,16 @@
 GitHub's update-branch, whose merge commit tripped the private-term deny-list on sm #109 and #110."""
 
 import json
+from pathlib import Path
 
 import pytest
 from test_native_queue_commands import gh, nothing_real, rt  # noqa: F401 - fixtures
 
+from steuermaschine import fetching
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import pr_update
+from steuermaschine_heinzel.native.queue_lib import branch_update
 
 SM = "helmut-hoffer-von-ankershoffen/steuermaschine"
 HEAD = "a" * 40
@@ -159,6 +162,29 @@ def test_worktree_discovery_failures_refuse(rt, git, needle, answer, message):  
     assert out.exit_code == 1 and message in out.stderr, out
 
 
+HUNG = Result(124, "", "timed out after 40s: git")
+
+
+def test_a_fetch_that_hangs_is_asked_again(rt, git, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    git.on("fetch --quiet origin main fix/x", HUNG, HUNG, "")
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0 and "pushed" in out.stdout and len([c for c in git.calls if "push" in c]) == 1, out
+
+
+@pytest.mark.parametrize("words", [["--worktree", WT], []], ids=["its worktree", "a new worktree"])
+def test_an_update_that_github_never_answered_waits_and_the_queue_knows_that_it_did_not_begin(rt, git, monkeypatch, tmp_path, words):  # noqa: F811
+    monkeypatch.setattr(fetching, "PAUSE", 0)
+    rt.settings.of("heinzel")["brief_code_dir"] = "/code"
+    git.on(f"-C {CLONE} worktree list --porcelain", f"worktree {CLONE}\nbranch refs/heads/main\n").on("fetch --quiet origin", HUNG).on("fetch --quiet origin main fix/x", HUNG)
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", *words])
+    assert out.exit_code == 75 and "waiting on GitHub; run the same command again" in out.stderr, out
+    assert not [c for c in git.calls if "push" in c or "--no-ff" in c or "add" in c]
+    (tmp_path / "log").write_text(out.stderr)
+    assert branch_update.not_begun(branch_update.refusal(tmp_path / "log"))
+    assert not branch_update.not_begun("the push of bbbbbbbb to origin/fix/x was refused or timed out (exit 124): GitHub did not answer")
+
+
 def test_the_clone_is_found_under_any_word_of_the_repository(rt, git):  # noqa: F811
     """The live setting names the sm clone `steuermaschine`, not `sm`."""
     rt.settings.of("heinzel")["brief_code_dir"] = "/code"
@@ -225,7 +251,8 @@ def rows(rt):  # noqa: F811
     return json.loads(rt.state_file.read_text())["items"]
 
 
-def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("made", ["", "a hand-made merge"])
+def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypatch, made):  # noqa: F811
     queued(rt, bead="abc", guard_authorization={"head": HEAD, "base": "c" * 40, "digest": "d", "reason": "reviewed by hand", "findings": [],
                                                 "own_diff": "o"})
     sent = []
@@ -235,9 +262,13 @@ def test_the_queue_entry_moves_to_the_new_head_with_its_flags(rt, git, monkeypat
     module = area._queue
     monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "d",
                                                       own_diff_digest=lambda repo, head: "o"))
+    asked = []
+    monkeypatch.setattr(pr_update.own_diff, "beyond_main", lambda *args: asked.append(args) or made)
     out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
     assert out.exit_code == 0, out
-    assert sent[-1] == ["add", "--expected-head", MERGE, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
+    assert asked == [(Path(WT), MAIN, HEAD, MERGE)]  # every commit between the two heads, against the main that was merged
+    how = ["--by-hand", made] if made else ["--updated-from", HEAD]
+    assert sent[-1] == ["add", "--expected-head", MERGE, *how, "--authorize-guard", "reviewed by hand", "--bead", "abc", "sm", "109"]
     assert "queue: queued steuermaschine #109 at bbbbbbbb, kept: --expected-head, --authorize-guard, --bead" in out.stdout
 
 
@@ -248,16 +279,16 @@ def _with(module, **fields):
 
 
 @pytest.mark.parametrize(("entry", "holds", "argv", "why"), [
-    ({"fixes_main": True}, True, ["--fixes-main", "109"], ""),
-    ({"fixes_main": True, "override": {"gate": "main-red", "reason": "unrelated red main"}}, True,
-     ["--expected-head", MERGE, "--fixes-main", "--override", "main-red", "--reason", "unrelated red main", "109"], ""),
-    ({"after": ["107"]}, True, ["--expected-head", MERGE, "--after", "107", "109"], ""),
+    ({"fixes_main": True}, True, ["--expected-head", MERGE, "--updated-from", HEAD, "109"], ""),  # the queue takes the marks over itself
+    ({"fixes_main": True, "override": {"gate": "main-red", "reason": "unrelated red main"}}, True, ["--expected-head", MERGE, "--updated-from", HEAD, "109"], ""),
+    ({"after": ["107"]}, True, ["--expected-head", MERGE, "--updated-from", HEAD, "--after", "107", "109"], ""),
     ({"reviewed_head": HEAD}, True, [], "independent review"),
     ({"mitigation_main": "x"}, True, [], "main-failure lane"),
     ({"guard_authorization": {"reason": "r", "digest": "d"}}, False, [], f"sm queue add 109 --expected-head {MERGE} --authorize-guard"),
+    ({"guard_authorization": {"reason": "r", "digest": "d"}, "fixes_main": True}, False, [], f"sm queue add 109 --fixes-main --expected-head {MERGE} --authorize-guard"),
 ])
 def test_what_is_carried_and_what_is_not(entry, holds, argv, why):
-    got, said = pr_update.requeue_argv({"after": [], **entry}, "core", 109, MERGE, holds)
+    got, said = pr_update.requeue_argv({"after": [], **entry}, "core", 109, MERGE, holds, HEAD)
     assert got == argv and why in said
 
 

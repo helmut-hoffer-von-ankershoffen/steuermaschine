@@ -125,6 +125,13 @@ def test_list_json_is_one_document_of_the_model_with_typed_entries_and_red_main(
     assert doc.red_main.restored_run == data["main_restored"]["run"] and doc.red_main.pinned_run is None
 
 
+def test_list_names_the_head_an_operator_authorized(rt):
+    queue_one(rt, guard_authorization={"head": HEAD, "reason": "read"})
+    queue_one(rt, key="802", pr="802", guard_authorization=None)
+    doc = area.QueueList.model_validate(json.loads(invoke(rt, ["--format", "json", "queue", "list"]).stdout))
+    assert [e.authorized_head for e in doc.entries][-2:] == [HEAD, ""]
+
+
 def test_list_shows_a_pinned_red_main_and_its_batch_as_typed_fields(rt):
     data = json.loads(rt.state_file.read_text())
     data.update(main_failure={"databaseId": 900, "headSha": "a" * 40, "fixed_by": ["bbbbbbbb"]}, red_batch={"prs": ["790", "791"], "shas": [], "at": 1})
