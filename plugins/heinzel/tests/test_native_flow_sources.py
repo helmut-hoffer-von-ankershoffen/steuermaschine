@@ -331,3 +331,23 @@ def test_a_repair_push_is_back_in_the_checks_when_it_is_queued_again(tmp_path, s
     assert now() == ("checks", None, repaired)
     shipped(0.9, repaired)  # the same head once more: nothing moved
     assert [row["step"] for row in record.lines()][4:] == ["review"] and now() == ("checks", None, repaired)
+
+
+@pytest.mark.parametrize(
+    ("config", "slug"),
+    [
+        ('[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:Owner/Name.git\n[remote "other"]\n\turl = https://github.com/x/y', "owner/name"),
+        ('[remote "other"]\n\turl = https://github.com/x/y\n[remote "origin"]\n\tfetch = +refs\n\turl = https://github.com/owner/name/', "owner/name"),
+        ('[remote "origin"]\n\tpushurl = https://github.com/x/y', ""),
+        ('[remote "origin"]\n\turl = https://example.org/owner/name', ""),
+        ('[remote "origin"]\n\turl = https://github.com/owner', ""),
+        ("", ""),
+    ],
+)
+def test_the_origin_of_a_copy_is_read_from_its_config(config: str, slug: str) -> None:
+    assert holds.origin_slug(config) == slug
+
+
+def test_the_members_of_a_combined_pull_request_are_read_with_their_whole_titles() -> None:
+    text = "Combines #3 fix(web): a pane that\ncloses\nCombines #4 docs: a word\n\nMembers at their heads:\n- #3\nnot Combines #5 this"
+    assert holds.members(text) == {"3": "fix(web): a pane that closes", "4": "docs: a word"}
