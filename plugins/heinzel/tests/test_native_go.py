@@ -18,6 +18,7 @@ from steuermaschine_heinzel.native import go as go_mod
 from steuermaschine_heinzel.native.go_lib import decide as rules
 from steuermaschine_heinzel.native.go_lib import legacy, probes
 from steuermaschine_heinzel.native.go_lib.words import Words, q
+from steuermaschine_heinzel.native.queue_lib import hzlib
 from steuermaschine_heinzel.plugin import plugin
 from steuermaschine_heinzel.toolmap import ROWS
 
@@ -190,6 +191,12 @@ def test_candidate_main_and_queue_phases():
     assert stalled["kind"] == "pr-queued-stalled" and stalled["next"] == "sm queue why 12"
     fresh = rules.decide(state(prs=[pr_row(12)], queue={**queue, "added": {"12": NOW - 60}}), NOW)
     assert fresh["kind"] == "pr-queued" and fresh["waiting"] == "the queue tick (launchd, every 5 min) to merge #12"
+    batch = {**queue, "queued": ["12", "14", "20"], "batch": "20", "in_batch": ["12"], "added": dict.fromkeys(("12", "14", "20"), NOW - 40 * 60)}
+    held = rules.decide(state(prs=[pr_row(12), pr_row(14)], queue=batch), NOW)
+    assert held["kind"] == "pr-queued" and held["waiting"] == "the checks of #20" and "tested together in #20" in held["phase"]
+    assert any("joins the next batch after #20" in line for line in held["also"])
+    late = rules.decide(state(prs=[pr_row(12), pr_row(20)], queue=batch), NOW)  # the batch itself is late: that is a stall
+    assert late["kind"] == "pr-queued-stalled" and late["next"] == "sm queue why 20"
     sonar = rules.decide(state(prs=[pr_row(13, head=HEAD, checks=(("SonarCloud Code Analysis", "COMPLETED", "FAILURE"),))]), NOW)
     assert "sm head sonar 13" in [sonar["next"], *sonar["also"]] or sonar["next"] == "sm head sonar 13"
 
@@ -264,10 +271,21 @@ def test_sentences_from_state_files_are_renamed_to_sm_commands_and_file_names_st
                                         "| see ~/.cache/hz-queue.json | sm alarm ack k")
 
 
+def test_a_refused_ship_whose_pull_request_was_let_into_the_queue_is_no_next_step():
+    refused = {"pipeline": "head.admit", "key": HEAD, "label": "fix/x", "arg": "/wt", "status": "refused", "phase": "pr refused: FLAG"}
+    queue = {"queued": [], "freeze": False, "verdict": "", "main_runs": [], "added": {}}
+    shown = [repr(rules.decide(state(prs=[pr_row(12, head=HEAD)], pipelines=[refused], queue={**queue, "queued": queued}), NOW)) for queued in ([], ["12"])]
+    assert ["pr refused" in text for text in shown] == [True, False]
+
+
 def test_queue_verdict_and_waits_from_what_the_last_tick_recorded():
     items = [{"key": "790", "status": "queued", "waiting_since": NOW - 277 * 60, "wait_reason": "BLOCKED with green checks"}]
     waits = probes.queue_waits(items, NOW)
     assert waits == ["item 790: waiting 277 min: BLOCKED with green checks"]
+    ready = {"status": "queued", "ready_since": NOW - 40 * 60}
+    core = [{**ready, "key": "12", "repo": hzlib.CORE}, {**ready, "key": "20", "repo": hzlib.CORE, "batch_members": [{"key": "12"}]}]
+    other = {**ready, "key": "plugins#3", "repo": "somebody/plugins"}  # merges beside a batch, so it can be late
+    assert [line.split(":")[0] for line in probes.queue_waits([*core, other], NOW)] == ["item 20", "item plugins#3"]
     data = {"items": items, "blocked": ""}
     assert probes.queue_verdict(data, "open", waits) == "no queue-level block recorded, but 790: waiting 277 min: BLOCKED with green checks"
     assert probes.queue_verdict(data, "release", waits) == probes.FREEZE_STATUS["release"]

@@ -97,12 +97,13 @@ def test_go_names_phase_next_and_trap_from_the_pipeline_state(case, kind, next_,
 
 
 # ----------------------------------------------------------------------------- the probe that feeds them
-def test_the_probe_keeps_unfinished_runs_with_their_process_and_worktree_facts(monkeypatch):
+def test_the_probe_keeps_unfinished_runs_with_their_process_and_worktree_facts(monkeypatch, tmp_path):
     import os
     from types import SimpleNamespace
 
     from steuermaschine_heinzel.native.go_lib import probes
 
+    unreadable = str(tmp_path)  # the folder is there, git says nothing
     heads = {"/wt": "b" * 40}
 
     def sh(argv, timeout=5):
@@ -113,7 +114,7 @@ def test_the_probe_keeps_unfinished_runs_with_their_process_and_worktree_facts(m
     runs = [
         {"pipeline": "head.admit", "key": "k", "status": "finished"},  # done: not listed
         {"pipeline": "head.admit", "key": "a" * 40, "arg": "/wt", "status": "running", "pid": os.getpid(), "steps": {"pr": {"status": "done"}}},
-        {"pipeline": "head.admit", "key": "c" * 40, "arg": "/gone", "status": "waiting"},
+        {"pipeline": "head.admit", "key": "c" * 40, "arg": unreadable, "status": "waiting"},
         {"pipeline": "head.admit", "key": "f" * 40, "status": "running", "pid": 99999999},
         {"pipeline": "head.admit", "key": "d" * 40, "status": "running", "running": "packet", "pid": 1},  # the deleted admission's steps
         {"pipeline": "head.admit", "key": "e" * 40, "status": "waiting", "steps": {"prepare": {"status": "done"}}},
@@ -125,6 +126,29 @@ def test_the_probe_keeps_unfinished_runs_with_their_process_and_worktree_facts(m
     assert rows[1]["worktree_head"] == "" and rows[2]["alive"] is False
     monkeypatch.setattr(os, "kill", lambda pid, sig: (_ for _ in ()).throw(PermissionError()))
     assert probes._alive(1) is True
+
+
+@pytest.mark.parametrize("run", [{"status": "refused"}, {"status": "waiting"}, {"status": "running", "pid": 99999999}])
+def test_a_ship_whose_worktree_is_gone_is_no_next_step(tmp_path, run):
+    from types import SimpleNamespace
+
+    from steuermaschine_heinzel.native.go_lib import probes
+
+    there, gone = tmp_path / "there", tmp_path / "gone"
+    there.mkdir()
+    runs = [{"pipeline": "head.admit", "key": where.name, "arg": str(where), **run} for where in (there, gone)]
+    rows = probes.probe_pipelines(SimpleNamespace(runs=runs, sh=lambda *_args, **_kwargs: "a\n"))
+    assert [row["key"] for row in rows] == ["there"]
+
+
+def test_a_running_ship_is_shown_even_without_its_worktree(tmp_path):
+    import os
+    from types import SimpleNamespace
+
+    from steuermaschine_heinzel.native.go_lib import probes
+
+    runs = [{"pipeline": "head.admit", "key": "k", "arg": str(tmp_path / "gone"), "status": "running", "pid": os.getpid()}]
+    assert probes.probe_pipelines(SimpleNamespace(runs=runs, sh=lambda *_args, **_kwargs: "a\n"))[0]["alive"] is True
 
 
 def test_a_run_at_any_step_of_todays_pipeline_is_seen():

@@ -204,8 +204,10 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
 
     # 4. engine pipeline runs (sm ship WORKTREE): their own state says where they stand
     pipelines = get("pipelines", [])
+    let_in = {pr["head"] for pr in prs if str(pr["number"]) in queue.get("queued", [])}  # refused once, then queued by hand
     for run in pipelines:
-        items.extend(pipeline_items(run, main_sha, w, item))
+        if run.get("status") != "refused" or run.get("key") not in let_in:
+            items.extend(pipeline_items(run, main_sha, w, item))
 
     # 5. pull requests
     queued = set(queue.get("queued", []))
@@ -226,7 +228,11 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
             items.append(item("conflict", f"{label} conflicts with main"))
         elif key in queued and pr["checks"] == "green":
             age = int((now - added[key]) / 60) if key in added else None
-            if age is not None and age >= stall_minutes and pr["merge"] in ("CLEAN", "HAS_HOOKS", "UNSTABLE"):
+            batch = queue.get("batch") or ""
+            if batch and key != batch:  # held on purpose until that one test of several ends
+                does = f"tested together in #{batch}" if key in queue.get("in_batch", []) else f"joins the next batch after #{batch}"
+                items.append(item("pr-queued", f"{label} green, {does}", None, "batch", f"the checks of #{batch}"))
+            elif age is not None and age >= stall_minutes and pr["merge"] in ("CLEAN", "HAS_HOOKS", "UNSTABLE"):
                 items.append(item("pr-queued-stalled", f"{label} green and queued for {age} min: STALLED", w.queue_why_pr(n), "stall"))
             else:
                 items.append(item("pr-queued", f"{label} green, queued" + (f" {age} min" if age is not None else ""), None, "batch",
