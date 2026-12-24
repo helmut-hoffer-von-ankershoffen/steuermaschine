@@ -1073,19 +1073,20 @@ def execute(rt: Runtime, args: list[str]) -> int:
     return run_logged(rt, command_tree(rt), list(args) or ["home"])
 
 
-def _catch_sigterm() -> Any:
-    """Turn SIGTERM into an exit 143 that unwinds, so the invocation is still logged; only where nothing else handles it
-    (the default action, in the main thread). Returns the handler to restore, or None when nothing was changed."""
-    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
-        return None
-    return signal.signal(signal.SIGTERM, usagelog.terminated)
+def _catch_the_end() -> dict[signal.Signals, Any]:
+    """Turn SIGTERM, and SIGHUP of a terminal that closes, into an exit 143 that unwinds, so that the invocation is still logged and a
+    git in a session of its own (`defaults._run_read`) ends too; only where nothing else handles it (the default action, in the main
+    thread). Returns the handlers to restore."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    return {sign: signal.signal(sign, usagelog.terminated) for sign in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(sign) is signal.SIG_DFL}
 
 
 def run_logged(rt: Runtime, root: Any, args: list[str]) -> int:
     """Run the command tree once and append the invocation to the log (usagelog.py; it never fails or blocks)."""
     started, began = time.time(), time.perf_counter()
     code = INTERNAL  # an exception that leaves `dispatch.run` is logged as a tool error and still propagates
-    previous = _catch_sigterm()
+    handlers = _catch_the_end()
     try:
         code = dispatch.run(root, args, PROG, json_mode)
         return code
@@ -1097,8 +1098,8 @@ def run_logged(rt: Runtime, root: Any, args: list[str]) -> int:
             code = usagelog.TERMINATED
         raise
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
+        for sign, previous in handlers.items():
+            signal.signal(sign, previous)
         usagelog.record(rt.project.home if rt.project else None, None if config_mod.environment().pytest_current_test else Subprocess(), root, args, started, began, code)
 
 

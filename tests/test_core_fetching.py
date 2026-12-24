@@ -1,7 +1,9 @@
 """`fetching.fetch`: scripted runners, and a real git whose fake `ssh` hangs or drops the connection."""
 
 import os
+import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -249,6 +251,28 @@ def test_a_git_ends_with_sm_at_the_keyboard(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         defaults.Subprocess().run(fake_git(tmp_path, STUBBORN), timeout=60)
     assert gone(int((tmp_path / "child").read_text()))
+
+
+SM = """
+import sys, types
+from steuermaschine import app, defaults
+defaults.GRACE = 0.5
+app.dispatch.run = lambda *_: defaults.Subprocess().run(sys.argv[1:], timeout=60).rc
+app.usagelog.record = lambda *_: None
+sys.exit(app.run_logged(types.SimpleNamespace(project=None), None, []))
+"""
+
+
+@pytest.mark.parametrize("signs", [[signal.SIGTERM], [signal.SIGHUP], [signal.SIGHUP, signal.SIGHUP]])
+def test_a_git_ends_with_an_sm_that_is_ended(tmp_path, signs):
+    """Review S6: what ends the group of sm does not reach it. A terminal that closes tells sm twice, by itself and by its shell."""
+    sm = subprocess.Popen([sys.executable, "-c", SM, *fake_git(tmp_path, STUBBORN)])
+    while not (tmp_path / "child").exists() or not (tmp_path / "child").read_text():
+        threading.Event().wait(0.05)
+    for sign in signs:
+        sm.send_signal(sign)
+        threading.Event().wait(0.1)
+    assert sm.wait(timeout=15) == 143 and gone(int((tmp_path / "child").read_text()))
 
 
 def test_a_process_that_has_ended_gets_no_signal(tmp_path, monkeypatch):
