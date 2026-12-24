@@ -277,6 +277,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - The command guard no longer looks for the scripts sm replaced. It stopped texts that only named one. No other rule changed.
 - `sm ci one rerun` works in every repository of the project (`--repo plugins`, `--repo sm`), for the runs that hold a merge; a release
   is never repeated from there. A red run on main is repeated also when all job slots are taken: GitHub queues it.
+- `sm gate run` gives each command a temporary folder of its own for pytest. All runs of a user shared one, and a run that cleared it made
+  another fail after all its tests had passed. The folder of a red run stays a day.
 - The settings of these commands are read and ignored, such as `queue_service_label`; `sm self config` lists the ones a file still names.
 
 ### Fixed

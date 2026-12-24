@@ -71,7 +71,9 @@ import json
 import os
 import re
 import shlex
+import shutil
 import statistics
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -86,6 +88,9 @@ from .protocols import Clock, Result
 TIMED_OUT = 124  # exit code of a command stopped by `timeout_seconds`
 PARENT_HOPS = 64
 PID = re.compile(r"[0-9]{1,10}")
+TEMP_ROOT_ENV = "PYTEST_DEBUG_TEMPROOT"  # where pytest puts its temporary folders
+TEMP_ROOT_PREFIX = "sm-gate-"
+TEMP_ROOT_SECONDS = 24 * 3600
 # Whole-argv patterns (`re.fullmatch` on `shlex.join(argv)`): `make lint test` is not `make lint`, and an argument with a space is quoted.
 # A push, also behind `env NAME=value`: its pre-push hook runs a timed test session, so it gets the machine alone.
 PUSH_COMMANDS = (r"(env( [A-Za-z_][A-Za-z0-9_]*=[^ ]*)+ )?git push( .+)?",)
@@ -111,6 +116,20 @@ HANDOFF_SECONDS = 15
 EXCLUSIVE_DEFAULT_WAIT_SECONDS = 1800  # `--exclusive` with no --max-wait gives up after 30 minutes (exit 75, nothing ran),
 # not counting the time gated runs still drain: writer preference lets no new one start, so that wait ends by itself
 EXCLUSIVE_CEILING_SECONDS = 4 * 3600  # the hard end of a default exclusive wait, drain time included
+
+def temp_root(env: dict[str, str]) -> str:
+    """A temporary folder for pytest that belongs to this command alone, put into its environment; "" when the caller named
+    one. By default every run of a user shares `pytest-of-USER`, and a run that clears old folders there fails another one that
+    just starts. The folder goes with a green run; that of a red or a killed one stays a day for who looks into it."""
+    if env.get(TEMP_ROOT_ENV):
+        return ""
+    for old in Path(tempfile.gettempdir()).glob(TEMP_ROOT_PREFIX + "*"):
+        with contextlib.suppress(OSError):
+            if time.time() - old.lstat().st_mtime > TEMP_ROOT_SECONDS:
+                shutil.rmtree(old, ignore_errors=True)
+    env[TEMP_ROOT_ENV] = tempfile.mkdtemp(prefix=TEMP_ROOT_PREFIX)
+    return env[TEMP_ROOT_ENV]
+
 
 def bad_reason(reason: str, flag: str = "--force-rerun") -> str:
     """Why `reason` is not a reason to rerun a failed command; empty when it is one. A word that starts with `-` is an option
@@ -820,6 +839,16 @@ class RunLock:
         env[self.p.held_env] = pid
 
     def _child(self, request: Request, env: dict[str, str]) -> int:
+        root = temp_root(env)
+        code = self._start(request, env)
+        if root and code == 0:
+            shutil.rmtree(root, ignore_errors=True)
+        elif root:
+            with contextlib.suppress(OSError):
+                os.rmdir(root)  # it ran no test: nothing to look into
+        return code
+
+    def _start(self, request: Request, env: dict[str, str]) -> int:
         if request.timeout_seconds is None:
             return self.commands.passthrough(list(request.argv), env=env)
         code = self.commands.passthrough(list(request.argv), env=env, timeout=request.timeout_seconds)
