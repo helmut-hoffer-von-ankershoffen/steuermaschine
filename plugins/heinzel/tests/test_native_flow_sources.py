@@ -128,6 +128,19 @@ def test_the_record_is_filled_from_the_queue_git_and_the_releases_and_a_second_t
     assert catch_up.run(sources(tmp_path, state), [], record.lines()) == [] and record.file_of(NOW).read_bytes() == before
 
 
+def test_two_plugins_with_the_same_version_number_are_two_releases(tmp_path, state):
+    more = Repo(tmp_path / "more", hzlib.PLUGINS)
+    for number, name in enumerate(("alpha", "beta"), 1):
+        more.merge(f"feat: {name} (#{number})", 60 - number, f"plugins/{name}/a")
+        more.tag(f"{name}/v1.0.0", 50 - number)
+        more.merge(f"fix: {name} (#{number + 10})", 40 - number, f"plugins/{name}/a")
+        more.tag(f"{name}/v1.0.1", 30 - number)
+    put(state, "status-releases.json", {hzlib.PLUGINS: {"rows": [{"tag_name": f"{name}/v1.0.1", "published_at": iso(ago(20))} for name in ("alpha", "beta")]}})
+    new = catch_up.run(sources(tmp_path, state), [], record.lines())
+    assert {row["plugin"]: row["holds"] for row in new if row["step"] == "promoted"} == {"alpha": [11], "beta": [12]}
+    assert catch_up.run(sources(tmp_path, state), [], record.lines()) == []
+
+
 def test_the_command_says_what_it_added(tmp_path, state, world):
     rt = app_runtime(tmp_path, Subprocess())
     rt.providers.clock.t = NOW

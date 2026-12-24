@@ -43,7 +43,7 @@ def read(path: Path) -> Any:
 def subject(row: Line) -> str:
     """What a line is about: a version, a pull request, else an issue."""
     if row["step"] in record.VERSION_STEPS:
-        return f"v:{row.get('repo')}/{row.get('version')}"
+        return f"v:{row.get('repo')}/{row.get('plugin') or ''}/{row.get('version')}"  # two plugins can have the same number
     return f"p:{row.get('repo')}#{row['pr']}" if row.get("pr") else f"b:{row.get('bead')}"
 
 
