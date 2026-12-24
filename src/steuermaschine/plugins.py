@@ -79,6 +79,15 @@ def old_switch(model: Any, field: str) -> str | None:
     return on if isinstance(on, str) else None
 
 
+RETIRED = "retired: read and ignored"
+
+
+def retired(model: Any) -> dict[str, str]:
+    """{field: what does it today} of the settings a plugin's model had once (its class attribute `RETIRED`): a file that
+    still names one loads, the value does nothing, and `sm self config` says so."""
+    return dict(getattr(model, "RETIRED", {}))
+
+
 def old_variables(model: Any) -> dict[str, str]:
     """{field: old environment variable} of a settings model."""
     out = {}
@@ -130,7 +139,7 @@ class Stack:
     def validate(self, raw: dict[str, dict[str, Any]], base_dir: Any, layers: list[Any] | None = None) -> tuple[Settings, dict[str, Any]]:
         """Each plugin's table: file layers (merged in `raw`), then SM_<PLUGIN>__<FIELD> from the environment,
         then the old environment variable a field names (`old_variable`, read only when nothing above set the field),
-        validated by the plugin's model. Unknown keys are an error. Path fields are expanded; a relative path starts
+        validated by the plugin's model. Unknown keys are an error, `retired` ones are dropped. Path fields are expanded; a relative path starts
         at the directory of the config file. Returns (settings, {"plugin.key": where the value came from})."""
         models, tables, sources, problems = self.settings_models(), {}, {}, []
         for name in self.names:
@@ -151,6 +160,9 @@ class Stack:
                     on = old_switch(model, field)
                     given[field] = old_value if on is None else old_value == on
                     sources[f"{name}.{field}"] = f"environment {old} (old name of {prefix}{field.upper()})"
+            for field, today in retired(model).items():
+                if given.pop(field, None) is not None:
+                    sources[f"{name}.{field}"] = f"{RETIRED}{f', use {today}' if today else ''} ({sources[f'{name}.{field}']})"
             try:
                 checked = model.model_validate(given)
             except ValidationError as exc:

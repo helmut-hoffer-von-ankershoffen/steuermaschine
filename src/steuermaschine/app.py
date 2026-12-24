@@ -700,7 +700,8 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         data: dict[str, Any] = {"project": pr.name if pr else None, "plugin": pr.plugin if pr else None, "plugin_loaded": rt.plugin is not None, "problem": rt.problem,
                 "root": str(pr.root) if pr else None, "home": str(pr.home) if pr else None, "api": API_VERSION, "installed_plugins": plugins.available(),
                 "core": core, "settings": {f"{n}.{k}": {"value": secret(v), "source": rt.sources.get(f"{n}.{k}", "default")}
-                                           for n, table in getattr(rt.settings, "tables", {}).items() for k, v in table.items()},
+                                           for n, table in getattr(rt.settings, "tables", {}).items() for k, v in table.items()}
+                | {k: {"value": None, "source": source} for k, source in rt.sources.items() if source.startswith(plugins.RETIRED)},
                 "environment": config_mod.environment_sources()}
         lines = [f"project: {data['project']}   plugin: {data['plugin']} ({'loaded' if data['plugin_loaded'] else 'NOT loaded: ' + rt.problem})",
                  f"config root: {data['root']}   state: {data['home']}   plugin API: {API_VERSION}   installed plugins: {', '.join(data['installed_plugins']) or 'none'}"]

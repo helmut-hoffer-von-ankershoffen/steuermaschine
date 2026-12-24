@@ -6,7 +6,7 @@ What is not ported yet is listed by `sm tools gaps`, from the tool map in toolma
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -71,6 +71,7 @@ class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlar
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 
     model_config = ConfigDict(extra="forbid")
+    RETIRED: ClassVar[dict[str, str]] = {"release_train_notify": "alarm_notify"}  # settings of an older sm -> what does it today
     repo: str = Field("helmut-hoffer-von-ankershoffen/heinzel", description="The core repository as OWNER/NAME.")
     sonar_project: str = Field("helmut-hoffer-von-ankershoffen_heinzel", description="The Sonar project key of the core repository.")
     sonar_projects: dict[str, str] = Field({}, description="The Sonar project key of each other repository, by OWNER/NAME "
