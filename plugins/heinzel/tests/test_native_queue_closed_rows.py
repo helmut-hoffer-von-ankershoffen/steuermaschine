@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from steuermaschine_heinzel.native.queue_lib import closed_rows, hzlib
+from steuermaschine_heinzel.native.queue_lib import closed_rows, hzlib, stall
 from steuermaschine_heinzel.native.queue_lib import queue_daemon as qd
 
 
@@ -24,10 +24,14 @@ def row(key, status):
     ({"state": "OPEN"}, ["1", "3", "4"]),
     (None, ["1", "3", "4"]),
 ])
-def test_only_closed_needs_work_rows_go(monkeypatch, view, left):
+def test_only_closed_needs_work_rows_go_and_their_alarms(monkeypatch, tmp_path, view, left):
     qd.save({"items": [row("1", "needs work"), row("3", "queued"), row("4", "merged")]})
-    cleared = []
     monkeypatch.setattr(hzlib, "ghj", lambda *a, default=None: view)
-    closed_rows.tick(SimpleNamespace(**vars(qd) | {"wire": SimpleNamespace(clear_alarm=cleared.append)}))
+    monkeypatch.setattr(stall, "state_path", lambda: tmp_path / "alarm.json")
+    kinds = ("queue-red:", "queue-green:", "queue-update:")
+    alarms = [f"{kind}{key}" for kind in kinds for key in ("1", "3", "4", "sm #279")]
+    stall.process([{"cls": "ALERT", "key": k, "text": k} for k in [*alarms, "main-quiet"]], "queue", 1.0, notify=lambda _: False)
+    closed_rows.tick(SimpleNamespace(**vars(qd)))
     assert [i["key"] for i in qd.load()["items"]] == left
-    assert cleared == (["queue-red:1", "queue-green:1"] if "1" not in left else [])
+    # an alarm stays as long as its pull request is an open row; "4" is merged, "sm #279" left the queue long ago
+    assert set(stall.load()) == {"main-quiet", *(f"{kind}{key}" for kind in kinds for key in left if key != "4")}

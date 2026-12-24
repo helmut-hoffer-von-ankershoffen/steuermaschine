@@ -467,6 +467,8 @@ def rc_follow(version: str = typer.Argument("", metavar="[VERSION]", help="The c
                     why += "; GitHub was the cause, the build timer asks for it once more"
                 elif out.state == rc.FAILED:  # before the state is written: writing it can fail too
                     wire.raise_alarm(ALARM, "ALERT", f"BUILD NOT PUBLISHED: v{out.version}: {why}; sm why {out.version}; the build timer waits until sm alarm ack {ALARM}")
+                elif out.state not in (rc.FAILED, rc.NOTHING):
+                    wire.clear_alarm(ALARM)  # a newer build is out: the failed one holds nothing up any more
                 mark(store, out.version, state=out.state, ended=runtime().providers.clock.now(), why=why, github=github, again=once_more, told=False)
         except Busy:
             continue

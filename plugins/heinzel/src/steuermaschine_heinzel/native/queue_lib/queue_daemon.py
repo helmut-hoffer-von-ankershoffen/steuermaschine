@@ -1942,7 +1942,7 @@ def record_asks(now: float) -> None:
 
 def record_beadlint(now: float) -> None:
     """The net under the bead schema (`alarm_lib/beadlint.py`): lint and repair the beads created since the setting
-    alarm_lint_since, one ALERT per bead still failing. Reads bd only when it was touched; a failure is logged, never
+    alarm_lint_since, one WARN for those still failing. Reads bd only when it was touched; a failure is logged, never
     stops merges."""
     try:
         import importlib

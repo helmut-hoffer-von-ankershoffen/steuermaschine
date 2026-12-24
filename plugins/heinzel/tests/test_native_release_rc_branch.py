@@ -486,6 +486,7 @@ PUBLIC = {"published_at": "2026-12-22T10:10:00Z", "draft": False}
 
 def test_a_cut_is_followed_to_its_publication_with_testflight_from_the_tag(rt, gh, monkeypatch):
     request(rt)
+    rt.alarms[rc_follow.ALARM] = "BUILD NOT PUBLISHED: an older one"  # a newer build is out: nobody has to act on it any more
     with using(rt):
         on_github(gh, monkeypatch, [{"cut": RUNNING}, {"tagged": True, "publish": RUNNING}, {"tagged": True, "release": {**PUBLIC, "draft": True}, "publish": GREEN},
                                     {"tagged": True, "release": PUBLIC}])
