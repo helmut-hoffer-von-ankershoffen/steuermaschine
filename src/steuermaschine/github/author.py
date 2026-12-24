@@ -11,7 +11,9 @@ import re
 
 NOREPLY = re.compile(r"(?:\d+\+)?[A-Za-z0-9-]+(?:\[bot\])?@users\.noreply\.github\.com")
 SETTING = '"Keep my email addresses private" (https://github.com/settings/emails)'
-ADDRESS = re.compile(r"[\w.+\[\]-]+(?:@|%40|\\u0040)(?:localhost\b|[\w-]+(?:\.[\w-]+)+)")  # also as a link or raw JSON writes it
+# Also as a link or raw JSON writes it. An unbroken run of characters is read once: it starts at its beginning and gives nothing back,
+# or a long word without an address would be read again from each of its characters.
+ADDRESS = re.compile(r"(?<![\w.+\[\]-])(?:[\w.+\[\]-]++(?:@|%40|\\u0040)(?:localhost\b|[\w-]++(?:\.[\w-]++)++))++")
 REFUSED = re.compile(r"invalid email address", re.IGNORECASE)
 
 

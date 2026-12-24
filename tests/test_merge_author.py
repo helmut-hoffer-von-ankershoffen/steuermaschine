@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -255,6 +256,25 @@ def test_an_address_in_another_form_is_not_repeated_either(address):
 @pytest.mark.parametrize("words", ["heinzel@localhosts", "o/r#7@main", "100%4", "@someone may not merge this"])
 def test_what_is_no_address_stays(words):
     assert masked(words) == words
+
+
+@pytest.mark.parametrize("words", [f"{PRIVATE}+{NOREPLY}", f"{PRIVATE}{NOREPLY}", f"someone@localhost-{PRIVATE}"])
+def test_no_address_stays_behind_another_one_in_the_same_word(words):
+    assert masked(f"no user {words}, sorry") == "no user [address], sorry"
+
+
+@pytest.mark.parametrize("word", ["a", "a.", "a@", "a@b.c", "a@b.c+", "a%40", "x.y-z@"])
+def test_a_long_word_is_read_once(word):
+    """Review S13: one word of 40,000 characters took 5.3 s, 64 times as long as one of an eighth. Eight times is what it may take."""
+    def cost(length: int) -> float:
+        words, spent = (word * length)[:length], []
+        for _ in range(7):
+            begun = time.perf_counter()
+            masked(words)
+            spent.append(time.perf_counter() - begun)
+        return min(spent)
+
+    assert cost(40_000) < 24 * cost(5_000)
 
 
 def test_the_forge_shows_no_half_address():
