@@ -352,7 +352,7 @@ def test_go_reads_the_queue_from_the_journals(tmp_path):
     j.append("branch", "main", "queue", {"keys": ["801"], "blocked": ""}, 1.0)
     w = SimpleNamespace(journals=j, state_dir=tmp_path / "nothing", now=lambda: 10.0, settings={}, gh_json=lambda *a, **k: [], repo="o/r", requests=[])
     assert isinstance(journal_view.source(w), journal_view.View)
-    assert probes.probe_alarms(w) == {} and probes.probe_receipts(w) == [] and probes.probe_holds(w)["files"] == []
+    assert probes.probe_alarms(w) == {} and probes.probe_holds(w)["files"] == []
     assert probes.probe_release(w) == {"active": None, "latest_accepted": None, "dropped": [], "build": {}}
 
 

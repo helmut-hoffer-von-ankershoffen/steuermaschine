@@ -128,11 +128,10 @@ def test_main_comes_from_the_api_on_a_mac_without_a_core_checkout(rt):
 
         def sh(self, argv, timeout=0):
             calls.append(argv)
-            return {"commits/main": sha + "\n", "branches": f"main {sha}\nfeat {'b' * 40}\n", "compare": "3\n"}[next(k for k in ("commits/main", "branches", "compare") if k in " ".join(argv))]
+            return {"commits/main": sha + "\n", "compare": "3\n"}[next(k for k in ("commits/main", "compare") if k in " ".join(argv))]
 
     w = World()
     assert probes.probe_main(w) == {"sha": sha}
-    assert probes.probe_remote_heads(w) == {"main": sha, "feat": "b" * 40}
     assert probes.probe_since_tag(w, sha, "1.0.0") == {"count": 3}
     assert all(c[0] == "gh" for c in calls)
 

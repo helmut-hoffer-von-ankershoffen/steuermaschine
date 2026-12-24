@@ -380,15 +380,15 @@ def test_ci_one_rerun_takes_main_without_force_only_for_a_first_loss(monkeypatch
 def test_cmd_rerun_on_main_starts_without_force_for_runner_lost_and_refuses_otherwise(monkeypatch):
     f = focused_module(monkeypatch)
     started = []
-    monkeypatch.setattr(f, "run_state", lambda rid: main_run())
-    monkeypatch.setattr(f, "jobs_of", lambda rid: [{**j, "labels": j["labels"]} for j in jobs()])
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: main_run())
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: [{**j, "labels": j["labels"]} for j in jobs()])
     monkeypatch.setattr(f, "rerun_workflow_refusal", lambda run, targets: None)
     monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait: started.append([t["name"] for t in targets]) or 2)
     monkeypatch.setattr(f, "note", lambda text: None)
     args = SimpleNamespace(target=str(RUN), job=None, workflow="CI", repeat=1, wait=False, json=False, force=False,
                            merge_tier=lambda: False)
     assert f.cmd_rerun(args) == 0 and started
-    monkeypatch.setattr(f, "run_state", lambda rid: main_run(attempt=2))
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: main_run(attempt=2))
     with pytest.raises(SystemExit, match="is main or a release candidate"):
         f.cmd_rerun(args)
 
@@ -398,8 +398,8 @@ def test_cmd_rerun_never_takes_a_release_run_without_force_for_a_lost_runner(mon
     started = []
     release = {**main_run(), "head_branch": "release/v0.9.99"}
     assert f.runner_lost_only(release) is True  # the jobs prove a loss; the branch rule still holds
-    monkeypatch.setattr(f, "run_state", lambda rid: release)
-    monkeypatch.setattr(f, "jobs_of", lambda rid: jobs())
+    monkeypatch.setattr(f, "run_state", lambda rid, *_: release)
+    monkeypatch.setattr(f, "jobs_of", lambda rid, *_: jobs())
     monkeypatch.setattr(f, "rerun_workflow_refusal", lambda run, targets: None)
     monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait: started.append(targets) or 2)
     monkeypatch.setattr(f, "note", lambda text: None)
