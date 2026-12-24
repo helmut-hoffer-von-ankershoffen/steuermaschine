@@ -714,6 +714,26 @@ def test_a_process_this_one_may_not_signal_is_alive_and_an_ended_one_is_not(monk
     assert alive("7") and not alive("8") and not alive("not a pid")
 
 
+class RealPs(Commands):
+    def run(self, argv, cwd=None, timeout=None, env=None):
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+        return Result(done.returncode, done.stdout)
+
+
+@pytest.mark.parametrize("pid", ["1", None], ids=["a-service-of-root", "our-own"])
+@pytest.mark.parametrize(("folder", "name", "fast"), [("urgent", "{}", 0), ("waiting", "{}", 0), ("draining", "{}", 3), ("load_waiting", "{}", 3), ("fast_waiting", "2-{}", 3)])
+def test_the_marker_of_a_killed_run_whose_number_was_given_again_holds_nobody_back(tmp_path, pid, folder, name, fast):
+    rl = RunLock(Policy(directory=tmp_path, history=tmp_path / "history.jsonl", fast_slots=fast), RealPs(), FakeClock(), load=lambda: 5.0, say=lambda _: None,
+                 pid=os.getpid, parent_pid=lambda: 4000)
+    rl._prepare()
+    marker = getattr(rl.p, folder) / name.format(pid or os.getppid())
+    marker.touch()
+    assert rl.run(Request(argv=["pytest", "tests/a.py"], max_wait_seconds=60)).exit_code == 75  # its process lives: it goes first
+    os.utime(marker, (0, 0))  # written long before the process that has the number now started
+    assert rl.run(Request(argv=["pytest", "tests/a.py"], max_wait_seconds=60)).exit_code == 0
+    assert not marker.exists()
+
+
 def test_a_fast_run_with_a_priority_goes_ahead_of_those_without(tmp_path):
     rl, _ = alive_lock(tmp_path)
     rl.p.fast_waiting.mkdir(parents=True, exist_ok=True)
