@@ -10,6 +10,7 @@ from coord_kit import NOW, app_runtime, ok
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeCommands, invoke
 from steuermaschine_heinzel.native import docs, refill
+from steuermaschine_heinzel.native.flow_lib import record as flow_record
 from steuermaschine_heinzel.native.refill_lib import slots as r
 from steuermaschine_heinzel.native.tasks_lib import beads
 
@@ -88,6 +89,18 @@ def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_f
     assert any(call[:3] == ["bd", "update", "heinzel-management-abc"] and call[3] == "--due" and call[4].endswith(":45:00Z") for call in calls)
     assert calls[-2:] == [["bd", "update", "heinzel-management-abc", "--remove-label", "phase:idea"], ["bd", "close", "heinzel-management-abc", "--force", "--reason", "live in 0.9.40"]]
     assert invoke(rt, ["work", "done", "abc", " "]).exit_code == 2
+
+
+def test_the_steps_of_an_issue_are_in_the_flow_record(tmp_path):
+    c = world([{"id": "heinzel-management-abc", "labels": ["ui"]}])
+    c.on(["bd", "show"], lambda argv: ok([{"id": argv[2], "labels": ["phase:idea"], "status": "open"}]))
+    rt = app_runtime(tmp_path, c)
+    invoke(rt, ["work", "add", "Logo is cut off on phones", *FULL, "--via", "owner", "--source", "#796"])
+    invoke(rt, ["beads", "tasks", "claim", "abc", "builder-1"])
+    invoke(rt, ["work", "done", "abc", "live in 0.9.40"])
+    lines = flow_record.lines()
+    assert [(row["step"], row["bead"]) for row in lines] == [("asked", "xy9"), ("building", "abc"), ("closed", "abc")]
+    assert lines[0]["by"] == "owner" and not any("Logo" in str(row) or "live in" in str(row) for row in lines)  # titles stay in the tracker
 
 
 def test_done_refuses_a_partial_id_that_the_tracker_resolves_to_another_bead_and_closes_nothing(tmp_path):

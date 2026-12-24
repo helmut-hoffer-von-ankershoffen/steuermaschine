@@ -30,6 +30,7 @@ from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 
 from ..coord_lib.base import child_env, setting, tracker_dir
+from ..flow_lib import record as flow_record
 from . import export, schema, sync
 
 
@@ -350,8 +351,10 @@ class Tracker:
         tree = ["--unset-metadata", "worktree"] if schema.metadata(row).get("worktree") else []
         return [a for phase in phases for a in ("--remove-label", phase)] + tree
 
-    def close(self, full: str, evidence: str) -> str:
-        return self.last("bd", "close", full, "--force", "--reason", evidence)
+    def close(self, full: str, evidence: str, actor: str = "") -> str:
+        out = self.last("bd", "close", full, "--force", "--reason", evidence, *(["--actor", actor] if actor else []))
+        flow_record.write("closed", self.clock.now(), bead=full)
+        return out
 
     def done(self, bead: str, evidence: str) -> TaskDone:
         """Close with the evidence; a closed bead has no phase, so its phase label goes first."""

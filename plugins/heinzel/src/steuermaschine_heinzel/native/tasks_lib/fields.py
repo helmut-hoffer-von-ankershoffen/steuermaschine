@@ -23,6 +23,8 @@ from steuermaschine import USAGE
 from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 
+from ..flow_lib import record as flow_record
+from ..flow_lib import seen
 from . import handoffs, repair, schema
 from .beads import Tracker, dlabel
 
@@ -238,6 +240,7 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
     created = s.bd(*args)
     if not (created.startswith(t.prefix) and re.fullmatch(r"[a-z0-9]{3,12}(?:\.[0-9]+)*", created[len(t.prefix):])):
         raise Refuse(f"the tracker printed no bead id (last line: {created!r}); look for the bead before adding it again", "sm work list all")
+    flow_record.write("asked", now, bead=created, by=new.via, kind=new.kind)
     said = s.comment(created, f"confirmed in {new.found_in} by owner", new.source, "steps another agent can follow") if confirm else ""
     row = note = ""
     if owner:
@@ -413,6 +416,8 @@ def set_fields(s: Schema, bead: str, items: list[str]) -> Changed:
     if "priority" in e.keys:
         args += ["--priority", e.keys["priority"]]
     out = s.bd("update", full, *args) if args else "nothing to change"
+    phase = next((x.partition(":")[2] for x in patch.add if x.startswith("phase:")), "")
+    note_phase(s, full, phase)
     said = s.comment(full, verdict or "set " + ", ".join(changes), e.why) if e.why else ""
     return Changed(bead=suffix(full, s.t.prefix), action="set", changes=changes, comment=said, output=out)
 
@@ -446,7 +451,7 @@ def triage(s: Schema, bead: str, verdict: str, evidence: str, remains: str, item
         drop = [x for x in schema.labels(row) if x.startswith("phase:")]
         if drop or unset_worktree(row, v):
             s.bd("update", full, *[a for x in drop for a in ("--remove-label", x)], *unset_worktree(row, v))
-        out = s.bd("close", full, "--force", "--reason", f"{reason}. {evidence}")
+        out = s.t.close(full, f"{reason}. {evidence}", s.who.actor)
     return Changed(bead=suffix(full, s.t.prefix), action=f"triage {word.rstrip(':')}", changes=changes, comment=said, output=out)
 
 
@@ -509,7 +514,7 @@ def verify(s: Schema, bead: str, how: str, ref: str, version: str = "", still: b
         raise Refuse(f"{version} is no published release: verify on the released build", "sm release", code=USAGE)
     s.bd("update", full, "--set-metadata", f"verified_in={version}", *[a for x in phases for a in ("--remove-label", x)], *unset_worktree(row, v))
     said = s.comment(full, f"verified in {version} by {how}", ref)
-    out = s.bd("close", full, "--force", "--reason", f"verified in {version} by {how}: {ref}")
+    out = s.t.close(full, f"verified in {version} by {how}: {ref}", s.who.actor)
     return Changed(bead=suffix(full, s.t.prefix), action="verify", changes=[f"verified_in={version}", "closed"], comment=said, output=out)
 
 
@@ -531,7 +536,16 @@ def move(s: Schema, bead: str, to: str, extra: list[str] | None = None, worktree
     tree = _assignment(s, row, where(worktree)) if worktree else unset_worktree(row, s.v, to)
     args = [*[a for x in drop for a in ("--remove-label", x)], *(["--add-label", f"phase:{to}"] if f"phase:{to}" not in schema.labels(row) else []),
             *(["--status", s.v.phases[to]] if row.get("status") not in (s.v.phases[to], "deferred") else []), *(extra or []), *tree]
-    return s.bd("update", full, *args) if args else ""
+    out = s.bd("update", full, *args) if args else ""
+    note_phase(s, full, to, worktree)
+    return out
+
+
+def note_phase(s: Schema, full: str, phase: str, worktree: str = "") -> None:
+    """The phases that are a station of the flow go into its record, with the folder and branch the work is in."""
+    if phase in ("building", "review"):
+        folder, branch = seen.worktree(str(Path(worktree).expanduser())) if worktree else ("", "")
+        flow_record.write(phase, s.t.clock.now(), bead=full, folder=folder, branch=branch, by=s.who.agent)
 
 
 def mark_worktree(s: Schema, bead: str, worktree: str, key: str = "") -> str:
