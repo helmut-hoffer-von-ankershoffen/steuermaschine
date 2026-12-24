@@ -452,6 +452,24 @@ def test_a_review_without_a_head_does_not_replace_an_authorization_that_went_awa
     assert not qd.load()["items"] and "went away while the diff was read" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("how", [["--updated-from", HEAD], ["--by-hand", "a hand-made merge"]])
+def test_an_update_of_an_entry_that_was_dropped_meanwhile_queues_nothing(world, monkeypatch, capsys, how):
+    """Review S9: `sm queue drop` while the new head is read, the last moment before the entry is written."""
+    world["found"] = []
+    assert add(*AUTHORIZED) == 0
+    world["head"] = NEXT
+
+    def base(repo, number):
+        assert qd.main(["drop", "812"]) == 0
+        return BASE
+
+    monkeypatch.setattr(qd, "guard_base", base)
+    assert add("--expected-head", NEXT, *how, "--authorize-guard", "diff read") == 1
+    said = capsys.readouterr()
+    assert not qd.load()["items"] and f"queued 812 at {NEXT[:8]}" not in said.out
+    assert "refused 812: it left the queue while its new head was read; nothing queued. To queue it: sm queue add 812\n" in said.err
+
+
 def test_a_dropped_pr_and_a_merged_one_give_nothing_on(world):
     world["found"] = []
     assert add(*AUTHORIZED, "--fixes-main") == 0

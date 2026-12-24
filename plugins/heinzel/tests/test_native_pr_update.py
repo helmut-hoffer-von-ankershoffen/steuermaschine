@@ -292,6 +292,42 @@ def test_what_is_carried_and_what_is_not(entry, holds, argv, why):
     assert got == argv and why in said
 
 
+GIVEN = {"head": HEAD, "base": "c" * 40, "digest": "d", "reason": "reviewed by hand", "findings": [], "own_diff": "o"}
+
+
+@pytest.mark.parametrize(("during", "sent"), [
+    (None, None),  # `sm queue drop`
+    ({}, []),  # dropped, and queued again without the authorization
+    ({"status": "needs work", "detail": f"head moved from {HEAD[:8]} to {MERGE[:8]}", "guard_authorization": GIVEN}, ["--authorize-guard", "reviewed by hand"]),  # the loop was faster
+], ids=["dropped", "taken back", "seen by the loop"])
+def test_what_was_taken_back_during_the_push_does_not_come_back(rt, git, monkeypatch, during, sent):  # noqa: F811
+    """Review S9: the push can take an hour, and the entry from before it brought a withdrawn authorization back."""
+    from steuermaschine_heinzel.native import queue as area
+
+    queued(rt, bead="abc", guard_authorization=GIVEN)
+    added = []
+    monkeypatch.setattr(area, "_changed", lambda action, argv, prs, after=None: added.append(argv) or area.QueueChanged(action=action, prs=prs, lines=["queued steuermaschine #109"]))
+    module = area._queue
+    monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: "d",
+                                                      own_diff_digest=lambda repo, head: "o"))
+    monkeypatch.setattr(pr_update.own_diff, "beyond_main", lambda *args: "")
+
+    def push(argv):
+        if during is None:
+            rt.state_file.write_text(json.dumps({**json.loads(rt.state_file.read_text()), "items": []}))
+        else:
+            queued(rt, **during)
+        return ""
+
+    git.on(f"push --no-follow-tags origin {MERGE}:refs/heads/fix/x", push)
+    out = invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT])
+    assert out.exit_code == 0 and f"pushed {MERGE[:8]}" in out.stdout, out
+    if sent is None:
+        assert not added and "NOT re-queued: it left the queue during the push" in out.stdout and "to queue it: sm queue add steuermaschine 109\n" in out.stdout
+    else:
+        assert added == [["add", "--expected-head", MERGE, "--updated-from", HEAD, *sent, "sm", "109"]]
+
+
 def test_no_requeue_leaves_the_entry_and_an_unqueued_pr_is_not_queued(rt, git, monkeypatch):  # noqa: F811
     from steuermaschine_heinzel.native import queue as area
 

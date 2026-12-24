@@ -2884,6 +2884,9 @@ def add(args) -> int:
         with state_lock():
             data = load()  # a remote diff/head read may overlap a tick that pins a main failure
             red_by = main_recorded_red()
+            # an update by `sm pr update` moves an entry and makes none: one that was dropped meanwhile stays dropped
+            left = [i for i in queued if (updated_from or by_hand) and not entry_of(data, i["key"])]
+            queued = [i for i in queued if i not in left]
             marked = [(i, *marks.keep(i, entry_of(data, i["key"]), red_by, updated_from, by_hand)) for i in queued]
             # the entry was read before the lock: when it went away since (`sm queue drop` takes an authorization back) or changed,
             # nothing lets the findings pass any more
@@ -2897,6 +2900,9 @@ def add(args) -> int:
                 keys = {i["key"] for i in queued}
                 data["items"] = [i for i in data["items"] if i["key"] not in keys] + queued
                 save(data)
+        for item in left:
+            print(f"refused {item['key']}: it left the queue while its new head was read; nothing queued. To queue it: {auto_arm.queue_command({'key': item['key']})}", file=sys.stderr)
+            refused += 1
         for item in gone:
             print(f"refused {item['key']}: the authorization in its queue entry went away while the diff was read; nothing queued. The operator authorizes the findings again: "
                   f"{auto_arm.authorize_command(item)}", file=sys.stderr)
