@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ..release_admit_lib.release_scope import SCOPE as RELEASE_FILES
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
@@ -34,9 +36,6 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?
 """A release PR's version: the final X.Y.Z or its release candidate X.Y.ZrcN (N from 1, no leading zero), as Core's."""
 RC_VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)rc[1-9][0-9]*")  # NOSONAR
 """A release candidate's version X.Y.ZrcN: the only kind that may show the focused inventory (Core's RC_VERSION)."""
-RELEASE_FILES = frozenset({"CHANGELOG.md", "agent-skills/.claude-plugin/plugin.json", "copier.yml", "pyproject.toml",
-                           "scripts/acceptance/run_acceptance.py", "uv.lock"})
-"""Every file a release commit may change."""
 RELEASE_BUMP = frozenset({"pyproject.toml", "uv.lock"})
 """The version and the lock: every release diff changes both (Core's RELEASE_BUMP)."""
 MAX_COMPARE_FILES = 300  # GitHub lists at most 300 files of a comparison: a full list is shorter
